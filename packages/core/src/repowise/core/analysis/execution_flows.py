@@ -7,21 +7,28 @@ intra-community or cross-community based on community assignments.
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Literal, get_args
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, get_args
 
-import networkx as nx
 import structlog
 
+from repowise.core import ids
+from repowise.core.analysis import execution_graph
 from repowise.core.analysis.execution_graph import (
     is_excluded_execution_path,
     is_walkable_execution_edge,
 )
 from repowise.core.ids import file_path_of
 from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES
+
+if TYPE_CHECKING:
+    import networkx as nx
 
 log = structlog.get_logger(__name__)
 
@@ -45,7 +52,6 @@ _TIER3_NAMES = re.compile(
     re.IGNORECASE,
 )
 
-# Files to exclude from entry point scoring — test, demo, fixture, etc.
 # ---------------------------------------------------------------------------
 # Why a trace stopped
 # ---------------------------------------------------------------------------
@@ -66,7 +72,7 @@ FlowTermination = Literal[
     # Every successor sat below the confidence floor; `termination_detail`
     # carries which origins were declined.
     "confidence_filtered",
-    # Every successor was a test/demo/fixture node.
+    # Every successor was in a file a flow leaves out.
     "excluded_target",
     # No outgoing execution edges were recorded. Deliberately not called a leaf: a
     # symbol whose calls we failed to resolve looks exactly like this, and
@@ -169,6 +175,49 @@ class ExecutionFlowReport:
     entry_point_scores: dict[str, float] = field(default_factory=dict)
 
 
+@functools.cache
+def _tracer_code_fingerprint() -> bytes:
+    """Hash of the tracer, edge-policy and id source, so an upgrade never reuses an old report."""
+    digest = hashlib.sha256()
+    for module_file in (__file__, execution_graph.__file__, ids.__file__):
+        digest.update(Path(module_file).read_bytes())
+    return digest.digest()
+
+
+def execution_flow_signature(graph: nx.DiGraph, community_map: dict[str, int]) -> str:
+    """Digest of everything a default-config trace reads; equal digests trace equal reports.
+
+    Each node's scoring attributes and community, and each execution edge with
+    whether it is walkable (plus the origin of one that is not, which
+    ``termination_detail`` counts). Hashed in graph order because ties in
+    scoring and successor order fall to insertion order.
+    """
+    h = hashlib.sha256(_tracer_code_fingerprint())
+    for node_id, d in graph.nodes(data=True):
+        row = (
+            node_id,
+            d.get("node_type"),
+            d.get("kind"),
+            d.get("file_path"),
+            d.get("visibility"),
+            d.get("name"),
+            bool(d.get("is_entry_point")),
+            is_excluded_node(graph, node_id),
+            community_map.get(node_id),
+        )
+        h.update(repr(row).encode("utf-8", "replace"))
+    h.update(b"\x01")
+    for u, v, d in graph.edges(data=True):
+        edge_type = d.get("edge_type")
+        if edge_type not in EXECUTION_EDGE_TYPES:
+            continue
+        origin = d.get("resolution_origin")
+        walkable = is_walkable_execution_edge(edge_type, origin, d.get("confidence"))
+        row = (u, v, edge_type, walkable, None if walkable else origin or "unlabelled")
+        h.update(repr(row).encode("utf-8", "replace"))
+    return h.hexdigest()
+
+
 # ---------------------------------------------------------------------------
 # Entry point scoring
 # ---------------------------------------------------------------------------
@@ -195,18 +244,16 @@ def build_call_degree_maps(
 
 
 def is_excluded_node(graph: nx.DiGraph, node_id: str) -> bool:
-    """True if the node lives in a test/demo/fixture/script path.
+    """True if the node sits in a file a flow leaves out.
 
-    Only symbol nodes carry a ``file_path`` attribute, so the id is the
-    fallback. That covers a file node — whose id *is* its path — and an
-    unresolved call target, where the bare name is all we have. Both were
-    previously read as "no path" and so never excluded, which let
-    ``scripts/build.py`` and a mis-resolved ``test_helper`` into traces this
-    function exists to keep production-only.
+    The file node's stored ``is_test`` decides for tests. Only symbol nodes
+    carry ``file_path``: a file node's id is its path, and an unresolved call
+    target has only its bare name.
     """
     data = graph.nodes.get(node_id, {})
     file_path = data.get("file_path") or file_path_of(node_id) or ""
-    return is_excluded_execution_path(file_path)
+    is_test = graph.nodes.get(file_path, {}).get("is_test")
+    return is_excluded_execution_path(file_path, is_test=is_test)
 
 
 def _score_entry_point(
@@ -219,11 +266,10 @@ def _score_entry_point(
     """Score a symbol as a potential entry point. Returns 0.0-1.0."""
     data = graph.nodes.get(node_id, {})
 
-    # Skip external nodes and test files
+    # Skip external nodes and files a flow leaves out
     if data.get("node_type") == "external":
         return 0.0
-    file_path = data.get("file_path", "") or ""
-    if is_excluded_execution_path(file_path):
+    if is_excluded_node(graph, node_id):
         return 0.0
 
     # Signal 1: Fan-out ratio (weight 0.35)
@@ -262,7 +308,7 @@ def _score_entry_point(
 
     # Signal 5: Framework entry point hint (weight 0.05)
     # Check if the containing file is marked as an entry point
-    file_node_data = graph.nodes.get(file_path, {})
+    file_node_data = graph.nodes.get(data.get("file_path") or "", {})
     framework_signal = 1.0 if file_node_data.get("is_entry_point", False) else 0.0
 
     score = (
@@ -297,7 +343,7 @@ def call_successors(
 ) -> _Successors:
     """Get outgoing call targets, sorted by out-degree descending.
 
-    Test/demo/fixture nodes are dropped so traces stay on production code
+    Files a flow leaves out are dropped so traces stay on production code
     even when an execution edge mis-resolves to a test fake (e.g. a fake
     ``fetchall`` in a unit test).
     """

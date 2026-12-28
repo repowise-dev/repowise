@@ -21,9 +21,9 @@ from repowise.core.persistence import (
     upsert_repository,
 )
 from repowise.core.persistence.models import Page
+from tests.unit._cli_runner import split_runner
 
 from ._real_call_guard import guard_real_calls
-from .test_update_progress_json import _split_output_runner
 from .test_update_reconciles_stale_pages import _db_url, _git, _repo_at_head, _state_at
 
 
@@ -69,7 +69,7 @@ async def _pages(repo: Path) -> dict[str, tuple[str, str, str]]:
 
 
 def _vector_files(repo: Path) -> dict[str, str]:
-    root = repo / ".repowise" / "lancedb"
+    root = repo / ".repowise" / "vectors"
     return {
         str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in root.rglob("*")
@@ -78,10 +78,10 @@ def _vector_files(repo: Path) -> dict[str, str]:
 
 
 async def _seed_vectors(repo: Path) -> None:
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
-    store = LanceDBVectorStore(str(repo / ".repowise" / "lancedb"), MockEmbedder())
+    store = NumpyVectorStore(repo / ".repowise" / "vectors", MockEmbedder())
     try:
         await store.embed_and_upsert("file_page:foo.py", "Old body", {"target_path": "foo.py"})
     finally:
@@ -100,7 +100,7 @@ def indexed_repo(tmp_path: Path, monkeypatch) -> Path:
 
 def _defer(repo: Path, *flags: str):
     try:
-        return _split_output_runner().invoke(
+        return split_runner().invoke(
             command.update_command,
             [
                 str(repo),
@@ -196,7 +196,7 @@ def test_status_reports_the_persisted_stale_count(indexed_repo: Path):
     assert result.exit_code == 0, result.output
     from repowise.cli.commands.status_cmd import status_command
 
-    runner = _split_output_runner()
+    runner = split_runner()
     result = runner.invoke(status_command, [str(repo), "--no-workspace", "--format", "json"])
     assert result.exit_code == 0, result.output
     assert json.loads(result.stdout)["stale_pages"] == 3
@@ -222,7 +222,7 @@ def test_normal_update_finishes_deferred_documents(indexed_repo: Path, change: s
     result = _defer(repo)
     assert result.exit_code == 0, result.output + result.stderr
     old_body = asyncio.run(_pages(repo))["file_page:foo.py"][0]
-    result = _split_output_runner().invoke(
+    result = split_runner().invoke(
         command.update_command, [str(repo), "--no-workspace", "--index-only"]
     )
     assert result.exit_code == 0, result.output + result.stderr + repr(result.exception)
@@ -271,7 +271,7 @@ def test_deferred_run_persists_the_same_facts_as_a_normal_update(tmp_path: Path,
         _git(repo, "commit", "-qam", "change")
         repos.append(repo)
     guard_real_calls(monkeypatch, allow_git=True)
-    runner = _split_output_runner()
+    runner = split_runner()
     normal = runner.invoke(
         command.update_command, [str(repos[0]), "--no-workspace", "--index-only"]
     )
@@ -304,7 +304,7 @@ def test_deferred_workspace_is_refused_before_sync(tmp_path: Path, monkeypatch):
     from types import SimpleNamespace
 
     monkeypatch.setattr(command, "_resolve_target", lambda opts: SimpleNamespace(is_workspace=True))
-    result = _split_output_runner().invoke(
+    result = split_runner().invoke(
         command.update_command, [str(tmp_path), "--index-only", "--defer-docs"]
     )
     assert result.exit_code != 0
@@ -333,7 +333,7 @@ def test_staleness_failure_rolls_back_the_fact_transaction(indexed_repo: Path, m
 
 @pytest.mark.parametrize("flags", [[], ["--docs"], ["--index-only", "--full"]])
 def test_invalid_defer_mode_is_refused_before_writing(tmp_path: Path, flags: list[str]):
-    result = _split_output_runner().invoke(
+    result = split_runner().invoke(
         command.update_command, [str(tmp_path), "--defer-docs", *flags]
     )
     assert result.exit_code != 0
@@ -354,5 +354,127 @@ def test_model_docs_report_model_refresh_after_deferral(indexed_repo: Path):
     assert current.exit_code == 0, current.output + repr(current.exception)
     assert json.loads(current.stdout.splitlines()[-1])["outcome"] == "noop"
     notice = current.output + current.stderr
-    assert "repowise generate --stale" in notice
+    assert "repowise update --full" in notice
     assert "repowise update --index-only" not in notice
+
+
+async def _commit_shas(repo: Path) -> set[str]:
+    from repowise.core.persistence.models import GitCommit
+
+    engine = create_engine(_db_url(repo))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            return set((await session.execute(select(GitCommit.sha))).scalars())
+    finally:
+        await engine.dispose()
+
+
+async def _git_file_rows(repo: Path) -> tuple[set[str], set[tuple[str, str]]]:
+    from repowise.core.persistence.models import GitCommitFile, GitMetadata
+
+    engine = create_engine(_db_url(repo))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            metadata = set((await session.execute(select(GitMetadata.file_path))).scalars())
+            changes = await session.execute(select(GitCommitFile.sha, GitCommitFile.file_path))
+            return metadata, {(sha, path) for sha, path in changes}
+    finally:
+        await engine.dispose()
+
+
+def test_git_refresh_restores_current_history_without_rendering_docs(
+    indexed_repo: Path, monkeypatch
+):
+    repo = indexed_repo
+    pages = asyncio.run(_pages(repo))
+    vectors = _vector_files(repo)
+    state = load_state(repo)
+    assert not asyncio.run(_commit_shas(repo))
+    assert asyncio.run(_git_file_rows(repo)) == (set(), set())
+
+    def _unwanted(*args, **kwargs):
+        raise AssertionError("Git-only refresh invoked rendering or embedding")
+
+    monkeypatch.setattr(command, "_render_template_pages", _unwanted)
+    monkeypatch.setattr(command, "_build_update_vector_store", _unwanted)
+    result = _defer(repo, "--refresh-git")
+    assert result.exit_code == 0, result.output + result.stderr + repr(result.exception)
+    assert asyncio.run(_commit_shas(repo)) == {_git(repo, "rev-parse", "HEAD")}
+    assert asyncio.run(_git_file_rows(repo)) == (
+        {"foo.py"},
+        {(_git(repo, "rev-parse", "HEAD"), "foo.py")},
+    )
+    after = asyncio.run(_pages(repo))
+    assert {pid: row[:2] for pid, row in after.items()} == {
+        pid: row[:2] for pid, row in pages.items()
+    }
+    assert _vector_files(repo) == vectors
+    current = load_state(repo)
+    for key in [
+        "last_sync_commit",
+        "last_docs_commit",
+        "renderer_fingerprint",
+        "git_history_version",
+    ]:
+        assert current[key] == state[key]
+    monkeypatch.setattr(command, "_rebuild_index", _unwanted)
+    normal = _defer(repo)
+    assert normal.exit_code == 0, normal.output + repr(normal.exception)
+    assert json.loads(normal.stdout.splitlines()[-1])["outcome"] == "noop"
+
+
+def test_git_refresh_dry_run_preserves_store_and_state(indexed_repo: Path):
+    repo = indexed_repo
+    root = repo / ".repowise"
+    before = {
+        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in root.rglob("*")
+        if p.is_file()
+    }
+    result = _defer(repo, "--refresh-git", "--dry-run")
+    assert result.exit_code == 0, result.output + result.stderr + repr(result.exception)
+    assert json.loads(result.stdout.splitlines()[-1])["outcome"] == "dry_run"
+    after = {
+        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in root.rglob("*")
+        if p.is_file()
+    }
+    assert after == before
+
+
+def test_git_refresh_full_upgrade_is_refused_before_writing(tmp_path: Path):
+    result = split_runner().invoke(
+        command.update_command, [str(tmp_path), "--refresh-git", "--full"]
+    )
+    assert result.exit_code != 0
+    assert "--refresh-git" in result.stderr
+    assert not (tmp_path / ".repowise").exists()
+
+
+def test_git_refresh_workspace_is_refused_before_writing(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(command, "_resolve_target", lambda opts: SimpleNamespace(is_workspace=True))
+    result = split_runner().invoke(
+        command.update_command,
+        [str(tmp_path), "--refresh-git", "--index-only", "--defer-docs", "--workspace"],
+    )
+    assert result.exit_code != 0
+    assert "--refresh-git supports one repo" in result.stderr
+    assert not (tmp_path / ".repowise").exists()
+
+
+@pytest.mark.parametrize("flags", [[], ["--index-only"], ["--defer-docs"]])
+def test_git_refresh_requires_deferred_index_mode_before_writing(
+    indexed_repo: Path, flags: list[str]
+):
+    root = indexed_repo / ".repowise"
+    before = {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    result = split_runner().invoke(
+        command.update_command,
+        [str(indexed_repo), "--no-workspace", "--refresh-git", *flags],
+    )
+    assert result.exit_code != 0
+    assert "--refresh-git requires --index-only --defer-docs" in result.stderr
+    after = {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    assert after == before

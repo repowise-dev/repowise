@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.workspace.contracts import (
     CONTRACTS_FILENAME,
     Contract,
@@ -17,11 +19,6 @@ from repowise.core.workspace.extractors.grpc import GrpcExtractor
 from repowise.core.workspace.extractors.http import (
     HttpExtractor,
     normalize_http_path,
-)
-from repowise.core.workspace.extractors.service_boundary import (
-    ServiceBoundary,
-    assign_service,
-    detect_service_boundaries,
 )
 from repowise.core.workspace.extractors.socket import SocketExtractor
 from repowise.core.workspace.matching import annotate_consumer_targets, match_contracts
@@ -72,6 +69,33 @@ class TestNormalizeHttpPath:
         assert normalize_http_path("/a*b") == "/a*b"
         assert normalize_http_path("/files/*") == "/files/{param}"
         assert normalize_http_path("/**") == "/**"
+
+    def test_express_param_inline_regex_is_not_path(self) -> None:
+        assert normalize_http_path(r"/users/:id(\d+)") == "/users/{param}"
+        assert normalize_http_path("/posts/:slug([a-z-]+)/comments") == "/posts/{param}/comments"
+        assert normalize_http_path("/files/:name((a|b)+)/raw") == "/files/{param}/raw"
+
+    def test_express_param_inline_regex_with_question_mark(self) -> None:
+        assert normalize_http_path(r"/api/items/:id(\d?)/edit") == "/api/items/{param}/edit"
+        assert normalize_http_path("/api/tags/:t((?:a|b))/list") == "/api/tags/{param}/list"
+
+    def test_param_constraint_with_braces_is_stripped_whole(self) -> None:
+        assert normalize_http_path(r"/archive/{year:\d{4}}") == "/archive/{param}"
+        assert normalize_http_path(r"/books/{id:regex(^\d{{3}}$)}/x") == "/books/{param}/x"
+
+    def test_express_5_optional_group_reads_as_its_parameter(self) -> None:
+        # Express 5 writes an optional segment as a brace group (`/users{/:id}`).
+        assert normalize_http_path("/users{/:id}") == "/users/{param}"
+        assert normalize_http_path("/posts{/:page}/comments") == "/posts/{param}/comments"
+        assert normalize_http_path("/files/:name{.:ext}") == "/files/{param}.{param}"
+        assert normalize_http_path("/assets{/*path}") == "/assets/{param}"
+
+    def test_relative_route_whose_first_segment_starts_with_http_gets_a_slash(self) -> None:
+        # Only an absolute URL keeps its form; a route named ``httpchecks`` is relative.
+        assert normalize_http_path("httpchecks/{id}") == "/httpchecks/{param}"
+        assert normalize_http_path("HttpLogs") == "/httplogs"
+        assert normalize_http_path("http://host/api") == "http://host/api"
+        assert normalize_http_path("https://host/api") == "https://host/api"
 
 
 # ---------------------------------------------------------------------------
@@ -216,6 +240,82 @@ class TestHttpExtractor:
         providers = [c for c in HttpExtractor().extract(tmp_path, "api") if c.role == "provider"]
         assert providers == []
 
+    def test_fastapi_api_route_one_contract_per_method(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "api.py", """
+            router = APIRouter(prefix="/auth")
+
+            @router.get("/logout")
+            def logout(): ...
+
+            @router.api_route("/login", methods=["GET", "POST"])
+            def login(): ...
+        """)
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"}
+        assert ids == {"http::GET::/auth/logout", "http::GET::/auth/login", "http::POST::/auth/login"}
+
+    def test_fastapi_api_route_without_methods_serves_get(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "api.py", """
+            @app.api_route("/health")
+            def health(): ...
+
+            @app.api_route("/ready", methods=None)
+            def ready(): ...
+        """)
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"}
+        assert ids == {"http::GET::/health", "http::GET::/ready"}
+
+    def test_fastapi_api_route_multi_line_call(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "api.py", """
+            router = APIRouter(prefix="/oauth")
+
+            @router.api_route(
+                "/consent",
+                name="consent",  # shown in the docs
+                dependencies=[Depends(get_user)],
+                methods=("GET", "post", "HEAD"),
+            )
+            def consent(): ...
+        """)
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"}
+        assert ids == {"http::GET::/oauth/consent", "http::POST::/oauth/consent"}
+
+    def test_fastapi_api_route_unreadable_methods_or_path_is_skipped(self, tmp_path: Path) -> None:
+        # Verbs or a path spelled elsewhere: skip the route rather than guess.
+        self._write_file(tmp_path, "api.py", """
+            VERBS = ["GET", "POST"]
+
+            @app.api_route("/a", methods=VERBS)
+            def a(): ...
+
+            @app.api_route("/b", methods=["GET", verb()])
+            def b(): ...
+
+            @app.api_route(PATH, methods=["GET"])
+            def c(): ...
+
+            @app.api_route("/d", **route_options)
+            def d(): ...
+
+            @cache.api_route("/e")
+            def e(): ...
+        """)
+        assert [c for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"] == []
+
+    def test_fastapi_api_route_on_a_mounted_router(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "app/main.py", """
+            from .auth import router
+            app = FastAPI()
+            app.include_router(router, prefix="/api")
+        """)
+        self._write_file(tmp_path, "app/auth.py", """
+            router = APIRouter(prefix="/auth")
+
+            @router.api_route(path="/login", methods={"POST"})
+            def login(): ...
+        """)
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "svc") if c.role == "provider"}
+        assert ids == {"http::POST::/api/auth/login"}
+
     def test_fastapi_cross_file_include_router_prefix(self, tmp_path: Path) -> None:
         # include_router(items_router, prefix="/api") in main.py mounts a router
         # defined in another file under that prefix.
@@ -233,6 +333,267 @@ class TestHttpExtractor:
         ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
         assert "http::GET::/api/items/{param}" in ids
 
+    def test_fastapi_mount_prefix_stays_on_the_mounted_module(self, tmp_path: Path) -> None:
+        # Both modules name their router `router`; only study_plan's mount has a
+        # prefix, so only its routes carry it.
+        self._write_file(tmp_path, "backend/app.py", """
+from fastapi import FastAPI
+from routers import roadmap
+app = FastAPI()
+app.include_router(roadmap.router)
+try:
+    from routers import study_plan
+    app.include_router(study_plan.router, prefix="/api/v1/study-plan")
+except ImportError:
+    pass
+""")
+        self._write_file(tmp_path, "backend/routers/__init__.py", "")
+        self._write_file(tmp_path, "backend/routers/study_plan.py", """
+router = APIRouter()
+
+@router.get("/plans")
+async def plans(): ...
+""")
+        self._write_file(tmp_path, "backend/routers/roadmap.py", """
+router = APIRouter(prefix="/api/roadmap")
+
+@router.post("/purchase")
+async def purchase(): ...
+""")
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
+        assert "http::GET::/api/v1/study-plan/plans" in ids
+        assert "http::POST::/api/roadmap/purchase" in ids
+        assert "http::POST::/api/v1/study-plan/api/roadmap/purchase" not in ids
+
+    def test_fastapi_mounted_sub_application_serves_under_its_path(self, tmp_path: Path) -> None:
+        # `app.mount("/v2", v2_app)` serves the sub-application's routes under
+        # /v2, in the same file and from another module; an inline ASGI app
+        # (StaticFiles) is not followed.
+        self._write_file(tmp_path, "app/main.py", """
+from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
+from app.v2 import app as v2_app
+app = FastAPI()
+admin = FastAPI()
+
+@admin.get("/stats")
+async def stats(): ...
+
+app.mount("/admin", admin)
+app.mount("/v2", v2_app)
+app.mount("/static", StaticFiles(directory="static"), name="static")
+""")
+        self._write_file(tmp_path, "app/v2.py", """
+from fastapi import FastAPI
+app = FastAPI()
+
+@app.get("/items")
+async def items(): ...
+""")
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
+        assert {"http::GET::/admin/stats", "http::GET::/v2/items"} <= ids
+        assert not ids & {"http::GET::/stats", "http::GET::/items"}
+
+    def test_fastapi_mount_on_an_imported_app_in_a_mount_only_file(self, tmp_path: Path) -> None:
+        # wire.py only mounts: it imports both apps and names none of the
+        # route tokens. `app=` comes before `path=`, and the parent app is
+        # itself mounted at /x, so the sub-app serves under /x/v3.
+        self._write_file(tmp_path, "app/main.py", """
+from fastapi import FastAPI
+from app.api import api
+app = FastAPI()
+app.mount("/x", api)
+""")
+        self._write_file(tmp_path, "app/api.py", """
+from fastapi import FastAPI
+api = FastAPI()
+""")
+        self._write_file(tmp_path, "app/wire.py", """
+from app.api import api
+from app.v3 import app as v3_app
+api.mount(app=v3_app, path="/v3")
+""")
+        self._write_file(tmp_path, "app/v3.py", """
+from fastapi import FastAPI
+app = FastAPI()
+
+@app.get("/things")
+async def things(): ...
+""")
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
+        assert "http::GET::/x/v3/things" in ids
+        assert not ids & {"http::GET::/things", "http::GET::/v3/things"}
+
+    def test_fastapi_sub_app_mounted_on_an_in_file_sub_app(self, tmp_path: Path) -> None:
+        # `admin` is a FastAPI() mounted at /admin in the same file, and
+        # `v2_app` is mounted on `admin`, so it serves under /admin/v2.
+        self._write_file(tmp_path, "app/main.py", """
+from fastapi import FastAPI
+from app.v2 import app as v2_app
+app = FastAPI()
+admin = FastAPI()
+app.mount("/admin", admin)
+admin.mount("/v2", v2_app)
+""")
+        self._write_file(tmp_path, "app/v2.py", """
+from fastapi import FastAPI
+app = FastAPI()
+
+@app.get("/items")
+async def items(): ...
+""")
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
+        assert "http::GET::/admin/v2/items" in ids
+        assert not ids & {"http::GET::/items", "http::GET::/v2/items"}
+
+    def test_fastapi_nested_router_prefixes_compose(self, tmp_path: Path) -> None:
+        # main mounts api_router at /api/v1; api_router (own prefix /x) mounts
+        # users.router at /users through a relative import.
+        self._write_file(tmp_path, "app/main.py", """
+from fastapi import FastAPI
+from app.api.api import api_router
+app = FastAPI()
+app.include_router(api_router, prefix="/api/v1")
+""")
+        self._write_file(tmp_path, "app/api/api.py", """
+from fastapi import APIRouter
+from .endpoints import users
+api_router = APIRouter(prefix="/x")
+api_router.include_router(users.router, prefix="/users")
+""")
+        self._write_file(tmp_path, "app/api/endpoints/users.py", """
+router = APIRouter()
+
+@router.get("/{user_id}")
+async def get_user(user_id: int): ...
+""")
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
+        assert "http::GET::/api/v1/x/users/{param}" in ids
+
+    def test_fastapi_mount_follows_a_package_reexport(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "app/main.py", """
+from fastapi import FastAPI
+from app.users import router as users_router
+app = FastAPI()
+app.include_router(users_router, prefix="/users")
+""")
+        self._write_file(tmp_path, "app/users/__init__.py", "from .routes import router\n")
+        self._write_file(tmp_path, "app/users/routes.py", """
+router = APIRouter()
+
+@router.get("/me")
+async def me(): ...
+""")
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
+        assert "http::GET::/users/me" in ids
+
+    def test_fastapi_router_built_from_a_repo_subclass_keeps_its_prefix(self, tmp_path: Path) -> None:
+        # mealie: UserAPIRouter(APIRouter) hands `prefix` on; the router of a
+        # class-based controller is mounted at a prefix the parent module binds.
+        self._write_file(tmp_path, "app/routers.py", """
+from fastapi import APIRouter, Depends
+
+
+class UserAPIRouter(APIRouter):
+    def __init__(self, tags=None, prefix: str = "", **kwargs):
+        super().__init__(tags=tags, prefix=prefix, dependencies=[Depends(user)], **kwargs)
+
+
+class FixedRouter(APIRouter):
+    def __init__(self, **kwargs):
+        super().__init__(prefix="/fixed", **kwargs)
+
+
+class V1Router(APIRouter):
+    def __init__(self, prefix: str = "/v1", **kwargs):
+        super().__init__(prefix=prefix, **kwargs)
+""")
+        self._write_file(tmp_path, "app/recipes.py", """
+from app.routers import FixedRouter, UserAPIRouter, V1Router
+from fastapi_utils.inferring_router import InferringRouter
+
+router = UserAPIRouter(route_class=Crud, prefix="/recipes")
+fixed = FixedRouter(prefix="/ignored")
+v1 = V1Router()
+positional = UserAPIRouter("/pos")
+inferring = InferringRouter(prefix="/inferred")
+
+
+@controller(router)
+class RecipeController:
+    @router.get("/{slug}")
+    def get_one(self, slug: str): ...
+
+    @fixed.get("/x")
+    def fixed_x(self): ...
+
+    @v1.get("/v")
+    def v1_v(self): ...
+
+    @positional.get("/p")
+    def pos_p(self): ...
+
+    @inferring.get("/y")
+    def inferred_y(self): ...
+""")
+        self._write_file(tmp_path, "app/main.py", """
+from fastapi import FastAPI
+from app import recipes
+
+prefix = "/api"
+app = FastAPI()
+app.include_router(recipes.router, prefix=prefix)
+""")
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
+        assert "http::GET::/api/recipes/{param}" in ids
+        assert "http::GET::/inferred/y" in ids
+        # A subclass that sets its own prefix, one whose prefix defaults to
+        # another, and a positional argument are not read as ours passed on.
+        assert not any(i.endswith(("/x", "/v", "/p")) for i in ids)
+
+    def test_fastapi_router_mounted_at_two_prefixes_keeps_its_path(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "main.py", """
+from fastapi import FastAPI
+import items
+app = FastAPI()
+app.include_router(items.router, prefix="/v1")
+app.include_router(items.router, prefix="/v2")
+""")
+        self._write_file(tmp_path, "items.py", """
+router = APIRouter()
+
+@router.get("/items")
+async def items(): ...
+""")
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
+        assert "http::GET::/items" in ids
+
+    def test_fastapi_a_nested_import_does_not_override_the_module_one(self, tmp_path: Path) -> None:
+        # The helper's local `users` is another module; the mount at module
+        # level is still users.py's router.
+        self._write_file(tmp_path, "main.py", """
+from fastapi import FastAPI
+try:
+    import users
+except ImportError:
+    from legacy import users
+app = FastAPI()
+app.include_router(users.router, prefix="/users")
+
+def legacy():
+    from legacy import users
+    return users
+""")
+        self._write_file(tmp_path, "users.py", """
+router = APIRouter()
+
+@router.get("/me")
+async def me(): ...
+""")
+        self._write_file(tmp_path, "legacy/users.py", "router = APIRouter()\\n")
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
+        assert "http::GET::/users/me" in ids
+
     def test_express_cross_file_app_use_prefix(self, tmp_path: Path) -> None:
         # app.use('/api/users', userRouter) mounts a uniquely-named router.
         self._write_file(tmp_path, "src/app.js", """
@@ -245,6 +606,108 @@ class TestHttpExtractor:
         """)
         ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
         assert "http::GET::/api/users/{param}" in ids
+
+    def test_express_mount_follows_the_import_not_the_name(self, tmp_path: Path) -> None:
+        # Each module names its router `router`, and the mounting file names it
+        # something else: the prefix is the module's, found through the import.
+        self._write_file(tmp_path, "src/server.js", """
+            const express = require('express');
+            const app = express();
+            const usersRouter = require('./routes/users');
+            const ordersRouter = require('./routes/orders');
+            app.use('/api/users', usersRouter);
+            app.use('/api/orders', ordersRouter);
+        """)
+        for name, route in (("users", "/:id"), ("orders", "/")):
+            self._write_file(tmp_path, f"src/routes/{name}.js", f"""
+                const router = require('express').Router();
+                router.get('{route}', handler);
+                module.exports = router;
+            """)
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
+        assert ids == {"http::GET::/api/users/{param}", "http::GET::/api/orders"}
+
+    def test_express_mount_reaches_only_the_module_it_mounts(self, tmp_path: Path) -> None:
+        # `router` mounted in one file is not every module's `router`.
+        self._write_file(tmp_path, "src/server.ts", """
+            import express from 'express';
+            import router from './routes/users';
+            const app = express();
+            app.use('/api', router);
+        """)
+        self._write_file(tmp_path, "src/routes/users.ts", """
+            import { Router } from 'express';
+            const router = Router();
+            router.get('/users', handler);
+            export default router;
+        """)
+        self._write_file(tmp_path, "src/admin.ts", """
+            import { Router } from 'express';
+            const router = Router();
+            router.get('/admin/stats', handler);
+            export default router;
+        """)
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
+        assert ids == {"http::GET::/api/users", "http::GET::/admin/stats"}
+
+    def test_express_mount_through_a_namespace_or_named_import(self, tmp_path: Path) -> None:
+        # `import * as` reads a member of the whole module; a named import finds
+        # a router the module also exports as its default.
+        self._write_file(tmp_path, "src/server.ts", """
+            import * as users from './users';
+            import { router as orders } from './orders';
+            const app = express();
+            app.use('/api/users', users.router);
+            app.use('/api/orders', orders);
+        """)
+        self._write_file(tmp_path, "src/users.ts", """
+            export const router = Router();
+            router.get('/me', handler);
+        """)
+        self._write_file(tmp_path, "src/orders.ts", """
+            export const router = Router();
+            router.get('/recent', handler);
+            export default router;
+        """)
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
+        assert ids == {"http::GET::/api/users/me", "http::GET::/api/orders/recent"}
+
+    def test_express_nested_module_mounts_compose(self, tmp_path: Path) -> None:
+        # A router module mounting another, a named export read as a member, an
+        # in-file child router, and an inline require.
+        self._write_file(tmp_path, "src/server.js", """
+            const app = require('express')();
+            const routes = require('./routes');
+            app.use('/api', routes);
+            app.use('/health', require('./health'));
+        """)
+        self._write_file(tmp_path, "src/routes/index.js", """
+            const { Router } = require('express');
+            const router = Router();
+            const users = require('./users');
+            const v2 = Router();
+            v2.get('/ping', handler);
+            router.use('/v2', v2);
+            router.use('/users', users.router);
+            module.exports = router;
+        """)
+        self._write_file(tmp_path, "src/routes/users.js", """
+            const { Router } = require('express');
+            const router = Router();
+            router.get('/:id', handler);
+            module.exports = { router };
+        """)
+        self._write_file(tmp_path, "src/health.js", """
+            const router = require('express').Router();
+            router.get('/', handler);
+            module.exports = router;
+        """)
+        ids = {c.contract_id for c in HttpExtractor().extract(tmp_path, "backend") if c.role == "provider"}
+        assert ids == {
+            "http::GET::/api/users/{param}",
+            "http::GET::/api/v2/ping",
+            "http::GET::/health",
+        }
 
     def test_go_route_group_nested(self, tmp_path: Path) -> None:
         # Nested groups compose: v1 := api.Group("/v1") under api := r.Group("/api").
@@ -375,6 +838,22 @@ class TestHttpExtractor:
         providers = [c for c in contracts if c.role == "provider"]
         assert len(providers) == 1
         assert providers[0].contract_id == "http::GET::/systems/nearby"
+
+    @pytest.mark.parametrize(
+        ("source", "framework"),
+        [
+            ('use actix_web::get;\n#[get("/x")]', "actix"),
+            ('use rocket::State;\n#[get("/x")]', "rocket"),
+            ('#[rocket::get("/x", data = "<form>")]', "rocket"),
+            ('// not rocket\n#[get("/x")]', "rust-attr"),
+        ],
+    )
+    def test_a_rust_route_macro_is_named_by_its_crate(
+        self, tmp_path: Path, source: str, framework: str
+    ) -> None:
+        self._write_file(tmp_path, "src/handlers.rs", source + "\nasync fn x() {}\n")
+        (route,) = HttpExtractor().extract(tmp_path, "rust-svc")
+        assert (route.contract_id, route.meta["framework"]) == ("http::GET::/x", framework)
 
     def test_rust_reqwest_literal_consumer(self, tmp_path: Path) -> None:
         self._write_file(tmp_path, "src/client.rs", """
@@ -627,6 +1106,8 @@ class TestGrpcExtractor:
 
     def test_go_consumer(self, tmp_path: Path) -> None:
         self._write_file(tmp_path, "client.go", """
+            import pb "example.com/shop/genproto"
+
             client := pb.NewPaymentClient(conn)
         """)
         contracts = GrpcExtractor().extract(tmp_path, "gateway")
@@ -715,80 +1196,6 @@ class TestGrpcExtractor:
         contracts = GrpcExtractor().extract(tmp_path, "game")
         consumers = [c for c in contracts if c.role == "consumer"]
         assert consumers == []
-
-
-# ---------------------------------------------------------------------------
-# ServiceBoundary
-# ---------------------------------------------------------------------------
-
-
-class TestServiceBoundary:
-    def test_detects_boundary(self, tmp_path: Path) -> None:
-        svc = tmp_path / "services" / "auth"
-        svc.mkdir(parents=True)
-        (svc / "package.json").write_text("{}")
-        (svc / "handler.ts").write_text("export function login() {}")
-
-        boundaries = detect_service_boundaries(tmp_path)
-        assert len(boundaries) == 1
-        assert boundaries[0].service_path == "services/auth"
-        assert boundaries[0].confidence == 0.75
-
-    def test_root_excluded(self, tmp_path: Path) -> None:
-        (tmp_path / "package.json").write_text("{}")
-        (tmp_path / "app.ts").write_text("console.log('hi')")
-
-        boundaries = detect_service_boundaries(tmp_path)
-        assert len(boundaries) == 0
-
-    def test_confidence_scoring(self, tmp_path: Path) -> None:
-        svc = tmp_path / "svc"
-        svc.mkdir()
-        (svc / "package.json").write_text("{}")
-        (svc / "Dockerfile").write_text("FROM node")
-        (svc / "go.mod").write_text("module svc")
-        (svc / "main.go").write_text("package main")
-
-        boundaries = detect_service_boundaries(tmp_path)
-        assert len(boundaries) == 1
-        assert boundaries[0].confidence == 1.0
-
-    def test_two_marker_confidence(self, tmp_path: Path) -> None:
-        svc = tmp_path / "svc"
-        svc.mkdir()
-        (svc / "package.json").write_text("{}")
-        (svc / "Dockerfile").write_text("FROM node")
-        (svc / "index.ts").write_text("export default {}")
-
-        boundaries = detect_service_boundaries(tmp_path)
-        assert len(boundaries) == 1
-        assert boundaries[0].confidence == 0.9
-
-    def test_nested_services(self, tmp_path: Path) -> None:
-        for name in ("auth", "billing"):
-            svc = tmp_path / "services" / name
-            svc.mkdir(parents=True)
-            (svc / "package.json").write_text("{}")
-            (svc / "index.ts").write_text("export {}")
-
-        boundaries = detect_service_boundaries(tmp_path)
-        assert len(boundaries) == 2
-        paths = {b.service_path for b in boundaries}
-        assert "services/auth" in paths
-        assert "services/billing" in paths
-
-    def test_assign_service_longest_prefix(self) -> None:
-        boundaries = [
-            ServiceBoundary(service_path="services", service_name="services"),
-            ServiceBoundary(service_path="services/auth", service_name="auth"),
-        ]
-        assert assign_service("services/auth/handler.ts", boundaries) == "services/auth"
-
-    def test_assign_service_root_file(self) -> None:
-        boundaries = [
-            ServiceBoundary(service_path="services/auth", service_name="auth"),
-        ]
-        assert assign_service("README.md", boundaries) is None
 
 
 # ---------------------------------------------------------------------------
@@ -1352,3 +1759,141 @@ class TestContractStorePersistence:
         assert loaded is not None
         assert loaded.contracts == []
         assert loaded.contract_links == []
+
+
+# ---------------------------------------------------------------------------
+# Param-segment matching (a concrete value where the route declares a parameter)
+# ---------------------------------------------------------------------------
+
+
+class TestParamSegmentMatching:
+    def _c(self, **kwargs) -> Contract:
+        defaults = {
+            "repo": "a",
+            "contract_id": "http::GET::/api",
+            "contract_type": "http",
+            "role": "provider",
+            "file_path": "f.py",
+            "symbol_name": "handler",
+            "confidence": 0.85,
+            "service": None,
+            "meta": {},
+        }
+        defaults.update(kwargs)
+        return Contract(**defaults)
+
+    def _provider(self, path: str, repo: str = "render") -> Contract:
+        return self._c(repo=repo, role="provider", contract_id=f"http::GET::{path}")
+
+    def _consumer(self, path: str, **meta) -> Contract:
+        return self._c(
+            repo="web",
+            role="consumer",
+            contract_id=f"http::GET::{path}",
+            file_path="client.py",
+            confidence=0.75,
+            meta=meta,
+        )
+
+    def test_concrete_segment_links_to_param_route(self) -> None:
+        [link] = match_contracts(
+            [self._provider("/api/render/{param}"), self._consumer("/api/render/1")]
+        )
+        assert link.strategy == LinkStrategy.PARAM_SEGMENT
+        assert link.match_type == "candidate"
+        assert link.provider_repo == "render"
+        assert link.contract_id == "http::GET::/api/render/{param}"
+        assert link.consumer_contract_id == "http::GET::/api/render/1"
+        assert link.confidence < 0.75
+
+    def test_a_declared_literal_route_wins_over_the_param_route(self) -> None:
+        links = match_contracts(
+            [
+                self._provider("/api/users/{param}"),
+                self._provider("/api/users/me", repo="render"),
+                self._consumer("/api/users/me"),
+            ]
+        )
+        assert [(lk.strategy, lk.contract_id) for lk in links] == [
+            (LinkStrategy.EXACT_ID, "http::GET::/api/users/me")
+        ]
+
+    def test_the_most_literal_param_route_stands(self) -> None:
+        links = match_contracts(
+            [
+                self._provider("/api/orders/{param}/items"),
+                self._provider("/api/orders/{param}/{param}"),
+                self._consumer("/api/orders/7/items"),
+            ]
+        )
+        assert [lk.contract_id for lk in links] == ["http::GET::/api/orders/{param}/items"]
+
+    def test_different_segment_counts_do_not_link(self) -> None:
+        assert (
+            match_contracts(
+                [self._provider("/api/render/{param}"), self._consumer("/api/render/1/extra")]
+            )
+            == []
+        )
+        assert (
+            match_contracts([self._provider("/api/render/{param}"), self._consumer("/api/render")])
+            == []
+        )
+
+    def test_a_differing_literal_segment_does_not_link(self) -> None:
+        assert (
+            match_contracts([self._provider("/api/render/{param}"), self._consumer("/api/other/1")])
+            == []
+        )
+
+    def test_two_repos_serving_the_route_refuse(self) -> None:
+        consumer = self._consumer("/api/render/1")
+        links = match_contracts(
+            [
+                self._provider("/api/render/{param}", repo="render"),
+                self._provider("/api/render/{param}", repo="render2"),
+                consumer,
+            ]
+        )
+        assert links == []
+        assert consumer.meta.get(AMBIGUOUS_PROVIDER) is True
+
+    def test_a_catch_all_route_is_never_a_target(self) -> None:
+        for path in ("/{param}", "/api/{param}", "/api/v1/{param}", "/{param}/status"):
+            assert (
+                match_contracts(
+                    [self._provider(path), self._consumer(path.replace("{param}", "x"))]
+                )
+                == []
+            ), path
+
+    def test_a_generic_call_path_is_still_held_back(self) -> None:
+        assert (
+            match_contracts([self._provider("/health/{param}"), self._consumer("/health/1")]) == []
+        )
+
+    def test_static_assets_do_not_link(self) -> None:
+        assert (
+            match_contracts([self._provider("/static/{param}"), self._consumer("/static/app.js")])
+            == []
+        )
+
+    def test_method_must_fit(self) -> None:
+        post = self._c(
+            repo="render", role="provider", contract_id="http::POST::/api/render/{param}"
+        )
+        assert match_contracts([post, self._consumer("/api/render/1")]) == []
+
+    def test_a_param_in_the_call_does_not_meet_a_literal_in_the_route(self) -> None:
+        assert (
+            match_contracts(
+                [self._provider("/api/render/latest"), self._consumer("/api/render/{param}")]
+            )
+            == []
+        )
+
+    def test_same_repo_is_not_linked(self) -> None:
+        consumer = self._c(
+            repo="render", role="consumer", contract_id="http::GET::/api/render/1", file_path="c.py"
+        )
+        assert match_contracts([self._provider("/api/render/{param}"), consumer]) == []

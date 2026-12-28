@@ -7,6 +7,7 @@ import { formatLOC, truncatePath } from "../lib/format";
 import { FilePath } from "../shared/file-path";
 import { SYMBOL_FIX_TITLE } from "../git/fix-history-badge";
 import { FileSection, Fig } from "./file-section";
+import { FileSourceCode } from "./file-source-code";
 
 interface FileOverviewTabProps {
   data: FileDetailResponse;
@@ -16,6 +17,13 @@ interface FileOverviewTabProps {
   fileHref: (path: string) => string;
   /** Router link; defaults to `<a>` so the package stays framework-neutral. */
   LinkComponent?: ElementType | undefined;
+  /**
+   * Shiki HTML of the file with `data-line` on every `.line`, supplied by the
+   * host only for a `?line=N` deep link. Renders the Source section first.
+   */
+  sourceCodeHtml?: string | undefined;
+  /** The deep-linked line to scroll to and mark inside `sourceCodeHtml`. */
+  highlightLine?: number | undefined;
 }
 
 /**
@@ -33,8 +41,20 @@ export function FileOverviewTab({
   symbolHref,
   fileHref,
   LinkComponent = "a",
+  sourceCodeHtml,
+  highlightLine,
 }: FileOverviewTabProps) {
   const A = LinkComponent;
+  // A deep link to a line lands here: the source goes first, scrolled to it.
+  const source = sourceCodeHtml ? (
+    <FileSection first title="Source">
+      <FileSourceCode
+        html={sourceCodeHtml}
+        filePath={data.file_path}
+        highlightLine={highlightLine}
+      />
+    </FileSection>
+  ) : null;
   const deadLines = data.dead_code.reduce((s, f) => s + (f.lines ?? 0), 0);
   // Keyed on the row's own symbol_id, not a rebuilt `${path}::${name}`: some
   // extractors mint ids from the qualified name, and those would never match.
@@ -43,14 +63,14 @@ export function FileOverviewTab({
   // Attribution marks every symbol overlapping a fix's hunks, so one commit
   // that fixed a bug and reformatted the file lands on all of them. A map
   // covering most of the file says nothing about *which* symbol is the
-  // problem, and painting every chip red is noise, so the markers stand down
+  // problem, and marking every row is noise, so the markers stand down
   // and the file-level count on the History tab carries it instead.
   const perSymbolSignal =
     fixedCount > 0 && data.symbols.length > 0 && fixedCount * 2 <= data.symbols.length;
   const fixesIn = (symbolId: string) =>
     perSymbolSignal ? (rawFixCounts[symbolId] ?? 0) : 0;
 
-  // Two full sorts of every symbol in the file to pick eight chips. Left
+  // Two full sorts of every symbol in the file to pick eight rows. Left
   // unmemoized deliberately: `useMemo` would make this a client component, and
   // this is one of the six tab bodies that are pure and hookless — which is
   // what lets the hydration boundary sit at `file-health-tab` alone. Only the
@@ -81,6 +101,7 @@ export function FileOverviewTab({
     !!data.graph && (data.graph.dependents.length > 0 || data.graph.dependencies.length > 0);
 
   if (keySymbols.length === 0 && !hasNeighbors && data.dead_code.length === 0) {
+    if (source) return source;
     return (
       <EmptyState
         titleAs="h2"
@@ -93,9 +114,10 @@ export function FileOverviewTab({
 
   return (
     <div>
+      {source}
       {keySymbols.length > 0 && (
         <FileSection
-          first
+          first={!source}
           title="Key symbols"
           description={
             <>
@@ -116,43 +138,42 @@ export function FileOverviewTab({
             </>
           }
         >
-          <div className="flex flex-wrap gap-1.5">
+          <ul className="divide-y divide-[var(--color-border-default)] border-y border-[var(--color-border-default)]">
             {keySymbols.map((s) => {
               const fixes = fixesIn(s.symbol_id);
               return (
-                <A
-                  key={s.symbol_id}
-                  href={symbolHref(s.symbol_id)}
-                  className="inline-flex items-center gap-1.5 rounded border border-[var(--color-border-default)] px-2 py-1 font-mono text-xs text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-accent-primary)] hover:text-[var(--color-accent-primary)]"
-                >
-                  {s.name}
-                  <span className="text-[10px] text-[var(--color-text-tertiary)]">{s.kind}</span>
-                  {fixes > 0 && (
-                    <span
-                      className="tabular-nums text-[10px] text-[var(--color-error)]"
-                      title={SYMBOL_FIX_TITLE}
-                    >
-                      {fixes} {fixes === 1 ? "fix" : "fixes"}
+                <li key={s.symbol_id}>
+                  <A
+                    href={symbolHref(s.symbol_id)}
+                    className="group flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-2.5 text-xs text-[var(--color-text-tertiary)]"
+                  >
+                    <span className="min-w-0 font-mono text-[var(--color-text-primary)] underline-offset-[3px] [overflow-wrap:anywhere] group-hover:underline">
+                      {s.name}
                     </span>
-                  )}
-                </A>
+                    <span>{s.kind}</span>
+                    {fixes > 0 && (
+                      <span className="tabular-nums" title={SYMBOL_FIX_TITLE}>
+                        {fixes} {fixes === 1 ? "fix" : "fixes"}
+                      </span>
+                    )}
+                  </A>
+                </li>
               );
             })}
-          </div>
+          </ul>
         </FileSection>
       )}
 
       {data.graph && hasNeighbors && (
         <FileSection
-          first={keySymbols.length === 0}
+          first={!source && keySymbols.length === 0}
           title="Nearest neighbours"
           description={
             <>
               <Fig>{data.graph.in_degree}</Fig>{" "}
-              {data.graph.in_degree === 1 ? "file imports" : "files import"} this one and it
-              imports <Fig>{data.graph.out_degree}</Fig>. Five of each are below, and the
-              Dependencies tab widens that to twenty — the aggregate ranks and cuts the edge
-              list server-side, so neither view is the whole graph. The dependency canvas is.
+              {data.graph.in_degree === 1 ? "file depends" : "files depend"} on this one and it
+              depends on <Fig>{data.graph.out_degree}</Fig>. Up to five of each are below; the
+              Dependencies tab lists up to twenty.
             </>
           }
         >
@@ -177,7 +198,7 @@ export function FileOverviewTab({
 
       {data.dead_code.length > 0 && (
         <FileSection
-          first={keySymbols.length === 0 && !hasNeighbors}
+          first={!source && keySymbols.length === 0 && !hasNeighbors}
           title="Unreachable"
           description={
             <>
@@ -259,7 +280,7 @@ function NeighborColumn({
             <li key={id} className="min-w-0">
               <A
                 href={symbol ? symbolHref(id) : fileHref(id)}
-                className="flex min-w-0 font-mono text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)]"
+                className="flex min-w-0 font-mono text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
                 title={symbol ? id : undefined}
               >
                 {symbol ? <span className="truncate">{truncatePath(id, 40)}</span> : <FilePath path={id} fold />}

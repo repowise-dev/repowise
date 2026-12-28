@@ -8,6 +8,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel
 
+from repowise.core.ingestion.resolution_basis import is_guess
+from repowise.core.ingestion.symbol_identity import file_of_symbol
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from repowise.core.persistence.models import GraphEdge, GraphNode
 
@@ -31,6 +34,8 @@ class CallerCalleeEntry(BaseModel):
     confidence: float
     # None on an index built before origins were stamped.
     resolution_origin: str | None = None
+    # Matched by name alone (``resolution_basis.is_guess``): a page marks it.
+    guess: bool = False
 
     @classmethod
     def from_edge(
@@ -65,11 +70,12 @@ class CallerCalleeEntry(BaseModel):
             kind=other.kind if other and other.kind else "unknown",
             file=other.file_path
             if other and other.file_path
-            else (other_id.split("::")[0] if "::" in other_id else other_id),
+            else file_of_symbol(other_id),
             start_line=other.start_line if other else None,
             edge_type=edge.edge_type,
             confidence=round(edge.confidence or 0.0, 3),
             resolution_origin=edge.resolution_origin,
+            guess=is_guess(edge.resolution_origin, edge.source_node_id),
         )
 
 
@@ -92,6 +98,7 @@ SYMBOL_RELATION_GROUPS: dict[str, frozenset[str]] = {
     "heritage": frozenset({"extends", "implements", "method_implements", "dispatches_to"}),
     "wiring": frozenset({"framework_binds"}),
     "reference": frozenset({"references"}),
+    "job": frozenset({"starts_job"}),
 }
 
 #: Reverse index, so a fetched edge can name its own group without a scan.

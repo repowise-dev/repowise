@@ -246,8 +246,9 @@ def test_a_plugin_cannot_take_a_builtin_name_even_after_help(monkeypatch, make_m
 
 def test_dotenv_never_sets_plugin_or_seam_selection(tmp_path, monkeypatch, capsys):
     from repowise.cli.ui import env_persistence
+    from repowise.core import repo_env
 
-    monkeypatch.setattr(env_persistence, "_warned_plugin_keys", False)
+    monkeypatch.setattr(repo_env, "_warned_plugin_keys", False)
     monkeypatch.delenv("REPOWISE_SEAM_AUTHENTICATOR", raising=False)
     (tmp_path / ".repowise").mkdir()
     (tmp_path / ".repowise" / ".env").write_text(
@@ -287,8 +288,13 @@ def test_plugins_command_json_and_table(monkeypatch, make_module):
     table = CliRunner().invoke(plugins_command, [])
     assert table.exit_code == 0, table.output
     assert "loaded" in table.output and "failed" in table.output
-    assert "seam demo: acme" in table.output
+    assert "seam demo" not in table.output and "registered:" not in table.output
+    assert "repowise plugins --seams" in table.output
     assert f"plugin API version {plugins.PLUGIN_API_VERSION}" in table.output
+
+    full = CliRunner().invoke(plugins_command, ["--seams"])
+    assert full.exit_code == 0, full.output
+    assert "seam demo: acme" in full.output and "registered: demo:acme" in full.output
 
 
 def test_plugins_command_with_nothing_installed():
@@ -517,3 +523,42 @@ def test_plugins_command_imports_every_seam_defined_in_packages(plugins_json):
     assert "report-section" in defined
     missing = defined - set(plugins_json["seams"])
     assert not missing, f"add the modules defining {sorted(missing)} to BUILTIN_SEAM_MODULES"
+
+
+def test_every_seam_has_a_contract_check(plugins_json):
+    from repowise.core.plugin_testing import CONTRACTS
+
+    missing = set(plugins_json["seams"]) - set(CONTRACTS)
+    assert not missing, f"add {sorted(missing)} to repowise.core.plugin_testing.CONTRACTS"
+    assert not set(CONTRACTS) - set(plugins_json["seams"])
+
+
+def test_plugins_listing_names_a_catalog_source_once(monkeypatch):
+    from repowise.cli.commands import plugins_cmd
+
+    step = "repowise config set-secret REPOWISE_PLUGIN_FORGE_TOKEN"
+    source = {"source": "forge", "seam": "issue-source", "next_command": step, "last_sync": None}
+    available = {
+        "id": "forge",
+        "title": "GitHub or GitLab issues",
+        "unlocks": "A commit linked to a bug issue counts as a fix.",
+        "state": "needs_settings",
+        "signal": None,
+        "next_command": step,
+    }
+    report = {
+        "api_version": 1,
+        "plugins": [],
+        "sources": [source, {**source, "source": "custom", "next_command": "x"}],
+        "available": [available],
+        "seams": {"demo": {"default": "a", "implementations": ["a"]}},
+        "document_extractors": {},
+    }
+    monkeypatch.setattr(plugins_cmd, "plugins_report", lambda: report)
+    out = CliRunner().invoke(plugins_cmd.plugins_command, []).output
+    assert out.count(step) == 1 and "source forge" not in out
+    assert "source custom" in out  # not in the catalog: its own line
+    # Once it has synced, its line says how the sync ended.
+    source["last_sync"] = {"state": "refused", "at": "2026-12-09"}
+    out = CliRunner().invoke(plugins_cmd.plugins_command, []).output
+    assert "source forge (issue-source): last sync refused" in out

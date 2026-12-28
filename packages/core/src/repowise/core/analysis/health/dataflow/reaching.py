@@ -199,11 +199,15 @@ def _observe(local: list[Definition], entering: Iterable[int], line: int) -> lis
     block; plus any same-block definition at *line* itself, since lines alone
     cannot order a write and a read sharing one. A may-def
     (``Definition.may``) is observed and looked past: the read also sees what
-    came before it, back to the latest line holding a certain write. Over-marking
-    is the safe side for every consumer."""
+    came before it, back to the latest line holding a certain write. A
+    definition whose statement runs on to the read's line or past it
+    (``Definition.through_line``) does not come before it: the read is in
+    that statement's own right-hand side. Over-marking is the safe side for
+    every consumer."""
     seen: list[int] = []
     settled_at: int | None = None
-    for d in sorted((d for d in local if d.line < line), key=lambda d: -d.line):
+    before = (d for d in local if d.line < line and (d.through_line or 0) < line)
+    for d in sorted(before, key=lambda d: -d.line):
         if settled_at is not None and d.line != settled_at:
             break
         seen.append(d.index)

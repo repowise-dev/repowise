@@ -88,9 +88,7 @@ async def test_tree_unfolds_depth_levels_below_the_root(app, client):
     assert [n["path"] for n in one["nodes"]] == ["docs", "src"]
     two = (await client.get(f"/api/repos/{repo_id}/areas/tree", params={"depth": 2})).json()
     assert [n["path"] for n in two["nodes"]] == ["docs", "src", "src/core", "src/ui"]
-    scoped = (
-        await client.get(f"/api/repos/{repo_id}/areas/tree", params={"root": "src/"})
-    ).json()
+    scoped = (await client.get(f"/api/repos/{repo_id}/areas/tree", params={"root": "src/"})).json()
     assert scoped["root"]["path"] == "src"
     core = next(n for n in scoped["nodes"] if n["path"] == "src/core")
     assert core["health"] == 6.0
@@ -181,7 +179,9 @@ async def _seed_origins(app, client: AsyncClient) -> str:
 
 async def test_hold_map_leaves_the_held_origins_out_of_every_figure(app, client):
     repo_id = await _seed_origins(app, client)
-    tree = (await client.get(f"/api/repos/{repo_id}/areas/tree", params={"hold": "map", "depth": 2})).json()
+    tree = (
+        await client.get(f"/api/repos/{repo_id}/areas/tree", params={"hold": "map", "depth": 2})
+    ).json()
     root = tree["root"]
     # Only the two production files: (4*100 + 8*300) / 400 = 7.0.
     assert root["file_count"] == 2
@@ -190,9 +190,52 @@ async def test_hold_map_leaves_the_held_origins_out_of_every_figure(app, client)
     assert "tests" not in {n["path"] for n in tree["nodes"]}
     held = tree["held"]
     assert held["excluded"] == sorted(held["default"])
-    assert held["counts"]["test"] == 1 and held["counts"]["build"] == 1 and held["counts"]["generated"] == 1
+    assert (
+        held["counts"]["test"] == 1
+        and held["counts"]["build"] == 1
+        and held["counts"]["generated"] == 1
+    )
     feed = (await client.get(f"/api/repos/{repo_id}/health/map", params={"hold": "map"})).json()
     assert {f["file_path"] for f in feed["files"]} == {"src/a.py", "src/b.py"}
+
+
+async def test_the_area_map_loads_no_more_files_than_its_areas_hold(app, client):
+    """A file health has no dialect for has lines but no score: the area rollups
+    leave it out, so the files the map loads for an area leave it out too, and
+    "N of M files loaded" never reads N > M."""
+    repo_id = (await create_test_repo(client))["id"]
+    rows = [
+        {**_metric("src/a.py", 4.0, 100), "code_origin": "production"},
+        {**_metric("docker/Dockerfile", 0.0, 30), "score": None, "code_origin": "production"},
+    ]
+    async with app.state.session_factory() as session:
+        await crud.save_health_metrics(session, repo_id, rows)
+        await session.commit()
+    tree = (await client.get(f"/api/repos/{repo_id}/areas/tree", params={"hold": "map"})).json()
+    feed = (
+        await client.get(f"/api/repos/{repo_id}/health/map", params={"hold": "map", "cap": 8000})
+    ).json()
+    assert tree["root"]["file_count"] == 1
+    assert [f["file_path"] for f in feed["files"]] == ["src/a.py"]
+    assert len(feed["files"]) <= tree["root"]["file_count"]
+
+
+async def test_a_held_toggle_counts_only_files_it_can_draw(app, client):
+    """An unscored build file is never loaded, so the toggle does not count it."""
+    repo_id = (await create_test_repo(client))["id"]
+    rows = [
+        {**_metric("src/a.py", 4.0, 100), "code_origin": "production"},
+        {**_metric("setup.py", 2.0, 40), "code_origin": "build"},
+        {**_metric("docker/Dockerfile", 0.0, 30), "score": None, "code_origin": "build"},
+    ]
+    async with app.state.session_factory() as session:
+        await crud.save_health_metrics(session, repo_id, rows)
+        await session.commit()
+    tree = (await client.get(f"/api/repos/{repo_id}/areas/tree", params={"hold": "map"})).json()
+    assert tree["held"]["counts"]["build"] == 1
+    params = {"hold": "map", "include": "build", "cap": 8000}
+    feed = (await client.get(f"/api/repos/{repo_id}/health/map", params=params)).json()
+    assert len(feed["files"]) - 1 == tree["held"]["counts"]["build"]
 
 
 async def test_include_brings_one_held_origin_back(app, client):
@@ -205,12 +248,43 @@ async def test_include_brings_one_held_origin_back(app, client):
     assert detail["area"]["file_count"] == 1
 
 
+async def test_area_hotspot_count_follows_the_readers_held_scope(app, client):
+    repo_id = await _seed_origins(app, client)
+    paths = ("src/a.py", "tests/test_a.py", "src/gen_pb2.py")
+    async with app.state.session_factory() as session:
+        for path in paths:
+            await crud.upsert_git_metadata(
+                session,
+                repository_id=repo_id,
+                file_path=path,
+                primary_owner_name="Alice",
+                primary_owner_email="alice@example.com",
+                is_hotspot=True,
+                bus_factor=1,
+            )
+        await session.commit()
+
+    whole = (await client.get(f"/api/repos/{repo_id}/areas/tree")).json()
+    assert whole["root"]["hotspot_count"] == 3
+    held = (
+        await client.get(f"/api/repos/{repo_id}/areas/tree", params={"hold": "map", "depth": 2})
+    ).json()
+    assert held["root"]["hotspot_count"] == 1
+    params = {"hold": "map", "include": "test", "depth": 2}
+    included = (await client.get(f"/api/repos/{repo_id}/areas/tree", params=params)).json()
+    assert included["root"]["hotspot_count"] == 2
+    detail = (await client.get(f"/api/repos/{repo_id}/areas/tests", params=params)).json()
+    assert detail["area"]["hotspot_count"] == detail["hotspots"]["total"] == 1
+
+
 async def test_without_hold_the_root_equals_the_page_headline(app, client):
     # The page's "All code" scope and the map's everything-included view are
     # the same files, so the root and the headline are one number.
     repo_id = await _seed_origins(app, client)
     tree = (await client.get(f"/api/repos/{repo_id}/areas/tree")).json()
-    overview = (await client.get(f"/api/repos/{repo_id}/health/overview", params={"limit": 1})).json()
+    overview = (
+        await client.get(f"/api/repos/{repo_id}/health/overview", params={"limit": 1})
+    ).json()
     assert tree["root"]["health"] == overview["summary"]["average_health"]
     assert tree["held"]["excluded"] == []
 
@@ -220,8 +294,12 @@ async def test_bringing_every_held_group_back_is_the_whole_repository(app, clien
     whole = (await client.get(f"/api/repos/{repo_id}/areas/tree")).json()
     params = {"hold": "map", "include": ",".join(whole["held"]["default"])}
     back = (await client.get(f"/api/repos/{repo_id}/areas/tree", params=params)).json()
-    overview = (await client.get(f"/api/repos/{repo_id}/health/overview", params={"limit": 1})).json()
-    assert back["root"]["health"] == whole["root"]["health"] == overview["summary"]["average_health"]
+    overview = (
+        await client.get(f"/api/repos/{repo_id}/health/overview", params={"limit": 1})
+    ).json()
+    assert (
+        back["root"]["health"] == whole["root"]["health"] == overview["summary"]["average_health"]
+    )
     assert back["held"]["excluded"] == []
 
 
@@ -234,3 +312,30 @@ async def test_every_group_back_draws_generated_files_too(app, client):
     feed = (await client.get(f"/api/repos/{repo_id}/health/map", params=params)).json()
     assert "src/gen_pb2.py" in {f["file_path"] for f in feed["files"]}
     assert feed["omitted"]["held"] == 0
+
+
+async def test_area_trend_draws_one_point_per_day_over_its_full_window(app, client):
+    """Many runs on the newest day are one point, and they do not push the
+    older days out of the window."""
+    from repowise.server.services.areas import TREND_POINTS
+
+    repo_id = await _seed(app, client)
+    newest = datetime.now(UTC)  # after the seeded runs, on the seeded "today"
+    async with app.state.session_factory() as session:
+        for second in range(1, TREND_POINTS + 1):
+            await crud.save_health_snapshot(
+                session,
+                repo_id,
+                hotspot_health=None,
+                average_health=7.0,
+                worst_performer_path=None,
+                worst_performer_score=None,
+                per_file_scores={"src/core/a.py": 5.0, "src/core/b.py": 9.0},
+                taken_at=newest + timedelta(seconds=second),
+            )
+        await session.commit()
+
+    detail = (await client.get(f"/api/repos/{repo_id}/areas/src/core")).json()
+
+    # The seeded day 31 back, then today: its last run, not twenty of them.
+    assert [p["health"] for p in detail["trend"]] == [5.5, 7.0]

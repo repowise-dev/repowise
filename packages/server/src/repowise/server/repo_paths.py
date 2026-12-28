@@ -1,13 +1,31 @@
 """Caller-supplied file paths, reduced to the repo-relative form the stores key on.
 
 Shared by every surface that matches a path by exact string equality: the MCP
-risk tool and the code-health routes.
+risk and symbol tools and the code-health routes.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+
+
+def repo_relative_path(path: str, repo_root: str) -> str | None:
+    """*path* relative to *repo_root* in POSIX form, or None when it lies outside.
+
+    A relative *path* resolves against the repo root, not the process cwd: the
+    MCP server's cwd is not the repo, so a relative path that happens to exist
+    there could resolve somewhere unrelated.
+    """
+    root_path = Path(repo_root).resolve()
+    try:
+        candidate = Path(path)
+        resolved = (candidate if candidate.is_absolute() else root_path / candidate).resolve()
+        return resolved.relative_to(root_path).as_posix()
+    except (OSError, ValueError):
+        # Resolution can fail for malformed paths; relative_to() rejects a
+        # path outside the repository.
+        return None
 
 
 def normalize_target_path(target: str, repo_root: str | None = None) -> str:
@@ -27,18 +45,7 @@ def normalize_target_path(target: str, repo_root: str | None = None) -> str:
     # root when we know it. Uses a prefix check on the normalized forms, so a
     # path that is already repo-relative is left untouched.
     if repo_root:
-        root_path = Path(repo_root).resolve()
-        try:
-            # Resolve against the repo root, not the process cwd: the MCP
-            # server's cwd is not the repo, so a relative path that happens
-            # to exist there could resolve somewhere unrelated.
-            candidate = Path(normalized)
-            resolved = (candidate if candidate.is_absolute() else root_path / candidate).resolve()
-            normalized = resolved.relative_to(root_path).as_posix()
-        except (OSError, ValueError):
-            # Resolution can fail for malformed paths; relative_to() also
-            # rejects absolute paths outside the selected repository.
-            pass
+        normalized = repo_relative_path(normalized, repo_root) or normalized
     # Strip a leading cwd-relative prefix and any leading slash left over.
     # A prefix strip, not lstrip: lstrip takes a character set, so it would
     # eat every leading dot (``.github/...`` -> ``github/...``).
@@ -48,6 +55,24 @@ def normalize_target_path(target: str, repo_root: str | None = None) -> str:
     # Collapse duplicate slashes and any trailing separator.
     parts = [p for p in normalized.split("/") if p]
     return "/".join(parts)
+
+
+def stored_target(target: str, repo_root: str | None) -> str:
+    """*target*, a path or ``path::Name``, with its path in the form the stores key on.
+
+    A path outside *repo_root* and every target already in that form come back as given,
+    so a name, a directory's trailing slash and a miss read as the caller wrote them.
+    """
+    path, sep, name = target.partition("::")
+    posix = path.replace("\\", "/")
+    if posix.startswith("/") or Path(path).is_absolute():
+        stored = repo_relative_path(posix, repo_root) if repo_root else None
+    elif posix != path or path.startswith("./"):
+        stored = normalize_target_path(path, repo_root)
+    else:
+        return target
+    # The root itself has no stored path.
+    return target if stored in (None, "", ".") else f"{stored}{sep}{name}"
 
 
 def missing_path_hint(repo_root: str | None, path: str) -> dict[str, Any]:
@@ -64,6 +89,8 @@ def missing_path_hint(repo_root: str | None, path: str) -> dict[str, Any]:
     if not repo_root:
         return {}
     try:
+        if (Path(repo_root) / path).exists():
+            return {}  # there, only not indexed: git would name a file once deleted under it
         removal = find_path_removal(repo_root, path)
         if removal is not None:
             return {"removed_by_commit": removal.commit, "moved_to": removal.moved_to}

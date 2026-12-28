@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -11,7 +12,7 @@ import click
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
 # ---------------------------------------------------------------------------
@@ -38,33 +39,46 @@ STALE_INDEX_MESSAGE = (
 class StaleIndexError(click.ClickException):
     """The store lacks a table or column this version reads, and could not be repaired."""
 
+    #: Read by the root group as the run's telemetry ``failure_reason``.
+    reason = "stale_index"
+
     def __init__(self) -> None:
         super().__init__(STALE_INDEX_MESSAGE)
 
 
+@functools.lru_cache(maxsize=1)
+def _note_damage(damage: tuple[str, str]) -> None:
+    """Name a damaged index once on stderr, for a command that goes on without it."""
+    click.echo(f"{damage[0]} Going on without it.\nTo fix it: {damage[1]}", err=True)
+
+
 @contextlib.asynccontextmanager
-async def repo_index_session(root: Path) -> AsyncIterator[tuple[AsyncSession, str] | None]:
+async def repo_index_session(
+    root: Path, *, reconcile: bool = True, required: bool = False
+) -> AsyncIterator[tuple[AsyncSession, str] | None]:
     """Open the repo-local store for reading, yielding ``(session, repo_id)`` or ``None``.
 
     A scoring or scanning command must never fail because the index is absent
-    or locked, so every storage error yields ``None`` instead. The schema is
+    or locked, so every storage error yields ``None`` instead. A damaged file is
+    also named on stderr. ``required=True`` is for a command whose answer is the
+    index: there the damage raises, since ``None`` would read as "no index yet"
+    and send the user to a command that cannot fix it. The schema is
     reconciled only when a catalogue read finds it behind the models: the
     reconcile costs a read command 0.3 s and writes to the store, so a current
     store skips it. A store still behind after it raises :class:`StaleIndexError`,
     since every answer read from it would be missing what it lacks.
+
+    ``reconcile=False`` never writes: a store behind the models yields ``None``.
+    For a store this checkout only borrows (a linked worktree reading its main
+    checkout's index), which must be read without being changed.
     """
-    from sqlalchemy import select
     from sqlalchemy.exc import SQLAlchemyError
 
     from repowise.cli import helpers as _facade  # patch point for tests
+    from repowise.core.damaged_index import damaged_index
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import get_repository_by_path
-    from repowise.core.persistence.database import (
-        get_configured_db_url,
-        has_db_store,
-        schema_behind,
-    )
-    from repowise.core.persistence.models import Repository
+    from repowise.core.persistence.database import has_db_store, schema_behind
 
     # The configured store, which may live outside the repo (REPOWISE_DB_URL).
     if not has_db_store(root):
@@ -79,62 +93,59 @@ async def repo_index_session(root: Path) -> AsyncIterator[tuple[AsyncSession, st
             engine = create_engine(url)
             stack.push_async_callback(engine.dispose)
             if await schema_behind(engine):
+                if not reconcile:
+                    raise LookupError("store behind the models, not reconciled")
                 await _facade.reconcile_schema_best_effort(url)
                 if await schema_behind(engine):
                     raise StaleIndexError
             factory = create_session_factory(engine)
             session = await stack.enter_async_context(get_session(factory))
+            # Adopts a moved or copied store's only row when it is this checkout's.
             repo = await get_repository_by_path(session, str(root))
-            if repo is None and get_configured_db_url() is None:
-                # A moved repo carries its local store but retains the old
-                # local_path. Never infer identity in a configured/shared store
-                # or when the local store contains more than one repository.
-                repos = (await session.scalars(select(Repository).limit(2))).all()
-                if len(repos) == 1:
-                    repo = repos[0]
             if repo is not None:
                 opened = (session, repo.id)
-        except (SQLAlchemyError, OSError, LookupError):
+        except (SQLAlchemyError, OSError, LookupError) as exc:
+            if damage := damaged_index(exc):
+                if required:
+                    raise
+                _note_damage(damage)
             opened = None
         yield opened
+
+
+@contextlib.asynccontextmanager
+async def open_index(root: Path) -> AsyncIterator[async_sessionmaker[AsyncSession] | None]:
+    """Yield sessions on the store of *root*, or ``None`` where there is none.
+
+    For a command whose answer is the index. The store is never made here: an
+    empty one would make the repository look indexed to the next command. A
+    storage error reaches the caller, unlike in :func:`repo_index_session`.
+    """
+    from repowise.cli import helpers as _facade  # patch point for tests
+    from repowise.core.persistence import create_engine, create_session_factory
+    from repowise.core.persistence.database import has_db_store
+
+    # Before the URL is asked for: working out the default one makes .repowise/.
+    if not has_db_store(root):
+        yield None
+        return
+    url = _facade.get_db_url_for_repo(root)
+    await _facade.reconcile_schema_best_effort(url)
+    engine = create_engine(url)
+    try:
+        yield create_session_factory(engine)
+    finally:
+        await engine.dispose()
 
 
 async def adopt_moved_repo_best_effort(root: Path) -> bool:
     """Point a moved or copied checkout's only repository row at *root*.
 
-    ``repowise update`` keys its repository row on ``local_path``. In a checkout
-    that was moved or copied after ``init`` that key misses, and the update
-    would insert a second row, which the MCP server then resolves to the old
-    tree. Running this once, before any update write, rewrites the one row so
-    every later lookup by path hits it. See
-    :func:`repowise.core.persistence.crud.adopt_moved_repository` for the rule.
-
-    Returns True when a row was rewritten. Never raises and never creates a
-    store: a missing store, a locked one or a storage error leaves the update
-    to behave exactly as it did before.
+    See :func:`repowise.core.persistence.crud.adopt_moved_repository_best_effort`.
     """
-    from sqlalchemy.exc import SQLAlchemyError
+    from repowise.core.persistence.crud import adopt_moved_repository_best_effort
 
-    from repowise.cli import helpers as _facade  # patch point for tests
-    from repowise.core.persistence import create_engine, create_session_factory, get_session
-    from repowise.core.persistence.crud import adopt_moved_repository, get_repository_by_path
-    from repowise.core.persistence.database import has_db_store
-
-    if not has_db_store(root):
-        return False
-    engine = None
-    try:
-        engine = create_engine(_facade.get_db_url_for_repo(root))
-        factory = create_session_factory(engine)
-        async with get_session(factory) as session:
-            if await get_repository_by_path(session, str(root)) is not None:
-                return False
-            return await adopt_moved_repository(session, str(root)) is not None
-    except (SQLAlchemyError, OSError):
-        return False
-    finally:
-        if engine is not None:
-            await engine.dispose()
+    return await adopt_moved_repository_best_effort(root)
 
 
 #: Busy timeout for the reconcile's own connection. The engine default is 30s,
@@ -175,16 +186,25 @@ async def reconcile_schema_best_effort(db_url: str) -> None:
     Never CREATES a store. ``init_db`` on a fresh path would materialise a
     42-table file, so a read command run in a repo that was never indexed would
     leave a database behind where the user expects "not indexed yet".
+
+    A plugin storage revision that failed or changed after it applied is a
+    defect in the plugin, not a store this command cannot write, so that error
+    still reaches the caller.
     """
     from repowise.core.persistence import create_engine, init_db
+    from repowise.core.registry.storage_migrations import StorageMigrationError
 
     if _missing_sqlite_file(db_url):
         return
 
     engine = create_engine(db_url, busy_timeout_ms=_RECONCILE_BUSY_TIMEOUT_MS)
     try:
-        with contextlib.suppress(Exception):
+        try:
             await init_db(engine)
+        except StorageMigrationError:
+            raise
+        except Exception:
+            pass
     finally:
         with contextlib.suppress(Exception):
             await engine.dispose()

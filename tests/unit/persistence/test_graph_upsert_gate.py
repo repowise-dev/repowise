@@ -29,9 +29,12 @@ removed or weakened, and are therefore the evidence it works, are:
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 
-from sqlalchemy import select
+from sqlalchemy import event, select
 
+from repowise.core.persistence.crud._shared import _SHARED_SET_ROWS
 from repowise.core.persistence.crud.graph import (
     _CENTRALITY_ATOL,
     batch_upsert_graph_node_membership,
@@ -254,6 +257,135 @@ async def test_non_float_change_is_always_written(async_session):
     row = (await _nodes(async_session, repo.id))["a.py"]
     assert row["community_id"] == 2
     assert row["community_meta_json"] == '{"label": "cli"}'
+
+
+async def test_a_loaded_row_reads_the_rewritten_values(async_session):
+    """Changed rows are written by statement, past the identity map.
+
+    A row the session already holds must not keep serving the old values.
+    """
+    repo = await insert_repo(async_session)
+    await batch_upsert_graph_nodes(async_session, repo.id, [file_node("a.py")])
+    await async_session.commit()
+    held = (
+        await async_session.execute(select(GraphNode).where(GraphNode.node_id == "a.py"))
+    ).scalar_one()
+    assert held.community_id == 1
+
+    other = await insert_repo(async_session, name="other", local_path="/tmp/other")
+    await batch_upsert_graph_nodes(async_session, other.id, [file_node("a.py")])
+    held_other = (
+        await async_session.execute(
+            select(GraphNode).where(GraphNode.repository_id == other.id)
+        )
+    ).scalar_one()
+
+    for community_id in (2, 3):  # the second call meets the row the first refreshed
+        await batch_upsert_graph_nodes(
+            async_session, repo.id, [file_node("a.py", community_id=community_id, pagerank=0.5)]
+        )
+        # Read straight off the held object: an async session cannot lazy-load.
+        assert (held.community_id, held.pagerank) == (community_id, 0.5)
+    assert held_other.community_id == 1, "the same key in another repo was not written"
+    await async_session.commit()
+    assert (await _nodes(async_session, repo.id))["a.py"]["community_id"] == 3
+
+
+@contextmanager
+def _node_updates(session) -> Iterator[list[str]]:
+    """The columns part of every UPDATE of ``graph_nodes`` run inside."""
+    statements: list[str] = []
+
+    def listener(conn, cursor, statement, *rest):
+        if statement.startswith("UPDATE graph_nodes"):
+            statements.append(statement.partition(" WHERE ")[0])
+
+    engine = session.bind.sync_engine
+    event.listen(engine, "before_cursor_execute", listener)
+    try:
+        yield statements
+    finally:
+        event.remove(engine, "before_cursor_execute", listener)
+
+
+async def test_a_moved_score_rewrites_no_other_column(async_session):
+    """SQLite rewrites each index holding a column the statement names, moved or not."""
+    repo = await insert_repo(async_session)
+    names = [f"m.py::f{i}" for i in range(_SHARED_SET_ROWS + 1)]
+    await batch_upsert_graph_nodes(async_session, repo.id, [symbol_node(n) for n in names])
+    await async_session.commit()
+
+    moved = [symbol_node(n, pagerank=0.02) for n in names]
+    moved[-1]["community_id"] = 7  # the only row that moved these two columns
+    with _node_updates(async_session) as statements:
+        await batch_upsert_graph_nodes(async_session, repo.id, moved)
+
+    assert "UPDATE graph_nodes SET pagerank=?" in statements
+    assert len(statements) == 2, "the rows in common, then the one apart"
+    nodes = await _nodes(async_session, repo.id)
+    assert {nodes[n]["pagerank"] for n in names} == {0.02}
+    assert [n for n in names if nodes[n]["community_id"] == 7] == [names[-1]]
+
+
+async def test_a_drift_below_the_tolerance_is_neither_written_nor_shown(async_session):
+    """Beside a moved column, for a set of columns many rows share and for a rare one."""
+    repo = await insert_repo(async_session)
+    names = [f"m.py::f{i}" for i in range(_SHARED_SET_ROWS + 1)]
+    await batch_upsert_graph_nodes(async_session, repo.id, [symbol_node(n) for n in names])
+    await async_session.commit()
+    held = (await async_session.execute(select(GraphNode))).scalars().all()
+
+    drifted = 0.01 + _CENTRALITY_ATOL / 2
+    moved = [symbol_node(n, community_id=3, pagerank=drifted) for n in names]
+    moved[-1]["symbol_count"] = 5
+    await batch_upsert_graph_nodes(async_session, repo.id, moved)
+
+    assert {(n.community_id, n.pagerank) for n in held} == {(3, 0.01)}
+    await async_session.commit()
+    nodes = await _nodes(async_session, repo.id)
+    assert {nodes[n]["pagerank"] for n in names} == {0.01}
+
+
+async def test_rare_sets_of_moved_columns_share_one_statement(async_session):
+    repo = await insert_repo(async_session)
+    await batch_upsert_graph_nodes(
+        async_session, repo.id, [symbol_node(n) for n in ("a::f", "b::f")]
+    )
+    await async_session.commit()
+
+    with _node_updates(async_session) as statements:
+        await batch_upsert_graph_nodes(
+            async_session,
+            repo.id,
+            [symbol_node("a::f", pagerank=0.02), symbol_node("b::f", community_id=7)],
+        )
+
+    assert len(statements) == 1
+    nodes = await _nodes(async_session, repo.id)
+    assert nodes["a::f"]["pagerank"] == 0.02
+    assert nodes["b::f"]["community_id"] == 7
+
+
+async def test_a_large_mixed_change_set_lands_every_row(async_session):
+    """More rows than one statement batch, with differing changed-column sets."""
+    repo = await insert_repo(async_session)
+    files = [file_node(f"m{i}.py") for i in range(700)]
+    symbols = [symbol_node(f"m{i}.py::f") for i in range(700)]
+    await batch_upsert_graph_nodes(async_session, repo.id, files + symbols)
+    await async_session.commit()
+
+    moved = [
+        file_node(f"m{i}.py", pagerank=0.25 + i / 1e3, community_id=i % 2) for i in range(700)
+    ] + [symbol_node(f"m{i}.py::f", end_line=9 + i % 3) for i in range(700)]
+    await batch_upsert_graph_nodes(async_session, repo.id, moved)
+    await async_session.commit()
+
+    rows = await _nodes(async_session, repo.id)
+    for node in moved:
+        stored = rows[node["node_id"]]
+        assert {k: stored[k] for k in node if k != "node_id"} == {
+            k: v for k, v in node.items() if k != "node_id"
+        }
 
 
 def test_node_gate_columns_account_for_every_writable_column():

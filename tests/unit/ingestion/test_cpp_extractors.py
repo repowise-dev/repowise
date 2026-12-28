@@ -130,6 +130,35 @@ void Free() { }
         assert by_name["Free"].kind == "function"
         assert by_name["Free"].parent_name is None
 
+    @pytest.mark.parametrize("namespaces", ["", "a::", "a::b::", "a::b::c::"])
+    @pytest.mark.parametrize(
+        ("definition", "name"),
+        [
+            ("void {}recv() {{ }}", "recv"),
+            ("int* {}pointer() {{ return nullptr; }}", "pointer"),
+            ("char** {}lines() {{ return nullptr; }}", "lines"),
+            ("int& {}reference() {{ static int v; return v; }}", "reference"),
+            ("int*& {}slot() {{ static int* p; return p; }}", "slot"),
+            ("int*&& {}moved() {{ return nullptr; }}", "moved"),
+            ("{}~Client() {{ }}", "~Client"),
+            ("bool {}operator==(const Client&) {{ return true; }}", "operator=="),
+            ("Client& {}operator=(const Client&) {{ return *this; }}", "operator="),
+            ("Client* {}operator->() {{ return this; }}", "operator->"),
+        ],
+    )
+    def test_definition_binds_to_innermost_qualifier(
+        self, parser: ASTParser, definition: str, name: str, namespaces: str
+    ) -> None:
+        src = definition.format(f"{namespaces}Client::").encode()
+        symbols = parser.parse_file(_file(), src).symbols
+        assert [(s.name, s.parent_name, s.kind) for s in symbols] == [(name, "Client", "method")]
+
+    def test_call_in_deeply_qualified_definition_has_its_caller(self, parser: ASTParser) -> None:
+        src = b"void helper() { }\nvoid app::core::Outer::Inner::run() { helper(); }\n"
+        result = parser.parse_file(_file(), src)
+        run = next(s for s in result.symbols if s.name == "run")
+        assert [c.caller_symbol_id for c in result.calls if c.target_name == "helper"] == [run.id]
+
     def test_qualified_definition_after_multibyte_text_binds_to_class(
         self, parser: ASTParser
     ) -> None:
@@ -186,6 +215,29 @@ class Combined : public Bases... {};
 class TestCppPhase2Captures:
     """Symbol-graph hardening (Phase 2): new tree-sitter captures."""
 
+    @pytest.mark.parametrize("returned", ["int*", "int**", "int&", "int*&", "int*&&"])
+    def test_declaration_returning_a_pointer_or_reference(
+        self, parser: ASTParser, returned: str
+    ) -> None:
+        symbols = parser.parse_file(_file(), f"{returned} slot(int i);".encode()).symbols
+        assert [(s.name, s.kind) for s in symbols] == [("slot", "function")]
+
+    @pytest.mark.parametrize("returned", ["int*", "int**", "int&", "int*&", "int*&&"])
+    def test_member_declaration_returning_a_pointer_or_reference(
+        self, parser: ASTParser, returned: str
+    ) -> None:
+        source = f"struct C {{ {returned} slot(int i); }};".encode()
+        symbols = parser.parse_file(_file("a.hpp"), source).symbols
+        assert [(s.name, s.kind, s.parent_name) for s in symbols] == [
+            ("C", "struct", None),
+            ("slot", "method", "C"),
+        ]
+
+    def test_a_macro_that_wraps_the_name_is_not_the_function(self, parser: ASTParser) -> None:
+        """``void *ALLOC_FN(Allocate)(size_t n) {}`` defines no ``ALLOC_FN``."""
+        src = b"void *ALLOC_FN(Allocate)(size_t n) { return get(n); }"
+        assert parser.parse_file(_file(), src).symbols == []
+
     def test_destructor_declaration_extracted(self, parser: ASTParser) -> None:
         """``~Foo();`` in a class body lands as a symbol named ``~Foo``."""
         src = b"""\
@@ -230,3 +282,72 @@ void Consume(const std::vector<Widget>& xs);
         result = parser.parse_file(_file(), src)
         ref_names = {r.type_name for r in result.type_refs}
         assert "Widget" in ref_names
+
+
+class TestInPlaceOperatorsAndLocalClasses:
+    """Operators, destructors and a function's local classes defined in place are symbols."""
+
+    def test_in_class_operators_and_destructor_are_methods(self, parser: ASTParser) -> None:
+        src = b"""\
+struct S {
+  bool operator()(int x) const { return x > 0; }
+  S& operator=(const S& o) { return *this; }
+  S* operator->() { return this; }
+  ~S() {}
+  operator bool() const { return true; }
+  friend bool operator==(S a, S b) { return true; }
+};
+int operator*(S a, S b) { return 1; }
+"""
+        result = parser.parse_file(_file(), src)
+        by_id = {s.id: s for s in result.symbols}
+        for member, line in [
+            ("operator()", 2),
+            ("operator=", 3),
+            ("operator->", 4),
+            ("~S", 5),
+            ("operator bool", 6),
+            ("operator==", 7),
+        ]:
+            symbol = by_id[f"Foo.cpp::S::{member}"]
+            assert (symbol.kind, symbol.start_line, symbol.parent_name) == ("method", line, "S")
+        assert by_id["Foo.cpp::operator*"].kind == "function"
+
+    def test_a_local_class_is_named_under_its_function(self, parser: ASTParser) -> None:
+        src = b"""\
+struct bytes { int n; };
+struct Plan { void Compute(); };
+void Plan::Compute() {
+  struct bytes {
+    void Visit(int e) {}
+  };
+}
+"""
+        result = parser.parse_file(_file(), src)
+        by_id = {s.id: s for s in result.symbols}
+        assert by_id["Foo.cpp::bytes"].start_line == 1
+        assert by_id["Foo.cpp::Plan::Compute::bytes"].start_line == 4
+        visit = by_id["Foo.cpp::Plan::Compute::bytes::Visit"]
+        assert (visit.kind, visit.parent_name) == ("method", "Plan::Compute::bytes")
+
+    def test_a_class_nested_in_a_local_class_stays_under_the_function(
+        self, parser: ASTParser
+    ) -> None:
+        src = b"""\
+int ff() {
+  struct L {
+    struct In { void n() {} };
+  };
+  return 0;
+}
+"""
+        result = parser.parse_file(_file(), src)
+        assert {s.id: s.parent_name for s in result.symbols if s.name in ("In", "n")} == {
+            "Foo.cpp::ff::L::In": "ff::L",
+            "Foo.cpp::ff::L::In::n": "ff::L::In",
+        }
+
+    def test_a_function_local_prototype_stays_out(self, parser: ASTParser) -> None:
+        src = b"void f() {\n  void helper(int);\n  helper(1);\n}\n"
+        result = parser.parse_file(_file(), src)
+        assert [s.name for s in result.symbols] == ["f"]

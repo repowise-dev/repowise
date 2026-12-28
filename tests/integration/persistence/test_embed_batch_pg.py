@@ -84,7 +84,7 @@ async def test_embed_batch_writes_embeddings_postgres(pg_factory):
             )
         await session.commit()
 
-    store = PgVectorStore(pg_factory, MockEmbedder())
+    store = PgVectorStore(pg_factory, MockEmbedder(), repository_id=repo.id)
     assert await store.list_page_ids() == set()  # no embeddings yet
 
     items = [(f"file_page:m{i}.py", f"content {i}", {"page_type": "file_page"}) for i in range(3)]

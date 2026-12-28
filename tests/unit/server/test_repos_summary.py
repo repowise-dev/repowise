@@ -267,10 +267,11 @@ async def test_query_count_does_not_grow_with_repo_count(
         f"query count grew from {two_repos} (2 repos) to {six_repos} (6 repos) — "
         "something in the route is running per repository again"
     )
-    # One repo list plus six grouped aggregates. Pinned so "flat" has a value:
-    # a change that merges or splits an aggregate should be a deliberate edit
-    # here, not a silent drift.
-    assert six_repos == 7
+    # One repo list, six grouped aggregates and the one read of hotspots with no
+    # health row (services.hotspots.unscored_held_paths, every repository at
+    # once). Pinned so "flat" has a value: a change that merges or splits an
+    # aggregate should be a deliberate edit here, not a silent drift.
+    assert six_repos == 8
 
 
 async def _count_queries(client: AsyncClient, statements: list[str]) -> list[str]:

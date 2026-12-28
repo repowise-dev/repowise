@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 import click
 from rich.console import Console
+from rich.markup import escape
 from rich.prompt import Prompt
 from rich.table import Table
 
@@ -19,6 +20,7 @@ from repowise.cli.errors import reasoned_error
 from repowise.cli.ui import subscription as subscription_module
 from repowise.cli.ui.brand import BRAND, BRAND_STYLE, OK, VALUE, WARN
 from repowise.cli.ui.env_persistence import _save_key_to_dotenv
+from repowise.cli.ui.extra_install import offer_extra
 from repowise.cli.ui.model_tier import is_flagship_model
 from repowise.cli.ui.openai_compatible import (
     discover_models as _discover_openai_compatible_models,
@@ -113,12 +115,30 @@ def agent_providers_set_up(repo_path: Path | None) -> tuple[str, ...]:
 
 
 def ollama_base_url() -> str:
-    """Where the picker expects to find Ollama."""
-    return os.environ.get("OLLAMA_BASE_URL") or _OLLAMA_DEFAULT_BASE_URL
+    """Where the picker expects to find Ollama, an unconfirmed address included."""
+    from repowise.core.providers.llm.resolve import repo_getenv
+
+    return repo_getenv(None)("OLLAMA_BASE_URL") or _OLLAMA_DEFAULT_BASE_URL
+
+
+def _ollama_refusal() -> str | None:
+    """Why the Ollama address may not be contacted yet, ``None`` when it may."""
+    from repowise.core.providers.llm.resolve import UntrustedBaseUrlError, guard_base_url
+
+    try:
+        guard_base_url("ollama", ollama_base_url(), "env:OLLAMA_BASE_URL", None, None)
+    except UntrustedBaseUrlError as exc:
+        return str(exc)
+    return None
 
 
 def _ollama_endpoint() -> tuple[str, int] | None:
-    """``(host, port)`` for the configured Ollama URL, or ``None`` if unusable.
+    """``(host, port)`` for the configured Ollama URL, or ``None`` if unusable."""
+    return _tcp_endpoint(ollama_base_url())
+
+
+def _tcp_endpoint(url: str) -> tuple[str, int] | None:
+    """``(host, port)`` for a local model server's URL, or ``None`` if unusable.
 
     A bare ``host:port`` is accepted, since that is a natural thing to put in
     ``OLLAMA_BASE_URL`` and urlparse would otherwise read the host as a scheme.
@@ -127,7 +147,7 @@ def _ollama_endpoint() -> tuple[str, int] | None:
     localhost: that reports someone's typo'd remote box as ready and defers the
     failure to the first generation call.
     """
-    raw = ollama_base_url().strip()
+    raw = url.strip()
     if "://" not in raw:
         raw = f"http://{raw}"
     try:
@@ -149,9 +169,15 @@ def _detect_ollama_status() -> bool:
     Ollama takes no API key, so "is the env var set" was never the question:
     a user with it running locally and no ``OLLAMA_BASE_URL`` was shown as
     unavailable and then asked to paste a key that does not exist. A TCP
-    connect is the cheapest honest answer.
+    connect is the cheapest honest answer. An address a repository chose is
+    not contacted before the user confirms it.
     """
-    endpoint = _ollama_endpoint()
+    return _ollama_refusal() is None and endpoint_answers(ollama_base_url())
+
+
+def endpoint_answers(url: str) -> bool:
+    """Whether something is listening at *url*: a TCP connect, nothing more."""
+    endpoint = _tcp_endpoint(url)
     if endpoint is None:
         return False
     try:
@@ -229,6 +255,9 @@ def _agent_cli_setup_lines(name: str) -> list[str]:
 def _ollama_setup_lines() -> list[str]:
     base_url = ollama_base_url()
     lines = ["  [bold]ollama[/bold] runs models on your machine. No key needed.", ""]
+    refusal = _ollama_refusal()
+    if refusal:
+        return [*lines, f"  [{WARN}]{escape(refusal)}[/]"]
     if _ollama_endpoint() is None:
         # The URL never resolved to a host and port, so "nothing is listening"
         # would name the wrong problem.
@@ -259,6 +288,21 @@ _LOCAL_PROVIDER_SETUP: dict[str, Callable[[], list[str]]] = {
     },
     "ollama": _ollama_setup_lines,
 }
+
+
+def _needs_extra(provider: str) -> bool:
+    """Whether *provider* ships as a ``repowise[<extra>]`` that is not installed here."""
+    from repowise.core.providers.llm.registry import provider_missing_extra
+
+    return provider_missing_extra(provider) is not None
+
+
+def _extra_ready(console: Console, provider: str) -> bool:
+    """False when *provider*'s ``repowise[<extra>]`` is missing and was not installed."""
+    if not _needs_extra(provider):
+        return True
+    extra = _PICKER_SPECS[provider].extra
+    return offer_extra(console, extra, f"The {provider} provider", interactive=True)
 
 
 def _interactive_provider_name(
@@ -306,6 +350,8 @@ def _interactive_provider_name(
             default_model = "discover from /models"
         else:
             note = _PICKER_SPECS[prov].note
+            if _needs_extra(prov):
+                note = f"{note}, installs on pick" if note else "installs on pick"
             label = f"{prov} [dim]({note})[/dim]" if note else prov
             default_model = _PROVIDER_DEFAULTS.get(runtime_provider, "")
         table.add_row(f"[{idx}]", label, status_text, default_model)
@@ -362,6 +408,18 @@ def _interactive_provider_name(
         # Pin the official row so a previously saved custom endpoint cannot
         # silently redirect an OpenAI selection back to the local gateway.
         os.environ["OPENAI_BASE_URL"] = _OPENAI_DEFAULT_BASE_URL
+
+    # --- the optional package, installed after one question ---
+    if not _extra_ready(console, chosen):
+        if _go_without_model(console, subscription.allow_skip, keyed=False):
+            return None
+        return _interactive_provider_name(
+            console,
+            model_flag,
+            repo_path=repo_path,
+            save_key=save_key,
+            subscription=subscription,
+        )
 
     # --- inline API key entry if missing ---
     has_official_openai_key = chosen == "openai" and bool(
@@ -823,15 +881,19 @@ def _prompt_openai_base_url(
     This is deliberately a separate question from the API key: the same
     ``openai`` provider can target api.openai.com, a local gateway, or a
     self-hosted server. An existing env value wins, so re-running init never
-    asks a question the user already answered.
+    asks a question the user already answered. One the repo's ``.env`` chose
+    that nobody confirmed is offered instead, and answering confirms it.
     """
+    from repowise.core.providers.llm.resolve import repo_getenv, trust_base_url
+
     env_var = "OPENAI_BASE_URL"
     current = (os.environ.get(env_var) or "").strip()
     if current:
         return current
 
     label = "  Base URL (OpenAI-compatible endpoint)"
-    value = click.prompt(label, default=_OPENAI_DEFAULT_BASE_URL, show_default=True)
+    saved = repo_getenv(repo_path)(env_var)
+    value = click.prompt(label, default=saved or _OPENAI_DEFAULT_BASE_URL, show_default=True)
     value = value.strip()
     if not value:
         return None
@@ -841,6 +903,7 @@ def _prompt_openai_base_url(
         # --no-save-key governs secrets, not the endpoint needed to recreate
         # this provider. Base URLs are non-secret and remain repo-local.
         _save_key_to_dotenv(repo_path, env_var, value)
+        trust_base_url(repo_path, value)
         console.print(f"  [{OK}]✓ Saved {env_var} to .repowise/.env[/]")
     console.print()
     return value

@@ -6,6 +6,8 @@
  * below and their Python twins disagree.
  */
 
+import type { SetupAgentFact } from "./generated/http";
+
 export type ActionRule =
   | "live_secret"
   | "fresh_regressions"
@@ -16,9 +18,22 @@ export type ActionRule =
   | "knowledge_loss"
   | "broken_doc_refs"
   | "dead_code_batch"
+  | "sync_hook_missing"
+  | "coverage_found"
+  | "evidence_found"
+  | "plugin_suggested"
+  | "sources_unsynced"
+  | "decisions_unchecked"
+  | "docs_model_ready"
+  | "provider_missing"
+  | "provider_none"
+  | "settings_suggested"
+  | "always_load_suggested"
+  | "distill_suggested"
   | "coverage_missing"
   | "coverage_stale"
-  | "decisions_unreviewed";
+  | "runtime_missing"
+  | "runtime_stale";
 
 export type ActionHorizonKey = "week" | "quarter";
 
@@ -47,7 +62,8 @@ export type ActionSurface =
   | "dead_code"
   | "decisions"
   | "commits"
-  | "coverage";
+  | "coverage"
+  | "setup";
 
 export type ActionTargetKind = "file" | "symbol" | "folder" | "document" | "decision" | "repo";
 
@@ -120,6 +136,12 @@ export interface NextAction {
   details: ActionDetail[];
   details_total: number;
   commands: ActionCommand[];
+  /** The setup ladder rung (1 map to 7 depth) a setup step stands on; null off the ladder. */
+  rung?: number | null;
+  /** The web view a setup step's payoff shows on (e.g. `repo.tests`). */
+  view?: string | null;
+  /** The plugin catalog entry a setup step connects, by id (`sentry`, `postgres`). */
+  plugin?: string | null;
 }
 
 export interface ActionHorizon {
@@ -140,7 +162,7 @@ export interface ActionRuleReport {
 
 export interface ActionsResponse {
   status: "available";
-  /** Newest indexed commit; "this week" counts back from here, not from today. */
+  /** Newest indexed commit; the 7 and 90 days count back from here, not from today. */
   anchor: string | null;
   week_start: string | null;
   context: {
@@ -161,6 +183,36 @@ export interface ActionsResponse {
   rules: ActionRuleReport[];
   /** Store name to why it could not be read. */
   unavailable: Record<string, string>;
+  /** Setup steps left and the agent-pass offer; absent where the setup facts were not read. */
+  setup?: ActionsSetup | null;
+}
+
+/** Depth rows usage has unlocked: Claude Code calls for the first two, synced commits for the last. */
+export interface SetupUnlocks {
+  always_load: boolean;
+  distill: boolean;
+  suggested_settings: boolean;
+}
+
+export interface ActionsSetup {
+  /** Visible `improve_signal` actions: what the finish-setup pass works through. */
+  open: number;
+  /** Set from the first agent call while steps are left and the pass is not dismissed. */
+  offer: "finish_setup" | null;
+  dismissed: boolean;
+  /** Steps reached zero once; the pass is never offered again for this repo. */
+  completed: boolean;
+  /** Setup ladder rungs done now, and those with a step left. Absent from an older server. */
+  rungs_done?: number[];
+  rungs_open?: number[];
+  /** Whether an agent has called this index, is only configured for it, or neither. */
+  agent?: SetupAgentFact | null;
+  agent_calls: number | null;
+  claude_code_calls: number;
+  first_call_at: string | null;
+  /** Indexed commits made after the index was first built. */
+  synced_commits: number | null;
+  unlocks: SetupUnlocks;
 }
 
 export interface ActionStateRequest {
@@ -183,10 +235,13 @@ export interface WorkspaceRepoActions {
   reason: string;
   /** The strongest work per horizon (act now and plan tiers), with totals. */
   horizons: Partial<Record<ActionHorizonKey, ActionHorizon>>;
+  /** The primary owner of each listed action's file, by path. Absent from an older server. */
+  owners?: Record<string, string>;
 }
 
 export interface WorkspaceCrossRepoAction {
-  kind: "breaking_contract";
+  /** `changed_contract`: a change that may not break its consumers. */
+  kind: "breaking_contract" | "changed_contract" | "missing_route";
   title: string;
   impact: string;
   count: number;

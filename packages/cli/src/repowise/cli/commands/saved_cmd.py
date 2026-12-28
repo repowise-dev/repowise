@@ -19,7 +19,7 @@ captures everything after it as the command to run (``ignore_unknown_options``)
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -52,7 +52,7 @@ DEFAULT_PRICING_MODEL = "claude-sonnet-4-6"
     "--since",
     default=None,
     metavar="DATE",
-    help="Only count savings since this date (ISO format, e.g. 2026-01-01).",
+    help="Count savings at or after this ISO date or timestamp (local time if no offset is given).",
 )
 @click.option(
     "--model",
@@ -102,8 +102,8 @@ def saved_command(
     from repowise.core.savings.service import load_report
 
     notices = notice_console(fmt)
-    since_ts = _parse_since(since)
-    window_days = _window_days(since_ts)
+    cutoff = _parse_since(since)
+    since_ts = cutoff.timestamp() if cutoff is not None else None
 
     base = Path(path).resolve() if path else Path.cwd()
     # The ledger is filed under the repository root, so a subdirectory reads
@@ -131,7 +131,7 @@ def saved_command(
         return
 
     db_path = default_store_path(start)
-    report = load_report(start, days=window_days)
+    report = load_report(start, since=cutoff)
     if report is None:
         notices.print(
             "[yellow]No savings recorded yet.[/yellow] Run commands through "
@@ -151,7 +151,7 @@ def saved_command(
                 "ledger": str(db_path),
                 "group_by": group_by,
                 "since": since,
-                "window_days": window_days,
+                "window_days": _window_days(since_ts),
                 "summary": {
                     "events": report.unique_events,
                     "saved_input_tokens": saved,
@@ -160,6 +160,10 @@ def saved_command(
                     "priced_saved_input_tokens": report.priced_saved_input_tokens,
                     "unpriced_saved_input_tokens": report.unpriced_saved_input_tokens,
                     "estimated_usd": report.priced_input_savings_usd,
+                    "backfilled_saved_input_tokens": report.backfilled_saved_input_tokens,
+                    "backfilled_usd": report.backfilled_input_savings_usd,
+                    "subagent_events": report.subagent_events,
+                    "subagent_saved_input_tokens": report.subagent_saved_input_tokens,
                     "mcp_queries_answered": report.mcp_queries_answered,
                     "dead_ends": report.dead_ends,
                     "baseline_events": report.baseline_events,
@@ -170,6 +174,10 @@ def saved_command(
                     "input_reduction_ratio_p90": report.input_reduction_ratio_p90,
                     "first_event_at": report.first_event_at,
                     "last_event_at": report.last_event_at,
+                    "files_not_opened": report.files_not_opened,
+                    "files_not_opened_tokens": report.files_not_opened_tokens,
+                    "tool_calls_answered": report.tool_calls_answered,
+                    **_output_estimate_summary(report),
                 },
                 "rows": rows,
                 "opportunities": {
@@ -225,6 +233,7 @@ def saved_command(
     console.print()
     console.print(table)
     _print_evidence_and_pricing(report)
+    _print_output_estimate(report)
     console.print(f"  [dim]Ledger: {db_path}[/dim]")
     _print_net(start, saved, since_ts)
     _print_missed_summary_line(start, missed_days)
@@ -296,6 +305,12 @@ def _print_evidence_and_pricing(report: SavingsReport) -> None:
         f"  Measured: [bold]{report.measured_saved_input_tokens:,}[/bold]  "
         f"Inferred: [bold]{report.inferred_saved_input_tokens:,}[/bold]"
     )
+    if report.tool_calls_answered:
+        console.print(
+            f"  Files not opened: [bold]{report.files_not_opened:,}[/bold] "
+            f"[dim](~{report.files_not_opened_tokens:,} tokens of Reads, once per "
+            f"session); tool calls answered: {report.tool_calls_answered:,}[/dim]"
+        )
     # Out of how much, not just how much. Both the aggregate and the peak,
     # because either alone misreads in whichever direction flatters.
     if report.input_reduction_ratio is not None and report.input_reduction_ratio_p90 is not None:
@@ -315,6 +330,65 @@ def _print_evidence_and_pricing(report: SavingsReport) -> None:
         console.print(
             f"  [dim]{report.unpriced_saved_input_tokens:,} tokens carry no recorded "
             f"rate and are not priced.[/dim]"
+        )
+    if report.backfilled_saved_input_tokens:
+        console.print(
+            f"  [dim]Of those, {report.backfilled_saved_input_tokens:,} priced at report time "
+            f"from their session or agent rate: ${report.backfilled_input_savings_usd:.4f} "
+            f"(backfilled, not in the estimate above).[/dim]"
+        )
+    if report.subagent_events:
+        console.print(
+            f"  [dim]In subagents: {report.subagent_saved_input_tokens:,} tokens over "
+            f"{report.subagent_events:,} events.[/dim]"
+        )
+
+
+def _output_estimate_summary(report: SavingsReport) -> dict:
+    """The benchmark-estimated output fields, named as on the savings endpoint."""
+    estimate = report.output_estimate
+    if estimate is None:
+        return {
+            "output_tokens_saved_estimated": None,
+            "output_usd_saved_estimated": None,
+            "total_usd_saved_estimated": None,
+            "calibration": None,
+        }
+    return {
+        "output_tokens_saved_estimated": estimate.output_tokens_saved,
+        "output_usd_saved_estimated": estimate.output_usd_saved,
+        "total_usd_saved_estimated": report.priced_input_savings_usd + estimate.output_usd_saved,
+        "calibration": estimate.calibration(),
+    }
+
+
+def _print_output_estimate(report: SavingsReport) -> None:
+    """Output tokens agents did not write, labelled as a benchmark estimate.
+
+    Kept on its own lines rather than folded into the recorded figures above:
+    no session measures the output it did not write, so this is the paired
+    benchmark's per-model difference per question, applied to the questions
+    each session that used Repowise asked, and the label says so.
+    """
+    estimate = report.output_estimate
+    if estimate is None or not estimate.sessions:
+        return
+    console.print(
+        f"  Output saved (estimated from benchmark): "
+        f"[bold]{estimate.output_tokens_saved:,}[/bold] tokens, "
+        f"[bold green]${estimate.output_usd_saved:.4f}[/bold green] "
+        f"[dim]over {estimate.questions:,.0f} questions in {estimate.sessions:,} sessions; "
+        f"calibration {estimate.version}[/dim]"
+    )
+    console.print(
+        f"  Estimated total: [bold green]"
+        f"${report.priced_input_savings_usd + estimate.output_usd_saved:.4f}[/bold green] "
+        f"[dim](input priced + output estimated)[/dim]"
+    )
+    if estimate.unpriced_output_tokens_saved:
+        console.print(
+            f"  [dim]{estimate.unpriced_output_tokens_saved:,} estimated output tokens come "
+            f"from sessions with no recorded model or output rate and are not priced.[/dim]"
         )
 
 
@@ -744,10 +818,12 @@ def _distill_opted_out(repo_root: Path | None) -> bool:
         cfg = load_repo_config(repo_root).get("distill")
         if not isinstance(cfg, dict):
             return False
-        if cfg.get("enabled") is False:
+        from repowise.core.settings.model import flag
+
+        if not flag(cfg.get("enabled"), True):
             return True
         commands = cfg.get("commands")
-        return isinstance(commands, dict) and commands.get("enabled") is False
+        return isinstance(commands, dict) and not flag(commands.get("enabled"), True)
     except Exception:
         return False
 
@@ -786,7 +862,7 @@ def _render_reread_table(report: dict, days: float, pricing_model: str) -> None:
         border_style="dim",
         show_footer=True,
         caption=(
-            "Full re-reads of unchanged files a targeted get_symbol / range read "
+            "Full re-reads of unchanged files a targeted range read "
             "would have replaced; estimates credit a conservative half of each "
             "re-read. Scanned from local Claude Code transcripts - nothing leaves "
             "this machine."
@@ -816,21 +892,18 @@ def _render_reread_table(report: dict, days: float, pricing_model: str) -> None:
         f"tokens are chars/4 estimates)[/dim]"
     )
     console.print(
-        '  [dim]Tip: for a known symbol use get_symbol("file::Name") or a '
-        "line-range read instead of re-reading the whole file.[/dim]"
+        "  [dim]Tip: for a known symbol read its line range (path:start-end) "
+        "instead of re-reading the whole file.[/dim]"
     )
     console.print()
 
 
-def _parse_since(value: str | None) -> float | None:
-    """ISO date string -> Unix timestamp, or None."""
+def _parse_since(value: str | None) -> datetime | None:
+    """Parse an ISO date or time, interpreting unzoned values in local time."""
     if value is None:
         return None
     try:
-        return datetime.fromisoformat(value).timestamp()
-    # OSError, not just ValueError: on Windows a pre-epoch date parses fine and
-    # then raises errno 22 from timestamp(), which would be a traceback rather
-    # than a usage error.
+        return datetime.fromisoformat(value).astimezone(UTC)
     except (ValueError, OSError, OverflowError) as exc:
         raise click.BadParameter(f"Cannot parse date '{value}': {exc}") from exc
 
@@ -850,12 +923,7 @@ def _estimate_usd(saved_tokens: int, model: str) -> tuple[float, float]:
 
 
 def _window_days(since_ts: float | None) -> int | None:
-    """``--since`` as a whole-day window, or ``None`` for all time.
-
-    The report windows by days back from now, so a date becomes the number of
-    days that covers it. Rounded up, because a window that excluded the day the
-    user named would report less than they asked for.
-    """
+    """Approximate duration in whole days for the JSON ``window_days`` field."""
     if since_ts is None:
         return None
     import math

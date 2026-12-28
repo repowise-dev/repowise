@@ -43,7 +43,7 @@ const DISCLOSURE =
 
 const HEALTH_HINT =
   "Fitted against real bug history to predict where defects appear. Built from " +
-  "code shape — complexity, duplication, coverage — and from what git says about " +
+  "code shape (complexity, duplication, coverage) and from what git says about " +
   "each file: how often it changes, alongside what, and how many people touch it. " +
   "1 to 10, higher is better.";
 
@@ -52,7 +52,7 @@ const CODE_SHAPE_HINT =
   "duplication and coverage, but not churn, co-change, ownership or prior " +
   "fixes. It answers what the code is like rather than what the repository " +
   "has been through, so it moves when you refactor. Not the calibrated " +
-  "bug-risk figure — the badge and the leaderboard keep reporting that one.";
+  "bug-risk figure: the badge and the leaderboard keep reporting that one.";
 
 const FILES_HINT =
   "Files scored. Only code is scored, so markdown, JSON, YAML, lockfiles and " +
@@ -72,10 +72,18 @@ function performanceHint(causes: PerformanceCauses | null | undefined): string {
   return (
     "Performance causes worth fixing now, a count rather than a score: the " +
     "Performance view's default queue, where a database, network, filesystem or " +
-    "subprocess call inside a loop has a cost we can show." +
+    "subprocess call inside a loop has a cost we can show. A function a run " +
+    "measured hot with no rule naming the fix is counted to investigate instead." +
     context +
     " Never blended into the health score."
   );
+}
+
+/** "3 to investigate": measured hotspots with no next step, which Fix first
+ *  labels Investigate and "fix now" leaves out. Undefined with none. */
+function investigateText(causes: PerformanceCauses | null | undefined): string | undefined {
+  const n = causes?.investigate ?? 0;
+  return n > 0 ? `${formatNumber(n)} to investigate` : undefined;
 }
 
 /** For a summary that predates `performance_causes` and carries only the raw count. */
@@ -85,12 +93,12 @@ const OPEN_PERFORMANCE_HINT =
   "boundaries. Never blended into the health score.";
 
 const HOTSPOT_HINT =
-  "Code health averaged over the repo's churn hotspots — the files you change " +
+  "Code health averaged over the repo's churn hotspots, the files you change " +
   "most often. Lower than the overall figure on most repos, because " +
   "heavily-changed files carry the most change-history deduction.";
 
 const HOTSPOT_HINT_CODE_SHAPE =
-  "Code shape averaged over the repo's churn hotspots — the files you change " +
+  "Code shape averaged over the repo's churn hotspots, the files you change " +
   "most often. With change history excluded this asks whether the code you " +
   "touch most is well built, rather than how much it has moved.";
 
@@ -219,6 +227,7 @@ export function CodeHealthLede({
       : {
           label: "Performance, fix now",
           value: perf == null ? "" : formatNumber(perfCauses?.now ?? 0),
+          sub: perf == null ? undefined : investigateText(perfCauses),
           hint: performanceHint(perfCauses),
         },
     {
@@ -407,10 +416,10 @@ export function CodeHealthLede({
             {healthChip.label}
           </span>
         ) : null}
-        <span className="text-xs font-medium text-[var(--color-accent-primary)] group-open/lede:hidden">
+        <span className="text-xs font-medium text-[var(--color-text-primary)] group-open/lede:hidden">
           More
         </span>
-        <span className="hidden text-xs font-medium text-[var(--color-accent-primary)] group-open/lede:inline">
+        <span className="hidden text-xs font-medium text-[var(--color-text-primary)] group-open/lede:inline">
           Less
         </span>
       </summary>

@@ -119,6 +119,7 @@ def test_the_analyzer_walks_once_and_serves_the_second_pass_from_the_cache(
 
     import networkx as nx
 
+    from repowise.core.analysis.health import complexity, version
     from repowise.core.analysis.health import engine as engine_mod
     from repowise.core.ingestion import ASTParser, FileTraverser
 
@@ -127,13 +128,13 @@ def test_the_analyzer_walks_once_and_serves_the_second_pass_from_the_cache(
     parser = ASTParser()
     parsed = [parser.parse_file(fi, Path(fi.abs_path).read_bytes()) for fi in FileTraverser(tmp_path).traverse()]
     calls: list[str] = []
-    real_walk = engine_mod.walk_file
+    real_walk = complexity.walk_file
 
     def counting_walk(path, language, source, extra_assert_names=frozenset()):
         calls.append(path)
         return real_walk(path, language, source, extra_assert_names)
 
-    monkeypatch.setattr(engine_mod, "walk_file", counting_walk)
+    monkeypatch.setattr(complexity, "walk_file", counting_walk)
 
     def analyzer():
         return engine_mod.HealthAnalyzer(
@@ -149,7 +150,7 @@ def test_the_analyzer_walks_once_and_serves_the_second_pass_from_the_cache(
 
     first = run()
     if bump:
-        monkeypatch.setattr(engine_mod, "HEALTH_ANALYZER_VERSION", engine_mod.HEALTH_ANALYZER_VERSION + 1)
+        monkeypatch.setattr(version, "HEALTH_ANALYZER_VERSION", version.HEALTH_ANALYZER_VERSION + 1)
     second = run()
     assert len(calls) == 1
     assert [m.score for m in first.metrics] == [m.score for m in second.metrics]
@@ -269,6 +270,7 @@ def test_a_changed_files_pass_leaves_the_other_walks_cached(tmp_path: Path, monk
     # follows must find every other file's walk still cached.
     import networkx as nx
 
+    from repowise.core.analysis.health import complexity
     from repowise.core.analysis.health import engine as engine_mod
     from repowise.core.ingestion import ASTParser, FileTraverser
 
@@ -278,13 +280,13 @@ def test_a_changed_files_pass_leaves_the_other_walks_cached(tmp_path: Path, monk
     parser = ASTParser()
     parsed = [parser.parse_file(fi, Path(fi.abs_path).read_bytes()) for fi in FileTraverser(tmp_path).traverse()]
     calls: list[str] = []
-    real_walk = engine_mod.walk_file
+    real_walk = complexity.walk_file
 
     def counting_walk(path, language, source, extra_assert_names=frozenset()):
         calls.append(Path(path).name)
         return real_walk(path, language, source, extra_assert_names)
 
-    monkeypatch.setattr(engine_mod, "walk_file", counting_walk)
+    monkeypatch.setattr(complexity, "walk_file", counting_walk)
 
     def analyzer():
         return engine_mod.HealthAnalyzer(
@@ -299,3 +301,32 @@ def test_a_changed_files_pass_leaves_the_other_walks_cached(tmp_path: Path, monk
     analyzer().analyze(None, changed_files={"a.py"})
     analyzer().analyze(None)
     assert sorted(calls) == ["a.py", "b.py"]
+
+
+def test_a_sql_walk_without_statement_smells_keys_apart(tmp_path: Path) -> None:
+    # Whether the smells run follows the file's origin, not its bytes, so the
+    # same query under tests/ and under db/ must not share a cached walk.
+    src = b"SELECT a.x FROM a, b;\n"
+    cache = HealthWalkCache(tmp_path)
+
+    def analyzer(origin: str):
+        return SimpleNamespace(
+            read_source=lambda _p: src,
+            _walk_cache=cache,
+            _origins={},
+            _origin=lambda _pf, _source=None: origin,
+        )
+
+    def parsed(name: str):
+        return SimpleNamespace(
+            file_info=SimpleNamespace(path=name, abs_path=str(tmp_path / name), language="sql")
+        )
+
+    vocab = AssertVocabulary()
+    as_test = HealthAnalyzer._walk(analyzer("test"), parsed("tests/q.sql"), vocab)
+    as_prod = HealthAnalyzer._walk(analyzer("production"), parsed("db/q.sql"), vocab)
+    assert (cache.misses, cache.hits) == (2, 0)
+    assert as_test.perf_hits == []
+    assert [h.kind for h in as_prod.perf_hits] == ["sql_cartesian_join"]
+    digest = compute_content_hash(src)
+    assert HealthWalkCache.key("sql", digest) == f"sql:{digest}"

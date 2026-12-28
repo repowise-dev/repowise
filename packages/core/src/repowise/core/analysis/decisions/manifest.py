@@ -27,6 +27,7 @@ from repowise.core.analysis.decisions.lifecycle import (
     ARCHITECTURAL_KIND,
     DECISION_KINDS,
 )
+from repowise.core.config_text import load_yaml
 from repowise.core.fsutils import atomic_write_text
 
 __all__ = [
@@ -77,6 +78,8 @@ class ManifestDecision:
     evidence: list[str] = field(default_factory=list)
     superseded_by: str = ""
     aliases: list[str] = field(default_factory=list)
+    #: Accepted-content hash from export, preserved when the entry is edited.
+    base_token: str = ""
 
     def to_mapping(self) -> dict[str, Any]:
         """The ordered projection written to disk.
@@ -95,6 +98,8 @@ class ManifestDecision:
             "source": self.source,
             "accepted_at": self.accepted_at,
         }
+        if self.base_token:
+            out["base_token"] = self.base_token
         if self.kind != ARCHITECTURAL_KIND:
             out["kind"] = self.kind
         if self.accepted_by:
@@ -140,6 +145,7 @@ class ManifestDecision:
             evidence=_list("evidence"),
             superseded_by=_text("superseded_by"),
             aliases=_list("aliases"),
+            base_token=_text("base_token"),
         )
 
 
@@ -209,10 +215,10 @@ def load_manifest(repo_path: Path | str) -> tuple[list[ManifestDecision], str]:
     path = manifest_path(repo_path)
     if not path.exists():
         return [], ""
-    raw = path.read_text(encoding="utf-8")
     try:
-        data = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
+        raw = path.read_text(encoding="utf-8")
+        data = load_yaml(raw, path)
+    except (UnicodeDecodeError, yaml.YAMLError) as exc:
         raise ManifestConflictError(f"{path} is not valid YAML: {exc}") from exc
     if data is None:
         return [], raw

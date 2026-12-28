@@ -4,16 +4,16 @@ import { Sparkles } from "lucide-react";
 import { useMemo } from "react";
 import { cn } from "@/lib/utils/cn";
 import { isWrittenByModel } from "@repowise-dev/ui/lib/page-types";
-import { Spinner } from "@repowise-dev/ui/ui/spinner";
+import { RegenerateButton } from "@repowise-dev/ui/wiki/regenerate-button";
 import { BulkGenerateConfirm } from "./bulk-generate-confirm";
 import { BulkGenerateProgress } from "./bulk-generate-progress";
 import { type useBulkGenerate } from "@/lib/hooks/use-bulk-generate";
 import { useTranslations } from "next-intl";
 
 /**
- * The bar's one model action: write every subsystem page still built from the
- * index. Renders only while such pages remain (`count > 0`). On a
- * phone the label shortens; the count stays in the accessible name.
+ * Write every subsystem page still built from the index, beside the count of
+ * them above the pages tree. Looks like the page's own "Write this page with
+ * AI", and renders only while such pages remain (`count > 0`).
  */
 export function BulkWriteButton({
   count,
@@ -26,33 +26,29 @@ export function BulkWriteButton({
 }) {
   const t = useTranslations("docs");
   if (count <= 0) return null;
-  const label = t("bulk.button", { count });
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={running}
-      aria-label={label}
-      className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[var(--color-model)]/40 bg-[var(--color-model-muted)] px-2 text-xs font-medium text-[var(--color-model)] transition-colors hover:text-[var(--color-model-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-model)] disabled:opacity-60 sm:px-2.5"
-    >
-      {running ? <Spinner size="sm" /> : <Sparkles aria-hidden className="h-3.5 w-3.5" />}
-      <span className="sm:hidden">{t("bulk.buttonShort")}</span>
-      <span className="hidden sm:inline">{label}</span>
-    </button>
+    <RegenerateButton
+      mode="write"
+      quiet
+      label={t("bulk.button", { count })}
+      isLoading={running}
+      onRegenerate={onClick}
+    />
   );
 }
 
 /**
- * One calm line at the docs landing while no page carries model prose yet,
- * typically an index built without a model key. It says what the reader is
- * looking at and offers the same bulk action as the bar, where the reader
- * meets the question rather than only in the header.
+ * The docs landing's model ask while no page carries model prose yet and no
+ * model was found on this machine (with one, the docs model step's band asks
+ * instead). It says what a model adds and offers the same bulk action as the
+ * tree and the More menu, which step aside while this shows.
  */
 export function NoProseNotice({
   pages,
   count,
   running,
   onClick,
+  link,
   className,
 }: {
   /** The page list; the line renders only while none carries model prose. */
@@ -61,6 +57,8 @@ export function NoProseNotice({
   count: number;
   running: boolean;
   onClick: () => void;
+  /** The page's hosted tip, folded in as a quiet link (one ask per page). */
+  link?: { label: string; href: string } | undefined;
   className?: string;
 }) {
   const t = useTranslations("docs");
@@ -69,12 +67,18 @@ export function NoProseNotice({
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-[var(--color-text-secondary)]",
+        "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border border-[color-mix(in_srgb,var(--color-model)_30%,transparent)] bg-[var(--color-model-muted)] px-3 py-2.5 text-xs text-[var(--color-text-secondary)]",
         className,
       )}
     >
-      <p className="min-w-0">{t("explorer.noProse", { count })}</p>
-      <button
+      <div className="min-w-0">
+        <p className="text-sm text-[var(--color-text-primary)]">{t("explorer.modelAsk")}</p>
+        <p className="mt-0.5">
+          {t("explorer.modelAskSub", { count })}
+        </p>
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center gap-3">
+        <button
         type="button"
         onClick={onClick}
         disabled={running}
@@ -83,13 +87,24 @@ export function NoProseNotice({
         <Sparkles aria-hidden className="h-3.5 w-3.5" />
         {t("bulk.buttonShort")}
       </button>
+        {link && (
+          <a
+            href={link.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[var(--color-text-tertiary)] underline-offset-2 hover:text-[var(--color-text-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+          >
+            {link.label}
+          </a>
+        )}
+      </div>
     </div>
   );
 }
 
 /**
  * The confirm and progress dialogs behind `BulkWriteButton`. Mounted on their
- * own so a run's progress outlives the button, which the bar drops once no
+ * own so a run's progress outlives the button, which is gone once no
  * subsystem page is left to write.
  */
 export function BulkGenerateDialogs({

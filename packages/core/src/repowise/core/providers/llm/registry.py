@@ -84,35 +84,6 @@ PROVIDER_DEFAULTS: dict[str, RateLimitConfig] = {
 EnvLookup = Callable[[str], "str | None"]
 
 
-def repo_env_lookup(repo_path: Any = None) -> EnvLookup:
-    """An :data:`EnvLookup` that also sees *repo_path*'s ``.repowise/.env``.
-
-    The process environment still wins. Reading the file instead of merging it
-    into ``os.environ`` is what keeps one repo's keys out of another's
-    resolution in a workspace server, which is why ``load_repo_env`` exists.
-
-    Without this, a reporting caller sees only ``os.environ`` and answers
-    "no provider" for a repo whose key ``repowise init`` wrote to
-    ``.repowise/.env`` — the file it writes to by default.
-    """
-    if repo_path is None:
-        return os.environ.get
-    try:
-        from repowise.core.repo_config import RepoConfigError, load_repo_env
-
-        overlay = load_repo_env(repo_path)
-    except RepoConfigError:
-        # A broken .env must surface rather than read as "no key" (#852), the
-        # same way the CLI and server readers report it.
-        logger.warning("Repo .env unreadable for %s; using the environment only", repo_path)
-        return os.environ.get
-    except Exception:
-        return os.environ.get
-    if not overlay:
-        return os.environ.get
-    return lambda key: os.environ.get(key) or overlay.get(key) or None
-
-
 def _clean(value: str | None) -> str | None:
     return value.strip() if value and value.strip() else None
 
@@ -251,7 +222,9 @@ def get_provider(
 
     Raises:
         ValueError: If the provider name is not registered.
-        ImportError: If the provider's optional dependency is not installed.
+        ImportError: If the provider's optional dependency is not installed
+                     (``MissingExtraError`` naming the install command when it
+                     ships as a ``repowise[<extra>]``).
 
     Example:
         provider = get_provider(
@@ -278,10 +251,15 @@ def get_provider(
     if with_rate_limiter and spec.rate_limit is not None and "rate_limiter" not in kwargs:
         kwargs["rate_limiter"] = RateLimiter(rate_limit_config or spec.rate_limit)
 
+    if spec.extra:
+        from repowise.core.extras import require
+
+        require(spec.extra, f"The {name} provider")
     try:
         module = importlib.import_module(spec.module_path)
-    except ImportError as exc:
-        if not spec.package:
+    except ModuleNotFoundError as exc:
+        # A missing dependency inside an installed SDK needs its own diagnostic.
+        if not spec.package or exc.name != spec.package:
             raise
         package = spec.package
         raise ImportError(
@@ -291,6 +269,16 @@ def get_provider(
 
     cls: type[BaseProvider] = getattr(module, spec.class_name)
     return cls(**kwargs)
+
+
+def provider_missing_extra(name: str) -> str | None:
+    """The ``repowise[<extra>]`` *name* ships in when it is not installed here, else None."""
+    spec = PROVIDER_SPECS.get(name)
+    if spec is None or not spec.extra:
+        return None
+    from repowise.core.extras import is_installed
+
+    return None if is_installed(spec.extra) else spec.extra
 
 
 def list_providers() -> list[str]:

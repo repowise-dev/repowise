@@ -323,10 +323,89 @@ async def test_an_unaccepted_record_naming_a_target_is_not_an_answer(
     )
 
 
-async def get_why_search(query: str, targets: list[str] | None = None) -> dict:
+def test_a_name_and_its_fragment_count_once():
+    """``lancedb`` and the ``lance`` its humps split off are one word.
+
+    A record naming LanceDB carries both, so scoring them apart let the name
+    outweigh every other word of the question.
+    """
+    from repowise.server.mcp_server._why_relevance import relevance, term_groups
+
+    idf = {"lancedb": 6.0, "lance": 6.0, "embedding": 4.7, "postgre": 5.5}
+
+    assert sorted(term_groups(idf)) == [["embedding"], ["lancedb", "lance"], ["postgre"]]
+    # The name alone carries 6 of 16.2, not 12 of 22.2.
+    assert relevance("skip the lancedb directory", idf) == pytest.approx(6.0 / 16.2)
+    # A fragment alone still earns its own weight.
+    assert relevance("a lance of postgre", idf) == pytest.approx(11.5 / 16.2)
+
+
+def test_a_fragment_inside_another_groups_term_is_not_its_own_evidence():
+    """In "why SQLite or LiteDB", ``lite`` sits in ``litedb``'s group, and a
+    record naming only SQLite carries it inside ``sqlite``."""
+    from repowise.server.mcp_server._why_relevance import relevance
+
+    idf = {"sqlite": 4.0, "litedb": 4.0, "lite": 3.0}
+
+    assert relevance("use sqlite here", idf) == pytest.approx(0.5)
+    assert relevance("use litedb here", idf) == pytest.approx(0.5)
+
+
+def test_whole_words_are_not_grouped():
+    """A word set tests whole words, so ``#30`` is not evidence of ``#300``."""
+    from repowise.server.mcp_server._why_relevance import relevance
+
+    idf = {"retry": 1.0, "timeout": 1.0, "#30": 1.0, "#300": 1.0}
+
+    assert relevance(frozenset({"timeout", "#300"}), idf) == pytest.approx(0.5)
+
+
+def test_a_term_only_in_a_records_background_earns_half():
+    from repowise.server.mcp_server._why_relevance import record_relevance
+
+    idf = {"zebrafish": 1.0, "quagga": 1.0}
+
+    assert record_relevance("zebrafish", "zebrafish quagga", idf) == pytest.approx(0.75)
+    assert record_relevance("", "zebrafish quagga", idf) == pytest.approx(0.5)
+
+
+@pytest.mark.asyncio
+async def test_a_question_named_only_in_a_records_background_is_not_answered(
+    session, setup_mcp
+):
+    """A record about something else names the question's words in its rationale.
+
+    Counted as fully as its title, those passing names made it an answer.
+    """
+    for n in range(6):
+        await _seed(session, setup_mcp, id_=f"noise{n}", title=f"Unrelated matter {n}")
+    await _seed(
+        session,
+        setup_mcp,
+        id_="passing",
+        title="Count dead-code lines from the source map",
+        decision="Count physical lines of each symbol span",
+        rationale="zebrafish stores and quagga stores both accept a null count",
+    )
+    await _seed(
+        session,
+        setup_mcp,
+        id_="answer",
+        title="Keep zebrafish stores apart from quagga stores",
+        decision="Zebrafish stores differ from quagga stores and never share rows",
+    )
+
+    result = await get_why_search("why do zebrafish stores differ from quagga stores")
+
+    assert [d["id"] for d in result["decisions"]] == ["answer"]
+
+
+async def get_why_search(
+    query: str, targets: list[str] | None = None, repo: str | None = None
+) -> dict:
     from repowise.server.mcp_server import get_why
 
-    return await get_why(query, targets=targets)
+    return await get_why(query, targets=targets, repo=repo)
 
 
 # --- Commit lanes on a target card -----------------------------------------
@@ -467,3 +546,94 @@ def test_tied_best_commits_are_both_served():
     _focus_archaeology(arch, "why is the test binary detected by name", "recall")
 
     assert [c["sha"] for c in arch["git_log"]] == ["aaaaaaa1", "bbbbbbb2"]
+
+
+def test_topic_names_subject_reads_title_and_tags_as_plain_values():
+    from repowise.server.mcp_server._why_relevance import topic_names_subject
+
+    assert topic_names_subject("Store state in SQLite", [], ["sqlite"])
+    assert topic_names_subject("Persistence layer", ["SQLite"], ["sqlite"])
+    assert not topic_names_subject("Dead code rules", ["lint"], ["sqlite"])
+    assert topic_names_subject("Anything", [], [])
+
+
+@pytest.mark.asyncio
+async def test_recover_with_names_the_repository_only_when_asked_for_one(
+    session, setup_mcp, tmp_path
+):
+    """A workspace call for a non-default repository cannot recover from ``targets`` alone."""
+    await _seed(
+        session,
+        setup_mcp,
+        id_="candidate",
+        title="Keep invoice cache in memory",
+        decision="keep the invoice cache in memory",
+        rationale="a restart must start clean",
+        context="invoice cache",
+        files=["src/app/handler.py"],
+    )
+    await _seed(
+        session,
+        setup_mcp,
+        id_="answered",
+        title="Hash passwords with scrypt",
+        decision="hash passwords with scrypt",
+        rationale="scrypt is memory hard",
+        context="password hashing",
+        files=["src/app/passwords.py"],
+    )
+
+    unnamed = await get_why_search(
+        "why hash passwords with scrypt", targets=["src/app/handler.py"]
+    )
+    named = await get_why_search(
+        "why hash passwords with scrypt",
+        targets=["src/app/handler.py"],
+        repo="test-repo",
+    )
+
+    assert (
+        unnamed["target_context"]["src/app/handler.py"]["candidate_decisions_omitted"][
+            "recover_with"
+        ]
+        == 'get_why(targets=["src/app/handler.py"])'
+    )
+    assert (
+        named["target_context"]["src/app/handler.py"]["candidate_decisions_omitted"][
+            "recover_with"
+        ]
+        == 'get_why(targets=["src/app/handler.py"], repo="test-repo")'
+    )
+
+    handler = tmp_path / "src/app/handler.py"
+    handler.parent.mkdir(parents=True, exist_ok=True)
+    handler.write_text(
+        "# Rationale: entry-point candidacy is decided at ingestion so callers stay pure\n"
+        "x = 1\n",
+        encoding="utf-8",
+    )
+    miss_unnamed = await get_why_search(
+        "why is entry-point candidacy decided at ingestion",
+        targets=["src/app/handler.py"],
+    )
+    miss_named = await get_why_search(
+        "why is entry-point candidacy decided at ingestion",
+        targets=["src/app/handler.py"],
+        repo="test-repo",
+    )
+
+    assert (
+        miss_unnamed["target_context"]["src/app/handler.py"]["candidate_decisions_omitted"][
+            "recover_with"
+        ]
+        == 'get_why(targets=["src/app/handler.py"])'
+    )
+    assert 'get_why(targets=["src/app/handler.py"])' in miss_unnamed["reason"]
+    assert "repo=" not in miss_unnamed["reason"]
+    assert (
+        miss_named["target_context"]["src/app/handler.py"]["candidate_decisions_omitted"][
+            "recover_with"
+        ]
+        == 'get_why(targets=["src/app/handler.py"], repo="test-repo")'
+    )
+    assert 'get_why(targets=["src/app/handler.py"], repo="test-repo")' in miss_named["reason"]

@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import subprocess
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
+from repowise.core.analysis.security_scan import SECURITY_SCANNER_VERSION
 from repowise.core.ingestion.git_indexer import GIT_HISTORY_VERSION, GIT_HISTORY_VERSION_KEY
-from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
+from repowise.core.workspace.config import WORKSPACE_DATA_DIR, RepoEntry, WorkspaceConfig
 from repowise.core.workspace.update import (
     RepoUpdateResult,
     _collect_update_results,
@@ -23,6 +27,8 @@ from repowise.core.workspace.update import (
     sync_workspace_state_from_disk,
     update_workspace,
 )
+
+from ._repo_index import store_units
 
 # ---------------------------------------------------------------------------
 # sync_workspace_state_from_disk — Phase C1
@@ -144,7 +150,146 @@ def _write_state(repo: Path, commit: str | None) -> None:
     if commit:
         state["last_sync_commit"] = commit
         state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_VERSION
+        state["security_scanner_version"] = SECURITY_SCANNER_VERSION
     (state_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def _write_indexed_state(repo: Path, commit: str, **stamps) -> None:
+    """A prior index at *commit*: a store, and a state.json with current stamps but *stamps*."""
+    from repowise.core.repo_config import config_fingerprint
+
+    state_dir = repo / ".repowise"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "wiki.db").touch()
+    state = {
+        "last_sync_commit": commit,
+        "config_fingerprint": config_fingerprint(repo),
+        GIT_HISTORY_VERSION_KEY: GIT_HISTORY_VERSION,
+        "security_scanner_version": SECURITY_SCANNER_VERSION,
+        **stamps,
+    }
+    (state_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+
+def _graph_rows(repo: Path) -> dict:
+    """The stored nodes, call edges, package calls and graph fingerprint."""
+    queries = {
+        "nodes": "SELECT node_id, start_line FROM graph_nodes",
+        "calls": "SELECT source_node_id, target_node_id FROM graph_edges WHERE edge_type = 'calls'",
+        "sites": "SELECT file_path, symbol_path FROM external_call_sites",
+        "fingerprint": "SELECT graph_edges_parser_fingerprint FROM repositories",
+    }
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db:
+        return {name: sorted(db.execute(query)) for name, query in queries.items()}
+
+
+def _store_as_older(repo: Path) -> dict:
+    """Leave what an older release would: its stamp, a wrong call, no package calls."""
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db, db:
+        db.execute("UPDATE repositories SET graph_edges_parser_fingerprint = 'older'")
+        db.execute(
+            "UPDATE graph_edges SET target_node_id = 'a.py::gamma' "
+            "WHERE edge_type = 'calls' AND target_node_id = 'a.py::alpha'"
+        )
+        db.execute("DELETE FROM external_call_sites")
+    state_path = repo / ".repowise" / "state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    del state["graph_update"]["built_by"]
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    return _graph_rows(repo)
+
+
+def _leaving_out(path: str):
+    """``_add_parsed_files`` for a run in which *path* does not parse."""
+    from repowise.core.pipeline.incremental import graph
+
+    add = graph._add_parsed_files
+
+    def without(builder, files, parsed, *args):
+        kept = {i: p for i, p in parsed.items() if files[i][0].path != path}
+        return add(builder, files, kept, *args)
+
+    return without
+
+
+class _QuietMember:
+    """A workspace of one indexed repo with calls between its files and into a package."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.root = tmp_path
+        self.repo = _make_git_repo(tmp_path, "backend")
+        (self.repo / "a.py").write_text(
+            "def alpha():\n    return 1\n\n\ndef gamma():\n    return 2\n"
+        )
+        (self.repo / "b.py").write_text(
+            "import requests\nfrom a import alpha\n\n\n"
+            "def beta():\n    requests.get('x')\n    return alpha()\n"
+        )
+        self.head = _add_commit(self.repo, "notes.txt", "add app")
+        self.config = WorkspaceConfig(
+            repos=[RepoEntry(path="backend", alias="backend")], default_repo="backend"
+        )
+        self.config.save(tmp_path)
+        assert self.update().error is None
+        # An edit, so the state holds what an update records and not only an index.
+        self.commit("c.py", "from a import gamma\n\n\ndef delta():\n    return gamma()\n")
+        assert self.update().error is None
+        assert self.update().skipped_reason == "up_to_date"
+
+    def commit(self, name: str, text: str) -> None:
+        (self.repo / name).write_text(text)
+        self.head = _add_commit(self.repo, "notes.txt", f"edit {name}")
+
+    def update(self) -> RepoUpdateResult:
+        import asyncio
+
+        return asyncio.run(update_workspace(self.root, self.config, run_hooks=False))[0]
+
+
+async def _seed_security_row(repo: Path, path: str, line: int) -> None:
+    from sqlalchemy import text
+
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        get_session,
+        init_db,
+        upsert_repository,
+    )
+    from repowise.core.persistence.database import resolve_db_url
+
+    engine = create_engine(resolve_db_url(repo))
+    try:
+        await init_db(engine)
+        async with get_session(create_session_factory(engine)) as session:
+            row = await upsert_repository(session, name=repo.name, local_path=str(repo))
+            await session.execute(
+                text(
+                    "INSERT INTO security_findings (repository_id, file_path, kind, "
+                    "severity, snippet, line_number, commit_sha, detected_at) "
+                    "VALUES (:r, :p, 'weak_hash', 'low', 'x', :l, '', datetime('now'))"
+                ),
+                {"r": row.id, "p": path, "l": line},
+            )
+    finally:
+        await engine.dispose()
+
+
+async def _security_rows(repo: Path) -> set[tuple]:
+    from sqlalchemy import text
+
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.database import resolve_db_url
+
+    engine = create_engine(resolve_db_url(repo))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            res = await session.execute(
+                text("SELECT file_path, kind, line_number FROM security_findings")
+            )
+            return {tuple(r) for r in res.fetchall()}
+    finally:
+        await engine.dispose()
 
 
 # ---------------------------------------------------------------------------
@@ -207,6 +352,37 @@ class TestCheckRepoStaleness:
         assert is_stale is False
         assert current is None
 
+    @pytest.mark.parametrize(
+        "stamps",
+        [
+            {"health_analyzer_version": HEALTH_ANALYZER_VERSION - 1},
+            {GIT_HISTORY_VERSION_KEY: GIT_HISTORY_VERSION - 1},
+            {"security_scanner_version": SECURITY_SCANNER_VERSION - 1},
+        ],
+        ids=["health_analyzer", "git_history", "security_scanner"],
+    )
+    def test_stamp_only_move_is_stale(self, tmp_path: Path, stamps: dict) -> None:
+        """HEAD unmoved, but the index was built by an older analyzer or history rule."""
+        repo = _make_git_repo(tmp_path, "myrepo")
+        head = get_head_commit(repo)
+        _write_indexed_state(repo, head, **stamps)
+        is_stale, current, behind = check_repo_staleness(repo, head)
+        assert (is_stale, current, behind) == (True, head, 0)
+
+    def test_current_stamps_not_stale(self, tmp_path: Path) -> None:
+        repo = _make_git_repo(tmp_path, "myrepo")
+        head = get_head_commit(repo)
+        _write_indexed_state(repo, head, health_analyzer_version=HEALTH_ANALYZER_VERSION)
+        assert check_repo_staleness(repo, head)[0] is False
+
+    def test_moved_stamp_without_a_store_not_stale(self, tmp_path: Path) -> None:
+        """No store means no rows for a stamp to describe."""
+        repo = _make_git_repo(tmp_path, "myrepo")
+        head = get_head_commit(repo)
+        _write_indexed_state(repo, head, health_analyzer_version=HEALTH_ANALYZER_VERSION - 1)
+        (repo / ".repowise" / "wiki.db").unlink()
+        assert check_repo_staleness(repo, head)[0] is False
+
 
 # ---------------------------------------------------------------------------
 # count_commits_between
@@ -234,6 +410,262 @@ class TestCountCommitsBetween:
 
 
 class TestUpdateWorkspace:
+    def test_stamp_only_move_rescores_the_member(self, tmp_path: Path) -> None:
+        """An analyzer upgrade with HEAD unmoved re-scores and stamps, then settles."""
+        import asyncio
+
+        repo = _make_git_repo(tmp_path, "backend")
+        (repo / "app.py").write_text("def alpha():\n    return 1\n")
+        head = _add_commit(repo, "notes.txt", "add app")
+        _write_indexed_state(repo, head, health_analyzer_version=HEALTH_ANALYZER_VERSION - 1)
+        ws_config = WorkspaceConfig(
+            repos=[RepoEntry(path="backend", alias="backend", last_commit_at_index=head)],
+            default_repo="backend",
+        )
+        ws_config.save(tmp_path)
+
+        first = asyncio.run(update_workspace(tmp_path, ws_config, run_hooks=False))
+        assert first[0].error is None
+        assert first[0].updated is True
+        assert first[0].health_rescored is True
+        state = json.loads((repo / ".repowise" / "state.json").read_text(encoding="utf-8"))
+        assert state["health_analyzer_version"] == HEALTH_ANALYZER_VERSION
+        assert state["last_sync_commit"] == head
+
+        ignore = repo / ".repowise" / ".gitignore"
+        assert "!/config.yaml" in ignore.read_text(encoding="utf-8").splitlines()
+        ignore.write_text("/events.key\n", encoding="utf-8")
+
+        second = asyncio.run(update_workspace(tmp_path, ws_config, run_hooks=False))
+        assert second[0].skipped_reason == "up_to_date"
+        # An index from before the ignore file gets it without a new commit.
+        assert "!/config.yaml" in ignore.read_text(encoding="utf-8").splitlines()
+
+    def test_a_graph_other_code_built_is_rebuilt_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An upgrade with HEAD unmoved: a failed rebuild keeps the old rows and is retried."""
+        from repowise.core.ingestion import GraphBuilder
+
+        member = _QuietMember(tmp_path)
+        current = _graph_rows(member.repo)
+        old = _store_as_older(member.repo)
+        assert old["calls"] != current["calls"]
+        assert current["sites"]
+        assert check_repo_staleness(member.repo, member.head) == (True, member.head, 0)
+
+        def _fails(*_a, **_k):
+            raise RuntimeError("no memory")
+
+        with monkeypatch.context() as failing:
+            failing.setattr(GraphBuilder, "build", _fails)
+            assert "no memory" in (member.update().error or "")
+        assert _graph_rows(member.repo) == old
+
+        retried = member.update()
+        assert (retried.error, retried.updated, retried.health_rescored) == (None, True, True)
+        assert _graph_rows(member.repo) == current
+        assert member.update().skipped_reason == "up_to_date"
+
+    @pytest.mark.parametrize("short", [False, True], ids=["whole", "short"])
+    def test_rows_read_against_the_older_graph_are_read_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, short: bool
+    ) -> None:
+        """No path changed, so only the graph's stamp says routes and sites are the older ones."""
+        from repowise.core.ingestion import GraphBuilder
+
+        with monkeypatch.context() as older:
+            older.setattr(
+                "repowise.core.ingestion.graph_fingerprint.graph_fingerprint", lambda: "older"
+            )
+            member = _QuietMember(tmp_path)
+            member.commit(
+                "web.py",
+                "import sqlite3\nfrom flask import Flask\n\napp = Flask(__name__)\n\n\n"
+                "@app.get('/users')\ndef users():\n"
+                "    return sqlite3.connect('x').execute('SELECT id FROM users')\n",
+            )
+            assert member.update().error is None
+
+        def rows() -> list:
+            with closing(sqlite3.connect(member.repo / ".repowise" / "wiki.db")) as db:
+                return [
+                    db.execute("SELECT path, handler_symbol_id FROM http_routes").fetchall(),
+                    db.execute("SELECT file_path, symbol_id FROM statement_sites").fetchall(),
+                ]
+
+        right = rows()
+        assert right == [[("/users", "web.py::users")], [("web.py", "web.py::users")]]
+        with closing(sqlite3.connect(member.repo / ".repowise" / "wiki.db")) as db, db:
+            db.execute("UPDATE http_routes SET handler_symbol_id = 'web.py::gone'")
+            db.execute("UPDATE statement_sites SET symbol_id = 'web.py::gone'")
+
+        def _fails(*_a, **_k):
+            raise RuntimeError("no memory")
+
+        # A failed rebuild leaves them owed, whatever the pass reads after it.
+        with monkeypatch.context() as failing:
+            failing.setattr(GraphBuilder, "build", _fails)
+            assert member.update().error is not None
+        if short:
+            monkeypatch.setattr(
+                "repowise.core.pipeline.incremental.graph._add_parsed_files", _leaving_out("a.py")
+            )
+        assert member.update().updated is True
+        assert rows() == right
+        assert member.update().skipped_reason == "up_to_date"
+
+        # Read against this build's graph, whole or not: the check every update ends with
+        # finds nothing left to read.
+        from repowise.cli.commands._index_outcome import refresh_stale_tables
+
+        read = AsyncMock()
+        monkeypatch.setattr("repowise.core.workspace.repo_routes.read_routes", read)
+        monkeypatch.setattr("repowise.core.workspace.statement_sites.read_statement_sites", read)
+        refresh_stale_tables(member.repo)
+        assert read.await_count == 0
+
+    def test_a_graph_that_stays_short_is_rebuilt_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A file that no longer parses keeps the store's old stamp, not the member stale."""
+        from repowise.core.pipeline.incremental import graph
+
+        member = _QuietMember(tmp_path)
+        _store_as_older(member.repo)
+        add = graph._add_parsed_files
+        monkeypatch.setattr(graph, "_add_parsed_files", _leaving_out("a.py"))
+        assert member.update().health_rescored is True
+        assert _graph_rows(member.repo)["fingerprint"] == [("older",)]
+        assert member.update().skipped_reason == "up_to_date"
+        # A commit does not score every file again while the graph is short.
+        member.commit("d.py", "D = 1\n")
+        assert member.update().health_rescored is False
+        assert member.update().skipped_reason == "up_to_date"
+
+        # The file parses again: the next commit makes the graph whole, and one re-score is due.
+        monkeypatch.setattr(graph, "_add_parsed_files", add)
+        member.commit("e.py", "E = 1\n")
+        assert member.update().error is None
+        assert _graph_rows(member.repo)["fingerprint"] != [("older",)]
+        assert member.update().health_rescored is True
+        assert member.update().skipped_reason == "up_to_date"
+
+    def test_a_graph_an_older_release_rebuilt_later_is_rebuilt(self, tmp_path: Path) -> None:
+        """An older release replaces the whole ``graph_update`` record and keeps other keys."""
+        member = _QuietMember(tmp_path)
+        state_path = member.repo / ".repowise" / "state.json"
+        assert "built_by" in json.loads(state_path.read_text(encoding="utf-8"))["graph_update"]
+        _store_as_older(member.repo)
+        assert member.update().health_rescored is True
+
+    def test_a_failed_rescore_after_a_rebuild_is_retried(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        member = _QuietMember(tmp_path)
+        _store_as_older(member.repo)
+
+        async def _fails(*_a, **_k):
+            # Already owed on disk, so a run killed here is retried as well.
+            state = json.loads((member.repo / ".repowise" / "state.json").read_text("utf-8"))
+            assert state["health_analyzer_version"] == 0
+            raise RuntimeError("no memory")
+
+        with monkeypatch.context() as failing:
+            failing.setattr(
+                "repowise.core.pipeline.incremental.rescore.rescore_health_from_store", _fails
+            )
+            assert member.update().health_rescored is False
+        assert member.update().health_rescored is True
+        assert member.update().skipped_reason == "up_to_date"
+
+    @pytest.mark.parametrize("failures", [1, 2])
+    def test_a_failed_node_write_after_a_rebuild_is_made_up_for(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: int
+    ) -> None:
+        """The re-score a rebuild owes writes every node again, and stays owed if that fails."""
+        from repowise.core.pipeline import persist
+
+        def nodes() -> list[dict]:
+            with closing(sqlite3.connect(member.repo / ".repowise" / "wiki.db")) as db:
+                db.row_factory = sqlite3.Row
+                rows = [dict(r) for r in db.execute("SELECT * FROM graph_nodes ORDER BY node_id")]
+            unstable = {"id", "created_at", "updated_at"}
+            return [{k: v for k, v in row.items() if k not in unstable} for row in rows]
+
+        def age() -> None:
+            _store_as_older(member.repo)
+            with closing(sqlite3.connect(member.repo / ".repowise" / "wiki.db")) as db, db:
+                db.execute("UPDATE graph_nodes SET start_line = 999, language = 'old'")
+                db.execute("DELETE FROM graph_nodes WHERE node_id = 'b.py::beta'")
+
+        member = _QuietMember(tmp_path)
+        age()
+        assert member.update().health_rescored is True
+        without_failure = nodes()
+        age()
+        assert nodes() != without_failure
+
+        write = persist.persist_graph_nodes
+        calls = 0
+
+        async def _fails_at_first(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls <= failures:
+                raise RuntimeError("database is locked")
+            return await write(*args, **kwargs)
+
+        monkeypatch.setattr(persist, "persist_graph_nodes", _fails_at_first)
+        assert member.update().health_rescored is (failures == 1)
+        if failures == 2:
+            assert nodes() != without_failure
+            assert member.update().health_rescored is True
+        assert calls > failures
+        assert nodes() == without_failure
+        assert member.update().skipped_reason == "up_to_date"
+
+    def test_a_store_without_a_newer_column_is_asked_all_the_same(self, tmp_path: Path) -> None:
+        member = _QuietMember(tmp_path)
+        _store_as_older(member.repo)
+        with closing(sqlite3.connect(member.repo / ".repowise" / "wiki.db")) as db, db:
+            db.execute("ALTER TABLE repositories DROP COLUMN total_lines_added")
+        assert member.update().health_rescored is True
+        assert member.update().skipped_reason == "up_to_date"
+
+    @pytest.mark.parametrize("new_commit", [True, False], ids=["head_moved", "head_unmoved"])
+    def test_scanner_bump_rescans_unchanged_files(self, tmp_path: Path, new_commit: bool) -> None:
+        """A store an older scanner wrote is rescanned whole and stamped, then settles."""
+        import asyncio
+
+        repo = _make_git_repo(tmp_path, "backend")
+        (repo / "app.py").write_text(
+            "import hashlib\n\n\ndef f(x):\n    return hashlib.md5(x)\n", encoding="utf-8"
+        )
+        head = _add_commit(repo, "notes.txt", "add app")
+        _write_indexed_state(repo, head, security_scanner_version=SECURITY_SCANNER_VERSION - 1)
+        # The old scanner's row on app.py, which no commit below touches.
+        asyncio.run(_seed_security_row(repo, "app.py", 99))
+        if new_commit:
+            head = _add_commit(repo, "more.txt", "unrelated change")
+        ws_config = WorkspaceConfig(
+            repos=[RepoEntry(path="backend", alias="backend", last_commit_at_index=head)],
+            default_repo="backend",
+        )
+        ws_config.save(tmp_path)
+
+        first = asyncio.run(update_workspace(tmp_path, ws_config, run_hooks=False))
+        assert first[0].error is None
+        assert first[0].security_rescanned is True
+        state = json.loads((repo / ".repowise" / "state.json").read_text(encoding="utf-8"))
+        assert state["security_scanner_version"] == SECURITY_SCANNER_VERSION
+        rows = asyncio.run(_security_rows(repo))
+        assert ("app.py", "weak_hash", 5) in rows
+        assert ("app.py", "weak_hash", 99) not in rows
+
+        second = asyncio.run(update_workspace(tmp_path, ws_config, run_hooks=False))
+        assert second[0].skipped_reason == "up_to_date"
+
     def test_skips_up_to_date(self, tmp_path: Path) -> None:
         """Repos with same HEAD should be skipped."""
         repo = _make_git_repo(tmp_path, "backend")
@@ -1356,6 +1788,119 @@ class TestAnalysisConfigChange:
         ):
             asyncio.run(run_cross_repo_hooks(ws_config, tmp_path, []))
         assert not analysis_config_changed(ws_config, tmp_path)
+
+    def test_an_upgrade_reads_an_up_to_date_workspace_again(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A release that raised a format's version is work to do, with no commit in any repo."""
+        import asyncio
+
+        from repowise.core.workspace import contracts
+        from repowise.core.workspace.update import analysis_config_changed, phases
+
+        ws_config = WorkspaceConfig(
+            repos=[RepoEntry(path="api", alias="api"), RepoEntry(path="web", alias="web")]
+        )
+        for repo in ws_config.repos:
+            (tmp_path / repo.path / ".repowise").mkdir(parents=True)
+            (tmp_path / repo.path / "main.go").write_text("package main\n", encoding="utf-8")
+        routes = AsyncMock(return_value=True)
+        monkeypatch.setattr(phases, "_refresh_member_routes", routes)
+        contracts_file = tmp_path / WORKSPACE_DATA_DIR / contracts.CONTRACTS_FILENAME
+
+        def run() -> None:
+            asyncio.run(run_cross_repo_hooks(ws_config, tmp_path, ["web"]))
+
+        def stored_version() -> int:
+            return json.loads(contracts_file.read_text(encoding="utf-8"))["version"]
+
+        run()
+        # As the release before left it: rows of the older format, and a stamp without formats.
+        stored = json.loads(contracts_file.read_text(encoding="utf-8"))
+        stored["version"] = contracts.CONTRACTS_VERSION - 1
+        contracts_file.write_text(json.dumps(stored), encoding="utf-8")
+        fingerprint = ws_config.analysis_fingerprint(tmp_path)
+        phases._stamp_path(tmp_path).write_text(json.dumps({"fingerprint": fingerprint}))
+        assert analysis_config_changed(ws_config, tmp_path)
+
+        with patch(
+            "repowise.core.workspace.contracts.run_contract_extraction",
+            AsyncMock(side_effect=RuntimeError),
+        ):
+            run()
+        assert analysis_config_changed(ws_config, tmp_path), "a failed run is tried again"
+
+        for failing in (
+            "repowise.core.workspace.cross_repo.run_cross_repo_analysis",
+            "repowise.core.workspace.store.refresh_workspace_store",
+            "repowise.core.workspace.breaking_change.run_breaking_change_detection",
+            "repowise.core.workspace.conformance.run_conformance_check",
+        ):
+            with patch(failing, side_effect=RuntimeError):
+                run()
+            assert analysis_config_changed(ws_config, tmp_path), failing
+        routes.return_value = False
+        run()
+        assert analysis_config_changed(ws_config, tmp_path)
+
+        routes.reset_mock()
+        routes.return_value = True
+        run()
+        assert stored_version() == contracts.CONTRACTS_VERSION
+        assert not analysis_config_changed(ws_config, tmp_path)
+        # ``web`` was updated itself, which reads its routes.
+        assert [call.args[0].name for call in routes.await_args_list] == ["api"]
+        routes.reset_mock()
+        run()
+        routes.assert_not_awaited()
+
+        # A failure after a good run does not hide behind that run's stamp.
+        with patch(
+            "repowise.core.workspace.contracts.run_contract_extraction",
+            AsyncMock(side_effect=RuntimeError),
+        ):
+            run()
+        assert analysis_config_changed(ws_config, tmp_path)
+
+    def test_a_member_whose_routes_cannot_be_read_is_not_done(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+
+        from repowise.core.workspace import repo_routes
+        from repowise.core.workspace.update import phases
+
+        (tmp_path / "main.go").write_text("package main\n", encoding="utf-8")
+        asyncio.run(store_units(tmp_path))
+        with monkeypatch.context() as broken:
+            broken.setattr(repo_routes, "read_routes", AsyncMock(side_effect=RuntimeError))
+            assert not asyncio.run(phases._refresh_member_routes(tmp_path))
+        assert asyncio.run(phases._refresh_member_routes(tmp_path))
+        # Read already, by these extractors: nothing to do is not a failure.
+        assert asyncio.run(phases._refresh_member_routes(tmp_path))
+
+    @pytest.mark.parametrize(
+        "constant",
+        [
+            "breaking_change.BREAKING_CHANGES_VERSION",
+            "contracts.CONTRACTS_VERSION",
+            "repo_routes.ROUTE_TABLE_VERSION",
+            "store.SCHEMA_VERSION",
+            "system_graph.SYSTEM_GRAPH_VERSION",
+        ],
+    )
+    def test_each_format_is_read_where_it_is_defined(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, constant: str
+    ) -> None:
+        from repowise.core.workspace.update import analysis_config_changed, phases
+
+        ws_config = WorkspaceConfig(
+            repos=[RepoEntry(path="api", alias="api"), RepoEntry(path="web", alias="web")]
+        )
+        phases.stamp_analysis_config(ws_config, tmp_path)
+        assert not analysis_config_changed(ws_config, tmp_path)
+        monkeypatch.setattr(f"repowise.core.workspace.{constant}", 99)
+        assert analysis_config_changed(ws_config, tmp_path)
 
     def test_failed_analysis_is_not_stamped(self, tmp_path: Path) -> None:
         """A failed extraction is retried on the next update, not settled."""

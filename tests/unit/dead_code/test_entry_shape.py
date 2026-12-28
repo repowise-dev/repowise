@@ -7,6 +7,8 @@ the report; a plain dead library module keeps its confidence.
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
 from repowise.core.analysis.dead_code.entry_shape import clamp_entry_shaped
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData
@@ -71,8 +73,9 @@ def test_a_default_export_inside_a_block_comment_does_not_count():
     assert _clamp(files)["src/old.ts"].confidence == 1.0
 
 
-def test_a_lone_commonjs_module_exports_is_a_default_export():
-    body = "function helper() {}\nmodule.exports = function handler() { helper() }\n"
+@pytest.mark.parametrize("spelling", ["module.exports", 'module["exports"]'])
+def test_a_lone_commonjs_module_exports_is_a_default_export(spelling: str):
+    body = f"function helper() {{}}\n{spelling} = function handler() {{ helper() }}\n"
     # CommonJS keeps every top-level name public, so the graph names both.
     out = _clamp({"api/hook.js": body}, {"api/hook.js": {"helper"}})
     assert _capped(out["api/hook.js"])
@@ -83,6 +86,10 @@ def test_commonjs_named_exports_are_not_default_only():
         "lib/a.js": "module.exports = {\n  a: 1,\n}\n",
         "lib/b.js": "exports.b = 1\n",
         "lib/c.js": "module.exports = run\nmodule.exports.extra = 2\n",
+        "lib/d.js": "export default run\nmodule.exports.api.run = run\n",
+        "lib/e.js": 'module.exports = run\nmodule["exports"].extra = 2\n',
+        "lib/f.js": "module.exports = run\nObject.assign(module.exports, { extra })\n",
+        "lib/g.js": "module.exports = run\nmodule.exports\n  .extra = 2\n",
     }
     out = _clamp(files, {p: {"x"} for p in ("lib/a.js",)})
     assert all(f.confidence == 1.0 for f in out.values())
@@ -211,6 +218,46 @@ def test_the_analyzer_drops_a_program_and_keeps_a_library_module():
     assert by_path["pkg/old.py"].confidence == 1.0
     # A main guard makes it a program: nothing imports an entry point.
     assert "pkg/run_once.py" not in by_path
+
+
+def test_the_analyzer_drops_a_hand_run_tooling_script():
+    # A ``node`` script under tools/: no exports, ends in ``main();``.
+    script = "tools/perf/analyze_perf.js"
+    py_script = "scripts/sync.py"
+    helper = "tools/lib/format.py"
+    shipped = "src/report.js"
+    g = _build_graph(
+        nodes={
+            script: {"language": "javascript", "symbols": [{"name": "main", "visibility": "private"}]},
+            py_script: {"symbols": [{"name": "sync", "visibility": "public"}]},
+            helper: {"symbols": [{"name": "fmt", "visibility": "public"}]},
+            shipped: {"language": "javascript", "symbols": [{"name": "main", "visibility": "private"}]},
+        },
+    )
+    old = {"commit_count_90d": 0, "last_commit_at": _old_date(400)}
+    run_main = b"function main() {\n  console.log(1);\n}\n\nmain();\n"
+    source = {
+        script: run_main,
+        py_script: b"def sync():\n    pass\n\nsync()\n",
+        helper: b"def fmt(x):\n    return str(x)\n",
+        shipped: run_main,
+    }
+    report = DeadCodeAnalyzer(
+        g, git_meta_map=dict.fromkeys(source, old), source_map=source
+    ).analyze(
+        {
+            "detect_unused_exports": False,
+            "detect_unused_internals": False,
+            "detect_zombie_packages": False,
+        }
+    )
+    by_path = {f.file_path for f in report.findings if f.kind == DeadCodeKind.UNREACHABLE_FILE}
+    assert script not in by_path
+    assert py_script not in by_path
+    # A tooling module with an API and no script shape is still judged.
+    assert helper in by_path
+    # The same script shape outside tooling keeps its finding.
+    assert shipped in by_path
 
 
 # --- members of a loaded set that export more --------------------------------------

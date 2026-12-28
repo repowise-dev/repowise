@@ -17,6 +17,7 @@ from typing import Any
 from ...execution_roles import COLD_ROLES, LEADING_ROLES
 from ..rows import field
 from ..worth import LOW_PRIORITY_LABEL, SIZE_CCN, execution_role, lead_reason, magnitude
+from .eligibility import measured_investigate
 from .order import LEVEL_RANK
 
 #: Credited health gain cut points for value 1, 2 and 3.
@@ -122,7 +123,9 @@ _ROLE_VALUE = {"scheduled_job": 3, **dict.fromkeys(LEADING_ROLES, VALUE_MAX)}
 def perf_value(row: Any, facets: Mapping[str, Any]) -> int:
     """A performance cause's value, read off the role running its loop
     (``execution_roles``): request or message, then a scheduled job, then no
-    evidence; a cold role (startup, CLI, UI, tooling, tests) never leads."""
+    evidence; a cold role (startup, CLI, UI, tooling, tests) never leads,
+    unless a leading run measured its loop above the lead bar (``confirmed``
+    ``measured``), which answers the role (``eligibility._unconfirmed``)."""
     production = field(row, "execution_context") == "production"
     role = execution_role(row)
     if (
@@ -133,7 +136,8 @@ def perf_value(row: Any, facets: Mapping[str, Any]) -> int:
     ):
         return _ROLE_VALUE[role]
     reason = lead_reason(field(row, "biomarker_type"), facets)
-    value = 2 if production and reason is None and role not in COLD_ROLES else 1
+    cold = role in COLD_ROLES and facets.get("confirmed") != "measured"
+    value = 2 if production and reason is None and not cold else 1
     # No traffic data: a loop of unknown size that no request, message or job
     # runs is most often an admin or maintenance path, where an N+1 is cheap.
     if reason == "unmeasured_cost" and role not in _ROLE_VALUE:
@@ -155,8 +159,14 @@ def perf_confidence(facets: Mapping[str, Any]) -> str:
 
 def perf_ready(row: Any, plan: Mapping[str, Any]) -> bool:
     """Whether a cause's fix is safe to start: a ready or proven strategy,
-    or a stored plan whose every step is mechanical."""
-    if field(row, "actionability_state") == "plan_ready" or field(row, "fix_safety") == "proven":
+    or a stored plan whose every step is mechanical. A measured hotspot stored
+    ``investigate`` is valued as before its state moved; Fix first labels it
+    ``investigate`` whatever its tier."""
+    if (
+        field(row, "actionability_state") == "plan_ready"
+        or field(row, "fix_safety") == "proven"
+        or measured_investigate(row)
+    ):
         return True
     steps = plan.get("steps") or []
     return bool(steps) and all(s.get("applicability") == "mechanical" for s in steps)

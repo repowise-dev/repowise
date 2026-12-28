@@ -5,6 +5,7 @@ import type {
   ChangeBlastRadiusResponse,
   ChangeCandidatesResponse,
   ChangeHealthCheckResponse,
+  ChangeReviewResponse,
 } from "@repowise-dev/types/blast-radius";
 
 /** A hotspot suggestion chip — only the path is rendered. */
@@ -41,16 +42,42 @@ export interface ImpactAdapter {
    * Changes to pick from: work in progress, branches, recent commits. With
    * this and {@link analyzeChange}, the view leads with the list and opens the
    * most relevant change; without them it falls back to picking files.
+   * `warm: false` when the view opens a change of its own (a shared link), so
+   * the server does not start reviewing the default change it will not show.
    */
-  listChanges?(): Promise<ChangeCandidatesResponse>;
-  /** Analyze one change from {@link listChanges} by its id. */
-  analyzeChange?(input: { changeId: string; maxDepth: number }): Promise<ChangeBlastRadiusResponse>;
+  listChanges?(options?: { warm?: boolean }): Promise<ChangeCandidatesResponse>;
+  /**
+   * Analyze one change from {@link listChanges} by its id. A server that pages
+   * the reached files takes `offset` and `limit` for the next page, and
+   * `withGraph` for the edges the map is drawn from; pass them through.
+   */
+  analyzeChange?(input: {
+    changeId: string;
+    maxDepth: number;
+    offset?: number;
+    limit?: number;
+    withGraph?: boolean;
+    /** False when {@link reviewChange} reads the score and tests; pass it through. */
+    review?: boolean;
+  }): Promise<ChangeBlastRadiusResponse>;
+  /**
+   * A change's score and tests on their own. With it the view shows the blast
+   * radius as soon as it is read and fills the review in when this answers;
+   * without it the first change page carries both.
+   */
+  reviewChange?(changeId: string): Promise<ChangeReviewResponse>;
 
   /**
    * Run `repowise health check` on a listed change. Needs a checkout, so a
    * host without one leaves it out and the view shows no health check.
    */
   checkHealth?(changeId: string): Promise<ChangeHealthCheckResponse>;
+
+  /**
+   * Where the review of a listed change reads as Markdown for a coding agent;
+   * `healthCheck` adds the health check the reader ran. Omit to hide the link.
+   */
+  changeMarkdownHref?(input: { changeId: string; maxDepth: number; healthCheck: boolean }): string;
 
   /** Where a file on the map or in the verdict links to; omit for plain text. */
   fileHref?(path: string): string;

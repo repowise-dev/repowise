@@ -3,22 +3,24 @@ import type {
   BlastRadiusResponse,
   ChangeCandidate,
   ChangeHealthCheckResponse,
+  ChangeReview,
 } from "@repowise-dev/types/blast-radius";
 import type { BlastPromptChange, BlastPromptInput } from "../health/ai-prompts/blast-radius-prompt";
 import { describeMarks, riskySpots, type Reach } from "./blast-map-model";
 import type { ReviewStatus } from "./review-status";
+import type { ReviewTests } from "./review-tests";
+import { riskLede } from "./change-review-model";
 
-type Result = BlastRadiusResponse & { affected_signals?: AffectedSignal[] };
+type Result = BlastRadiusResponse & { affected_signals?: AffectedSignal[]; missing_partners_total?: number | null };
 
 /** An owner's display name: the git name when known, else the email's local part. */
 export function ownerName(r: { email: string; name?: string | null }): string {
   return r.name?.trim() || r.email.split("@")[0] || r.email;
 }
 
-/** Whether the test list is a floor: coverage missing, partial, degraded or stale. */
-export function testsLimited(impact: Result["test_impact"]): boolean {
-  if (!impact) return true;
-  return ["unavailable", "degraded"].includes(impact.coverage.status) || impact.analysis.partial || impact.analysis.stale;
+/** How many files usually change with a changed one and are left out: the server's count when it lists only the strongest pairs. */
+export function missingPartnersTotal(result: Result): number {
+  return result.missing_partners_total ?? missingPartners(result).length;
 }
 
 /** Each file that usually changes with a changed one and is left out, once. */
@@ -29,16 +31,15 @@ export function missingPartners(result: Result): { path: string; partnerOf: stri
     .map((w) => ({ path: w.missing_partner, partnerOf: w.changed }));
 }
 
-function promptChange(change: ChangeCandidate | undefined): BlastPromptChange {
+export function promptChange(change: ChangeCandidate | undefined): BlastPromptChange {
   if (!change) return { kind: "files", label: "selected files" };
   if (change.kind === "working_tree") return { kind: "working_tree", label: change.label };
-  if (change.kind === "pull_request")
+  if (change.kind === "change_request")
     return {
-      kind: "pull_request",
-      label: change.number != null ? `#${change.number}` : change.label,
-      number: change.number ?? null,
+      kind: "change_request",
+      label: change.label,
+      term: change.change_term ?? "change request",
       title: change.title,
-      base: change.base,
       base_sha: change.base_sha ?? null,
       head_sha: change.head_sha,
     };
@@ -77,27 +78,27 @@ export function blastPromptInput(
   status: ReviewStatus,
   changedFiles: string[],
   change: ChangeCandidate | undefined,
+  tests: ReviewTests,
   changedTotal?: number,
   healthCheck?: ChangeHealthCheckResponse,
+  review?: ChangeReview | null,
 ): BlastPromptInput {
-  const impact = result.test_impact;
+  const lede = review ? riskLede(review.risk) : null;
   return {
     change: promptChange(change),
     changedFiles,
     changedTotal,
     status: `${status.word}: ${status.reason}`,
+    risk: lede ? [lede.sentence, lede.drivers].filter(Boolean).join(" ") : undefined,
     reach: {
-      files: reach.files.length,
+      files: reach.filesTotal,
       modules: reach.modules,
       direct: reach.direct,
-      tests: reach.tests.length,
+      tests: reach.testsTotal,
       band: result.structural_impact_band,
     },
     lookFirst: riskySpots(reach, 8).map((n) => ({ path: n.path, changed: n.changed, signals: describeMarks(n) })),
-    tests: (impact?.recommendations ?? []).map((t) => ({ name: t.test_file ?? t.test_id, basis: t.basis })),
-    testsTotal: impact?.recommendations_total ?? 0,
-    testsLimited: testsLimited(impact),
-    testCommands: result.test_commands ?? [],
+    tests,
     missingPartners: missingPartners(result),
     owners: promptOwners(result, changedFiles.length),
     healthCheck: healthCheck

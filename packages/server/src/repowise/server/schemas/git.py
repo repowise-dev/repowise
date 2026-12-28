@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from repowise.core.attribution import file_share
 from repowise.core.co_change import parse_partners
@@ -242,10 +242,12 @@ class CommitResponse(BaseModel):
     #: Absolute per-commit compatibility band; prefer ``review_priority``.
     change_risk_level: str | None
     # Repo-relative normalization (the portable signal).
-    #: Repo-relative percentile rank, 0-100.
-    risk_percentile: float
+    #: Repo-relative percentile rank, 0-100, among the commits before this
+    #: one. ``None`` when it is unscored or too few scored commits precede it.
+    risk_percentile: float | None
     #: Repo-relative tercile of the diff-size percentile; size, not danger.
-    review_priority: str
+    #: ``None`` exactly when ``risk_percentile`` is.
+    review_priority: str | None
     # The dominant risk driver, surfaced on rows so reviewers don't have to
     # open every detail sheet. Recomputed deterministically from the stored
     # Kamei features; None when the commit was never risk-scored.
@@ -432,6 +434,8 @@ class ChangeFeaturesResponse(BaseModel):
     ns: int
     entropy: float
     exp: int | None
+    #: Changed lines ``la``/``ld`` leave out, by kind (``docs``, ``test``, ``generated``...).
+    lines_set_aside: dict[str, int] = Field(default_factory=dict)
 
 
 class CommitFileResponse(BaseModel):
@@ -472,15 +476,15 @@ class FixHistoryResponse(BaseModel):
 
 
 class RiskRangeResponse(BaseModel):
-    """Change-risk report for a live ``base..head`` git range.
+    """Change-risk report for a live ``base..head`` git range, or one commit.
 
-    Scored on demand from the working tree rather than the indexed commit
-    table, so it works for ranges that haven't been indexed yet (an open PR
-    branch). Mirrors ``repowise risk <base>..<head> --format json`` field for
-    field.
+    Scored on demand from the checkout rather than the indexed commit table,
+    so it works for ranges that haven't been indexed yet (an open PR branch).
+    Mirrors ``repowise risk <base>..<head> --format json`` field for field.
     """
 
-    base: str
+    #: ``None`` when *head* was scored as a single commit.
+    base: str | None
     head: str
     #: Separate historical evidence about where the change lands; it is not
     #: folded into the diff-size percentile.
@@ -501,6 +505,15 @@ class RiskRangeResponse(BaseModel):
     is_fix: bool
     features: ChangeFeaturesResponse
     drivers: list[RiskDriverResponse]
+    #: Recent commits the percentiles were ranked against.
+    baseline_sample_size: int = 0
+    #: Paths left out of the score: the repository's ``.riskignore``, then the
+    #: request's ``exclude``.
+    exclude_patterns: list[str] = []
+    #: The ref the fix history and baseline sample were read at, before the change.
+    history_ref: str | None = None
+    #: The commit the baseline sample ran back from; ``None`` when none was walked.
+    baseline_as_of: str | None = None
 
 
 class RiskHistogramBucket(BaseModel):

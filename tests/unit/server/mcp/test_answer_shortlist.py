@@ -226,6 +226,19 @@ def test_candidate_file_facts_come_from_the_resolved_hits():
     assert facts["src/b.py"] == {"why": "Routes requests."}
 
 
+def test_a_generated_reason_does_not_repeat_the_file_name():
+    def why(summary: str) -> str:
+        return serialize_candidate_file_facts([{"target_path": "app/db.py", "summary": summary}])[
+            "app/db.py"
+        ]["why"]
+
+    assert why("`db.py` defines `Store` and `open`. It is imported by 3 files.") == (
+        "Defines `Store` and `open`."
+    )
+    for other in ("Opens the store.", "`db.py` and `cache.py` share a pool."):
+        assert why(other) == other
+
+
 @pytest.mark.asyncio
 async def test_candidate_file_facts_never_leak_through_the_tool_on_a_cache_hit(
     setup_mcp, monkeypatch
@@ -279,7 +292,7 @@ def test_keyless_weak_reply_serves_the_ranked_list_and_one_guidance_line():
         "answer", "confidence", "degraded", "best_guesses",
         "candidate_files", "code_rationale", "_meta",
     }
-    assert "src/pkg/f0.py first" in out["answer"] and "search_codebase" in out["answer"]
+    assert "Verify by reading src/pkg/f0.py" in out["answer"] and "search_codebase" in out["answer"]
     assert "hint" not in out["_meta"]
     # Ranking and the files served are untouched.
     assert out["best_guesses"] == before["best_guesses"]
@@ -291,7 +304,16 @@ def test_keyless_weak_reply_serves_the_ranked_list_and_one_guidance_line():
     assert not any(key.endswith(("_total", "_emitted", "_reduced_reason")) for key in out)
     (reduction,) = out["_meta"]["reductions"]
     assert reduction["field"] == "evidence" and reduction["emitted"] < reduction["total"]
-    assert out["_meta"]["projection"]["recovery"]["arguments"] == {"include": ["evidence"]}
+    assert "recovery" not in out["_meta"].get("projection", {})
+
+
+def test_keyless_weak_reply_ignores_evidence():
+    out = project_answer_payload(_keyless_weak(), question="q", include=["evidence"])
+    default = project_answer_payload(_keyless_weak(), question="q")
+    assert out["_meta"].pop("ignored_arguments") == [
+        {"argument": "include", "values": ["evidence"], "requires": "an LLM provider; Read candidate_files"}
+    ]
+    assert out == default
 
 
 def test_keyless_weak_reply_fits_its_size_ceiling():
@@ -315,7 +337,7 @@ def test_keyless_weak_drops_rationale_when_every_row_restates_the_list():
         ({"retrieval_quality": "partial", "confidence": "medium"}, None),
         ({"symbol_bodies": [{"path": "src/pkg/f0.py", "name": "run_0", "lines": [10, 12],
                              "source": "def run_0(): ...", "verified": True}]}, None),
-        ({}, ["evidence"]),
+        ({"degraded": "synthesis-failed"}, ["evidence"]),
     ],
 )
 def test_other_replies_keep_their_shape(extra, include):

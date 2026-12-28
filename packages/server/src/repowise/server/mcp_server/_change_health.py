@@ -22,7 +22,7 @@ from repowise.core.analysis.review_directive import (
     review_directive,
     review_order,
 )
-from repowise.server.mcp_server._test_selection import UNAVAILABLE_REASON
+from repowise.server.mcp_server._test_selection import THEN_THE_REST, UNAVAILABLE_REASON
 
 #: Actionable findings carried in the default response. The rest are counted
 #: and recoverable by an exact call, never silently dropped.
@@ -35,6 +35,8 @@ REASON_LIMIT = 3
 MOVED_TO_LIMIT = 10
 #: Per-file score rows carried in ``health_delta.files``.
 FILE_ROWS_LIMIT = 10
+#: Changed symbols listed under ``include=["findings"]``; the total counts all.
+CHANGED_SYMBOLS_LIMIT = 50
 
 #: Findings whose next-action is carried in the default response.
 _ACTIONABLE_FINDINGS = 2
@@ -52,12 +54,13 @@ def directive(delta: ChangeHealthDelta, tests: dict[str, Any] | None) -> dict[st
 
     The verdict is decided by core. This caps it and renders it.
     """
-    decided = review_directive(delta, _test_evidence(tests))
+    evidence = _test_evidence(tests)
+    decided = review_directive(delta, evidence)
     return {
         "status": decided.status,
         "headline": decided.headline,
         "reasons": list(decided.reasons[:REASON_LIMIT]),
-        "next_actions": _render_actions(decided),
+        "next_actions": _render_actions(decided, run_all=bool(evidence.run_all)),
     }
 
 
@@ -79,12 +82,12 @@ def _test_evidence(tests: dict[str, Any] | None) -> CoveringTestEvidence:
     )
 
 
-def _render_actions(decided: ReviewDirective) -> list[str]:
+def _render_actions(decided: ReviewDirective, *, run_all: bool) -> list[str]:
     """Strings for the wire. Every cap and every join belongs here, not in core."""
     out: list[str] = []
     inspected = 0
     for action in decided.actions:
-        rendered = _render_action(action, inspected)
+        rendered = _render_action(action, inspected, run_all)
         if rendered is None:
             continue
         if action.kind == "inspect_finding":
@@ -93,7 +96,7 @@ def _render_actions(decided: ReviewDirective) -> list[str]:
     return out
 
 
-def _render_action(action: ReviewAction, inspected: int) -> str | None:
+def _render_action(action: ReviewAction, inspected: int, run_all: bool) -> str | None:
     if action.kind in _STATUS_ONLY_ACTIONS:
         return None
     if action.kind == "inspect_finding":
@@ -101,7 +104,11 @@ def _render_action(action: ReviewAction, inspected: int) -> str | None:
             return None
         return f"{action.explanation} ({action.targets[0]})"
     if action.kind == "run_tests" and action.targets:
+        if run_all:  # the whole list is one batch, so it is named, not repeated
+            return f"Run impacted_tests.tests_to_run first, {THEN_THE_REST}"
         return f"Run: {' '.join(action.targets[:_TESTS_SHOWN])}"
+    if action.kind == "run_tests" and run_all:
+        return "Run every test: see impacted_tests."
     return action.explanation
 
 
@@ -156,6 +163,22 @@ def _scope_words(label: str) -> str:
     if label == "working tree":
         return " in the working tree"
     return f" in {label}" if label else ""
+
+
+def new_duplication_block(delta: ChangeHealthDelta) -> dict[str, Any]:
+    """The clones the change introduces, apart from the scored delta.
+
+    A comparison that never ran checks nothing: the block says so rather
+    than reading as a clean bill.
+    """
+    if delta.new_duplication is None:
+        return {
+            "status": "unavailable",
+            "reason": "No health comparison ran, so new duplication was not checked.",
+            "pairs_total": 0,
+            "pairs": [],
+        }
+    return delta.new_duplication.as_dict()
 
 
 def health_delta_block(
@@ -223,6 +246,27 @@ def _file_scores(rows: list[FileScoreDelta], *, full: bool = False) -> dict[str,
     if change is not None:
         out["score_change"] = change.as_dict()
     return out
+
+
+def changed_symbol_rows(delta: ChangeHealthDelta) -> dict[str, Any]:
+    """Every symbol the diff added, edited, deleted or moved, findings or not.
+
+    Empty when the comparison touched no symbol, so the block does not grow.
+    """
+    if not delta.changed_symbols:
+        return {}
+    rows = []
+    for changed in delta.changed_symbols[:CHANGED_SYMBOLS_LIMIT]:
+        row: dict[str, Any] = {
+            "path": changed.path,
+            "symbol": changed.symbol,
+            "change": changed.change,
+            "lines": [changed.start_line, changed.end_line],
+        }
+        if changed.moved_from:
+            row["moved_from"] = {"path": changed.moved_from[0], "symbol": changed.moved_from[1]}
+        rows.append(row)
+    return {"changed_symbols": rows, "changed_symbols_total": len(delta.changed_symbols)}
 
 
 def finding_row(

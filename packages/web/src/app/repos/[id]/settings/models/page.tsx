@@ -27,7 +27,7 @@ export default async function RepoModelsSettingsPage({ params }: Props) {
   const tg = await getTranslations("settings.groups");
 
   return (
-    <SettingsGroup title={tg("models.title")} description={t("providerDescription")}>
+    <SettingsGroup className="gap-6" title={tg("models.title")} description={t("providerDescription")}>
       <ProviderSettingsPanel repoId={id} />
       <SettingsRows>
         <SettingsRow label={ts("scope.defaultModelLabel")} hint={ts("scope.defaultModelHint")}>

@@ -20,10 +20,12 @@ from .dialect import topic_identity
 from .jms import JMS
 from .kafka import KAFKA
 from .laravel import LARAVEL_QUEUES
+from .mqtt import MQTT
 from .nats import NATS
 from .nestjs import NESTJS
 from .rabbitmq import RABBITMQ
 from .redis import REDIS
+from .temporal import TEMPORAL
 
 # Order settles which broker names a call two dialects read alike: the first
 # contract per file, id and role is kept, so in a file importing both a Redis
@@ -33,7 +35,9 @@ DIALECTS: tuple[ContractDialect, ...] = (
     RABBITMQ,
     REDIS,
     NATS,
+    MQTT,
     BULLMQ,
+    TEMPORAL,
     SQS,
     SNS,
     AZURE_SERVICE_BUS,

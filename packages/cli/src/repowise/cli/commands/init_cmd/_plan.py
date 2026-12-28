@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -10,6 +9,7 @@ from typing import Any
 import click
 
 from repowise.cli.helpers import console, load_config
+from repowise.cli.platform import telemetry
 from repowise.cli.ui import (
     WARN,
     agent_providers_set_up,
@@ -60,12 +60,16 @@ def outside_lines(repo_path: Path) -> tuple[str, ...]:
     return tuple(target.summary_lines()) if target.repoints else ()
 
 
-def _embedders(run: InitRun) -> tuple[str, str]:
-    """``(free run embedder, model run embedder)``, as the run would resolve them."""
+def _embedders(run: InitRun, provider: str | None = None) -> tuple[str, str]:
+    """``(free run embedder, model run embedder)``, as the run would resolve them.
+
+    *provider* is the model picked on the screen, which can keep the model
+    run's embedder local.
+    """
     from repowise.cli.providers import resolve_embedder, template_run_embedder
     from repowise.cli.providers.embedders import embedder_was_requested
 
-    resolved = resolve_embedder(run.opts.embedder_name)
+    resolved = resolve_embedder(run.opts.embedder_name, repo_path=run.repo_path, provider=provider)
     requested = embedder_was_requested(
         run.opts.embedder_name, load_config(run.repo_path).get("embedder")
     )
@@ -85,12 +89,16 @@ def _keep_out(run: InitRun, editor_setup: bool) -> tuple[str, ...]:
 
 def _state(run: InitRun, base: PlanState, answers: _Answers) -> PlanState:
     """The screen for the run as it stands."""
-    from repowise.cli.editor_setup import planned_agents
+    from repowise.cli.editor_setup import planned_agents, unplanned_agents
 
     from ._prepare import _editor_options
 
-    free_embedder, model_embedder = _embedders(run)
-    agents = planned_agents(run.repo_path, _editor_options(run)) if base.editor_setup else ()
+    free_embedder, model_embedder = _embedders(
+        run, getattr(answers.selection, "provider_name", None)
+    )
+    options = _editor_options(run)
+    agents = planned_agents(run.repo_path, options) if base.editor_setup else ()
+    also = unplanned_agents(run.repo_path, options) if base.editor_setup else ()
     keep_out = _keep_out(run, base.editor_setup)
     return replace(
         base,
@@ -99,6 +107,7 @@ def _state(run: InitRun, base: PlanState, answers: _Answers) -> PlanState:
         free_embedder=free_embedder,
         model_embedder=model_embedder,
         agents=agents,
+        also_installed=also,
         sync=answers.sync,
         this_repo_only=answers.this_repo_only,
         keep_out=keep_out,
@@ -109,14 +118,11 @@ def _state(run: InitRun, base: PlanState, answers: _Answers) -> PlanState:
 
 def _commit_limit(run: InitRun) -> int:
     """The commit cap the run will use: flag, then config.yaml, then the default."""
-    from repowise.core.ingestion.git_indexer._constants import _DEFAULT_COMMIT_LIMIT
+    from repowise.core.ingestion.git_indexer._constants import clamp_commit_limit
 
-    limit = (
-        run.opts.commit_limit
-        or load_config(run.repo_path).get("commit_limit")
-        or _DEFAULT_COMMIT_LIMIT
-    )
-    return max(1, min(int(limit), 10000))
+    if run.opts.commit_limit is not None:
+        return run.opts.commit_limit
+    return clamp_commit_limit(load_config(run.repo_path).get("commit_limit"))
 
 
 def _shape(run: InitRun, scan: Any) -> RunShape:
@@ -135,6 +141,7 @@ def _base_state(run: InitRun, scan: Any, prefer: tuple[str, ...]) -> PlanState:
     return PlanState(
         repo_name=run.repo_path.name or str(run.repo_path),
         scan=scan,
+        already_indexed=run.already_indexed,
         offer=offer,
         editor_setup=editor_setup,
         outside=outside_lines(run.repo_path) if editor_setup else (),
@@ -188,6 +195,8 @@ def _edit_plan(run: InitRun, scan: Any, editor_setup: bool, answers: _Answers) -
         wiki_style=run.opts.wiki_style,
         language=run.opts.language_opt,
         commit_limit=run.opts.commit_limit,
+        provider=getattr(answers.selection, "provider_name", None),
+        embedder_flag=run.opts.embedder_name,
     )
     _apply_advanced_answers(run, adv)
     if run.opts.run_mode == "fast":
@@ -231,15 +240,6 @@ def _apply(run: InitRun, base: PlanState, answers: _Answers) -> None:
     run.git_exclude = answers.git_exclude
 
 
-def _leave_repo_as_it_was(run: InitRun) -> None:
-    """Remove the ``.repowise/`` this run made, when nothing has been put in it."""
-    if not run.repowise_dir_created:
-        return
-    # Not empty means the picker saved a key there, and that stays.
-    with contextlib.suppress(OSError):
-        (run.repo_path / ".repowise").rmdir()
-
-
 def _until_enter(
     run: InitRun, scan: Any, prefer: tuple[str, ...], base: PlanState, answers: _Answers
 ) -> None:
@@ -250,7 +250,6 @@ def _until_enter(
         render_plan(console, state)
         action = read_plan_key(console, state)
         if action == QUIT:
-            _leave_repo_as_it_was(run)
             console.print("  [dim]Nothing indexed.[/dim]")
             raise click.exceptions.Exit(0)
         if action == MODEL:
@@ -294,6 +293,8 @@ def run_plan_screen(run: InitRun, scan: Any) -> None:
     except EOFError:
         run.opts, run.generate_docs, run.editor_options = before
         run.is_interactive = False
+        run.already_indexed = False  # the screen said it
+        telemetry.add_command_outcome(interactive=False)
         say_no_answer()
         return
     _apply(run, base, answers)

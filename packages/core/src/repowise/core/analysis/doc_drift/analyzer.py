@@ -27,12 +27,14 @@ from .constants import (
     MAX_DOC_BYTES,
     bucket_confidences,
 )
+from .extract_cache import ExtractCache
 from .extractor import (
     extract_with_suppressed,
     is_checkable_document,
     is_guide_document,
     symbol_name,
 )
+from .history import is_historical_record
 from .models import (
     DocDriftFindingData,
     DocDriftReport,
@@ -42,12 +44,13 @@ from .models import (
     ResolvedDocReference,
     SymbolScope,
 )
-from .resolver import RepoIndex, Resolution, resolve
+from .resolver import RepoIndex, Resolution, candidate_paths, resolve
 from .suggest import (
     NO_SUGGESTION,
     RenameLookup,
     Suggestion,
     apply_suggestion,
+    git_ignored,
     git_renames,
     suggest_all,
 )
@@ -84,6 +87,7 @@ class DocDriftAnalyzer:
         on_disk: Callable[[str], bool] | None = None,
         opaque_dirs: frozenset[str] | None = None,
         symbols: SymbolOptions | None = None,
+        cache_dir: Path | None = None,
     ) -> None:
         """
         Args:
@@ -112,6 +116,8 @@ class DocDriftAnalyzer:
             symbols: the index's symbol names and, on an update, what to
                 re-resolve. The ``symbol`` kind runs only with these and a
                 ``repo_root``; see :mod:`~.symbols`.
+            cache_dir: where each document's extracted references are kept
+                between runs (see :mod:`~.extract_cache`); ``None`` keeps none.
         """
         self._repo_id = repo_id
         self._source_map = source_map or {}
@@ -123,6 +129,7 @@ class DocDriftAnalyzer:
         self._rename_lookup = rename_lookup
         self._opaque_dirs = opaque_dirs
         self._symbols = symbols if self._repo_root is not None else None
+        self._cache_dir = cache_dir
 
     # -- input preparation ------------------------------------------------
 
@@ -199,11 +206,15 @@ class DocDriftAnalyzer:
 
         tally = _Tally()
         candidates = _SymbolCandidates(self._symbols.recheck if self._symbols else None)
+        extracted = ExtractCache(self._cache_dir)
         for rel, text in documents.items():
-            refs = tally.extract(text, rel, enabled)
+            refs = tally.extract(text, rel, enabled, extracted)
             if DriftKind.SYMBOL in enabled:
                 candidates.collect(rel, refs)
             tally.resolve_document(index, rel, refs, enabled)
+        extracted.save()
+        if self._repo_root is not None:
+            tally.excuse_ignored(index, partial(git_ignored, self._repo_root))
         self._resolve_symbols(candidates.refs, tally)
         step("resolve")
 
@@ -244,6 +255,7 @@ class DocDriftAnalyzer:
             root=self._repo_root,
             symbol_names=self._symbols.names,
             rename_lookup=self._rename_lookup,
+            contents=self._source_map,
         ):
             if outcome is not None:  # ``None``: not a symbol reference
                 tally.record(*outcome)
@@ -282,9 +294,16 @@ class _Tally:
     references_checked: int = 0
     suppressed: int = 0
 
-    def extract(self, text: str, rel: str, enabled: set[DriftKind]) -> list[DocReference]:
+    def extract(
+        self,
+        text: str,
+        rel: str,
+        enabled: set[DriftKind],
+        cache: ExtractCache | None = None,
+    ) -> list[DocReference]:
         """*rel*'s references, counting the enabled ones an inline marker silenced."""
-        refs, silenced = extract_with_suppressed(text, rel)
+        compute = partial(extract_with_suppressed, text, rel)
+        refs, silenced = cache.lookup(rel, text, compute) if cache is not None else compute()
         # A silenced symbol candidate is not known to be a reference at all.
         self.suppressed += sum(
             1 for ref in silenced if ref.kind in enabled and ref.kind is not DriftKind.SYMBOL
@@ -296,6 +315,25 @@ class _Tally:
         self.verdicts[res.verdict.value] += 1
         if res.verdict is DriftVerdict.MISSING:
             self.misses.append((res, miss))
+
+    def excuse_ignored(
+        self, index: RepoIndex, ignored: Callable[[list[str]], frozenset[str]]
+    ) -> None:
+        """Take back each missing path the repository's ``.gitignore`` keeps out of the tree.
+
+        A build output, a local ``.env``: the tree never holds it, so its
+        absence says nothing about the document. One call, for the misses only.
+        """
+        named = {
+            i: candidate_paths(index, res.ref, res.ref.target)
+            for i, (res, _) in enumerate(self.misses)
+            if res.ref.kind in (DriftKind.PATH, DriftKind.LINK)
+        }
+        out = ignored(sorted({path for paths in named.values() for path in paths}))
+        excused = {i for i, paths in named.items() if not out.isdisjoint(paths)}
+        self.misses = [miss for i, miss in enumerate(self.misses) if i not in excused]
+        self.verdicts[DriftVerdict.MISSING.value] -= len(excused)
+        self.verdicts[DriftVerdict.UNCHECKABLE.value] += len(excused)
 
     def resolve_document(
         self, index: RepoIndex, rel: str, refs: list[DocReference], enabled: set[DriftKind]
@@ -327,7 +365,11 @@ class _SymbolCandidates:
 
     def collect(self, doc: str, refs: list[DocReference]) -> None:
         candidates = [ref for ref in refs if ref.kind is DriftKind.SYMBOL]
-        if self.recheck is None:
+        if is_historical_record(doc):
+            # Never a finding, so no git work. Whole, so an update drops the
+            # rows an earlier version stored.
+            self.whole_docs.add(doc)
+        elif self.recheck is None:
             self.refs += candidates
         elif self.recheck.whole(doc):
             self.whole_docs.add(doc)

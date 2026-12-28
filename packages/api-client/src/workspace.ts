@@ -18,11 +18,25 @@ import type {
   WorkspaceTestImpactResponse,
   ExtractionDiagnostics,
 } from "./types";
+import type {
+  RunViewResponse,
+  RunViewUnavailable,
+  WorkspaceBriefingResponse,
+  WorkspaceFirstCallsResponse,
+  WorkspaceSetupRepo,
+  WorkspaceSetupResponse,
+} from "@repowise-dev/types/generated/http";
+import type { AgentPromptFlavor } from "@repowise-dev/types/agent-prompts";
+import type { BriefingWindowKind } from "./changes";
+
+export type { WorkspaceBriefingResponse, WorkspaceSetupRepo, WorkspaceSetupResponse };
 
 export async function getWorkspace(
   fetchOptions?: RequestInit,
+  /** `week_ago`: also read each repository's `health_week_ago`, which opens every index. */
+  opts?: { week_ago?: boolean },
 ): Promise<WorkspaceResponse> {
-  return apiGet<WorkspaceResponse>("/api/workspace", undefined, fetchOptions);
+  return apiGet<WorkspaceResponse>("/api/workspace", opts, fetchOptions);
 }
 
 export async function getWorkspaceContracts(opts?: {
@@ -163,6 +177,16 @@ export async function getWorkspaceLinksBetween(
   );
 }
 
+/** What the deploy files start and what it talks to, or why there is no such view. */
+export async function getWorkspaceRunView(): Promise<RunViewResponse | RunViewUnavailable> {
+  return apiGet<RunViewResponse | RunViewUnavailable>("/api/workspace/run-view");
+}
+
+/** The run view of one repository, also of one in a workspace. There is none when `contracts.in_repo` is off. */
+export async function getRepoRunView(repoId: string): Promise<RunViewResponse | RunViewUnavailable> {
+  return apiGet<RunViewResponse | RunViewUnavailable>(`/api/repos/${repoId}/run-view`);
+}
+
 /**
  * Cross-repo blast radius from a service node (or repo alias): the downstream
  * services impacted if it changes, ranked by impact. Reads the same system
@@ -224,6 +248,17 @@ export async function getWorkspaceEstate(
 }
 
 /**
+ * What the repositories are together and the work that spanned them. Poll while
+ * `prose_status` is `writing`; keep `window.cursor` and send it back as `after`
+ * with `window: "since"` for what is new since this visit.
+ */
+export async function getWorkspaceBriefing(
+  opts: { window: BriefingWindowKind; since?: string; after?: string },
+): Promise<WorkspaceBriefingResponse> {
+  return apiGet<WorkspaceBriefingResponse>("/api/workspace/briefing", { ...opts });
+}
+
+/**
  * Trigger a re-sync (re-index) of the workspace. Pass ``repoAlias`` to
  * scope to one repo; otherwise the server fans out across every loaded
  * workspace repo. Returns one result per repo (accepted / skipped / error).
@@ -280,3 +315,19 @@ export async function removeWorkspaceRepo(
   );
 }
 
+
+/**
+ * Setup across the workspace: one row per member (index, agent calls, sync,
+ * coverage, evidence) and, while steps are left, the workspace form of the
+ * finish-setup prompt, worded for `flavor`.
+ */
+export async function getWorkspaceSetup(opts: { flavor?: AgentPromptFlavor } = {}): Promise<WorkspaceSetupResponse> {
+  return apiGet<WorkspaceSetupResponse>("/api/workspace/setup", opts.flavor ? { flavor: opts.flavor } : undefined);
+}
+
+/** When each member's index answered its first agent call, by alias: the one
+ *  setup fact a waiting page asks for again. A member with none is left out. */
+export async function getWorkspaceFirstCalls(): Promise<Record<string, string>> {
+  const { first_calls } = await apiGet<WorkspaceFirstCallsResponse>("/api/workspace/setup/first-calls");
+  return first_calls;
+}

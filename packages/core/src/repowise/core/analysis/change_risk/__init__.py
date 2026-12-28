@@ -30,7 +30,14 @@ from .fix_history import (
     hot_files,
 )
 from .model import SCORE_MEASURES, SCORE_UNIT, ChangeRisk, RiskDriver, score_change
-from .normalize import RiskNormalizer, review_priority_classification
+from .normalize import (
+    MIN_RANK_SAMPLE,
+    STORED_RANK_WINDOW,
+    RiskNormalizer,
+    ranks_before,
+    review_priority_band,
+    review_priority_classification,
+)
 from .service import (
     ChangeRiskResult,
     RangeCommits,
@@ -41,11 +48,14 @@ from .service import (
     riskignore_patterns,
     score_live_change,
     score_range_commits,
+    user_riskignore_patterns,
 )
 
 __all__ = [
+    "MIN_RANK_SAMPLE",
     "SCORE_MEASURES",
     "SCORE_UNIT",
+    "STORED_RANK_WINDOW",
     "WORKING_TREE_REF",
     "BaselineSample",
     "ChangeFeatures",
@@ -72,11 +82,14 @@ __all__ = [
     "hot_files",
     "normalize_extensions",
     "range_anchor",
+    "ranks_before",
+    "review_priority_band",
     "review_priority_classification",
     "riskignore_patterns",
     "score_change",
     "score_live_change",
     "score_range_commits",
     "scores_excluding",
+    "user_riskignore_patterns",
     "working_tree_is_dirty",
 ]

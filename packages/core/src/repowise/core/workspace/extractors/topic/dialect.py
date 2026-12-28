@@ -20,6 +20,7 @@ from repowise.core.workspace.contracts import (
     TOPIC_KIND_TOPIC,
     TOPIC_PATTERN,
     TOPIC_PATTERN_GLOB,
+    TOPIC_PATTERN_MQTT,
     TOPIC_PATTERN_NATS,
     TOPIC_PATTERN_REGEX,
     TOPIC_PREFIX,
@@ -43,7 +44,12 @@ if TYPE_CHECKING:
 
 #: Wildcard characters of each subscription-pattern syntax, which a name must
 #: contain to be read as a pattern (``regex`` names are patterns outright).
-_PATTERN_WILDCARDS = {TOPIC_PATTERN_NATS: "*>", TOPIC_PATTERN_GLOB: "*?[", TOPIC_PATTERN_REGEX: ""}
+_PATTERN_WILDCARDS = {
+    TOPIC_PATTERN_NATS: "*>",
+    TOPIC_PATTERN_MQTT: "+#",
+    TOPIC_PATTERN_GLOB: "*?[",
+    TOPIC_PATTERN_REGEX: "",
+}
 
 
 @dataclass(frozen=True)
@@ -58,7 +64,9 @@ class TopicCall:
     last segment). ``pattern`` is the subscription-pattern syntax of a
     consumer whose name may carry wildcards. ``declared`` reads a queue
     named through its declaration's result (``q.Name``): the ``queue`` of a
-    binding, else the ``name``.
+    binding, else the ``name``. ``arg_counts`` are the argument counts the row
+    reads, for an overload whose count decides what the first argument is
+    (empty: any).
     """
 
     head: re.Pattern[str]
@@ -75,6 +83,7 @@ class TopicCall:
     requires: tuple[str, ...] = ()
     normalize: Callable[[str], str | None] | None = None
     pattern: str = ""
+    arg_counts: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -129,10 +138,11 @@ def topic_contract(
 ) -> Contract:
     """One topic contract for destination *name*; *extra* goes into ``meta``."""
     meta: dict[str, str | bool] = {"topic": name, "broker": broker, "kind": kind, **extra}
+    destination = name if broker == "mqtt" else name.lower()
     return build_contract(
         ctx,
         contract_type="topic",
-        contract_id=f"{TOPIC_PREFIX}{name.lower()}",
+        contract_id=f"{TOPIC_PREFIX}{destination}",
         role=role,
         symbol_name=f"{label}('{name}')",
         origin=origin,
@@ -155,9 +165,7 @@ def call_contracts(
     A call whose name is refused is recorded by *site*, where its argument list
     opens, which every dialect reading the call shares wherever its head begins.
     """
-    keys, key_refused = (
-        strings.resolve(args, call.routing_key) if call.routing_key else ([], False)
-    )
+    keys, key_refused = strings.resolve(args, call.routing_key) if call.routing_key else ([], False)
     routing_key = keys[0] if keys else ""
     queues: list[str] = []
     if call.queue is not None:
@@ -240,6 +248,8 @@ class TopicDialect:
         # Typed rows first: a call both read is kept with the typed row's origin.
         calls = [*self._typed_calls(ctx), *self.calls]
         for call, args, m, strings in call_sites(ctx, calls):
+            if call.arg_counts and len(args) not in call.arg_counts:
+                continue
             out.extend(call_contracts(ctx, self.name, call, args, m.start(), strings, m.end() - 1))
         return out
 

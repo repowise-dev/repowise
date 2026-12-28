@@ -29,7 +29,6 @@ export function ProviderSettingsPanel({ repoId }: { repoId?: string }) {
   } = useProviders(repoId);
 
   const t = useTranslations("settings");
-  const f = useTranslations("settings.providerForm");
   const labels = useProviderFormLabels(Boolean(repoId));
 
   if (isLoading) {
@@ -73,9 +72,8 @@ export function ProviderSettingsPanel({ repoId }: { repoId?: string }) {
     options?: { baseUrl?: string },
   ) {
     try {
+      // Success shows as "Saved" on the provider's row; only a failure toasts.
       await activate(providerId, model, options);
-      if (repoId) toast.success(f("saved"), { description: f("savedDescription") });
-      else toast.success(f("savedGlobal"));
     } catch (e) {
       toast.error(t("providerPanel.activateFailed"), {
         description: toFriendlyMessage(e),

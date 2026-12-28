@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from repowise.core.pipeline.held_files import held_by_build
 from repowise.core.pipeline.index_persistence import (
     IndexWrite,
     apply_index_persistence,
@@ -26,7 +27,9 @@ from ._common import LogFn, _noop_log
 from .commits import persist_incremental_commits
 from .external_systems import refresh_external_systems
 from .health import persist_partial_health
-from .prune import prune_deleted_files
+from .loaders import gone_git_paths
+from .prune import REQUIRED_PRUNE_RETRY_STEPS, PruneHoldError, prune_deleted_files
+from .routes import refresh_routes, refresh_sites
 
 
 @dataclass(kw_only=True)
@@ -37,6 +40,8 @@ class IncrementalPersist(PersistRun):
     graph_builder: Any
     git_meta_map: dict
     dead_code_report: Any = None
+    # The pass was asked for and raised (``dead_code_report`` is then None).
+    dead_code_failed: bool = False
     partial_health_report: Any = None
     changed_paths: list[str] = field(default_factory=list)
     doc_drift_report: Any | None = None
@@ -66,8 +71,26 @@ class IncrementalPersist(PersistRun):
     # Same contract, for rows of a page that has been retired outright.
     swept_page_ids: list[str] = field(default_factory=list)
     deselected_page_ids: list[str] = field(default_factory=list)
+    #: The commits this run added; ``None`` when it replaced the whole history.
+    captured_shas: list[str] | None = field(default_factory=list)
     fts_cleanup_ids: set[str] = field(default_factory=set)
     vector_cleanup_ids: set[str] = field(default_factory=set)
+    new_doc_pages: list[Any] = field(default_factory=list)
+    health_written: bool = False
+    # Set when the cleanup steps opened the store for deletes alone.
+    vector_store_delete_only: bool = False
+    # Refusals from the deleted-file prune: the prune ran and stopped rather
+    # than failing. The caller uses them to hold the sync pointer (#5410).
+    prune_refusals: list[str] = field(default_factory=list)
+    retry_prune: bool = False
+
+    def skip(self, step: str, exc: Exception, *, range_scoped: bool = False) -> None:
+        super().skip(step, exc, range_scoped=range_scoped)
+        self.check_prune_retry_step(step, exc)
+
+    def check_prune_retry_step(self, step: str, exc: Exception) -> None:
+        if self.retry_prune and step in REQUIRED_PRUNE_RETRY_STEPS:
+            raise PruneHoldError([*(self.failed_steps or ()), step]) from exc
 
 
 # --- Steps inside the session -------------------------------------------------
@@ -106,14 +129,24 @@ async def reconcile_generation_scope(ctx: IncrementalPersist) -> None:
     )
 
 
+async def restore_complexity(ctx: IncrementalPersist) -> None:
+    # Before the symbol write stores them and the sweep ranks spotlights. The
+    # diffed files are the ones partial health measured; changed_paths can be
+    # wider (a traversal change persists every file).
+    from repowise.core.pipeline.persist import restore_stored_complexity
+
+    measured = [fd.path for fd in ctx.file_diffs or []]
+    await restore_stored_complexity(ctx.session, ctx.repo_id, ctx.parsed_files, measured)
+
+
 async def sweep_retired(ctx: IncrementalPersist) -> None:
     # Delete rows of pages retired since this index was built. This path never
     # regenerates a repo-wide page, so nothing else here would ever visit one
     # to notice it should be gone, and for a user whose updates all come from
     # the post-commit hook this is the only place a retirement can land.
     from repowise.core.pipeline.persist import (
-        sweep_absent_cycle_pages,
         sweep_absent_symbol_spotlights,
+        sweep_deselected_flow_pages,
         sweep_deselected_pages,
         sweep_store_hygiene,
     )
@@ -122,14 +155,8 @@ async def sweep_retired(ctx: IncrementalPersist) -> None:
         # File-keyed pages among these may carry embeddings, hence both lists.
         hygiene = await sweep_store_hygiene(ctx.session, ctx.repo_id, ctx.parsed_files)
         ctx.swept_page_ids = list(hygiene)
-        # Same reasoning as the retirement sweep above: this path never
-        # regenerates a cycle page, so asking the rebuilt graph whether the
-        # cycle still exists is the only way a fixed cycle's page can ever be
-        # retired for a user who only runs `update`. Spotlights of removed
-        # symbols too.
-        ctx.swept_page_ids += await sweep_absent_cycle_pages(
-            ctx.session, ctx.repo_id, ctx.graph_builder
-        )
+        # Same reasoning as the retirement sweep above, for the spotlights of
+        # symbols the rebuilt graph no longer has.
         ctx.swept_page_ids += await sweep_absent_symbol_spotlights(
             ctx.session, ctx.repo_id, ctx.graph_builder
         )
@@ -141,6 +168,10 @@ async def sweep_retired(ctx: IncrementalPersist) -> None:
             ctx.graph_builder,
             _generation_config(ctx.repo_path),
             ctx.git_meta_map,
+        )
+        # A flow page the selection dropped: no update renders it again.
+        deselected += await sweep_deselected_flow_pages(
+            ctx.session, ctx.repo_id, ctx.graph_builder, ctx.parsed_files
         )
         ctx.swept_page_ids += deselected
         ctx.deselected_page_ids = hygiene + deselected
@@ -203,21 +234,22 @@ async def persist_git(ctx: IncrementalPersist) -> None:
             ctx.git_decay_map,
             ctx.full_git_summary,
             keep_commit_health=not ctx.history_window_changed,
+            gone_paths=gone_git_paths(ctx.repo_path, ctx.file_diffs),
         )
 
 
 async def capture_commits(ctx: IncrementalPersist) -> None:
     with timed(ctx.timings, "persist.commits"):
-        if ctx.full_git_summary is None:
-            await persist_incremental_commits(
-                ctx.session, ctx.repo_id, ctx.repo_path, timings=ctx.timings
-            )
+        if ctx.full_git_summary is not None:
+            ctx.captured_shas = None
+            return
+        ctx.captured_shas = await persist_incremental_commits(
+            ctx.session, ctx.repo_id, ctx.repo_path, timings=ctx.timings
+        )
 
 
 async def persist_dead_code(ctx: IncrementalPersist) -> None:
-    from repowise.core.persistence.crud import (
-        replace_dead_code_findings,
-    )
+    from repowise.core.persistence.crud import replace_dead_code_findings
 
     # The report is repo-wide, and dead code is a cross-file property, so a
     # change-scoped write would drop every verdict the change flipped outside
@@ -230,6 +262,12 @@ async def persist_dead_code(ctx: IncrementalPersist) -> None:
             ctx.dead_code_report.findings,
             scope=ctx.dead_code_report.authoritative_paths,
         )
+
+
+async def record_dead_code_failed(ctx: IncrementalPersist) -> None:
+    from repowise.core.persistence.crud.repository import stamp_analysis_failed
+
+    await stamp_analysis_failed(ctx.session, ctx.repo_id, "dead_code")
 
 
 async def persist_doc_drift(ctx: IncrementalPersist) -> None:
@@ -254,16 +292,39 @@ async def persist_nodes(ctx: IncrementalPersist) -> None:
     with timed(ctx.timings, "persist.graph_nodes"):
         # This carries the fresh global metrics. The upsert gate compares the
         # snapshot with stored rows and only writes nodes whose values changed.
-        await persist_graph_nodes(
-            ctx.session, ctx.repo_id, ctx.graph_builder, timings=ctx.timings
-        )
+        await persist_graph_nodes(ctx.session, ctx.repo_id, ctx.graph_builder, timings=ctx.timings)
+
+    # A config-only or deletion-only update may have no partial health report.
+    # In that case the health writer will not run to align stored classifications.
+    if ctx.partial_health_report is None:
+        from repowise.core.persistence.crud import refresh_health_classifications
+
+        with timed(ctx.timings, "persist.health.classifications"):
+            await refresh_health_classifications(
+                ctx.session,
+                ctx.repo_id,
+                repo_root=ctx.repo_path,
+            )
 
 
 async def persist_health(ctx: IncrementalPersist) -> None:
     with timed(ctx.timings, "persist.health"):
         await persist_partial_health(
-            ctx.session, ctx.repo_id, ctx.partial_health_report, ctx.repo_path
+            ctx.session,
+            ctx.repo_id,
+            ctx.partial_health_report,
+            ctx.repo_path,
+            timings=ctx.timings,
         )
+    ctx.health_written = True
+
+
+async def check_run_evidence(ctx: IncrementalPersist) -> None:
+    # The health step does this against the evidence it refreshes. Without it the
+    # stored evidence decides: code seen running must not read as safe to delete.
+    from repowise.core.persistence.crud import refresh_ran_findings
+
+    await refresh_ran_findings(ctx.session, ctx.repo_id)
 
 
 async def persist_symbols(ctx: IncrementalPersist) -> None:
@@ -283,13 +344,15 @@ async def persist_security(ctx: IncrementalPersist) -> None:
     from repowise.core.pipeline.persist import persist_incremental_security_findings
 
     with timed(ctx.timings, "persist.security"):
-        await persist_incremental_security_findings(
+        not_checked = await persist_incremental_security_findings(
             ctx.session, ctx.repo_id, ctx.parsed_files, ctx.source_map, ctx.changed_paths
         )
+    if not_checked:
+        ctx.log(f"[yellow]{not_checked}[/yellow]")
 
 
 async def persist_edges(ctx: IncrementalPersist) -> None:
-    # Refresh graph_edges for the changed files. The full-init path was
+    # Bring graph_edges in line with the rebuilt graph. The full-init path was
     # historically the only writer of edges, so adjacency froze at the last
     # full index: new imports/calls stayed invisible and dropped ones lingered
     # as false paths. Phase E flow-path traversal reads adjacency straight
@@ -300,6 +363,32 @@ async def persist_edges(ctx: IncrementalPersist) -> None:
         await persist_incremental_edges(
             ctx.session, ctx.repo_id, ctx.graph_builder, ctx.parsed_files, ctx.changed_paths
         )
+
+
+async def persist_units(ctx: IncrementalPersist) -> None:
+    # Replaced whole, so a deleted file or a removed member leaves no row and
+    # the prune has nothing to add.
+    from repowise.core.pipeline.persist import persist_build_units
+
+    with timed(ctx.timings, "persist.build_units"):
+        await persist_build_units(ctx.session, ctx.repo_id, ctx.graph_builder)
+
+
+async def persist_external_calls(ctx: IncrementalPersist) -> None:
+    # Follows the graph build: every file on a full build, the patch scope on
+    # a scoped one. A failed write clears the stamp, and the next update then
+    # rebuilds the graph in full, so the step heals itself.
+    from repowise.core.pipeline.persist import persist_external_call_sites
+
+    with timed(ctx.timings, "persist.external_calls"):
+        await persist_external_call_sites(ctx.session, ctx.repo_id, ctx.graph_builder)
+
+
+async def persist_undecided_calls(ctx: IncrementalPersist) -> None:
+    from repowise.core.pipeline.persist import persist_open_calls
+
+    with timed(ctx.timings, "persist.open_calls"):
+        await persist_open_calls(ctx.session, ctx.repo_id, ctx.graph_builder)
 
 
 async def backfill_related(ctx: IncrementalPersist) -> None:
@@ -314,7 +403,6 @@ async def backfill_related(ctx: IncrementalPersist) -> None:
             ctx.session,
             ctx.repo_id,
             import_edges=file_import_edges(ctx.graph_builder),
-            git_meta_map=ctx.git_meta_map,
             pagerank=ctx.graph_builder.pagerank(),
         )
     if changed_rel:
@@ -329,12 +417,57 @@ async def persist_knowledge_graph(ctx: IncrementalPersist) -> None:
 
 
 async def refresh_externals(ctx: IncrementalPersist) -> None:
-    # Refresh external systems (C4 L1) when a dependency manifest changed —
-    # otherwise the architecture panel serves the init-time dep list forever.
+    # Refresh external systems (C4 L1) when a dependency manifest or a file it
+    # takes versions from changed — otherwise the architecture panel serves the
+    # init-time dep list forever.
     # Gated + no LLM (see refresh_external_systems).
     with timed(ctx.timings, "persist.external_systems"):
         await refresh_external_systems(
-            ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs, log=ctx.log
+            ctx.session,
+            ctx.repo_id,
+            ctx.repo_path,
+            ctx.file_diffs,
+            full_scope=ctx.reconcile_full_scope,
+            log=ctx.log,
+        )
+
+
+async def refresh_route_table(ctx: IncrementalPersist) -> None:
+    # Handlers bind to the stored symbols and the code_origin rule reads the
+    # stored origins, so this follows both. Gated inside on the diff.
+    with timed(ctx.timings, "persist.routes"):
+        await refresh_routes(
+            ctx.session,
+            ctx.repo_id,
+            ctx.repo_path,
+            ctx.file_diffs,
+            log=ctx.log,
+            held=held_by_build(ctx.graph_builder, ctx.source_map),
+            graph_builder=ctx.graph_builder,
+            graph=ctx.graph_code(),
+        )
+
+
+async def refresh_entry_list(ctx: IncrementalPersist) -> None:
+    # Joins the routes just stored with the graph.
+    from repowise.core.pipeline.persist import persist_entries
+
+    with timed(ctx.timings, "persist.entries"):
+        await persist_entries(ctx.session, ctx.repo_id, ctx.graph_builder, ctx.parsed_files)
+
+
+async def refresh_statement_site_index(ctx: IncrementalPersist) -> None:
+    # Like the route table: sites bind to the stored functions. Gated inside on the diff.
+    with timed(ctx.timings, "persist.statement_sites"):
+        await refresh_sites(
+            ctx.session,
+            ctx.repo_id,
+            ctx.repo_path,
+            ctx.file_diffs,
+            log=ctx.log,
+            held=held_by_build(ctx.graph_builder, ctx.source_map),
+            graph_builder=ctx.graph_builder,
+            graph=ctx.graph_code(),
         )
 
 
@@ -348,10 +481,31 @@ async def purge_retired_decisions(ctx: IncrementalPersist) -> None:
     )
 
     await purge_proposed_decisions_by_source(ctx.session, ctx.repo_id, "code_comment")
-    # A history-window change re-mines these; a walk that only refreshes rows
-    # under new rules does not, so it keeps them.
-    if ctx.full_git_summary is not None and ctx.history_window_changed:
-        await purge_proposed_decisions_by_source(ctx.session, ctx.repo_id, "git_archaeology")
+    # Mined git archaeology records are kept here even on a history-window
+    # change: this path never re-mines them, so purging would only lose them.
+    # The docs update replaces them when it re-mines (see ``upsert_decisions``).
+
+
+async def follow_adr_files(ctx: IncrementalPersist) -> None:
+    # The full decision persist runs this in its lifecycle pass; the post-commit
+    # hook's updates never reach that, and a deleted ADR must not stay in force.
+    from repowise.core.analysis.decisions.adr_presence import apply_adr_presence
+
+    await apply_adr_presence(ctx.session, ctx.repo_id, ctx.repo_path)
+
+
+async def refresh_governance(ctx: IncrementalPersist) -> None:
+    # Hotspots are ranked again on every update, and the steps above can retire
+    # a decision. A docs update does this after its own decision steps.
+    from repowise.core.pipeline.persist import refresh_governance_findings
+
+    with timed(ctx.timings, "persist.governance"):
+        await refresh_governance_findings(ctx.session, ctx.repo_id)
+
+
+def _files_came_or_went(ctx: IncrementalPersist) -> bool:
+    """Whether a file was added, deleted or renamed: only then can an ADR move."""
+    return any(fd.status != "modified" for fd in ctx.file_diffs or [])
 
 
 def _left_index(ctx: IncrementalPersist) -> set[str]:
@@ -369,9 +523,12 @@ def _left_index(ctx: IncrementalPersist) -> set[str]:
 
 
 async def prune_deleted(ctx: IncrementalPersist) -> None:
-    # Last in the session on purpose: everything above upserts, and the git
-    # step indexes the changed *paths*, deleted ones included, so the prune
-    # has to have the final say on what the store claims.
+    # After every step that upserts rows by path on purpose: the git step
+    # indexes the changed *paths*, deleted ones included, so the prune has to
+    # have the final say on what the store claims.
+    from ..persist import HeldPrune
+
+    held = HeldPrune()
     await prune_deleted_files(
         ctx.session,
         ctx.repo_id,
@@ -385,11 +542,41 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         health_report=ctx.partial_health_report,
         pruned=ctx.pruned_paths,
         left_index=_left_index(ctx),
+        held=held,
         skip=ctx.skip,
         log=ctx.log,
         degraded=ctx.degraded,
+        prune_refusals=ctx.prune_refusals,
         timings=ctx.timings,
     )
+    if ctx.prune_refusals:
+        raise PruneHoldError(ctx.failed_steps or (), held=held)
+
+
+async def refresh_git_rollups(ctx: IncrementalPersist) -> None:
+    # Repo-wide aggregates over rows this run rewrites, so they go after both
+    # writers. Fix attribution maps each fix's old line ranges onto
+    # wiki_symbols, which still held the last index's spans until the symbol
+    # step. The git step ranks the table without the files this range deleted;
+    # a row the prune removed on other evidence moves the ranks again, and the
+    # percentile-gated history markers with them.
+    from repowise.core.persistence.crud import recompute_git_percentiles
+    from repowise.core.pipeline.fix_rollups import apply_fix_rollups
+
+    with timed(ctx.timings, "persist.git_rollups"):
+        if ctx.pruned_paths:
+            await recompute_git_percentiles(ctx.session, ctx.repo_id)
+        await apply_fix_rollups(ctx.session, ctx.repo_id)
+        if ctx.pruned_paths:
+            from .health import refresh_unchanged_history
+
+            try:
+                await refresh_unchanged_history(
+                    ctx.session, ctx.repo_id, ctx.repo_path, skip_paths=set()
+                )
+            except Exception as exc:
+                # Best-effort, as in the health step: the next update re-derives it.
+                ctx.log(f"[yellow]History refresh after the prune skipped: {exc}[/yellow]")
 
 
 async def persist_plugin_records(ctx: IncrementalPersist) -> None:
@@ -413,27 +600,75 @@ def _has_git_input(ctx: IncrementalPersist) -> bool:
     return bool(ctx.git_meta_map or ctx.git_decay_map or ctx.full_git_summary is not None)
 
 
+async def persist_document_sections(ctx: IncrementalPersist) -> None:
+    from repowise.core.ingestion.document_sections import sync_document_sections_sql
+
+    new_doc_pages, obsolete_ids = await sync_document_sections_sql(
+        ctx.session,
+        ctx.repo_id,
+        ctx.repo_path,
+        ctx.parsed_files,
+        ctx.source_map,
+        changed_paths=ctx.changed_paths or None,
+    )
+    ctx.fts_cleanup_ids.update(obsolete_ids)
+    ctx.vector_cleanup_ids.update(obsolete_ids)
+    ctx.new_doc_pages = new_doc_pages
+
+
+#: Skipped when the build collected no units.
+BUILD_UNITS_STEP = Step(
+    "Build units persist",
+    persist_units,
+    when=lambda ctx: getattr(ctx.graph_builder, "build_units", None) is not None,
+)
+
+#: The rows a raised pass left are the last
+#: run's; the stamp keeps them from being served as this run's answer.
+DEAD_CODE_FAILED_STEP = Step(
+    "Dead-code failure record",
+    record_dead_code_failed,
+    when=lambda ctx: ctx.dead_code_failed,
+    # A lost record would let the range move on with the last success shown.
+    range_scoped=True,
+)
+
+#: Skipped when no graph build ran here.
+EXTERNAL_CALLS_STEP = Step(
+    "External call sites persist",
+    persist_external_calls,
+    when=lambda ctx: getattr(ctx.graph_builder, "external_call_sites", None) is not None,
+)
+
+#: Compares every file's record, so a skipped write
+#: heals itself on the next update.
+OPEN_CALLS_STEP = Step("Open calls persist", persist_undecided_calls)
+
+#: Before the page tree, which places the sections with every other page.
+DOCUMENT_SECTIONS_STEP = Step("Document sections persist", persist_document_sections, guarded=False)
+
+#: Last in either index write: plugins see its final rows, and a raise rolls it back.
+#: A docs update writes its pages and decisions after it.
+PLUGIN_RECORDS_STEP = Step("Plugin records", persist_plugin_records, guarded=False)
+
 # Range-scoped steps are the ones a later run cannot heal on its own; the
 # membership test is in persist_incremental_index's docstring.
-INCREMENTAL_STEPS: tuple[Step, ...] = (
+#
+#: Everything the index holds besides pages, decisions and the knowledge graph.
+#: Shared with the docs-mode writer, which writes its pages after these.
+INDEX_STEPS: tuple[Step, ...] = (
     Step(
         "Config scope reconciliation",
         reconcile_scope,
         when=lambda ctx: ctx.reconcile_full_scope,
     ),
-    Step(
-        "Generation scope reconciliation",
-        reconcile_generation_scope,
-        when=lambda ctx: ctx.full_generation_page_ids is not None,
-    ),
-    Step("Retired page sweep", sweep_retired, when=lambda ctx: ctx.deferred_page_scope is None),
+    Step("Stored complexity restore", restore_complexity, when=lambda ctx: bool(ctx.parsed_files)),
     Step(
         "Tombstone marking",
         mark_tombstones,
         when=lambda ctx: bool(ctx.file_diffs),
         range_scoped=True,
     ),
-    Step("Page tree rebuild", rebuild_tree),
     Step("Git persist", persist_git, when=_has_git_input, range_scoped=True),
     Step("Commit capture", capture_commits, when=_has_git_input),
     Step(
@@ -442,6 +677,8 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.dead_code_report is not None,
         range_scoped=True,
     ),
+    DEAD_CODE_FAILED_STEP,
+    # Before health: the snapshot it takes records the stored drift count.
     # Not range_scoped: the pass re-derives every document each run, so a
     # skipped write heals itself on the next update.
     Step(
@@ -456,33 +693,62 @@ INCREMENTAL_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.partial_health_report is not None,
         range_scoped=True,
     ),
+    Step(
+        "Dead-code run evidence",
+        check_run_evidence,
+        when=lambda ctx: ctx.dead_code_report is not None and not ctx.health_written,
+    ),
     Step("Symbol persist", persist_symbols, range_scoped=True),
     Step("Security persist", persist_security, range_scoped=True),
     Step("Graph edges persist", persist_edges, range_scoped=True),
-    Step("Related-pages backfill", backfill_related),
-    Step(
-        "Knowledge-graph persist",
-        persist_knowledge_graph,
-        when=lambda ctx: ctx.knowledge_graph_result is not None,
-    ),
+    BUILD_UNITS_STEP,
+    EXTERNAL_CALLS_STEP,
+    OPEN_CALLS_STEP,
     Step(
         "External systems refresh",
         refresh_externals,
         when=lambda ctx: bool(ctx.file_diffs),
         range_scoped=True,
     ),
-    Step("Decision purge", purge_retired_decisions),
     # Reports its own failures, one sub-step at a time.
     Step("Deleted-file prune", prune_deleted, guarded=False),
+    # After the prune, so a handler never binds to a deleted file's symbol.
+    Step("Route table refresh", refresh_route_table),
+    Step("Entry list", refresh_entry_list),
+    Step("Statement site refresh", refresh_statement_site_index),
+    Step("Git rollups", refresh_git_rollups, when=_has_git_input),
+)
+
+#: What an update that writes no page still owes the stored ones.
+PAGE_UPKEEP_STEPS: tuple[Step, ...] = (
+    Step(
+        "Generation scope reconciliation",
+        reconcile_generation_scope,
+        when=lambda ctx: ctx.full_generation_page_ids is not None,
+    ),
+    Step("Retired page sweep", sweep_retired, when=lambda ctx: ctx.deferred_page_scope is None),
+    DOCUMENT_SECTIONS_STEP,
+    Step(
+        "Knowledge-graph persist",
+        persist_knowledge_graph,
+        when=lambda ctx: ctx.knowledge_graph_result is not None,
+    ),
+    # After the sections, which are related pages too, and the layers, which place new files.
+    Step("Related-pages backfill", backfill_related),
+    Step("Page tree rebuild", rebuild_tree),
+    Step("Decision purge", purge_retired_decisions),
+    # Range-scoped: a failure leaves repair debt, so the range and its deletion are re-covered.
+    Step("ADR file check", follow_adr_files, when=_files_came_or_went, range_scoped=True),
+    Step("Governance findings", refresh_governance),
     Step(
         "Deferred page staleness",
         defer_pages,
         when=lambda ctx: ctx.deferred_page_scope is not None,
         guarded=False,
     ),
-    # Unguarded and last: plugins see the final rows, and a raise rolls back the update.
-    Step("Plugin records", persist_plugin_records, guarded=False),
 )
+
+INCREMENTAL_STEPS: tuple[Step, ...] = (*INDEX_STEPS, *PAGE_UPKEEP_STEPS, PLUGIN_RECORDS_STEP)
 
 
 # --- Steps after the session closes -------------------------------------------
@@ -503,7 +769,7 @@ async def delete_fts_rows(ctx: IncrementalPersist) -> None:
     from repowise.core.persistence.search import FullTextSearch
     from repowise.core.pipeline.cleanup_debt import clear_cleanup_debt
 
-    fts = FullTextSearch(ctx.engine)
+    fts = FullTextSearch(ctx.engine, repository_id=ctx.repo_id)
     with timed(ctx.timings, "persist.fts"):
         await fts.ensure_index()
         await fts.delete_many(sorted(ctx.fts_cleanup_ids))
@@ -511,11 +777,12 @@ async def delete_fts_rows(ctx: IncrementalPersist) -> None:
 
 
 async def open_vector_store(ctx: IncrementalPersist) -> None:
-    from repowise.core.persistence.vector_store import LanceDBVectorStore
+    from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
     # Delete-only access never embeds or checks dimensions.
-    ctx.vector_store = LanceDBVectorStore(str(_lance_dir(ctx)), embedder=MockEmbedder())
+    ctx.vector_store = NumpyVectorStore(_vectors_dir(ctx), embedder=MockEmbedder())
+    ctx.vector_store_delete_only = True
 
 
 async def clear_vector_debt_without_store(ctx: IncrementalPersist) -> None:
@@ -533,12 +800,48 @@ async def delete_vector_rows(ctx: IncrementalPersist) -> None:
     clear_cleanup_debt(Path(ctx.repo_path), "vectors", ctx.vector_cleanup_ids)
 
 
-def _lance_dir(ctx: IncrementalPersist) -> Path:
-    return Path(ctx.repo_path) / ".repowise" / "lancedb"
+def _vectors_dir(ctx: IncrementalPersist) -> Path:
+    from repowise.core.persistence.vector_store.numpy_store import vectors_dir
+
+    return vectors_dir(ctx.repo_path)
+
+
+def _vector_store_present(ctx: IncrementalPersist) -> bool:
+    """A store on disk. A LanceDB one from before 0.63 has nothing to delete."""
+    return _vectors_dir(ctx).exists()
 
 
 def _needs_vector_store(ctx: IncrementalPersist) -> bool:
     return bool(ctx.vector_cleanup_ids) and ctx.vector_store is None
+
+
+async def index_doc_sections_fts(ctx: IncrementalPersist) -> None:
+    from repowise.core.ingestion.document_sections import section_fts_rows
+    from repowise.core.persistence.search import FullTextSearch
+
+    fts = FullTextSearch(ctx.engine, repository_id=ctx.repo_id)
+    with timed(ctx.timings, "persist.fts"):
+        await fts.ensure_index()
+        await fts.index_many(section_fts_rows(ctx.new_doc_pages))
+
+
+def _embeds(ctx: IncrementalPersist) -> bool:
+    # Never into the delete-only store: its mock embedder writes noise vectors.
+    return ctx.vector_store is not None and not ctx.vector_store_delete_only
+
+
+async def embed_doc_sections_vector(ctx: IncrementalPersist) -> None:
+    from repowise.core.ingestion.document_sections import embed_section_pages
+    from repowise.core.persistence.vector_store import DEBT_FILENAME, owe_pages
+    from repowise.core.persistence.vector_store.numpy_store import holds_real_vectors
+
+    if not _embeds(ctx):
+        if holds_real_vectors(_vectors_dir(ctx)):
+            owed = _vectors_dir(ctx).parent / DEBT_FILENAME
+            owe_pages(owed, [page.id for page in ctx.new_doc_pages])
+        return
+    with timed(ctx.timings, "persist.vectors"):
+        await embed_section_pages(ctx.vector_store, ctx.new_doc_pages)
 
 
 def _record_debt(kind: str) -> Callable[[IncrementalPersist], None]:
@@ -566,18 +869,25 @@ CLEANUP_STEPS: tuple[Step, ...] = (
         when=lambda ctx: bool(ctx.fts_cleanup_ids),
         range_scoped=True,
         on_error=_record_debt("fts"),
+        reraise=lambda ctx: ctx.retry_prune,
+    ),
+    Step(
+        "Document sections full-text index",
+        index_doc_sections_fts,
+        when=lambda ctx: bool(ctx.new_doc_pages),
     ),
     Step(
         "Tombstone vector-store open",
         open_vector_store,
-        when=lambda ctx: _needs_vector_store(ctx) and _lance_dir(ctx).exists(),
+        when=lambda ctx: _needs_vector_store(ctx) and _vector_store_present(ctx),
         range_scoped=True,
         on_error=_record_debt("vectors"),
+        reraise=lambda ctx: ctx.retry_prune,
     ),
     Step(
         "Tombstone vector debt clear",
         clear_vector_debt_without_store,
-        when=lambda ctx: _needs_vector_store(ctx) and not _lance_dir(ctx).exists(),
+        when=lambda ctx: _needs_vector_store(ctx) and not _vector_store_present(ctx),
         guarded=False,
     ),
     Step(
@@ -585,6 +895,13 @@ CLEANUP_STEPS: tuple[Step, ...] = (
         delete_vector_rows,
         when=lambda ctx: bool(ctx.vector_cleanup_ids) and ctx.vector_store is not None,
         on_error=_record_debt("vectors"),
+        reraise=lambda ctx: ctx.retry_prune,
+    ),
+    Step(
+        "Document sections vector embedding",
+        embed_doc_sections_vector,
+        # A run over every file that embeds nothing leaves them to the next one that does.
+        when=lambda ctx: bool(ctx.new_doc_pages) and (_embeds(ctx) or ctx.reconcile_full_scope),
     ),
 )
 
@@ -597,6 +914,7 @@ async def persist_incremental_index(
     partial_health_report: Any,
     changed_paths: list[str],
     *,
+    dead_code_failed: bool = False,
     doc_drift_report: Any | None = None,
     current_graph_file_paths: set[str] | None = None,
     file_diffs: list[Any] | None = None,
@@ -614,6 +932,8 @@ async def persist_incremental_index(
     log: LogFn | None = None,
     degraded: list[str] | None = None,
     failed_steps: list[str] | None = None,
+    retry_prune: bool = False,
+    prune_refusals: list[str] | None = None,
     timings: PhaseTimings | None = None,
 ) -> None:
     """Persist an incremental index refresh (graph + symbols + git + dead-code + health).
@@ -635,7 +955,8 @@ async def persist_incremental_index(
     The test for membership is "would widening the next run's diff base repair
     this, and would nothing else". Steps that re-derive the whole repo every
     run are deliberately absent (graph nodes, the sweeps, the page tree,
-    related pages, the knowledge graph, the deleted-file prune): they heal
+    related pages, the knowledge graph, the deleted-file prune, the git
+    rollups): they heal
     themselves on the next update, and marking them would let a permanently
     broken one pin the repair window open. So is the commit capture, which
     looks range-scoped and is not: it bounds its walk by the newest
@@ -651,6 +972,7 @@ async def persist_incremental_index(
         graph_builder=graph_builder,
         git_meta_map=git_meta_map,
         dead_code_report=dead_code_report,
+        dead_code_failed=dead_code_failed,
         partial_health_report=partial_health_report,
         changed_paths=changed_paths,
         doc_drift_report=doc_drift_report,
@@ -669,23 +991,130 @@ async def persist_incremental_index(
         deferred_page_paths=deferred_page_paths,
         log=log or _noop_log,
         degraded=[] if degraded is None else degraded,
+        retry_prune=retry_prune,
+        prune_refusals=[] if prune_refusals is None else prune_refusals,
         failed_steps=failed_steps,
         timings=timings,
     )
-    await _write(ctx)
+    from repowise.core.ingestion.resolution_containment import failure_summary
+
+    if note := failure_summary(getattr(graph_builder, "resolve_failures", [])):
+        ctx.degraded.append(note)
+    await write_index(ctx)
 
 
-async def _write(ctx: IncrementalPersist) -> None:
-    """Open the store, run every step in one transaction, then the cleanup tail."""
+async def save_graph_snapshot(ctx: IncrementalPersist) -> None:
+    """Save the graph the store now holds, for the next update to diff and seed from.
+
+    After the transaction commits and its engine is disposed. A failed save
+    only costs the next update a full reconcile. Skipped when the graph was
+    short: the files outside the change set kept their rows, so the graph no
+    longer describes the store, and a snapshot of it would hide that.
+    """
+    from repowise.core.pipeline.persist.graph import _graph_is_complete
+
+    from .feature import incremental_graph_enabled
+    from .graph_seed import discard_set_aside_seed, save_seed_edge_cache
+
+    if (
+        not incremental_graph_enabled()
+        or ctx.graph_builder is None
+        or not _graph_is_complete(ctx.graph_builder, ctx.parsed_files or [])
+    ):
+        discard_set_aside_seed(ctx.repo_path)
+        return
+    with timed(ctx.timings, "persist.graph_seed_cache"):
+        await save_seed_edge_cache(ctx.repo_path, ctx.graph_builder)
+
+
+def retry_update_head(ctx: IncrementalPersist) -> str | None:
+    """Capture the held retry's target before publication can take time."""
+    if not ctx.retry_prune:
+        return None
+    from repowise.core.workspace.update.state import get_head_commit
+
+    # A folder with no commit (content-synced) has no head to stamp. Raising
+    # here would leave its hold with no way to clear.
+    return get_head_commit(Path(ctx.repo_path))
+
+
+async def open_update_repository(ctx: IncrementalPersist, session: Any, name: str) -> Any:
+    from repowise.core.persistence import upsert_repository
+    from repowise.core.persistence.crud import adopt_moved_repository
+
+    path = str(ctx.repo_path)
+    if not ctx.retry_prune:
+        return await upsert_repository(session, name=name, local_path=path, stamp_head=True)
+    # Upsert would stamp live HEAD if it had to create a missing row. A held
+    # retry has to continue using the existing repository, not create a new one.
+    repo = await adopt_moved_repository(session, path)
+    if repo is None:
+        raise PruneHoldError(["Repository row missing"])
+    return repo
+
+
+async def stamp_retried_update(session: Any, repo_id: str, head: str) -> None:
+    from datetime import UTC, datetime
+
+    from repowise.core.persistence.models import Repository
+
+    repo = await session.get(Repository, repo_id)
+    if repo is None:
+        raise PruneHoldError(["Repository row missing"])
+    repo.head_commit = head
+    repo.updated_at = datetime.now(UTC)
+
+
+async def start_background_work(ctx: IncrementalPersist, sf: Any) -> None:
+    """Score the new commits and write their summaries, once this update stored them.
+
+    After the transaction, so the scan never holds the write lock, and on every
+    update, not only those with git changes: a backlog an earlier budget left
+    drains here, and an empty window costs one query.
+    """
+    from repowise.core.changes.summary import background_spend_line, start_after_update
+    from repowise.core.pipeline.commit_health import refresh_commit_health_after_update
+
+    with timed(ctx.timings, "persist.commit_health"):
+        await refresh_commit_health_after_update(
+            sf,
+            ctx.repo_id,
+            str(ctx.repo_path),
+            background=True,
+            captured=ctx.captured_shas,
+        )
+    # Written by a detached process once this run releases its locks; nothing
+    # when no model is configured.
+    calls = await start_after_update(sf, ctx.repo_id, ctx.repo_path)
+    if calls:
+        ctx.log(background_spend_line(ctx.repo_path, calls))
+
+
+async def write_index(
+    ctx: IncrementalPersist,
+    steps: tuple[Step, ...] = INCREMENTAL_STEPS,
+    *,
+    background_work: bool = True,
+) -> None:
+    """Open the store, run *steps* in one transaction, then the cleanup tail.
+
+    A docs update passes ``background_work=False`` and starts it after its
+    pages, whose writes the scan would compete with.
+    """
     from repowise.core.persistence import (
         create_engine,
         create_session_factory,
         get_session,
         init_db,
         refresh_planner_stats,
-        upsert_repository,
+    )
+    from repowise.core.persistence.crud import (
+        record_unindexed_submodules,
+        take_deleted_decision_vector_ids,
     )
     from repowise.core.persistence.database import resolve_db_url
+
+    retry_head = retry_update_head(ctx)
 
     timings = ctx.timings
     ctx.engine = create_engine(resolve_db_url(ctx.repo_path))
@@ -699,37 +1128,38 @@ async def _write(ctx: IncrementalPersist) -> None:
 
         async with get_session(sf) as session:
             with timed(timings, "persist.open"):
-                repo = await upsert_repository(
-                    session,
-                    name=ctx.repo_path.name,
-                    local_path=str(ctx.repo_path),
-                    stamp_head=True,
-                )
+                repo = await open_update_repository(ctx, session, ctx.repo_path.name)
+                traversal_stats = getattr(ctx.graph_builder, "traversal_stats", None)
+                if traversal_stats is not None:
+                    record_unindexed_submodules(repo, traversal_stats.unindexed_submodules)
+            prior_synced_at = repo.updated_at if ctx.retry_prune else None
             ctx.session, ctx.repo_id = session, repo.id
-            await run_steps(ctx, INCREMENTAL_STEPS)
+            await run_steps(ctx, steps)
+            deleted_decisions = await take_deleted_decision_vector_ids(session)
+            if prior_synced_at is not None:
+                repo.updated_at = prior_synced_at  # Git totals write their own timestamp.
             # The transaction commits as the block exits.
             if timings is not None:
                 timings.start("persist.commit")
         if timings is not None:
             timings.stop("persist.commit")
 
-        # Every update, not only those with git changes: a backlog an earlier
-        # budget left drains here, and an empty window costs one query.
-        from repowise.core.pipeline.commit_health import refresh_commit_health_after_update
-
-        with timed(timings, "persist.commit_health"):
-            await refresh_commit_health_after_update(
-                sf, ctx.repo_id, str(ctx.repo_path), background=True
-            )
+        if background_work:
+            await start_background_work(ctx, sf)
 
         from repowise.core.pipeline.cleanup_debt import load_cleanup_debt
 
         cleanup_debt = load_cleanup_debt(Path(ctx.repo_path))
-        ctx.fts_cleanup_ids = (
+        # Added to the replaced document sections the section step already named.
+        ctx.fts_cleanup_ids |= (
             set(ctx.tombstoned_page_ids) | set(ctx.swept_page_ids) | cleanup_debt["fts"]
         )
-        ctx.vector_cleanup_ids = (
-            set(ctx.tombstoned_page_ids) | set(ctx.deselected_page_ids) | cleanup_debt["vectors"]
+        # Decision records the scope purge deleted leave the store with them.
+        ctx.vector_cleanup_ids |= (
+            set(ctx.tombstoned_page_ids)
+            | set(ctx.deselected_page_ids)
+            | cleanup_debt["vectors"]
+            | deleted_decisions
         )
         await run_steps(ctx, CLEANUP_STEPS)
         with timed(timings, "persist.planner_stats"):
@@ -738,26 +1168,29 @@ async def _write(ctx: IncrementalPersist) -> None:
 
         # Ceiling: retired non-file pages' *vector* embeddings survive this path.
         # There is no store here to delete them from, and building one would
-        # pull the lancedb import onto the post-commit hook, which
-        # ``deterministic.py`` avoids on purpose — and with the default mock
-        # embedder this path never wrote a page embedding in the first place.
-        # LanceDB hydrates a hit from its own columns, so a residual embedding
-        # can still surface in semantic search until the next docs-mode update
-        # (which does delete it) or a reindex.
+        # pull a store load onto the post-commit hook, which ``deterministic.py``
+        # avoids on purpose; with the default mock embedder this path never
+        # wrote a page embedding in the first place. The vector store hydrates
+        # a hit from its own metadata, so a residual embedding can still surface
+        # in semantic search until the next docs-mode update (which does delete
+        # it) or a reindex.
     finally:
         await ctx.engine.dispose()
         if timings is not None:
             timings.stop("persist")
 
-    from .feature import incremental_graph_enabled
+    if persisted:
+        await save_graph_snapshot(ctx)
+    else:
+        from .graph_seed import discard_set_aside_seed
 
-    if persisted and incremental_graph_enabled():
-        # The DB transaction is committed and its engine is disposed before we
-        # refresh this optional, sealed snapshot. If the write fails, the next
-        # update safely reloads the authoritative rows from SQL.
-        from .graph_seed import save_seed_edge_cache
-
-        with timed(timings, "persist.graph_seed_cache"):
-            await save_seed_edge_cache(ctx.repo_path, ctx.graph_builder)
+        discard_set_aside_seed(ctx.repo_path)
 
     await publish_index_persistence(ctx.repo_id, Path(ctx.repo_path))
+    if retry_head is not None:
+        # Reuse the session factory after disposal; no connection is held across publication.
+        try:
+            async with get_session(sf) as session:
+                await stamp_retried_update(session, ctx.repo_id, retry_head)
+        finally:
+            await ctx.engine.dispose()

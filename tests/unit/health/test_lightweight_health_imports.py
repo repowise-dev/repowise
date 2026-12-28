@@ -16,6 +16,7 @@ fails when someone reintroduces an eager import, and says nothing about speed.
 
 from __future__ import annotations
 
+import pickle
 import subprocess
 import sys
 import textwrap
@@ -33,6 +34,7 @@ _LIGHTWEIGHT = (
     "repowise.core.analysis.health.suggestions",
     "repowise.core.analysis.health.defect_accuracy",
     "repowise.core.analysis.module_health",
+    "repowise.core.analysis.held_origins",
     "repowise.core.analysis.owners",
     "repowise.core.analysis.reviewers",
 )
@@ -88,10 +90,11 @@ def test_the_read_models_import_without_the_heavy_layers(module: str) -> None:
 
 def test_the_engine_is_still_reachable_from_the_package() -> None:
     """Deferring the import must not remove the export."""
-    from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION, HealthAnalyzer
+    from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION, HealthAnalyzer, engine
 
     assert HealthAnalyzer.__name__ == "HealthAnalyzer"
     assert isinstance(HEALTH_ANALYZER_VERSION, int)
+    assert engine.HEALTH_ANALYZER_VERSION is HEALTH_ANALYZER_VERSION
 
 
 def test_an_unknown_package_attribute_still_raises_attribute_error() -> None:
@@ -99,3 +102,68 @@ def test_an_unknown_package_attribute_still_raises_attribute_error() -> None:
 
     with pytest.raises(AttributeError):
         _ = health.NotAThing
+
+
+_PY = "def outer(a):\n" + "".join(f"    if a > {n}:\n        a += {n}\n" for n in range(40)) + "    return a\n"
+
+
+def _worker_jobs() -> list[tuple]:
+    from repowise.core.analysis.health.complexity import walk_file
+
+    # What the engine submits: a wrapper of its own would load it in every worker.
+    from repowise.core.analysis.health.engine import (
+        WalkJob,
+        run_extract_method_job,
+        run_walk_job,
+    )
+    from repowise.core.analysis.health.models import HealthFindingData, Severity
+    from repowise.core.analysis.health.pool_jobs import ExtractMethodJob
+
+    source = _PY.encode()
+    outer = walk_file("a.py", "python", source).functions[0]
+    finding = HealthFindingData(
+        file_path="a.py",
+        biomarker_type="large_method",
+        severity=Severity.HIGH,
+        function_name=outer.name,
+        line_start=outer.start_line,
+        line_end=outer.end_line,
+        details={},
+        health_impact=1.0,
+    )
+    sql = b"SELECT a.x FROM a, b;\n"
+    return [
+        (run_walk_job, WalkJob("a.py", "python", source, frozenset(), None, True)),
+        (run_walk_job, WalkJob("q.sql", "sql", sql, frozenset(), None, True)),
+        (run_extract_method_job, ExtractMethodJob("a.py", "python", "a.py", source, [finding])),
+    ]
+
+
+@pytest.mark.parametrize("index", range(3), ids=["walk", "sql_walk", "extract_method"])
+def test_a_pool_worker_never_loads_the_database_layer(index: int) -> None:
+    """Every spawned worker pays its imports again, in seconds and in memory."""
+    script = textwrap.dedent(
+        """
+        import pickle, sys
+        import repowise.core.pipeline.parse_pool
+        fn, job = pickle.loads(sys.stdin.buffer.read())
+        result = fn(job)
+        # A failed detector returns no suggestion, and skips what it imports.
+        assert not isinstance(result, tuple) or result[0]
+        print("\\n".join(sorted(sys.modules)))
+        """
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        input=pickle.dumps(_worker_jobs()[index]),
+        capture_output=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr.decode()
+    offenders = [
+        name
+        for name in done.stdout.decode().split()
+        if name.split(".")[0] in ("sqlalchemy", "fastapi")
+        or name.startswith(("repowise.core.persistence", "repowise.core.analysis.health.engine"))
+    ]
+    assert offenders == []

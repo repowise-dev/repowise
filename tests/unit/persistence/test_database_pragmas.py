@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import threading
 from pathlib import Path
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DatabaseError
 
 from repowise.core.persistence import create_engine, init_db
 from repowise.core.persistence.database import (
@@ -373,7 +375,51 @@ async def test_planner_stats_rerun_only_when_a_table_drifts(tmp_path: Path) -> N
 
 @pytest.mark.asyncio
 async def test_planner_stats_skip_other_backends() -> None:
+    from typing import Any
+
     from repowise.core.persistence import refresh_planner_stats
+
+    class _Dialect:
+        name = "mysql"
+
+    class _Engine:
+        dialect = _Dialect()
+
+        def begin(self):
+            raise AssertionError("ANALYZE must not run on unsupported backends")
+
+    engine: Any = _Engine()
+    await refresh_planner_stats(engine)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stale", "analyzed"),
+    [
+        ([], []),
+        ([("public", "graph_nodes"), ("public", "git_metadata")],
+         ['ANALYZE "public"."graph_nodes", "public"."git_metadata"']),
+    ],
+)
+async def test_planner_stats_postgresql_analyzes_only_stale_tables(stale, analyzed) -> None:
+    """No table list: ANALYZE what the staleness query names, never the whole store."""
+    from typing import Any
+
+    from repowise.core.persistence import refresh_planner_stats
+
+    executed = []
+
+    class _Connection:
+        async def execute(self, stmt):
+            executed.append(str(stmt))
+            return stale
+
+    class _BeginContext:
+        async def __aenter__(self):
+            return _Connection()
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
 
     class _Dialect:
         name = "postgresql"
@@ -381,7 +427,158 @@ async def test_planner_stats_skip_other_backends() -> None:
     class _Engine:
         dialect = _Dialect()
 
-        def begin(self):  # pragma: no cover - reaching it is the failure
-            raise AssertionError("ANALYZE must not run off SQLite")
+        def begin(self):
+            return _BeginContext()
 
-    await refresh_planner_stats(_Engine())  # type: ignore[arg-type]
+    engine: Any = _Engine()
+    await refresh_planner_stats(engine)
+    assert "pg_stat_user_tables" in executed[0]
+    assert executed[1:] == analyzed
+
+
+@pytest.mark.asyncio
+async def test_planner_stats_postgresql_specific_tables() -> None:
+    from typing import Any
+
+    from repowise.core.persistence import refresh_planner_stats
+
+    executed = []
+
+    class _Connection:
+        async def execute(self, stmt):
+            executed.append(str(stmt))
+
+    class _BeginContext:
+        async def __aenter__(self):
+            return _Connection()
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    class _Dialect:
+        name = "postgresql"
+
+    class _Engine:
+        dialect = _Dialect()
+
+        def begin(self):
+            return _BeginContext()
+
+    engine: Any = _Engine()
+    await refresh_planner_stats(
+        engine,
+        tables=["graph_nodes", "function_facts"],
+    )
+    assert executed == ['ANALYZE "graph_nodes", "function_facts"']
+
+
+@pytest.mark.asyncio
+async def test_planner_stats_postgresql_quotes_identifiers() -> None:
+    from typing import Any
+
+    from repowise.core.persistence import refresh_planner_stats
+
+    executed = []
+
+    class _Connection:
+        async def execute(self, stmt):
+            executed.append(str(stmt))
+
+    class _BeginContext:
+        async def __aenter__(self):
+            return _Connection()
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    class _Dialect:
+        name = "postgresql"
+
+    class _Engine:
+        dialect = _Dialect()
+
+        def begin(self):
+            return _BeginContext()
+
+    engine: Any = _Engine()
+    await refresh_planner_stats(engine, tables=['user"table'])
+    assert executed == ['ANALYZE "user""table"']
+
+
+@pytest.mark.asyncio
+async def test_planner_stats_postgresql_empty_tables_noop() -> None:
+    from typing import Any
+
+    from repowise.core.persistence import refresh_planner_stats
+
+    class _Connection:
+        async def execute(self, stmt):
+            raise AssertionError("Must not execute when tables list is empty")
+
+    class _BeginContext:
+        async def __aenter__(self):
+            return _Connection()
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    class _Dialect:
+        name = "postgresql"
+
+    class _Engine:
+        dialect = _Dialect()
+
+        def begin(self):
+            return _BeginContext()
+
+    engine: Any = _Engine()
+    await refresh_planner_stats(engine, tables=[])
+
+
+@pytest.mark.asyncio
+async def test_planner_stats_postgresql_swallows_dbapi_error() -> None:
+    from typing import Any
+
+    from sqlalchemy.exc import DBAPIError
+
+    from repowise.core.persistence import refresh_planner_stats
+
+    class _Connection:
+        async def execute(self, stmt):
+            raise DBAPIError("SELECT 1", {}, Exception("read-only or lock timeout"))
+
+    class _BeginContext:
+        async def __aenter__(self):
+            return _Connection()
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            pass
+
+    class _Dialect:
+        name = "postgresql"
+
+    class _Engine:
+        dialect = _Dialect()
+
+        def begin(self):
+            return _BeginContext()
+
+    # Must complete cleanly without raising
+    engine: Any = _Engine()
+    await refresh_planner_stats(engine)
+
+
+@pytest.mark.asyncio
+async def test_a_damaged_store_leaves_no_connection_open(tmp_path: Path) -> None:
+    """Each try held a thread and, on Windows, a handle that blocks replacing the file."""
+    path = tmp_path / "wiki.db"
+    path.write_bytes(b"not a database " * 500)
+    before = threading.active_count()
+    for _ in range(3):
+        engine = create_engine(f"sqlite+aiosqlite:///{path}")
+        with pytest.raises(DatabaseError):
+            await _read_pragma(engine, "journal_mode")
+        await engine.dispose()
+    await asyncio.sleep(0.2)
+    assert threading.active_count() <= before + 1  # the loop's own worker, not one per try
+    path.unlink()

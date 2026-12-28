@@ -43,9 +43,11 @@ def _render_card(name: str, card: dict) -> None:
     if card.get("test_gap"):
         console.print("  [yellow]No test is shown to reach this file.[/yellow]")
     for signal in card.get("security_signals") or []:
+        snippet = signal.get("snippet")
         console.print(
             f"  [red]{escape(str(signal.get('severity', '')))}[/red] "
-            f"{escape(str(signal.get('kind', '')))}: {escape(str(signal.get('snippet', '')))}"
+            f"{escape(str(signal.get('kind', '')))}"
+            + (f": {escape(str(snippet))}" if snippet else "")
         )
     _print_partners(card.get("co_change_partners") or [])
     episodes = card.get("episodes")
@@ -65,10 +67,12 @@ def _print_activity(card: dict) -> None:
             f"{owner}[/dim]"
         )
         return
+    # "stable" as a risk type means no warning, but beside the trend it reads as one.
+    risk_type = card.get("risk_type", "unknown")
+    risk_note = "" if risk_type == "stable" else f"{risk_type} · "
     console.print(
         f"  [dim]hotspot {float(card.get('hotspot_score') or 0.0):.0%} ({trend}) · "
-        f"{card.get('dependents_count', 0)} direct dependents · "
-        f"{card.get('risk_type', 'unknown')} · owned "
+        f"{card.get('dependents_count', 0)} direct dependents · {risk_note}owned "
         f"{_ta.owner_share(card.get('owner_pct'))} by "
         f"{owner}[/dim]"
     )

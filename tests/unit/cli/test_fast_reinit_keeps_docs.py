@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -98,15 +99,24 @@ def test_standard_run_and_first_fast_run_are_untouched() -> None:
 def _run(tmp_path: Path, **opts) -> SimpleNamespace:
     (tmp_path / ".repowise").mkdir()
     (tmp_path / ".repowise" / "state.json").write_text(json.dumps(_model_state()))
-    defaults = {"run_mode": "standard", "index_only": True, "force": False, "yes": False}
+    defaults = {
+        "run_mode": "standard",
+        "index_only": True,
+        "force": False,
+        "dry_run": False,
+        "yes": False,
+        "approve_spend": False,
+        "progress": "rich",
+    }
     return SimpleNamespace(repo_path=tmp_path, opts=SimpleNamespace(**{**defaults, **opts}))
 
 
 def test_fast_reinit_does_not_warn_about_replacing_pages(tmp_path: Path, monkeypatch) -> None:
     printed: list[str] = []
     monkeypatch.setattr(_prepare.console, "print", lambda *a, **k: printed.append(str(a)))
-    monkeypatch.setattr(_prepare.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     run = _run(tmp_path, run_mode="fast")
+    run.go_on_without_model = lambda: True
 
     assert _prepare._confirm_wiki_overwrite(run) is True
     assert not any("template" in line for line in printed)
@@ -118,8 +128,32 @@ def test_template_reinit_still_refuses_without_confirmation(tmp_path: Path, monk
     import pytest
 
     monkeypatch.setattr(_prepare.console, "print", lambda *a, **k: None)
-    monkeypatch.setattr(_prepare.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     run = _run(tmp_path)
 
     with pytest.raises(click.ClickException):
         _prepare._confirm_wiki_overwrite(run)
+
+
+def test_json_progress_refuses_to_replace_written_docs_without_yes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """``--progress json`` turns prompts off; it is no consent to replace written pages."""
+    import click
+    import pytest
+
+    monkeypatch.setattr(_prepare.console, "print", lambda *a, **k: None)
+    monkeypatch.setattr("repowise.cli._stdio.stdin_is_console", lambda *_a, **_k: True)
+    monkeypatch.setattr("repowise.cli.agent_events._active", object())
+    monkeypatch.setattr(
+        click, "confirm", lambda *a, **k: pytest.fail("no prompt in --progress json")
+    )
+
+    # resolve_structural_flags folds --progress json into yes=True.
+    with pytest.raises(click.ClickException) as exc:
+        _prepare._confirm_wiki_overwrite(_run(tmp_path, yes=True, progress="json"))
+    assert exc.value.reason == "wiki_overwrite_unconfirmed"
+
+    (tmp_path / "approved").mkdir()
+    approved = _run(tmp_path / "approved", yes=True, approve_spend=True, progress="json")
+    assert _prepare._confirm_wiki_overwrite(approved) is True

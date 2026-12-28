@@ -15,7 +15,9 @@ from repowise.core.pipeline.incremental import persist_incremental_index
 from tests.unit._persist_step_recorders import (
     FAILURE,
     GIT_META,
-    REFUSAL,
+    INDEX_FAILURES,
+    INDEX_ORDER,
+    INDEX_ORDER_FAILING,
     SWEPT,
     TOMBSTONED,
     StepRecorder,
@@ -27,33 +29,18 @@ from tests.unit._persist_step_recorders import (
 )
 
 HAPPY_ORDER = [
-    "reconcile_full_index_scope",
+    *INDEX_ORDER,
     "tombstone_pages_outside_generation",
     "sweep_store_hygiene",
-    "sweep_absent_cycle_pages",
     "sweep_absent_symbol_spotlights",
     "sweep_deselected_pages",
-    "tombstone_candidates",
-    "mark_tombstone_pages",
-    "rebuild_page_tree",
-    "persist_git_refresh",
-    "persist_incremental_commits",
-    "replace_dead_code_findings",
-    "replace_doc_drift_guarded",
-    "persist_graph_nodes",
-    "persist_partial_health",
-    "persist_incremental_symbols",
-    "persist_incremental_security_findings",
-    "persist_incremental_edges",
+    "sweep_deselected_flow_pages",
+    "persist_kg",
     "file_import_edges",
     "backfill_related_pages",
-    "persist_kg",
-    "refresh_external_systems",
+    "rebuild_page_tree",
     "purge_proposed_decisions_by_source",
-    "prune_deleted_file_rows",
-    "_analyzed_commit",
-    "finalize_performance_opportunities",
-    "finalize_refactoring_opportunities",
+    "refresh_governance_findings",
     # After the session closes.
     "refresh_commit_health_after_update",
     "fts.ensure_index",
@@ -113,10 +100,10 @@ async def test_every_step_runs_in_the_pinned_order(repo, monkeypatch):
     assert rec.args_of("fts.delete_many") == [((sorted([SWEPT, TOMBSTONED]),), {})]
     assert rec.args_of("vectors.delete_many") == [((sorted([SWEPT, TOMBSTONED]),), {})]
     ((_args, git_kwargs),) = rec.args_of("persist_git_refresh")
-    assert git_kwargs == {"keep_commit_health": True}
+    assert git_kwargs == {"keep_commit_health": True, "gone_paths": set()}
 
 
-async def test_full_history_walk_skips_commit_capture_and_drains_archaeology(repo, monkeypatch):
+async def test_full_history_walk_skips_commit_capture_and_keeps_archaeology(repo, monkeypatch):
     rec = StepRecorder(monkeypatch)
     install_shared_steps(rec)
 
@@ -124,10 +111,10 @@ async def test_full_history_walk_skips_commit_capture_and_drains_archaeology(rep
 
     assert "persist_incremental_commits" not in rec.order
     ((_args, git_kwargs),) = rec.args_of("persist_git_refresh")
-    assert git_kwargs == {"keep_commit_health": False}
+    assert git_kwargs == {"keep_commit_health": False, "gone_paths": set()}
+    # Nothing on this path re-mines git archaeology, so its records stay.
     assert [a[2] for a, _k in rec.args_of("purge_proposed_decisions_by_source")] == [
-        "code_comment",
-        "git_archaeology",
+        "code_comment"
     ]
 
 
@@ -147,6 +134,10 @@ async def test_graph_seed_persist_follows_the_switch(repo, monkeypatch, enabled:
         monkeypatch.setenv("REPOWISE_INCREMENTAL_GRAPH", "0")
     rec = StepRecorder(monkeypatch)
     install_shared_steps(rec)
+    # A snapshot the update set aside: with no save to move it back, it goes.
+    kept = Path(repo) / ".repowise" / "graph_seed_edges.pkl.kept"
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_bytes(b"set aside by this update")
 
     await _persist(repo, rec)
 
@@ -156,6 +147,7 @@ async def test_graph_seed_persist_follows_the_switch(repo, monkeypatch, enabled:
         assert calls[0][1].graph().has_node("src/a.py")
     else:
         assert calls == []
+        assert not kept.exists()
 
 
 async def test_every_failing_step_degrades_and_only_range_scoped_ones_are_marked(repo, monkeypatch):
@@ -174,65 +166,38 @@ async def test_every_failing_step_degrades_and_only_range_scoped_ones_are_marked
     }
     fail = frozenset(label for label in HAPPY_ORDER if label not in survivors)
     rec = StepRecorder(monkeypatch, fail=fail)
-    install_shared_steps(rec, prune_ret=(1, [REFUSAL]))
+    install_shared_steps(rec)
 
     degraded, failed_steps = await _persist(repo, rec)
 
     assert rec.order == [
-        "reconcile_full_index_scope",
+        *INDEX_ORDER_FAILING,
         "tombstone_pages_outside_generation",
         "sweep_store_hygiene",
-        "tombstone_candidates",
-        "mark_tombstone_pages",
-        "rebuild_page_tree",
-        "persist_git_refresh",
-        "persist_incremental_commits",
-        "replace_dead_code_findings",
-        "replace_doc_drift_guarded",
-        "persist_graph_nodes",
-        "persist_partial_health",
-        "persist_incremental_symbols",
-        "persist_incremental_security_findings",
-        "persist_incremental_edges",
+        "persist_kg",
         "file_import_edges",
         "backfill_related_pages",
-        "persist_kg",
-        "refresh_external_systems",
+        "rebuild_page_tree",
         "purge_proposed_decisions_by_source",
-        "prune_deleted_file_rows",
-        "_analyzed_commit",
-        "finalize_performance_opportunities",
+        "refresh_governance_findings",
         "refresh_commit_health_after_update",
         "fts.ensure_index",
         "vectors.delete_many",
     ]
     assert degraded == [
+        *INDEX_FAILURES,
         *(
             f"{step}: {FAILURE}"
             for step in (
-                "Config scope reconciliation",
                 "Generation scope reconciliation",
                 "Retired page sweep",
-                "Tombstone marking",
-                "Page tree rebuild",
-                "Git persist",
-                "Commit capture",
-                "Dead-code persist",
-                "Doc-drift persist",
-                "Graph nodes persist",
-                "Health persist",
-                "Symbol persist",
-                "Security persist",
-                "Graph edges persist",
-                "Related-pages backfill",
                 "Knowledge-graph persist",
-                "External systems refresh",
+                "Related-pages backfill",
+                "Page tree rebuild",
                 "Decision purge",
+                "Governance findings",
             )
         ),
-        # A prune refusal is reported verbatim, not as a skipped step.
-        REFUSAL,
-        f"Queue rebuild after prune: {FAILURE}",
         f"Tombstone full-text removal: {FAILURE}",
         f"Tombstone vector removal: {FAILURE}",
     ]
@@ -247,3 +212,74 @@ async def test_every_failing_step_degrades_and_only_range_scoped_ones_are_marked
         "External systems refresh",
         "Tombstone full-text removal",
     ]
+
+
+def test_deleted_paths_are_keyed_from_the_git_root(tmp_path: Path) -> None:
+    """git_metadata keys on the git root, also when the index covers a subdirectory."""
+    import subprocess
+    from types import SimpleNamespace
+
+    from repowise.core.pipeline.incremental.loaders import gone_git_paths
+
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "kept.py").write_text("x = 1\n")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    diffs = [
+        SimpleNamespace(path="gone.py", status="deleted"),
+        SimpleNamespace(path="new.py", status="renamed", old_path="kept.py"),
+        SimpleNamespace(path="moved.py", status="renamed", old_path="old.py"),
+    ]
+
+    assert gone_git_paths(tmp_path / "pkg", diffs) == {"pkg/gone.py", "pkg/old.py"}
+
+
+async def test_complexity_is_restored_outside_the_diffed_files(repo, monkeypatch):
+    # A traversal change persists every file, but partial health measured only the diff.
+    rec = StepRecorder(monkeypatch)
+    install_shared_steps(rec)
+
+    await persist_incremental_index(
+        repo,
+        graph_builder(),
+        dict(GIT_META),
+        dead_code_report(),
+        object(),
+        ["src/a.py", "src/b.py"],
+        file_diffs=file_diffs(),
+        parsed_files=parsed_files(),
+        log=lambda _msg: None,
+        degraded=[],
+        failed_steps=[],
+    )
+
+    [(args, _kwargs)] = rec.args_of("restore_stored_complexity")
+    assert args[-1] == ["src/a.py"]
+
+
+def test_install_shared_steps_restores_real_full_text_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import repowise.core.persistence as persistence
+    import repowise.core.persistence.search as search
+
+    had_cached = "FullTextSearch" in persistence.__dict__
+    cached = persistence.__dict__.pop("FullTextSearch", None)
+    try:
+        with monkeypatch.context() as mp:
+            install_shared_steps(StepRecorder(mp))
+        assert persistence.FullTextSearch is search.FullTextSearch
+    finally:
+        if had_cached:
+            persistence.__dict__["FullTextSearch"] = cached
+        else:
+            persistence.__dict__.pop("FullTextSearch", None)
+
+
+def test_pages_are_related_after_the_document_sections_are_written():
+    from repowise.core.pipeline.incremental.persist_index import (
+        DOCUMENT_SECTIONS_STEP,
+        PAGE_UPKEEP_STEPS,
+    )
+
+    names = [step.name for step in PAGE_UPKEEP_STEPS]
+    assert names.index("Related-pages backfill") > names.index(DOCUMENT_SECTIONS_STEP.name)

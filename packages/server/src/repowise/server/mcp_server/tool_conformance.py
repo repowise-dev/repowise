@@ -15,6 +15,7 @@ from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._helpers import _is_workspace_mode
 from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._meta import persisted_analysis_meta as _analysis_meta
+from repowise.server.mcp_server._savings.interaction import error_reply
 
 #: Inline caps so the agent payload stays tight; true counts are reported and the
 #: full set is on the REST endpoint.
@@ -42,36 +43,45 @@ async def get_conformance(repo: str | None = None) -> dict[str, Any]:
         repo: optional repo alias — limit findings to those involving this repo.
     """
     if not _is_workspace_mode():
-        return {
-            "error": "get_conformance is only available in workspace mode.",
-            "_meta": _build_meta(),
-        }
+        return error_reply(
+            "invalid_args",
+            {
+                "error": "get_conformance is only available in workspace mode.",
+                "_meta": _build_meta(),
+            },
+        )
 
     enricher = _state._cross_repo_enricher
     report = enricher.get_conformance() if enricher is not None else None
     if not report:
-        return {
-            "error": (
-                "No conformance report is available yet. Run `repowise update "
-                "--workspace` to build cross-repo relationships, and declare rules "
-                "under `conformance:` in `.repowise-workspace.yaml`."
-            ),
-            "_meta": _build_meta(),
-        }
+        return error_reply(
+            "no_index",
+            {
+                "error": (
+                    "No conformance report is available yet. Run `repowise update "
+                    "--workspace` to build cross-repo relationships, and declare rules "
+                    "under `conformance:` in `.repowise-workspace.yaml`."
+                ),
+                "_meta": _build_meta(),
+            },
+        )
 
     # A report with no timestamp is one nothing ever wrote a result into. Its
     # zeros are the absence of a check, not the absence of findings, and an
     # agent told "no violations" would act on that.
     ran = bool(report.get("generated_at"))
     if not ran:
-        return {
-            "error": (
-                "The conformance check has not run for this workspace. Its stored "
-                "report has no result in it, so its zero counts mean nothing. Run "
-                "`repowise update --workspace` to produce one."
-            ),
-            "_meta": _build_meta(),
-        }
+        return error_reply(
+            "no_index",
+            {
+                "error": (
+                    "The conformance check has not run for this workspace. Its stored "
+                    "report has no result in it, so its zero counts mean nothing. Run "
+                    "`repowise update --workspace` to produce one."
+                ),
+                "_meta": _build_meta(),
+            },
+        )
 
     graph = enricher.get_system_graph() or {}
     analysis_commits = {
@@ -82,6 +92,25 @@ async def get_conformance(repo: str | None = None) -> dict[str, Any]:
     payload = conformance_payload(report, repo)
     payload["_meta"] = _build_meta(extra=_analysis_meta(report.get("generated_at"), analysis_commits))
     return payload
+
+
+def _matcher_notes(report: dict[str, Any]) -> str:
+    """What to say of rule names that match nothing, or that have moved."""
+    said = ""
+    empty = report.get("empty_matchers") or []
+    if empty:
+        names = sorted({one["matcher"] for one in empty})
+        named = ", ".join(f"'{name}'" for name in names[:3])
+        more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+        said += f" Rule names that match no service in the system graph: {named}{more}."
+    elif report.get("matchers_not_checked"):
+        said += f" Rule names were not checked: {report['matchers_not_checked']}."
+    renamed = report.get("renamed_matchers") or []
+    if renamed:
+        said += " " + " ".join(sorted({one["message"] for one in renamed})[:3])
+    for line in (report.get("pattern_changes") or [])[:3]:
+        said += f" {line}"
+    return said
 
 
 def conformance_payload(report: dict[str, Any], repo: str | None = None) -> dict[str, Any]:
@@ -125,6 +154,10 @@ def conformance_payload(report: dict[str, Any], repo: str | None = None) -> dict
             "No conformance rules are declared; reporting dependency cycles only (none found)."
         )
 
+    empty = report.get("empty_matchers") or []
+    renamed = report.get("renamed_matchers") or []
+    summary += _matcher_notes(report)
+
     return {
         "rules_evaluated": report.get("rules_evaluated", 0),
         "violations": shown_violations,
@@ -142,4 +175,6 @@ def conformance_payload(report: dict[str, Any], repo: str | None = None) -> dict
         "cycles_determined": report.get("cycles_determined"),
         "evidence": evidence or None,
         "summary": summary,
+        **({"empty_matchers": empty[:_MCP_VIOLATION_LIMIT]} if empty else {}),
+        **({"renamed_matchers": renamed[:_MCP_VIOLATION_LIMIT]} if renamed else {}),
     }

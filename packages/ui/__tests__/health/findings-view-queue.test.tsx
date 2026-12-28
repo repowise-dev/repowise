@@ -73,6 +73,26 @@ const page = (targets: HealthWorkItem[], extra: Partial<HealthWorkQueueResponse>
   ...extra,
 });
 
+describe("FindingsView first load", () => {
+  it("prints which step it is on while the overview, then the queue, loads", async () => {
+    let finishOverview!: () => void;
+    const overview = new Promise<never>((resolve) => {
+      finishOverview = () => resolve({ files: [], biomarkers: [], summary: {} } as never);
+    });
+    const queue = new Promise<HealthWorkQueueResponse>(() => {});
+    render(
+      <FindingsView
+        adapter={adapter({ getOverview: () => overview, getHealthWorkQueue: () => queue })}
+      />,
+    );
+    expect(screen.getByRole("status").textContent).toMatch(/Reading this repository's health findings/);
+    finishOverview();
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toMatch(/Ranking files by what to fix next/),
+    );
+  });
+});
+
 describe("FindingsView history signals", () => {
   it("counts the hidden history-only files and asks for them on the toggle", async () => {
     const load = vi.fn(async (_q?: HealthWorkQueueQuery) =>
@@ -101,6 +121,7 @@ describe("FindingsView history signals", () => {
     render(<FindingsView adapter={adapter({ getHealthWorkQueue: load })} />);
     await screen.findByText("a.py");
 
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     fireEvent.change(screen.getByLabelText("Group"), { target: { value: "biomarker" } });
 
     const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent ?? "");
@@ -117,6 +138,7 @@ describe("FindingsView history signals", () => {
     render(<FindingsView adapter={adapter({ getHealthWorkQueue: load })} />);
     await screen.findByText("a.py");
 
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
     fireEvent.change(screen.getByLabelText("Group"), { target: { value: "effort" } });
 
     const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent ?? "");

@@ -9,22 +9,36 @@ here, since callers and tests import them from this module.
 from __future__ import annotations
 
 import asyncio
+import os.path
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
+from repowise.core.code_origin import path_origin
+from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import WikiSymbol
 from repowise.core.support_paths import is_doc_or_config_path
-from repowise.core.test_paths import is_test_related_path
+from repowise.core.symbol_spans import symbol_at
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server._helpers import read_repo_file_text
-from repowise.server.mcp_server._line_hits import production_only, word_scan
+from repowise.server.mcp_server._line_hits import (
+    _GIT_GREP_SECONDS,
+    _git_paths,
+    _listed_files,
+    prefetch_word_scans,
+    production_only,
+    scan_flags,
+    word_scan,
+)
+from repowise.server.mcp_server._page_paths import in_scope
 from repowise.server.mcp_server._query_shape import (
     _WORD_CHAIN_RE,
     _folds_case,
+    _has_code_extension,
     _identifier_shaped,
     _looks_like_code_name,
     _unmistakably_code,
@@ -44,6 +58,7 @@ from repowise.server.mcp_server.tool_answer.config import (
     _LITERAL_SCAN_MAX_TOKENS,
     _SPECIFIC_TOKEN_MAX_FILES,
     _STOPWORDS,
+    _UNINDEXED_LINES_MAX,
 )
 from repowise.server.mcp_server.tool_answer.hydration import (  # noqa: F401  re-exported
     _DEFINE_KIND_RANK,
@@ -99,11 +114,81 @@ def _extract_question_identifiers(question: str) -> set[str]:
     """
     ids: set[str] = set()
     for tok in _WORD_CHAIN_RE.findall(question):
-        # A dotted path yields both the full thing and each part.
+        # A file name (``call_resolver.py``) yields its stem: the stem may name
+        # a class (``UserService.java``), the extension never names code.
+        # A dotted name yields both the full thing and each part.
+        if _has_code_extension(tok):
+            tok = os.path.splitext(tok)[0]
         for c in (tok, *tok.split(".")):
             if c.lower() not in _STOPWORDS and _identifier_shaped(c):
                 ids.add(c)
     return ids
+
+
+def _named_file_stems(question: str) -> set[str]:
+    """Stems of the file names *question* writes (``call_resolver.py`` -> ``call_resolver``)."""
+    stems = [os.path.splitext(t)[0] for t in _WORD_CHAIN_RE.findall(question) if _has_code_extension(t)]
+    return {part for stem in stems for part in (stem, *stem.split("."))}
+
+
+# A plain word the noun beside it types as code: "the main function", "the run
+# method", "function main". The word alone is not identifier-shaped, so
+# :func:`_extract_question_identifiers` never sees it.
+_ROLE_NOUNS = r"(?:function|func|fn|method|procedure|routine|class|struct|interface|trait|enum)"
+# Only a word between a determiner (or the question's start) and the noun: in
+# "which class handles retries" or "the function validates input" the word
+# after the noun is a verb, so that order is never read as a name.
+_ROLE_NAMED_RE = re.compile(
+    rf"(?:^|\b(?:the|a|an|its|this|that)\s+)([A-Za-z_][A-Za-z0-9_]*)\s+{_ROLE_NOUNS}\b",
+    re.IGNORECASE,
+)
+
+
+async def role_named_symbols(session, repo_id: str, question: str, known: set[str]) -> set[str]:
+    """Plain words the question types as code that resolve to exactly one file.
+
+    "Where is the main function of the agentd daemon" names ``main``, which
+    is defined in ninety files; the question's other words (``agentd``)
+    name one of them. A word only joins when its definitions are in one file,
+    or its path words narrow them to one, so a role noun never turns an
+    adjective ("the same function") or a common name into a union of bodies.
+    """
+    words = {
+        w.lower()
+        for m in _ROLE_NAMED_RE.finditer(question)
+        for w in m.groups()
+        if w
+        and len(w) >= 3
+        and w.lower() not in _STOPWORDS
+        and not re.fullmatch(_ROLE_NOUNS, w, re.IGNORECASE)
+    }
+    if not words:
+        return set()
+    # Case-folded: "Main function ..." opens a sentence and still names ``main``.
+    res = await session.execute(
+        select(WikiSymbol.name, WikiSymbol.file_path).where(
+            WikiSymbol.repository_id == repo_id,
+            func.lower(WikiSymbol.name).in_(sorted(words)),
+            WikiSymbol.kind.in_(list(_ANCHOR_KINDS)),
+        )
+    )
+    # One group per folded word, so ``main`` and a class ``Main`` elsewhere are
+    # one name with two files, which the question's words must narrow to one.
+    files: dict[str, dict[str, set[str]]] = {}
+    for name, path in res.all():
+        if path:
+            files.setdefault(name.lower(), {}).setdefault(path, set()).add(name)
+    named: set[str] = set()
+    for word, by_path in files.items():
+        ordered = sorted(by_path)
+        pinned = (
+            ordered
+            if len(ordered) == 1
+            else paths_the_question_names(word, ordered, question, best_only=True)
+        )
+        if len(pinned) == 1:
+            named |= by_path[pinned[0]] - known
+    return named
 
 
 def union_defers_to_synthesis(
@@ -258,6 +343,7 @@ async def _anchor_symbol_hits(
     session_factory: Any = None,
     question: str = "",
     scope: str | None = None,
+    flags: FileTestFlags | None = None,
 ) -> tuple[list[dict], dict[str, Any]]:
     """Inject the defining file of a question-named indexed symbol into hits.
 
@@ -295,7 +381,8 @@ async def _anchor_symbol_hits(
     by_name: dict[str, list] = {}
     indexed_names: set[str] = set()
     rows = list(res.scalars().all())
-    homonyms["split"] = _split_definitions(rows)
+    flags = flags or FileTestFlags()
+    homonyms["split"] = _split_definitions(rows, flags)
     homonyms["split_at"] = _split_lines(rows, homonyms["split"])
     for row in rows:
         indexed_names.add(row.name)
@@ -311,16 +398,28 @@ async def _anchor_symbol_hits(
     literal: dict[str, list] = {}
     prose = bool(question) and not is_symbol_lookup_question(question, question_ids)
     homonyms["unindexed"] = sorted(question_ids - indexed_names)
+    # The stem of a file the question names is that file, not a name written in
+    # code: no line need write it, and the lines that do are its importers.
+    unwritten = sorted(question_ids - indexed_names - _named_file_stems(question))
+    guard: _TopicGuard | None = None
     if repo_root is not None:
-        guard = _TopicGuard(repo_root, hits, question, qids_lower)
+        origins = await _stored_origins(session_factory, repo_id, by_name, flags)
+        guard = _TopicGuard(repo_root, hits, question, qids_lower, origins, flags)
+        # The scans below run one after another; their git greps need not.
+        await prefetch_word_scans(repo_root, _scanned_tokens(by_name, unwritten, prose=prose))
         if prose:
             by_name = await _trusted_over_topic(by_name, question_ids, guard)
-            literal = await _literal_holders(session, repo_id, question_ids - indexed_names, guard)
-        homonyms["absent"] = await _absent_names(homonyms["unindexed"], guard, scope)
+            literal, homonyms["unindexed_lines"] = await _literal_holders(
+                session, repo_id, set(unwritten), guard
+            )
+        homonyms["absent"] = await _absent_names(unwritten, guard, scope)
+        homonyms["not_searched"] = guard.unread()
 
     chosen = await _choose_anchor_symbols(
         by_name, question_ids, _verified_dict, homonyms, question=question
     )
+    if guard is not None and guard.test_named:
+        chosen = _production_first(chosen, homonyms["union"], guard)
     if not chosen and not literal:
         return hits, homonyms
     await _anchor_chosen_symbols(hits, chosen, _verified_dict, prose=prose)
@@ -330,21 +429,67 @@ async def _anchor_symbol_hits(
     return hits, homonyms
 
 
+def _scanned_tokens(by_name: dict[str, list], unindexed: list[str], *, prose: bool) -> list[str]:
+    """The tokens the guard may scan for: a prose question's named defs
+    (:func:`_trusted_over_topic`), its code-shaped names no symbol carries
+    (:func:`_literal_holders`), and those :func:`_absent_names` checks."""
+    plain = [t for t in unindexed if "." not in t]
+    literal = sorted((t for t in plain if _looks_like_code_name(t)), key=lambda t: (-len(t), t))
+    absent = [t for t in plain if _unmistakably_code(t)]
+    named = [*by_name, *literal[:_LITERAL_SCAN_MAX_TOKENS]] if prose else []
+    return [*named, *absent[:_LITERAL_SCAN_MAX_TOKENS]]
+
+
+async def _stored_origins(
+    session_factory: Any, repo_id: str, by_name: dict[str, list], flags: FileTestFlags
+) -> dict:
+    """Stored ``code_origin`` of the candidate defs' files; ``{}`` without an index.
+
+    The guard falls back to :func:`path_origin` for a file this leaves out.
+    """
+    if session_factory is None:
+        return {}
+    from repowise.core.evidence.ingest import load_origins
+
+    paths = {row.file_path for cands in by_name.values() for row in cands}
+    try:
+        async with get_session(session_factory) as session:
+            return await load_origins(session, repo_id, paths, test_flags=flags)
+    except Exception:  # an origin lookup must never cost the anchoring
+        return {}
+
+
+def _production_first(chosen: list, union: dict[str, list[dict]], guard: _TopicGuard) -> list:
+    """*chosen* without the test defs trusted on their own name when the
+    question also names a production def, anchored or in a union: beside one,
+    the test is an example of it, not the subject."""
+    paths = [row.file_path for row in chosen if _def_key(row) not in guard.test_named]
+    paths += [d["file_path"] for defs in union.values() for d in defs]
+    if not any(guard.origin(p) == "production" for p in paths):
+        return chosen
+    return [row for row in chosen if _def_key(row) not in guard.test_named]
+
+
+def _def_key(row) -> tuple[str, str, int]:
+    return (row.file_path, row.name, row.start_line)
+
+
 # A name defined in more files than this is generic (``get``, ``run``): no answer
 # could name every definition, so the split check leaves it alone.
 _SPLIT_MAX_FILES = 4
 
 
-def _split_definitions(rows: list) -> dict[str, list[str]]:
+def _split_definitions(rows: list, flags: FileTestFlags | None = None) -> dict[str, list[str]]:
     """Names defined in two to ``_SPLIT_MAX_FILES`` production files, with those files.
 
     Any kind counts: a constant defined twice is as ambiguous as a function.
     Test and doc copies do not, and overloads in one file are one place.
     """
+    flags = flags or FileTestFlags()
     files: dict[str, set[str]] = {}
     for row in rows:
         path = row.file_path
-        if path and not is_test_related_path(path, getattr(row, "language", None)):
+        if path and not flags.is_test_material(path, getattr(row, "language", None)):
             files.setdefault(row.name, set()).add(path)
     return {
         name: sorted(paths) for name, paths in files.items() if 1 < len(paths) <= _SPLIT_MAX_FILES
@@ -369,38 +514,65 @@ class _TopicGuard:
     fixture shares its name with the local it stands in for. A def is trusted
     when its file is among the top retrieved files, when few production files
     write the identifier (it names one thing), or when its file name or owner
-    shares a word with the rest of the question. Off the top files, a test def
-    is trusted only by a question about tests.
+    shares a word with the rest of the question. Off the top files, a def in a
+    test file (by ``code_origin``) is trusted only by a question about tests,
+    or by its own name (:meth:`_names_a_test_type`).
     """
 
-    def __init__(self, root: Path, hits: list[dict], question: str, qids_lower: set[str]):
+    def __init__(
+        self,
+        root: Path,
+        hits: list[dict],
+        question: str,
+        qids_lower: set[str],
+        origins: dict[str, str] | None = None,
+        flags: FileTestFlags | None = None,
+    ):
         self.root = root
+        self._origins = origins or {}
+        self.flags = flags or FileTestFlags()
         self.topical = {
             h["target_path"] for h in hits[:_ANCHOR_TOPICAL_FILES] if h.get("target_path")
         }
         named = set().union(*(_text_stems(q) for q in qids_lower))
         self.topic_stems = _text_stems(question) - named
         self.about_tests = _is_test_query(question)
-        self._scans: dict[str, tuple[list[dict], bool]] = {}
+        self._scans: dict[str, tuple[list[dict], bool, list[str]]] = {}
+        #: ``(file_path, name, start_line)`` of test defs trusted on their own
+        #: name alone (:meth:`_names_a_test_type`).
+        self.test_named: set[tuple[str, str, int]] = set()
 
-    async def _scan(self, token: str) -> tuple[list[dict], bool]:
+    def origin(self, path: str) -> str:
+        """The stored ``code_origin`` of *path*, else :func:`path_origin`."""
+        return self._origins.get(path) or path_origin(path, is_test=self.flags.get(path))
+
+    async def _scan(self, token: str) -> tuple[list[dict], bool, list[str]]:
         """Every line writing *token*, scanned at most once per question."""
         if token not in self._scans:
-            self._scans[token] = await asyncio.to_thread(word_scan, self.root, token)
+            with scan_flags(self.flags):
+                self._scans[token] = await asyncio.to_thread(word_scan, self.root, token)
         return self._scans[token]
 
     async def lines(self, token: str) -> list[dict]:
         """Production lines writing *token*."""
-        rows, _complete = await self._scan(token)
-        return production_only(rows)
+        rows, _complete, _unread = await self._scan(token)
+        with scan_flags(self.flags):
+            return production_only(rows)
+
+    def unread(self) -> list[str]:
+        """Why files went unread by any scan run so far, each reason once."""
+        reasons = (r for _rows, _complete, unread in self._scans.values() for r in unread)
+        return list(dict.fromkeys(reasons))
 
     async def written(self, token: str, scope: str | None = None) -> bool | None:
         """Whether any file (under *scope*, if given) writes *token* as code;
         None when the scan stopped short. See :func:`_writes_as_code`."""
-        rows, complete = await self._scan(token)
+        rows, complete, _unread = await self._scan(token)
         if scope:
-            rows = [r for r in rows if f"{r['path']}/".startswith(f"{scope}/")]
-        if rows and await asyncio.to_thread(_writes_as_code, self.root, rows, token):
+            rows = [r for r in rows if in_scope(r["path"], scope)]
+        if rows and await asyncio.to_thread(
+            _writes_as_code, self.root, rows, token, self.flags
+        ):
             return True
         return False if complete else None
 
@@ -410,14 +582,38 @@ class _TopicGuard:
         if row.file_path in self.topical and _folds_case(token):
             return True
         # Before the count: a name only tests write counts zero production files.
-        if is_test_related_path(row.file_path) and not self.about_tests:
-            return False
+        if self.origin(row.file_path) == "test" and not self.about_tests:
+            if not await self._names_a_test_type(token):
+                return False
+            self.test_named.add(_def_key(row))
+            return True
         files = len({r["path"] for r in await self.lines(token)})
         if (files or self.about_tests) and files <= _SPECIFIC_TOKEN_MAX_FILES:
             return True
         stem = row.file_path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
         owner = f"{stem} {row.parent_name or ''} {row.name or ''}"
         return bool(self.topic_stems & _text_stems(owner))
+
+    async def _names_a_test_type(self, token: str) -> bool:
+        """A test's own name the question writes, so it means that test's def.
+
+        A test-shaped name (``test_named``, ``DetailViewTest``), or a class name
+        of three or more humps (``IncompleteCategoryFormWithFields``) no
+        production line writes. A snake or one-hump name stays out: a fixture
+        shares those with the production local it stands in for.
+        """
+        if _TEST_NAME_RE.search(token):
+            return True
+        if not (token[:1].isupper() and "_" not in token and _looks_like_code_name(token)):
+            return False
+        # Only a scan that read every file proves production never writes it.
+        rows, complete, _unread = await self._scan(token)
+        with scan_flags(self.flags):
+            return complete and not production_only(rows)
+
+
+# A name written the way test runners collect tests.
+_TEST_NAME_RE = re.compile(r"^(?:test_|Test[A-Z])|[a-z0-9](?:Test|Tests|TestCase)$")
 
 
 # A source line that is all comment, or opens a docstring. A bare ``*`` is left
@@ -434,7 +630,9 @@ _SINGLE_QUOTE_STRING_SUFFIXES = _HASH_COMMENT_SUFFIXES | {
 }
 
 
-def _writes_as_code(root: Path | None, rows: list[dict], token: str) -> bool:
+def _writes_as_code(
+    root: Path | None, rows: list[dict], token: str, flags: FileTestFlags | None = None
+) -> bool:
     """Does any scanned row's file write *token* as code, not in a comment or docstring?
 
     A test line counts only when the name sits outside its strings: a question
@@ -445,10 +643,13 @@ def _writes_as_code(root: Path | None, rows: list[dict], token: str) -> bool:
     """
     word = re.compile(rf"(?<![\w$]){re.escape(token)}(?![\w$])")
     paths = dict.fromkeys(r["path"] for r in rows)
-    return any(_file_writes_as_code(root, path, word) for path in paths)
+    flags = flags or FileTestFlags()
+    return any(_file_writes_as_code(root, path, word, flags) for path in paths)
 
 
-def _file_writes_as_code(root: Path | None, path: str, word: re.Pattern) -> bool:
+def _file_writes_as_code(
+    root: Path | None, path: str, word: re.Pattern, flags: FileTestFlags
+) -> bool:
     """:func:`_writes_as_code` for one file, over every line of it: the scan
     cuts a file at a per-file line cap, and a write may sit past the cut."""
     text = None if is_doc_or_config_path(path) else read_repo_file_text(root, path)
@@ -458,7 +659,7 @@ def _file_writes_as_code(root: Path | None, path: str, word: re.Pattern) -> bool
     masked = _string_masked_lines(tuple(lines), backticks=False).all
     suffix = Path(path).suffix.lower()
     hash_comments = suffix in _HASH_COMMENT_SUFFIXES
-    test = is_test_related_path(path)
+    test = flags.is_test_material(path)
     for n, line in enumerate(lines, 1):
         if n in masked or not word.search(line) or _is_comment_line(line.lstrip(), hash_comments):
             continue
@@ -511,6 +712,38 @@ async def _names_nothing_in_code(token: str, guard: _TopicGuard, scope: str | No
     return await guard.written(token, scope) is False
 
 
+def names_no_file_mentions(root: Path | None, names: Collection[str]) -> tuple[str, ...]:
+    """Those of *names* that no file of the repository holds and no path carries.
+
+    :func:`_names_nothing_in_code` lets a comment or a file outside the scope
+    pass, which is enough to lower a grade but not to tell the reader the name
+    is missing. Any case, a singular and ``retry-policy`` for ``RetryPolicies``
+    count as holding it. Nothing is missing when git cannot say.
+    """
+    if root is None or not names:
+        return ()
+    paths = "\n".join(_listed_files(root))
+    return tuple(
+        n
+        for n in names
+        if n.isascii()
+        and not re.search(spelled := _any_spelling(n), paths, re.IGNORECASE)
+        and _git_paths(root, [*_MENTIONS_ARGS, spelled], _GIT_GREP_SECONDS, (0, 1)) == []
+    )
+
+
+_MENTIONS_ARGS = ("grep", "-l", "-z", "-i", "-I", "-E", "--no-color", "--untracked", "-e")
+
+
+def _any_spelling(name: str) -> str:
+    """A pattern, for git and Python alike, for *name* up to its plural ending."""
+    # Before the split, where the plural of an acronym (``userIDs``) is still whole.
+    singular = re.sub(r"(?<=\w{2})(?:ices|ves|ies|es|s)$", "", name, flags=re.IGNORECASE)
+    spelled = "[-_ ]?".join(re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", singular))
+    # ``RowIndices`` of ``RowIndex``, ``Matrices`` of ``Matrix``, ``Services`` of ``Service``.
+    return f"{spelled}(ic|ex|ix)" if name.lower() == f"{singular}ices".lower() else spelled
+
+
 async def _trusted_over_topic(
     by_name: dict[str, list], question_ids: set[str], guard: _TopicGuard
 ) -> dict[str, list]:
@@ -528,6 +761,10 @@ async def _trusted_over_topic(
             for c in cands
             if owner or _question_names_parent(c, question_ids) or await guard.trusts(name, c)
         ]
+        if guard.test_named and any(guard.origin(c.file_path) == "production" for c in trusted):
+            # A production def of the name leads; a test of the same name is
+            # never promoted over it.
+            trusted = [c for c in trusted if _def_key(c) not in guard.test_named]
         if trusted:
             kept[name] = trusted
     return kept
@@ -535,8 +772,9 @@ async def _trusted_over_topic(
 
 async def _literal_holders(
     session, repo_id: str, tokens: set[str], guard: _TopicGuard
-) -> dict[str, list]:
-    """The functions holding an identifier the index does not define, by identifier.
+) -> tuple[dict[str, list], list[dict]]:
+    """The functions holding an identifier the index does not define, by
+    identifier, and its lines in files the index holds no symbol for.
 
     A string literal or a key (``"retry_after"``) lives in a function body, so
     no page and no symbol name carries it. A holder must pass the same guard
@@ -550,7 +788,7 @@ async def _literal_holders(
     )
     lines = {t: rows for t in plain[:_LITERAL_SCAN_MAX_TOKENS] if (rows := await guard.lines(t))}
     if not lines:
-        return {}
+        return {}, []
     res = await session.execute(
         select(WikiSymbol).where(
             WikiSymbol.repository_id == repo_id,
@@ -569,7 +807,41 @@ async def _literal_holders(
     out: dict[str, list] = {}
     for _key, token, d in found[:_INLINE_BODY_MAX_SYMBOLS]:
         out.setdefault(token, []).append(d)
-    return out
+    return out, await _unindexed_file_lines(session, repo_id, lines, {d.file_path for d in defs})
+
+
+async def _unindexed_file_lines(
+    session, repo_id: str, lines: dict[str, list[dict]], held: set[str]
+) -> list[dict]:
+    """*lines* in files the index holds no symbol for, at most ``_UNINDEXED_LINES_MAX``.
+
+    A file ingestion left out (over the parse size cap, say) has no holder to
+    anchor, so its line is the only pointer to it. Only for a name few
+    production files write, the bar a holder's guard sets.
+    """
+    rows = [
+        r
+        for token_rows in lines.values()
+        if len({r["path"] for r in token_rows}) <= _SPECIFIC_TOKEN_MAX_FILES
+        for r in token_rows
+        if r["path"] not in held
+    ]
+    if not rows:
+        return []
+    res = await session.execute(
+        select(WikiSymbol.file_path)
+        .where(
+            WikiSymbol.repository_id == repo_id,
+            WikiSymbol.file_path.in_({r["path"] for r in rows}),
+        )
+        .distinct()
+    )
+    indexed = set(res.scalars().all())
+    return [
+        {"path": r["path"], "line": r["line"], "text": r["text"]}
+        for r in rows
+        if r["path"] not in indexed
+    ][:_UNINDEXED_LINES_MAX]
 
 
 def _innermost_holders(defs: list, rows: list[dict]) -> Counter:
@@ -577,11 +849,9 @@ def _innermost_holders(defs: list, rows: list[dict]) -> Counter:
     # Comment lines count on purpose: httpx writes NO_PROXY only in its holder's comments.
     held: Counter = Counter()
     for r in rows:
-        spans = [
-            d for d in defs if d.file_path == r["path"] and d.start_line <= r["line"] <= d.end_line
-        ]
-        if spans:
-            held[max(spans, key=lambda d: d.start_line)] += 1
+        holder = symbol_at((d for d in defs if d.file_path == r["path"]), r["line"])
+        if holder is not None:
+            held[holder] += 1
     return held
 
 
@@ -751,7 +1021,9 @@ def drop_ruled_out_files(hits: list[dict], question: str) -> list[dict]:
     "Which code parses X outside foo.py" asks for everything but foo.py, which
     is also the file its words match best.
     """
-    ruled = [m.lower() for m in _RULED_OUT_RE.findall(question)]
+    ruled = [
+        m.lower().removeprefix("./") for m in _RULED_OUT_RE.findall(question.replace("\\", "/"))
+    ]
     if not ruled:
         return hits
 
@@ -865,8 +1137,8 @@ def build_homonym_union_bodies(
       renders even if it alone exceeds the budget (a homonym with one huge def
       must still answer).
     * ``more_definitions``: the defs that did not fit, each ``{file, name,
-      line, symbol_id, hint}`` with a "call get_symbol, do NOT Read" redirect so
-      the agent never falls back to Read for the remainder.
+      line, symbol_id, hint}``, the hint naming the ``path:start-end`` to read
+      (a get_symbol call when the stored bounds are unverified).
 
     Defs are ordered by (name, file_path) so output is deterministic across runs.
     """
@@ -915,7 +1187,11 @@ def build_homonym_union_bodies(
                     "name": name,
                     "line": start,
                     "symbol_id": symbol_id,
-                    "hint": f"call get_symbol id='{symbol_id}' for this definition, do NOT Read",
+                    "hint": (
+                        f"read {path}:{start}-{end}"
+                        if start and end and not d.get("_approx")
+                        else f"call get_symbol id='{symbol_id}' for this definition"
+                    ),
                 }
             )
     return symbol_bodies, more

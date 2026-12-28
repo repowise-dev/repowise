@@ -28,7 +28,6 @@ the spelling the repository declares. Declarations keep their own spelling.
 
 from __future__ import annotations
 
-import json
 import re
 from collections import defaultdict
 from collections.abc import Iterable
@@ -36,7 +35,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from ..symbol_identity import outer_scope, symbol_id_path
+from repowise.core.config_text import load_json
+
+from ..symbol_identity import file_of_symbol, outer_scope
 from ..type_names import bare_type_name, dotted_type_segments, type_qualifier
 
 _SFDX_PROJECT = "sfdx-project.json"
@@ -99,7 +100,7 @@ class ApexNamespaces:
             found = self._top_level(project, path, name)
             if found is None and path not in self.project_of:
                 found = self._unique_elsewhere(project, name)
-        return symbol_id_path(found) if found else None
+        return file_of_symbol(found) if found else None
 
     def _unique_elsewhere(self, project: str, name: str) -> str | None:
         """The one type *name* names when one other, un-namespaced project declares it once."""
@@ -177,7 +178,7 @@ class ApexNamespaces:
             found = tuple(
                 type_id
                 for type_id in found
-                if self._deploy_unit(project, symbol_id_path(type_id)) == unit
+                if self._deploy_unit(project, file_of_symbol(type_id)) == unit
             )
         return found
 
@@ -281,7 +282,7 @@ class _ProjectFinder:
 def _read_manifest(manifest: Path, project: str) -> _Manifest:
     """What an ``sfdx-project.json`` declares; nothing when it cannot be read."""
     try:
-        data = json.loads(manifest.read_text(encoding="utf-8-sig"))
+        data = load_json(manifest.read_text(encoding="utf-8-sig"), manifest)
         namespace = data.get("namespace")
         entries = [e for e in data.get("packageDirectories") or [] if isinstance(e, dict)]
         dependencies = [d for e in entries for d in e.get("dependencies") or []]
@@ -293,7 +294,9 @@ def _read_manifest(manifest: Path, project: str) -> _Manifest:
         packages=_names(e.get("package") for e in entries),
         # ``Base@1.2.0-0`` is a version of the package ``Base``.
         dependencies=_names(
-            d.get("package", "").partition("@")[0] for d in dependencies if isinstance(d, dict)
+            d["package"].partition("@")[0]
+            for d in dependencies
+            if isinstance(d, dict) and isinstance(d.get("package"), str)
         ),
     )
 

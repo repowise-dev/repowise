@@ -24,13 +24,15 @@ references, so a selector edge would add no reachability the graph lacks.
 
 from __future__ import annotations
 
-import json
 import re
 from typing import TYPE_CHECKING, Any
+
+from repowise.core.config_text import load_json
 
 from ..framework_facts import ANGULAR, ANGULAR_WORKSPACE_FILES, angular_entry_files
 from ..framework_routes import match_paren
 from ..resolvers import ResolverContext
+from ..symbol_identity import module_symbol_id
 from .base import (
     JS_STRING_LITERAL_RE,
     DetectionContext,
@@ -126,7 +128,9 @@ def _entry_files(ctx: ResolverContext, path_set: set[str]) -> set[str]:
         try:
             # Both CLIs read JSON with comments, and a BOM is common on Windows.
             text = (ctx.repo_path / path).read_text(encoding="utf-8-sig")
-            config = json.loads(_JSON_COMMENT_RE.sub(lambda m: m.group("s") or " ", text))
+            config = load_json(
+                _JSON_COMMENT_RE.sub(lambda m: m.group("s") or " ", text), path
+            )
         except (OSError, ValueError):
             continue
         out.update(angular_entry_files(path, config, path_set))
@@ -139,7 +143,7 @@ def _imports_angular(parsed: Any) -> bool:
 
 class _AngularHandler:
     def detect(self, dctx: DetectionContext) -> bool:
-        if "angular" in dctx.stack_lower:
+        if dctx.uses("Angular"):
             return True
         return any(
             p.file_info.language in _TS_JS and _imports_angular(p)
@@ -164,7 +168,7 @@ class _AngularHandler:
             if any(bootstrap for _, bootstrap in refs):
                 count += anchor_edge(graph, ANGULAR, path)
             local = {s.name: s.id for s in parsed.symbols if not s.parent_name}
-            module_sym = f"{path}::__module__"
+            module_sym = module_symbol_id(path)
             imported: dict[str, str] | None = None
             for name in {name for name, _ in refs}:
                 if name in local:

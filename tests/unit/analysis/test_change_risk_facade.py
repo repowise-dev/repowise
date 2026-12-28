@@ -11,11 +11,8 @@ import pytest
 
 from repowise.core.analysis.change_risk.features import features_from_file_changes
 from repowise.core.analysis.change_risk.model import score_change
-from repowise.core.analysis.change_risk.service import (
-    _MIN_BASELINE,
-    assess_change,
-    score_live_change,
-)
+from repowise.core.analysis.change_risk.normalize import MIN_RANK_SAMPLE
+from repowise.core.analysis.change_risk.service import assess_change, score_live_change
 from tests.unit.change_health.conftest import Repo, python_complex
 
 
@@ -70,7 +67,7 @@ def test_live_scoring_equals_the_facade_over_the_same_inputs(make_repo):
 def test_live_scoring_still_ranks_against_its_cohort(make_repo):
     repo = _repo_with_history(make_repo, commits=20)
     live = score_live_change(str(repo.path), "HEAD")
-    assert live.baseline_sample_size >= _MIN_BASELINE
+    assert live.baseline_sample_size >= MIN_RANK_SAMPLE
     assert live.percentile is not None
     assert live.priority is not None
 
@@ -144,10 +141,10 @@ def test_a_sufficient_cohort_ranks():
     assert result.priority is not None
 
 
-@pytest.mark.parametrize("size", [_MIN_BASELINE - 1, _MIN_BASELINE])
+@pytest.mark.parametrize("size", [MIN_RANK_SAMPLE - 1, MIN_RANK_SAMPLE])
 def test_min_baseline_is_the_boundary(size):
     result = assess_change(_file_stat_features(), baseline_scores=[i / 100 for i in range(size)])
-    assert (result.percentile is None) is (size < _MIN_BASELINE)
+    assert (result.percentile is None) is (size < MIN_RANK_SAMPLE)
 
 
 def test_author_experience_is_excluded_from_the_ranking_score():

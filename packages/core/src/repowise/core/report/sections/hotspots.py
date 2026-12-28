@@ -13,7 +13,19 @@ from repowise.core.report.model import (
     report_sections,
 )
 
-_METHOD = "files git history flags as hotspots (high recent churn), from the component rollups"
+_METHOD = (
+    "files git history flags as hotspots (high recent churn), test, generated, vendored, "
+    "build, example and data files left out, from the component rollups"
+)
+
+
+def _headline(total: int, hot: list[tuple[str, dict[str, Any]]]) -> str:
+    """The whole-repo count, and how many of those files the component rows hold
+    when files no component holds are among them."""
+    in_components = sum(h["count"] for _, h in hot)
+    if in_components == total:
+        return f"{total} hotspot file(s) across {len(hot)} component(s)"
+    return f"{total} hotspot file(s), {in_components} of them in {len(hot)} component(s)"
 
 
 async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
@@ -38,7 +50,7 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
     out = [
         check(
             "hotspots",
-            reason=f"{whole['count']} hotspot file(s) across {len(hot)} component(s)",
+            reason=_headline(whole["count"], hot),
             details=capped([f"{name}: {h['count']}" for name, h in hot]),
             method=_METHOD,
             basis="measured",

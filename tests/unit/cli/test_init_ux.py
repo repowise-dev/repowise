@@ -20,6 +20,9 @@ from repowise.cli.ui.brand import THEME
 from repowise.cli.ui.progress import RichProgressCallback
 from repowise.core.pipeline.progress import STAGE_ANALYSIS, STAGE_INGESTION, emit_stage
 
+# Taken at import: tests/conftest.py stubs the probe for every test.
+_REAL_ENDPOINT_ANSWERS = provider_selection.endpoint_answers
+
 
 def _console() -> tuple[Console, StringIO]:
     buf = StringIO()
@@ -205,9 +208,33 @@ def test_an_unusable_ollama_url_is_rejected_rather_than_probing_localhost(
     localhost would report someone's typo'd remote box as ready and defer the
     failure to the first generation call."""
     monkeypatch.setenv("OLLAMA_BASE_URL", base_url)
+    monkeypatch.setattr(provider_selection, "endpoint_answers", _REAL_ENDPOINT_ANSWERS)
     assert provider_selection._ollama_endpoint() is None
     # Must not raise, and must not claim the local daemon on this machine.
     assert provider_selection._detect_ollama_status() is False
+
+
+def test_provider_import_failure_names_the_broken_import(monkeypatch: Any, tmp_path: Any) -> None:
+    import importlib
+
+    import click
+
+    from repowise.cli.helpers import resolve_provider
+
+    original = importlib.import_module
+
+    def load(name: str, package: str | None = None) -> Any:
+        if name == "repowise.core.providers.llm.openai":
+            raise ImportError("cannot import name 'AsyncOpenAI' from 'openai'")
+        return original(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", load)
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    with pytest.raises(click.ClickException) as caught:
+        resolve_provider("openai", None, tmp_path)
+
+    assert "AsyncOpenAI" in str(caught.value)
+    assert "pip install" not in str(caught.value)
 
 
 def test_a_broken_provider_config_is_a_click_error_not_a_traceback(

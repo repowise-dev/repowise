@@ -4,8 +4,9 @@
  * Decision detail host — binds the shared {@link SharedDecisionDetail} to web's
  * `/api` client, `/repos/:id` routing, and `next/link`. The composition
  * (markdown body, lineage, module-link editor, evidence drawer, AI prompt,
- * confirm/undo status actions) lives in `@repowise-dev/ui/decisions`; this file
- * only injects the app-specific pieces so web and hosted render the same view.
+ * confirm/undo status actions, pin) lives in `@repowise-dev/ui/decisions`; this
+ * file only injects the app-specific pieces so web and hosted render the same
+ * view. The agent prompts are the server's, the same text the CLI prints.
  */
 
 import Link from "next/link";
@@ -14,13 +15,16 @@ import {
   type DecisionDetailAdapter,
 } from "@repowise-dev/ui/decisions";
 import {
+  getDecisionAgentPrompt,
   getDecisionEvidence,
   getDecisionLineage,
   listDecisions,
   patchDecision,
+  setDecisionPinned,
 } from "@/lib/api/decisions";
 import { listModuleHealth } from "@/lib/api/modules";
 import type { DecisionRecordResponse } from "@/lib/api/types";
+import type { DecisionLinkedIssue } from "@repowise-dev/types/decisions";
 
 interface DecisionDetailProps {
   decision: DecisionRecordResponse;
@@ -58,7 +62,50 @@ export function DecisionDetail({ decision, repoId }: DecisionDetailProps) {
     },
     hotspotsHref: () => `${prefix}/code-health`,
     LinkComponent: Link,
+    setPinned: async (pinned) => {
+      await setDecisionPinned(repoId, decision.id, pinned);
+    },
+    loadRecordPrompt: (kind) =>
+      getDecisionAgentPrompt(repoId, kind, decision.id).then((r) => r.text),
+    ...(decision.linked_issues?.length
+      ? { renderLinkedIssues: () => <LinkedIssues issues={decision.linked_issues ?? []} /> }
+      : {}),
   };
 
   return <SharedDecisionDetail decision={decision} adapter={adapter} />;
+}
+
+/** The tracker issues behind the decision's evidence commits, one per line. */
+function LinkedIssues({ issues }: { issues: DecisionLinkedIssue[] }) {
+  return (
+    <div className="space-y-1.5">
+      <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
+        Linked issues
+      </span>
+      <ul className="space-y-1 text-xs text-[var(--color-text-secondary)]">
+        {issues.map((issue) => (
+          <li key={issue.key}>
+            {issue.url && /^https?:\/\//i.test(issue.url) ? (
+              <a
+                href={issue.url}
+                target="_blank"
+                rel="noreferrer"
+                className="font-mono hover:text-[var(--color-text-primary)] hover:underline"
+              >
+                {issue.key}
+              </a>
+            ) : (
+              <span className="font-mono">{issue.key}</span>
+            )}
+            {issue.type || issue.status ? (
+              <span className="text-[var(--color-text-tertiary)]">
+                {` (${[issue.type, issue.status].filter(Boolean).join(", ")})`}
+              </span>
+            ) : null}
+            {issue.title ? ` ${issue.title}` : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }

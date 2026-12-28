@@ -108,10 +108,10 @@ def test_a_deleted_source_that_fails_to_parse_on_base_leaves_a_gap(make_repo, mo
 
     real = analyzer.parse_file
 
-    def failing(info, raw):
+    def failing(info, raw, *facts):
         if info.path == "tool.py":
             raise ValueError("boom")
-        return real(info, raw)
+        return real(info, raw, *facts)
 
     monkeypatch.setattr(analyzer, "parse_file", failing)
     delta = compare(split(make_repo))

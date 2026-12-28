@@ -13,7 +13,7 @@ import json
 import re
 from collections.abc import Iterable, Iterator
 
-from .base import ENV, Claim, ServiceNameSource, SourceFile, host_of
+from .base import Claim, ServiceNameSource, SourceFile, env_claims
 
 _TOKEN = re.compile(
     r"(?P<heredoc><<-?(?P<tag>[A-Za-z_]\w*)[^\n]*\n.*?^[ \t]*(?P=tag)[ \t]*$)"
@@ -128,17 +128,10 @@ def _groups(tokens: list[str], name: str) -> Iterator[list[str]]:
                 yield tokens[i + 2 : end]
 
 
-def _env_claims(values: Iterable[tuple[str, str]]) -> Iterator[Claim]:
-    for key, value in values:
-        host = host_of(key, value)
-        if host:
-            yield Claim(name=key.lower(), kind=ENV, ref=host)
-
-
 def _named_envs(tokens: list[str]) -> Iterator[Claim]:
     fields = _literals(tokens)
     if "name" in fields and "value" in fields:
-        yield from _env_claims([(fields["name"], fields["value"])])
+        yield from env_claims([(fields["name"], fields["value"])])
 
 
 def _object_list(tokens: list[str]) -> Iterator[list[str]]:
@@ -179,7 +172,7 @@ def _lambda(tokens: list[str]) -> Iterator[Claim]:
     for env in _groups(tokens, "environment"):
         for key, expr in _fields(env):
             if key == "variables" and expr[:1] == ["{"] and _close(expr, 0) == len(expr) - 1:
-                yield from _env_claims(_literals(expr[1:-1]).items())
+                yield from env_claims(_literals(expr[1:-1]).items())
 
 
 def _kubernetes(tokens: list[str]) -> Iterator[Claim]:

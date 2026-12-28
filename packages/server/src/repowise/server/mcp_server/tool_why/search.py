@@ -5,14 +5,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import re
 from collections.abc import Callable, Collection
 from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
 from repowise.core.analysis.decision_semantic_match import DECISION_VECTOR_PREFIX
-from repowise.core.analysis.next_call import render_call
+from repowise.core.git_sha import is_full_sha
 from repowise.core.providers.embedding import store_has_semantic_vectors
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._code_rationale import mine_rationale as _mine_rationale
@@ -20,7 +19,10 @@ from repowise.server.mcp_server._code_rationale import repo_rationale
 from repowise.server.mcp_server._episodes import episode_evidence
 from repowise.server.mcp_server._helpers import _decision_body
 from repowise.server.mcp_server._meta import build_meta as _build_meta
-from repowise.server.mcp_server._why_evidence import annotate_response_evidence_async
+from repowise.server.mcp_server._why_evidence import (
+    _resolved_commits,
+    annotate_response_evidence_async,
+)
 from repowise.server.mcp_server._why_relevance import (
     clears_floor,
     query_scorer,
@@ -49,13 +51,21 @@ from repowise.server.mcp_server.tool_why.loading import (
     _defining_files,
     _hydrate_response_decision_evidence,
     _load_corpus,
+    in_force,
 )
-from repowise.server.mcp_server.tool_why.path_mode import _build_target_context
-from repowise.server.mcp_server.tool_why.projection import _merge_decisions
+from repowise.server.mcp_server.tool_why.path_mode import _build_target_context, _follow_up
+from repowise.server.mcp_server.tool_why.projection import (
+    _merge_decisions,
+    bounded,
+    names_the_subject,
+    title_only_off_topic,
+    trim_background,
+)
 from repowise.server.mcp_server.tool_why.ranking import (
     _collapse_restatements,
-    _rank_keyword_matches,
     _record_text,
+    _score_keyword_matches,
+    record_scorer,
 )
 
 
@@ -111,6 +121,7 @@ def _focus_target_context(
     targets: list[str],
     all_decisions: list,
     served_ids: Collection[str] = (),
+    repo: str | None = None,
 ) -> None:
     """Drop from each target card whatever does not bear on *query*, in place.
 
@@ -120,7 +131,7 @@ def _focus_target_context(
     Each emptied block becomes a count plus the call that recovers it, so "no
     history mentions what you asked" reads apart from "no history".
     """
-    recall = f"get_why(targets={json.dumps(targets)})"
+    recall = _follow_up("get_why", {"targets": targets}, repo)
     # Term weights from the whole decision corpus: a card's few rows are too
     # small a sample for ``term_idf`` (see its warning).
     by_id = {d.id: d for d in all_decisions}
@@ -129,13 +140,16 @@ def _focus_target_context(
     def relevant(row: Any) -> bool:
         return clears_floor(record_score(json.dumps(row, default=str)))
 
+    rule_score = record_scorer(query, all_decisions)
+    terms = question_terms(query)
+
     for entry in target_context.values():
         if not isinstance(entry, dict):
             continue
 
         # ``governing_decisions`` is exempt: an accepted rule binds whatever the
         # question. A candidate binds nothing, so it must earn its place.
-        _expand_answering_rules(entry, by_id, record_score, served_ids)
+        _expand_answering_rules(entry, by_id, rule_score, served_ids, terms)
         _keep_relevant(entry, "candidate_decisions", relevant, recall)
 
         # Only the origin's decision lane; the author and first commit are
@@ -149,15 +163,12 @@ def _focus_target_context(
             _focus_archaeology(arch, query, recall)
 
 
-#: A card rule's quoted body. Enough for the ruling; the rest is one id call away.
-_CARD_DECISION_CHARS = 300
-
-
 def _expand_answering_rules(
     entry: dict[str, Any],
     by_id: dict[str, Any],
-    record_score: Callable[[str], float],
+    rule_score: Callable[[Any], float],
     served_ids: Collection[str],
+    terms: list[str],
 ) -> None:
     """Quote the rules on a card that answer the question, and list them first.
 
@@ -172,7 +183,7 @@ def _expand_answering_rules(
         record = by_id.get(row.get("id")) if isinstance(row, dict) else None
         if record is None or row["id"] in served_ids:
             continue
-        if clears_floor(record_score(_record_text(record))):
+        if clears_floor(rule_score(record)) and names_the_subject(record, terms):
             row["decision"] = _bounded_body(record)
             answering.append(row)
     if answering:
@@ -180,10 +191,7 @@ def _expand_answering_rules(
 
 
 def _bounded_body(record: Any) -> str:
-    body = _decision_body(record)
-    if len(body) > _CARD_DECISION_CHARS:
-        body = body[: _CARD_DECISION_CHARS - 3].rstrip() + "..."
-    return body
+    return bounded(_decision_body(record))
 
 
 _COMMIT_LANES = ("file_commits", "cross_references", "git_log")
@@ -255,12 +263,9 @@ def _full_sha(row: dict) -> str | None:
     candidates = [row.get("commit"), row.get("sha")]
     candidates += [r.get("commit") for r in refs if isinstance(r, dict) and r.get("kind") == "commit"]
     for c in candidates:
-        if isinstance(c, str) and _FULL_SHA_RE.fullmatch(c):
+        if isinstance(c, str) and is_full_sha(c.lower()):
             return c.lower()
     return None
-
-
-_FULL_SHA_RE = re.compile(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}")
 
 
 def _commit_keys(arch: dict[str, Any]) -> dict[int, str]:
@@ -317,7 +322,8 @@ async def _why_no_match(
     repository: Any,
     all_decisions: list,
     target_git: dict[str, Any],
-    accepted: set[str] | None = None,
+    authority: dict[str, str],
+    repo: str | None = None,
 ) -> dict[str, Any]:
     """The whole response when no record clears the relevance floor.
 
@@ -340,7 +346,7 @@ async def _why_no_match(
     if targets:
         collector = OmissionCollector("get_why", repo_root=ctx.path)
         result["target_context"] = await _build_target_context(
-            ctx, repository, all_decisions, target_git, targets, accepted
+            ctx, repository, all_decisions, target_git, targets, authority
         )
         rationale = _mine_rationale(
             ctx.path,
@@ -353,16 +359,20 @@ async def _why_no_match(
         if rationale:
             result["code_rationale"] = rationale
     else:
-        result.update(await _question_lanes(ctx.path, query, plain=not accepted))
+        result.update(await _question_lanes(ctx.path, query, plain=not in_force(authority)))
         if not _served_lanes(result):
-            result.update(await _definition_pointer(ctx, repository, query))
+            result.update(await _definition_pointer(ctx, repository, query, repo))
     await _hydrate_response_decision_evidence(ctx, result, all_decisions)
     await annotate_response_evidence_async(
         result, ctx.alias, all_decisions, repo_root=ctx.path
     )
     if collector is not None:
         _focus_target_context(
-            result["target_context"], query, list(targets or []), all_decisions
+            result["target_context"],
+            query,
+            list(targets or []),
+            all_decisions,
+            repo=repo,
         )
         _cap_supporting_lanes(result, collector, label=query)
         _cap_target_context(result["target_context"], collector)
@@ -371,7 +381,7 @@ async def _why_no_match(
     served = _served_lanes(result)
     if served:
         result.pop("try_instead", None)
-        recall = f"get_why(targets={json.dumps(targets)})" if targets else None
+        recall = _follow_up("get_why", {"targets": targets}, repo) if targets else None
         result.update(redirect_when_served(served, recall))
     elif rests_on_decision(result):
         result.pop("try_instead", None)
@@ -411,7 +421,9 @@ async def _question_lanes(repo_root: Any, query: str, *, plain: bool) -> dict[st
     }
 
 
-async def _definition_pointer(ctx: Any, repository: Any, query: str) -> dict[str, Any]:
+async def _definition_pointer(
+    ctx: Any, repository: Any, query: str, repo: str | None
+) -> dict[str, Any]:
     """Where the code a refused question names is defined, and the call that reads it.
 
     A question naming no file is searched by its words alone. When those find
@@ -425,7 +437,7 @@ async def _definition_pointer(ctx: Any, repository: Any, query: str) -> dict[str
     if not defined:
         return {}
     paths = list(dict.fromkeys(d["path"] for d in defined))
-    call = render_call("get_why", {"query": query, "targets": paths})
+    call = _follow_up("get_why", {"query": query, "targets": paths}, repo)
     return {"defined_in": defined, "next_call": call}
 
 
@@ -445,27 +457,44 @@ def _served_lanes(result: dict[str, Any]) -> list[str]:
 
 async def _why_search(query: str, targets: list[str] | None, repo: str | None) -> dict:
     """Mode 3: natural-language, target-aware decision + documentation search."""
-    ctx, repository, all_decisions, target_git, accepted = await _load_corpus(
+    ctx, repository, all_decisions, target_git, authority = await _load_corpus(
         repo, targets
     )
 
     target_set = set(targets) if targets else set()
     # Rank wide, collapse, and project the whole pool; the cap comes last so
     # the rows it sheds are banked whole for recovery.
-    ranked = _rank_keyword_matches(all_decisions, query, target_set)
-    if not ranked:
+    scored = _score_keyword_matches(all_decisions, query, target_set)
+    if not scored:
         return await _why_no_match(
-            query, targets, ctx, repository, all_decisions, target_git, accepted
+            query,
+            targets,
+            ctx,
+            repository,
+            all_decisions,
+            target_git,
+            authority,
+            repo=repo,
         )
+    ranked = _successors_first([d for _, d in scored], all_decisions)
+    successors = {d.superseded_by for d in ranked if d.superseded_by}
     collector = OmissionCollector("get_why", repo_root=ctx.path)
-    collapsed = _collapse_restatements(ranked)
-    decision_results, doc_results = await _semantic_lanes(ctx, query)
+    resolved = await asyncio.to_thread(_resolved_commits, None, ranked, ctx.path)
+    collapsed = _collapse_restatements(ranked, resolved, in_force(authority))
+    # The window's decision hits are not served: one that clears the floor is
+    # already a keyword match (same corpus, same weights), so the only rows
+    # it could add are the ones below the floor, a deliberate cut.
+    _, doc_results = await _semantic_lanes(ctx, query)
     lineage_by_id = await _lineage_for_matches(
         ctx, [d for d, _ in collapsed], all_decisions
     )
-    merged_decisions = _merge_decisions(
-        collapsed, decision_results, lineage_by_id, collector, accepted
+    merged_decisions = _merge_decisions(collapsed, lineage_by_id, collector, authority)
+    # A successor is served for the record it replaced, whatever its words.
+    title_only_off_topic(merged_decisions, query, all_decisions, keep=successors)
+    merged_decisions = _behind_an_answer(
+        merged_decisions, {d.id: -key[0] for key, d in scored}, collector
     )
+    trim_background(merged_decisions)
 
     # Semantic hits are small id-plus-snippet rows, not worth dropping.
     result_data: dict[str, Any] = {
@@ -477,7 +506,7 @@ async def _why_search(query: str, targets: list[str] | None, repo: str | None) -
 
     if targets:
         result_data["target_context"] = await _build_target_context(
-            ctx, repository, all_decisions, target_git, targets, accepted
+            ctx, repository, all_decisions, target_git, targets, authority
         )
 
     # Targets resolve through the node index; without them the question itself
@@ -509,6 +538,7 @@ async def _why_search(query: str, targets: list[str] | None, repo: str | None) -
             list(targets),
             all_decisions,
             {d["id"] for d in result_data["decisions"][:_MAX_SEARCH_DECISIONS] if "decision" in d},
+            repo=repo,
         )
     _cap_supporting_lanes(result_data, collector, label=query)
     if targets:
@@ -535,6 +565,56 @@ async def _why_search(query: str, targets: list[str] | None, repo: str | None) -
     )
     collector.attach(result_data)
     return result_data
+
+
+def _successors_first(ranked: list, all_decisions: list) -> list:
+    """*ranked* with each replaced record's successor served just before it.
+
+    A record naming ``superseded_by`` lost to that record, so serving it alone
+    answers with a rule nobody follows. The successor joins even below the
+    floor: it is what the answer is now. Ceiling: one hop; a successor that
+    was itself replaced names its own ``superseded_by``.
+    """
+    by_id = {d.id: d for d in all_decisions}
+    out: list = []
+    seen: set[str] = set()
+    for d in ranked:
+        for record in (by_id.get(d.superseded_by or ""), d):
+            if record is not None and record.id not in seen:
+                seen.add(record.id)
+                out.append(record)
+    return out
+
+
+def _behind_an_answer(
+    rows: list[dict], score_by_id: dict[str, float], collector: OmissionCollector
+) -> list[dict]:
+    """Drop background rows that answer the question less well than a rule does.
+
+    Only when the top row is in force: a mined record that carries less of the
+    question than the governing answer adds nothing an agent acts on. Ranking
+    is untouched, and every dropped row is banked for recovery. The bar is the
+    best-scored rule, since a successor served first was scored by no one.
+    """
+    if not rows or rows[0].get("authority") != "accepted":
+        return rows
+    top = max(
+        (
+            score_by_id[r["id"]]
+            for r in rows
+            if r.get("authority") == "accepted" and r["id"] in score_by_id
+        ),
+        default=0.0,
+    )
+    kept: list[dict] = []
+    for row in rows:
+        # A row nobody scored is a successor, served for the record it replaced.
+        score = score_by_id.get(row["id"])
+        if row.get("authority") == "accepted" or score is None or score >= top:
+            kept.append(row)
+        else:
+            collector.add(f"background record ranked below a rule: {row.get('title', '')}", row)
+    return kept
 
 
 def _episode_text(e: dict) -> str:

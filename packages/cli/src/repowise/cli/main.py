@@ -1,4 +1,4 @@
-"""repowise CLI — codebase intelligence for developers and AI."""
+"""repowise CLI: this repo's dependency graph, git history and decisions for your agent."""
 
 from __future__ import annotations
 
@@ -13,10 +13,14 @@ from repowise.core.blas_threads import limit_blas_threads
 limit_blas_threads()
 
 # ruff: noqa: E402 — the BLAS pin above is only effective before these run.
+import atexit
+import gc
+
 import click
 
 from repowise.cli import __version__
 from repowise.cli._instrumented_group import InstrumentedGroup
+from repowise.core.platform.offline import apply_offline_env
 from repowise.core.registry import cli_registry, register_lazy_command
 
 
@@ -24,7 +28,10 @@ from repowise.core.registry import cli_registry, register_lazy_command
 @click.version_option(version=__version__, prog_name="repowise")
 @click.pass_context
 def cli(ctx: click.Context) -> None:
-    """repowise -- codebase intelligence for developers and AI."""
+    """repowise gives your agent this repo's dependency graph, git history and recorded decisions."""
+    # Offline, tell libraries and child processes (npm, Next.js) to stay local too.
+    apply_offline_env()
+
     # Self-heal: repair agent hook entries whose shape a past repowise version
     # wrote and a later one changed. Silent, idempotent, and now stamped, so it
     # costs one small read per invocation rather than two JSON config parses.
@@ -45,6 +52,28 @@ def cli(ctx: click.Context) -> None:
         except Exception:
             pass
 
+    # A one-shot command prints its own output, so library info lines (graph
+    # rehydration, metric loads) only interleave with it. Quiet them for this
+    # invocation; a command's own -v turns them back on, and the previous
+    # levels return when the command closes. Long-running servers keep their
+    # logs, and augment is the hook hot path.
+    if ctx.invoked_subcommand not in _KEEPS_LOGS:
+        from repowise.cli.helpers import silence_logs_for_machine_output_until_close
+
+        silence_logs_for_machine_output_until_close()
+
+    if ctx.invoked_subcommand in _LEAVES_A_LARGE_HEAP:
+        atexit.register(gc.freeze)
+
+
+#: Commands that end with a repository's worth of objects in memory. At exit the
+#: interpreter would collect them one by one, for an OS that takes the memory
+#: anyway; frozen objects are skipped. A database or file still held in a
+#: cycle may then never be finalized, so the command closes those itself.
+_LEAVES_A_LARGE_HEAP = frozenset({"init", "update"})
+
+#: Commands whose log lines are part of what the user watches.
+_KEEPS_LOGS = frozenset({"augment", "serve", "watch", "mcp"})
 
 _COMMANDS_PKG = "repowise.cli.commands"
 
@@ -71,6 +100,8 @@ _OSS_COMMANDS: tuple[tuple[str, str], ...] = (
     ("overlap", "overlap_cmd:overlap_command"),
     ("decision", "decision_cmd:decision_group"),
     ("coverage", "coverage_cmd:coverage_group"),
+    ("evidence", "evidence_cmd:evidence_group"),
+    ("sources", "sources_cmd:sources_group"),
     ("components", "components_cmd:components_group"),
     ("packages", "packages_cmd:packages_group"),
     ("pages", "pages_cmd:pages_group"),
@@ -88,6 +119,7 @@ _OSS_COMMANDS: tuple[tuple[str, str], ...] = (
     ("why", "why_cmd:why_command"),
     ("distill", "distill_cmd:distill_command"),
     ("expand", "expand_cmd:expand_command"),
+    ("perf", "perf_cmd:perf_group"),
     ("saved", "saved_cmd:saved_command"),
     ("savings", "savings_cmd:savings_group"),
     ("security", "security_cmd:security_command"),
@@ -99,8 +131,10 @@ _OSS_COMMANDS: tuple[tuple[str, str], ...] = (
     ("uninstall", "uninstall_cmd:uninstall_command"),
     ("status", "status_cmd:status_command"),
     ("next", "next_cmd:next_command"),
+    ("mark", "mark_cmd:mark_command"),
     ("doctor", "doctor_cmd:doctor_command"),
     ("grammars", "grammars_cmd:grammars_group"),
+    ("offline", "offline_cmd:offline_group"),
     ("watch", "watch_cmd:watch_command"),
     ("serve", "serve_cmd:serve_command"),
     ("mcp", "mcp_cmd:mcp_command"),
@@ -114,6 +148,8 @@ _OSS_COMMANDS: tuple[tuple[str, str], ...] = (
     ("login", "login_cmd:login_command"),
     ("logout", "login_cmd:logout_command"),
     ("whoami", "login_cmd:whoami_command"),
+    ("hosted", "hosted_cmd:hosted_group"),
+    ("bot", "bot_cmd:bot_group"),
     ("workspace", "workspace_cmd:workspace_group"),
     ("plugins", "plugins_cmd:plugins_command"),
 )

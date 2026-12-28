@@ -103,14 +103,16 @@ LIGHT = {
     "bg-surface": "#FFFFFF",
     "bg-elevated": "#F7F4F1",
     "bg-inset": "#F0EBE6",
+    "bg-overlay": "#FFFFFF", "bg-inset-on-overlay": "#F6F5F7", "bg-inset-on-surface": "#F6F5F7",
+    "bg-elevated-on-overlay": "#F6F5F7", "bg-elevated-on-surface": "#F6F5F7",
     "bg-canvas": "#F0EBE6",  # --color-bg-canvas → var(--color-bg-inset)
     "text-primary": "#241B2C",
     "text-secondary": "#5E5360",
-    "focus-ring": "#5E5360",  # --color-focus-ring → var(--color-text-secondary)
+    "focus-ring": "#58436C",  # --color-focus-ring → var(--color-accent-secondary)
     "field-bg": "#F5F1ED",
     # --color-action-soft-hover (ink 11%) composited on the page and a card.
     "action-soft-page": "#E3DEDB", "action-soft-card": "#E7E6E8",
-    "text-tertiary": "#8C7F88",
+    "text-tertiary": "#74676F",
     "text-inverse": "#FFFFFF",
     "text-on-accent": "#241B2C",
     "action-primary": "#241B2C", "action-primary-hover": "#3B2F45", "text-on-action": "#FFFFFF",
@@ -152,8 +154,10 @@ LIGHT = {
     # at 10/26/50%, then accent-primary and accent-hover.
     "heat-1": "#F6EFE8", "heat-2": "#E7D6C2", "heat-3": "#D0B08A",
     "heat-4": "#A16215", "heat-5": "#824F10",
-    # Release moment ground and glow band (What's new dialog).
-    "release-ground": "#FBF6F1", "release-card": "#FFFFFF", "release-glow-1": "#F8DFC2", "release-glow-2": "#E8DEEF", "release-glow-3": "#DDE7F3",
+    # Ground of the What's new and welcome dialogs.
+    # --color-skeleton-fill → var(--color-bg-inset) in light.
+    "skeleton-fill": "#F0EBE6",
+    "release-ground": "#FBF6F1",
 }
 
 DARK = {
@@ -161,14 +165,16 @@ DARK = {
     "bg-surface": "#141416",
     "bg-elevated": "#191A1C",
     "bg-inset": "#0A0A0B",
+    "bg-overlay": "#1F1F23", "bg-inset-on-overlay": "#141417", "bg-inset-on-surface": "#1C1C1F",
+    "bg-elevated-on-overlay": "#27272B", "bg-elevated-on-surface": "#1C1C1F",
     "bg-canvas": "#0A0A0B",  # --color-bg-canvas → var(--color-bg-inset)
     "text-primary": "#EEEAF4",
     "text-secondary": "#A79DB3",
-    "focus-ring": "#A79DB3",  # --color-focus-ring → var(--color-text-secondary)
+    "focus-ring": "#A98FC4",  # --color-focus-ring → var(--color-accent-secondary)
     "field-bg": "#101012",
     # --color-action-soft-hover (white 12%) composited on a card and elevated.
     "action-soft-page": "#353537", "action-soft-card": "#303032",
-    "text-tertiary": "#786F84",
+    "text-tertiary": "#87878D",
     "text-inverse": "#17131D",
     "text-on-accent": "#17131D",
     "action-primary": "#F2F2F3", "action-primary-hover": "#D6D6D9", "text-on-action": "#0E0E0F",
@@ -208,7 +214,9 @@ DARK = {
     # 12/26/42/75%, then accent-primary.
     "heat-1": "#2F2317", "heat-2": "#4E3619", "heat-3": "#724A1A",
     "heat-4": "#BD751E", "heat-5": "#F59520",
-    "release-ground": "#111013", "release-card": "#1B191E", "release-glow-1": "#2B1C0E", "release-glow-2": "#1F1729", "release-glow-3": "#121A26",
+    # --color-skeleton-fill → var(--color-bg-elevated) in dark.
+    "skeleton-fill": "#191A1C",
+    "release-ground": "#111013",
 }
 
 # (fg, bg, floor, label)  — floor is the WCAG ratio the pair must meet.
@@ -218,7 +226,8 @@ CHECKS = [
     ("text-primary", "bg-elevated", 7.0, "Body text on elevated"),
     ("text-secondary", "bg-root", 4.5, "Secondary text on page"),
     ("text-secondary", "bg-surface", 4.5, "Secondary text on card"),
-    ("text-tertiary", "bg-surface", 3.0, "Tertiary/hint on card"),
+    # Tertiary ink sets 10-12px labels, hints and counts, so it is text: AA.
+    *[("text-tertiary", bg, 4.5, f"Tertiary text on {bg}") for bg in ("bg-root", "bg-surface", "bg-elevated", "bg-inset")],
     ("accent-primary", "bg-surface", 4.5, "Accent text on card"),
     ("accent-primary", "bg-root", 4.5, "Accent text on page"),
     ("accent-secondary", "bg-surface", 4.5, "Plum link-alt on card"),
@@ -238,10 +247,23 @@ CHECKS = [
     ("text-secondary", "bg-elevated", 3.0, "Progress and data bar on elevated track"),
     # Keyboard focus ring (non-text, 3:1) on every ground a control sits on.
     *[("focus-ring", bg, 3.0, f"Focus ring on {bg}") for bg in ("bg-root", "bg-surface", "bg-elevated", "bg-inset")],
+    # A loading placeholder has to read as a shape on the page, or a long wait
+    # looks like an empty one. Not a WCAG pair: a floor both themes clear.
+    ("skeleton-fill", "bg-root", 1.08, "Loading placeholder on page"),
     # Form fields: the value, a disabled value and the placeholder on the well.
     ("text-primary", "field-bg", 7.0, "Field value"),
     ("text-secondary", "field-bg", 4.5, "Disabled field value"),
     ("text-tertiary", "field-bg", 3.0, "Field placeholder"),
+    # Inside a floating panel a field shows the panel, and wells have their own ground.
+    ("text-tertiary", "bg-overlay", 4.5, "Field placeholder in a panel"),
+    *[
+        (fg, bg, 4.5, f"{fg} on {bg}")
+        for bg in ("bg-inset-on-overlay", "bg-inset-on-surface", "bg-elevated-on-surface")
+        for fg in ("text-secondary", "text-tertiary")
+    ],
+    # Raised rows on the overlay hold tertiary ink only as icons (3:1).
+    ("text-secondary", "bg-elevated-on-overlay", 4.5, "Secondary text on a raised row in an overlay"),
+    ("text-tertiary", "bg-elevated-on-overlay", 3.0, "Icon on a raised row in an overlay"),
     # Soft-ink copy-prompt button: its label at the hovered (strongest) fill.
     ("text-primary", "action-soft-page", 4.5, "Soft action label on page"),
     ("text-primary", "action-soft-card", 4.5, "Soft action label on card"),
@@ -277,20 +299,11 @@ CHECKS = [
     # Heatmap cells print their value: ink on the light steps, card colour on the dark.
     *[("text-primary", f"heat-{n}", 4.5, f"Value on heat step {n}") for n in (1, 2, 3)],
     *[("bg-surface", f"heat-{n}", 4.5, f"Value on heat step {n}") for n in (4, 5)],
-    # What's new: ink on the ground and both glow stops (the band carries the
-    # heading only, so links sit on the ground), and the series accents
-    # beside the release figures.
+    # What's new and the welcome: ink on their ground.
     *[
-        (fg, bg, floor, f"{fg} on {bg}")
-        for bg in ("release-ground", "release-glow-1", "release-glow-2", "release-glow-3")
-        for fg, floor in (("text-primary", 7.0), ("text-secondary", 4.5))
+        (fg, "release-ground", floor, f"{fg} on release-ground")
+        for fg, floor in (("text-primary", 7.0), ("text-secondary", 4.5), ("text-tertiary", 4.5))
     ],
-    ("accent-primary", "release-ground", 4.5, "accent-primary on release-ground"),
-    *[
-        (fg, "release-card", floor, f"{fg} on release-card")
-        for fg, floor in (("text-primary", 7.0), ("text-secondary", 4.5), ("accent-primary", 4.5))
-    ],
-    *[(f"series-{n}", "release-ground", 3.0, f"Series {n} on release ground") for n in range(1, 6)],
 ]
 
 

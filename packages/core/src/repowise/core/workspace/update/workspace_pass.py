@@ -14,6 +14,7 @@ from typing import Any, NamedTuple
 
 # The shared single-flight guards: ``update_single_repo_index`` bypasses the CLI
 # lock acquisition, so the workspace pass takes the per-repo lock itself.
+from repowise.core.repo_config import create_repowise_dir
 from repowise.core.update_lock import (
     lock_age_seconds as _lock_age_seconds,
 )
@@ -30,20 +31,30 @@ from repowise.core.update_lock import (
     update_workspace_lock as _try_acquire_workspace_lock,
 )
 
+from ...analysis.health import health_analyzer_changed
+from ...analysis.security.patterns import security_scanner_changed
 from ...docs_mode import docs_mode_state_fields
 from ...ingestion.change_detector import has_working_tree_changes
 from ...ingestion.git_indexer import (
     GIT_HISTORY_VERSION,
     GIT_HISTORY_VERSION_KEY,
-    git_history_stale,
 )
 from ...ingestion.git_indexer._constants import _DEFAULT_COMMIT_LIMIT
+from ...pipeline.incremental.prune import (
+    PRUNE_REFUSED_AT,
+    clear_prune_refusal,
+    record_prune_refusal,
+    save_hold_evidence,
+)
+from ...pipeline.persist import HeldPrune, graph_outdated
 from ..config import RepoEntry, WorkspaceConfig
 from .phases import analysis_config_changed, run_cross_repo_hooks
 from .repo import RepoUpdateResult, _has_persisted_repo_index, update_single_repo_index
 from .state import (
     check_repo_staleness,
     clear_stale_update_pending,
+    member_error,
+    owe_rescore,
     read_repo_state,
     reconcile_repo_head_commit,
     stamp_workspace_entry,
@@ -134,7 +145,7 @@ async def update_workspace(
     stale_repos = await _select_stale_repos(
         workspace_root, entries, include_working_tree, results, restamp_up_to_date
     )
-    # An edited contracts: or conformance: block is work too, with no repo stale.
+    # Edited settings or an upgrade are work too, with no repo stale.
     if dry_run or not (
         stale_repos or (run_hooks and analysis_config_changed(ws_config, workspace_root))
     ):
@@ -215,13 +226,22 @@ async def _select_stale_repos(
         if not is_stale:
             # Nothing to regenerate, but the DB freshness stamp can still be
             # behind; reconcile it so the server stops reporting "index behind checkout".
+            # One member's damaged index must not stop the others.
+            error: str | None = None
+            if (abs_path / ".repowise").is_dir():
+                create_repowise_dir(abs_path)
             if restamp_up_to_date:
-                await reconcile_repo_head_commit(abs_path, current_head)
+                try:
+                    await reconcile_repo_head_commit(abs_path, current_head)
+                except Exception as exc:
+                    _log.warning("Could not restamp %s: %s", entry.alias, exc)
+                    error = member_error(exc)
             results.append(
                 RepoUpdateResult(
                     alias=entry.alias,
                     updated=False,
-                    skipped_reason="up_to_date",
+                    skipped_reason=None if error else "up_to_date",
+                    error=error,
                 )
             )
             continue
@@ -236,7 +256,7 @@ async def _select_stale_repos(
 
 async def _repo_is_stale(abs_path: Path, include_working_tree: bool) -> tuple[bool, str | None]:
     """Return ``(is_stale, current_head)`` for one workspace member."""
-    from ...repo_config import config_fingerprint
+    from ...repo_config import config_fingerprint, health_scores_outdated
 
     # Check staleness against stored commit in state.json
     state = read_repo_state(abs_path)
@@ -251,7 +271,13 @@ async def _repo_is_stale(abs_path: Path, include_working_tree: bool) -> tuple[bo
     if not is_stale and (
         config_state_missing
         or (stored_config_fp is not None and stored_config_fp != config_fingerprint(abs_path))
+        # Without a HEAD no state is written, so it would be stale on every pass.
+        or (current_head and health_scores_outdated(abs_path, state))
     ):
+        is_stale = True
+
+    # A failed persist left a range to re-cover, even with HEAD unmoved.
+    if not is_stale and state.get("pending_repair") and stored_commit:
         is_stale = True
 
     # A watched repo's changes are uncommitted by definition, so the
@@ -259,12 +285,8 @@ async def _repo_is_stale(abs_path: Path, include_working_tree: bool) -> tuple[bo
     # the work the watcher woke up for.
     if not is_stale and include_working_tree and has_working_tree_changes(abs_path):
         is_stale = True
-
-    # Rows written under older git history rules: one full walk refreshes
-    # them, as the single-repo update does, even with HEAD unmoved.
-    if not is_stale and git_history_stale(state) and await _has_persisted_repo_index(abs_path):
-        is_stale = True
-    return is_stale, current_head
+    # A held prune re-tries every pass until a clean prune or a fresh init clears it.
+    return is_stale or PRUNE_REFUSED_AT in state, current_head
 
 
 def _defer_to_running_workspace_update(
@@ -308,7 +330,7 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
 
             # Ensure the .repowise/ dir exists before the pipeline runs so
             # first-time indexing has a place to put wiki.db and state.json.
-            (path / ".repowise").mkdir(parents=True, exist_ok=True)
+            create_repowise_dir(path)
 
             # Per-repo single-flight lock. The post-commit hook fires a
             # new ``repowise update`` for every commit; without this guard,
@@ -321,14 +343,29 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
 
             try:
                 update_started = time.monotonic()
+                repo_state = read_repo_state(path)
+                # A graph other code built is rebuilt, and moves every score.
+                rebuild = graph_outdated(path)
+                if rebuild:
+                    owe_rescore(path)
+                rescore = rebuild or health_analyzer_changed(repo_state)
+                # Rebuilt before, short of a file that did not parse: scored
+                # again once it is whole, not on every commit until then.
+                short = not rescore and graph_outdated(path, tried_counts=False)
                 result = await update_single_repo_index(
                     path,
                     commit_depth=update_pass.commit_depth,
                     exclude_patterns=update_pass.exclude_patterns,
                     include_working_tree=update_pass.include_working_tree,
+                    # Rows an older analyzer or scanner wrote are redone whole,
+                    # as the single-repo update does, even with no file changed.
+                    rescore_health=rescore,
+                    rescan_security=security_scanner_changed(repo_state),
                 )
                 if result.updated and result.phase_timings is None:
                     result.phase_timings = {"run": time.monotonic() - update_started}
+                if result.prune_refused:
+                    _save_prune_hold(path, result.failed_steps, result.prune_held)
             finally:
                 _release_lock(path)
             result.alias = alias
@@ -336,6 +373,8 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
 
             if result.updated and new_head:
                 _write_repo_state(path, alias, new_head, first_time, result)
+                if short and not graph_outdated(path, tried_counts=False):
+                    owe_rescore(path)
                 # Keep the DB freshness stamp in lockstep with last_sync_commit.
                 # The no-relevant-changes incremental path returns updated=True
                 # without re-running DB persistence, so the row would otherwise
@@ -359,7 +398,7 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
             result = RepoUpdateResult(
                 alias=alias,
                 updated=False,
-                error=str(exc),
+                error=member_error(exc),
             )
 
         if update_pass.on_repo_done:
@@ -400,12 +439,27 @@ def _defer_in_flight_repo(
     )
 
 
+def _save_prune_hold(path: Path, failed_steps: list[str], held: HeldPrune | None) -> None:
+    """Record a refused prune in ``state.json`` without moving either pointer."""
+    from ...fsutils import atomic_write_text
+
+    state = read_repo_state(path)
+    record_prune_refusal(state, failed_steps)
+    atomic_write_text(path / ".repowise" / "state.json", _json.dumps(state, indent=2))
+    save_hold_evidence(path, held)
+
+
 def _write_repo_state(
-    path: Path, alias: str, new_head: str, first_time: bool, result: RepoUpdateResult
+    path: Path,
+    alias: str,
+    new_head: str,
+    first_time: bool,
+    result: RepoUpdateResult,
 ) -> None:
     """Advance ``state.json`` to *new_head* after a successful repo update."""
     state_path = path / ".repowise" / "state.json"
     state = read_repo_state(path)
+    clear_prune_refusal(state, path)
 
     # Falsy, not absent: an explicit null survives a
     # membership test and strands the pointer permanently.
@@ -413,6 +467,15 @@ def _write_repo_state(
         state["last_docs_commit"] = state["last_sync_commit"]
 
     state["last_sync_commit"] = new_head
+    if result.pending_repair is None:
+        state.pop("pending_repair", None)
+        # A clean run read every file the extractor set moved; a repair-bound
+        # one keeps the old stamp so the next update re-covers them.
+        from ...ingestion.extractor_claims import stamp_extractor_claims
+
+        stamp_extractor_claims(state)
+    else:
+        state["pending_repair"] = result.pending_repair
     if result.kg_state:
         state["knowledge_graph"] = result.kg_state
     if result.working_tree_paths is not None:
@@ -421,6 +484,18 @@ def _write_repo_state(
         state["phase_timings"] = result.phase_timings
     if result.git_history_refreshed:
         state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_VERSION
+    if result.health_rescored:
+        from ...analysis.health import HEALTH_ANALYZER_VERSION
+
+        state["health_analyzer_version"] = HEALTH_ANALYZER_VERSION
+    if result.security_rescanned:
+        from ...analysis.security.patterns import SECURITY_SCANNER_VERSION
+
+        state["security_scanner_version"] = SECURITY_SCANNER_VERSION
+    if result.graph_update is not None:
+        from ...pipeline.incremental.feature import stamp_graph_update
+
+        stamp_graph_update(state, result.graph_update)
     # Stamp the config fingerprint so the drift check in
     # update_single_repo_index stays calibrated (and legacy repos
     # without one stop re-triggering the full re-index).
@@ -432,6 +507,7 @@ def _write_repo_state(
         )
 
         state["config_fingerprint"] = config_fingerprint(path)
+        # Also after a re-score that failed: one try, not one on every pass.
         state["config_dependency_fingerprints"] = config_dependency_fingerprints(
             path, config=load_repo_config(path)
         )
@@ -486,7 +562,7 @@ async def _finish_workspace_pass(
 ) -> None:
     """Save the updated workspace config, then run the cross-repo hooks.
 
-    The hooks run when a repo changed or the cross-repo settings did.
+    The hooks run when a repo changed, or the cross-repo settings or formats did.
     """
     if changed_aliases:
         ws_config.save(workspace_root)

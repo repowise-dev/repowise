@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from repowise.core.pyparse import parse_python
 
+from ..commonjs_exports import EXPORTS_WRITE_RE
 from .helpers import node_text
 
 if TYPE_CHECKING:
@@ -334,8 +335,12 @@ def swift_visibility(_name: str, modifier_texts: list[str]) -> str:
 
 
 def dart_visibility(name: str, _mods: list[str]) -> str:
-    """Dart visibility is name-based: a leading underscore is library-private."""
-    return "private" if name.startswith("_") else "public"
+    """Dart visibility is name-based: a leading underscore is library-private.
+
+    A named constructor is recorded as ``Class.name``, so each dotted part is
+    checked: ``Singleton._internal`` and ``_Hidden.named`` are both private.
+    """
+    return "private" if any(part.startswith("_") for part in name.split(".")) else "public"
 
 
 def scala_visibility(_name: str, modifier_texts: list[str]) -> str:
@@ -369,30 +374,25 @@ def php_visibility(_name: str, modifier_texts: list[str]) -> str:
 _TS_EXPORT_LIST_RE = re.compile(r"\bexport\s*\{([^}]*)\}")
 _TS_EXPORT_DEFAULT_RE = re.compile(r"\bexport\s+default\s+([A-Za-z_$][\w$]*)")
 _TS_EXPORT_ASSIGN_RE = re.compile(r"\bexport\s*=\s*([A-Za-z_$][\w$]*)")
-# CommonJS is a write to ``exports``, never a read: ``ext.exports``,
-# ``const prev = module.exports`` or a local ``exports.enabled`` is ordinary
-# code, and treating it as CommonJS kept every non-exported declaration in the
-# file public. A write assigns ``module.exports`` (or a member of it) or a
-# member of bare ``exports``, or ``Object.assign``/``defineProperty`` onto one.
-_CJS_MODULE_EXPORTS = r"""\bmodule\s*(?:\.\s*exports\b|\[\s*["']exports["']\s*\])"""
-_CJS_MEMBER = r"(?:\.\s*[A-Za-z_$][\w$]*|\[[^\]\n]*\])"
-_CJS_ASSIGN = r"\s*=(?![=>])"
-_TS_CJS_EXPORTS_RE = re.compile(
-    rf"{_CJS_MODULE_EXPORTS}(?:\s*{_CJS_MEMBER})?{_CJS_ASSIGN}"
-    rf"|(?<![.\w$])exports\s*{_CJS_MEMBER}{_CJS_ASSIGN}"
-    rf"|\b(?:defineProperty|assign)\(\s*(?:{_CJS_MODULE_EXPORTS}|exports\b)"
-)
-
 # The same list form, plus whatever follows the closing brace, so a clause with
 # a ``from`` source can be told from one without. Only the source-less form
 # publishes a name for a symbol the file declares itself; the other is a
 # re-export the import pipeline already carries.
 _TS_EXPORT_LIST_SOURCE_RE = re.compile(r"\bexport\s*\{([^}]*)\}\s*(from\b)?")
 # ``export default name`` with nothing after the name: the statement form of
-# ``export { name as default }``. A declaration (``export default function f``)
-# or an expression (``export default f()``) does not match.
+# ``export { name as default }``. An expression (``export default f()``) does
+# not match.
 _TS_EXPORT_DEFAULT_NAME_RE = re.compile(
     r"^[ \t]*export[ \t]+default[ \t]+([A-Za-z_$][\w$]*)[ \t]*;?[ \t]*\r?$", re.MULTILINE
+)
+# A named default declaration (``export default function f``, ``export default
+# class C``) declares the symbol and publishes it as ``default`` in one. An
+# anonymous one (``export default function () {}``) declares no symbol to name.
+_TS_EXPORT_DEFAULT_DECL_RE = re.compile(
+    r"^[ \t]*export[ \t]+default[ \t]+(?:async[ \t]+)?"
+    r"(?:function\b[ \t]*\*?|(?:abstract[ \t]+)?class\b)[ \t]*"
+    r"(?!(?:extends|implements)\b)([A-Za-z_$][\w$]*)",
+    re.MULTILINE,
 )
 
 # Dropped outright rather than blanked: nothing downstream of the alias scan
@@ -412,6 +412,29 @@ _TS_CLASSLIKE_ANCESTORS = frozenset(
     }
 )
 
+# The name of a ``declare module "<name>"`` block is a string literal, which is
+# what tells a module augmentation from ``declare module X`` (an identifier)
+# and from ``namespace X`` (an ``internal_module``).
+_TS_AUGMENTATION_NAME_TYPES = frozenset({"string", "template_string"})
+
+
+def _ts_in_module_augmentation(export_node: Node) -> bool:
+    """True when *export_node* is a member of ``declare module "<name>"``.
+
+    An augmentation merges into the named package's types. Its members are not
+    exports of this file, so nothing imports them from here and the unused
+    export pass has nothing to say about them.
+    """
+    node = export_node.parent
+    while node is not None:
+        if node.type == "module":
+            name = node.child_by_field_name("name")
+            return name is not None and name.type in _TS_AUGMENTATION_NAME_TYPES
+        if node.type == "program":
+            return False
+        node = node.parent
+    return False
+
 
 def ts_deferred_export_names(src: str) -> frozenset[str] | None:
     """Names exported after their declaration, or ``None`` when unsafe to track.
@@ -420,7 +443,7 @@ def ts_deferred_export_names(src: str) -> frozenset[str] | None:
     dynamically, so per-name tracking is unreliable — return ``None`` and the
     caller keeps everything public (the safe direction).
     """
-    if _TS_CJS_EXPORTS_RE.search(src):
+    if EXPORTS_WRITE_RE.search(src):
         return None
     names: set[str] = set()
     for m in _TS_EXPORT_LIST_RE.finditer(src):
@@ -447,8 +470,10 @@ def ts_export_aliases(src: str) -> dict[str, str]:
 
     Clauses that do not rename are omitted: the two names agree, so the symbol
     table already answers and an entry would only duplicate it.
-    ``export default name`` is the same clause written as a statement, so it is
-    recorded as ``{"default": name}``.
+    ``export default name`` is the same clause written as a statement, and
+    ``export default function name`` declares and publishes in one, so both
+    are recorded as ``{"default": name}``: an importer binds the default under
+    any local name, and only this entry links it back to the declaration.
     """
     # Every alias is written ``local as exported`` or ``export default name``,
     # so a file with neither token cannot hold one and need not be scanned.
@@ -462,7 +487,11 @@ def ts_export_aliases(src: str) -> dict[str, str]:
     # a local symbol as some module's published API and mint a call edge to it.
     cleaned = _TS_LINE_COMMENT.sub("", _TS_BLOCK_COMMENT.sub("", src))
 
-    pairs = [(m.group(1), "default") for m in _TS_EXPORT_DEFAULT_NAME_RE.finditer(cleaned)]
+    pairs = [
+        (m.group(1), "default")
+        for regex in (_TS_EXPORT_DEFAULT_NAME_RE, _TS_EXPORT_DEFAULT_DECL_RE)
+        for m in regex.finditer(cleaned)
+    ]
     for m in _TS_EXPORT_LIST_SOURCE_RE.finditer(cleaned):
         if m.group(2):  # ``export { a as b } from "./x"`` — a re-export
             continue
@@ -499,9 +528,12 @@ def refine_ts_visibility(
         return current_visibility
     if deferred_exports is None:
         return current_visibility
-    node = def_node.parent
+    # ``export default () => {}`` is itself the definition.
+    node = def_node if def_node.type == "export_statement" else def_node.parent
     while node is not None:
         if node.type == "export_statement":
+            if _ts_in_module_augmentation(node):
+                break
             return "public"
         if node.type in _TS_CLASSLIKE_ANCESTORS:
             return current_visibility

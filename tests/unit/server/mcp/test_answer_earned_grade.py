@@ -98,6 +98,45 @@ def test_an_admission_is_the_answer_when_retrieval_lacks_what_was_asked() -> Non
     assert grade.hedged and grade.confidence == "low"
 
 
+def test_a_caveat_beside_one_light_unserved_word_stays_a_caveat() -> None:
+    # "runtime" is in no hit, but the rest of the question is: the caveat is
+    # about a detail, not a sign the question went unanswered.
+    grade = _grade(
+        "How does ingestion handle TypeScript dynamic import() expressions at runtime?",
+        f"{_TS_CLAIM} {_TS_CAVEAT}", _TS_HITS,
+        ids={"TypeScript"}, unindexed_names={"TypeScript"},
+    )
+    assert not grade.hedged
+    assert grade.confidence == "medium"
+    assert grade.grade_reason == "admitted_gap"
+
+
+def test_a_caveat_naming_the_unserved_word_is_still_the_answer() -> None:
+    # The same one unserved word, but now the admission says it is what is missing.
+    grade = _grade(
+        "How does ingestion handle TypeScript dynamic import() expressions at runtime?",
+        f"{_TS_CLAIM} The excerpts do not show what happens at runtime.", _TS_HITS,
+        ids={"TypeScript"}, unindexed_names={"TypeScript"},
+    )
+    assert grade.hedged
+    assert grade.confidence == "low"
+    assert grade.grade_reason == "hedge_unserved"
+
+
+def test_grade_reason_names_the_hedge_that_set_low() -> None:
+    hits = [{"target_path": "completions.go", "score": 3.0, "summary": "Shell completion.",
+             "symbols": [{"name": "GenBashCompletionV2", "kind": "function"}]}]
+    caveat = _grade(
+        "Where does cobra implement Kubernetes reconciliation?",
+        "Cobra generates completions through `GenBashCompletionV2`. "
+        "The excerpts do not contain any Kubernetes reconciliation code.",
+        hits,
+    )
+    assert caveat.grade_reason == "hedge_unserved"
+    early = _grade(_TS_QUESTION, f"{_TS_CAVEAT} {_TS_CLAIM}", _TS_HITS, ids={"TypeScript"})
+    assert early.grade_reason == "hedge"
+
+
 def test_an_unanswered_value_is_a_hedge() -> None:
     assert _answer_is_hedged(
         "The default value of the floor in `get_answer` is not present.",
@@ -321,7 +360,7 @@ def test_markup_inside_an_identifier_is_not_stripped() -> None:
 
 def _scanned_guard(rows: list[str], *, complete: bool = True) -> _TopicGuard:
     guard = _TopicGuard(None, [], "", set())
-    guard._scans["FileTree"] = ([{"path": p, "line": 1, "text": "FileTree"} for p in rows], complete)
+    guard._scans["FileTree"] = ([{"path": p, "line": 1, "text": "FileTree"} for p in rows], complete, [])
     return guard
 
 
@@ -390,7 +429,7 @@ def test_a_file_cut_at_the_line_cap_leaves_the_word_scan_complete(tmp_path) -> N
     from repowise.server.mcp_server._line_hits import MAX_LINES_PER_FILE, word_scan
 
     (tmp_path / "many.py").write_text("RowTree = 1\n" * (MAX_LINES_PER_FILE + 3), encoding="utf-8")
-    rows, complete = word_scan(tmp_path, "RowTree")
+    rows, complete, _unread = word_scan(tmp_path, "RowTree")
     assert complete
     assert {r["path"] for r in rows} == {"many.py"}
 

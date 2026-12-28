@@ -12,6 +12,7 @@ import dataclasses
 import functools
 import json
 import math
+from collections import Counter
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -28,9 +29,8 @@ from repowise.core.analysis.health.worth import (
     measure,
     worst_after,
 )
-from repowise.core.analysis.pr_blast import rank_tests_by_reach
 from repowise.core.analysis.test_reach.hubs import hub_files
-from repowise.core.analysis.test_reachability import (
+from repowise.core.analysis.test_reach.model import (
     DEFAULT_CALL_DEPTH,
     MAX_TESTS_PER_TARGET,
     ReachDistance,
@@ -38,6 +38,9 @@ from repowise.core.analysis.test_reachability import (
     rank_reaching,
 )
 from repowise.core.code_origin import ship_rank
+from repowise.core.ingestion.resolution_basis import RETIRED_GUESSES
+from repowise.core.ingestion.symbol_identity import make_symbol_id
+from repowise.core.perf_measure import verify_measure
 from repowise.core.test_paths import is_test_support_path, names_test_for, paired_test_names
 
 from .annotations import PlanAnnotations, partner_rows
@@ -55,7 +58,7 @@ DEFAULT_TEST_LIMIT = 12
 # uncertainty over a whole step set. Two tables would be two policies.
 EFFORT_COST = {"S": 1.0, "M": 2.0, "L": 3.0, "XL": 5.0}
 CONFIDENCE_RISK = {"high": 0.0, "medium": 0.5, "low": 1.25}
-_WEAK_PROVENANCE = {"name-fallback", "global_unique", "unknown"}
+_WEAK_PROVENANCE = RETIRED_GUESSES | {"name-fallback", "global_unique", "unknown"}
 
 
 def _loads_dict(value: Any) -> dict[str, Any]:
@@ -312,6 +315,10 @@ class ValidationPlan:
     # How each shown JS/TS, Go, Rust, JVM, Ruby or C# test runs (``commands.TestRuns``),
     # so a later read builds the same commands without a checkout.
     test_runs: dict[str, list[str | None]] = field(default_factory=dict)
+    # A performance plan's ``perf measure`` lines (``perf_measure.verify_measure``),
+    # when its unit has an entry point or benchmark to time. Kept out of
+    # :meth:`as_dict` like ``step_verify``; :meth:`detail_dict` carries it.
+    measure: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -329,6 +336,10 @@ class ValidationPlan:
             **({"test_runs": self.test_runs} if keeps_runs(self.tests, self.test_runs) else {}),
         }
 
+    def detail_dict(self) -> dict[str, Any]:
+        """:meth:`as_dict` for one plan read alone (and for what is stored), with ``measure``."""
+        return {**self.as_dict(), **({"measure": self.measure} if self.measure else {})}
+
 
 SymbolSpan = tuple[str, int, int]
 
@@ -345,7 +356,8 @@ class ValidationEvidence:
     ``hubs`` are the files no reach walk passes through (:func:`hub_files`), and
     ``siblings`` each directory's files, which decide whose test a name is.
     ``test_runs`` is how each JS/TS, Go, Rust, JVM, Ruby or C# test runs; absent,
-    it gets no command.
+    it gets no command. ``timed`` is the workload a performance plan on each file
+    is timed with (``evidence.setup.timed_targets``); a file without one has none.
     """
 
     symbols: Mapping[str, Sequence[SymbolSpan]] = field(default_factory=dict)
@@ -355,6 +367,8 @@ class ValidationEvidence:
     hubs: frozenset[str] = frozenset()
     siblings: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     test_runs: TestRuns | None = None
+    timed: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    test_churn: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,7 +411,7 @@ def target_symbol_ids(
         candidates = (
             (name,)
             if "::" in name
-            else (f"{file_path}::{name}", f"{file_path}::{name.replace('.', '::')}")
+            else (make_symbol_id(file_path, name), make_symbol_id(file_path, *name.split(".")))
         )
         found.update(candidate for candidate in candidates if candidate in ids)
     if found or not lines:
@@ -477,15 +491,31 @@ def _near_key(path: str, hits: set[int], named: bool, shared: list[str]) -> tupl
 
 
 def _rank_by_name(
-    file_path: str, labels: set[str], covered: Mapping[str, set[int]], evidence: ValidationEvidence
+    file_path: str,
+    labels: set[str],
+    covered: Mapping[str, set[int]],
+    reached: ReachedBy | None,
+    evidence: ValidationEvidence,
 ) -> dict[str, RankedTest]:
-    """:func:`_rank_target_tests` without the graph evidence a rank-only pass skips."""
+    """:func:`_rank_target_tests` without symbol-level graph reads.
+
+    Uses the file-level call-graph reach already attached to *reached*
+    (fewer hops, then more callers) so equal-name/directory tests do not
+    collapse straight to path order.
+    """
     target = _Target.of(file_path, evidence)
+    file_reach = reached.reach if reached is not None and reached.reach else {}
     out: dict[str, RankedTest] = {}
     for label in labels:
         path = label.split("::", 1)[0]
         hits = covered.get(label) or set()
-        out[label] = (_near_key(path, hits, target.named(path), target.shared(path)), "")
+        reach = file_reach.get(path)
+        distance = reach.hops if reach is not None else _NO_PATH
+        callers = reach.callers if reach is not None else 0
+        out[label] = (
+            (*_near_key(path, hits, target.named(path), target.shared(path)), distance, -callers),
+            "",
+        )
     return out
 
 
@@ -655,7 +685,10 @@ def _runs_reason(test: MappedTest, symbol: str) -> str:
 
 
 def _characterization_step(suggestion: RefactoringSuggestion, file_tests: int = 0) -> str:
-    """The step before an edit no test reaches: pin today's behaviour first.
+    """The step before an edit no known test runs: pin today's behaviour first.
+
+    It asks to check before writing a test: the call graph misses most tests of
+    the functions it finds none for.
 
     *file_tests* counts the listed tests that reach the file but not the
     changed function, so the step and the list state the same fact.
@@ -665,9 +698,15 @@ def _characterization_step(suggestion: RefactoringSuggestion, file_tests: int = 
         symbol = suggestion.file_path.rsplit("/", 1)[-1]
     if file_tests:
         files = "its files" if len(affected_files(suggestion)) > 1 else "its file"
-        reach = f"{file_tests} reach {files}" if file_tests > 1 else f"1 reaches {files}"
-        return f"No test reaches `{symbol}` ({reach}); add a characterization test first."
-    return f"No test reaches `{symbol}`; add a characterization test before the edit."
+        tests = f"the {file_tests} that reach" if file_tests > 1 else "the one that reaches"
+        return (
+            f"Check whether a test runs `{symbol}`, starting with {tests} {files}; "
+            "if none does, add a characterization test first."
+        )
+    return (
+        f"Check whether a test runs `{symbol}`; "
+        "if none does, add a characterization test before the edit."
+    )
 
 
 def _prerequisite(
@@ -783,6 +822,7 @@ def _validation_target(
     cap: int,
     rank: Callable[[set[str], Mapping[str, set[int]], ReachedBy | None], dict[str, RankedTest]],
     keep: set[str] | None = None,
+    test_churn: Mapping[str, int] | None = None,
 ) -> tuple[ValidationTarget, set[str], bool, dict[str, RankedTest]]:
     covered = _measured_hits(measured.get(file_path, []), lines)
     labels = set(covered)
@@ -798,7 +838,15 @@ def _validation_target(
             file_path, reached, keep
         )
     ranked = rank(labels, covered, reached)
-    ordered = sorted(labels, key=lambda label: (ranked[label][0], label))
+    churn = test_churn or {}
+    ordered = sorted(
+        labels,
+        key=lambda label: (
+            ranked[label][0],
+            -churn.get(label.split("::", 1)[0], 0),
+            label,
+        ),
+    )
     return (
         ValidationTarget(
             file_path=file_path,
@@ -851,8 +899,9 @@ def build_validation_plan(
             span: set[int] | None = lines,
         ) -> dict[str, RankedTest]:
             if not order_tests:
-                # A rank-only pass reads no graph evidence; name and directory still order.
-                return _rank_by_name(path, labels, covered, facts)
+                # A rank-only pass reads no symbol evidence; name, directory,
+                # and file-level call hops still order.
+                return _rank_by_name(path, labels, covered, reached, facts)
             return _rank_target_tests(
                 path,
                 span,
@@ -872,6 +921,7 @@ def build_validation_plan(
             cap,
             rank,
             _hub_tests(file_path, symbols[file_path], facts),
+            facts.test_churn,
         )
         by_file[file_path] = labels
         for test, scored in ranked.items():
@@ -889,8 +939,16 @@ def build_validation_plan(
     aggregate_via: ValidationVia | None = (
         None if not vias else next(iter(vias)) if len(vias) == 1 else "mixed"
     )
-    reach_order = {test: index for index, test in enumerate(rank_tests_by_reach(by_file))}
-    ordered_tests = sorted(best, key=lambda test: (best[test][0], reach_order[test]))
+    reach_count = Counter(test for tests in by_file.values() for test in tests)
+    ordered_tests = sorted(
+        best,
+        key=lambda test: (
+            best[test][0],
+            -reach_count[test],
+            -facts.test_churn.get(test.split("::", 1)[0], 0),
+            test,
+        ),
+    )
     aggregate_total = (
         len(ordered_tests)
         if identities_complete
@@ -921,6 +979,11 @@ def build_validation_plan(
             shown, total=aggregate_total, runs=facts.test_runs
         )
     files = affected_files(suggestion)
+    timed = (
+        facts.timed.get(suggestion.file_path)
+        if suggestion.refactoring_type == "performance_fix"
+        else None
+    )
     return ValidationPlan(
         basis=aggregate_basis,
         via=aggregate_via,
@@ -940,7 +1003,15 @@ def build_validation_plan(
             # Summed per file, a test reaching two files counts twice: no count then.
             aggregate_total if identities_complete or len(target_rows) == 1 else 0,
         ),
+        measure=verify_measure(timed, _baseline_label(suggestion)) if timed else None,
     )
+
+
+def _baseline_label(suggestion: RefactoringSuggestion) -> str:
+    """``<file stem>.<function>``, so two plans on same-named functions keep apart baselines."""
+    stem = suggestion.file_path.rsplit("/", 1)[-1].split(".", 1)[0]
+    symbol = (suggestion.target_symbol or "").rsplit("::", 1)[-1]
+    return f"{stem}.{symbol}" if symbol else stem
 
 
 def with_step_verify(
@@ -1117,6 +1188,7 @@ class Recommendation:
         carrying its ``verify``, and the plan's ``governed_by``, ``risks`` and
         co-change partners."""
         payload = self.as_dict()
+        payload["validation"] = self.validation.detail_dict()
         payload["plan"] = self.suggestion.plan or {}
         steps = payload["plan"].get("steps")
         if isinstance(steps, list) and self.validation.step_verify:
@@ -1150,7 +1222,7 @@ class Recommendation:
             "file_weighted_deficit": self.file_weighted_deficit,
             # Enriched with the caller rollup, which the stored column lacks.
             "blast_radius": self.suggestion.blast_radius or {},
-            "validation": self.validation.as_dict(),
+            "validation": self.validation.detail_dict(),
             **({"step_verify": self.validation.step_verify} if self.validation.step_verify else {}),
             **(
                 {"annotations": self.annotations.as_dict()}
@@ -1370,6 +1442,7 @@ def canonical_order(recommendations: Sequence[Recommendation]) -> list[Recommend
             recommendation.suggestion.refactoring_type,
             recommendation.suggestion.file_path,
             recommendation.suggestion.target_symbol,
+            recommendation.suggestion.line_start or 0,
             recommendation.id,
         ),
     )

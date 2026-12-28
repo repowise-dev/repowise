@@ -50,10 +50,14 @@ _EDGE_VERB: dict[str, str] = {
     # field, an argument to a registration macro. Same verb as ``type_use`` for
     # the same reason — something holds a handle to it, nothing invokes it.
     "references": "references",
+    # A function that queues a task; a worker runs it.
+    "starts_job": "starts",
     # Containment. Only reachable when the view includes symbol nodes.
     "defines": "contains",
     "has_method": "contains",
     "co_changes": "co-changes",
+    # Prose naming a file; C4 relations skip it, so this only keeps the map total.
+    "documents": "documents",
 }
 
 # When an aggregated edge carries several types, a concrete code dependency is
@@ -72,9 +76,11 @@ _VERB_PRIORITY: tuple[str, ...] = (
     # Below "imports": where a pair has both, the static import is the more
     # precise description of the same dependency.
     "uses",
+    "starts",
     "references",
     "contains",
     "co-changes",
+    "documents",
 )
 
 # Pair-count thresholds (inclusive lower bounds) for the coupling buckets.

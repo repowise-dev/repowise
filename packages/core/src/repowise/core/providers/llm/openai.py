@@ -5,8 +5,9 @@ Also works as a base for any OpenAI-compatible API endpoint via the
 `base_url` parameter.
 
 Recommended models (as of 2026):
-    - gpt-5.6-luna   — fast, cheap ($0.20/$1.20 per MTok) [default]
-    - gpt-6-luna     — cheapest ($0.10/$0.50 per MTok)
+    - gpt-6-luna     — fast, cheapest ($0.10/$0.50 per MTok) [default]
+    - gpt-5.6-luna   — the previous default ($0.20/$1.20 per MTok)
+    - gpt-6.1-terra  — better quality ($1/$5 per MTok)
     - gpt-6-sol      — highest quality ($2/$10 per MTok)
 """
 
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -24,6 +26,7 @@ from tenacity import RetryError, retry
 
 from repowise.core.providers.llm.base import (
     LOCAL_CONTEXT_WINDOW,
+    LOCAL_SERVER_API_KEY,
     BaseProvider,
     CacheHint,
     ChatStreamEvent,
@@ -69,6 +72,11 @@ _OPENAI_NON_TEXT_MARKERS = (
 )
 
 
+# GPT-6 models that refuse effort `none`: Astra, and everything from 6.1 on
+# except Terra, the one later tier seen to take it on a live call.
+_GPT6_WITHOUT_NONE = re.compile(r"gpt-6(\.\d+)?-astra|gpt-6\.\d+(?!\d|-terra)")
+
+
 def _model_leaf(model: str) -> str:
     return model.rsplit("/", 1)[-1].lower()
 
@@ -96,8 +104,7 @@ def _openai_supported_reasoning_modes(model: str) -> tuple[ReasoningMode, ...]:
         return ("none", "low", "medium", "high")
     if leaf.startswith("gpt-5-pro"):
         return ("high",)
-    if leaf.startswith("gpt-6.1"):
-        # 6.1 dropped `none` as well (verified live on gpt-6.1-sol, 2026-10-15).
+    if _GPT6_WITHOUT_NONE.match(leaf):
         return ("low", "medium", "high", "xhigh")
     if leaf.startswith(("gpt-5.6", "gpt-6")):
         # 5.6 dropped `minimal` and added `xhigh`. Must stay above the generic
@@ -108,8 +115,8 @@ def _openai_supported_reasoning_modes(model: str) -> tuple[ReasoningMode, ...]:
         # API rejects it with `unsupported_value`, naming exactly the five
         # below. Verified live on both gpt-5.6-luna and gpt-5.6-sol
         # (2026-08-15). Family-level rather than per-model on the same
-        # evidence: the two variants answered identically. gpt-6-luna and
-        # gpt-6-sol answered the same way (2026-10-15).
+        # evidence: the two variants answered identically. The other
+        # gpt-6 models answered the same way.
         return ("none", "low", "medium", "high", "xhigh")
     if leaf.startswith("gpt-5"):
         return ("minimal", "low", "medium", "high")
@@ -172,10 +179,6 @@ def _openai_temperature(model: str, requested: float) -> float:
 
 _OPENAI_API_URL = "https://api.openai.com/v1"
 
-#: The key sent to a local OpenAI-compatible server (LM Studio, vLLM, Ollama)
-#: when none is set. They ignore it; the SDK refuses an empty one.
-LOCAL_SERVER_API_KEY = "not-needed"
-
 
 def _openai_chat_tool_kwargs(model: str, *, has_tools: bool) -> dict[str, Any]:
     """Return Chat Completions overrides required by tool-enabled models.
@@ -185,9 +188,15 @@ def _openai_chat_tool_kwargs(model: str, *, has_tools: bool) -> dict[str, Any]:
     repository chat loop still uses Chat Completions. Keep the family's normal
     reasoning default for generation and only disable it when function tools
     are attached. Migrating the shared chat protocol is a separate change.
+
+    A GPT-6 model that refuses ``none`` (``_GPT6_WITHOUT_NONE``) cannot call
+    function tools through Chat Completions at any effort.
     """
-    leaf = _model_leaf(model)
-    if has_tools and (leaf in ("gpt-5.6", "gpt-6") or leaf.startswith(("gpt-5.6-", "gpt-6-"))):
+    if (
+        has_tools
+        and _model_leaf(model).startswith(("gpt-5.6", "gpt-6"))
+        and "none" in _openai_supported_reasoning_modes(model)
+    ):
         return {"reasoning_effort": "none"}
     return {}
 

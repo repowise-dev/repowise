@@ -8,13 +8,28 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import BinaryIO
+from urllib.parse import urlsplit, urlunsplit
+
+from rich.markup import escape
 
 from repowise.cli.helpers import console
+from repowise.core.forges.remote import strip_credentials
+from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
+from repowise.core.fsutils import replace_with_retry
+from repowise.core.platform.offline import OfflineError, is_offline, require_online
+from repowise.core.procutils import try_lock_file, unlock_file
 
 _GITHUB_REPO = "repowise-dev/repowise"
+WEB_BUNDLE_ENV = "REPOWISE_WEB_BUNDLE"
+WEB_TARBALL = "repowise-web.tar.gz"
+WEB_VERSION_FILE = "VERSION"
 _WEB_CACHE_DIR = Path.home() / ".repowise" / "web"
 _MARKER_FILE = _WEB_CACHE_DIR / ".version"
+_CACHE_LOCK_TIMEOUT = 2.0
+_CACHE_LOCK_POLL = 0.05
 
 
 _NODE_MIN_MAJOR = 20  # Next.js 15 (see packages/web/package.json engines.node)
@@ -60,7 +75,10 @@ def _web_is_cached(version: str) -> bool:
     server_js = _WEB_CACHE_DIR / "server.js"
     if not server_js.exists():
         return False
-    return _MARKER_FILE.exists() and _MARKER_FILE.read_text().strip() == version
+    try:
+        return _MARKER_FILE.read_text(encoding="utf-8").strip() == version
+    except FileNotFoundError:
+        return False
 
 
 def _find_local_web() -> Path | None:
@@ -92,7 +110,8 @@ def _local_build_is_stale(web_dir: Path) -> bool:
     build_mtime = standalone.stat().st_mtime
 
     repo_root = web_dir.parent.parent  # packages/web → repo root
-    skip_dirs = {"node_modules", ".next", ".turbo", "dist", ".git"}
+    # The never-source set plus web build output.
+    skip_dirs = PRUNED_DIRS | {"dist"}
 
     file_inputs: list[Path] = [
         web_dir / "package.json",
@@ -117,14 +136,13 @@ def _local_build_is_stale(web_dir: Path) -> bool:
     for root in dir_inputs:
         if not root.exists():
             continue
-        for path in root.rglob("*"):
-            if any(part in skip_dirs for part in path.relative_to(root).parts):
-                continue
-            try:
-                if path.is_file() and path.stat().st_mtime > build_mtime:
-                    return True
-            except OSError:
-                continue
+        for dirpath, _dirnames, filenames in walk_repo(root, prune_dirs=skip_dirs):
+            for name in filenames:
+                try:
+                    if os.stat(os.path.join(dirpath, name)).st_mtime > build_mtime:
+                        return True
+                except OSError:
+                    continue
     return False
 
 
@@ -179,68 +197,219 @@ def _safe_extract_tar(archive: Path, dest: Path) -> None:
             tar.extractall(root, members=members)
 
 
-def _download_web(version: str) -> bool:
-    """Download pre-built web frontend from GitHub releases."""
+def web_bundle_source(version: str) -> str:
+    """Where the web UI tarball for *version* comes from: a URL or a local file path.
+
+    ``REPOWISE_WEB_BUNDLE`` names the tarball, a folder holding it, or a mirror
+    URL (a URL not ending in ``.tar.gz`` is a folder). Unset means the GitHub release.
+    """
+    override = os.environ.get(WEB_BUNDLE_ENV, "").strip()
+    if not override:
+        return f"https://github.com/{_GITHUB_REPO}/releases/download/v{version}/{WEB_TARBALL}"
+    if "://" in override:
+        parts = urlsplit(override)
+        if parts.path.endswith(".tar.gz"):
+            return override
+        return urlunsplit(parts._replace(path=f"{parts.path.rstrip('/')}/{WEB_TARBALL}"))
+    path = Path(override).expanduser()
+    return str(path / WEB_TARBALL if path.is_dir() else path)
+
+
+def shown_source(source: str) -> str:
+    """*source* as it may be printed: a mirror URL can carry a token in its userinfo or query."""
+    return strip_credentials(source) if "://" in source else source
+
+
+def fetch_web_tarball(source: str, dest: Path, version: str) -> str | None:
+    """Copy or download the web UI tarball for *version* to *dest*; the error, or None.
+
+    Checks the result before the caller replaces anything: a mirror's error page
+    is not a tarball, and a bundle's ``VERSION`` file must name *version*.
+    """
+    if "://" in source:
+        error = _get_web_tarball(source, dest)
+    else:
+        error = _copy_web_tarball(source, dest, version)
+    return error or _web_tarball_error(dest)
+
+
+def _web_tarball_error(path: Path) -> str | None:
+    """Why *path* is not a web UI tarball (a mirror's error page, say), or None."""
+    try:
+        with tarfile.open(path, "r:gz") as tar:
+            names = {posixpath.normpath(name) for name in tar.getnames()}
+    except (tarfile.TarError, OSError, EOFError) as exc:  # EOFError: a truncated gzip
+        return f"not a web UI tarball: {exc}"
+    return None if "server.js" in names else "not a web UI tarball: no server.js"
+
+
+def _copy_web_tarball(source: str, dest: Path, version: str) -> str | None:
+    # The tarball carries no version, so a bundle writes one beside it.
+    staged = Path(source).with_name(WEB_VERSION_FILE)
+    try:
+        if staged.is_file() and (found := staged.read_text(encoding="utf-8").strip()) != version:
+            return f"{source} is the web UI for {found}, not {version}"
+        shutil.copyfile(source, dest)
+    except (OSError, UnicodeError) as exc:
+        return str(exc)
+    return None
+
+
+def _get_web_tarball(source: str, dest: Path) -> str | None:
     import httpx
 
-    tag = f"v{version}"
-    url = f"https://github.com/{_GITHUB_REPO}/releases/download/{tag}/repowise-web.tar.gz"
-
-    console.print(f"[dim]Downloading web UI ({url})...[/dim]")
     try:
-        tmp_path = None
+        require_online(
+            "The web UI download",
+            f"Set {WEB_BUNDLE_ENV} to a local copy: the web folder 'repowise offline bundle' "
+            "writes on a connected machine.",
+        )
+        with (
+            open(dest, "wb") as out,
+            httpx.stream("GET", source, follow_redirects=True, timeout=120) as resp,
+        ):
+            resp.raise_for_status()
+            for chunk in resp.iter_bytes(chunk_size=65536):
+                out.write(chunk)
+    # These three quote the URL, or part of it, and it can hold a token (see
+    # shown_source). So can the signed URL a mirror redirects to.
+    except httpx.HTTPStatusError as exc:
+        return f"the server answered HTTP {exc.response.status_code}"
+    except httpx.InvalidURL:
+        return "not a valid URL"
+    except httpx.RemoteProtocolError:
+        return "the server broke off, or sent an answer or redirect that is not valid HTTP"
+    except (OfflineError, httpx.HTTPError, OSError) as exc:
+        return str(exc)
+    return None
+
+
+def _wait_for_cache_lock(lock: BinaryIO) -> bool:
+    deadline = time.monotonic() + _CACHE_LOCK_TIMEOUT
+    while not try_lock_file(lock):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_CACHE_LOCK_POLL)
+    return True
+
+
+def _restore_web_cache(backup: Path, cache: Path) -> None:
+    if not backup.exists():
+        return
+    try:
+        replace_with_retry(backup, cache)
+    except OSError as exc:
+        console.print(
+            f"[yellow]Could not restore the previous web UI from {escape(str(backup))}: "
+            f"{escape(str(exc))}[/yellow]"
+        )
+
+
+def _publish_web_cache(staged: Path) -> None:
+    """Move a prepared bundle into place, restoring the previous one on failure."""
+    cache = _WEB_CACHE_DIR
+    backup = cache.with_name(f".{cache.name}.previous")
+    if backup.exists():
+        if cache.exists():
+            shutil.rmtree(backup)
+        else:
+            replace_with_retry(backup, cache)
+    if cache.exists():
+        replace_with_retry(cache, backup)
+    try:
+        replace_with_retry(staged, cache)
+    except OSError:
+        _restore_web_cache(backup, cache)
+        raise
+    if backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
+
+
+def _install_web_archive(archive: Path, version: str) -> None:
+    cache = _WEB_CACHE_DIR
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with (cache.parent / f".{cache.name}.lock").open("a+b") as lock:
+        if not _wait_for_cache_lock(lock):
+            if _web_is_cached(version):
+                return
+            raise TimeoutError("another process is replacing the web UI cache")
+        try:
+            _stage_and_publish(archive, version)
+        finally:
+            unlock_file(lock)
+
+
+def _stage_and_publish(archive: Path, version: str) -> None:
+    """Stage a bundle and remove interrupted staging runs under the cache lock."""
+    parent = _WEB_CACHE_DIR.parent
+    prefix = f".{_WEB_CACHE_DIR.name}.new-"
+    for leftover in parent.glob(f"{prefix}*"):
+        if not leftover.is_symlink() and leftover.is_dir():
+            shutil.rmtree(leftover, ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=parent) as path:
+        staged = Path(path)
+        _safe_extract_tar(archive, staged)
+        if not (staged / "server.js").is_file():
+            raise ValueError("archive does not contain server.js")
+        marker = staged / _MARKER_FILE.name
+        marker.unlink(missing_ok=True)
+        marker.write_text(version, encoding="utf-8")
+        _publish_web_cache(staged)
+
+
+def _download_web(version: str) -> bool:
+    """Fetch the pre-built web frontend (GitHub release or ``REPOWISE_WEB_BUNDLE``) into the cache."""
+    source = web_bundle_source(version)
+    console.print(f"[dim]Fetching web UI ({escape(shown_source(source))})...[/dim]")
+    tmp_path = None
+    try:
         with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp:
-            tmp_path = tmp.name
-            with httpx.stream("GET", url, follow_redirects=True, timeout=120) as resp:
-                resp.raise_for_status()
-                for chunk in resp.iter_bytes(chunk_size=65536):
-                    tmp.write(chunk)
-    except (httpx.HTTPStatusError, httpx.RequestError) as exc:
-        console.print(f"[yellow]Could not download web UI: {exc}[/yellow]")
-        if tmp_path:
-            os.unlink(tmp_path)
-        return False
-
-    try:
-        _WEB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        # Clean old cache
-        for item in _WEB_CACHE_DIR.iterdir():
-            if item.is_dir():
-                shutil.rmtree(item)
-            else:
-                item.unlink()
-
-        _safe_extract_tar(Path(tmp_path), _WEB_CACHE_DIR)
-
-        _MARKER_FILE.write_text(version)
-        console.print("[green]Web UI downloaded and cached.[/green]")
+            tmp_path = Path(tmp.name)
+        error = fetch_web_tarball(source, tmp_path, version)
+        if error is not None:
+            console.print(f"[yellow]Could not fetch web UI: {escape(error)}[/yellow]")
+            return False
+        _install_web_archive(tmp_path, version)
+        console.print("[green]Web UI cached.[/green]")
         return True
     except Exception as exc:
-        console.print(f"[yellow]Failed to extract web UI: {exc}[/yellow]")
+        console.print(f"[yellow]Failed to extract web UI: {escape(str(exc))}[/yellow]")
         return False
     finally:
-        os.unlink(tmp_path)
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def _build_local_web(web_dir: Path, npm: str) -> bool:
-    """Build the Next.js frontend from source."""
-    console.print("[dim]Building web UI (first time only)...[/dim]")
+    """Build the Next.js frontend from source, one line per npm step and the time it took.
+
+    npm's own output is captured (it only matters on failure), so each step
+    says what runs and how long it usually takes rather than leaving a silent wait.
+    Offline it does not run: npm install reaches the registry and the build
+    fetches web fonts.
+    """
+    if is_offline():
+        console.print("[yellow]REPOWISE_OFFLINE is set, so the web UI is not rebuilt.[/yellow]")
+        return False
+    start = time.monotonic()
     try:
         # Install deps if needed
         if not (web_dir / "node_modules").exists():
+            console.print("[dim]Installing the web UI's packages (npm install)...[/dim]")
             subprocess.run(
                 [npm, "install"],
                 cwd=str(web_dir),
                 check=True,
                 capture_output=True,
             )
-        # Build
+        console.print("[dim]Building the web UI (npm run build, usually 1 to 3 minutes)...[/dim]")
         subprocess.run(
             [npm, "run", "build"],
             cwd=str(web_dir),
             check=True,
             capture_output=True,
         )
+        console.print(f"[dim]Built the web UI in {time.monotonic() - start:.0f}s.[/dim]")
         return True
     except subprocess.CalledProcessError as exc:
         console.print(f"[yellow]Web UI build failed: {exc}[/yellow]")

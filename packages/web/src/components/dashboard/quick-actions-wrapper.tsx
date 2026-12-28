@@ -116,7 +116,7 @@ export function QuickActionsWrapper({
   }
 
   function startedMessage(key: QuickActionKey): string {
-    const name = repoName ? ` — ${repoName}` : "";
+    const name = repoName ? `: ${repoName}` : "";
     if (key === "sync") return t("quickActions.syncStarted", { name });
     if (key === "resync") return t("quickActions.resyncStarted", { name });
     return t("quickActions.deadCodeStarted");

@@ -24,7 +24,6 @@ when ``--full`` is passed.
 
 from __future__ import annotations
 
-import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +31,7 @@ from typing import Any
 
 import click
 
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.commands.decision_lanes import (
     print_lane_estimate,
     run_and_report_lanes,
@@ -41,10 +41,12 @@ from repowise.cli.commands.decision_lanes import (
 from repowise.cli.commands.upgrade_state import (
     _finish_upgrade_state,
     _mark_transition,
+    _stamp_upgrade_inputs,
     _start_transition,
     _unpack_upgrade_result,
     _upgrade_checkpoint,
 )
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import (
     console,
     get_head_commit,
@@ -55,10 +57,17 @@ from repowise.cli.helpers import (
     resolve_reasoning,
     run_async,
     save_state,
+    unchosen_provider,
+    unused_key_note,
 )
 from repowise.cli.providers import is_free_embedder
 from repowise.core.decision_lanes import plan_decision_lanes
-from repowise.core.index_scope import FAST_TO_FULL_COMMAND, file_page_scope
+from repowise.core.index_scope import (
+    FAST_TO_FULL_COMMAND,
+    file_page_scope,
+    withdraw_model_claim,
+)
+from repowise.core.settings.model import flag
 from repowise.core.update_lock import release_update_lock, try_acquire_update_lock
 
 
@@ -100,7 +109,7 @@ def _gate_cost(
             provider.model_name,
             repo_path=repo_path,
             embedder=embedder,
-            embedding_model=resolve_embedding_model(embedder),
+            embedding_model=resolve_embedding_model(embedder, repo_path=repo_path),
         )
     except Exception as exc:
         console.print(f"[yellow]Cost estimate unavailable ({exc}); continuing.[/yellow]")
@@ -119,7 +128,7 @@ def _gate_cost(
     # Nothing to ask on a run that cannot be asked. Without this the confirm
     # reads EOF, raises, and the caller reports a successful run that generated
     # nothing, which is the worst of the three possible answers.
-    if est.estimated_cost_usd > COST_GATE_USD and not yes and not sys.stdin.isatty():
+    if est.estimated_cost_usd > COST_GATE_USD and not yes and not stdin_is_console():
         raise click.ClickException(
             f"This would spend about {format_cost(est)} and there is no terminal to "
             "confirm on. Re-run with --yes to accept the cost."
@@ -177,13 +186,17 @@ async def _backfill_git(
         upsert_git_commits_bulk,
         upsert_git_metadata_bulk,
     )
+    from repowise.core.persistence.crud.issue_links import load_tracker_fixes
     from repowise.core.persistence.stores.sql_job_store import SqlJobStore
 
+    async with get_session(sf) as session:
+        tracker_fixes = await load_tracker_fixes(session, repo_id)
     indexer = GitIndexer(
         repo_path,
         commit_limit=commit_limit,
         follow_renames=follow_renames,
         tier=GitIndexTier.FULL,
+        tracker_fixes=tracker_fixes,
     )
 
     async with get_session(sf) as session:
@@ -202,6 +215,10 @@ async def _backfill_git(
         # (Foundation 1 only wrote them on the full orchestrator index).
         if summary.commit_rows:
             await upsert_git_commits_bulk(session, repo_id, summary.commit_rows)
+            if tracker_fixes:
+                from repowise.core.pipeline.incremental import reconcile_issue_fix_flags
+
+                await reconcile_issue_fix_flags(session, repo_id, tracker_fixes)
         await clear_attribution_if_disabled(session, repo_id)
 
     console.print(
@@ -238,7 +255,10 @@ async def _persist_authoritative_pages(
 ) -> list[str]:
     """Persist a full selection and retire every page outside it."""
     from repowise.core.persistence import upsert_pages_from_generated
-    from repowise.core.pipeline.persist import tombstone_pages_outside_generation
+    from repowise.core.pipeline.persist import (
+        sweep_retired_pages,
+        tombstone_pages_outside_generation,
+    )
 
     await upsert_pages_from_generated(session, generated_pages, repository_id)
     retired_page_ids = await tombstone_pages_outside_generation(
@@ -246,6 +266,8 @@ async def _persist_authoritative_pages(
         repository_id,
         {page.page_id for page in generated_pages},
     )
+    # The selection above only knows page types that are still generated.
+    retired_page_ids += await sweep_retired_pages(session, repository_id)
     if retired_page_ids and vector_store is not None:
         await vector_store.delete_many(retired_page_ids)
     return retired_page_ids
@@ -254,6 +276,7 @@ async def _persist_authoritative_pages(
 async def _sync_authoritative_fts(
     *,
     engine: Any,
+    repository_id: str,
     repo_path: Path,
     generated_pages: list[Any],
     retired_page_ids: list[str],
@@ -268,7 +291,7 @@ async def _sync_authoritative_fts(
 
     cleanup_ids = set(retired_page_ids) | load_cleanup_debt(repo_path)["fts"]
     try:
-        fts = FullTextSearch(engine)
+        fts = FullTextSearch(engine, repository_id=repository_id)
         await fts.ensure_index()
         if cleanup_ids:
             await fts.delete_many(sorted(cleanup_ids))
@@ -294,6 +317,7 @@ async def _run_upgrade(
 ) -> tuple[list[Any], int, dict[str, Any]]:
     """Drive the full upgrade and return the generated pages."""
     from repowise.core.pipeline import rehydrate_graph_builder
+    from repowise.core.pipeline.persist import restore_stored_complexity
 
     engine, sf, repo_id = await _open_repository(repo_path)
 
@@ -328,6 +352,10 @@ async def _run_upgrade(
     parsed_files, source_map, repo_structure = _reparse(repo_path, exclude_patterns)
     # The health pass below reads attributes SQL does not store.
     graph_builder.restore_parse_only_attrs(parsed_files)
+    # Pages are written before that pass measures complexity, so they read the
+    # stored values, as an update's pages do.
+    async with get_session(sf) as session:
+        await restore_stored_complexity(session, repo_id, parsed_files, [])
     console.print(
         f"Re-parsed [cyan]{len(parsed_files)}[/cyan] files for doc generation "
         "(graph reused from index — not re-resolved)."
@@ -366,7 +394,9 @@ async def _run_upgrade(
     # 5. Generate the docs the fast index skipped, embedding as we go.
     cost_tracker = _upgrade_cost_tracker(sf, repo_id)
     provider._cost_tracker = cost_tracker
-    embedder, vector_store, embedding_error = _upgrade_embedding(repo_path, embedder_name)
+    embedder, vector_store, embedding_error = _upgrade_embedding(
+        repo_path, embedder_name, summaries=not getattr(config, "deterministic", False)
+    )
     generation_scope: dict[str, int | None] = {}
     generated_pages = await _generate_upgrade_pages(
         repo_path,
@@ -403,6 +433,7 @@ async def _run_upgrade(
     try:
         await _sync_authoritative_fts(
             engine=engine,
+            repository_id=repo_id,
             repo_path=repo_path,
             generated_pages=generated_pages,
             retired_page_ids=retired_page_ids,
@@ -484,9 +515,8 @@ async def _open_repository(repo_path: Path) -> tuple[Any, Any, Any]:
     await init_db(engine)
     sf = create_session_factory(engine)
     async with get_session(sf) as session:
-        repo = await upsert_repository(
-            session, name=repo_path.name, local_path=str(repo_path), stamp_head=True
-        )
+        # Not a sync: the graph is reused, so the row keeps its indexed commit.
+        repo = await upsert_repository(session, name=repo_path.name, local_path=str(repo_path))
         repo_id = repo.id
     return engine, sf, repo_id
 
@@ -506,11 +536,14 @@ def _upgrade_cost_tracker(sf: Any, repo_id: Any) -> Any:
     return CostTracker(session_factory=sf, repo_id=repo_id, buffered=True)
 
 
-def _upgrade_embedding(repo_path: Path, embedder_name: str | None) -> tuple[Any, Any, str | None]:
+def _upgrade_embedding(
+    repo_path: Path, embedder_name: str | None, *, summaries: bool = True
+) -> tuple[Any, Any, str | None]:
     """The embedder and vector store pages are embedded into as they are generated.
 
-    The store is the same LanceDB directory `init` and `update` write to; without
-    it the written wiki would be invisible to semantic search.
+    The store is the same `.repowise/vectors` directory `init` and `update` write to; without
+    it the written wiki would be invisible to semantic search. *summaries* is
+    False for a template upgrade, which reads no summaries back from the store.
     """
     from repowise.cli.providers import build_embedder, build_vector_store, resolve_embedder
 
@@ -518,8 +551,8 @@ def _upgrade_embedding(repo_path: Path, embedder_name: str | None) -> tuple[Any,
     vector_store = None
     embedding_error: str | None = None
     try:
-        embedder = build_embedder(resolve_embedder(embedder_name), repo_path)
-        vector_store = build_vector_store(repo_path, embedder)
+        embedder = build_embedder(resolve_embedder(embedder_name, repo_path=repo_path), repo_path)
+        vector_store = build_vector_store(repo_path, embedder, summaries=summaries)
     except Exception as exc:
         embedding_error = str(exc)
         console.print(f"[yellow]Embedding skipped: {exc}[/yellow]")
@@ -662,21 +695,16 @@ async def _recompute_full_tier_health(
     try:
         from repowise.core.persistence.crud import (
             recompute_git_percentiles,
-            set_repo_function_mod_p80,
-            upsert_git_function_blame_bulk,
+            replace_git_function_blame_for_files,
             upsert_git_metadata_bulk,
         )
         from repowise.core.pipeline.orchestrator import _run_health_analysis
-        from repowise.core.pipeline.persist import (
-            save_full_health_report,
-            snapshot_health_from_store,
-        )
+        from repowise.core.pipeline.persist import save_scores_and_findings
         from repowise.core.pipeline.phases.git import label_co_change_structure
         from repowise.core.workspace.update import get_head_commit
 
-        if git_meta_map:
-            label_co_change_structure(graph_builder, git_meta_map)
-
+        # Hidden coupling counts only the partners the graph does not explain.
+        label_co_change_structure(graph_builder, git_meta_map)
         health_report = await _run_health_analysis(
             graph_builder,
             git_meta_map,
@@ -686,28 +714,24 @@ async def _recompute_full_tier_health(
         )
         if health_report is not None:
             async with get_session(sf) as session:
-                if git_meta_map:
-                    await upsert_git_metadata_bulk(session, repo_id, list(git_meta_map.values()))
-                    await recompute_git_percentiles(session, repo_id)
-                head_sha = get_head_commit(repo_path)
-                await save_full_health_report(
+                await upsert_git_metadata_bulk(session, repo_id, list(git_meta_map.values()))
+                await recompute_git_percentiles(session, repo_id)
+                # Before the findings: the queue composed from them reads the blame.
+                await replace_git_function_blame_for_files(
+                    session, repo_id, health_report.function_blame_rows
+                )
+                saved = await save_scores_and_findings(
                     session,
                     repo_id,
                     health_report,
-                    analyzed_commit=head_sha,
+                    analyzed_commit=get_head_commit(repo_path),
                     repo_path=repo_path,
-                    refresh_governance=True,
                 )
-                fn_blame_rows = getattr(health_report, "function_blame_rows", None)
-                if fn_blame_rows:
-                    await upsert_git_function_blame_bulk(session, repo_id, fn_blame_rows)
-                fn_mod_p80 = getattr(health_report, "repo_function_mod_p80", None)
-                if fn_mod_p80:
-                    await set_repo_function_mod_p80(session, repo_id, fn_mod_p80)
-                await snapshot_health_from_store(session, repo_id)
             console.print(
                 f"Code health recomputed at FULL tier: "
                 f"[cyan]{len(health_report.findings)}[/cyan] findings."
+                if saved
+                else "[yellow]No file was scored, so stored health results stay.[/yellow]"
             )
     except Exception as exc:
         await engine.dispose()
@@ -774,8 +798,11 @@ def upgrade_to_full(
     pages. With no model configured the documentation is built from code: no
     model calls and no spend.
     """
+    from repowise.cli.commands.update_cmd.persistence import no_model_page
+    from repowise.cli.providers.vector_store import recover_pending_decision_vectors
     from repowise.cli.ui import load_dotenv
     from repowise.core.generation import GenerationConfig
+    from repowise.core.persistence.decision_id_migration import DecisionVectorRecoveryError
 
     load_dotenv(repo_path)
     state = load_state(repo_path)
@@ -788,7 +815,7 @@ def upgrade_to_full(
     head = get_head_commit(repo_path)
     start = time.monotonic()
 
-    provider = _resolve_upgrade_provider(provider_name, model, repo_path, state)
+    provider = _resolve_upgrade_provider(provider_name, model, repo_path, state, yes=yes)
     keyless = provider is None
 
     config = GenerationConfig.from_repo_config(
@@ -797,7 +824,7 @@ def upgrade_to_full(
         max_concurrency=concurrency,
         language=cfg.get("language", "en"),
         reasoning=resolve_reasoning(reasoning, cfg),
-        enable_onboarding=bool(cfg.get("enable_onboarding", True)),
+        enable_onboarding=flag(cfg.get("enable_onboarding"), True),
         # A whole-repo selection, so the file-page cap chosen at init applies
         # here; without it this run would grow the file layer back.
         max_file_pages=resolve_max_file_pages(config=cfg),
@@ -805,10 +832,20 @@ def upgrade_to_full(
 
     exclude_patterns = list(cfg.get("exclude_patterns") or [])
     commit_limit = cfg.get("commit_limit")
-    follow_renames = bool(cfg.get("follow_renames", False))
+    follow_renames = flag(cfg.get("follow_renames"), False)
 
     _announce_upgrade(repo_path, provider)
-    embedder_name = _keyless_embedder_name(cfg) if keyless else _upgrade_embedder_name(cfg)
+    if provider is not None:
+        from repowise.cli.commands.init_cmd._provider import verify_provider
+
+        verify_provider(provider, config.reasoning, repo_path)
+    embedder_name = (
+        _keyless_embedder_name(cfg, repo_path=repo_path)
+        if keyless
+        else _upgrade_embedder_name(
+            cfg, repo_path=repo_path, provider=getattr(provider, "provider_name", None)
+        )
+    )
 
     # The same single-flight lock as an incremental update: a concurrent
     # `repowise update` must not race this run's save_state. If another update
@@ -826,6 +863,12 @@ def upgrade_to_full(
     # Released when this function returns (success, cost-gate Abort or failure),
     # not at process exit.
     try:
+        # An update may have finished while the provider was checked: keep its record.
+        state = load_state(repo_path)
+        try:
+            run_async(recover_pending_decision_vectors(repo_path))
+        except DecisionVectorRecoveryError as exc:
+            raise reasoned_error(str(exc), reason="decision_vectors_unsettled") from exc
         provider_block = _provider_block(
             provider,
             embedder_name,
@@ -858,9 +901,7 @@ def upgrade_to_full(
             _mark_transition(
                 repo_path,
                 cfg,
-                status="resumable"
-                if isinstance(exc, (KeyboardInterrupt, SystemExit))
-                else "failed",
+                status="resumable" if isinstance(exc, KeyboardInterrupt | SystemExit) else "failed",
                 retryable=True,
                 error=type(exc).__name__,
             )
@@ -869,14 +910,16 @@ def upgrade_to_full(
         _finish_upgrade_state(
             state,
             cfg,
-            head=head,
             config=config,
             commit_limit=commit_limit,
             total_pages=total_pages,
             outcome=outcome,
             provider_block=provider_block,
         )
-        save_state(repo_path, state, full_index=True)
+        # Without a failed page, a repo with no model page is one that has none to write.
+        nothing_written = bool(outcome.get("stub_fallbacks")) and run_async(no_model_page(repo_path))
+        if nothing_written:
+            withdraw_model_claim(state, cfg)
         if embedder_name and embedder_name != cfg.get("embedder"):
             from repowise.cli.helpers import save_config_partial
 
@@ -884,21 +927,63 @@ def upgrade_to_full(
             # passing `embedder` alone does not.
             save_config_partial(repo_path, embedder=embedder_name, embedding_model=None)
 
+        _stamp_upgrade_inputs(repo_path, state)
+        # The graph is rehydrated, not re-read: an extractor change stays owed.
+        save_state(repo_path, state, full_index=True, read_every_file=False)
+
         _report_upgrade(time.monotonic() - start, generated_pages, outcome, keyless=keyless)
+        if nothing_written:
+            raise reasoned_error(
+                "The model wrote no page: every one it was asked for failed.",
+                reason="all_pages_failed",
+            )
     finally:
         release_update_lock(repo_path)
 
 
+def unused_model_note(
+    provider_name: str | None, model: str | None, repo_path: Path, *, yes: bool
+) -> str | None:
+    """What to say when a run that cannot ask finds a key nobody chose, else ``None``."""
+    from repowise.cli.cost_gate import _is_noninteractive_stream
+
+    if not (yes or _is_noninteractive_stream()):
+        return None
+    found = unchosen_provider(repo_path, provider_name, model)
+    return None if found is None else unused_key_note(found, repo_path, FAST_TO_FULL_COMMAND)
+
+
+def written_by_a_model_error(note: str) -> click.ClickException:
+    """The refusal to touch a model's documentation without a chosen model."""
+    return reasoned_error(
+        f"This repo's documentation was written by a model. {note}",
+        reason="no_provider_configured",
+    )
+
+
 def _resolve_upgrade_provider(
-    provider_name: str | None, model: str | None, repo_path: Path, state: dict[str, Any]
+    provider_name: str | None,
+    model: str | None,
+    repo_path: Path,
+    state: dict[str, Any],
+    *,
+    yes: bool = False,
 ) -> Any | None:
     """The model to write with, or None to build the documentation from code.
 
     None only when nothing names a model and none is configured anywhere. A repo
     whose documentation a model wrote keeps the error instead: building from
-    code would replace that writing.
+    code would replace that writing. A run that cannot ask leaves a key it only
+    found alone, as ``init`` does.
     """
     from repowise.core.docs_mode import resolve_docs_mode
+
+    note = unused_model_note(provider_name, model, repo_path, yes=yes)
+    if note is not None:
+        if resolve_docs_mode(state) == "llm":
+            raise written_by_a_model_error(note)
+        console.print(note, soft_wrap=True)
+        return None
 
     try:
         return resolve_provider(provider_name, model, repo_path=repo_path)
@@ -954,7 +1039,9 @@ def _template_provider() -> Any:
     return TemplateProvider()
 
 
-def _upgrade_embedder_name(cfg: dict[str, Any]) -> str | None:
+def _upgrade_embedder_name(
+    cfg: dict[str, Any], repo_path: Path | None = None, provider: str | None = None
+) -> str | None:
     """The embedder to write with: re-resolved when the index recorded the mock.
 
     Index-only promises no spend, so it records the mock embedder. The user is
@@ -963,16 +1050,18 @@ def _upgrade_embedder_name(cfg: dict[str, Any]) -> str | None:
     """
     from repowise.cli.providers import model_run_embedder
 
-    embedder_name, stated, _replaced = model_run_embedder(cfg.get("embedder"))
+    embedder_name, stated, _replaced = model_run_embedder(
+        cfg.get("embedder"), repo_path=repo_path, provider=provider
+    )
     console.print(f"Embedder: [cyan]{stated}[/cyan].")
     return embedder_name
 
 
-def _keyless_embedder_name(cfg: dict[str, Any]) -> str:
+def _keyless_embedder_name(cfg: dict[str, Any], repo_path: Path | None = None) -> str:
     """The embedder a keyless upgrade uses: the one the user chose, else the free mock."""
     from repowise.cli.providers import keyless_run_embedder
 
-    embedder_name, stated = keyless_run_embedder(cfg.get("embedder"))
+    embedder_name, stated = keyless_run_embedder(cfg.get("embedder"), repo_path=repo_path)
     console.print(f"Embedder: [cyan]{stated}[/cyan].")
     return embedder_name
 
@@ -980,12 +1069,13 @@ def _keyless_embedder_name(cfg: dict[str, Any]) -> str:
 def _report_upgrade(
     elapsed: float, generated_pages: list[Any], outcome: dict[str, Any], *, keyless: bool = False
 ) -> None:
+    failed = outcome.get("stub_fallbacks", 0)
     how = "built from code" if keyless else "written"
     console.print(
         f"[bold green]Upgrade complete[/bold green] in {elapsed:.1f} s: "
-        f"{len(generated_pages)} documentation pages {how}, full git history."
+        f"{len(generated_pages) - failed} documentation pages {how}, full git history."
     )
-    _report_placeholders(outcome.get("stub_fallbacks", 0), outcome.get("stub_reasons", []))
+    _report_placeholders(failed, outcome.get("stub_reasons", []))
     if outcome["search"]["semantic"] != "available":
         console.print(
             "[yellow]Semantic search is off.[/yellow] Run "

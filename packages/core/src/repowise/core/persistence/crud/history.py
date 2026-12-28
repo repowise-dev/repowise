@@ -7,7 +7,7 @@ listing never issues a query per row.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -22,6 +22,7 @@ from ..models import (
     GitCommitHealthDelta,
     GitCommitHealthFinding,
     GitMetadata,
+    HealthFileMetric,
     HealthSnapshot,
     RefactoringPayoff,
     RefactoringSuggestion,
@@ -41,14 +42,13 @@ class CommitFilter:
     :data:`repowise.core.analysis.history.DELTA_FILTERS`; it keeps only scanned
     commits. *touches_hotspot* keeps commits that touched a hotspot file.
     *authorship* and *kind* are the feed's attribution and review-priority
-    filters; *high_cut* is the repo's high-band boundary that *kind* ``high``
-    compares against. *stamp* is the current analyzer's; *delta* reads only
-    rows written under it.
+    filters; *high_shas* are the commits *kind* ``high`` keeps. *stamp* is the
+    current analyzer's; *delta* reads only rows written under it.
     """
 
     authorship: str | None = None
     kind: str | None = None
-    high_cut: float | None = None
+    high_shas: frozenset[str] | None = None
     author: str | None = None
     area: str | None = None
     since: datetime | None = None
@@ -74,19 +74,22 @@ def _commit_authorship_clause(authorship: str | None):
     return None
 
 
-def _commit_kind_clause(kind: str | None, high_cut: float | None):
+def _commit_kind_clause(kind: str | None, high_shas: frozenset[str] | None):
     """Optional predicate for the review-priority band or bug-fix commits.
 
-    ``high`` compares against the repo's own moderate/high boundary on the
-    score axis, which is where the tercile actually falls; deriving it per row
-    would mean ranking every commit before paging any of them.
+    ``high`` keeps *high_shas*, the commits whose rank among the commits before
+    them is in the top tercile. A rank is per commit, not a cut on the score
+    axis, so the caller ranks the history first. ``None`` leaves the filter
+    off; an empty set keeps nothing.
     """
     if kind == "fixes":
         return GitCommit.is_fix.is_(True)
     if kind == "high":
-        if high_cut is None:
+        if high_shas is None:
             return None
-        return GitCommit.change_risk_score >= high_cut
+        # One bound parameter per sha, about a third of the stored rows; the
+        # drivers' parameter limits (32k+) hold up to a commit_limit near 90k.
+        return GitCommit.sha.in_(sorted(high_shas))
     return None
 
 
@@ -173,7 +176,7 @@ def commit_filter_clauses(where: CommitFilter | None) -> list[Any]:
         return []
     optional = [
         _commit_authorship_clause(where.authorship),
-        _commit_kind_clause(where.kind, where.high_cut),
+        _commit_kind_clause(where.kind, where.high_shas),
         author_clause(GitCommit.author_name, GitCommit.author_email, where.author)
         if where.author
         else None,
@@ -313,6 +316,37 @@ async def get_hotspot_paths(session: AsyncSession, repository_id: str) -> set[st
         )
     )
     return set(rows.scalars())
+
+
+def pick_hotspot(
+    hotspots: Iterable[tuple[str, int | None, str | None]],
+) -> tuple[str, int] | None:
+    """The production file with the most commits among ``(path, commits, stored origin)`` rows."""
+    from ...code_origin import path_origin
+
+    production = [
+        (path, int(commits or 0))
+        for path, commits, origin in hotspots
+        if (origin or path_origin(path)) == "production"
+    ]
+    return min(production, key=lambda hit: (-hit[1], hit[0])) if production else None
+
+
+async def busiest_hotspot(session: AsyncSession, repository_id: str) -> str | None:
+    """The stored hotspot :func:`pick_hotspot` picks; ``None`` without one."""
+    rows = await session.execute(
+        select(GitMetadata.file_path, GitMetadata.commit_count_total, HealthFileMetric.code_origin)
+        .outerjoin(
+            HealthFileMetric,
+            and_(
+                HealthFileMetric.repository_id == GitMetadata.repository_id,
+                HealthFileMetric.file_path == GitMetadata.file_path,
+            ),
+        )
+        .where(GitMetadata.repository_id == repository_id, GitMetadata.is_hotspot.is_(True))
+    )
+    found = pick_hotspot(rows.tuples())
+    return found[0] if found else None
 
 
 async def get_resolving_commits(

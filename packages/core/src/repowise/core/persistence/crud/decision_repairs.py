@@ -5,11 +5,12 @@ from __future__ import annotations
 from typing import Any
 
 import structlog
-from sqlalchemy import delete, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.decisions.provenance import SOURCE_RANK, rank_for_source
 
+from ..batches import chunked
 from ..models import (
     DecisionEdge,
     DecisionEvidence,
@@ -17,8 +18,43 @@ from ..models import (
     DecisionRecord,
     _now_utc,
 )
+from ._shared import _batch_delete_in
 from .authority import accepted_predicate
 from .decision_evidence import _rederive_headline, list_decision_evidence
+
+#: ``session.info`` key holding the ids of decision records this session deleted.
+_DELETED_DECISIONS_KEY = "repowise_deleted_decision_ids"
+
+
+def note_deleted_decisions(session: AsyncSession, ids: Any) -> None:
+    """Record that *ids* left ``decision_records`` in this session.
+
+    Every writer that deletes, folds or re-keys a record calls this, and the
+    run that owns the session drops the matching ``decision:<id>`` vectors
+    once it holds the vector store (:func:`take_deleted_decision_vector_ids`).
+    Without it the vector outlives the record, and doctor counts it orphaned.
+    """
+    session.info.setdefault(_DELETED_DECISIONS_KEY, set()).update(ids)
+
+
+async def take_deleted_decision_vector_ids(session: AsyncSession) -> set[str]:
+    """The vector ids of records this session deleted and nothing re-created.
+
+    Consumes the ids noted so far. A record deleted and then written again
+    under the same id (a purge followed by a re-mine) keeps its vector.
+    """
+    from repowise.core.analysis.decisions.semantic_match import DECISION_VECTOR_PREFIX
+
+    noted = session.info.pop(_DELETED_DECISIONS_KEY, set())
+    if not noted:
+        return set()
+    alive: set[str] = set()
+    for chunk in chunked(sorted(noted)):
+        result = await session.execute(
+            select(DecisionRecord.id).where(DecisionRecord.id.in_(chunk))
+        )
+        alive.update(result.scalars().all())
+    return {f"{DECISION_VECTOR_PREFIX}{i}" for i in noted - alive}
 
 
 def _stale_rank_filter() -> Any:
@@ -299,15 +335,11 @@ async def _delete_decisions(session: AsyncSession, ids: list[str]) -> None:
     Child rows are deleted explicitly rather than trusting the FK cascade,
     which on SQLite depends on the ``foreign_keys`` pragma.
     """
-    await session.execute(delete(DecisionEvidence).where(DecisionEvidence.decision_id.in_(ids)))
-    await session.execute(
-        delete(DecisionEdge).where(
-            or_(
-                DecisionEdge.src_decision_id.in_(ids),
-                DecisionEdge.dst_decision_id.in_(ids),
-            )
-        )
-    )
-    await session.execute(delete(DecisionNodeLink).where(DecisionNodeLink.decision_id.in_(ids)))
-    await session.execute(delete(DecisionRecord).where(DecisionRecord.id.in_(ids)))
-    await session.flush()
+    await _batch_delete_in(session, DecisionEvidence, DecisionEvidence.decision_id, ids)
+    # An edge goes when either end is deleted. Two passes keep one bound list
+    # per statement.
+    await _batch_delete_in(session, DecisionEdge, DecisionEdge.src_decision_id, ids)
+    await _batch_delete_in(session, DecisionEdge, DecisionEdge.dst_decision_id, ids)
+    await _batch_delete_in(session, DecisionNodeLink, DecisionNodeLink.decision_id, ids)
+    await _batch_delete_in(session, DecisionRecord, DecisionRecord.id, ids)
+    note_deleted_decisions(session, ids)

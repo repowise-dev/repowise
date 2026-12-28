@@ -1,43 +1,29 @@
-"""What a Python call returns, read off its return annotation."""
+"""The type engine of the repo's Python files."""
 
 from __future__ import annotations
 
-from ..decorator_names import is_property_accessor, is_property_getter
-from ..models import Symbol
-from ..return_types import declared_return_type
+from collections.abc import Iterator
+
+from ..parser.flow import library_modules
+from ..type_engine.engine import TypeEngine
+from ..type_engine.languages.python.frontend import python_engine
+from ..type_engine.languages.python.modules import PythonImport
 
 
-class PythonReturnTypes:
-    """Python return-annotation typing."""
+class PythonTypes:
+    """The type engine of the repo's Python files."""
 
-    def _python_call_returns(self, symbol: Symbol, path: str, awaited: bool) -> str | None:
-        """``_returned_type_id`` for a Python function.
+    def _python_engine(self) -> TypeEngine:
+        """The engine that answers every Python call (``_LanguageCallStrategies.engine``)."""
+        files = {
+            path: parsed.flow
+            for path, parsed in self._parsed_files.items()  # type: ignore[attr-defined]
+            if parsed.file_info.language == "python" and parsed.flow is not None
+        }
+        library = {f"~{name}": header for name, header in library_modules("python").items()}
+        return python_engine(library, files, self._python_imports)
 
-        A property or an unawaited coroutine types nothing.
-        """
-        if is_property_accessor(symbol.decorators) or (symbol.is_async and not awaited):
-            return None
-        return self._python_returned_class(symbol, path)
-
-    def _python_returned_class(self, symbol: Symbol, path: str) -> str | None:
-        """The class id *symbol*'s return annotation names, read in *path*.
-
-        One bare class name, quoted or not: ``Optional[T]``, ``T | None`` and
-        a qualified name type nothing.
-        """
-        raw = declared_return_type(symbol.signature or "")
-        written = raw.strip("\"' ") if raw else ""
-        found = self._class_named(path, written) if written.isidentifier() else None
-        return None if found is None else found[1]
-
-    def _property_type_id(self, class_file: str, class_id: str, name: str) -> str | None:
-        """The class a Python ``@property`` getter *class_id* declares returns.
-
-        The getter, not its setter, which shares the id and returns nothing.
-        """
-        sym_id = self._declares(class_id, name)
-        parsed = self._parsed_files.get(class_file)
-        for symbol in parsed.symbols if parsed is not None and sym_id is not None else ():
-            if symbol.id == sym_id and is_property_getter(symbol.decorators):
-                return self._python_returned_class(symbol, class_file)
-        return None
+    def _python_imports(self, path: str) -> Iterator[PythonImport]:
+        for held in self._parsed_files[path].imports:  # type: ignore[attr-defined]
+            names = tuple((b.exported_name, b.source_file) for b in held.bindings if b.local_name != "*")
+            yield held.module_path, held.resolved_file, names

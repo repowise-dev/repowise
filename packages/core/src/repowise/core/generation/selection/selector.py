@@ -9,7 +9,7 @@ emitted.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -19,6 +19,8 @@ from repowise.core.ingestion.languages.registry import REGISTRY as _LANG_REGISTR
 from repowise.core.ingestion.package_roots import package_manifest_names, package_roots_from_paths
 from repowise.core.ingestion.symbol_use import NO_SYMBOL_USE, SymbolUse
 
+from ..api_contract_detector import detect_code_api_contracts
+from ..api_routes import pages_with_moved_routes
 from ..concept_tree.grouping import ConceptGroup, group_files
 from ..concept_tree.naming import (
     _humanise,
@@ -28,14 +30,13 @@ from ..concept_tree.naming import (
     deterministic_title,
     disambiguate_titles,
 )
-from ..models import compute_page_id, member_structural_key, scc_page_slug
+from ..models import compute_page_id, member_structural_key
 from ..page_generator.helpers import _is_infra_file
 from .scoring import (
     is_test_spec,
     score_api_contract,
     score_file,
     score_infra,
-    score_scc,
     score_symbol,
 )
 
@@ -133,10 +134,13 @@ class Selection:
     symbol_spotlights: list[tuple[str, str]] = field(
         default_factory=list
     )  # (file_path, symbol_name)
+    # The id of the symbol that won each spotlight. A file can declare one name
+    # twice (a method and a module-level function), and the page id only keys
+    # the pair, so this is what tells the generator which of them was ranked.
+    spotlight_symbol_ids: dict[tuple[str, str], str] = field(default_factory=dict)
     module_groups: list[ModuleGroup] = field(default_factory=list)
     api_contract_paths: list[str] = field(default_factory=list)
     infra_paths: list[str] = field(default_factory=list)
-    scc_groups: list[tuple[str, list[str]]] = field(default_factory=list)  # (scc_id, files)
     emit_repo_overview: bool = True
     # The concept partition behind ``module_groups``, one entry per group, plus
     # the layer names the grouper steered by. Carried so a caller holding a
@@ -163,7 +167,6 @@ class Selection:
             "api_contract": len(self.api_contract_paths),
             "symbol_spotlight": len(self.symbol_spotlights),
             "file_page": len(self.file_page_paths),
-            "scc_page": len(self.scc_groups),
             "module_page": len(self.module_groups),
             "repo_overview": int(self.emit_repo_overview),
             "infra_page": len(self.infra_paths),
@@ -189,7 +192,6 @@ class SelectionInputs:
     betweenness: dict[str, float]
     community: dict[str, int]
     community_info: dict[int, Any] | None  # cid → CommunityInfo (label, cohesion)
-    sccs: list[Any]
     git_meta_map: dict[str, dict] | None
     config: Any  # GenerationConfig — duck-typed to avoid the import cycle
     kg_file_scores: dict[str, float] | None = None
@@ -280,6 +282,26 @@ def count_documentable_files(parsed_files: list[Any]) -> int:
     to do before generation starts, in the same terms the policy uses.
     """
     return sum(1 for p in parsed_files if _is_code_file(p) and _passes_importance_floor(p))
+
+
+def count_eligible_file_pages(
+    parsed_files: list[Any],
+    git_meta_map: dict[str, dict[str, Any]] | None = None,
+) -> int:
+    """How many files clear every per-file gate of file-page selection.
+
+    Matches the ``len(scored)`` count that :func:`select_pages` computes and
+    caps against, including the ``score_file > 0.0`` floor.
+    """
+    git = git_meta_map or {}
+    return sum(
+        1
+        for p in parsed_files
+        if file_page_eligible(
+            p,
+            is_hotspot=bool(git.get(p.file_info.path, {}).get("is_hotspot", False)),
+        )
+    )
 
 
 def file_page_eligible(parsed: Any, *, is_hotspot: bool) -> bool:
@@ -442,10 +464,11 @@ def _build_file_candidates(
 
 def _build_symbol_candidates(
     inputs: SelectionInputs,
-) -> list[tuple[float, tuple[str, str]]]:
-    """Return ``[(score, (file_path, symbol_name)), ...]`` descending."""
-    ranked, keep = rank_symbol_candidates(inputs)
-    return ranked[:keep]
+) -> tuple[list[tuple[float, tuple[str, str]]], dict[tuple[str, str], str]]:
+    """Return ``[(score, (file_path, symbol_name)), ...]`` descending, and each one's symbol id."""
+    ranked, keep, winners = _rank_symbol_candidates(inputs)
+    kept = ranked[:keep]
+    return kept, {target: winners[target] for _, target in kept}
 
 
 # The most spotlights one file keeps. A file whose every symbol is heavily used
@@ -510,17 +533,31 @@ def rank_symbol_candidates(
     page already renders, so the bucket is the strongest
     ``top_symbol_percentile`` of the symbols that clear the floors.
     """
+    ranked, keep, _winners = _rank_symbol_candidates(inputs)
+    return ranked, keep
+
+
+def _rank_symbol_candidates(
+    inputs: SelectionInputs,
+) -> tuple[list[tuple[float, tuple[str, str]]], int, dict[tuple[str, str], str]]:
+    """:func:`rank_symbol_candidates`, plus the id of the symbol behind each target."""
     max_pr = max(inputs.pagerank.values(), default=0.0)
     uses = inputs.symbol_uses or {}
     test_paths = {p.file_info.path for p in inputs.parsed_files if p.file_info.is_test}
-    scored: list[tuple[float, tuple[str, str]]] = []
+    scored_ids: list[tuple[float, tuple[str, str], str]] = []
     for p in inputs.parsed_files:
         file_pr = inputs.pagerank.get(p.file_info.path, 0.0)
         for sym in p.symbols:
             s = score_symbol(sym, uses.get(sym.id, NO_SYMBOL_USE), file_pr, max_pr)
             if s > 0.0:
-                scored.append((s, (p.file_info.path, sym.name)))
-    scored.sort(key=lambda x: (-x[0], x[1]))
+                scored_ids.append((s, (p.file_info.path, sym.name), sym.id))
+    # The sort is stable and its key leaves the id out, so the order is the
+    # one ranking on the pair alone gives.
+    scored_ids.sort(key=lambda x: (-x[0], x[1]))
+    winners: dict[tuple[str, str], str] = {}
+    for _score, target, sym_id in scored_ids:
+        winners.setdefault(target, sym_id)
+    scored = [(s, target) for s, target, _sym_id in scored_ids]
     eligible = _first_per_target(scored)
     # Fallback tracks GenerationConfig.top_symbol_percentile; a config object
     # predating the field must not silently select a wider slice than the
@@ -530,7 +567,7 @@ def rank_symbol_candidates(
     # Sized before tests and the per-file cap leave the pool, so production
     # never loses a slot it had; those only hand theirs to the next symbol.
     ranked = _capped_per_file([c for c in eligible if c[1][0] not in test_paths])
-    return ranked, keep
+    return ranked, keep, winners
 
 
 def _layer_map_from_kg(
@@ -558,18 +595,18 @@ def _layer_map_from_kg(
     return layer_of_file, labels
 
 
-def _doc_app_roots(parsed_files: list[Any]) -> frozenset[str]:
+def _doc_app_roots(paths: Iterable[str]) -> frozenset[str]:
     """Top-level doc directories that hold their own package manifest.
 
     A ``docs/package.json`` makes ``docs/`` a separately built app (a docs
     site), which is part of the subject. Read from the parsed file list, so a
-    manifest the traverser drops (``go.mod``, ``Gemfile``) is not seen here;
+    manifest the traverser drops (``go.mod``, ``pom.xml``) is not seen here;
     a docs app is in practice an npm or Python package.
     """
     names = package_manifest_names()
     roots: set[str] = set()
-    for p in parsed_files:
-        head, sep, rest = p.file_info.path.partition("/")
+    for path in paths:
+        head, sep, rest = path.partition("/")
         if sep and rest in names and head.lower() in _DOC_ROOT_DIRS:
             roots.add(head.lower())
     return frozenset(roots)
@@ -595,6 +632,27 @@ def _is_support_file(path: str, doc_app_roots: frozenset[str]) -> bool:
     """
     head = path.split("/", 1)[0].lower()
     return head in _SUPPORT_ROOT_DIRS and head not in doc_app_roots
+
+
+def without_support_files(code_files: list[str], all_files: Iterable[str]) -> list[str]:
+    """*code_files* that are the subject of a repository holding *all_files*.
+
+    All of them where the production code is entirely under a support root.
+    Documenting the docs is a bad wiki; having no wiki at all is a worse one, so
+    the floor yields rather than emptying the tree.
+    """
+    doc_apps = _doc_app_roots(all_files)
+    files = [p for p in code_files if not _is_support_file(p, doc_apps)]
+    if code_files and not files:
+        log.info("page_selection.support_floor_skipped", files=len(code_files))
+        return code_files
+    if len(files) != len(code_files):
+        log.info(
+            "page_selection.support_floor",
+            excluded=len(code_files) - len(files),
+            kept=len(files),
+        )
+    return files
 
 
 def _build_module_groups(inputs: SelectionInputs) -> ConceptCandidates:
@@ -623,21 +681,7 @@ def _build_module_groups(inputs: SelectionInputs) -> ConceptCandidates:
         for p in inputs.parsed_files
         if _is_code_file(p) and not getattr(p.file_info, "is_test", False)
     ]
-    doc_apps = _doc_app_roots(inputs.parsed_files)
-    files = [p for p in production if not _is_support_file(p, doc_apps)]
-    if not files:
-        # A repository whose production code is entirely under one of those
-        # roots. Documenting the docs is a bad wiki; having no wiki at all is
-        # a worse one, so the floor yields rather than emptying the tree.
-        if production:
-            log.info("page_selection.support_floor_skipped", files=len(production))
-        files = production
-    elif len(files) != len(production):
-        log.info(
-            "page_selection.support_floor",
-            excluded=len(production) - len(files),
-            kept=len(files),
-        )
+    files = without_support_files(production, [p.file_info.path for p in inputs.parsed_files])
     if not files:
         return ConceptCandidates()
 
@@ -907,22 +951,6 @@ def _build_infra_candidates(parsed_files: Iterable[Any]) -> list[tuple[float, st
     return scored
 
 
-def _build_scc_candidates(
-    sccs: Iterable[Any],
-) -> list[tuple[float, tuple[str, list[str]]]]:
-    scored: list[tuple[float, tuple[str, list[str]]]] = []
-    for scc in sccs:
-        files = sorted(scc)
-        s = score_scc(cycle_size=len(files))
-        if s <= 0.0:
-            continue
-        scored.append((s, (scc_page_slug(files), files)))
-    # Tie-break on the slug: score alone leaves equal-sized cycles in list
-    # order, and the page-id set must not depend on how they got there.
-    scored.sort(key=lambda x: (-x[0], x[1][0]))
-    return scored
-
-
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -946,18 +974,22 @@ def select_pages(inputs: SelectionInputs) -> Selection:
 
     Deterministic given identical inputs. Safe to call from both the generator
     and the cost estimator.
+
+    Route detection runs first (it is idempotent), so every caller gets the
+    same api_contract and file_page split, including init, generate and
+    restyle, which do not run the pipeline's generation phase.
     """
+    detect_code_api_contracts(inputs.parsed_files)
     scored_files = _score_code_files(inputs)
     files, eligible_file_pages, effective_file_page_cap = _build_file_candidates(
         inputs, scored=scored_files
     )
 
-    symbols = _build_symbol_candidates(inputs)
+    symbols, spotlight_ids = _build_symbol_candidates(inputs)
     concepts = _build_module_groups(inputs)
     modules = concepts.scored
     apis = _build_api_candidates(inputs.parsed_files)
     infras = _build_infra_candidates(inputs.parsed_files)
-    sccs = _build_scc_candidates(inputs.sccs)
 
     selected_paths = [p for _, p in files]
     # Folder-specific documentation floors (issue #633). Each rule promises
@@ -975,12 +1007,12 @@ def select_pages(inputs: SelectionInputs) -> Selection:
     sel = Selection(
         file_page_paths=selected_paths,
         symbol_spotlights=[t for _, t in symbols],
+        spotlight_symbol_ids=spotlight_ids,
         module_groups=[m for _, m in modules],
         concept_groups=list(concepts.groups),
         layer_labels=dict(concepts.layer_labels),
         api_contract_paths=[p for _, p in apis],
         infra_paths=[p for _, p in infras],
-        scc_groups=[g for _, g in sccs],
         emit_repo_overview=True,
         eligible_file_pages=eligible_file_pages,
         effective_file_page_cap=effective_file_page_cap,
@@ -998,8 +1030,6 @@ def selected_file_keyed_paths(parsed_files: Iterable[Any]) -> dict[str, set[str]
     detection runs first (it is idempotent): a run that skipped generation never
     flagged its route files, and judging them unflagged would retire their pages.
     """
-    from ..api_contract_detector import detect_code_api_contracts
-
     parsed = list(parsed_files)
     detect_code_api_contracts(parsed)
     return {
@@ -1008,44 +1038,28 @@ def selected_file_keyed_paths(parsed_files: Iterable[Any]) -> dict[str, set[str]
     }
 
 
-def graph_cycles(graph_builder: Any) -> list[Any] | None:
-    """The graph's strongly connected components, or ``None`` when there is no
-    graph to ask: a released graph cannot say a cycle is gone."""
-    if graph_builder is None:
-        return None
-    try:
-        return list(graph_builder.strongly_connected_components())
-    except Exception:
-        return None
-
-
-def selected_cycle_page_ids(sccs: Iterable[Any]) -> set[str]:
-    """Page ids of the cycles :func:`select_pages` gives a page."""
-    return {compute_page_id("scc_page", slug) for _, (slug, _) in _build_scc_candidates(sccs)}
-
-
 def structure_ids_for_incremental_run(
     parsed_files: Iterable[Any],
-    graph_builder: Any,
-    existing_ids: Iterable[str],
+    prior_pages: Mapping[str, Any],
     rendered_paths: Iterable[str],
+    graph_builder: Any = None,
 ) -> set[str]:
     """Structure-only page ids an incremental run renders by id.
 
     Its file-scoped pass renders the changed files' pages (*rendered_paths*,
-    API contracts included) and stops below the levels that hold cycles and
-    infrastructure. So a selected cycle, API contract or infra page the store
-    lacks is rendered by id, as is the infra page of a file that changed:
-    otherwise a new cycle never gets a page and an edited Dockerfile's page
-    never moves.
+    API contracts included) and stops below the level that holds infrastructure.
+    So a selected API contract or infra page the store lacks is rendered by id,
+    as is the infra page of a file that changed: otherwise an edited
+    Dockerfile's page never moves. So is an API contract page whose routes
+    moved in another file, a router's prefix say.
     """
     rendered = set(rendered_paths)
     selected = selected_file_keyed_paths(parsed_files)
-    wanted = selected_cycle_page_ids(graph_cycles(graph_builder) or [])
-    wanted |= {compute_page_id("api_contract", p) for p in selected["api_contract"] - rendered}
+    wanted = {compute_page_id("api_contract", p) for p in selected["api_contract"] - rendered}
     wanted |= {compute_page_id("infra_page", p) for p in selected["infra_page"]}
     changed_infra = {compute_page_id("infra_page", p) for p in selected["infra_page"] & rendered}
-    return (wanted - set(existing_ids)) | changed_infra
+    moved = pages_with_moved_routes(graph_builder, selected["api_contract"] - rendered, prior_pages)
+    return (wanted - set(prior_pages)) | changed_infra | moved
 
 
 def _folder_rules(inputs: SelectionInputs) -> tuple[tuple[str, float], ...]:

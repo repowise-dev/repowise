@@ -39,6 +39,7 @@ from repowise.core.analysis.health.perf.serving import (
     unresolved_detail,
 )
 from repowise.core.analysis.health.refactoring.serving import evidence_block
+from repowise.core.analysis.health.rows import json_field
 from repowise.core.persistence.crud import (
     gated_performance_counts,
     get_performance_opportunity,
@@ -49,6 +50,10 @@ from repowise.core.persistence.crud import (
     list_performance_opportunities,
     performance_area_counts,
     performance_facet_counts,
+)
+from repowise.core.persistence.crud.analysis.performance import (
+    MeasuredHotspotCounts,
+    measured_hotspot_counts,
 )
 from repowise.core.persistence.crud.analysis.queue_counts import any_unjudged, unit_counts
 
@@ -69,7 +74,9 @@ class PerformancePage:
     #: Open opportunities a language gate held back, ``{language: {count, ...}}``.
     gated: dict[str, dict] = field(default_factory=dict)
     #: Causes per dashboard scope (``now``, ``production``, ``all``) before the
-    #: narrowing filters. Only with scoped facets.
+    #: narrowing filters, and ``investigate``: the measured hotspots with no
+    #: next step the queue holds, stored ``investigate`` and so not in ``now``
+    #: (only when some are). Only with scoped facets.
     scopes: dict[str, int] = field(default_factory=dict)
     #: The query's causes by area (``serving.area_facet``). Only with scoped facets.
     areas: dict[str, Any] = field(default_factory=dict)
@@ -79,7 +86,9 @@ class PerformanceHealthService:
     """Query, page, detail, facets, plan linkage, and recovery, in one place.
 
     Lists, counts, facets and the headline leave out what a language gate holds
-    back unless ``include_unverified``; a lookup by id never does.
+    back unless ``include_unverified``; a lookup by id never does. They leave
+    out the measured hotspots with no next step to lead with unless
+    ``include_measured_hotspots`` (the agent surface: ``crud.agent_hidden``).
     """
 
     def __init__(
@@ -89,11 +98,13 @@ class PerformanceHealthService:
         repository: str,
         *,
         include_unverified: bool = False,
+        include_measured_hotspots: bool = True,
     ) -> None:
         self._session = session
         self._repository_id = repository_id
         self._repository = repository
         self._include_unverified = include_unverified
+        self._include_measured_hotspots = include_measured_hotspots
 
     # -- collection --------------------------------------------------------
 
@@ -136,9 +147,13 @@ class PerformanceHealthService:
             limit=query.limit,
             offset=query.offset,
             include_unverified=self._include_unverified,
+            include_measured_hotspots=self._include_measured_hotspots,
         )
         links = await self._plan_links(rows)
         evidence = await self._evidence_for(rows, evidence_per_item)
+        # A person's list carries what runtime evidence says per row; the agent
+        # surface does not.
+        workloads = await self._evidence_workloads() if row_decisions else None
         items = [
             {
                 **serialize(
@@ -146,6 +161,7 @@ class PerformanceHealthService:
                     links[row.opportunity_id],
                     summary=query.view == "summary",
                     decisions=row_decisions,
+                    workloads=workloads,
                 ),
                 "rank_position": served_position(query, index, row.rank_position),
                 **(
@@ -185,6 +201,7 @@ class PerformanceHealthService:
                     shown=len(items),
                     file_paths=query.file_paths,
                     include_unverified=self._include_unverified,
+                    include_measured_hotspots=self._include_measured_hotspots,
                 )
             ).as_dict(),
             gated=await self.gated(),
@@ -232,12 +249,14 @@ class PerformanceHealthService:
             file_paths=query.file_paths,
             area_prefix=filters["area_prefix"],
             include_unverified=self._include_unverified,
+            include_measured_hotspots=self._include_measured_hotspots,
             scoped=True,
         )
         by_file = await performance_area_counts(
             self._session,
             self._repository_id,
             include_unverified=self._include_unverified,
+            include_measured_hotspots=self._include_measured_hotspots,
             **filters,
         )
         # The scope sizes describe the whole repository, so an opened area
@@ -250,13 +269,29 @@ class PerformanceHealthService:
                 self._repository_id,
                 file_paths=query.file_paths,
                 include_unverified=self._include_unverified,
+                include_measured_hotspots=self._include_measured_hotspots,
                 scoped=True,
             )
         )
         queue_judged = not await any_unjudged(self._session, self._repository_id, "causes")
+        scopes = scope_counts(whole, judged=queue_judged)
+        if self._include_measured_hotspots:
+            # The measured hotspots with no next step the queue holds: stored
+            # ``investigate``, so out of ``now``, and counted apart as the
+            # headline counts them (``crud.performance_headline``).
+            counts = await measured_hotspot_counts(
+                self._session,
+                self._repository_id,
+                include_unverified=self._include_unverified,
+                file_paths=query.file_paths,
+            )
+            # One stored before the state moved is still queued: counted once.
+            scopes["now"] -= counts.queued
+            if counts.investigate > 0:
+                scopes["investigate"] = counts.investigate
         return (
             fold_scoped_facets(grouped, query, judged=judged),
-            scope_counts(whole, judged=queue_judged),
+            scopes,
             area_facet(by_file, base=query.area, depth=area_depth),
         )
 
@@ -267,8 +302,17 @@ class PerformanceHealthService:
             self._repository_id,
             file_paths=query.file_paths,
             include_unverified=self._include_unverified,
+            include_measured_hotspots=self._include_measured_hotspots,
         )
         return fold_facets(grouped, query)
+
+    async def _evidence_workloads(self) -> list[str]:
+        """The leading workloads the stored causes were judged against, read
+        off the stored rollup by primary key; empty with no runtime evidence."""
+        row = await get_performance_summary(self._session, self._repository_id)
+        payload = json_field(row, "summary_json", {}) if row is not None else {}
+        workloads = payload.get("evidence_workloads") if isinstance(payload, dict) else None
+        return list(workloads) if isinstance(workloads, list) else []
 
     # -- headline ----------------------------------------------------------
 
@@ -288,14 +332,26 @@ class PerformanceHealthService:
         base = summary_payload(await get_performance_summary(self._session, self._repository_id))
         if base["status"] == "unavailable":
             return base
+        hidden = 0
+        if not self._include_measured_hotspots:
+            counts = await measured_hotspot_counts(
+                self._session, self._repository_id, include_unverified=self._include_unverified
+            )
+            hidden = counts.open
+            base["total"] -= hidden
+            if "default_queue" in base:
+                base["default_queue"] = _without_hidden(base["default_queue"], counts)
         base["repository_total"] = base["total"]
         gated = await self.gated()
-        if contexts is None and not gated:
+        if contexts is None and not gated and not hidden:
             return base
         # The stored rollup counts gated rows too, so with any held back the
         # headline is recounted from the same gated facet aggregate.
         grouped = await performance_facet_counts(
-            self._session, self._repository_id, include_unverified=self._include_unverified
+            self._session,
+            self._repository_id,
+            include_unverified=self._include_unverified,
+            include_measured_hotspots=self._include_measured_hotspots,
         )
         if contexts is None:
             contexts = frozenset(group[0] for group in grouped)
@@ -361,6 +417,20 @@ class PerformanceHealthService:
             total=total,
         )
         return [evidence_payload(row) for row in rows], total
+
+
+def _without_hidden(queue: dict[str, Any], counts: MeasuredHotspotCounts) -> dict[str, Any]:
+    """The stored default queue's counts without the measured hotspots an
+    agent surface leaves out: one queued (stored before the state moved)
+    leaves the total, one stored ``investigate`` leaves ``no_strategy``.
+
+    Ceiling: a minted cause the queue left out for another reason stays in
+    its exclusion count."""
+    out = {**queue, "total": queue["total"] - counts.queued}
+    excluded = queue.get("excluded")
+    if counts.held and isinstance(excluded, dict) and "no_strategy" in excluded:
+        out["excluded"] = {**excluded, "no_strategy": excluded["no_strategy"] - counts.held}
+    return out
 
 
 __all__ = [

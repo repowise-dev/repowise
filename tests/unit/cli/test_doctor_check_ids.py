@@ -24,6 +24,7 @@ from repowise.cli.commands.doctor_cmd._types import _check
 # "*" stands for a per-target or per-language suffix.
 PINNED_IDS = {
     "agent-*",
+    "agent-calls",
     "agent-hook-scripts",
     "agent-hooks-firing",
     "agent-integrations",
@@ -31,27 +32,40 @@ PINNED_IDS = {
     "claude-code-mcp-entry",
     "claude-desktop-mcp-entry",
     "coordinator-drift",
+    "coverage-evidence",
     "database",
     "distill-config",
     "distill-rewrite-hook",
-    "events-config",
+    "embedder-package",
+    "provider-extra",
+    "evidence-freshness",
     "fts-index-sync",
     "git-repository",
     "grammar-*",
     "hosted-account",
+    "index-data",
+    "index-freshness",
+    "legacy-vector-store",
     "llm-provider",
     "mcp-responds",
     "omission-store",
+    "oversize-sources",
+    "plugin-*",
     "post-commit-hook",
     "provider-config",
     "providers",
     "repowise-dir",
+    "runtime-evidence",
+    "setting-*",
+    "settings",
     "stale-pages",
     "state-json",
     "store-consistency",
     "store-format",
+    "update-lock",
     "vector-store",
     "vector-store-sync",
+    "wiki-db-free-space",
 }
 
 _KEBAB = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -216,12 +230,17 @@ def test_json_rows_carry_id_level_and_fix(tmp_path: Path, no_mcp_launch) -> None
         doctor_command, [str(_git_repo(tmp_path)), "--no-workspace", "--format", "json"]
     )
     payload = json.loads(result.output[result.output.index("{") :])
-    assert set(payload) == {"ok", "checks"}
+    assert set(payload) == {"ok", "checks", "suggestions"}
     for c in payload["checks"]:
-        assert set(c) == {"id", "name", "ok", "level", "detail", "fix"}
+        # The agent fact rides on its row under stable keys.
+        facts = {"data"} if c["id"] == "agent-calls" else set()
+        assert set(c) == {"id", "name", "ok", "level", "detail", "fix"} | facts
     by_id = {c["id"]: c for c in payload["checks"]}
     assert by_id["repowise-dir"]["level"] == "fail"
     assert by_id["repowise-dir"]["fix"] == "repowise init"
+    assert by_id["state-json"]["level"] == "fail"
+    assert by_id["state-json"]["detail"] == "missing"
+    assert by_id["state-json"]["fix"] == "repowise init"
     assert by_id["post-commit-hook"]["level"] == "warn"
     assert by_id["git-repository"] == {
         "id": "git-repository",
@@ -231,3 +250,45 @@ def test_json_rows_carry_id_level_and_fix(tmp_path: Path, no_mcp_launch) -> None
         "detail": str(tmp_path),
         "fix": None,
     }
+
+
+def test_json_corrupt_state_row_is_actionable(tmp_path: Path, no_mcp_launch) -> None:
+    repowise_dir = tmp_path / ".repowise"
+    repowise_dir.mkdir()
+    state_path = repowise_dir / "state.json"
+    state_path.write_text("{not json", encoding="utf-8")
+    result = CliRunner().invoke(
+        doctor_command, [str(_git_repo(tmp_path)), "--no-workspace", "--format", "json"]
+    )
+    payload = json.loads(result.output[result.output.index("{") :])
+    row = next(check for check in payload["checks"] if check["id"] == "state-json")
+    assert row["level"] == "fail"
+    assert row["fix"] == "repowise init"
+    assert row["detail"].startswith(f"unreadable: {state_path}:")
+
+
+@pytest.mark.parametrize(
+    ("usage", "configured", "level", "fix", "state"),
+    [
+        ({"agent_calls": 0, "first_call_at": None}, (), "warn", "repowise agents add", "none"),
+        ({"agent_calls": 0, "first_call_at": None}, ("Codex",), "warn", None, "configured"),
+        ({"agent_calls": 5, "first_call_at": "2026-12-01T10:00:00"}, (), "ok", None, "called"),
+    ],
+)
+def test_agent_calls_row_warns_until_an_agent_has_called(
+    tmp_path, monkeypatch, usage, configured, level, fix, state
+) -> None:
+    from repowise.cli.commands import next_cmd
+    from repowise.core.analysis.actions import setup
+
+    monkeypatch.setattr(setup, "agent_usage", lambda _root: {**usage, "claude_code_calls": 0})
+    monkeypatch.setattr(next_cmd, "_connected_agents", lambda _root: configured)
+
+    row = integrations._agent_calls_check(tmp_path)
+
+    assert row.ok and row.id == "agent-calls"
+    assert (row.level, row.fix, row.data["state"]) == (level, fix, state)
+    if state == "configured":
+        assert "Codex" in row.detail and "Restart it" in row.detail
+    if state == "called":
+        assert row.detail == "5 calls, the first on 2026-12-01"

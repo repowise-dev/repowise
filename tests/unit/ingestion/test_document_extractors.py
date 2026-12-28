@@ -42,13 +42,6 @@ class FakeExtractor:
         return self.output
 
 
-@pytest.fixture
-def extractor_registry(monkeypatch):
-    monkeypatch.setattr(document_extractors, "_impls", {})
-    monkeypatch.setattr(document_extractors, "_chosen", None)
-    monkeypatch.setattr(plugins, "load_plugins", lambda: [])
-
-
 def _register(name: str, extractor: FakeExtractor) -> None:
     document_extractors.register(name, extractor)
 
@@ -406,11 +399,12 @@ async def test_extracted_markdown_over_ceiling_is_skipped_and_not_cached(
     assert [fi.path for fi in file_infos] == ["main.py"]
     assert "spec.xyz" not in source_map
     # The size reported is the Markdown's, which is what broke the limit.
-    assert SkippedSourceFile("spec.xyz", 2048, "extracted_over_max_size") in (
+    ceiling_kb = _SOURCE_MAX_FILE_SIZE_BYTES // 1024
+    assert SkippedSourceFile("spec.xyz", ceiling_kb, "extracted_over_max_size") in (
         stats.skipped_source_files
     )
     assert any(
-        "Not indexed: spec.xyz (2,048 KB, extracted Markdown over the 2,048 KB limit)" in line
+        f"Not indexed: spec.xyz ({ceiling_kb:,} KB, extracted Markdown over the {ceiling_kb:,} KB limit)" in line
         for line in progress.messages
     )
     document_cache = tmp_path / ".repowise" / "document-cache"
@@ -496,13 +490,23 @@ def test_extractor_timeout_fails_instead_of_running_unprotected(
 
     calls = tmp_path / "calls.txt"
     _register_spawn_extractor(monkeypatch, calls, hang=True)
+    in_parent: list[str] = []
+
+    def record(path: Path, data: bytes) -> str:
+        in_parent.append(path.name)
+        return "# Extracted in the parent\n"
+
+    # A worker builds its own extractor, so only this process can reach the recorder.
+    monkeypatch.setattr(document_extractors._impls["spawn-test-extractor"], "extract", record)
     monkeypatch.setenv("REPOWISE_PARSE_TIMEOUT_S", "0.2")
 
     with pytest.raises(DocumentExtractionError, match="timed out"):
         extract_documents_bounded(
             [("spawn-test-extractor", "1", tmp_path / "spec.xyz", "spec.xyz", b"small")]
         )
-    assert _extractor_calls(calls) == ["spec.xyz"]
+    assert in_parent == []
+    # The time limit also covers the worker's imports: a slow one never gets to extract.
+    assert _extractor_calls(calls) in ([], ["spec.xyz"])
     assert parse_pool.parse_timeout_s() == 0.2
 
 
@@ -515,7 +519,7 @@ def test_unavailable_extractor_pool_does_not_run_plugin_in_parent(
     calls = tmp_path / "calls.txt"
     _register_spawn_extractor(monkeypatch, calls)
 
-    def unavailable(_workers):
+    def unavailable(*_args):
         raise RuntimeError("spawn unavailable")
 
     monkeypatch.setattr(parse_pool, "_new_pool", unavailable)

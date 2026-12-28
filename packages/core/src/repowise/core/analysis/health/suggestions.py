@@ -20,6 +20,8 @@ from typing import Any
 
 from .biomarker_names import canonical_biomarker
 
+# One text serves every finding of a marker, so it may state only what holds at
+# the lowest count the marker fires on. The finding's own ``reason`` has the numbers.
 _TEMPLATES: dict[str, str] = {
     "brain_method": (
         "Split this function. It carries high cyclomatic complexity and "
@@ -46,9 +48,9 @@ _TEMPLATES: dict[str, str] = {
         "dispatch dict."
     ),
     "complex_method": (
-        "Reduce cyclomatic complexity. Decompose the function along its "
-        "conditional axes; if it dispatches on a type tag, replace the "
-        "if/elif ladder with polymorphism or a lookup table."
+        "Split the function where its paths serve separate jobs. Each "
+        "independent path is a case to test; if it dispatches on a type tag, "
+        "a lookup table or polymorphism can replace the if/elif ladder."
     ),
     "repeated_nesting": (
         "Split the function into stages. Several nested blocks side by side "
@@ -123,11 +125,11 @@ _TEMPLATES: dict[str, str] = {
         "shipping the next change."
     ),
     "ownership_risk": (
-        "Assign a clear owner and reduce drive-by contributors on this "
-        "file. Fragmented ownership — many authors each touching a small "
-        "slice — is one of the strongest defect predictors; nominate a "
-        "DRI for reviews, or split the file along its natural seams so "
-        "each part has a coherent owner."
+        "Have the person who knows this file best review changes to it. "
+        "Several people change it, and ownership spread over many hands is one "
+        "of the strongest defect predictors. If nobody is responsible for the "
+        "file, name an owner, or split it along its natural seams so each part "
+        "has one."
     ),
     "churn_risk": (
         "This file is being rewritten faster than its size. Stabilize "
@@ -149,11 +151,9 @@ _TEMPLATES: dict[str, str] = {
         "depend on smaller, more cohesive units."
     ),
     "prior_defect": (
-        "This file has been bug-fixed repeatedly in recent months — defects "
-        "cluster, so it is among the likeliest places the next bug will land. "
-        "Treat it as fragile: add regression tests around the areas that keep "
-        "breaking, harden input handling, and review changes here with extra "
-        "care before they ship."
+        "Add a regression test for each recent bug fix in this file. "
+        "Defects cluster, so even one recent fix makes a file a likelier place "
+        "for the next bug. Review changes here with extra care before they ship."
     ),
     "large_assertion_block": (
         "Split this test. A long run of assertions in one case tests "
@@ -187,15 +187,15 @@ _TEMPLATES: dict[str, str] = {
     ),
     "stale_governance": (
         "Files governed by this file's architectural decision have changed "
-        "since the decision was recorded. Review it, and if it no longer "
-        "holds, update or supersede it via `repowise decision edit` so the "
-        "rationale reflects the current implementation."
+        "since the decision was recorded. Review it: if it still holds, "
+        "`repowise decision reaffirm <id>`; if not, record the current "
+        "rationale with `repowise decision add` and retire the old one with "
+        "`repowise decision deprecate <id> --superseded-by <new-id>`."
     ),
     "contradictory_decision": (
         "Two active decisions make contradictory claims that affect this "
-        "file. Resolve the conflict by superseding one with the other "
-        "(`repowise decision supersede`) or by adding a 'relates_to' edge "
-        "with a clarifying rationale."
+        "file. Resolve the conflict by retiring one in favour of the other: "
+        "`repowise decision deprecate <id> --superseded-by <other-id>`."
     ),
     # Test quality, advisory.
     "assertion_free_test": (

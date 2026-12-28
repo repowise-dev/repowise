@@ -4,11 +4,28 @@ from __future__ import annotations
 
 import os
 import sys
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 from repowise.core.distill.store import OmissionStore
+
+
+@pytest.fixture(autouse=True)
+def _synthetic_agent_transcripts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep synchronous pricing scans out of the developer's agent sessions."""
+    from repowise.core.distill import session_model
+
+    monkeypatch.setattr(
+        session_model,
+        "resolve_session_model",
+        partial(
+            session_model.resolve_session_model,
+            projects_root=tmp_path / "agent-transcripts" / "claude",
+            codex_sessions_root=tmp_path / "agent-transcripts" / "codex",
+        ),
+    )
 
 
 @pytest.fixture(scope="session")
@@ -47,6 +64,20 @@ def _repowise_on_path(_repowise_stub_dir: Path, monkeypatch: pytest.MonkeyPatch)
     was launched. Tests of the pass-through set their own PATH.
     """
     monkeypatch.setenv("PATH", f"{_repowise_stub_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+
+@pytest.fixture(autouse=True)
+def _no_machine_claude_rules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the machine's Claude Code policy out of rewrite decisions.
+
+    The rewrite hook declines commands a Claude Code deny or ask rule matches,
+    and reads the managed policy from a system folder and project rules from
+    ``$CLAUDE_PROJECT_DIR``, neither of which the per-test home covers.
+    """
+    from repowise.cli import claude_rules
+
+    monkeypatch.setattr(claude_rules, "_managed_dir", lambda: str(tmp_path / "managed-claude"))
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 
 
 @pytest.fixture()

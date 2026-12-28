@@ -8,7 +8,7 @@ from typing import Any
 
 import structlog
 
-from repowise.server.job_state import _load_state, _read_head_sha
+from repowise.server.job_state import _load_state
 
 logger = structlog.get_logger(__name__)
 
@@ -21,6 +21,7 @@ async def _incremental_page_regen(
     progress: Any | None,
     repo_wiki_style: str = "comprehensive",
     *,
+    head: str | None,
     vector_store: Any | None = None,
     prior_pages: dict[str, Any] | None = None,
     session_factory: Any | None = None,
@@ -30,7 +31,8 @@ async def _incremental_page_regen(
 
     Uses the graph from the just-completed pipeline run + git diff to detect
     which pages need updating.  Returns a list of GeneratedPage objects (may
-    be empty if nothing changed or no base ref is available).
+    be empty if nothing changed or no base ref is available). *head* is the
+    commit the pipeline read, so the pages cover the commit the job records.
     """
     try:
         stale_pages = await _stale_page_ages(session_factory, repo_id)
@@ -41,6 +43,7 @@ async def _incremental_page_regen(
             result,
             job_config,
             stale_pages,
+            head,
         )
         if plan is None:
             return []
@@ -78,6 +81,7 @@ async def _incremental_page_regen(
             result.repo_name,
             git_meta_map=result.git_meta_map,
             repo_path=repo_path,
+            kg_data=_kg_data(result),
         )
         pages += await _render_structure_pages(
             repo_path,
@@ -98,6 +102,12 @@ async def _incremental_page_regen(
         return []
 
 
+def _kg_data(result: Any) -> dict:
+    """This run's knowledge graph, empty when it failed: the stored file is an older one."""
+    kg = result.knowledge_graph_result
+    return kg.to_dict() if kg is not None else {}
+
+
 async def _stale_page_ages(session_factory: Any | None, repo_id: str | None) -> dict[str, float]:
     """Stale-page ages, so a constrained cascade budget reaches the oldest stale
     pages first (issues #847 / #851)."""
@@ -114,7 +124,7 @@ async def _stale_page_ages(session_factory: Any | None, repo_id: str | None) -> 
 
 
 async def _stale_structure_ids(session_factory: Any | None, repo_id: str | None) -> set[str]:
-    """Stale whole-repo structure page ids (cycles), which only an id render heals.
+    """Stale whole-repo page ids (cycles, keyless flows, model-free onboarding), healed by id.
 
     An unreachable store degrades to "nothing stale": the missing-page render
     still runs and the next sync retries. Any other error is a bug and raises.
@@ -145,7 +155,7 @@ async def _render_structure_pages(
     vector_store: Any | None,
     prior_pages: dict[str, Any],
 ) -> list:
-    """Render the cycle, API-contract and infra pages a file-scoped pass cannot.
+    """Render the API-contract and infra pages a file-scoped pass cannot.
 
     The ids are the ones ``repowise update`` renders: stale ones, selected ones
     the store lacks, and the infra pages of changed files. Rendered from the
@@ -157,7 +167,7 @@ async def _render_structure_pages(
     from repowise.core.generation.selection.selector import structure_ids_for_incremental_run
 
     page_ids = stale_ids | structure_ids_for_incremental_run(
-        result.parsed_files, result.graph_builder, prior_pages, rendered_paths
+        result.parsed_files, prior_pages, rendered_paths, result.graph_builder
     )
     if not page_ids:
         return []
@@ -178,6 +188,7 @@ async def _render_structure_pages(
         result.repo_name,
         git_meta_map=result.git_meta_map,
         repo_path=repo_path,
+        kg_data=_kg_data(result),
         only_page_ids=page_ids,
     )
 
@@ -211,6 +222,7 @@ def _plan_incremental_page_regen(
     result: Any,
     job_config: dict,
     stale_pages: dict[str, float],
+    head: str | None,
 ) -> tuple[list[Any], dict[str, Any], int, int, int] | None:
     """Build an incremental regeneration plan without blocking the event loop.
 
@@ -223,7 +235,6 @@ def _plan_incremental_page_regen(
         logger.info("incremental_page_regen_skipped", reason="no_base_ref")
         return None
 
-    head = _read_head_sha(repo_path)
     if not head:
         return None
     if head == base_ref:

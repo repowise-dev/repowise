@@ -11,6 +11,12 @@ the tree-sitter AST:
   - ``DEFINE_string(NAME, DEFAULT, HELP)`` / ``ABSL_FLAG(T, NAME, ...)``
     — gflags / Abseil flag definitions which materialise a
     ``FLAGS_NAME`` global at static-init time.
+  - ``DECLARE_LOG_CATEGORY_EXTERN(NAME, ...)`` /
+    ``DECLARE_LOG_CATEGORY_CLASS(NAME, ...)`` / ``DEFINE_LOG_CATEGORY(NAME)`` /
+    ``DEFINE_LOG_CATEGORY_STATIC(NAME, ...)`` — Unreal Engine log categories.
+  - ``IMPLEMENT_MODULE(Impl, Name)`` / ``IMPLEMENT_GAME_MODULE(Impl, Name)`` /
+    ``IMPLEMENT_PRIMARY_GAME_MODULE(Impl, Name, "Game")`` — Unreal Engine
+    module entry points.
 
 This module emits the *symbols* those macros materialise so the rest of
 the graph treats them like the parser had seen them in source. File-
@@ -60,6 +66,42 @@ _ABSL_FLAG_RE = re.compile(
     r"\bABSL_FLAG\s*\(\s*[^,]+,\s*([A-Za-z_]\w*)\s*,",
 )
 
+# Unreal Engine: log categories and module registration macros.
+_UE_DECLARE_LOG_RE = re.compile(
+    r"\b(DECLARE_LOG_CATEGORY_(?:EXTERN|CLASS))\s*\(\s*([A-Za-z_]\w*)\s*,",
+)
+_UE_DEFINE_LOG_RE = re.compile(
+    r"\bDEFINE_LOG_CATEGORY\s*\(\s*([A-Za-z_]\w*)\s*\)",
+)
+_UE_DEFINE_LOG_STATIC_RE = re.compile(
+    r"\bDEFINE_LOG_CATEGORY_STATIC\s*\(\s*([A-Za-z_]\w*)\s*,",
+)
+_UE_IMPLEMENT_MODULE_RE = re.compile(
+    r"\b(IMPLEMENT_(?:PRIMARY_GAME_|GAME_)?MODULE)\s*\(\s*"
+    r"[A-Za-z_][\w:]*(?:\s*<[^;{}()]*>)?\s*,\s*([A-Za-z_]\w*)\s*[,)]",
+)
+
+# (pattern, kind, raw_group, name_fmt, sig_fmt, visibility, is_declaration)
+_CATALOG: tuple[tuple[re.Pattern[str], str, int, str, str, str, bool], ...] = (
+    (_PYBIND11_MODULE_RE, "module", 1, "{raw}", "PYBIND11_MODULE({raw}, ...)", "public", False),
+    (_BOOST_PY_MODULE_RE, "module", 1, "{raw}", "BOOST_PYTHON_MODULE({raw})", "public", False),
+    (_NAPI_MODULE_RE, "module", 1, "{raw}", "NAPI_MODULE({raw}, ...)", "public", False),
+    (_GFLAGS_DEFINE_RE, "variable", 1, "FLAGS_{raw}", "DEFINE_*({raw}, …)", "public", False),
+    (_ABSL_FLAG_RE, "variable", 1, "FLAGS_{raw}", "ABSL_FLAG(…, {raw}, …)", "public", False),
+    (_UE_DECLARE_LOG_RE, "variable", 2, "{raw}", "{macro}({raw}, ...)", "public", True),
+    (_UE_DEFINE_LOG_RE, "variable", 1, "{raw}", "DEFINE_LOG_CATEGORY({raw})", "public", False),
+    (
+        _UE_DEFINE_LOG_STATIC_RE,
+        "variable",
+        1,
+        "{raw}",
+        "DEFINE_LOG_CATEGORY_STATIC({raw}, ...)",
+        "private",
+        False,
+    ),
+    (_UE_IMPLEMENT_MODULE_RE, "module", 2, "{raw}", "{macro}(..., {raw})", "public", False),
+)
+
 
 # Tokens that, if absent from the source, mean none of the patterns
 # above can match — cheap reject path before running every regex.
@@ -69,7 +111,25 @@ _FAST_REJECT_TOKENS = (
     "NAPI_MODULE",
     "DEFINE_",
     "ABSL_FLAG",
+    "DECLARE_LOG_CATEGORY_",
+    "IMPLEMENT_MODULE",
+    "IMPLEMENT_GAME_MODULE",
+    "IMPLEMENT_PRIMARY_GAME_MODULE",
 )
+_FAST_REJECT_RE = re.compile("|".join(map(re.escape, _FAST_REJECT_TOKENS)))
+
+# Comments, string/char literals and preprocessor directives, scanned from
+# file start so ``/*`` or ``//`` inside a string cannot mask later code.
+_NON_CODE_RE = re.compile(
+    r"^[ \t]*#(?:[^\\\r\n/\"]|\\\r?\n|\\|/\*(?s:.*?)\*/|/(?![/*])|\"(?:[^\"\\\r\n]|\\.)*\"?)*"
+    r"|//(?:[^\\\r\n]|\\\r?\n|\\)*"
+    r"|/\*(?s:.*?)(?:\*/|\Z)"
+    r"|(?<!\w)(?:u8|u|U|L)?R\"(?P<delim>[^()\\ \t\v\f\r\n]{0,16})\((?s:.*?)\)(?P=delim)\""
+    r"|\"(?:[^\"\\\r\n]|\\\r?\n|\\.)*\"?"
+    r"|(?<!\w)(?:u8|u|U|L)?'(?:[^'\\\r\n]|\\.)*'?",
+    re.MULTILINE,
+)
+_NON_NEWLINE_RE = re.compile(r"[^\r\n]")
 
 
 def _line_of(src: str, offset: int) -> int:
@@ -77,89 +137,41 @@ def _line_of(src: str, offset: int) -> int:
     return src.count("\n", 0, offset) + 1
 
 
+def _blank_keeping_newlines(match: re.Match[str]) -> str:
+    return _NON_NEWLINE_RE.sub(" ", match.group(0))
+
+
+def _code_only(src: str) -> str:
+    """Blank comments, strings and preprocessor directives while keeping line numbers."""
+    return _NON_CODE_RE.sub(_blank_keeping_newlines, src)
+
+
 def cpp_macro_synthetic_symbols(
     root: Node, src: str, file_info: FileInfo
 ) -> list[Symbol]:
     """Emit synthetic symbols for static-init registration macros."""
     # Cheap reject — vast majority of C/C++ TUs don't use any of these.
-    if not any(tok in src for tok in _FAST_REJECT_TOKENS):
+    if _FAST_REJECT_RE.search(src) is None:
         return []
 
+    code = _code_only(src)
     out: list[Symbol] = []
-
-    for m in _PYBIND11_MODULE_RE.finditer(src):
-        name = m.group(1)
-        line = _line_of(src, m.start())
-        out.append(
-            build_synthetic_symbol(
-                name=name,
-                kind="module",
-                signature=f"PYBIND11_MODULE({name}, ...)",
-                start_line=line,
-                end_line=line,
-                file_info=file_info,
-                parent_name=None,
+    for pattern, kind, raw_group, name_fmt, sig_fmt, visibility, is_declaration in _CATALOG:
+        for m in pattern.finditer(code):
+            raw = m.group(raw_group)
+            line = _line_of(code, m.start())
+            out.append(
+                build_synthetic_symbol(
+                    name=name_fmt.format(raw=raw),
+                    kind=kind,
+                    signature=sig_fmt.format(raw=raw, macro=m.group(1)),
+                    start_line=line,
+                    end_line=line,
+                    file_info=file_info,
+                    parent_name=None,
+                    visibility=visibility,
+                    is_declaration=is_declaration,
+                )
             )
-        )
-
-    for m in _BOOST_PY_MODULE_RE.finditer(src):
-        name = m.group(1)
-        line = _line_of(src, m.start())
-        out.append(
-            build_synthetic_symbol(
-                name=name,
-                kind="module",
-                signature=f"BOOST_PYTHON_MODULE({name})",
-                start_line=line,
-                end_line=line,
-                file_info=file_info,
-                parent_name=None,
-            )
-        )
-
-    for m in _NAPI_MODULE_RE.finditer(src):
-        name = m.group(1)
-        line = _line_of(src, m.start())
-        out.append(
-            build_synthetic_symbol(
-                name=name,
-                kind="module",
-                signature=f"NAPI_MODULE({name}, ...)",
-                start_line=line,
-                end_line=line,
-                file_info=file_info,
-                parent_name=None,
-            )
-        )
-
-    for m in _GFLAGS_DEFINE_RE.finditer(src):
-        flag_name = m.group(1)
-        line = _line_of(src, m.start())
-        out.append(
-            build_synthetic_symbol(
-                name=f"FLAGS_{flag_name}",
-                kind="variable",
-                signature=f"DEFINE_*({flag_name}, …)",
-                start_line=line,
-                end_line=line,
-                file_info=file_info,
-                parent_name=None,
-            )
-        )
-
-    for m in _ABSL_FLAG_RE.finditer(src):
-        flag_name = m.group(1)
-        line = _line_of(src, m.start())
-        out.append(
-            build_synthetic_symbol(
-                name=f"FLAGS_{flag_name}",
-                kind="variable",
-                signature=f"ABSL_FLAG(…, {flag_name}, …)",
-                start_line=line,
-                end_line=line,
-                file_info=file_info,
-                parent_name=None,
-            )
-        )
 
     return out

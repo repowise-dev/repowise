@@ -11,22 +11,15 @@ import { ModelSelector } from "./model-selector";
 import { ConversationHistory } from "./conversation-history";
 import { useRepositoryChat } from "./repository-chat-provider";
 import { useChatDockHidden } from "./use-chat-dock-hidden";
-import { config, setChatDockHidden } from "@/lib/config";
+import { config } from "@/lib/config";
 import { useTranslations } from "next-intl";
 import { NoProviderReason } from "./no-provider-reason";
 import { useModelUpgrade } from "@/components/model-upgrade/model-upgrade";
 
-// Sigma's worst-case bottom-right stack is ~197px tall (layout status plus
-// five controls and spacing). Keep a small measured clearance above it.
-export const REPOSITORY_GRAPH_DOCK_INSET = "12.5rem";
-
 /** Architecture `?view=` values that render a table, not the Sigma canvas.
  *  `deps` is the legacy spelling of `packages`. Absent or unrecognised means
- *  the Map tab, which is the default landing view.
- *
- *  `tree` renders no canvas either: it is the same file graph as an outline.
- *  Nothing is anchored in the bottom-right corner there, so lifting the pill
- *  would open the same 200px of dead space this set exists to close. */
+ *  the Map tab, which is the default landing view. `tree` is the same file
+ *  graph as an outline: no canvas, so nothing in the bottom-right corner. */
 const ARCHITECTURE_VIEWS_WITHOUT_CANVAS = new Set([
   "coupling",
   "packages",
@@ -36,19 +29,19 @@ const ARCHITECTURE_VIEWS_WITHOUT_CANVAS = new Set([
 ]);
 
 /**
- * Lift the dock only where something is actually beneath it.
+ * Hide the minimized pill on the Overview and on Architecture's Map canvas.
  *
- * The clearance exists for exactly one element: Sigma's zoom/fit/layout stack,
- * anchored bottom-right on Architecture's Map tab. It used to key off the chat
- * context kind alone, which raised the pill 200px on two surfaces with nothing
- * under it — the Knowledge Graph, whose only bottom-anchored control sits
- * bottom-LEFT, and Architecture's Coupling, Third-party and Symbols tabs,
- * which render tables and mount no canvas at all.
+ * The Overview has its own ask box beside the bar's Ask link. On the canvas,
+ * Sigma anchors its zoom/fit/layout stack bottom-right, and its height
+ * above the viewport bottom moves with the legend footer, so no fixed lift
+ * clears it. The breadcrumb's Ask link and the chat shortcut stay as the ways
+ * in, and an opened dock still renders as usual. Every other page keeps the
+ * pill.
  */
-export function getRepositoryDockCollisionInset(kind: string, view?: string) {
-  if (kind !== "architecture") return undefined;
-  if (view && ARCHITECTURE_VIEWS_WITHOUT_CANVAS.has(view)) return undefined;
-  return REPOSITORY_GRAPH_DOCK_INSET;
+export function hidesRepositoryDockPill(kind: string, view?: string) {
+  if (kind === "overview") return true;
+  if (kind !== "architecture") return false;
+  return !(view && ARCHITECTURE_VIEWS_WITHOUT_CANVAS.has(view));
 }
 
 export function RepositoryChatDock() {
@@ -85,7 +78,7 @@ function ConnectedRepositoryChatDock({ chat }: { chat: RepositoryChatValue }) {
   const upgrade = useModelUpgrade(chat.repoId);
   const anyConfigured =
     providers === undefined || providers.providers.some((provider) => provider.configured);
-  const collisionInset = getRepositoryDockCollisionInset(
+  const hidePill = hidesRepositoryDockPill(
     chat.pageContext.kind,
     searchParams.get("view") ?? undefined,
   );
@@ -127,14 +120,14 @@ function ConnectedRepositoryChatDock({ chat }: { chat: RepositoryChatValue }) {
           ? `/repos/${chat.repoId}/chat?conversation=${encodeURIComponent(chat.conversationId)}`
           : `/repos/${chat.repoId}/chat`,
       )}
-      {...(collisionInset ? { collisionInset } : {})}
-      onDismiss={() => setChatDockHidden(true)}
+      hidePill={hidePill}
       unverifiedFigureCopy={{ flag: t("unverifiedFigure"), note: t("unverifiedFiguresNote") }}
       sendDisabled={!anyConfigured}
       sendDisabledReason={<NoProviderReason message="noProviderShort" onAddModel={upgrade.openSheet} />}
       modelSelectorSlot={<ModelSelector repoId={chat.repoId} activeProvider={chat.selectedProvider} activeModel={chat.selectedModel} onSelect={chat.selectModel} />}
       historySlot={
         <ConversationHistory
+          variant="icon"
           repoId={chat.repoId}
           activeConversationId={chat.conversationId}
           onSelect={chat.loadConversation}

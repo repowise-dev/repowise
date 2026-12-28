@@ -152,6 +152,39 @@ def test_r_is_offered_on_the_workspace_screen_only() -> None:
     assert "Press Enter to start, or m, e, r or q." in console.export_text()
 
 
+def test_a_workspace_is_already_indexed_once_every_picked_repo_is(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from repowise.cli.commands.init_cmd._workspace_plan import workspace_indexed
+    from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
+
+    repos = [SimpleNamespace(path=tmp_path / name) for name in ("a", "b", "new")]
+    for repo in repos:
+        (repo.path / ".repowise").mkdir(parents=True)
+        (repo.path / ".repowise" / "wiki.db").touch()
+    (repos[0].path / ".repowise" / "state.json").write_text('{"last_sync_commit": "x"}')
+    assert not workspace_indexed(tmp_path, repos[:1])  # no workspace: update covers nothing
+    entries = [RepoEntry(path=name, alias=name) for name in ("a", "b")]
+    WorkspaceConfig(repos=entries).save(tmp_path)
+
+    monkeypatch.delenv("REPOWISE_DB_URL", raising=False)
+    monkeypatch.delenv("REPOWISE_DATABASE_URL", raising=False)
+    assert workspace_indexed(tmp_path, repos[:1])
+    assert not workspace_indexed(tmp_path, repos[:2])  # b never finished
+    (repos[1].path / ".repowise" / "state.json").write_text('{"last_sync_commit": "x"}')
+    assert workspace_indexed(tmp_path, repos[:2])
+    (repos[1].path / ".repowise" / "wiki.db").unlink()  # a damaged store, moved away
+    assert not workspace_indexed(tmp_path, repos[:2])
+    assert not workspace_indexed(tmp_path, repos)  # new is not a member
+    assert not workspace_indexed(tmp_path, [])
+
+
+def test_the_workspace_screen_names_a_finished_index() -> None:
+    line = "Already indexed. repowise update brings it up to date."
+    assert line in _flat(_state(2, already_indexed=True))
+    assert line not in _flat(_state(2))
+
+
 def test_choose_repos_takes_numbers_and_ranges_then_the_primary(monkeypatch: Any) -> None:
     monkeypatch.setattr(workspace_selection.Prompt, "ask", lambda *a, **k: "2")
     state = _state(5)
@@ -201,16 +234,18 @@ def screen(monkeypatch: Any):
     monkeypatch.setattr(provider_selection, "_detect_provider_status", lambda _r: {})
     monkeypatch.setattr(module, "outside_lines", lambda _p: ())
     monkeypatch.setattr("repowise.cli.editor_setup.planned_agents", lambda *_a: ("Claude Code",))
+    monkeypatch.setattr("repowise.cli.editor_setup.unplanned_agents", lambda *_a: ())
     monkeypatch.setattr(
         "repowise.cli.editor_setup.is_editor_setup_disabled", lambda _flag=False: False
     )
     scan = SimpleNamespace(root=_ROOT, repos=[_repo(i).repo for i in (1, 2, 3)])
 
-    def drive(*keys: str, hook: bool | None = None) -> Any:
+    def drive(*keys: str, hook: bool | None = None, **kwargs: Any) -> Any:
         it = iter(keys)
         monkeypatch.setattr(module, "read_plan_key", lambda *_a, **_k: next(it))
         return module.run_workspace_plan_screen(
-            scan, _answers(), editor_options=None, editor_setup=True, save_key=False, hook=hook
+            scan, _answers(), editor_options=None, editor_setup=True, save_key=False, hook=hook,
+            **kwargs,
         )
 
     return SimpleNamespace(module=module, drive=drive)
@@ -223,6 +258,37 @@ def test_enter_runs_every_repo_built_from_code(screen: Any) -> None:
     assert plan.answers.index_only is True
     assert plan.answers.provider_name is None
     assert plan.sync is True
+
+
+def test_the_screen_checks_the_picked_repos_for_a_finished_index(
+    screen: Any, monkeypatch: Any
+) -> None:
+    from repowise.cli.commands.init_cmd import _workspace_plan as module
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr(
+        module, "workspace_indexed", lambda _root, repos: seen.append([r.name for r in repos])
+    )
+    screen.drive(START)
+    assert seen == [["service-1", "service-2", "service-3"]]
+    screen.drive(START, say_indexed=False)  # --force, --resume
+    assert len(seen) == 1
+
+
+def test_a_state_without_a_sync_commit_is_not_an_index_update_accepts(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from repowise.cli.commands.init_cmd._prepare import already_indexed
+    from repowise.core.ingestion.content_baseline import save_baseline
+
+    monkeypatch.delenv("REPOWISE_DB_URL", raising=False)
+    monkeypatch.delenv("REPOWISE_DATABASE_URL", raising=False)
+    (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "wiki.db").touch()
+    save_baseline(tmp_path, {"a.py": "1"})
+    assert not already_indexed(tmp_path)  # no state.json: update refuses it
+    (tmp_path / ".repowise" / "state.json").write_text('{"last_sync_commit": null}')
+    assert already_indexed(tmp_path)
 
 
 def test_r_then_enter_runs_the_chosen_repos(screen: Any, monkeypatch: Any) -> None:
@@ -292,3 +358,10 @@ def test_e_does_not_ask_file_pages_a_workspace_would_ignore(screen: Any, monkeyp
     plan = screen.drive(EDIT, START)
     assert plan.sync is False
     assert plan.answers.index_only is True
+
+
+def test_the_screen_opens_on_the_default_primary(screen: Any, monkeypatch: Any) -> None:
+    monkeypatch.setattr(screen.module, "default_primary", lambda repos: "service-2")
+    plan = screen.drive(START)
+    assert plan.primary_alias == "service-2"
+    assert plan.primary_default == "service-2"

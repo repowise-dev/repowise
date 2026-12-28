@@ -42,6 +42,9 @@ def test_normalize_command(raw: str, expected: str) -> None:
         ("go test ./...", "test_output"),
         ("npm test", "test_output"),
         ("npm run build", "build_output"),
+        ("npm run build:web", "build_output"),
+        ("pipx install ruff", "install_output"),
+        ("helm upgrade prod ./chart --dry-run", "infra_plan"),
         ("tsc --noEmit", "build_output"),
         ("cargo build --release", "build_output"),
         ("cargo check", "build_output"),
@@ -83,6 +86,10 @@ def test_select_filter_by_command(command: str, filter_name: str) -> None:
         "lsof -i :8000",  # 'ls' must not greedily match
         "git statuses",  # word boundary
         "ruff format .",  # formatter, not a linter
+        "pip uninstall -y requests",
+        "npm run backup-prod",
+        "./gradlew publish",
+        "helm upgrade prod ./chart",
     ],
 )
 def test_unrelated_commands_do_not_match(command: str) -> None:
@@ -127,3 +134,28 @@ def test_git_show_of_a_file_blob_is_not_routed_as_a_diff(command: str) -> None:
 )
 def test_git_show_of_a_commit_still_routes_as_a_diff(command: str) -> None:
     assert select_filter(command, "").name == "git_diff"
+
+
+@pytest.mark.parametrize(
+    ("command", "filter_name"),
+    [
+        ("cd packages/core && pytest -x", "test_output"),
+        ('cd "my dir"; git log --oneline -5', "git_log"),
+        ("cd a && cd b && npm run lint", "lint_output"),
+        ("cd /d/repo && git diff HEAD~1", "git_diff"),
+        ("cd src && ls -la", "file_listing"),
+        ("cd C:/work/repo && uv run ruff check .", "lint_output"),
+        (r'cd /d "C:\my repo" && pytest -q', "test_output"),
+        (r"cd /D C:\repo && git diff", "git_diff"),
+        (r"cd C:\repo & pytest -q", "test_output"),
+        (r"cd /d C:\my repo && pytest -q", "test_output"),
+    ],
+)
+def test_a_leading_cd_matches_the_command_after_it(command: str, filter_name: str) -> None:
+    chosen = select_filter(command, "")
+    assert chosen is not None and chosen.name == filter_name
+
+
+@pytest.mark.parametrize("command", ["cd a && echo hi", "cd a", "cdk deploy && pytest"])
+def test_a_cd_prefix_alone_matches_nothing_new(command: str) -> None:
+    assert select_filter(command, "") is None

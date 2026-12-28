@@ -30,7 +30,6 @@ from repowise.server.mcp_server._edit_sites import (
     MAX_TEXT_CHARS,
     _module_spec,
     _read_lines,
-    _word,
 )
 from repowise.server.mcp_server._verify import _MIN_GATE_NAME_LEN, name_at_line
 
@@ -93,6 +92,7 @@ async def same_name_sites(
                 GraphNode.name == name,
                 GraphNode.node_id != node.node_id,
             )
+            .order_by(GraphNode.file_path, GraphNode.node_id)
             .limit(MAX_SAME_NAME + 1)
         )
     ).all()
@@ -126,7 +126,7 @@ def documents_holding(root: Path, needle: str) -> list[str]:
 
 
 def _doc_row(root: Path, rel: str, word: re.Pattern[str]) -> dict[str, Any] | None:
-    """The first line of *rel* matching *word*, with ``mentions`` past one."""
+    """The first line of *rel* matching *word*, with ``mentions`` and ``lines`` past one."""
     hits = [(n, t) for n, t in enumerate(_read_lines(root, rel) or [], 1) if word.search(t)]
     if not hits:
         return None
@@ -136,14 +136,16 @@ def _doc_row(root: Path, rel: str, word: re.Pattern[str]) -> dict[str, Any] | No
     }
     if len(hits) > 1:
         row["mentions"] = len(hits)
+        row["lines"] = [n for n, _ in hits]
     return row
 
 
-def doc_sites(root: Path, name: str) -> tuple[list[dict[str, Any]], list[str]]:
-    """One row per document naming *name* as a word, and why the list may be short."""
+def doc_sites(
+    root: Path, name: str, word: re.Pattern[str]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """One row per document naming *name* as *word* spells it, and why the list may be short."""
     if len(name) < _MIN_GATE_NAME_LEN:
         return [], []
-    word = _word(name)
     # The holding list is a substring match, so rows are capped after the word test.
     rows = [r for r in (_doc_row(root, rel, word) for rel in documents_holding(root, name)) if r]
     if len(rows) > MAX_DOC_FILES:

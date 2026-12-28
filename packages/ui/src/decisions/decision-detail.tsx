@@ -18,18 +18,19 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
-  FileSearch,
   Flame,
   GitCommitHorizontal,
 } from "lucide-react";
 import type { ChatContext } from "@repowise-dev/types/chat";
 import {
+  decisionAcceptanceBlockers,
   decisionSourceLabel,
   type DecisionRecord,
   type DecisionStatus,
 } from "@repowise-dev/types/decisions";
 
 import { Markdown } from "../shared/markdown";
+import { Button } from "../ui/button";
 import { ConfirmDialog } from "../ui/confirm-dialog";
 import { formatDate, stripMarkdown } from "../lib/format";
 import { AiPromptButton } from "../health/ai-prompt-button";
@@ -51,20 +52,31 @@ import type {
   DecisionLinkComponent,
 } from "./decision-detail-adapter";
 import { toFriendlyMessage } from "../lib/errors";
+import { GapList, ReasonField, isKnownGap, isReasonGap, refusedGaps } from "./decision-confirm";
+import { DecisionAcceptedLine, DecisionAppliedLine, DecisionOrigin } from "./decision-origin";
+import {
+  CopyPromptVerb,
+  PUT_IN_FORCE_LABEL,
+  PinnedMark,
+  RECORD_PROMPT_MENU_LABEL,
+  pinMenuItem,
+  promptMenuItems,
+  recordPromptKinds,
+  useRecordPromptCopy,
+  type DecisionRecordPromptKind,
+} from "./decision-record-verbs";
+import { DocsMoreMenu, type DocsMenuItem } from "../docs/docs-more-menu";
+import { ACTION_LINK } from "../shared/link-styles";
 
 const MICRO_LABEL =
   "font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]";
 
+// Confirm has no dialog: it is not destructive, and the reason field already
+// asks for the one thing a second click would. Its toast offers the undo.
 const CONFIRM_COPY: Record<
   string,
   { title: string; description: string; confirmLabel: string; destructive: boolean }
 > = {
-  active: {
-    title: "Confirm decision?",
-    description: "Mark this decision as active.",
-    confirmLabel: "Confirm",
-    destructive: false,
-  },
   deprecated: {
     title: "Deprecate decision?",
     description:
@@ -75,11 +87,173 @@ const CONFIRM_COPY: Record<
   dismissed: {
     title: "Dismiss decision?",
     description:
-      "This proposal will be hidden from the list and indexing will not raise it again. Nothing in your code changes.",
+      "It leaves the list, stops guiding reviews and won't be suggested again. Nothing in your code changes.",
     confirmLabel: "Dismiss",
     destructive: true,
   },
 };
+
+/** What the success toast says happened, in the bot's words. */
+const DONE_COPY: Partial<Record<DecisionStatus, string>> = {
+  active: "Decision accepted",
+  dismissed: "Decision dismissed",
+  deprecated: "Decision deprecated",
+};
+
+interface PinState {
+  pinned: boolean;
+  /** The host can pin: it passed `setPinned`. */
+  canPin: boolean;
+  toggle: () => void;
+}
+
+/**
+ * Whether the decision is pinned, and the toggle that asks the host to change
+ * it. Shares the page's busy flag, so a pin in flight disables the other verbs.
+ */
+function usePinState(
+  decision: DecisionRecord,
+  adapter: DecisionDetailAdapter,
+  setLoading: (loading: boolean) => void,
+): PinState {
+  const [pinned, setPinned] = React.useState(decision.pinned === true);
+  const toggle = async () => {
+    if (!adapter.setPinned) return;
+    setLoading(true);
+    try {
+      await adapter.setPinned(!pinned);
+      setPinned(!pinned);
+      toast.success(pinned ? "Decision unpinned" : "Decision pinned");
+    } catch (err) {
+      toast.error(toFriendlyMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+  return { pinned, canPin: adapter.setPinned !== undefined, toggle: () => void toggle() };
+}
+
+/** The header's pinned mark, on a decision in force only. */
+function ActivePinnedMark({ pinned, active }: { pinned: boolean; active: boolean }) {
+  return pinned && active ? <PinnedMark /> : null;
+}
+
+/** The prompts this record gets, by the status shown here rather than the one it loaded with. */
+function detailPromptKinds(
+  decision: DecisionRecord,
+  status: DecisionStatus,
+  pinned: boolean,
+): DecisionRecordPromptKind[] {
+  const inForce = status === "active";
+  if (!inForce && status !== "proposed") return [];
+  return recordPromptKinds({
+    status,
+    pinned,
+    currency: inForce ? (decision.currency ?? "active") : null,
+  });
+}
+
+interface RecordVerbsProps {
+  decision: DecisionRecord;
+  status: DecisionStatus;
+  adapter: DecisionDetailAdapter;
+  pin: PinState;
+  loading: boolean;
+  /** The check-this-decision prompt, copied where the server has none for the record. */
+  verifyPrompt: () => string;
+  onOpenPrompt: (mode: "verify" | "enforce") => void;
+  onUndo: () => void;
+  onDeprecate: () => void;
+}
+
+/**
+ * The record's one main button, Copy prompt, and everything else under More:
+ * its other prompts, then what a person does by hand.
+ */
+function RecordVerbs({
+  decision,
+  status,
+  adapter,
+  pin,
+  loading,
+  verifyPrompt,
+  onOpenPrompt,
+  onUndo,
+  onDeprecate,
+}: RecordVerbsProps) {
+  const load = adapter.loadRecordPrompt;
+  const copies = useRecordPromptCopy(load && ((_d, kind) => load(kind)));
+  const [primary, ...others] = load ? detailPromptKinds(decision, status, pin.pinned) : [];
+  const review = status === "proposed" ? adapter.reviewPrompt : undefined;
+  const active = status === "active";
+
+  const agentItems: DocsMenuItem[] = promptMenuItems(others, (kind) => copies.copy(decision, kind));
+  // A candidate's own prompt already asks for the check.
+  if (status !== "proposed") {
+    agentItems.push({
+      key: "verify",
+      label: "Check it against the code",
+      onSelect: () => onOpenPrompt("verify"),
+    });
+  }
+  if (active) {
+    agentItems.push({
+      key: "enforce",
+      label: "Enforce it in the code",
+      onSelect: () => onOpenPrompt("enforce"),
+    });
+  }
+  const manualItems: DocsMenuItem[] = [];
+  if (active) {
+    if (pin.canPin) manualItems.push(pinMenuItem(pin.pinned, loading, pin.toggle));
+    // Undo reverses the review where the host can, the same undo an agent
+    // gets. Otherwise it is a dismissal: a decision accepted by mistake was
+    // never right, which is what dismiss records. Deprecate is for one that
+    // was right and is retired.
+    manualItems.push(
+      {
+        key: "undo",
+        label: "Undo",
+        description: adapter.undoReview
+          ? "Puts a decision you accepted back where it was"
+          : "Dismisses a decision accepted by mistake",
+        disabled: loading,
+        // Without a host undo it asks in a dialog, which takes focus itself.
+        restoresFocus: adapter.undoReview !== undefined,
+        onSelect: onUndo,
+      },
+      {
+        key: "deprecate",
+        label: "Deprecate",
+        description: "Retires one that no longer holds; it stays for history",
+        disabled: loading,
+        onSelect: onDeprecate,
+      },
+    );
+  }
+  return (
+    <>
+      {primary ? (
+        <CopyPromptVerb
+          copied={copies.copied === decision.id}
+          onCopy={() => copies.copy(decision, primary)}
+          title={RECORD_PROMPT_MENU_LABEL[primary]}
+        />
+      ) : (
+        <AiPromptButton copyText={review ? () => review(decision) : verifyPrompt} />
+      )}
+      <DocsMoreMenu
+        groups={[
+          { key: "agent", label: "Hand to your agent", items: agentItems },
+          { key: "manual", label: "Do it yourself", items: manualItems },
+        ]}
+      />
+      <span role="status" aria-live="polite" className="text-xs text-[var(--color-text-secondary)] empty:sr-only">
+        {copies.note}
+      </span>
+    </>
+  );
+}
 
 export interface DecisionDetailProps {
   decision: DecisionRecord;
@@ -91,11 +265,16 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
 
   const [status, setStatus] = React.useState<DecisionStatus>(decision.status);
   const [loading, setLoading] = React.useState(false);
+  const pin = usePinState(decision, adapter, setLoading);
   const [pendingStatus, setPendingStatus] = React.useState<DecisionStatus | null>(null);
   const [linkedModules, setLinkedModules] = React.useState(decision.affected_modules);
   const [linkedFiles, setLinkedFiles] = React.useState(decision.affected_files);
   const [linkageSaving, setLinkageSaving] = React.useState(false);
   const [evidenceOpen, setEvidenceOpen] = React.useState(false);
+  // The reason typed in place, and what the server named when it refused a
+  // confirm. The second wins over the local reading until the next attempt.
+  const [reason, setReason] = React.useState("");
+  const [refused, setRefused] = React.useState<string[] | null>(null);
   // Which AI-prompt flavor the modal shows: verification ("is this decision
   // still true?") or enforcement ("make the code conform to it").
   const [promptMode, setPromptMode] = React.useState<"verify" | "enforce" | null>(null);
@@ -200,35 +379,93 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
     }
   };
 
-  const applyStatusChange = async (newStatus: DecisionStatus) => {
-    const previous = status;
+  // The same check the review queue and its drawer run, over the scope as
+  // edited here, so adding files below clears that gap without a reload.
+  const gaps = React.useMemo(
+    () =>
+      refused ??
+      decisionAcceptanceBlockers({
+        ...decision,
+        affected_files: linkedFiles,
+        affected_modules: linkedModules,
+      }),
+    [refused, decision, linkedFiles, linkedModules],
+  );
+  // A refusal reads against the scope it was sent with; editing the scope
+  // hands the reading back to the local check.
+  React.useEffect(() => setRefused(null), [linkedFiles, linkedModules]);
+  const needsReason = gaps.some(isReasonGap);
+  const otherGaps = gaps.filter((g) => !isReasonGap(g));
+  const confirmable = otherGaps.length === 0 && (!needsReason || reason.trim() !== "");
+
+  // The host's undo, which puts the decision back where it was. The status
+  // shown after it is the one the host reports, not a guess at the earlier one.
+  const undoReview = adapter.undoReview;
+  const runUndoReview = async () => {
+    if (!undoReview) return;
     setLoading(true);
     try {
-      await adapter.patchDecision({ status: newStatus });
+      const now = await undoReview();
+      setStatus(now.status);
+      setRefused(null);
+      toast.success("Undone. It is back where it was.");
+    } catch (err) {
+      toast.error(`Couldn't undo: ${toFriendlyMessage(err)}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const applyStatusChange = async (newStatus: DecisionStatus) => {
+    const previous = status;
+    const sentReason = newStatus === "active" ? reason.trim() : "";
+    setLoading(true);
+    try {
+      await adapter.patchDecision({
+        status: newStatus,
+        ...(sentReason ? { reason: sentReason } : {}),
+      });
       setStatus(newStatus);
       setPendingStatus(null);
-      toast.success(`Decision marked ${newStatus.replace(/_/g, " ")}`, {
-        action: {
-          label: "Undo",
-          onClick: async () => {
-            try {
-              await adapter.patchDecision({ status: previous });
-              setStatus(previous);
-            } catch (err) {
-              toast.error(
-                `Couldn't undo: ${toFriendlyMessage(err)}`,
-              );
-            }
-          },
-        },
+      setRefused(null);
+      // Where the host can reverse a review, Undo puts the decision back where
+      // it was. Otherwise accepting has no inverse on the server: taking
+      // authority back is a dismissal, so its undo opens that, with the dialog
+      // saying what it does.
+      const reversible = undoReview && (newStatus === "active" || newStatus === "dismissed");
+      const undo = reversible
+        ? runUndoReview
+        : newStatus === "active"
+          ? () => setPendingStatus("dismissed")
+          : async () => {
+              try {
+                await adapter.patchDecision({ status: previous });
+                setStatus(previous);
+              } catch (err) {
+                toast.error(`Couldn't undo: ${toFriendlyMessage(err)}`);
+              }
+            };
+      toast.success(DONE_COPY[newStatus] ?? `Decision marked ${newStatus.replace(/_/g, " ")}`, {
+        action: { label: "Undo", onClick: () => void undo() },
         duration: 6000,
       });
     } catch (err) {
-      toast.error(
-        err instanceof Error
-          ? `Couldn't update decision: ${toFriendlyMessage(err)}`
-          : "Couldn't update decision",
-      );
+      // Only gaps the page can explain replace the local reading. Any other
+      // refusal is a one-off sentence, said once in the toast, so it never
+      // locks Confirm with no way out.
+      const named = refusedGaps(err);
+      if (named.length > 0 && named.every(isKnownGap)) {
+        setRefused(named);
+        toast.error("Couldn't accept this decision", {
+          description: "It still needs what's listed under Confirm.",
+        });
+      } else {
+        toast.error(
+          err instanceof Error
+            ? `Couldn't update decision: ${toFriendlyMessage(err)}`
+            : "Couldn't update decision",
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -244,6 +481,19 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
 
   const confirmConfig = pendingStatus ? CONFIRM_COPY[pendingStatus] : null;
   const linkedIssues = adapter.renderLinkedIssues?.();
+  const promptRecord = {
+    title: decision.title,
+    status,
+    context: decision.context,
+    decision: decision.decision,
+    rationale: decision.rationale,
+    alternatives: decision.alternatives,
+    consequences: decision.consequences,
+    affected_modules: linkedModules,
+    affected_files: linkedFiles,
+    staleness_score: decision.staleness_score,
+    confidence: decision.confidence,
+  };
 
   return (
     <div className="space-y-6">
@@ -255,7 +505,7 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
           <ChevronLeft className="h-3.5 w-3.5" />
           All decisions
         </Link>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-2">
           <PrevNextLink
             Link={Link}
             href={prevId ? adapter.decisionHref(prevId) : null}
@@ -277,11 +527,14 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
           rather than crowding the heading line. */}
       <div className="space-y-4">
         <div className="space-y-2.5">
-          <h1 className="text-[26px] font-semibold leading-tight text-[var(--color-text-primary)]">
+          <h1 className="text-[22px] font-semibold leading-tight text-[var(--color-text-primary)]">
             {stripMarkdown(decision.title)}
           </h1>
           <div className="flex flex-wrap items-center gap-2">
             <DecisionStatusMark status={status} />
+            <ActivePinnedMark pinned={pin.pinned} active={status === "active"} />
+            {/* Who accepted it has its own line, below. */}
+            <DecisionOrigin decision={{ ...decision, status }} accepter={false} />
             {decision.verification && (
               <VerificationBadge verification={decision.verification} />
             )}
@@ -303,29 +556,29 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
           <MetaItem label="Source" value={decisionSourceLabel(decision.source)} />
           <MetaItem label="Recorded" value={formatDate(decision.created_at)} />
         </dl>
+        {status === "active" && <DecisionAcceptedLine decision={{ ...decision, status }} />}
+        <DecisionAppliedLine decision={decision} />
 
         <div className="flex flex-wrap items-center gap-2">
-          <AiPromptButton
-            label={status === "proposed" ? "Verify & confirm with AI" : "Verify with AI"}
-            onClick={() => setPromptMode("verify")}
+          <RecordVerbs
+            decision={decision}
+            status={status}
+            adapter={adapter}
+            pin={pin}
+            loading={loading}
+            verifyPrompt={() => buildDecisionAiPrompt({ decision: promptRecord, flavor: "generic" })}
+            onOpenPrompt={setPromptMode}
+            onUndo={() => (undoReview ? void runUndoReview() : handleStatusChange("dismissed"))}
+            onDeprecate={() => handleStatusChange("deprecated")}
           />
-          {status === "active" && (
-            <AiPromptButton
-              label="Enforce this decision"
-              onClick={() => setPromptMode("enforce")}
-            />
-          )}
           <button
             type="button"
             onClick={() => setEvidenceOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--color-border-default)] px-2.5 py-1 text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)]"
+            className={`rounded text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
           >
-            <FileSearch className="h-3.5 w-3.5" />
             Evidence
             {(decision.evidence_count ?? 0) > 0 && (
-              <span className="tabular-nums text-[var(--color-text-tertiary)]">
-                {decision.evidence_count}
-              </span>
+              <span className="tabular-nums"> {decision.evidence_count}</span>
             )}
           </button>
         </div>
@@ -413,14 +666,14 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
             <div className="flex flex-col gap-1.5">
               <Link
                 href={adapter.commitsHref({ sort: "date" })}
-                className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)] hover:underline"
+                className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
               >
                 <GitCommitHorizontal className="h-3.5 w-3.5" />
                 Recent commits to this repo
               </Link>
               <Link
                 href={adapter.hotspotsHref()}
-                className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-accent-primary)] hover:underline"
+                className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
               >
                 <Flame className="h-3.5 w-3.5" />
                 Hotspots &amp; churn in affected areas
@@ -434,7 +687,7 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
                     {i > 0 && ", "}
                     <Link
                       href={adapter.commitsHref({ commit: c })}
-                      className="font-mono hover:text-[var(--color-accent-primary)] hover:underline"
+                      className="font-mono hover:text-[var(--color-text-primary)] hover:underline"
                     >
                       {c.slice(0, 8)}
                     </Link>
@@ -464,62 +717,51 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
         </div>
       )}
 
-      {/* Actions */}
-      <div className="space-y-2 border-t border-[var(--color-border-default)] pt-4">
-        <div className="flex gap-2">
-          {status === "proposed" && (
-            <>
-              <button
-                onClick={() => handleStatusChange("active")}
-                disabled={loading}
-                // Ink, not a filled green: green/amber/red are reserved for
-                // health readouts where they carry a band. This is the page's
-                // one primary action, and primary actions are ink.
-                className="rounded-md bg-[var(--color-action-primary)] px-3 py-1.5 text-sm font-medium text-[var(--color-text-on-action)] hover:bg-[var(--color-action-primary-hover)] disabled:opacity-50"
-              >
-                Confirm
-              </button>
-              {/* Dismissing a proposal and deprecating a decision are not the
-                  same act, and this button used to send `deprecated` for both.
-                  A dismissal says the proposal was never right, so the engine
-                  never raises it again; deprecation says a real decision has
-                  been retired, and the record keeps being re-derived and keeps
-                  its row. Sending the wrong one meant a dismissed proposal came
-                  back on the next index. */}
-              <button
-                onClick={() => handleStatusChange("dismissed")}
-                disabled={loading}
-                className="rounded-md border border-[var(--color-border-default)] px-3 py-1.5 text-sm text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] disabled:opacity-50"
-              >
-                Dismiss
-              </button>
-            </>
-          )}
-          {status === "active" && (
-            <button
-              onClick={() => handleStatusChange("deprecated")}
+      {/* The review of a candidate, which a person settles here. */}
+      {status === "proposed" && (
+        <div className="space-y-3 border-t border-[var(--color-border-default)] pt-4">
+          {needsReason && otherGaps.length === 0 && (
+            <ReasonField
+              id={`decision-reason-${decision.id}`}
+              value={reason}
+              onChange={(v) => {
+                setReason(v);
+                setRefused(null);
+              }}
               disabled={loading}
-              className="rounded-md border border-[var(--color-error)]/40 px-3 py-1.5 text-sm text-[var(--color-error)] hover:bg-[var(--color-error)]/10 disabled:opacity-50"
-            >
-              Deprecate
-            </button>
+            />
           )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => handleStatusChange("active")}
+              disabled={loading || !confirmable}
+            >
+              {PUT_IN_FORCE_LABEL}
+            </Button>
+            {/* `dismissed`, not `deprecated`: a dismissed proposal is never
+                raised again, while a deprecated record keeps being re-derived
+                and would come back on the next index. */}
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => handleStatusChange("dismissed")}
+              disabled={loading}
+            >
+              Dismiss
+            </Button>
+          </div>
+          <GapList gaps={otherGaps} id={decision.id} />
+          {needsReason && otherGaps.length === 0 && !reason.trim() && (
+            <p className="text-xs text-[var(--color-text-secondary)]">Add a reason above to confirm.</p>
+          )}
+          <p className="text-xs text-[var(--color-text-tertiary)]">
+            Put in force saves this as a decision your team follows. Dismiss hides
+            it and it won&apos;t be suggested again. Neither changes any code.
+          </p>
         </div>
-        {status === "proposed" && (
-          <p className="text-xs text-[var(--color-text-tertiary)]">
-            Confirm marks this as an accurate, current decision for your team.
-            Dismiss hides it and stops indexing from raising it again, for a
-            proposal that was never right. Neither changes any code.
-          </p>
-        )}
-        {status === "active" && (
-          <p className="text-xs text-[var(--color-text-tertiary)]">
-            Deprecate marks this decision as no longer current — existing
-            references remain, but it stops being treated as the standard. It
-            doesn&apos;t change any code.
-          </p>
-        )}
-      </div>
+      )}
       {confirmConfig && (
         <ConfirmDialog
           open={pendingStatus !== null}
@@ -540,6 +782,7 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
         isLoading={evidenceLoading}
         error={evidenceError}
         decisionTitle={decision.title}
+        fileHref={adapter.fileHref}
       />
 
       <AiPromptModal
@@ -549,19 +792,7 @@ export function DecisionDetail({ decision, adapter }: DecisionDetailProps) {
           (promptMode === "enforce"
             ? buildDecisionEnforcementAiPrompt
             : buildDecisionAiPrompt)({
-            decision: {
-              title: decision.title,
-              status,
-              context: decision.context,
-              decision: decision.decision,
-              rationale: decision.rationale,
-              alternatives: decision.alternatives,
-              consequences: decision.consequences,
-              affected_modules: linkedModules,
-              affected_files: linkedFiles,
-              staleness_score: decision.staleness_score,
-              confidence: decision.confidence,
-            },
+            decision: promptRecord,
             flavor,
           })
         }
@@ -609,7 +840,7 @@ function PrevNextLink({
 }) {
   if (!href) {
     return (
-      <span className="inline-flex items-center gap-0.5 rounded-md border border-[var(--color-border-default)] px-2 py-1 text-xs text-[var(--color-text-tertiary)] opacity-50">
+      <span className="inline-flex items-center gap-0.5 px-1 py-1 text-xs text-[var(--color-text-tertiary)] opacity-50">
         {children}
       </span>
     );
@@ -618,7 +849,7 @@ function PrevNextLink({
     <Link
       href={href}
       aria-label={label}
-      className="inline-flex items-center gap-0.5 rounded-md border border-[var(--color-border-default)] px-2 py-1 text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]"
+      className="inline-flex items-center gap-0.5 rounded px-1 py-1 text-xs text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
     >
       {children}
     </Link>

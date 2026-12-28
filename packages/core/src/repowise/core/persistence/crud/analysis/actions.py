@@ -46,22 +46,31 @@ from repowise.core.analysis.actions.build import (
     build_drift,
     build_files,
     build_recent,
+    build_runtime,
     build_secrets,
     lead_paths,
     reach_paths,
     with_leads,
     with_test_reach,
 )
-from repowise.core.analysis.actions.facts import MOCKED_ONLY_VIA, FileFacts
+from repowise.core.analysis.actions.facts import CANNOT_TELL_VIA, MOCKED_ONLY_VIA, FileFacts
 from repowise.core.analysis.actions.rules.code import FIX_FIRST_ACTIONS
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
+from repowise.core.analysis.actions.setup import SetupFacts
 from repowise.core.analysis.dead_code.risk_factors import REVIEW_ONLY_KINDS
-from repowise.core.analysis.dead_code.serving import CrossRepoLookup, is_safe, serve_findings
+from repowise.core.analysis.dead_code.serving import (
+    CrossRepoLookup,
+    is_safe,
+    serve_findings,
+    split_production,
+)
 from repowise.core.analysis.finding_registry import excluded_types
+from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
 from repowise.core.analysis.test_reachability import (
     any_tests_reaching,
     write_test_masks_snapshot,
 )
+from repowise.core.setup_state import record_setup
 
 from ...models import (
     ActionState,
@@ -87,7 +96,10 @@ from ...read_snapshots import (
     refresh_snapshot,
     snapshot_key,
 )
-from .fix_first import load_fix_first, write_fix_first_snapshot
+from ._notes import KEEP, next_note
+from .dead_code import finding_origins
+from .fix_first import COUNTS_KIND, load_fix_first, write_fix_first_snapshot
+from .index_presence import on_indexed_file
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +149,7 @@ async def _files(session: AsyncSession, repo_id: str, since: datetime | None) ->
                 HealthFileMetric.max_ccn,
                 HealthFileMetric.nloc,
                 HealthFileMetric.line_coverage_pct,
+                HealthFileMetric.code_origin,
             )
             .outerjoin(
                 HealthFileMetric,
@@ -288,6 +301,8 @@ async def _proven_performance(session: AsyncSession, repo_id: str, paths: set[st
                         p.status == "open",
                         p.queue_eligible.is_(True),
                         p.file_path.in_(paths),
+                        # A regression is a static finding: only a static cause vouches.
+                        p.biomarker_type != MEASURED_HOTSPOT,
                     )
                 )
             ).all()
@@ -308,21 +323,29 @@ async def _history(session: AsyncSession, repo_id: str) -> dict[str, Any]:
     return {"history_commits": commits}
 
 
+#: The :func:`with_test_reach` rows of the states that name no test.
+_NO_TEST_NAMED = {
+    "mocked_only": {"total": 0, "via": MOCKED_ONLY_VIA},
+    "cannot_tell": {"total": None, "via": CANNOT_TELL_VIA},
+}
+
+
 async def _test_map(session: AsyncSession, repo_id: str, files: dict[str, FileFacts]) -> dict:
     """Only a file no test reaches may be told to add tests, so only those few are walked."""
     paths = reach_paths(files)
     if not paths:
         return {}
     rows = await any_tests_reaching(session, repo_id, paths)
-    reaching = {
-        path: row.reached or {"total": 0, "via": MOCKED_ONLY_VIA} for path, row in rows.items()
-    }
+    reaching = {path: row.reached or _NO_TEST_NAMED[row.state] for path, row in rows.items()}
     return {"files": with_test_reach(files, reaching)}
 
 
 async def _fix_first(session: AsyncSession, repo_id: str) -> dict[str, Any]:
     # An action names the item and links to its full read; it carries no tests.
-    queue = await load_fix_first(session, repo_id, limit=FIX_FIRST_ACTIONS, verify=False)
+    # The queue's due items only: a backlog item never takes a head slot.
+    queue = await load_fix_first(
+        session, repo_id, limit=FIX_FIRST_ACTIONS, verify=False, part="queue"
+    )
     return {"fix_first": queue.items}
 
 
@@ -426,7 +449,9 @@ async def _dead(
     alias: str | None,
 ) -> dict:
     served = serve_findings(await _stored_safe_dead(session, repo_id), lookup, alias)
-    return build_dead(served, files)
+    # Production code only, as the Dead code page lists it.
+    production, _outside = split_production(served, await finding_origins(session, repo_id, served))
+    return build_dead(production, files)
 
 
 async def _stored_dead_overstated(
@@ -443,9 +468,18 @@ async def _stored_dead_overstated(
 
 
 async def _decisions(session: AsyncSession, repo_id: str) -> dict[str, Any]:
+    from ..authority import count_decisions_by_lane
     from ..decision_health import get_decision_health_summary
+    from ..decision_staleness import changed_scope_files
 
-    return build_decisions(await get_decision_health_summary(session, repo_id))
+    stale = (await get_decision_health_summary(session, repo_id))["stale_decisions"]
+    return build_decisions(
+        {
+            "summary": await count_decisions_by_lane(session, repo_id),
+            "stale_decisions": stale,
+            "changed_files": await changed_scope_files(session, repo_id, stale),
+        }
+    )
 
 
 async def _coverage(session: AsyncSession, repo_id: str, head_sha: str | None) -> dict:
@@ -455,7 +489,7 @@ async def _coverage(session: AsyncSession, repo_id: str, head_sha: str | None) -
                 func.count(CoverageFile.id),
                 func.max(CoverageFile.ingested_at),
                 func.max(CoverageFile.ingested_commit_sha),
-            ).where(CoverageFile.repository_id == repo_id)
+            ).where(CoverageFile.repository_id == repo_id, on_indexed_file(CoverageFile))
         )
     ).one()
     partial = False
@@ -494,6 +528,48 @@ async def _coverage(session: AsyncSession, repo_id: str, head_sha: str | None) -
         },
         head_sha,
     )
+
+
+async def _runtime(session: AsyncSession, repo_id: str, head_sha: str | None) -> dict:
+    from .evidence import newest_evidence_run, stores_lead_run
+
+    runs, newest = await newest_evidence_run(session, repo_id, prefer_commit=head_sha)
+    leads = newest is not None and await stores_lead_run(session, repo_id)
+    # A repository with no run that may lead is asked what it could run, so
+    # the evidence step stays open while an entry point waits to be profiled.
+    targets = () if leads else await _runtime_targets(session, repo_id, head_sha)
+    if newest is None:
+        return build_runtime({"runs": 0, "targets": targets}, head_sha)
+    return build_runtime(
+        {
+            "runs": runs,
+            "commit_sha": newest.commit_sha,
+            "ingested_at": newest.ingested_at,
+            "targets": targets,
+            "leads": leads,
+        },
+        head_sha,
+    )
+
+
+async def _runtime_targets(
+    session: AsyncSession, repo_id: str, head_sha: str | None
+) -> tuple[str, ...]:
+    """What ``evidence setup`` offers for the checkout, else the index's guess."""
+    from repowise.core.evidence.runtime_setup import stored_target_classes
+    from repowise.core.evidence.setup import load_runtime_offer, offered_classes
+
+    from .refactoring_recommendations import repository_checkout
+
+    checkout = await repository_checkout(session, repo_id)
+    try:
+        offer = await load_runtime_offer(session, repo_id, checkout, head_sha)
+    except Exception as exc:  # a checkout that cannot be read costs only the precision
+        logger.warning("actions: runtime offer unavailable: %s", exc)
+        offer = None
+    if offer is not None:
+        return offered_classes(offer)
+    return await stored_target_classes(session, repo_id)
 
 
 _Reader = Callable[[], Awaitable[dict[str, Any]]]
@@ -535,6 +611,7 @@ async def load_repo_facts(
     await read("dead_code", lambda: _dead(session, repo_id, files, lookup, alias))
     await read("decisions", lambda: _decisions(session, repo_id))
     await read("coverage", lambda: _coverage(session, repo_id, head_sha))
+    await read("runtime", lambda: _runtime(session, repo_id, head_sha))
     values["unavailable"] = unavailable
     return RepoFacts(**values)
 
@@ -545,7 +622,7 @@ async def get_action_states(session: AsyncSession, repo_id: str) -> dict[str, Ac
         .scalars()
         .all()
     )
-    return {r.action_id: ActionStateRecord(r.state, r.fingerprint, r.until) for r in rows}
+    return {r.action_id: ActionStateRecord(r.state, r.fingerprint, r.until, r.note) for r in rows}
 
 
 async def set_action_state(
@@ -556,8 +633,10 @@ async def set_action_state(
     state: str | None,
     fingerprint: str = "",
     until: datetime | None = None,
+    note: Any = KEEP,
 ) -> None:
-    """Record, replace, or (``state=None``) clear a person's answer to one action.
+    """Record, replace, or (``state=None``) clear a person's answer to one action,
+    with the *note* saying why (see :func:`._notes.next_note`).
 
     Not a stored view's input (``read_snapshots.UNRELATED_TABLES``): answers
     apply on every read, so writing one keeps the stored views.
@@ -581,9 +660,11 @@ async def set_action_state(
                 state=state,
                 fingerprint=fingerprint,
                 until=until,
+                note=None if note is KEEP else note,
             )
         )
     else:
+        row.note = next_note(row.state, state, row.note, note)
         row.state, row.fingerprint, row.until = state, fingerprint, until
 
 
@@ -625,11 +706,12 @@ async def write_read_snapshots(
     the core log level hides.
     """
     failed: list[tuple[str, Exception]] = []
-    for kind, write in (
+    writers = (
         ("fix_first", write_fix_first_snapshot),
         (SNAPSHOT_KIND, write_actions_snapshot),
         ("test_masks", write_test_masks_snapshot),
-    ):
+    )
+    for kind, write in writers:
         try:
             async with session.begin_nested():
                 await write(session, repo_id)
@@ -640,7 +722,9 @@ async def write_read_snapshots(
     # Built after this session's own writes, so its commit may keep them; a
     # kind that failed may have left an older row, which the commit drops.
     if written:
-        await mark_current(session)
+        # ``fix_first`` writes its counts row beside it.
+        kinds = frozenset({kind for kind, _ in writers} | {COUNTS_KIND})
+        await mark_current(session, repo_id, kinds)
     # The run's component snapshot and its events read the same final stores.
     try:
         from repowise.core.events.store import record_snapshot
@@ -660,14 +744,24 @@ async def write_read_snapshots(
     return failed
 
 
-def _view(ruled: dict[str, Any], states: dict[str, ActionStateRecord], now: datetime) -> dict:
-    view = rank_actions(ruled, states, now=now)
+def _view(
+    ruled: dict[str, Any],
+    states: dict[str, ActionStateRecord],
+    now: datetime,
+    setup: SetupFacts | None = None,
+    keep_setup: bool = False,
+) -> dict:
+    view = rank_actions(ruled, states, now=now, setup=setup, keep_setup=keep_setup)
     view["unavailable"] = dict(ruled["unavailable"])
     return view
 
 
 def _stored_view(
-    ruled: dict[str, Any] | None, states: dict[str, ActionStateRecord], now: datetime
+    ruled: dict[str, Any] | None,
+    states: dict[str, ActionStateRecord],
+    now: datetime,
+    setup: SetupFacts | None = None,
+    keep_setup: bool = False,
 ) -> dict[str, Any] | None:
     """The view from the stored rules' output; ``None`` when there is none or
     the ranking cannot read it. Fields the ranking does not read pass through
@@ -676,7 +770,7 @@ def _stored_view(
     if ruled is None:
         return None
     try:
-        return _view(ruled, states, now)
+        return _view(ruled, states, now, setup, keep_setup)
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         logger.info("stored actions no longer fit the model: %s", exc)
         return None
@@ -689,15 +783,27 @@ async def load_actions_view(
     now: datetime | None = None,
     lookup: CrossRepoLookup | None = None,
     alias: str | None = None,
+    setup: SetupFacts | None = None,
+    record: bool = True,
+    keep_setup: bool = False,
 ) -> dict[str, Any]:
     """The one entry point: the rules' output, the person's answers, and the ranked view.
+
+    With *setup* (``setup_facts.load_setup_facts``) the live setup steps join
+    the list, the view carries a ``setup`` block, and that block is stored in
+    the checkout's ``.repowise/setup.json`` for the readers that cannot afford
+    this read (``analysis.actions.setup``). ``record=False`` leaves that store
+    to the caller, for a background read that must first check its answer is
+    still current. ``keep_setup`` keeps every setup step in each horizon's
+    list, past the cap (:func:`rank_actions`), for a reader that lists them all.
 
     The rules' output is the stored snapshot while it is current, else built
     from the facts here. While a finding stored deletion-ready reads not safe
     as served (in a workspace, *lookup* and *alias* apply the cross-repo cut),
     the view is built live instead. A missing snapshot is built and stored
-    for the next process (:func:`build_and_store`); in a workspace the build
-    carries the cut, so it is not stored.
+    for the next process (:func:`build_and_store`). The stored build never
+    carries the cut, as index and update write it, so a workspace read stores
+    one too and the check above applies the cut to it.
     """
     try:
         async with session.begin_nested():
@@ -705,17 +811,39 @@ async def load_actions_view(
     except Exception:
         states = {}
     when = now or datetime.now(UTC)
+    view = await _ranked_view(session, repo_id, states, when, lookup, alias, setup, keep_setup)
+    if record and setup is not None and "setup" in view:
+        record_setup(setup.root, view["setup"])
+    return view
+
+
+async def _ranked_view(
+    session: AsyncSession,
+    repo_id: str,
+    states: dict[str, ActionStateRecord],
+    when: datetime,
+    lookup: CrossRepoLookup | None,
+    alias: str | None,
+    setup: SetupFacts | None,
+    keep_setup: bool = False,
+) -> dict[str, Any]:
     stored = await read_snapshot(session, repo_id, SNAPSHOT_KIND, _KEY)
-    if stored is None and lookup is None and alias is None:
+    cut = lookup is not None or alias is not None
+    if stored is None and not (
+        cut and await _stored_dead_overstated(session, repo_id, lookup, alias)
+    ):
+        # Stored without the cut, as index and update store it. A workspace
+        # read stores it too, rather than rebuilding it on every read until the
+        # next update: the check that serves a stored row applies the cut.
         ruled = await build_and_store(
             session, repo_id, SNAPSHOT_KIND, _KEY, lambda s: _ruled(s, repo_id)
         )
-        return _view(ruled, states, when)
+        return _view(ruled, states, when, setup, keep_setup)
     if stored is not None and await _stored_dead_overstated(session, repo_id, lookup, alias):
         stored = None
-    view = _stored_view(stored, states, when)
+    view = _stored_view(stored, states, when, setup, keep_setup)
     if view is None:
-        view = _view(await _ruled(session, repo_id, lookup, alias), states, when)
+        view = _view(await _ruled(session, repo_id, lookup, alias), states, when, setup, keep_setup)
     return view
 
 
@@ -726,7 +854,8 @@ async def load_action(
     *,
     lookup: CrossRepoLookup | None = None,
     alias: str | None = None,
+    setup: SetupFacts | None = None,
 ) -> Action | None:
     """One action by id: the same facts the list reads, without ranking the view."""
     facts = await load_repo_facts(session, repo_id, lookup=lookup, alias=alias)
-    return find_action(facts, action_id)
+    return find_action(facts, action_id, setup)

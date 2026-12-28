@@ -13,6 +13,8 @@ and error on its missing arguments.
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 import networkx as nx
 
 from repowise.core.analysis.test_reachability import (
@@ -596,7 +598,7 @@ async def test_a_hub_plan_lists_only_tests_reaching_the_changed_symbol(async_ses
     assert lonely.tests == []
     assert lonely.commands == []
     assert lonely.prerequisite == (
-        "No test reaches `lonely`; add a characterization test before the edit."
+        "Check whether a test runs `lonely`; if none does, add a characterization test before the edit."
     )
 
 
@@ -773,6 +775,56 @@ async def test_any_reach_passes_through_the_package_entry_tests_import(tmp_path,
     assert rank_free.keys() == found.keys()
 
 
+async def test_a_chain_of_imports_alone_never_reads_as_tested(async_session):
+    """Python runs a module when it is imported, and C# starts code through its framework,
+    so the chain leaves it open; a Java class loads when used, so there it says nothing."""
+    from repowise.core.analysis.pr_blast import file_tests
+    from repowise.core.analysis.test_reachability import any_tests_reaching, clear_test_map_cache
+
+    repo = await insert_repo(async_session)
+    files = {}
+    edges = []
+    for ext in ("py", "cs", "java"):
+        # One folder each: files of one package reach each other.
+        chain = [f"src/{ext}/{n.lower()}/{n}.{ext}" for n in ("Top", "Mid", "Deep")]
+        files |= dict.fromkeys(chain, False) | {f"src/{ext}/App.{ext}": False}
+        test = "tests/py/test_behaviour.py" if ext == "py" else f"tests/{ext}/BehaviourTest.{ext}"
+        files[test] = True
+        hops = [test, *chain]
+        edges += [(a, b, "imports") for a, b in pairwise(hops)]
+        # Production code imports the middle file too: it is no test helper.
+        edges.append((f"src/{ext}/App.{ext}", chain[1], "imports"))
+    await _seed(async_session, repo.id, nodes=files, edges=edges)
+    clear_test_map_cache()
+
+    py, cs, java = deep = [f"src/{ext}/deep/Deep.{ext}" for ext in ("py", "cs", "java")]
+    rows = await any_tests_reaching(async_session, repo.id, deep)
+    assert {p: row.state for p, row in rows.items()} == dict.fromkeys((py, cs), "cannot_tell")
+    states = {p: row.state for p, row in (await file_tests(async_session, repo.id, deep)).items()}
+    assert states == {py: "cannot_tell", cs: "cannot_tell", java: "untested"}
+
+
+async def test_a_types_only_file_at_the_end_of_a_chain_needs_no_test(tmp_path, async_session):
+    from repowise.core.analysis.pr_blast import file_tests
+    from repowise.core.analysis.test_reachability import clear_test_map_cache
+
+    chain = ["tests/test_behaviour.py", "src/top/a.py", "src/mid/b.py", "src/ty/shapes.py"]
+    (tmp_path / "src/ty").mkdir(parents=True)
+    (tmp_path / chain[-1]).write_text("from typing import TypedDict\n\nclass P(TypedDict):\n    x: int\n")
+    repo = await insert_repo(async_session)
+    repo.local_path = str(tmp_path)
+    await _seed(
+        async_session,
+        repo.id,
+        nodes={p: p.startswith("tests/") for p in (*chain, "src/app.py")},
+        edges=[(a, b, "imports") for a, b in pairwise(chain)]
+        + [("src/app.py", p, "imports") for p in chain[1:3]],
+    )
+    clear_test_map_cache()
+    rows = await file_tests(async_session, repo.id, chain[2:])
+    assert [rows[p].state for p in chain[2:]] == ["cannot_tell", "type_only"]
+
+
 _SWAPPED = {
     "app/__init__.py": "",
     "app/core.py": "from app import util\n\ndef run():\n    return util.helper()\n",
@@ -898,6 +950,213 @@ async def test_stored_test_masks_spare_a_new_process_the_test_file_reads(
     assert reads == [1]
 
 
+async def test_the_last_test_file_leaves_the_kept_readings(tmp_path, async_session, monkeypatch):
+    import repowise.core.analysis.test_reach.db as tr
+    from repowise.core.analysis.test_reach.mock_facts import MockFacts
+
+    test = tmp_path / "tests" / "test_a.py"
+    test.parent.mkdir()
+    test.write_text('from unittest.mock import patch\npatch("app.a")\n')
+    (tmp_path / ".repowise").mkdir()
+    repo = await insert_repo(async_session, local_path=str(tmp_path))
+    tests = ["tests/test_a.py"]
+
+    async def test_files(*_args) -> list[str]:
+        return tests
+
+    monkeypatch.setattr(tr, "cached_test_files", test_files)
+    await tr._build_test_masks(async_session, repo.id)
+    assert MockFacts(tmp_path / ".repowise")._stored
+
+    tests.clear()
+    assert await tr._build_test_masks(async_session, repo.id) == ({}, True)
+    assert not MockFacts(tmp_path / ".repowise")._stored
+
+
+async def test_masks_a_reader_builds_are_stored_for_the_next_process(tmp_path):
+    """A store whose copy predates this version (or has none) pays the build once."""
+    import json
+    import shutil
+
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from repowise.core.analysis.test_reachability import cached_test_masks, clear_test_map_cache
+    from repowise.core.persistence.crud.graph import batch_upsert_graph_edges
+    from repowise.core.persistence.database import create_engine, init_db
+    from repowise.core.persistence.models import ReadSnapshot
+    from repowise.core.pipeline.persist import _edge_row, persist_graph_nodes
+    from tests.unit.analysis.test_public_api_flag import build_fixture
+
+    engine = create_engine(f"sqlite+aiosqlite:///{(tmp_path / 'wiki.db').as_posix()}")
+    await init_db(engine)
+    factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    root = tmp_path / "repo"
+    root.mkdir()
+    builder = build_fixture(root, _SWAPPED)
+
+    async def stored() -> object:
+        async with factory() as session:
+            row = await session.get(ReadSnapshot, (repo.id, "test_masks"))
+            return None if row is None else json.loads(row.payload_json)
+
+    try:
+        async with factory() as session:
+            repo = await insert_repo(session, local_path=str(root))
+            await persist_graph_nodes(session, repo.id, builder, ep_scores={})
+            edges = [_edge_row(u, v, d) for u, v, d in builder.graph().edges(data=True)]
+            await batch_upsert_graph_edges(session, repo.id, edges)
+            await session.commit()
+        expected = {
+            "tests/test_core.py": frozenset({"app/util.py"}),
+            "web/a.test.ts": frozenset({"web/a.ts"}),
+        }
+        # No checkout yet (a drive not mounted): no masks, and nothing stored.
+        moved = tmp_path / "moved"
+        root.rename(moved)
+        clear_test_map_cache()
+        async with factory() as session:
+            assert await cached_test_masks(session, repo.id) == {}
+        assert await stored() is None
+        # An empty directory where the checkout was (a drive not mounted): the same.
+        root.mkdir()
+        clear_test_map_cache()
+        async with factory() as session:
+            assert await cached_test_masks(session, repo.id) == {}
+        assert await stored() is None
+        root.rmdir()
+        # A writer inside a savepoint stores its own views: nothing stored here either.
+        moved.rename(root)
+        clear_test_map_cache()
+        async with factory() as session:
+            async with session.begin_nested():
+                assert await cached_test_masks(session, repo.id) == expected
+            await session.rollback()
+        assert await stored() is None
+
+        clear_test_map_cache()
+        async with factory() as session:
+            assert await cached_test_masks(session, repo.id) == expected
+        assert await stored() == {
+            "tests/test_core.py": ["app/util.py"],
+            "web/a.test.ts": ["web/a.ts"],
+        }
+
+        # A new process with the checkout gone: only the stored build can answer.
+        clear_test_map_cache()
+        shutil.rmtree(root)
+        async with factory() as session:
+            assert await cached_test_masks(session, repo.id) == expected
+    finally:
+        clear_test_map_cache()
+        await engine.dispose()
+
+
+async def test_reached_files_a_reader_walks_are_stored_for_the_next_process(tmp_path, monkeypatch):
+    """The whole-repository reach answer is walked once per index state, not per process."""
+    import pytest
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    import repowise.core.analysis.test_reach.db as tr
+    from repowise.core.analysis.test_reachability import (
+        any_tests_reaching,
+        clear_test_map_cache,
+        stored_reach_states,
+    )
+    from repowise.core.persistence.crud.graph import batch_upsert_graph_edges
+    from repowise.core.persistence.database import create_engine, init_db
+    from repowise.core.persistence.models import ReadSnapshot
+    from repowise.core.pipeline.persist import _edge_row, persist_graph_nodes
+    from tests.unit.analysis.test_public_api_flag import build_fixture
+
+    engine = create_engine(f"sqlite+aiosqlite:///{(tmp_path / 'wiki.db').as_posix()}")
+    await init_db(engine)
+    factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    root = tmp_path / "repo"
+    root.mkdir()
+    builder = build_fixture(root, _SWAPPED)
+    seeds = ["app/core.py", "app/util.py", "web/a.ts"]
+
+    async def stored() -> object:
+        async with factory() as session:
+            return await session.get(ReadSnapshot, (repo.id, tr.REACH_STATES_SNAPSHOT_KIND))
+
+    async def reached() -> dict[str, str]:
+        clear_test_map_cache()
+        async with factory() as session:
+            return await stored_reach_states(session, repo.id, seeds)
+
+    try:
+        async with factory() as session:
+            repo = await insert_repo(session, local_path=str(root))
+            await persist_graph_nodes(session, repo.id, builder, ep_scores={})
+            edges = [_edge_row(u, v, d) for u, v, d in builder.graph().edges(data=True)]
+            await batch_upsert_graph_edges(session, repo.id, edges)
+            await session.commit()
+        clear_test_map_cache()
+        async with factory() as session:
+            rows = await any_tests_reaching(session, repo.id, seeds)
+        expected = {p: row.state for p, row in rows.items()}
+        assert expected
+
+        # No checkout (its masks would be missing): answered, nothing stored.
+        moved = tmp_path / "moved"
+        root.rename(moved)
+        assert await reached()
+        assert await stored() is None
+        # An empty directory in its place (a drive not mounted): the same.
+        root.mkdir()
+        assert await reached()
+        assert await stored() is None
+        root.rmdir()
+        moved.rename(root)
+        # A writer inside a savepoint stores its own views: nothing stored.
+        clear_test_map_cache()
+        async with factory() as session:
+            async with session.begin_nested():
+                assert await stored_reach_states(session, repo.id, seeds) == expected
+            await session.rollback()
+        assert await stored() is None
+
+        assert await reached() == expected
+        assert await stored() is not None
+
+        # A new process reads the stored answer without walking the graph.
+        async def no_walk(*_a, **_k):
+            raise AssertionError("walked again")
+
+        monkeypatch.setattr(tr, "any_tests_reaching", no_walk)
+        assert await reached() == expected
+        # Another seed set is another question: it walks.
+        clear_test_map_cache()
+        async with factory() as session:
+            with pytest.raises(AssertionError, match="walked again"):
+                await stored_reach_states(session, repo.id, seeds[:1])
+        # A new index state misses the stored answer: it walks.
+        async with factory() as session:
+            await session.execute(
+                text("UPDATE repositories SET head_commit = 'moved' WHERE id = :r"),
+                {"r": repo.id},
+            )
+            await session.commit()
+        with pytest.raises(AssertionError, match="walked again"):
+            await reached()
+
+        # A graph write drops the stored answer even where the stamp holds.
+        monkeypatch.undo()
+        assert await reached() == expected
+        assert await stored() is not None
+        async with factory() as session:
+            await session.execute(
+                text("DELETE FROM graph_edges WHERE repository_id = :r"), {"r": repo.id}
+            )
+            await session.commit()
+        assert await stored() is None
+    finally:
+        clear_test_map_cache()
+        await engine.dispose()
+
+
 async def test_reached_files_are_walked_once_per_index_state(async_session, monkeypatch):
     import repowise.core.analysis.test_reach.db as tr
 
@@ -941,8 +1200,7 @@ async def test_reads_over_more_files_than_one_statement_can_bind(async_session):
     )
     files = [f"src/gone_{i}.py" for i in range(40_000)] + ["src/a.py", "src/b.py"]
     assert await direct_importers(async_session, repo.id, files) == {
-        "tests/test_a.py",
-        "src/b.py",
+        "src/a.py": {"tests/test_a.py", "src/b.py"},
     }
     assert await direct_dependents(async_session, repo.id, files) == {
         "src/a.py": {"tests/test_a.py", "src/b.py"},
@@ -959,7 +1217,7 @@ async def test_a_node_listed_twice_across_batches_reads_its_edges_once(async_ses
         _IN_BATCH,
         _edges_from,
         _edges_into,
-        _imported_names,
+        imported_names,
     )
 
     repo = await insert_repo(async_session)
@@ -978,7 +1236,7 @@ async def test_a_node_listed_twice_across_batches_reads_its_edges_once(async_ses
         async_session, repo.id, ["tests/test_a.py", *padding, "tests/test_a.py"], ["imports"]
     )
     assert out == [("tests/test_a.py", "src/a.py")]
-    names = await _imported_names(async_session, repo.id, ["src/a.py", *padding, "src/a.py"])
+    names = await imported_names(async_session, repo.id, ["src/a.py", *padding, "src/a.py"])
     assert names == [("tests/test_a.py", "src/a.py", frozenset())]
 
 
@@ -1147,3 +1405,34 @@ async def test_stored_call_hubs_match_the_in_memory_ones(async_session):
         g.add_edge(src, dst, edge_type=kind, resolution_origin=origin[0] if origin else None)
     stored = await cached_hub_files(async_session, repo.id)
     assert stored == build_walk_maps(g).hubs() == {"src/hub.py"}
+
+
+async def test_a_group_label_reaches_every_test_its_files_reach(async_session):
+    """A label walked from a set of files answers once, with the union of their tests."""
+    repo = await insert_repo(async_session)
+    await _seed(
+        async_session,
+        repo.id,
+        nodes={
+            "tests/test_a.py": True,
+            "tests/test_b.py": True,
+            "tests/test_imports.py": True,
+            "src/a.py": False,
+            "src/b.py": False,
+            "src/c.py": False,
+        },
+        edges=[
+            *_calls("tests/test_a.py", "src/a.py"),
+            *_calls("tests/test_b.py", "src/b.py"),
+            ("tests/test_imports.py", "src/c.py", "imports"),
+        ],
+    )
+    files = ["src/a.py", "src/b.py", "src/c.py"]
+    groups = {"src/": files}
+    calls = await by_tier(async_session, repo.id, ["src/"], groups=groups)
+    assert set(calls) == {"src/"}
+    assert sorted(calls["src/"].all_tests) == ["tests/test_a.py", "tests/test_b.py"]
+    closure = await by_tier(async_session, repo.id, ["src/"], call_depth=0, groups=groups)
+    per_file = await by_tier(async_session, repo.id, files, call_depth=0)
+    assert set(closure["src/"].all_tests) == {t for r in per_file.values() for t in r.all_tests}
+    assert closure["src/"].entries["tests/test_imports.py"] == frozenset({"src/c.py"})

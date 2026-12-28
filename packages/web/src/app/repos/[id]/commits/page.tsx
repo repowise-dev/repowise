@@ -1,11 +1,12 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
-import { GitCommitHorizontal } from "lucide-react";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { ByChangeView, type ByChangeParams } from "@/components/commits/by-change-view";
 import { CommitsView } from "@/components/commits/commits-view";
+import { PageStepBand } from "@/components/setup/page-step";
 import { parseCommitsView, reviewHref } from "@/lib/changes";
 import { getTranslations } from "next-intl/server";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 export const metadata: Metadata = { title: "Commits" };
 
@@ -39,7 +40,9 @@ export default async function CommitsPage({
   const description = view === "changes" ? (await getTranslations("views.changes"))("description") : t("description");
 
   return (
-    <PageShell icon={<GitCommitHorizontal />} title={t("title")} description={description}>
+    <PageShell icon={<VIEW_ICONS.commits />} title={t("title")} description={description}>
+      {/* Issue history's step lands here, over either grouping: a commit tied to a bug issue counts as a fix. */}
+      <PageStepBand repoId={id} view="repo.commits" className="mb-4" />
       {view === "changes" ? <ByChangeView repoId={id} params={sp} /> : <CommitsView repoId={id} searchParams={sp} />}
     </PageShell>
   );

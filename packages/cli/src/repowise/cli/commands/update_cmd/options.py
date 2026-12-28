@@ -6,7 +6,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from repowise.core.ingestion.extractor_claims import ClaimChanges
 from repowise.core.pipeline import PhaseTimings
+from repowise.core.pipeline.index_ahead import IndexAhead
 
 from .config_changes import ConfigChanges
 
@@ -37,25 +39,45 @@ class UpdateOptions:
     skip_cross_repo_hooks: bool = False
     include_working_tree: bool = False
     defer_docs: bool = False
+    refresh_git: bool = False
 
 
 @dataclass
 class UpdateRun:
-    """What one run has learned so far; each stage reads and fills it in order."""
+    """Per-run state; target, preflight and page planning bind their fields in order."""
 
     start: float
     timings: PhaseTimings
     emitter: Any = None
-    repo_path: Path | None = None
+    repo_path: Path = field(init=False, repr=False)
 
     # Preflight: stored state, the resolved mode and the commit range.
     state: dict = field(default_factory=dict)
     cfg: dict = field(default_factory=dict)
     index_only: bool = False
-    base_ref: str | None = None
+    # None when the index has no commit to diff from and diffs content instead.
+    base_ref: str | None = field(init=False, repr=False)
+    # Git no longer has the synced commit: every file is read again (see lost_base.py).
+    index_lost: bool = False
+    # Git no longer has the commit the wiki was written at: the stored pages say what changed.
+    docs_base_lost: bool = False
+    # What a stopped docs run left in the index that this run must re-read.
+    index_ahead: IndexAhead | None = None
     defer_docs: bool = False
+    dry_run: bool = False
     head: str | None = None
-    config: ConfigChanges | None = None
+    # The workspace whose lock this run took (#5341), released when run_update returns.
+    workspace_lock_root: Path | None = None
+    # With no commit: the stored content baseline, the walk's snapshot now and
+    # the diffs between them (see ``repowise.core.ingestion.content_baseline``).
+    content_baseline: dict[str, str] | None = None
+    content_snapshot: dict[str, str] | None = None
+    content_diffs: list = field(default_factory=list)
+    content_digest: str | None = None
+    # The repair marker this run could not check, so it keeps it (see
+    # ``unchecked_repair_marker``).
+    unchecked_repair: dict | None = None
+    config: ConfigChanges = field(init=False, repr=False)
     prev_renderer_fp: str | None = None
     curr_renderer_fp: str = ""
     renderer_changed: bool = False
@@ -67,13 +89,18 @@ class UpdateRun:
     working_tree_diffs: list = field(default_factory=list)
     analyzer_changed: bool = False
     history_stale: bool = False
+    refresh_git: bool = False
     git_is_current: bool = False
     extraction_changed: bool = False
+    # Extensions whose document extractor moved since the last index.
+    claim_changes: ClaimChanges = field(default_factory=ClaimChanges)
     scanner_changed: bool = False
     stale_db_paths: list[str] = field(default_factory=list)
     stale_deterministic_ids: set[str] = field(default_factory=set)
     # Stale pages this mode cannot regenerate: left stale, reported, never a reason to run.
     stale_pages_deferred: int = 0
+    # Stale pages a run at this commit already planned around: left for the next commit.
+    stale_pages_planned: int = 0
     # Eligible files the index has no page for and no cap explains: render them.
     fill_file_pages: bool = False
     file_diffs: list = field(default_factory=list)
@@ -94,18 +121,58 @@ class UpdateRun:
     git_meta_map: Any = None
     # git_meta_map plus the stored rows of every re-rendered file; render only.
     render_git_meta: Any = None
-    cascade_budget: int | None = None
+    cascade_budget: int = field(init=False, repr=False)
     affected: Any = None
     partial_health_report: Any = None
     dead_code_report: Any = None
+    # The dead-code pass was asked for and raised.
+    dead_code_failed: bool = False
     doc_drift_report: Any = None
     persisted_git_meta: Any = None
     knowledge_graph_result: Any = None
+    # The graph kept its shape: the refresh patches only the changed files' nodes.
+    knowledge_graph_shape_unchanged: bool = False
+    # The stored graph is of other code: its refresh failed, or waits for the commit.
+    knowledge_graph_outdated: bool = False
+
+    @property
+    def sync_point(self) -> str | None:
+        """What a once-per-commit stamp keys on: HEAD, or the content digest without one."""
+        return self.head or self.content_digest
+
+    @property
+    def kg_data(self) -> dict | None:
+        """The knowledge graph a render reads. ``None``: the stored file, which is current.
+
+        Empty when there is no current one: a page then takes its layer from its path.
+        """
+        if self.knowledge_graph_result is not None:
+            return self.knowledge_graph_result.to_dict()
+        return {} if self.knowledge_graph_outdated else None
 
     @property
     def full_generation(self) -> bool:
         """Whether this run regenerates the whole page set, every level included."""
-        return bool(self.config and self.config.generation_changed) or self.wiki_rebuild
+        config = getattr(self, "config", None)
+        return bool(config and config.generation_changed) or self.wiki_rebuild
+
+
+def rework_pending(run: UpdateRun, *, defer_renderer: bool = False) -> bool:
+    """Whether a moved version stamp or a forced re-read owes work no commit explains.
+
+    The one list every shortcut checks (nothing to do, config only, working
+    tree only, dead code reuse); a new recompute stamp joins here once.
+    ``defer_renderer`` leaves a renderer change to a later run.
+    """
+    return bool(
+        run.analyzer_changed
+        or run.extraction_changed
+        or (run.renderer_changed and not defer_renderer)
+        or run.wiki_rebuild
+        or run.docs_base_lost
+        or run.history_stale
+        or run.refresh_git
+    )
 
 
 @dataclass
@@ -119,10 +186,18 @@ class DocsPass:
     session_decisions: list = field(default_factory=list)
     # Decision records touched by evolution, surfaced in the completion panel.
     decisions_evolved: int = 0
+    # Git archaeology was re-mined in full for a history-window change, so its
+    # earlier mined records may be replaced and the persist must not fail.
+    git_history_remined: bool = False
     decision_vector_store: Any = None
     prior_pages: dict = field(default_factory=dict)
     generated_pages: list = field(default_factory=list)
+    # Planned pages whose generation raised: their stored version stays stale.
+    failed_page_ids: list[str] = field(default_factory=list)
     full_stats: dict = field(default_factory=dict)
     db_total_pages: int = 0
-    # Range-scoped persist steps that failed; they become the repair marker.
+    # Range-scoped persist steps that failed, the index write's included; they
+    # become the repair marker.
     failed_steps: list[str] = field(default_factory=list)
+    #: The run's finished index write (``full_persist.IndexSave``).
+    index: Any = None

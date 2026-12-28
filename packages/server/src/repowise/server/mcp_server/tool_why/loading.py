@@ -4,23 +4,25 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import select
 
-from repowise.core.persistence.crud.authority import accepted_decision_ids
+from repowise.core.analysis.decisions.adr_presence import removed_here
+from repowise.core.persistence.crud.authority import accepted_decision_ids, deprecation_notes
 from repowise.core.persistence.database import get_session
-from repowise.core.persistence.models import DecisionEvidence, GitMetadata, GraphNode, WikiSymbol
-from repowise.core.test_paths import is_test_related_path
+from repowise.core.persistence.models import DecisionEvidence, GitMetadata, WikiSymbol
+from repowise.server._test_flags import file_test_flags
 from repowise.server.mcp_server._helpers import (
-    LIKE_ESCAPE,
     _get_exclude_spec,
     _get_repo,
     _resolve_repo_context,
     decision_is_excluded,
-    escape_like,
     is_excluded,
 )
+from repowise.server.mcp_server._named_paths import files_written_in
 from repowise.server.mcp_server._query_shape import _WORD_CHAIN_RE, _identifier_shaped, path_tokens
+from repowise.server.mcp_server._why_evidence import _decision_commits
 from repowise.server.mcp_server.tool_why.caps import _DECISION_CORPUS_LIMIT
+from repowise.server.mcp_server.tool_why.projection import bounded
 
 
 async def _git_metadata_for(session: Any, repository_id: Any, file_path: str) -> Any | None:
@@ -35,40 +37,16 @@ async def _git_metadata_for(session: Any, repository_id: Any, file_path: str) ->
 
 
 async def _named_file(query: str, repo: str | None) -> str | None:
-    """The one indexed file a question names, by path or file name, or ``None``.
-
-    An exact path wins; the first token naming one file wins. A name several
-    files end with anchors nothing (ceiling: the question's words could pick one).
-    """
-    tokens = [t.replace("\\", "/").removeprefix("./") for t in path_tokens(query)]
-    if not tokens:
+    """The first indexed file a question writes out, or ``None``."""
+    if not path_tokens(query):
         return None
     ctx = await _resolve_repo_context(repo)
-    spec = _get_exclude_spec(ctx.path)
-    node = func.lower(GraphNode.node_id)
-    lows = [t.lower() for t in tokens]
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
-        res = await session.execute(
-            select(GraphNode.node_id).where(
-                GraphNode.repository_id == repository.id,
-                GraphNode.node_type == "file",
-                or_(
-                    *(
-                        or_(node == low, node.like(f"%/{escape_like(low)}", escape=LIKE_ESCAPE))
-                        for low in lows
-                    )
-                ),
-            )
+        named = await files_written_in(
+            session, repository.id, query, _get_exclude_spec(ctx.path)
         )
-        paths = {p for (p,) in res.all() if not is_excluded(p, spec)}
-    for token, low in zip(tokens, lows, strict=True):
-        if token in paths:
-            return token
-        found = [p for p in paths if (q := p.lower()) == low or q.endswith(f"/{low}")]
-        if len(found) == 1:
-            return found[0]
-    return None
+    return named[0] if named else None
 
 
 #: Defining files a refusal names. More than this and the names are too common to anchor on.
@@ -104,9 +82,9 @@ async def _defining_files(ctx: Any, repository_id: Any, query: str) -> list[dict
                 WikiSymbol.name.in_(names),
             )
         )
-        rows = [
-            r for r in res.all() if not is_excluded(r[1], spec) and not is_test_related_path(r[1])
-        ]
+        rows = [r for r in res.all() if not is_excluded(r[1], spec)]
+        flags = await file_test_flags(session, repository_id, (r[1] for r in rows))
+        rows = [r for r in rows if not flags.is_test_material(r[1])]
     out = _single_definitions(rows)
     return out if len({o["path"] for o in out}) <= _MAX_DEFINING_FILES else []
 
@@ -191,6 +169,25 @@ async def _attach_decision_evidence(session: Any, records: list) -> None:
         by_decision.setdefault(row.decision_id, []).append(row)
     for record in records:
         record._why_evidence_rows = by_decision.get(record.id, [])
+    await _attach_linked_issues(session, records)
+
+
+async def _attach_linked_issues(session: Any, records: list) -> None:
+    """Give each record the tracker issues its evidence commits link to.
+
+    Display only: read by the evidence annotation, never by ranking,
+    authority or staleness.
+    """
+    from repowise.core.persistence.crud.issue_links import decision_issues
+
+    by_repo: dict[str, dict[str, list]] = {}
+    for record in records:
+        by_repo.setdefault(record.repository_id, {})[record.id] = _decision_commits(record)
+    found: dict[str, list] = {}
+    for repository_id, commits in by_repo.items():
+        found.update(await decision_issues(session, repository_id, commits))
+    for record in records:
+        record._why_linked_issues = found.get(record.id, [])
 
 
 async def _attach_response_decision_evidence(
@@ -215,9 +212,42 @@ async def _attach_response_decision_evidence(
                 visit(child)
 
     visit(result)
-    await _attach_decision_evidence(
-        session, [record for record in records if record.id in ids]
-    )
+    served = [record for record in records if record.id in ids]
+    await _attach_decision_evidence(session, served)
+    await _label_removed_adrs(session, result, served)
+
+
+async def _label_removed_adrs(session: Any, result: dict[str, Any], records: list) -> None:
+    """Say on each served row whose ADR file was deleted which commit removed it.
+
+    The row is history, so its decision text is bounded as background is: the
+    label replaces detail rather than adding to it.
+    """
+    retired = [r.id for r in records if r.source == "adr" and r.status == "deprecated"]
+    if not retired:
+        return
+    notes = {
+        did: note[0].removeprefix("removed ")
+        for did, note in (await deprecation_notes(session, retired)).items()
+        if removed_here(note)
+    }
+
+    def visit(value: object) -> None:
+        if isinstance(value, dict):
+            did = value.get("id")
+            label = notes.get(did) if isinstance(did, str) and "title" in value else None
+            if label:
+                value["removed"] = label
+                if isinstance(value.get("decision"), str):
+                    value["decision"] = bounded(value["decision"])
+            for child in value.values():
+                visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    if notes:
+        visit(result)
 
 
 async def _hydrate_response_decision_evidence(
@@ -227,20 +257,34 @@ async def _hydrate_response_decision_evidence(
         await _attach_response_decision_evidence(session, result, records)
 
 
+async def authority_by_id(session: Any, repository_id: str) -> dict[str, str]:
+    """``{id: "accepted" | "withdrawn"}`` for every decision ever accepted.
+
+    ``accepted`` is what still binds (``governing_only``); ``withdrawn`` was
+    accepted once and has since left force. A candidate is absent, so
+    :func:`~.projection._authority_of` labels it by default.
+    """
+    governing = await accepted_decision_ids(session, repository_id, governing_only=True)
+    ever = await accepted_decision_ids(session, repository_id)
+    return {did: "accepted" if did in governing else "withdrawn" for did in ever}
+
+
+def in_force(authority: dict[str, str]) -> set[str]:
+    """The ids of *authority* that still bind."""
+    return {did for did, label in authority.items() if label == "accepted"}
+
+
 async def _load_corpus(repo: str | None, targets: list[str] | None) -> tuple:
-    """Repo context, corpus, git metadata for targets, and the acceptance set.
+    """Repo context, corpus, git metadata for targets, and each record's authority.
 
     The prologue both target-aware modes open with, so both answer from the
-    same filtered corpus.
+    same filtered corpus. The authority map is :func:`authority_by_id`.
     """
     ctx = await _resolve_repo_context(repo)
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
         all_decisions = await _decision_corpus(session, repository.id, _get_exclude_spec(ctx.path))
-        # ``governing_only``: what still binds, not what was ever accepted.
-        accepted = await accepted_decision_ids(
-            session, repository.id, governing_only=True
-        )
+        authority = await authority_by_id(session, repository.id)
         # Load git metadata for targets (for origin context in results)
         target_git = await _load_target_git(session, repository.id, targets)
-    return ctx, repository, all_decisions, target_git, accepted
+    return ctx, repository, all_decisions, target_git, authority

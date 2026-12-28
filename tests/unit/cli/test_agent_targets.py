@@ -18,6 +18,7 @@ from repowise.cli.agent_targets import formats  # noqa: F401  (package import sm
 from repowise.cli.agent_targets.formats import json_merge, marker_block
 from repowise.cli.agent_targets.registry import (
     detect_all,
+    diagnose,
     get_target,
     list_target_ids,
     resolve_target_flag,
@@ -57,6 +58,7 @@ def test_registry_exposes_the_shipped_targets() -> None:
         "hermes",
         "copilot",
         "kiro",
+        "windsurf",
     ]
 
 
@@ -138,6 +140,7 @@ def test_tiers_are_derived_from_the_adapters_a_target_names() -> None:
     assert tier_of("hermes") is Tier.GOOD
     assert tier_of("copilot") is Tier.GOOD
     assert tier_of("kiro") is Tier.GOOD
+    assert tier_of("windsurf") is Tier.BASIC
 
 
 def test_a_target_cannot_reach_full_without_a_session_adapter() -> None:
@@ -778,6 +781,36 @@ def test_the_shared_instruction_body_has_one_home() -> None:
     assert codex_config._DISTILL_MARKER_START is instructions.DISTILL_MARKER_START
 
 
+def test_every_written_instruction_block_leads_with_the_call_first_line() -> None:
+    """Cursor, Copilot, Kiro, opencode and Hermes get no generated agent block.
+
+    This body is the only thing they read, so it carries the same call-first
+    line ``CLAUDE.md`` and ``AGENTS.md`` lead with.
+    """
+    from repowise.cli.agent_targets import instructions
+    from repowise.core.agent_steer import AGENT_STEER
+
+    assert instructions.DISTILL_SECTION.startswith(AGENT_STEER + "\n")
+    assert instructions.DISTILL_SECTION_HEADING in instructions.DISTILL_SECTION
+
+
+def test_the_shared_instruction_block_names_only_core_tools() -> None:
+    """Every host that reads this block loads tool schemas up front.
+
+    Those clients are listed the core tools by default, so a line naming any
+    other tool would send the agent to a tool its client was never shown.
+    """
+    import re
+
+    from repowise.cli.agent_targets import instructions
+    from repowise.core.registry.tool_selection import CORE_TOOLS
+
+    tool_name = r"\b(?:get_[a-z_]+|search_codebase|list_repos)\b"
+    named = set(re.findall(tool_name, instructions.DISTILL_SECTION))
+    assert named
+    assert named <= CORE_TOOLS
+
+
 def test_claude_code_reports_plugin_and_direct_separately(tmp_path: Path, monkeypatch) -> None:
     """The duplicate-registration case the method axis exists for.
 
@@ -861,7 +894,7 @@ def test_claude_code_plugin_plus_desktop_is_not_a_duplicate(
     monkeypatch.setattr(target_mod, "settings_path", lambda: tmp_path / "no_settings.json")
     monkeypatch.setattr(target_mod, "desktop_config_path", lambda: desktop)
 
-    report = target_mod.TARGET.doctor()
+    report = diagnose(target_mod.TARGET)
     assert report.status is DoctorStatus.OK
 
 
@@ -898,11 +931,57 @@ def test_claude_code_plugin_plus_user_entry_is_still_a_duplicate(
     monkeypatch.setattr(target_mod, "user_mcp_config_path", lambda: user_config)
     monkeypatch.setattr(target_mod, "desktop_config_path", lambda: None)
 
-    report = target_mod.TARGET.doctor()
+    report = diagnose(target_mod.TARGET)
     assert report.status is not DoctorStatus.OK
     assert any("registered twice" in issue for issue in report.issues)
     assert not any("—" in issue for issue in report.issues)
-    assert report.fix_command == "repowise agents remove --target=claude-code"
+    # The plugin stays; the user entry repowise wrote is the copy to drop.
+    assert report.fix_command == "repowise agents remove --target=claude-code --scope=user"
+
+
+def test_claude_code_plugin_plus_init_project_entry_is_a_duplicate(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The plugin plus the project ``.mcp.json`` that `repowise init` writes.
+
+    The most common double registration: Claude Code loads both servers, so
+    the instructions and tool names are paid twice on every turn.
+    """
+    from repowise.cli import __version__
+    from repowise.cli.agent_targets.targets import claude_code as target_mod
+
+    manifest = tmp_path / "installed_plugins.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "plugins": {
+                    target_mod.PLUGIN_KEY: [
+                        {"scope": "user", "version": __version__, "installPath": "/cache/repowise"}
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".mcp.json").write_text(
+        json.dumps({"mcpServers": {"repowise": {"command": "repowise"}}}), encoding="utf-8"
+    )
+
+    monkeypatch.setattr(target_mod, "plugin_manifest_path", lambda: manifest)
+    monkeypatch.setattr(target_mod, "settings_path", lambda: tmp_path / "settings.json")
+    monkeypatch.setattr(target_mod, "user_mcp_config_path", lambda: tmp_path / "none.json")
+    monkeypatch.setattr(target_mod, "desktop_config_path", lambda: None)
+
+    assert diagnose(target_mod.TARGET).status is DoctorStatus.OK
+    report = diagnose(target_mod.TARGET, repo_path=repo)
+    assert report.status is not DoctorStatus.OK
+    issue = next(i for i in report.issues if "registered twice" in i)
+    assert str(repo / ".mcp.json") in issue
+    # The project file is often the team's; the plugin is the copy to drop.
+    assert report.fix_command == target_mod.PLUGIN_UNINSTALL_COMMAND
 
 
 # ---------------------------------------------------------------------------
@@ -1120,6 +1199,105 @@ def test_opencode_keeps_a_sibling_server_and_a_user_environment_block(tmp_path: 
     assert servers["other"] == {"type": "local", "command": ["other-server"]}
     assert servers["repowise"]["environment"] == {"RUST_LOG": "debug"}
     assert servers["repowise"]["command"] != ["stale"]
+
+
+def test_opencode_project_keeps_a_stored_bare_command_in_its_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.cli import mcp_config
+
+    opencode = _opencode()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    config = repo / "opencode.jsonc"
+    config.write_text(
+        json.dumps(
+            {
+                "mcp": {
+                    "repowise": {
+                        "type": "local",
+                        "command": ["repowise", "mcp", "/old/repo", "--transport", "stdio"],
+                    }
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    opencode.TARGET.install(Scope.PROJECT, repo_path=repo)
+
+    entry = json.loads(config.read_text(encoding="utf-8"))["mcp"]["repowise"]
+    args = mcp_config.generate_mcp_config(repo)["mcpServers"]["repowise"]["args"]
+    assert entry["command"] == ["repowise", *args]
+
+
+def test_opencode_project_keeps_a_live_absolute_command_in_its_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.cli import mcp_config
+
+    opencode = _opencode()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    live = tmp_path / "user-install" / "repowise"
+    live.parent.mkdir(parents=True)
+    live.write_text("", encoding="utf-8")
+    config = repo / "opencode.jsonc"
+    config.write_text(
+        json.dumps(
+            {
+                "mcp": {
+                    "repowise": {
+                        "type": "local",
+                        "command": [live.as_posix(), "mcp", "/old/repo", "--transport", "stdio"],
+                    }
+                }
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    opencode.TARGET.install(Scope.PROJECT, repo_path=repo)
+
+    entry = json.loads(config.read_text(encoding="utf-8"))["mcp"]["repowise"]
+    args = mcp_config.generate_mcp_config(repo)["mcpServers"]["repowise"]["args"]
+    assert entry["command"] == [live.as_posix(), *args]
+
+
+def test_opencode_project_replaces_a_string_command_with_the_generated_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenCode stores command as a list; a stray string must not drop the mcp args."""
+    from repowise.cli import mcp_config
+
+    opencode = _opencode()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    config = repo / "opencode.jsonc"
+    config.write_text(
+        json.dumps({"mcp": {"repowise": {"type": "local", "command": "repowise"}}}) + "\n",
+        encoding="utf-8",
+    )
+    generated = (tmp_path / "venv" / "bin" / "repowise").as_posix()
+    monkeypatch.setattr(
+        mcp_config, "repo_shared_repowise_command", lambda script="repowise": generated
+    )
+
+    opencode.TARGET.install(Scope.PROJECT, repo_path=repo)
+
+    entry = json.loads(config.read_text(encoding="utf-8"))["mcp"]["repowise"]
+    args = mcp_config.generate_mcp_config(repo)["mcpServers"]["repowise"]["args"]
+    assert entry["command"] == [generated, *args]
 
 
 def test_opencode_does_not_re_enable_a_server_the_user_disabled(tmp_path: Path) -> None:
@@ -1986,7 +2164,7 @@ def test_codex_keeps_user_keys_added_to_its_server_table(tmp_path: Path) -> None
     config_path = repo / ".codex" / "config.toml"
     config_path.write_text(
         config_path.read_text(encoding="utf-8").replace(
-            "startup_timeout_sec = 20", 'startup_timeout_sec = 20\nenv_key = "mine"'
+            "startup_timeout_sec = 60", 'startup_timeout_sec = 60\nenv_key = "mine"'
         ),
         encoding="utf-8",
     )
@@ -2017,8 +2195,8 @@ def test_codex_preserves_an_env_table_rather_than_choking_on_it(tmp_path: Path) 
     config_path = repo / ".codex" / "config.toml"
     config_path.write_text(
         config_path.read_text(encoding="utf-8").replace(
-            "startup_timeout_sec = 20",
-            'startup_timeout_sec = 20\nenv = { RUST_LOG = "debug" }\ntimeout = 1.5',
+            "startup_timeout_sec = 60",
+            'startup_timeout_sec = 60\nenv = { RUST_LOG = "debug" }\ntimeout = 1.5',
         ),
         encoding="utf-8",
     )
@@ -2047,7 +2225,7 @@ def test_codex_refuses_a_value_it_cannot_rewrite_without_a_traceback(tmp_path: P
     config_path = repo / ".codex" / "config.toml"
     before = config_path.read_text(encoding="utf-8")
     config_path.write_text(
-        before.replace("startup_timeout_sec = 20", "startup_timeout_sec = 20\nports = [1, 2]"),
+        before.replace("startup_timeout_sec = 60", "startup_timeout_sec = 60\nports = [1, 2]"),
         encoding="utf-8",
     )
     poisoned = config_path.read_text(encoding="utf-8")

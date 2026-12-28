@@ -35,6 +35,7 @@ def result(
     *,
     suppressed: bool = False,
     suppression_kind: str = "external",
+    justification: str | None = None,
     fixes: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict:
     """One result, located relative to ``%SRCROOT%`` with a percent-encoded URI.
@@ -42,7 +43,8 @@ def result(
     *line* ``None`` locates the result on the file alone, for a finding whose
     line belongs to another revision. *suppressed* marks one accepted, so code
     scanning shows it closed rather than open: ``external`` for a baseline,
-    ``inSource`` for a marker in the code itself. *fixes* are :func:`fix`
+    ``inSource`` for a marker in the code itself; *justification* says why,
+    with ``status: accepted``. *fixes* are :func:`fix`
     objects proposing an edit.
     """
     location: dict[str, Any] = {"artifactLocation": _artifact(path)}
@@ -56,7 +58,10 @@ def result(
         "partialFingerprints": {fingerprint_key: fingerprint},
     }
     if suppressed:
-        out["suppressions"] = [{"kind": suppression_kind}]
+        suppression: dict[str, Any] = {"kind": suppression_kind}
+        if justification:
+            suppression.update(status="accepted", justification=justification)
+        out["suppressions"] = [suppression]
     if fixes:
         out["fixes"] = [dict(f) for f in fixes]
     if properties:

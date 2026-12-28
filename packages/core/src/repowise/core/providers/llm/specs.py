@@ -49,6 +49,14 @@ class ProviderSpec:
     models: tuple[str, ...] = ()
     api_key_envs: tuple[str, ...] = ()
     base_url_envs: tuple[str, ...] = ()
+    #: Where the provider listens when no ``base_url_envs`` value is set, so a
+    #: missing variable is fine as long as something answers here.
+    default_base_url: str = ""
+    #: The provider's own API hosts, which its key may go to over https even
+    #: when a checkout's settings name the address.
+    public_hosts: tuple[str, ...] = ()
+    #: Credentials the SDK reads from the environment and sends beside the key.
+    extra_credential_envs: tuple[str, ...] = ()
     #: Runs with no API key: out-of-band login, a local model, or a proxy.
     keyless: bool = False
     #: Runs with no key when ``base_url`` is a local server (LM Studio, vLLM).
@@ -57,12 +65,19 @@ class ProviderSpec:
     needs_repo_cwd: bool = False
     #: Runs on this machine, so high concurrency can time out.
     local: bool = False
+    #: The embedder a run on this provider uses when none was named, so it
+    #: embeds through the same server instead of a hosted service guessed
+    #: from an exported key. Empty: the usual key detection decides.
+    local_embedder: str = ""
     #: Models named ``"<name>/..."`` cost nothing per token.
     zero_cost: bool = False
     #: Flood guard; ``None`` attaches no rate limiter.
     rate_limit: RateLimitConfig | None = None
     #: Package named when the provider's module fails to import.
     package: str = ""
+    #: The ``repowise[<extra>]`` that ships ``package`` when it is not in the
+    #: default install; :mod:`repowise.core.extras` knows how to add it.
+    extra: str = ""
     #: Position in credential auto-detection; ``None`` never auto-detects.
     autodetect_rank: int | None = None
     #: The agent slug whose CLI this provider drives.
@@ -102,6 +117,10 @@ class ProviderSpec:
             return f"{identity.install_hint}, then: {identity.login_hint}"
         if not self.api_key_envs and self.signup_url:
             return self.signup_url
+        if self.extra:
+            from repowise.core.extras import plan_install
+
+            return plan_install(self.extra).command
         return f"pip install {self.package}" if self.package else ""
 
 
@@ -125,6 +144,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         models=("gemini-3.5-flash-lite", "gemini-4-argon", "gemini-3.8-flash"),
         api_key_envs=("GEMINI_API_KEY", "GOOGLE_API_KEY"),
         base_url_envs=("GEMINI_BASE_URL",),
+        public_hosts=("generativelanguage.googleapis.com",),
         rate_limit=RateLimitConfig(requests_per_minute=1_000, tokens_per_minute=4_000_000),
         package="google-genai",
         autodetect_rank=4,
@@ -137,9 +157,11 @@ _SPECS: tuple[ProviderSpec, ...] = (
         impl=f"{_LLM}.anthropic:AnthropicProvider",
         label="Anthropic",
         default_model="claude-haiku-5-5",
-        models=("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"),
+        models=("claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"),
         api_key_envs=("ANTHROPIC_API_KEY",),
         base_url_envs=("ANTHROPIC_BASE_URL",),
+        public_hosts=("api.anthropic.com",),
+        extra_credential_envs=("ANTHROPIC_AUTH_TOKEN",),
         rate_limit=RateLimitConfig(requests_per_minute=2_000, tokens_per_minute=1_600_000),
         package="anthropic",
         autodetect_rank=0,
@@ -151,10 +173,11 @@ _SPECS: tuple[ProviderSpec, ...] = (
         picker_rank=1,
         impl=f"{_LLM}.openai:OpenAIProvider",
         label="OpenAI",
-        default_model="gpt-5.6-luna",
-        models=("gpt-5.6-luna", "gpt-6-luna", "gpt-6-sol"),
+        default_model="gpt-6-luna",
+        models=("gpt-6-luna", "gpt-5.6-luna", "gpt-6.1-terra", "gpt-6-sol"),
         api_key_envs=("OPENAI_API_KEY",),
         base_url_envs=("OPENAI_BASE_URL",),
+        public_hosts=("api.openai.com",),
         keyless_on_loopback=True,
         rate_limit=RateLimitConfig(requests_per_minute=5_000, tokens_per_minute=4_000_000),
         package="openai",
@@ -188,6 +211,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         models=("deepseek-flash", "deepseek-v4-pro"),
         api_key_envs=("DEEPSEEK_API_KEY",),
         base_url_envs=("DEEPSEEK_BASE_URL",),
+        public_hosts=("api.deepseek.com",),
         rate_limit=RateLimitConfig(requests_per_minute=1_000, tokens_per_minute=5_000_000),
         package="openai",
         autodetect_rank=5,
@@ -203,6 +227,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         models=("kimi-for-coding", "kimi-for-coding-highspeed", "kimi-k2.6"),
         api_key_envs=("KIMI_API_KEY",),
         base_url_envs=("KIMI_BASE_URL",),
+        public_hosts=("api.kimi.com", "api.moonshot.ai"),
         rate_limit=RateLimitConfig(requests_per_minute=1_000, tokens_per_minute=5_000_000),
         package="openai",
         autodetect_rank=6,
@@ -223,6 +248,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         ),
         api_key_envs=("EDENAI_API_KEY",),
         base_url_envs=("EDENAI_BASE_URL",),
+        public_hosts=("api.edenai.run", "api.eu.edenai.run"),
         rate_limit=RateLimitConfig(requests_per_minute=1_000, tokens_per_minute=2_000_000),
         package="openai",
         # Last on purpose: an unrelated EDENAI_API_KEY in the environment must
@@ -238,8 +264,10 @@ _SPECS: tuple[ProviderSpec, ...] = (
         default_model="qwen3.5:4b",
         models=("qwen3.5:4b", "qwen3.5:2b", "llama3.2", "qwen2.5-coder"),
         base_url_envs=("OLLAMA_BASE_URL",),
+        default_base_url="http://localhost:11434",
         keyless=True,
         local=True,
+        local_embedder="ollama",
         rate_limit=RateLimitConfig(requests_per_minute=1_000, tokens_per_minute=10_000_000),
         package="openai",
         autodetect_rank=3,
@@ -258,6 +286,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         keyless=True,
         rate_limit=RateLimitConfig(requests_per_minute=1_000, tokens_per_minute=2_000_000),
         package="litellm",
+        extra="litellm",
         note="proxy in front of another provider",
         signup_url="https://docs.litellm.ai/docs/providers",
     ),
@@ -269,8 +298,8 @@ _SPECS: tuple[ProviderSpec, ...] = (
         default_model="claude_cli/claude-haiku-5-5",
         models=(
             "claude_cli/claude-haiku-5-5",
-            "claude_cli/claude-sonnet-5-5",
-            "claude_cli/claude-opus-5-5",
+            "claude_cli/claude-sonnet-5-6",
+            "claude_cli/claude-opus-5-6",
         ),
         keyless=True,
         # Not needs_repo_cwd: it runs in a scratch dir so the repo's CLAUDE.md
@@ -301,7 +330,11 @@ _SPECS: tuple[ProviderSpec, ...] = (
         impl=f"{_LLM}.opencode:OpenCodeProvider",
         label="OpenCode (Local CLI)",
         default_model="opencode/default",
-        models=("opencode/default", "opencode/openai/gpt-6-luna", "opencode/deepseek/deepseek-v4-pro"),
+        models=(
+            "opencode/default",
+            "opencode/openai/gpt-6-luna",
+            "opencode/deepseek/deepseek-v4-pro",
+        ),
         keyless=True,
         needs_repo_cwd=True,
         local=True,
@@ -338,3 +371,24 @@ PROVIDER_SPECS: dict[str, ProviderSpec] = {spec.name: spec for spec in _SPECS}
 ZERO_COST_MODEL_PREFIXES: tuple[str, ...] = tuple(
     f"{spec.name}/" for spec in _SPECS if spec.zero_cost
 )
+
+#: Every value :func:`provider_kind` returns. Fixed labels, safe for telemetry.
+PROVIDER_KINDS = frozenset({"none", "subscription_cli", "local", "api_key", "mock", "other"})
+
+
+def provider_kind(provider_name: str | None) -> str:
+    """How the named provider runs, as one fixed label from :data:`PROVIDER_KINDS`.
+
+    An agent CLI login (``subscription_cli``) before ``local``, since those
+    CLIs also run on this machine.
+    """
+    if not provider_name:
+        return "none"
+    spec = PROVIDER_SPECS.get(provider_name)
+    if spec is None:
+        return "other"
+    if spec.agent:
+        return "subscription_cli"
+    if spec.name == "mock":
+        return "mock"
+    return "local" if spec.local else "api_key"

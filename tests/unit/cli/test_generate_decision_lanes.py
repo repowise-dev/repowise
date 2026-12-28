@@ -70,9 +70,10 @@ def test_generate_state_write_clears_the_lanes_that_ran(monkeypatch, tmp_path: P
     outcome = SimpleNamespace(
         total_pages=1,
         remaining_template_pages=0,
+        has_model_page=True,
+        generated_pages=[],
         decision_lanes=DecisionLaneOutcome(found=2, still_pending=("comment",)),
     )
-    monkeypatch.setattr(generate_command, "get_head_commit", lambda _p: None)
     generate_command._write_state(tmp_path, state, MOCK, outcome)
     assert load_state(tmp_path)[PENDING_DECISION_LANES_KEY] == ["comment"]
 
@@ -89,6 +90,7 @@ def test_update_full_settles_the_lanes_its_run_reports(monkeypatch, tmp_path: Pa
     save_state(repo, {"run_mode": "standard", "docs_mode": "deterministic",
                       PENDING_DECISION_LANES_KEY: list(LANES)})
     monkeypatch.setattr(upgrade_flow, "resolve_provider", lambda *a, **k: MOCK)
+    monkeypatch.setattr("repowise.cli.commands.init_cmd._provider.verify_provider", lambda *a: None)
     monkeypatch.setattr(upgrade_flow, "try_acquire_update_lock", lambda *a, **k: None)
     monkeypatch.setattr(upgrade_flow, "release_update_lock", lambda *a, **k: None)
 
@@ -187,3 +189,18 @@ async def test_a_lane_run_that_raises_keeps_every_lane_pending(monkeypatch) -> N
     )
     assert outcome.still_pending == LANES
     assert "store locked" in buf.getvalue()
+
+
+@pytest.mark.parametrize("provider", [None, MOCK], ids=["keyless", "priced"])
+def test_a_dry_run_records_the_docs_plan_shown_with_or_without_a_price(
+    monkeypatch, tmp_path: Path, provider
+) -> None:
+    """A keyless plan has no price to wait for, so showing it settles the step too."""
+    from repowise.core.setup_state import docs_priced
+
+    _capture(monkeypatch, generate_command, cli_lanes)
+    (tmp_path / ".repowise").mkdir()
+    gate = generate_command._make_gate(True)
+    plans = [PageTypePlan(page_type="module_page", count=3, level=0)]
+    assert gate(plans, provider, tmp_path, yes=True, dry_run=True) is False
+    assert docs_priced(tmp_path) is True

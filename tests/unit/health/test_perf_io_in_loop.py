@@ -644,7 +644,7 @@ def test_perf_findings_score_performance_not_defect():
     assert len(perf) == 2
     scores, deductions = score_file(results)
     assert scores["defect"] == 10.0  # perf never touches the surfaced score
-    assert scores["performance"] < 10.0
+    assert scores["performance"] == 10.0  # io_in_loop is listed, never scored
     # Every perf finding carries 0 defect-pillar impact.
     assert all(d == 0.0 for d in deductions)
 
@@ -670,6 +670,33 @@ def test_a_sink_in_a_chunked_loop_carries_the_fact(header: str, chunked: bool):
     assert all((h.loop is not None and h.loop.chunked) is chunked for h in loop_hits)
     finding = IoInLoopDetector().detect(_ctx(loop_hits))[0]
     assert finding.details.get("chunked_iteration", False) is chunked
+    assert ("N+1" in finding.reason) is not chunked
+    assert ("once per batch" in finding.reason) is chunked
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ("conn.execute(ins, list(batch))", "a database call runs once per batch (batched call)"),
+        (
+            "for row in batch:\n            conn.execute(ins, row)",
+            "a database call runs once per loop iteration (N+1 query)",
+        ),
+        (
+            "[conn.execute(ins, row) for row in batch]",
+            "a database call runs once per loop iteration (N+1 query)",
+        ),
+    ],
+)
+def test_only_the_call_that_takes_the_batch_reads_as_batched(body: str, reason: str):
+    source = (
+        "from sqlalchemy import insert\n"
+        "def save(conn, rows):\n"
+        "    for batch in batched(rows, 500):\n"
+        f"        {body}\n"
+    ).encode()
+    (finding,) = IoInLoopDetector().detect(_ctx(_loop_hits(source)))
+    assert finding.reason == reason
 
 
 @pytest.mark.parametrize(

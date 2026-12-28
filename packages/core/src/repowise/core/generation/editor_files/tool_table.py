@@ -78,9 +78,8 @@ TOOL_TABLE_ROWS: dict[str, tuple[str, str]] = {
     ),
     "get_symbol": (
         "get_symbol(id, depth?)",
-        "**Follow-up, not an entry point** — one verified body for an id a prior "
-        "response named (`path.py::Name`, `path.py:140-180`, `repowise#<hex>`). Never "
-        "walk a file symbol by symbol; Read it.",
+        "**Not an entry point**: a `path:start-end` a reply names is a range to Read. "
+        "Takes a `repowise#<hex>` omission ref or one `path.py::Name`; never walk a file.",
     ),
     "search_codebase": (
         "search_codebase(query)",
@@ -122,10 +121,16 @@ TOOL_TABLE_ROWS: dict[str, tuple[str, str]] = {
 }
 
 
-def render_tool_table(*, keyless: bool = False) -> str:
-    """Markdown table of the tool rows, in the dict's curated order."""
+def render_tool_table(*, keyless: bool = False, listed: frozenset[str] | None = None) -> str:
+    """Markdown table of the tool rows, in the dict's curated order.
+
+    ``listed``, when given, keeps only the rows for tools the reader's client
+    is shown.
+    """
     lines = ["| Tool | When and why |", "|------|--------------|"]
     for name, (signature, row) in TOOL_TABLE_ROWS.items():
+        if listed is not None and name not in listed:
+            continue
         if keyless and name in _KEYED_ONLY:
             row = row.replace(_KEYED_ONLY[name], "")
         lines.append(f"| `{signature}` | {row} |")

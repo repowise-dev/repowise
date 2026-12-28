@@ -32,6 +32,7 @@ from repowise.cli.output import (
     notice_console,
     resolve_format,
 )
+from tests.unit._cli_runner import split_runner
 
 # (import path, attribute) for every command that gained --format in phase 2,
 # plus the three that had a legacy spelling folded onto it.
@@ -74,22 +75,6 @@ def _load(module: str, attr: str):
 
 def _params(cmd) -> dict[str, click.Parameter]:
     return {opt: p for p in cmd.params for opt in p.opts}
-
-
-def _split_runner() -> CliRunner:
-    """A runner that keeps stderr out of ``result.stdout``.
-
-    The whole point of the notice diversion is that the two streams are
-    separate, so a runner that merges them cannot see whether it worked.
-    ``mix_stderr`` exists on click 8.1 and was removed in 8.2, where the
-    streams are already separate — hence the signature check rather than a
-    version comparison.
-    """
-    import inspect
-
-    if "mix_stderr" in inspect.signature(CliRunner.__init__).parameters:
-        return CliRunner(mix_stderr=False)
-    return CliRunner()
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +126,7 @@ def test_legacy_alias_actually_selects_json(module: str, attr: str, args, tmp_pa
     contract rather than a populated payload.
     """
     cmd = _load(module, attr)
-    runner = _split_runner()
+    runner = split_runner()
     with runner.isolated_filesystem(temp_dir=tmp_path):
         result = runner.invoke(cmd, args)
     if result.exit_code == 0 and result.stdout.strip():
@@ -190,7 +175,7 @@ def test_vector_store_refusal_prints_to_stderr(monkeypatch, tmp_path, capsys) ->
     assert providers.build_vector_store(tmp_path, MockEmbedder()) is None
 
     captured = capsys.readouterr()
-    assert "Search index left unchanged" in captured.err
+    assert "Search vectors left unchanged" in captured.err
     assert captured.out == ""
 
 
@@ -270,7 +255,7 @@ def test_status_json_reports_absence_rather_than_only_a_notice(tmp_path) -> None
     """
     from repowise.cli.commands.status_cmd import status_command
 
-    result = _split_runner().invoke(
+    result = split_runner().invoke(
         status_command, [str(tmp_path), "--no-workspace", "--format", "json"]
     )
     assert result.exit_code == 0
@@ -298,7 +283,7 @@ def test_corrections_json_write_does_not_prune_when_the_scan_found_nothing(
         corrections_cmd, "_write_managed_blocks", lambda *a, **k: wrote.append(a)
     )
 
-    result = _split_runner().invoke(
+    result = split_runner().invoke(
         corrections_cmd.corrections_command,
         [str(tmp_path), "--write", "--format", "json"],
     )
@@ -385,13 +370,21 @@ def test_forgone_rows_keeps_what_it_read_when_a_later_surface_errors(
             pass
 
     # ``_forgone_rows`` imports sqlite3 inside the function, so the module
-    # attribute is what it resolves at call time.
-    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: _Con())
+    # attribute is what it resolves at call time. Only the omissions database
+    # gets the fake: coverage.py writes its per-test data through
+    # sqlite3.connect while the test runs, and must reach the real one.
+    db = tmp_path / "omissions.db"
+    real_connect = sqlite3.connect
+
+    def _connect(target, *a, **k):
+        return _Con() if db.as_posix() in str(target) else real_connect(target, *a, **k)
+
+    monkeypatch.setattr(sqlite3, "connect", _connect)
     monkeypatch.setattr(
         "repowise.cli.commands.augment_cmd._shared.hook_flag_enabled", lambda *_a: False
     )
 
-    rows = saved_cmd._forgone_rows(tmp_path, tmp_path / "omissions.db", None)
+    rows = saved_cmd._forgone_rows(tmp_path, db, None)
     assert len(rows) == 1, "the surface read before the error must survive"
     assert rows[0]["forgone_tokens"] == 800
 
@@ -400,7 +393,7 @@ def test_security_scan_json_without_history_still_emits_a_document() -> None:
     """And the human notice that accompanies it is on stderr, not in the payload."""
     from repowise.cli.commands.security_cmd import security_scan
 
-    result = _split_runner().invoke(security_scan, ["--format", "json"])
+    result = split_runner().invoke(security_scan, ["--format", "json"])
     assert result.exit_code == 0
     assert json.loads(result.stdout) == {
         "scanned": False,

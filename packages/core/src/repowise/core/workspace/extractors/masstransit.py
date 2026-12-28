@@ -21,6 +21,7 @@ from repowise.core.ingestion.resolvers.dotnet.msbuild import (
 )
 from repowise.core.ingestion.resolvers.dotnet.namespace_map import (
     declared_namespaces,
+    enclosing_namespaces,
     scan_type_declarations,
 )
 from repowise.core.workspace.origins import ContractOrigin, origin_confidence
@@ -45,6 +46,17 @@ _TEST_DIR_RE = re.compile(
 _TIER_DECLARED = ContractOrigin.CLIENT_CALL
 _TIER_UNIQUE_NAME = ContractOrigin.NAME_CONVENTION
 
+#: ``meta`` key: the repo of the row writes or declares the full name of the type itself.
+NAMED_HERE = "named_here"
+
+
+def names_itself(contract: Contract) -> bool:
+    """Whether the repo of *contract* says itself what the contract is called.
+
+    Only a MassTransit type is looked up in the files of every repo, so all else is.
+    """
+    return contract.meta.get("broker") != "masstransit" or bool(contract.meta.get(NAMED_HERE))
+
 
 # ---------------------------------------------------------------------------
 # Message type index
@@ -57,9 +69,12 @@ class MessageTypeIndex:
 
     fqns: set[str] = field(default_factory=set)
     by_short: dict[str, set[str]] = field(default_factory=dict)
+    #: The repos that declare each type.
+    repos: dict[str, set[str]] = field(default_factory=dict)
 
-    def add(self, fqn: str) -> None:
+    def add(self, fqn: str, repo: str) -> None:
         self.fqns.add(fqn)
+        self.repos.setdefault(fqn, set()).add(repo)
         self.by_short.setdefault(fqn.rsplit(".", 1)[-1], set()).add(fqn)
 
 
@@ -79,7 +94,7 @@ def build_message_type_index(
     """
     index = MessageTypeIndex()
     dir_re = re.compile(contract_project_pattern, re.IGNORECASE)
-    for repo in repo_paths.values():
+    for alias, repo in repo_paths.items():
         seen: set[Path] = set()
         for csproj in find_csproj_files(repo):
             try:
@@ -101,7 +116,7 @@ def build_message_type_index(
                     continue
                 for decl in scan_type_declarations(text):
                     if decl.namespace and decl.qualified == decl.name and not decl.arity:
-                        index.add(decl.fqn)
+                        index.add(decl.fqn, alias)
     return index
 
 
@@ -188,8 +203,7 @@ class _Resolver:
         name = _GLOBAL_PREFIX.sub("", written)
         candidates = [name]
         for ns in ctx.namespaces:
-            parts = ns.split(".")
-            candidates += [".".join(parts[:i]) + "." + name for i in range(len(parts), 0, -1)]
+            candidates += [f"{outer}.{name}" for outer in enclosing_namespaces(ns) if outer]
         candidates += [f"{u}.{name}" for u in ctx.usings]
         head, _, rest = name.partition(".")
         if head in ctx.aliases:
@@ -1191,6 +1205,9 @@ class MassTransitExtractor:
                     "fault": f.fault,
                     "resolution": "dataflow" if f.dataflow else res.resolution,
                 }
+                # A short name alone can be placed by a type that only another repo declares.
+                if res.resolution != "unique_name" or repo_alias in message_types.repos[res.fqn]:
+                    meta[NAMED_HERE] = True
                 if f.receiver is not None:
                     meta["receiver"] = f.receiver
                 # A type traced across statements is no stronger than the trace.

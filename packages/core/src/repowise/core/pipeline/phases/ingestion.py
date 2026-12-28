@@ -8,22 +8,25 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import os
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from math import ceil
 from pathlib import Path
 from typing import Any
 
 import structlog
 
 from repowise.core.cancellation import check_cancelled
+from repowise.core.file_threads import map_files
+from repowise.core.fs_walk import NothingToIndexError
+from repowise.core.ingestion.skipped_files import SKIPPED_FILES_REPORT
 from repowise.core.pipeline.parse_pool import (
     PENDING,
-    ParseTimeoutError,
-    ParseWorkerCrashError,
     parse_timeout_s,
     run_with_deadline,
 )
@@ -47,11 +50,11 @@ def _report_missing_grammars(stats: Any, progress: ProgressCallback | None) -> N
     if not lang_counts:
         return
     try:
-        from repowise.core.ingestion.languages.registry import REGISTRY
         from repowise.core.ingestion.parser import (
             missing_grammar_languages,
             unavailable_runtime_grammars,
         )
+        from repowise.core.ingestion.parser.grammars import runtime_grammar_warning
 
         missing = missing_grammar_languages(lang_counts)
         unavailable = unavailable_runtime_grammars(lang_counts)
@@ -67,14 +70,7 @@ def _report_missing_grammars(stats: Any, progress: ProgressCallback | None) -> N
             "reinstall repowise to pick up the missing grammars.",
         )
     for lang, reason in unavailable:
-        spec = REGISTRY.get(lang)
-        emit_warning(
-            progress,
-            f"{spec.display_name if spec else lang} grammar unavailable: "
-            f"{lang_counts[lang]:,} files indexed without symbols ({reason}). "
-            "It downloads on first use; on a machine with no network, set "
-            "REPOWISE_GRAMMAR_DIR to a pre-staged grammar cache.",
-        )
+        emit_warning(progress, runtime_grammar_warning(lang, reason, lang_counts[lang]))
 
 
 def _report_query_compilation_failures(stats: Any, progress: ProgressCallback | None) -> None:
@@ -200,20 +196,32 @@ async def _record_structural_episodes(
         logger.debug("structural_episodes_skipped", exc_info=True)
 
 
-def _skipped_source_line(skipped_source: Any) -> str:
-    """One "Not indexed" line naming a skipped file and why."""
+def _skipped_reason(skipped_source: Any) -> str:
+    """Why a skipped file was left out, in words."""
     # Local import: this module defers its ingestion imports so the phase
     # can be loaded without building the language registry.
     from repowise.core.ingestion.traverser import _SOURCE_MAX_FILE_SIZE_BYTES
 
     ceiling_kb = _SOURCE_MAX_FILE_SIZE_BYTES // 1024
-    detail = {
+    return {
         "minified": "looks minified",
         "unreadable": "could not be read",
         "extracted_over_max_size": f"extracted Markdown over the {ceiling_kb:,} KB limit",
+        "no_parser_over_max_size": "over the size limit for files without a parser",
     }.get(skipped_source.reason, f"over the {ceiling_kb:,} KB limit")
-    return f"  Not indexed: {skipped_source.path} ({skipped_source.size_kb:,} KB, {detail})"
 
+
+def _skipped_source_line(skipped_source: Any) -> str:
+    """One "Not indexed" line naming a skipped file and why."""
+    return (
+        f"  Not indexed: {skipped_source.path} "
+        f"({skipped_source.size_kb:,} KB, {_skipped_reason(skipped_source)})"
+    )
+
+
+# Source files named on the console before the rest are left to the report.
+_SKIPPED_SOURCES_SHOWN = 20
+_UNLISTABLE_SHOWN = 3
 
 def _emit_skipped_sources(progress: ProgressCallback | None, skipped_sources: list[Any]) -> None:
     if progress is None:
@@ -222,12 +230,47 @@ def _emit_skipped_sources(progress: ProgressCallback | None, skipped_sources: li
         progress.on_message("notice", _skipped_source_line(skipped_source))
 
 
+def _skipped_report_rows(stats: Any) -> list[str]:
+    rows = [
+        f"{record.path}\t{record.size_kb:,} KB\t{_skipped_reason(record)}"
+        for record in (
+            *getattr(stats, "skipped_source_files", ()),
+            *getattr(stats, "oversized_unparsed_files", ()),
+        )
+    ]
+    rows.extend(f"{path}\t\tgenerated" for path in getattr(stats, "generated_files", ()))
+    return sorted(rows)
+
+
+def write_skipped_files_report(repo_path: Path, stats: Any) -> None:
+    """Write :data:`SKIPPED_FILES_REPORT`, or remove a stale one when nothing was skipped.
+
+    Best effort: a read-only ``.repowise`` costs the report, never the run.
+    """
+    target = Path(repo_path) / SKIPPED_FILES_REPORT
+    rows = _skipped_report_rows(stats)
+    try:
+        if not rows:
+            target.unlink(missing_ok=True)
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        header = "# Files repowise did not index: path, size, reason (tab-separated)"
+        target.write_text("\n".join([header, *rows]) + "\n", encoding="utf-8")
+    except OSError:
+        logger.warning("skipped_files_report_not_written", path=str(target), exc_info=True)
+
+
 def _emit_traversal_summary(
     progress: ProgressCallback | None,
     stats: Any,
     included: int,
+    *,
+    stops: bool = False,
 ) -> None:
-    """Report what the walk found and what it left out."""
+    """Report what the walk found and what it left out.
+
+    *stops*: the run ends here, before it writes the skipped-files report.
+    """
     if progress is None:
         return
 
@@ -240,6 +283,16 @@ def _emit_traversal_summary(
     ]
     if skipped:
         progress.on_message("info", f"  Excluded: {', '.join(skipped)}")
+    if closed := getattr(stats, "unlistable_dirs", None):
+        shown = ", ".join(closed[:_UNLISTABLE_SHOWN])
+        more = f" and {len(closed) - _UNLISTABLE_SHOWN:,} more" * (len(closed) > _UNLISTABLE_SHOWN)
+        # A notice: a warning makes ``init`` exit as incomplete, and a service's
+        # private folder is there on every run.
+        progress.on_message(
+            "notice",
+            f"  Could not open {shown}{more}, so any files in there are not in the index. "
+            "Git tracks nothing there. After access is back, run `repowise init --force`.",
+        )
 
     # Name the skipped *source* files. The aggregate line above cannot carry
     # this: "39 oversized" reads as images and lockfiles, so a dropped entry
@@ -247,9 +300,13 @@ def _emit_traversal_summary(
     # with its CLI, gateway and web server missing and nothing saying so
     # (#1237). Blobs stay in the aggregate — only files with a real parser
     # earn a name here.
-    _emit_skipped_sources(progress, getattr(stats, "skipped_source_files", []))
-    if getattr(stats, "skipped_source_files_truncated", False):
-        progress.on_message("notice", "  ...and more source files skipped on size")
+    sources = sorted(getattr(stats, "skipped_source_files", []), key=lambda s: s.path)
+    _emit_skipped_sources(progress, sources[:_SKIPPED_SOURCES_SHOWN])
+    if not stops and _skipped_report_rows(stats):
+        more = len(sources) - _SKIPPED_SOURCES_SHOWN
+        lead = f"...and {more:,} more source files. " if more > 0 else ""
+        report = SKIPPED_FILES_REPORT.as_posix()
+        progress.on_message("notice", f"  {lead}Every skipped file and why: {report}")
 
     if stats.lang_counts:
         ranked = sorted(stats.lang_counts.items(), key=lambda item: -item[1])
@@ -285,6 +342,11 @@ def _emit_traversal_summary(
 # *and* multiplies the memory. The same reasoning caps the betweenness pool
 # (see ``ingestion/graph/_betweenness.py``).
 _MAX_PARSE_WORKERS = 8
+
+# How much source each worker the pool begins with has to have. Starting one
+# costs about a second of CPU, as much as parsing 700 KB, so for the few files
+# of an update a second worker only adds to the wait.
+_BYTES_PER_PARSE_WORKER = 512 * 1024
 
 # Escape hatch for hosts this default judges wrong in either direction.
 _PARSE_WORKERS_ENV = "REPOWISE_PARSE_WORKERS"
@@ -341,7 +403,7 @@ def _parse_one(path_and_fi_and_bytes: tuple) -> Any:
     both are plain dataclasses and therefore picklable.
     """
     global _WORKER_PARSER
-    fi, source = path_and_fi_and_bytes
+    fi, source, *facts = path_and_fi_and_bytes
     try:
         if _WORKER_PARSER is None:
             from repowise.core.ingestion import ASTParser
@@ -350,7 +412,7 @@ def _parse_one(path_and_fi_and_bytes: tuple) -> Any:
             quiet_worker_logs()
 
             _WORKER_PARSER = ASTParser()
-        return _WORKER_PARSER.parse_file(fi, source)
+        return _WORKER_PARSER.parse_file(fi, source, facts[0] if facts else None)
     except MemoryError:
         # Raised, not folded into an error tuple: the parent reports it as a
         # file it gave up on (see ``report_parse_failures``).
@@ -365,6 +427,7 @@ def _split_cached(
     progress: ProgressCallback | None,
     *,
     write_cache: bool = True,
+    macro_facts: Any = None,
 ) -> tuple[Any, dict[int, Any], list[tuple[int, tuple, str]], list[Any]]:
     """Partition pre-read files into parse-cache hits and misses.
 
@@ -390,6 +453,8 @@ def _split_cached(
         cache.load()
     except Exception as exc:
         logger.debug("parse_cache_init_failed", error=str(exc))
+    if cache is not None and macro_facts is not None:
+        cache.key_on_macro_facts(macro_facts.files, macro_facts.digest)
 
     # Fingerprints hash the original bytes, so take them before extraction
     # swaps a document's bytes for its Markdown.
@@ -430,14 +495,10 @@ def drop_skipped_documents(file_infos: list[Any], stats: Any, skipped: list[Any]
     """
     if not skipped:
         return
-    from repowise.core.ingestion.traverser import _MAX_SKIPPED_SOURCE_PATHS
-
     dropped = {record.path for record in skipped}
     file_infos[:] = [fi for fi in file_infos if fi.path not in dropped]
     if stats is not None:
-        room = max(0, _MAX_SKIPPED_SOURCE_PATHS - len(stats.skipped_source_files))
-        stats.skipped_source_files.extend(skipped[:room])
-        stats.skipped_source_files_truncated |= len(skipped) > room
+        stats.skipped_source_files.extend(skipped)
 
 
 def _prepare_document_sources(
@@ -488,7 +549,7 @@ def _read_sources(
     file_infos: list[Any],
     progress: ProgressCallback | None,
 ) -> list[tuple]:
-    """Read source bytes for *file_infos* with a thread pool (I/O-bound).
+    """Read source bytes for *file_infos*.
 
     Returns ``(FileInfo, bytes)`` tuples in the same order as the input —
     the parse aggregation loop indexes positionally. Files that fail to
@@ -504,19 +565,11 @@ def _read_sources(
                 progress.on_item_done("parse")
             return None
 
-    if not file_infos:
-        return []
-    workers = min(32, max(4, (os.cpu_count() or 4) * 2))
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        results = list(pool.map(_read_one, file_infos))
-    return [r for r in results if r is not None]
+    return [r for r in map_files(_read_one, file_infos) if r is not None]
 
 
 # Languages ``skip_infra`` drops from the parse set.
 _INFRA_LANGUAGES = ("dockerfile", "makefile", "terraform", "shell")
-
-# TS/JS-family languages whose presence wires the tsconfig path-alias resolver.
-_TS_LANGUAGES = frozenset({"typescript", "javascript", "svelte", "vue", "astro"})
 
 
 @dataclass(frozen=True)
@@ -534,8 +587,7 @@ class _WalkOptions:
 async def _build_file_infos(traverser: Any, progress: ProgressCallback | None) -> list[Any]:
     """Walk the tree and build a FileInfo per path, in walk order.
 
-    Stat + header reads run in a thread pool; ``asyncio.wrap_future`` keeps the
-    event loop responsive while they run. Results stay in walk order, matching
+    It runs in a thread, which keeps the event loop responsive. Results stay in walk order, matching
     the update path's rebuild (pipeline/incremental.py): files reach
     GraphBuilder in this order and ambiguous reference resolution tie-breaks on
     insertion order. Progress still ticks per completion.
@@ -545,21 +597,30 @@ async def _build_file_infos(traverser: Any, progress: ProgressCallback | None) -
         # Indeterminate (spinner): a pre-filter total like "2132/83601" misleads.
         progress.on_phase_start("traverse", None)
 
-    io_pool = ThreadPoolExecutor(max_workers=8)
-    try:
-        aws = [
-            asyncio.wrap_future(io_pool.submit(traverser._build_file_info, p)) for p in all_paths
-        ]
+    loop = asyncio.get_running_loop()
+
+    left = threading.Event()
+
+    def tick(done: int) -> None:
+        for _ in range(done):
+            progress.on_item_done("traverse")
+
+    def on_done(done: int) -> None:
+        if left.is_set():  # this run was cancelled: stop the thread too
+            raise asyncio.CancelledError
         if progress is not None:
-            _traverse_tick = lambda _fut: progress.on_item_done("traverse")  # noqa: E731
-            for fut in aws:
-                fut.add_done_callback(_traverse_tick)
-        ordered = await asyncio.gather(*aws, return_exceptions=True)
-        return [r for r in ordered if r is not None and not isinstance(r, BaseException)]
+            loop.call_soon_threadsafe(tick, done)
+
+    def skipped(path: Path, exc: Exception) -> None:
+        logger.warning("file_skipped", step="file walk", path=str(path), reason=str(exc))
+
+    try:
+        infos = await asyncio.to_thread(
+            traverser.describe, all_paths, on_done=on_done, on_error=skipped
+        )
     finally:
-        # shutdown(wait=True) blocks; every future is already done (gather
-        # awaited them), so this only keeps the event loop responsive.
-        await asyncio.to_thread(io_pool.shutdown, wait=True)
+        left.set()
+    return [info for info in infos if info is not None]
 
 
 def _filter_file_infos(file_infos: list[Any], walk: _WalkOptions) -> list[Any]:
@@ -607,7 +668,10 @@ async def _traverse_stage(
 
 
 def _parse_in_process(
-    to_parse: list[tuple], results: list[Any], on_done: Callable[[int], None] | None
+    to_parse: list[tuple],
+    results: list[Any],
+    on_done: Callable[[int], None] | None,
+    macro_facts: Any = None,
 ) -> None:
     """Sequential in-process parse of every slot still ``PENDING``.
 
@@ -625,7 +689,7 @@ def _parse_in_process(
         try:
             if parser is None:
                 parser = ASTParser()
-            results[i] = parser.parse_file(fi, source)
+            results[i] = parser.parse_file(fi, source, _facts_for(fi, macro_facts))
         except Exception as exc:
             results[i] = (fi.abs_path, str(exc))
         if on_done is not None:
@@ -637,6 +701,7 @@ def parse_guarded(
     *,
     on_done: Callable[[int], None] | None = None,
     on_fallback: Callable[[Exception], None] | None = None,
+    macro_facts: Any = None,
 ) -> list[Any]:
     """Parse ``(idx, (FileInfo, bytes), hash)`` triples; results in *to_parse* order.
 
@@ -644,41 +709,125 @@ def parse_guarded(
     in-process parser for whatever is left when the pool cannot start. Each
     result is a ``ParsedFile``, an ``(abs_path, error)`` tuple or an
     exception. ``on_done(i)`` fires once per file, from the calling thread.
+
+    Files over :data:`_SOURCE_POOL_MAX_FILE_SIZE_BYTES` are parsed serially
+    after the pool, one at a time, to bound RSS to a single file at a time (#5280).
     """
     if not to_parse:
         return []
     results: list[Any] = [PENDING] * len(to_parse)
-    workers = parse_pool_workers(len(to_parse))
-    pool_done = None if on_done is None else (lambda i, _result: on_done(i))
+
+    from repowise.core.ingestion.traverser import _SOURCE_POOL_MAX_FILE_SIZE_BYTES
+
+    pool_indices = [
+        i
+        for i, (_idx, (fi, _src), _h) in enumerate(to_parse)
+        if fi.size_bytes <= _SOURCE_POOL_MAX_FILE_SIZE_BYTES
+    ]
+    serial_indices = [
+        i
+        for i, (_idx, (fi, _src), _h) in enumerate(to_parse)
+        if fi.size_bytes > _SOURCE_POOL_MAX_FILE_SIZE_BYTES
+    ]
+
     try:
-        run_with_deadline(
-            _parse_one,
-            [item for _idx, item, _h in to_parse],
-            workers,
-            results,
-            timeout=parse_timeout_s(),
-            on_done=pool_done,
-        )
+        if pool_indices:
+            pool_items = [_with_facts(to_parse[i][1], macro_facts) for i in pool_indices]
+            pool_results = [PENDING] * len(pool_indices)
+            workers = parse_pool_workers(len(pool_indices))
+            source_bytes = sum(len(to_parse[i][1][1]) for i in pool_indices)
+            pool_done = (
+                None
+                if on_done is None
+                else (lambda sub_i, _result: on_done(pool_indices[sub_i]))
+            )
+            try:
+                run_with_deadline(
+                    _parse_one,
+                    pool_items,
+                    workers,
+                    pool_results,
+                    timeout=parse_timeout_s(),
+                    on_done=pool_done,
+                    first_workers=max(1, ceil(source_bytes / _BYTES_PER_PARSE_WORKER)),
+                )
+            finally:
+                for sub_i, res in enumerate(pool_results):
+                    if res is not PENDING:
+                        results[pool_indices[sub_i]] = res
+
+        if serial_indices:
+            serial_items = [_with_facts(to_parse[i][1], macro_facts) for i in serial_indices]
+            serial_results = [PENDING] * len(serial_indices)
+            serial_done = (
+                None
+                if on_done is None
+                else (lambda sub_i, _result: on_done(serial_indices[sub_i]))
+            )
+            try:
+                run_with_deadline(
+                    _parse_one,
+                    serial_items,
+                    1,
+                    serial_results,
+                    timeout=parse_timeout_s(),
+                    on_done=serial_done,
+                )
+            finally:
+                for sub_i, res in enumerate(serial_results):
+                    if res is not PENDING:
+                        results[serial_indices[sub_i]] = res
+
     except Exception as pool_exc:
         if on_fallback is not None:
             on_fallback(pool_exc)
         else:
             logger.warning("parse_pool_unavailable", error=str(pool_exc))
-        _parse_in_process(to_parse, results, on_done)
+        _parse_in_process(to_parse, results, on_done, macro_facts)
     return results
+
+
+def macro_facts_of(repo_path: Path, fi_and_bytes: list[tuple]) -> Any:
+    """The repo's :class:`MacroFacts` from the bytes already read, or None.
+
+    Computed once per run, before the cache split, so every parse of the run
+    (pool, fallback, cache key) reads the same facts.
+    """
+    from repowise.core.ingestion.cpp_active_arms import compute_macro_facts
+
+    try:
+        return compute_macro_facts(
+            repo_path, ((fi.path, fi.language, source) for fi, source in fi_and_bytes)
+        )
+    except Exception as exc:  # a facts bug must not fail the parse: first live arm
+        logger.warning("macro_facts_failed", error=str(exc))
+        return None
+
+
+def _facts_for(fi: Any, macro_facts: Any) -> Any:
+    """*macro_facts* for a file that defines a multi-arm macro, else None."""
+    return macro_facts if macro_facts is not None and fi.path in macro_facts.files else None
+
+
+def _with_facts(item: tuple, macro_facts: Any) -> tuple:
+    facts = _facts_for(item[0], macro_facts)
+    return item if facts is None else (*item, facts)
 
 
 def report_parse_failures(to_parse: list[tuple], results: list[Any]) -> str | None:
     """Log each file the pool gave up on; one sentence naming them, or None.
 
-    Ordinary parse errors stay at debug (they are routine); a timeout, a
-    crashed worker or a worker out of memory means a file is missing from the
-    index for a reason the user can act on, such as excluding it.
+    Source with syntax errors still parses and is not among them: a timeout, a
+    crashed worker, a worker out of memory or a parser that raised leaves the
+    file out of the index, which the user can act on.
     """
     failed: list[tuple[str, str]] = []
     for (_idx, (fi, _src), _h), result in zip(to_parse, results, strict=True):
-        if isinstance(result, ParseTimeoutError | ParseWorkerCrashError | MemoryError):
-            reason = str(result) or "parse ran out of memory"
+        # A worker sends an exception back as ``(path, message)``.
+        if isinstance(result, tuple | Exception):
+            reason = str(result[1] if isinstance(result, tuple) else result)
+            if isinstance(result, MemoryError):
+                reason = reason or "parse ran out of memory"
             logger.warning("parse_file_abandoned", path=fi.path, reason=reason)
             failed.append((fi.path, reason))
     if not failed:
@@ -698,6 +847,7 @@ async def _parse_misses(
     *,
     fallback_event: str,
     warn_on_fallback: bool,
+    macro_facts: Any = None,
 ) -> list[Any]:
     if not to_parse:
         return []
@@ -716,19 +866,26 @@ async def _parse_misses(
 
     def on_fallback(pool_exc: Exception) -> None:
         logger.warning(fallback_event, error=str(pool_exc))
-        if warn_on_fallback:
-            # Said out loud, not only logged: the index is still correct, but
-            # one process instead of up to eight makes a large repo several
-            # times slower for a reason nothing on screen explained.
+        on_message = getattr(progress, "on_message", None)
+        if warn_on_fallback and on_message is not None:
+            # Said out loud, not only logged: one process instead of up to
+            # eight makes a large repo several times slower for a reason
+            # nothing on screen explained. A "notice", not a warning: every
+            # file is still parsed, so the index is complete and the run must
+            # not end "finished with gaps" or be recorded as degraded.
             loop.call_soon_threadsafe(
-                emit_warning,
-                progress,
+                on_message,
+                "notice",
                 f"Parallel parsing unavailable ({pool_exc}); "
                 "falling back to a single process, which is much slower.",
             )
 
     results = await asyncio.to_thread(
-        parse_guarded, to_parse, on_done=on_done, on_fallback=on_fallback
+        parse_guarded,
+        to_parse,
+        on_done=on_done,
+        on_fallback=on_fallback,
+        macro_facts=macro_facts,
     )
     message = report_parse_failures(to_parse, results)
     if message:
@@ -793,8 +950,9 @@ async def _parse_stage(
     if progress:
         progress.on_phase_start("parse", len(file_infos))
     fi_and_bytes: list[tuple] = _read_sources(file_infos, progress)
+    macro_facts = await asyncio.to_thread(macro_facts_of, repo_path, fi_and_bytes)
     parse_cache, cached_hits, to_parse, skipped = await asyncio.to_thread(
-        _split_cached, repo_path, fi_and_bytes, None,
+        functools.partial(_split_cached, macro_facts=macro_facts), repo_path, fi_and_bytes, None
     )
     drop_skipped_documents(file_infos, stats, skipped)
     _emit_skipped_sources(progress, skipped)
@@ -802,7 +960,11 @@ async def _parse_stage(
         for _ in [*cached_hits, *skipped]:
             progress.on_item_done("parse")
     parse_results = await _parse_misses(
-        to_parse, progress, fallback_event=fallback_event, warn_on_fallback=warn_on_fallback
+        to_parse,
+        progress,
+        fallback_event=fallback_event,
+        warn_on_fallback=warn_on_fallback,
+        macro_facts=macro_facts,
     )
     merged = _merge_parse_results(cached_hits, to_parse, parse_results, parse_cache)
     parsed_files, source_map = _collect_parsed(fi_and_bytes, merged)
@@ -812,13 +974,17 @@ async def _parse_stage(
 
 
 def _detect_tech_items(
-    repo_path: Path, progress: ProgressCallback | None, *, consequence: str
+    repo_path: Path,
+    progress: ProgressCallback | None,
+    *,
+    consequence: str,
+    build_units: Any = None,
 ) -> list:
     """Detect the repo's tech stack; a failure warns and yields ``[]``."""
     try:
-        from repowise.core.generation.editor_files.tech_stack import detect_tech_stack
+        from repowise.core.ingestion.tech_stack import detect_tech_stack
 
-        return detect_tech_stack(repo_path)
+        return detect_tech_stack(repo_path, build_units)
     except Exception as tech_exc:
         logger.warning("tech_stack_detection_failed", error=str(tech_exc))
         emit_warning(
@@ -849,6 +1015,8 @@ def _new_graph_builder(
         include_nested_repos=walk.include_nested_repos,
     )
     graph_builder.console_scripts = traverser.console_script_names
+    # A full index never reuses a partition its graph has drifted from.
+    graph_builder.fresh_communities = True
     for parsed in parsed_files:
         graph_builder.add_file(parsed)
     # Lend the just-read bytes so the language warmups that scan file text
@@ -870,7 +1038,9 @@ def _wire_tsconfig(
     Its own phase label: on large TS monorepos it indexes hundreds of tsconfig
     files, which otherwise shows as a silent gap right after parsing.
     """
-    if not any(pf.file_info.language in _TS_LANGUAGES for pf in parsed_files):
+    from repowise.core.ingestion.models import TS_JS_LANGUAGES
+
+    if not any(pf.file_info.language in TS_JS_LANGUAGES for pf in parsed_files):
         return
     if progress:
         progress.on_phase_start("tsconfig", None)
@@ -945,6 +1115,8 @@ async def _add_dynamic_hints(
                 dotnet_index=graph_builder.dotnet_index,
                 file_paths=hint_paths,
                 source_map=source_map,
+                # The graph's cache directory: none on a read-only run.
+                cache_dir=getattr(graph_builder, "_cache_dir", None),
             ),
         )
         graph_builder.add_dynamic_edges(dynamic_edges)
@@ -997,8 +1169,11 @@ async def _run_ingestion(
     skip_infra: bool,
     progress: ProgressCallback | None,
     derive_environment_facts: bool = False,
+    require_files: bool = False,
 ) -> tuple[list[Any], list[Any], Any, dict[str, bytes], Any, Any]:
     """Traverse, parse, and build the dependency graph.
+
+    *require_files* raises :class:`NothingToIndexError` when no file is left to index.
 
     Returns (parsed_files, file_infos, repo_structure, source_map,
     graph_builder, traversal_stats, tech_items).
@@ -1015,7 +1190,10 @@ async def _run_ingestion(
 
     # Reported now rather than at the end of the phase: the graph build and
     # metrics below can take minutes on a large repo.
-    _emit_traversal_summary(progress, traverser.stats, len(file_infos))
+    stops = require_files and not file_infos
+    _emit_traversal_summary(progress, traverser.stats, len(file_infos), stops=stops)
+    if stops:
+        raise NothingToIndexError(repo_path)
 
     # Said once here rather than by every worker at a level no default run
     # renders: files in these languages index without symbols.
@@ -1030,6 +1208,10 @@ async def _run_ingestion(
         warn_on_fallback=True,
         stats=traverser.stats,
     )
+    if require_files and not file_infos:  # every one was a document that stage dropped
+        raise NothingToIndexError(repo_path)
+    # After the parse stage, which adds the documents it drops.
+    write_skipped_files_report(repo_path, traverser.stats)
     graph_builder = _new_graph_builder(repo_path, traverser, parsed_files, source_map, walk)
     _phase_done(progress, "parse")
 
@@ -1039,13 +1221,27 @@ async def _run_ingestion(
     from repowise.core.pipeline.incremental.feature import incremental_graph_enabled
 
     if incremental_graph_enabled():
+        from repowise.core.pipeline.incremental.graph_seed import invalidate_seed_edge_cache
         from repowise.core.pipeline.incremental.resolution_cache import save_resolutions
 
-        save_resolutions(repo_path / ".repowise", parsed_files)
+        # An init stopped before it persists must not leave the previous snapshot
+        # beside these resolutions: an update would trust both.
+        invalidate_seed_edge_cache(repo_path)
+        save_resolutions(
+            repo_path / ".repowise",
+            parsed_files,
+            graph_builder.import_resolutions,
+            source_map,
+            engine_reads=graph_builder.engine_reads,
+            build_reads=graph_builder.build_reads,
+        )
     # Stack detection and framework edges fail separately: the stack also
     # feeds the persisted tech list and the editor files.
     tech_items = _detect_tech_items(
-        repo_path, progress, consequence=", along with every edge that depends on them."
+        repo_path,
+        progress,
+        consequence=", along with every edge that depends on them.",
+        build_units=graph_builder.build_units,
     )
     _add_framework_edges(graph_builder, tech_items, progress)
     await _add_dynamic_hints(graph_builder, repo_path, file_infos, source_map, progress)

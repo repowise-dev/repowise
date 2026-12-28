@@ -11,7 +11,7 @@ What the index gives downstream consumers:
   public/private header list, include dirs, link deps, and a flag for
   conditionally-compiled sources (CMake ``if(option)`` blocks).
 * ``file_to_targets`` — which targets own a given source/header file
-  (drives sibling fan-out in :func:`resolve_cpp_import`).
+  (drives the per-target include search in :func:`resolve_cpp_import`).
 * ``public_header_includes`` — every ``#include "x/y.h"`` shape supported
   by the workspace's public-header layout. Without this, ``leveldb``-shape
   repos (where every ``include/leveldb/*.h`` is the library's public API
@@ -20,7 +20,8 @@ What the index gives downstream consumers:
   (``LEVELDB_EXPORT``, ``SEASTAR_API``, …) discovered by scanning header
   files for ``#define X __declspec(dllexport)`` /
   ``__attribute__((visibility("default")))`` patterns and from CMake
-  ``target_compile_definitions`` ending in ``_EXPORT`` / ``_API``.
+  ``target_compile_definitions`` ending in ``_EXPORT`` / ``_API``, plus
+  the export macros system headers define (``JNIEXPORT``, ...).
 
 The index is **best-effort**. CMake parsing is regex-based and may miss
 sources hidden behind generator expressions, ``foreach`` loops, or
@@ -184,7 +185,8 @@ class CppWorkspaceIndex:
 
     project_export_macros: frozenset[str] = field(default_factory=frozenset)
     """``LEVELDB_EXPORT``, ``SEASTAR_API``, ``ABSL_DLL`` — discovered from
-    headers and target_compile_definitions."""
+    headers and target_compile_definitions, plus the system-header export
+    macros (``JNIEXPORT``, ``PyMODINIT_FUNC``, …) every C/C++ repo can use."""
 
     target_include_search_dirs: dict[str, tuple[str, ...]] = field(default_factory=dict)
     """Per-target list of include-search-roots (repo-relative). Used as
@@ -236,8 +238,16 @@ class CppWorkspaceIndex:
 # ---------------------------------------------------------------------------
 
 
+# Export macros a system or SDK header defines, so no repository ``#define``
+# ever shows them: JNI (``jni.h``), CPython extension modules (``Python.h``),
+# Qt, Boost and GLib. A project macro defined as one of these is learned too.
+_SYSTEM_EXPORT_MACROS: frozenset[str] = frozenset(
+    {"JNIEXPORT", "PyMODINIT_FUNC", "Q_DECL_EXPORT", "BOOST_SYMBOL_EXPORT", "G_MODULE_EXPORT"}
+)
+
 _PROJECT_EXPORT_MACRO_RE = re.compile(
-    r"^\s*#\s*define\s+([A-Z][A-Z0-9_]{2,})\s+(?:__declspec\(\s*dllexport|__attribute__\(\(\s*(?:visibility\(\s*\"default\"|used)|EMSCRIPTEN_KEEPALIVE)",
+    r"^\s*#\s*define\s+([A-Z][A-Z0-9_]{2,})\s+(?:__declspec\(\s*dllexport|__attribute__\(\(\s*(?:visibility\(\s*\"default\"|used)|EMSCRIPTEN_KEEPALIVE"
+    rf"|(?:{'|'.join(sorted(_SYSTEM_EXPORT_MACROS))})\b)",
     re.MULTILINE,
 )
 _EXPORT_LIKE_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,}_(?:EXPORT|API|PUBLIC|DLL|VISIBLE)$")
@@ -468,7 +478,7 @@ def build_cpp_workspace_index(ctx: ResolverContext) -> CppWorkspaceIndex:
 
     # Filter out anything that doesn't look like an export marker name.
     cleaned = {m for m in macros if _EXPORT_LIKE_NAME_RE.match(m) or m.endswith(("_EXPORT", "_API", "_DLL", "_PUBLIC", "_VISIBLE"))}
-    index.project_export_macros = frozenset(cleaned)
+    index.project_export_macros = frozenset(cleaned) | _SYSTEM_EXPORT_MACROS
 
     log.debug(
         "cpp_workspace_index_built",

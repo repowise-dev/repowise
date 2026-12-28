@@ -274,3 +274,25 @@ def test_one_word_string_is_a_use():
         "Loader.cpp": b'auto f = GetProcAddress(h, "FreeString");\n',
     }
     assert _kept([_finding("Wrapper.cpp", "FreeString", "function", 1, 3)], source) == set()
+
+
+def test_a_file_a_generated_index_imports_by_path_drops_below_the_floor(tmp_path: Path):
+    # A generated registry index (skipped at ingestion) is the only importer.
+    (tmp_path / "registry").mkdir()
+    (tmp_path / "registry/__index__.tsx").write_text(
+        'export const index = { login: () => import("@/registry/blocks/login/page") }\n'
+    )
+    ts = {"language": "typescript", "is_entry_point": False, "is_test": False}
+    graph = _build_graph(
+        {"registry/blocks/login/page.tsx": dict(ts), "registry/blocks/orphan.tsx": dict(ts)}
+    )
+    report = DeadCodeAnalyzer(
+        graph,
+        repo_root=tmp_path,
+        unindexed_source_files=[("registry/__index__.tsx", "generated")],
+    ).analyze({"min_confidence": 0.0})
+    by_path = {f.file_path: f for f in report.findings}
+    imported = by_path["registry/blocks/login/page.tsx"]
+    assert imported.confidence < 0.4
+    assert any("imports 'registry/blocks/login/page'" in e for e in imported.evidence)
+    assert by_path["registry/blocks/orphan.tsx"].confidence >= 0.4

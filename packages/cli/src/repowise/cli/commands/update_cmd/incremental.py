@@ -7,7 +7,7 @@ routing core log output through the CLI ``console``.
 
 from __future__ import annotations
 
-from pathlib import Path
+from collections.abc import Sequence
 from typing import Any
 
 from repowise.cli.helpers import console, run_async
@@ -20,36 +20,112 @@ def _build_update_vector_store(
     degraded: list[str] | None = None,
     *,
     required: bool = False,
+    summaries: bool = False,
 ) -> Any | None:
     """Build the shared page/decision vector store for the update path.
 
     Phase-2 follow-up + Phase-3 requirement: ``repowise update`` historically
     upserted decisions *without* a vector store, so semantic dedup, decision
     search visibility, and supersession detection were all off on incremental
-    runs. We mirror ``init``'s store construction (LanceDB at
-    ``.repowise/lancedb`` so previously-embedded decisions are matchable; a
-    missing or broken lancedb fails on first use, not here).
-    Returns ``None`` on any failure — the decision upsert still works without
+    runs. We mirror ``init``'s store construction (``.repowise/vectors``, so
+    previously-embedded decisions are matchable; an unreadable store fails on
+    first use, not here).
+    Returns ``None`` on any failure; the decision upsert still works without
     it. A failure is recorded in *degraded* (when given) so the run's degraded
     panel says why semantic dedup is off instead of silently skipping it
     (issue #1370).
+
+    *summaries*: page generation reads earlier summaries from this store, so a
+    keyless embedder still gets one (see ``build_vector_store``).
     """
     try:
         from repowise.cli.providers import build_embedder, build_vector_store, resolve_embedder
 
-        embedder = build_embedder(resolve_embedder(cfg.get("embedder")), repo_path)
-        store = build_vector_store(repo_path, embedder)
-        if required and store is None and (Path(repo_path) / ".repowise" / "lancedb").exists():
-            raise RuntimeError(
-                "the configured embedder cannot safely refresh the existing vector index"
-            )
-        return store
+        embedder = build_embedder(resolve_embedder(cfg.get("embedder"), repo_path=repo_path), repo_path)
+        return build_vector_store(repo_path, embedder, summaries=summaries)
     except Exception as exc:
         if degraded is not None:
             degraded.append(f"Decision vector store: {type(exc).__name__}: {exc}")
         if required:
             raise
         return None
+
+
+def _vector_refresh_required(run: Any) -> bool:
+    """Whether this run fails when the vector index cannot take its writes.
+
+    The docs path refreshes vectors on any traversal or generation change; an
+    index-only run only when it re-renders a template wiki for a config
+    rebuild. Both vector-store builds take ``required`` from here.
+    """
+    from repowise.core.docs_mode import resolve_docs_mode
+
+    config = run.config
+    if not (config.traversal_changed or config.generation_changed):
+        return False
+    if not run.index_only:
+        return True
+    return (
+        config.rebuild_required
+        and not run.defer_docs
+        and resolve_docs_mode(run.state) == "deterministic"
+    )
+
+
+def _replace_changed_model(run: Any, store: Any) -> None:
+    """Let a run that embeds every page again drop the vectors of an earlier model.
+
+    Vectors of two models cannot be ranked together, and a store of the same
+    width takes both. Decisions and document sections share the store, and an
+    update embeds only the changed ones, so the run says how to get them back.
+    """
+    from repowise.cli.helpers import run_async, warn
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+
+    if not (
+        isinstance(store, NumpyVectorStore)
+        and run.config.generation_changed
+        and _vector_refresh_required(run)
+        and run_async(store.holds_other_model())
+    ):
+        return
+    store.enable_reindex_replacement()
+    if any(i.startswith(("decision:", "document_section:")) for i in run_async(store.list_page_ids())):
+        warn(
+            "The embedding model changed: semantic search misses decisions and document "
+            "sections until you run `repowise reindex`."
+        )
+
+
+def _waits_for_another_model(run: Any) -> bool:
+    """Whether the config names another embedding model than the stored vectors', out of reach now.
+
+    Vectors of two models cannot be ranked together, so the refresh the config
+    asks for stays owed until that model can embed every page. A missing key
+    alone leaves the model the same: only the changed pages are owed then.
+    """
+    from repowise.cli.providers import build_embedder
+    from repowise.cli.providers.embedders import same_model_without_key
+    from repowise.core.persistence.vector_store.numpy_store import read_vector_manifest, vectors_dir
+    from repowise.core.providers.embedding import is_semantic_embedder
+    from repowise.core.providers.embedding.registry import KEYLESS_EMBEDDERS
+
+    from .owed_vectors import embedder_of_run, holds_real_vectors
+
+    name = str(run.cfg.get("embedder") or "").strip()
+    if (
+        not name
+        or name.lower() in KEYLESS_EMBEDDERS
+        or not _vector_refresh_required(run)
+        or not holds_real_vectors(run.repo_path)
+    ):
+        return False
+    recorded = (read_vector_manifest(vectors_dir(run.repo_path)) or {}).get("embedder")
+    if recorded is None or same_model_without_key(name, run.repo_path, recorded):
+        return False
+    # An index-only run lets REPOWISE_EMBEDDER beat the config.
+    used = embedder_of_run(run.repo_path, run.cfg, index_only=run.index_only)
+    return not is_semantic_embedder(build_embedder(used, run.repo_path))
 
 
 def _build_filtered_changed_paths(file_diffs: list, exclude_patterns: list[str]) -> list[str]:
@@ -96,8 +172,10 @@ def _rebuild_graph_and_git(
     include_nested_repos: bool = False,
     idle_decay_sink: dict[str, dict] | None = None,
     force_full_git: bool = False,
+    retry_prune: bool = False,
     git_summary_sink: list[Any] | None = None,
     timings: PhaseTimings | None = None,
+    fresh_communities: bool = False,
 ) -> tuple[list, dict[str, bytes], Any, Any, int, dict[str, dict]]:
     """Re-traverse + parse the repo, rebuild the graph (+ framework edges), and
     re-index git metadata for the changed files.
@@ -136,12 +214,14 @@ def _rebuild_graph_and_git(
             include_nested_repos=include_nested_repos,
             idle_decay_sink=idle_decay_sink,
             force_full_git=force_full_git,
+            retry_prune=retry_prune,
             git_summary_sink=git_summary_sink,
             log=console.print,
             timings=timings,
             # Re-resolve only the changed files when that is
             # provably equivalent to a rebuild (see pipeline.incremental.surface).
             patch_graph=incremental_graph_enabled(),
+            fresh_communities=fresh_communities,
         )
     )
 
@@ -154,12 +234,16 @@ def _refresh_knowledge_graph(
     git_meta_map: dict,
     dead_code_report: Any,
     prior_fingerprint: str | None,
+    changed_paths: list[str],
+    git_decay_map: dict[str, dict],
+    exclude_patterns: list[str] | None,
+    failures: list[str],
 ) -> Any | None:
     """Rebuild the KG skeleton + curation when the graph shape changed.
 
     Delegates to :mod:`repowise.core.pipeline.incremental`. Returns ``None``
     when the graph fingerprint is unchanged (artifact already current) or the
-    rebuild failed (keep the prior artifact).
+    rebuild failed (keep the prior artifact; the reason goes to *failures*).
     """
     from repowise.core.pipeline.incremental import refresh_knowledge_graph
 
@@ -172,7 +256,11 @@ def _refresh_knowledge_graph(
             git_meta_map,
             dead_code_report,
             prior_fingerprint=prior_fingerprint,
+            changed_paths=changed_paths,
+            git_decay_map=git_decay_map,
+            exclude_patterns=exclude_patterns,
             log=console.print,
+            failures=failures,
         )
     )
 
@@ -202,6 +290,13 @@ def _load_stored_function_mod_p80(repo_path: Any) -> int | None:
     return run_async(load_stored_function_mod_p80(repo_path, log=console.print))
 
 
+def _load_stored_file_signals(repo_path: Any) -> dict[str, Any] | None:
+    """What the index says of each file that a change elsewhere can move."""
+    from repowise.core.pipeline.incremental import load_stored_file_signals
+
+    return run_async(load_stored_file_signals(repo_path, log=console.print))
+
+
 def _load_stored_performance_callers(repo_path: Any, file_diffs: list[Any]) -> set[str] | None:
     """Old-side caller evidence for changed/deleted performance sinks."""
     from repowise.core.pipeline.incremental import load_stored_performance_callers
@@ -219,10 +314,13 @@ def _run_partial_analysis(
     file_diffs: list,
     source_map: dict[str, bytes] | None = None,
     stored_git_meta: dict[str, dict] | None = None,
+    git_decay_map: dict[str, dict] | None = None,
     stored_performance_callers: set[str] | None = None,
     repo_function_mod_p80: int | None = None,
+    stored_file_signals: dict[str, Any] | None = None,
     timings: PhaseTimings | None = None,
     dead_code: bool = True,
+    base_ref: str | None = None,
 ) -> tuple[Any, Any]:
     """Run partial code-health + repo-wide dead-code analysis.
 
@@ -248,12 +346,15 @@ def _run_partial_analysis(
         file_diffs,
         source_map=source_map,
         stored_git_meta=stored_git_meta,
+        git_decay_map=git_decay_map,
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=repo_function_mod_p80,
+        stored_file_signals=stored_file_signals,
         coverage_map=coverage_map,
         log=console.print,
         timings=timings,
         dead_code=dead_code,
+        base_ref=base_ref,
     )
 
 
@@ -264,7 +365,7 @@ def _run_doc_drift_partial(
     repo_path: Any | None = None,
     timings: PhaseTimings | None = None,
     base_ref: str | None = None,
-    file_diffs: list[Any] = (),
+    file_diffs: Sequence[Any] = (),
 ) -> Any | None:
     """Re-check the repo's markdown against the tree. Delegates to core."""
     from repowise.core.pipeline.incremental import DocDriftUpdate, run_doc_drift_partial

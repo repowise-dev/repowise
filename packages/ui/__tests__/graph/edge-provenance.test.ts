@@ -47,10 +47,6 @@ const ALL_ORIGINS: ResolutionOrigin[] = [
   "receiver_field_same_package",
   "receiver_field_import",
   "receiver_field_global",
-  "receiver_framework_same_file",
-  "receiver_framework_same_package",
-  "receiver_framework_import",
-  "receiver_framework_global",
   "receiver_extension_same_file",
   "receiver_extension_import",
   "receiver_extension_global",
@@ -62,6 +58,8 @@ const ALL_ORIGINS: ResolutionOrigin[] = [
   "return_type_global",
   "self_inherited",
   "enclosing_inherited",
+  "type_engine",
+  "pascal_property_accessor",
 ];
 
 const ALL_TERMINATIONS: FlowTermination[] = [
@@ -115,7 +113,6 @@ describe("isNameMatch", () => {
         "global_unique",
         "receiver_extension_global",
         "receiver_field_global",
-        "receiver_framework_global",
         "receiver_global",
         "receiver_typed_global",
         "return_type_global",

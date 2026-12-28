@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 from typing import Any
 
 from repowise.cli.helpers import console, load_state, run_async
+from repowise.cli.providers import flush_cost_tracker, run_cost_tracker
 from repowise.cli.ui import progress_steps
+from repowise.core.pipeline.incremental.prune import PRUNE_RECOVERY, PRUNE_REFUSED_AT
 
+from ._exit import RESUME_COMMAND, exit_interrupted
 from ._options import InitRun
 from .persistence import build_resume_controller
 
@@ -46,8 +50,16 @@ def _index_vector_store(run: InitRun) -> Any:
     return candidate if store_has_semantic_vectors(candidate) else None
 
 
-#: What the long-step line tells a user to run after Ctrl-C.
-RESUME_COMMAND = "repowise init --resume"
+def _resume_command(run: InitRun) -> str:
+    """What continues this run after Ctrl-C, naming the model it was given.
+
+    The choice reaches config.yaml only when the model starts writing.
+    """
+    if run.provider is None:
+        return RESUME_COMMAND
+    model = f" --model {shlex.quote(run.opts.model)}" if run.opts.model else ""
+    return f"{RESUME_COMMAND} --provider {run.provider.provider_name}{model}"
+
 
 #: Printed on the first Ctrl-C, which stops the run at the next step rather than at once.
 STOPPING_NOTICE = "Stopping after the current step. Press Ctrl-C again to quit now."
@@ -93,7 +105,14 @@ async def _index_with_resume(
     opts = run.opts
     controller = None
     engine = None
-    if not opts.dry_run:
+    repair_prune = PRUNE_REFUSED_AT in load_state(run.repo_path)
+    if repair_prune and opts.resume:
+        from repowise.cli.errors import reasoned_error
+
+        raise reasoned_error(PRUNE_RECOVERY, reason="prune_held")
+    # The checkpoint only upserts GitMetadata; final full persistence has the
+    # authoritative traversal and Git paths needed to reconcile a held prune.
+    if not opts.dry_run and not repair_prune:
         controller, engine = await build_resume_controller(run.repo_path, resume=opts.resume)
     try:
         return await run_pipeline(
@@ -106,6 +125,7 @@ async def _index_with_resume(
             include_submodules=opts.include_submodules,
             generate_docs=False,
             llm_client=llm_client,
+            cost_tracker=run.cost_tracker,
             vector_store=vector_store,
             concurrency=opts.concurrency,
             test_run=opts.test_run,
@@ -119,6 +139,7 @@ async def _index_with_resume(
             # Only local init describes the user's own environment.
             derive_environment_facts=True,
             generation_config=structural_generation_config(opts.index_only),
+            require_files=True,
         )
     finally:
         if engine is not None:
@@ -140,6 +161,9 @@ def index_repository(run: InitRun) -> None:
     run.total_phases = 3 if opts.run_mode == "fast" else 4
     # None on a dry run: analysis would call it before generation's dry-run exit.
     llm_client = decision_llm_client(run)
+    run.cost_tracker = run_cost_tracker(
+        run.repo_path, llm_client, no_cost_tracking=opts.no_cost_tracking
+    )
 
     from repowise.core.pipeline import PhaseTimingRecorder, run_pipeline
     from repowise.core.pipeline.modes import OrchestratorMode
@@ -148,12 +172,19 @@ def index_repository(run: InitRun) -> None:
         OrchestratorMode.FAST if opts.run_mode == "fast" else OrchestratorMode.STANDARD
     )
     index_vector_store = _index_vector_store(run)
+    if not opts.dry_run:
+        from repowise.cli.commands.sources_cmd import sync_before_index
+
+        # Before the walk, so a commit linked to a bug issue counts as a fix.
+        sync_before_index(run.repo_path)
 
     # Cost column only when a model can be called.
     with progress_steps(
         console,
         cost=llm_client is not None,
-        resume_command=RESUME_COMMAND,
+        resume_command=(
+            None if PRUNE_REFUSED_AT in load_state(run.repo_path) else _resume_command(run)
+        ),
         total_phases=run.total_phases,
     ) as steps:
         callback = _StopAtStepStart(PhaseTimingRecorder(steps))
@@ -184,10 +215,12 @@ def index_repository(run: InitRun) -> None:
                     )
                 )
         except (PipelineCancelled, KeyboardInterrupt):
-            from ._exit import exit_interrupted
+            exit_interrupted(_resume_command(run))
 
-            exit_interrupted()
-
+    # Persist the mining spend now: generation may never run (fast mode, a
+    # declined cost gate), and it flushes only what it adds after this.
+    if run.cost_tracker is not None:
+        flush_cost_tracker(run.cost_tracker)
     run.result = result
     run.recorder = callback
     run.run_warnings = list(steps.warnings)

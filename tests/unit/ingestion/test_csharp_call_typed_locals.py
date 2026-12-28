@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from repowise.core.ingestion.call_resolver import CallResolver
-from repowise.core.ingestion.languages.receiver_types import scan_call_assignments
 from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import ASTParser
 
@@ -80,6 +79,9 @@ USE = "Lib.cs::Item::Use"
         "var x = await repo.FindAsync(1);",
         "using var x = repo.Find(1);",
         "var x = repo.Find(\n            1);",
+        "var x = _f.Create<Item>();",
+        "var x = _f.Pick<Item>();",
+        "var x = repo.Find(1)\n            ?? null;",
     ],
 )
 def test_a_local_from_a_call_takes_the_declared_return_type(
@@ -87,7 +89,7 @@ def test_a_local_from_a_call_takes_the_declared_return_type(
 ) -> None:
     body = f"        {assignment}\n        x.Use();\n"
     use_line = 6 + assignment.count("\n")
-    assert (use_line, USE, "receiver_typed_import") in _edges(tmp_path, body)
+    assert (use_line, USE, "type_engine") in _edges(tmp_path, body)
 
 
 @pytest.mark.parametrize(
@@ -97,13 +99,9 @@ def test_a_local_from_a_call_takes_the_declared_return_type(
         "var x = repo.FindAsync(1);",
         # Awaiting a plain Task yields nothing.
         "var x = await repo.Save();",
-        # An array, a generic parameter and a longer expression type nothing here.
+        # An array, and what a call on the item gives.
         "var x = repo.All();",
-        "var x = _f.Create<Item>();",
-        # The method's own type parameter, though a class shares its name.
-        "var x = _f.Pick<Item>();",
         "var x = repo.Find(1).ToString();",
-        "var x = repo.Find(1)\n            ?? null;",
     ],
 )
 def test_untypable_calls_leave_the_local_untyped(tmp_path: Path, assignment: str) -> None:
@@ -114,13 +112,39 @@ def test_untypable_calls_leave_the_local_untyped(tmp_path: Path, assignment: str
 def test_a_class_with_constructors_still_types_its_factory_result(tmp_path: Path) -> None:
     """``Make`` returns ``Item``; resolving that name lands on a constructor first."""
     body = "        var x = Factory.Make();\n        x.Use();\n"
-    assert (6, USE, "receiver_typed_import") in _edges(tmp_path, body)
+    assert (6, USE, "type_engine") in _edges(tmp_path, body)
 
 
-def test_scan_reads_generic_and_awaited_calls() -> None:
-    text = "var a = await svc.Get<Foo>(1);\nvar b = Make();\nvar c = Make() + 1;\n"
-    found = scan_call_assignments(text, "csharp")
-    assert [(a.name, a.receiver, a.target, a.awaited) for a in found] == [
-        ("a", "svc", "Get", True),
-        ("b", None, "Make", False),
-    ]
+def test_csharp_configure_await_types_local(tmp_path: Path) -> None:
+    src = (
+        "using System.Threading.Tasks;\n"
+        "namespace Acme;\n"
+        "public class Order { public void Ship() { } public void Cancel() { } }\n"
+        "public class Repo { public Task<Order> LoadAsync() { return null; } }\n"
+        "public class Use {\n"
+        "    private readonly Repo repo = new Repo();\n"
+        "    public async Task Plain() { var a = await repo.LoadAsync(); a.Ship(); }\n"
+        "    public async Task Configured() { var b = await repo.LoadAsync().ConfigureAwait(false); b.Cancel(); }\n"
+        "}\n"
+    )
+    from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+
+    src_file = tmp_path / "Acme/Orders.cs"
+    src_file.parent.mkdir(parents=True)
+    src_file.write_text(src)
+    ft = FileTraverser(tmp_path)
+    files = list(ft.traverse())
+    parser = ASTParser()
+    builder = GraphBuilder(repo_path=tmp_path)
+    for fi in files:
+        builder.add_file(parser.parse_file(fi, Path(fi.abs_path).read_bytes()))
+    builder.build()
+
+    calls = {
+        (u, v)
+        for u, v, d in builder._graph.edges(data=True)
+        if d.get("edge_type") == "calls" and "Use" in u
+    }
+    assert ("Acme/Orders.cs::Use::Configured", "Acme/Orders.cs::Order::Cancel") in calls
+    assert ("Acme/Orders.cs::Use::Plain", "Acme/Orders.cs::Order::Ship") in calls
+

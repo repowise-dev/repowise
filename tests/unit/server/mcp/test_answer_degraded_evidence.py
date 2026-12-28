@@ -17,10 +17,12 @@ resulting hint from advertising an id ``get_symbol`` cannot answer.
 
 from __future__ import annotations
 
+import subprocess
 from types import SimpleNamespace
 
 import pytest
 
+from repowise.server.mcp_server._query_shape import asks_about_name
 from repowise.server.mcp_server.tool_answer import symbols as symbols_mod
 from repowise.server.mcp_server.tool_answer.answer import (
     _degraded_payload,
@@ -28,6 +30,7 @@ from repowise.server.mcp_server.tool_answer.answer import (
 )
 from repowise.server.mcp_server.tool_answer.confidence import (
     _degraded_confidence,
+    _degraded_grade,
     lead_leaves_retrieval,
 )
 from repowise.server.mcp_server.tool_answer.projection import project_answer_payload
@@ -129,8 +132,8 @@ async def test_degraded_selects_only_symbols_the_question_named(tmp_path):
     assert payload["citations"] == []
     # A hint is still given — it just cannot be a body hint, because no body was
     # served. Nothing here may name symbol_bodies or tell the caller to read one.
-    assert "symbol_bodies" not in payload["next_action_hint"]
-    assert "body" not in payload["next_action_hint"]
+    assert "symbol_bodies" not in payload.get("next_action_hint", "")
+    assert "body" not in payload.get("next_action_hint", "")
 
 
 async def test_degraded_keeps_the_truncation_contract(tmp_path):
@@ -163,7 +166,8 @@ async def test_degraded_hint_names_a_withheld_symbol_that_resolves(tmp_path, mon
     )
     payload = await _degraded(ctx, _hits(end_line=200), {"Flask"})
 
-    assert "src/flask/app.py::attr_150" in payload["next_action_hint"]
+    # The range from the withheld symbol's line to the end of the cut.
+    assert "read src/flask/app.py:151-200 for the withheld body" in payload["next_action_hint"]
 
 
 async def test_degraded_hint_never_advertises_an_unresolvable_id(tmp_path, monkeypatch):
@@ -508,11 +512,16 @@ async def test_degraded_carries_the_candidate_justifications(tmp_path):
 
 
 async def test_degraded_names_where_to_start_when_it_has_no_body(tmp_path):
-    """A payload with no body still owes the caller one next step."""
+    """A payload with no body still owes the caller one next step: the projection
+    names the top-ranked file to verify."""
+    from repowise.server.mcp_server.tool_answer.projection import project_answer_payload
+
     ctx = _tree(tmp_path)
     payload = await _degraded(ctx, _hits(end_line=6), {"Blueprint"})
+    out = project_answer_payload(payload, question="where is Blueprint registered")
 
-    assert payload["next_action_hint"].startswith("Start from src/flask/app.py")
+    step = out.get("next_action_hint") or out["answer"]
+    assert "Verify by reading" in step and "src/flask/app.py" in step
 
 
 async def test_degraded_body_hint_still_wins_over_the_candidate_hint(tmp_path):
@@ -676,9 +685,8 @@ async def test_degraded_does_not_ship_the_excerpt_twice(tmp_path):
     hits[0]["excerpt"] = "x" * 1500
     payload = await _degraded(ctx, hits, {"Blueprint"})
 
-    external = project_answer_payload(
-        payload, question="what is Blueprint", include=["evidence"]
-    )
+    keyed = {**payload, "degraded": "synthesis-failed"}
+    external = project_answer_payload(keyed, question="what is Blueprint", include=["evidence"])
     assert external["best_guesses"][0]["excerpt"] == "x" * 1500
     # The default low shape serves the guess without its excerpt.
     compact = project_answer_payload(payload, question="what is Blueprint")
@@ -1009,3 +1017,273 @@ async def test_an_unranked_duplicate_does_not_hide_its_files_rank(tmp_path, monk
         "src/other.ts",
         "src/hub.ts",
     ]
+
+
+def test_a_body_the_question_named_grades_medium_over_a_weak_retrieval():
+    """The served body was found by exact name, not by the ranking that rated weak.
+
+    A body outside the hybrid top still grades low, as any lead does, and only
+    the no-provider reply lifts: a failed provider can still be retried.
+    """
+    assert _degraded_confidence("no-llm-provider", "weak", body_answered=True) == "medium"
+    assert (
+        _degraded_confidence("no-llm-provider", "weak", lead_outside_top=True, body_answered=True)
+        == "low"
+    )
+    assert _degraded_confidence("synthesis-failed", "weak", body_answered=True) == "low"
+
+
+async def test_a_weak_retrieval_with_the_named_body_served_grades_medium(tmp_path):
+    """Two near-tied hits rate weak; the served `Flask` body still answers the question."""
+    ctx = _tree(tmp_path)
+    hits = _hits(end_line=6)
+    hits.append({**hits[0], "target_path": "src/flask/other.py", "_anchor_symbols": []})
+    hits[1]["score"] = hits[0]["score"] - 0.1
+
+    payload = await _degraded(ctx, hits, {"Flask"})
+
+    assert payload["retrieval_quality"] == "weak"
+    assert payload["grounding"] == "symbol_body"
+    assert payload["confidence"] == "medium"
+    # The hint points at the body, not at a fresh search.
+    assert "symbol_bodies" in payload["_meta"]["hint"]
+
+
+async def test_a_weak_retrieval_without_a_named_body_stays_low(tmp_path):
+    """The control: same retrieval, a question naming nothing indexed."""
+    ctx = _tree(tmp_path)
+    hits = _hits(end_line=6)
+    hits.append({**hits[0], "target_path": "src/flask/other.py", "_anchor_symbols": []})
+    hits[1]["score"] = hits[0]["score"] - 0.1
+
+    payload = await _degraded(ctx, hits, {"Blueprint"})
+
+    assert payload["retrieval_quality"] == "weak"
+    assert "symbol_bodies" not in payload
+    assert payload["confidence"] == "low"
+
+
+def _method_tree(tmp_path) -> SimpleNamespace:
+    src = tmp_path / "src" / "flask"
+    src.mkdir(parents=True)
+    (src / "app.py").write_text(
+        "class Flask:\n    def run(self):\n        start = 1\n        return start\n",
+        encoding="utf-8",
+    )
+    return SimpleNamespace(path=str(tmp_path), session_factory=None)
+
+
+def _method_hits() -> list[dict]:
+    method = {
+        "name": "run",
+        "kind": "method",
+        "parent_name": "Flask",
+        "start_line": 2,
+        "end_line": 4,
+    }
+    top = {
+        "target_path": "src/flask/app.py",
+        "title": "app",
+        "summary": "the app module",
+        "score": 4.0,
+        "_anchor_symbols": [method],
+    }
+    return [top, {**top, "target_path": "src/flask/other.py", "score": 3.9, "_anchor_symbols": []}]
+
+
+async def test_a_method_named_with_its_class_lifts_like_its_selection(tmp_path):
+    """The class word is the method's owner, not a word its body leaves out."""
+    payload = await _degraded(
+        _method_tree(tmp_path), _method_hits(), {"run"}, question="what does Flask run do"
+    )
+
+    assert payload["grounding"] == "symbol_body"
+    assert payload["retrieval_quality"] == "weak"
+    assert payload["confidence"] == "medium"
+
+
+def test_only_the_body_the_reply_leads_with_can_lift():
+    """A named body further down does not lift a reply that leads with another."""
+    from repowise.server.mcp_server.tool_answer.degraded import _lead_answers_by_name
+
+    bodies = [
+        {"path": "a.py", "name": "helper", "lines": [1, 2], "source": "def helper(): pass"},
+        {"path": "b.py", "name": "run", "lines": [1, 2], "source": "def run(): pass"},
+    ]
+    assert not _lead_answers_by_name("what does run do", {"run"}, bodies, [], [])
+    assert _lead_answers_by_name("what does run do", {"run"}, bodies[1:], [], [])
+
+
+def test_the_owner_is_read_from_the_definition_that_was_served():
+    """Two same-named methods in one file: the lead's own class counts as named."""
+    from repowise.server.mcp_server.tool_answer.degraded import _lead_answers_by_name
+
+    lead = {"path": "a.py", "name": "run", "lines": [10, 12], "source": "def run(self): pass"}
+    cands = [
+        (0, 0, 2, "a.py", {"name": "run", "parent_name": "Other"}),
+        (0, 0, 10, "a.py", {"name": "run", "parent_name": "Flask"}),
+    ]
+    hits = [{"target_path": "a.py", "title": "Flask Other", "summary": "Flask Other"}]
+    assert _lead_answers_by_name("what does Flask run do", {"run"}, [lead], cands, hits)
+    assert not _lead_answers_by_name("what does Other run do", {"run"}, [lead], cands, hits)
+
+
+async def test_a_body_that_does_not_lift_keeps_the_refine_hint(tmp_path):
+    """Hint and grade agree: a body lead outside the hybrid top stays low, refine-search."""
+    hits = _hits(end_line=6)
+    hits[0]["_hybrid_rank"] = 7
+    hits.append({**hits[0], "target_path": "src/flask/other.py", "_anchor_symbols": []})
+    hits[1]["score"] = hits[0]["score"] - 0.1
+
+    payload = await _degraded(_tree(tmp_path), hits, {"Flask"})
+
+    assert payload["retrieval_quality"] == "weak"
+    assert payload["confidence"] == "low"
+    assert "retrieval was weak" in payload["_meta"]["hint"]
+
+
+@pytest.mark.parametrize(("lifted", "expected"), [(True, "low"), (False, "medium")])
+async def test_a_call_path_that_replaces_the_lifting_body_drops_its_lift(
+    monkeypatch, lifted: bool, expected: str
+):
+    """The hops replace the body, so a grade only the body earned goes with it."""
+    from repowise.server.mcp_server.tool_answer import degraded
+
+    async def _hops(*_a, **_k):
+        return "out of run src/flask/app.py:2", ["run -> start"]
+
+    async def _no_note(*_a, **_k):
+        return {}
+
+    monkeypatch.setattr(degraded, "_call_path_from_named", _hops)
+    monkeypatch.setattr(degraded, "_keyless_note_meta", _no_note)
+    payload = {
+        "confidence": "medium",
+        "degraded": "no-llm-provider",
+        "retrieval_quality": "weak",
+        "symbol_bodies": [{"name": "run", "path": "src/flask/app.py", "lines": [2, 4]}],
+        "note": "",
+        "_meta": {},
+    }
+
+    await degraded._attach_call_path(
+        payload, "how does run call start", {"run"}, payload["symbol_bodies"], None, None, None,
+        lifted_by_body=lifted,
+    )
+
+    assert payload["call_path"] == ["run -> start"]
+    assert payload["confidence"] == expected
+
+
+@pytest.mark.parametrize(
+    ("reason", "quality", "flags", "expected"),
+    [
+        ("synthesis-failed", "high", {}, ("low", "synthesis_failed")),
+        ("no-llm-provider", "weak", {"graph_answered": True}, ("medium", "graph_answered")),
+        ("no-llm-provider", "high", {"lead_outside_top": True}, ("low", "lead_off_top")),
+        ("no-llm-provider", "partial", {}, ("medium", "retrieval")),
+        ("no-llm-provider", "weak", {"body_answered": True}, ("medium", "named_body")),
+        ("no-llm-provider", "weak", {}, ("low", "weak_retrieval")),
+    ],
+)
+def test_a_degraded_grade_names_what_decided_it(reason, quality, flags, expected):
+    assert _degraded_grade(reason, quality, **flags) == expected
+    assert _degraded_confidence(reason, quality, **flags) == expected[0]
+
+
+def test_a_name_that_is_nowhere_outranks_every_lift():
+    lifts = {"graph_answered": True, "body_answered": True}
+    grade = _degraded_grade("no-llm-provider", "high", name_absent=True, **lifts)
+    assert grade == ("low", "absent_name")
+
+
+def _git_repo(root, files: dict[str, str]):
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    return SimpleNamespace(path=str(root))
+
+
+@pytest.mark.parametrize(
+    ("files", "missing"),
+    [
+        ({"a.py": "x = 1\n"}, True),
+        ({"a.py": "x = 1  # like a FileTree\n"}, False),
+        ({"docs/a.md": "The FileTree view.\n"}, False),
+        ({"web/file-tree.ts": "export const outline = 1\n"}, False),
+        ({"a.py": "file_tree = 1\n"}, False),
+    ],
+)
+async def test_a_name_no_file_holds_is_said_first(tmp_path, files, missing):
+    """A comment, a page or a file of that name is something to point at."""
+    payload = await _degraded_payload(
+        reason="no-llm-provider",
+        note="",
+        question="how does FileTree work",
+        hits=_scored(9.0, 1.0),
+        fallback_targets=[],
+        repository=None,
+        t0=0.0,
+        ctx=_git_repo(tmp_path, files),
+        question_ids={"FileTree"},
+        absent_names=["FileTree"],
+    )
+    said = "Not found in the index or in the code searched: `FileTree`. "
+    assert _answer(payload).startswith(said) is missing
+
+
+def test_a_plural_or_another_spelling_is_not_missing(tmp_path):
+    _git_repo(tmp_path, {"a.py": "class RetryPolicy: ...\nsearch_index = user_id = 1\nclass RowIndex(LogService): MAX_RETRY = TreeLeaf\n"})
+    asked = ["RetryPolicies", "SearchIndexes", "user_ids", "userIDs", "retry_policy", "RowIndices", "LogServices", "MAX_RETRIES", "TreeLeaves", "ROW_INDICES", "HTTPRetry", "RowLedger2", "RowMatrices"]
+    missing = symbols_mod.names_no_file_mentions(tmp_path, asked)
+    assert missing == ("HTTPRetry", "RowLedger2", "RowMatrices")
+
+
+async def test_no_git_to_ask_claims_nothing_missing(tmp_path):
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    assert symbols_mod.names_no_file_mentions(tmp_path, ["FileTree"]) == ()
+    assert symbols_mod.names_no_file_mentions(None, ["FileTree"]) == ()
+
+
+async def test_get_answer_says_the_name_it_did_not_find(setup_mcp, tmp_path, monkeypatch):
+    from repowise.server.mcp_server import get_answer
+    from repowise.server.mcp_server.tool_answer import answer as answer_mod
+
+    _git_repo(tmp_path, {"notes.txt": "nothing\n"})
+    monkeypatch.setattr(answer_mod, "_resolve_provider_for_answer", lambda _path: None)
+    reply = await get_answer("How does LoginLedger authenticate a user?")
+    assert reply["answer"].startswith(
+        "Not found in the index or in the code searched: `LoginLedger`."
+    )
+
+
+@pytest.mark.parametrize(
+    ("question", "name", "asked"),
+    [
+        ("How does QueryCache.get() expire rows?", "QueryCache", False),  # a member, not the name alone
+        ("How does QueryCache expire rows?", "QueryCache", True),
+        ("Reset fails. When do we run `is_link_up()` or whatever its called now?", "is_link_up", True),
+        ("What does the RowSweeper's timer do", "RowSweeper", True),
+        ("Should we add sync_status to the reply, and where is it built?", "sync_status", False),
+        ("bump the testTimeout, which is too short on my laptop", "testTimeout", False),
+        ("Why does this fail?\nparse /home/x/build_cache/a8064d08c: no such file", "build_cache", False),
+        ("What is the cause? expected value at column 3\\nByte at column 3", "nByte", False),
+        ("Where does the panic at a8064d08c come from?", "a8064d08c", False),
+        ("Why does the build fail at commit aBcd1234?", "aBcd1234", False),
+        ("Why does it fail with `error: conn_reset by peer`?", "conn_reset", False),
+        ("How do I define RetryQueue for failed jobs?", "RetryQueue", False),
+        ("What about introducing a RetryQueue here?", "RetryQueue", False),
+        ("How should RetryQueue be implemented?", "RetryQueue", False),
+        ("Where is RetryQueue implemented?", "RetryQueue", True),
+        ("Where is the definition of RetryQueue?", "RetryQueue", True),
+        ("Which makefile target builds RetryQueue?", "RetryQueue", False),
+        ("How do I register RetryQueue as a handler?", "RetryQueue", False),
+        ("Which namespace holds RetryQueue?", "RetryQueue", True),
+        ("Does `foo` call RetryQueue in `bar`?", "RetryQueue", True),
+        ("What is the restored state for <REDACTED_EMAIL>?", "REDACTED_EMAIL", False),
+    ],
+)
+def test_only_a_name_the_question_asks_about_is_called_missing(question, name, asked):
+    assert asks_about_name(question, name) is asked

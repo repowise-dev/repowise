@@ -46,7 +46,7 @@ async def _seed(session_factory, repo_id: str) -> None:
     async with get_session(session_factory) as session:
         # File detail answers for an indexed file only.
         session.add(GitMetadata(repository_id=repo_id, file_path=SAFE_PATH))
-        await crud.save_dead_code_findings(
+        await crud.replace_dead_code_findings(
             session,
             repo_id,
             [
@@ -198,7 +198,7 @@ async def test_a_snapshot_that_took_the_stored_flag_is_not_served(
 
     async with get_session(session_factory) as session:
         rid = (await insert_repo(session)).id
-        await crud.save_dead_code_findings(
+        await crud.replace_dead_code_findings(
             session,
             rid,
             [

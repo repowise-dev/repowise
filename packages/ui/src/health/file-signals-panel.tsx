@@ -162,7 +162,7 @@ function defectCaption(s: FileSignals): string {
 }
 
 /**
- * The magnet pill, and only when the caption can carry an age beside it.
+ * The magnet tag, and only when the caption can carry an age beside it.
  *
  * `bug_magnet` is a claim about *recent* fix pressure, so the contract requires
  * any copy showing it to show `last_fix_at` too: a file fixed four times two
@@ -227,7 +227,7 @@ function Row({
   caption: string;
   present: boolean;
   emphasize?: boolean;
-  /** Optional pill beside the value (e.g. "Bug magnet"). */
+  /** Optional grey word after the value (e.g. "Bug magnet"). */
   badge?: string | undefined;
 }) {
   return (
@@ -243,9 +243,7 @@ function Row({
       >
         {present ? value : "No signal"}
         {present && badge != null && (
-          <span className="rounded-full border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-1.5 py-px font-mono text-[10px] font-medium uppercase tracking-wide text-[var(--color-text-secondary)]">
-            {badge}
-          </span>
+          <span className="font-normal text-[var(--color-text-secondary)]">{badge}</span>
         )}
       </p>
       <p className="text-[10px] leading-tight text-[var(--color-text-tertiary)]">{caption}</p>

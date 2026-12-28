@@ -34,6 +34,7 @@ from ...batches import chunked
 from ...models import RefactoringSuggestion, _new_uuid, _now_utc
 from ...sql import rule_predicate
 from .._shared import _BATCH_SIZE, _finding_file_path
+from ._notes import KEEP, next_note
 from .shown import gated_counts, ungated
 
 if TYPE_CHECKING:
@@ -48,6 +49,12 @@ ALLOWED_STATUSES = ("open", "acknowledged", "resolved", "false_positive")
 # Owned end to end by ``crud/analysis/performance.py``, which rebuilds these
 # rows from the merged stored findings once per index on both paths.
 _PERFORMANCE_TYPE = "performance_fix"
+
+# ``status_reason`` of a plan the writer resolved because nothing detects it any
+# more. The second keeps that a person had acknowledged it, so its return does too.
+NO_LONGER_DETECTED = "no_longer_detected"
+_ACKNOWLEDGED_AND_GONE = "no_longer_detected:acknowledged"
+_GONE_REASONS = (NO_LONGER_DETECTED, _ACKNOWLEDGED_AND_GONE)
 
 # Columns the writer refreshes on an unchanged plan. Everything absent here -
 # id, public_id, model_version, status, status_reason, created_at - is either
@@ -145,6 +152,11 @@ def _scope_predicates(
     return predicates
 
 
+def plan_is_gone(status: str | None, status_reason: str | None) -> bool:
+    """Whether the writer resolved a plan as no longer detected; a person's status is not that."""
+    return status == "resolved" and status_reason in _GONE_REASONS
+
+
 def _field(item: Any, name: str) -> Any:
     """*name* off a ``RefactoringSuggestion`` dataclass or a plain dict."""
     return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
@@ -211,7 +223,7 @@ def _refresh_detected_row(
     public_id: str,
     now: datetime,
 ) -> bool:
-    """Refresh a detected-again row in place. True when it reopened."""
+    """Refresh a detected-again row in place. True when it was gone and is live again."""
     values = _refactoring_row_kwargs(suggestion, repository_id, public_id=public_id)
     for name in _REFRESHED_COLUMNS:
         if name in values:
@@ -219,9 +231,9 @@ def _refresh_detected_row(
     # Unranked until the finalizer ranks the refreshed content; a finalize
     # that fails then leaves no stale rank beside fresh fields.
     row.rank_position = row.blast_size = row.rank_json = None
-    reopened = row.status == "resolved" and row.status_reason == "no_longer_detected"
+    reopened = plan_is_gone(row.status, row.status_reason)
     if reopened:
-        row.status = "open"
+        row.status = "acknowledged" if row.status_reason == _ACKNOWLEDGED_AND_GONE else "open"
         row.status_reason = None
         row.status_changed_at = now
     row.updated_at = now
@@ -247,8 +259,10 @@ def _resolve_undetected_rows(
         # An older model's row resolves because its id changed, not its code.
         if row.public_id and row.model_version == model_version:
             resolved.append(row)
+        row.status_reason = (
+            _ACKNOWLEDGED_AND_GONE if row.status == "acknowledged" else NO_LONGER_DETECTED
+        )
         row.status = "resolved"
-        row.status_reason = "no_longer_detected"
         row.status_changed_at = now
         row.updated_at = now
     return resolved
@@ -270,7 +284,8 @@ async def finalize_refactoring_suggestions(
     hands it. *refactoring_type* narrows it further for a type-scoped partial
     run. Everything outside the scope is left exactly as it was, and so are
     ``performance_fix`` rows unless they are named explicitly: the performance
-    finalizer rebuilds those from the merged stored findings on both paths.
+    finalizer names them, with the plans it builds from the merged stored
+    findings on both paths.
 
     Lifecycle:
 
@@ -279,8 +294,10 @@ async def finalize_refactoring_suggestions(
       refreshed;
     - a plan an earlier run resolved and this one detects again reopens, because
       the detector disagreeing with ``no_longer_detected`` is the whole signal.
-      A plan a person resolved stays resolved;
-    - a ``false_positive`` kernel is never re-emitted;
+      One a person had acknowledged comes back acknowledged, with its note. A
+      plan a person resolved stays resolved;
+    - a ``false_positive`` kernel is never re-emitted: its row keeps the status
+      and only its content is refreshed;
     - a stored plan nobody detected becomes ``resolved`` with reason
       ``no_longer_detected`` rather than being deleted, so a held id keeps
       answering and stops reading as current;
@@ -340,8 +357,6 @@ async def finalize_refactoring_suggestions(
                     **_refactoring_row_kwargs(suggestion, repository_id, public_id=public_id)
                 )
             )
-            continue
-        if row.status == "false_positive":
             continue
         if _refresh_detected_row(row, suggestion, repository_id, public_id, now):
             reopened.append(row.id)
@@ -418,8 +433,12 @@ async def update_refactoring_suggestion_status(
     status: str,
     *,
     reason: str = "user",
+    note: Any = KEEP,
 ) -> RefactoringSuggestion | None:
     """Transition one plan's lifecycle state. The single owner of that write.
+
+    *note* is a person's free-text why (``status_reason`` is the coded cause:
+    ``user``, or what :func:`plan_is_gone` reads), kept as :func:`._notes.next_note` says.
 
     *suggestion_id* is the storage id or the content-derived public id, because
     the two surfaces that address a plan quote different strings. Returns
@@ -431,6 +450,7 @@ async def update_refactoring_suggestion_status(
     row = await get_refactoring_suggestion(session, repository_id, suggestion_id)
     if row is None:
         return None
+    row.status_note = next_note(row.status, status, row.status_note, note)
     row.status = status
     row.status_reason = reason
     row.status_changed_at = _now_utc()
@@ -468,6 +488,20 @@ async def get_refactoring_suggestion(
         .limit(1)
     )
     return result.scalar_one_or_none()
+
+
+def decided_plan() -> Any:
+    """Current-model plans whose status a person gave."""
+    from ....analysis.health.refactoring.identity import REFACTORING_MODEL_VERSION
+
+    p = RefactoringSuggestion
+    return and_(
+        p.model_version == REFACTORING_MODEL_VERSION,
+        or_(
+            p.status.in_(("acknowledged", "false_positive")),
+            and_(p.status == "resolved", p.status_reason == "user"),
+        ),
+    )
 
 
 def _registry_shown_plan() -> Any:
@@ -653,7 +687,7 @@ async def store_plan_ranks(
     ]
     statement = (
         update(table)
-        .where(table.c.id == bindparam("plan_id"))
+        .where(table.c.repository_id == repository_id, table.c.id == bindparam("plan_id"))
         .values(
             rank_position=bindparam("position"),
             blast_size=bindparam("surface"),

@@ -50,6 +50,8 @@ export interface ExtractHelperOccurrence {
 export interface CutEdge {
   from: string;
   to: string;
+  /** What the edge imports, when that is a short list; else empty. */
+  names: string[];
 }
 
 export function extractClassGroups(plan: RefactoringPlan): ExtractClassGroup[] {
@@ -177,11 +179,28 @@ export function cycleMembers(plan: RefactoringPlan): string[] {
 }
 
 export function cutEdges(plan: RefactoringPlan): CutEdge[] {
-  const edges = plan.plan?.cut_edges;
+  return readEdges(plan.plan?.cut_edges);
+}
+
+/** The other single edges that open the cycle as cheaply as the one named. */
+export function equalCuts(plan: RefactoringPlan): CutEdge[] {
+  return readEdges(plan.plan?.equal_cuts);
+}
+
+/** True when the cycle stays inside one folder, or a folder and its sub-folder. */
+export function isInsideFolder(plan: RefactoringPlan): boolean {
+  return plan.plan?.inside_folder === true;
+}
+
+function readEdges(edges: unknown): CutEdge[] {
   if (!Array.isArray(edges)) return [];
   return edges.map((e) => {
     const rec = (e ?? {}) as Record<string, unknown>;
-    return { from: String(rec.from ?? ""), to: String(rec.to ?? "") };
+    return {
+      from: String(rec.from ?? ""),
+      to: String(rec.to ?? ""),
+      names: Array.isArray(rec.names) ? rec.names.map(String) : [],
+    };
   });
 }
 
@@ -874,9 +893,10 @@ export function planReason(plan: RefactoringPlan): string {
       const edges = num("edge_count");
       const cuts = num("cut_count") || cutEdges(plan).length;
       if (!size) return "";
+      const inside = isInsideFolder(plan) ? ", all inside one folder" : "";
       return `${size} modules import each other in a ring${
         edges ? ` across ${edges} edges` : ""
-      }. ${cuts} cut${cuts === 1 ? "" : "s"} open${cuts === 1 ? "s" : ""} it.`;
+      }${inside}. ${cuts} cut${cuts === 1 ? "" : "s"} open${cuts === 1 ? "s" : ""} it.`;
     }
     case "extract_class": {
       const methods = num("method_count");

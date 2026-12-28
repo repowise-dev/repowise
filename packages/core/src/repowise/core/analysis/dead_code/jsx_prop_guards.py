@@ -7,8 +7,13 @@ from typing import Any
 
 from tree_sitter import Language, Parser
 
-from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
+from repowise.core.ingestion.symbol_identity import file_of_symbol
 
+from ...ingestion.models import REACHABILITY_USE_EDGE_TYPES
+from .token_cache import scanned
+
+_TS_SUFFIXES = (".tsx", ".ts")
+_JSX_SUFFIXES = (*_TS_SUFFIXES, ".jsx", ".js")
 _FUNCTION_NODES = ("function_declaration", "arrow_function", "function_expression", "method_definition")
 _BINDING_CONTAINERS = (
     "array_pattern",
@@ -26,6 +31,20 @@ _BINDING_PUNCTUATION = (":", "=", ",", "[", "]", "{", "}", "...", "var", "let", 
 _FALSY_LITERALS = ("undefined", "null", "false")
 
 
+def guarded_jsx_renders(file_path: str, src: str) -> list[tuple[str, str, str]]:
+    """:func:`extract_guarded_jsx_renders`, parsed again only when the text changes."""
+    if not file_path.endswith(_JSX_SUFFIXES):
+        return []
+    grammar = "ts" if file_path.endswith(_TS_SUFFIXES) else "js"
+    # The first match wins, so the triples are kept with their place.
+    triples = scanned(
+        f"jsx_guards:{grammar}",
+        src.encode("utf-8", "surrogatepass"),
+        lambda: enumerate(extract_guarded_jsx_renders(file_path, src)),
+    )
+    return [triple for _, triple in sorted(triples)]
+
+
 def extract_guarded_jsx_renders(
     file_path: str,
     src: str,
@@ -35,11 +54,11 @@ def extract_guarded_jsx_renders(
     Parses JS/TSX files and finds JSX component elements rendered behind binary (&&)
     or ternary prop guards.
     """
-    if not file_path.endswith((".tsx", ".jsx", ".ts", ".js")):
+    if not file_path.endswith(_JSX_SUFFIXES):
         return []
 
     try:
-        if file_path.endswith((".tsx", ".ts")):
+        if file_path.endswith(_TS_SUFFIXES):
             import tree_sitter_typescript as tstype
 
             lang = Language(tstype.language_tsx())
@@ -441,7 +460,7 @@ def unsatisfied_prop_guard(
 
     resolved_guards: list[tuple[str, str]] = []
     for pred in predecessors:
-        pred_file = pred.split("::")[0] if "::" in pred else pred
+        pred_file = file_of_symbol(pred)
         if not pred_file.endswith((".tsx", ".jsx", ".ts", ".js")):
             continue
         guard = _blocked_guard(graph, guarded_renders(pred_file), pred, sym_name)

@@ -21,25 +21,39 @@ engine can pick it up when building each ``FileContext``.
 from __future__ import annotations
 
 import time
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from repowise.core.author_identity import clean_git_text
+from repowise.core.git_sha import is_full_sha
+
 from ._constants import _MAX_BLAME_SIZE_BYTES
+
+if TYPE_CHECKING:
+    from repowise.core.author_identity import IdentityResolver
+
+    from .line_history import LineHistory
 
 logger = structlog.get_logger(__name__)
 
 __all__ = [
     "BlameIndex",
     "blame_as_of",
+    "blame_ignore_revs_file",
+    "blamed_author",
     "build_blame_index",
     "distinct_commits_in_range",
     "median_author_time_in_range",
     "owner_in_range",
+    "parse_blame",
     "recent_commits_in_range",
     "recent_distinct_commits_in_range",
+    "top_blame_identity",
 ]
 
 # Files with fewer than this many total commits have no useful signal — the
@@ -78,11 +92,67 @@ class BlameIndex:
     # real signal, not an artifact.
     boundary_shas: frozenset[str] = field(default_factory=frozenset)
     is_shallow: bool = False
+    # The people resolver owners are keyed on: the repo's, set by the indexer,
+    # else built once from this file's own blame authors on first use.
+    resolve: IdentityResolver | None = field(default=None, repr=False, compare=False)
 
 
 def blame_as_of(idx: BlameIndex) -> int:
     """Reference 'now' for *idx*: its anchor, or wall clock when built without one."""
     return idx.as_of_ts if idx.as_of_ts is not None else int(time.time())
+
+
+def _resolver(idx: BlameIndex) -> IdentityResolver:
+    if idx.resolve is None:
+        from repowise.core.author_identity import build_identity_resolver
+
+        idx.resolve = build_identity_resolver(idx.authors.values())
+    return idx.resolve
+
+
+def _tally(idx: BlameIndex, line_nos: Iterable[int]) -> tuple[Counter[str], dict[str, str]]:
+    """Blamed lines per identity, and the first name each identity was seen under."""
+    excluded = idx.boundary_shas if idx.is_shallow else frozenset()
+    resolve = _resolver(idx)
+    shas: Counter[str] = Counter()
+    for ln in line_nos:
+        entry = idx.lines.get(ln)
+        if entry is not None and entry[0] not in excluded:
+            shas[entry[0]] += 1
+    counts: Counter[str] = Counter()
+    names: dict[str, str] = {}
+    for sha, n in shas.items():
+        name, email = idx.authors.get(sha, ("unknown", ""))
+        key = resolve(name, email)
+        counts[key] += n
+        names.setdefault(key, name)
+    return counts, names
+
+
+def top_blame_identity(idx: BlameIndex, line_nos: Iterable[int]) -> tuple[str | None, float | None]:
+    """``(identity key, share)`` of the person who wrote most of *line_nos*.
+
+    Lines are credited to people, not display names (see :attr:`BlameIndex.resolve`),
+    so one person's two names or emails never split their share. Shallow-clone
+    boundary lines are left out; ``(None, None)`` when no line is attributable.
+    """
+    counts, _names = _tally(idx, line_nos)
+    if not counts:
+        return None, None
+    key, top_count = counts.most_common(1)[0]
+    return key, top_count / sum(counts.values())
+
+
+def _blame_owner(
+    idx: BlameIndex, line_nos: Iterable[int]
+) -> tuple[str | None, str | None, float | None]:
+    counts, names = _tally(idx, line_nos)
+    if not counts:
+        return None, None, None
+    key, top_count = counts.most_common(1)[0]
+    resolve = _resolver(idx)
+    share = top_count / sum(counts.values())
+    return resolve.display_name(key, names[key]), resolve.email(key), share
 
 
 def ownership_from_blame(idx: BlameIndex) -> tuple[str | None, str | None, float | None]:
@@ -95,25 +165,7 @@ def ownership_from_blame(idx: BlameIndex) -> tuple[str | None, str | None, float
     """
     if not idx.lines:
         return None, None, None
-    from collections import Counter
-
-    excluded = idx.boundary_shas if idx.is_shallow else frozenset()
-    counts: Counter[str] = Counter()
-    for sha, _ts in idx.lines.values():
-        if sha in excluded:
-            continue
-        name = idx.authors.get(sha, ("unknown", ""))[0]
-        counts[name] += 1
-    if not counts:
-        return None, None, None
-    total = sum(counts.values())
-    top_name, top_count = counts.most_common(1)[0]
-    top_email = ""
-    for _sha, (name, email) in idx.authors.items():
-        if name == top_name and email:
-            top_email = email
-            break
-    return top_name, top_email, top_count / total if total else None
+    return _blame_owner(idx, idx.lines)
 
 
 def owner_in_range(
@@ -128,26 +180,33 @@ def owner_in_range(
     """
     if not idx.lines or start_line > end_line:
         return None, None, None
-    from collections import Counter
+    name, email, share = _blame_owner(idx, range(start_line, end_line + 1))
+    return name, email or None, share
 
-    excluded = idx.boundary_shas if idx.is_shallow else frozenset()
-    counts: Counter[str] = Counter()
-    for ln in range(start_line, end_line + 1):
-        entry = idx.lines.get(ln)
-        if entry is None or entry[0] in excluded:
-            continue
-        name = idx.authors.get(entry[0], ("unknown", ""))[0]
-        counts[name] += 1
-    if not counts:
-        return None, None, None
-    total = sum(counts.values())
-    top_name, top_count = counts.most_common(1)[0]
-    top_email = ""
-    for _sha, (name, email) in idx.authors.items():
-        if name == top_name and email:
-            top_email = email
-            break
-    return top_name, top_email or None, (top_count / total if total else None)
+
+def _author_name(text: str) -> str:
+    return clean_git_text(text.strip()) or "unknown"
+
+
+def _author_email(text: str) -> str:
+    return (clean_git_text(text.strip()) or "").strip("<>")
+
+
+def blamed_author(name: bytes, email: bytes) -> tuple[str, str] | None:
+    """A commit's author as :func:`parse_blame` reads it off blame's output.
+
+    ``None`` for a text that would not survive there as one line.
+    """
+    texts = [part.decode("utf-8", "surrogateescape") for part in (name, email)]
+    if any(len(text.splitlines()) > 1 for text in texts):
+        return None
+    return _author_name(texts[0]), _author_email(f"<{texts[1]}>")
+
+
+def parse_blame(raw: str) -> BlameIndex:
+    """The :class:`BlameIndex` of ``git blame --line-porcelain`` output."""
+    lines, authors, boundary_shas = _parse_porcelain(raw)
+    return BlameIndex(lines=lines, authors=authors, boundary_shas=boundary_shas)
 
 
 def _parse_porcelain(
@@ -195,7 +254,7 @@ def _parse_porcelain(
                 if current_sha not in authors and current_author_name:
                     authors[current_sha] = (
                         current_author_name,
-                        (current_author_email or "").strip("<>"),
+                        current_author_email or "",
                     )
             current_sha = None
             current_final = None
@@ -212,20 +271,20 @@ def _parse_porcelain(
                 sha_author_time[current_sha] = current_author_time
             continue
         if line.startswith("author "):
-            current_author_name = line[len("author ") :].strip() or "unknown"
+            current_author_name = _author_name(line[len("author ") :])
             continue
         if line.startswith("author-mail "):
-            current_author_email = line[len("author-mail ") :].strip()
+            current_author_email = _author_email(line[len("author-mail ") :])
             continue
         if line == "boundary":
             if current_sha is not None:
                 boundary_shas.add(current_sha)
             continue
         # Header lines are space-separated; only the very first header of a
-        # block starts with a 40-char hex sha. Other headers start with
+        # block starts with a full hex sha. Other headers start with
         # alphabetic keywords (author, committer, summary, previous, filename).
         head, _, _rest = line.partition(" ")
-        if len(head) == 40 and all(c in "0123456789abcdef" for c in head):
+        if is_full_sha(head):
             parts = line.split(" ")
             current_sha = parts[0]
             if len(parts) >= 3:
@@ -243,12 +302,17 @@ def build_blame_index(
     *,
     repo_path: Path | None = None,
     commit_count_total: int = 0,
+    max_size_bytes: int = _MAX_BLAME_SIZE_BYTES,
+    line_history: LineHistory | None = None,
 ) -> BlameIndex:
     """Build a :class:`BlameIndex` for *file_path*.
 
+    *line_history* answers without a git process where it can (see
+    :mod:`.line_history`); every other file is blamed.
+
     Skip / no-op rules (the same ones that gate ownership blame):
 
-    * file size exceeds :data:`_MAX_BLAME_SIZE_BYTES`
+    * file size exceeds *max_size_bytes* (:data:`_MAX_BLAME_SIZE_BYTES`)
     * ``commit_count_total < _MIN_COMMITS_FOR_BLAME`` — too sparse for signal
     * any subprocess error — returns an empty index, never raises
 
@@ -260,29 +324,29 @@ def build_blame_index(
     if repo_path is not None:
         try:
             size = (repo_path / file_path).stat().st_size
-            if size > _MAX_BLAME_SIZE_BYTES:
+            if size > max_size_bytes:
                 return BlameIndex()
         except OSError:
             return BlameIndex()
+    known = line_history.blame(file_path) if line_history is not None else None
+    if known is not None:
+        return known
     ignore_revs_args = _blame_ignore_revs_args(repo, repo_path)
     raw = _run_blame(repo, file_path, ignore_revs_args)
     if not raw:
         return BlameIndex()
-    lines, authors, boundary_shas = _parse_porcelain(raw)
-    shallow = False
-    if boundary_shas and repo_path is not None:
+    index = parse_blame(raw)
+    if index.boundary_shas and repo_path is not None:
         from repowise.core.git_refs import is_shallow
 
-        shallow = is_shallow(str(repo_path))
-        if shallow:
+        index.is_shallow = is_shallow(str(repo_path))
+        if index.is_shallow:
             logger.info(
                 "blame_shallow_clone_boundary_excluded",
                 path=file_path,
-                boundary_commits=len(boundary_shas),
+                boundary_commits=len(index.boundary_shas),
             )
-    return BlameIndex(
-        lines=lines, authors=authors, boundary_shas=boundary_shas, is_shallow=shallow
-    )
+    return index
 
 
 def _run_blame(repo: Any, file_path: str, ignore_revs_args: list[str]) -> str | None:
@@ -311,6 +375,14 @@ def _run_blame(repo: Any, file_path: str, ignore_revs_args: list[str]) -> str | 
             return None
 
 
+def blame_ignore_revs_file(repo_path: Path | None) -> Path | None:
+    """The ``.git-blame-ignore-revs`` file at *repo_path*, when there is one."""
+    if repo_path is None:
+        return None
+    ignore_file = repo_path / _BLAME_IGNORE_REVS_FILENAME
+    return ignore_file if ignore_file.is_file() else None
+
+
 def _blame_ignore_revs_args(repo: Any, repo_path: Path | None) -> list[str]:
     """``["--ignore-revs-file", path]`` when a ``.git-blame-ignore-revs`` file
     exists at the repo root and nothing already configures one, else ``[]``.
@@ -320,10 +392,8 @@ def _blame_ignore_revs_args(repo: Any, repo_path: Path | None) -> list[str]:
     would be redundant, not wrong, but checking first avoids the extra
     subprocess work being pointless.
     """
-    if repo_path is None:
-        return []
-    ignore_file = repo_path / _BLAME_IGNORE_REVS_FILENAME
-    if not ignore_file.is_file():
+    ignore_file = blame_ignore_revs_file(repo_path)
+    if ignore_file is None:
         return []
     try:
         configured = repo.git.config("--get", "blame.ignoreRevsFile")

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +12,7 @@ from types import ModuleType
 
 import click
 
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console
 
 from . import _advisory, _browser, _embedder, _frontend, _lock, _ports
@@ -21,8 +24,10 @@ def _import_uvicorn() -> ModuleType:
     try:
         import uvicorn
     except ImportError:
-        console.print("[red]uvicorn is not installed. Install it with: pip install repowise[/red]")
-        raise SystemExit(1) from None
+        raise reasoned_error(
+            "uvicorn is not installed. Install it with: pip install repowise",
+            reason="uvicorn_missing",
+        ) from None
     return uvicorn
 
 
@@ -44,10 +49,38 @@ def _resolve_db_url() -> None:
         return
     local_repowise = Path.cwd() / ".repowise"
     if not local_repowise.exists():
+        console.print(
+            f"[dim]No index in {Path.cwd()}: the dashboard lists only repos added from it. "
+            "Run serve from a repo indexed with 'repowise init', or index one with "
+            "'repowise init <path>'.[/dim]"
+        )
         return
     local_db = local_repowise / "wiki.db"
     os.environ["REPOWISE_DB_URL"] = f"sqlite+aiosqlite:///{local_db.as_posix()}"
     console.print(f"[dim]Using local database: {local_db}[/dim]")
+
+
+def _credential_configured() -> bool:
+    """The API's own test (``LocalAuthenticator.configured``), read before it
+    starts: a shared key in the environment or a scoped-tokens file."""
+    from repowise.server.auth import _tokens_file_present, tokens_file_path
+
+    return os.environ.get("REPOWISE_API_KEY") is not None or _tokens_file_present(
+        tokens_file_path()
+    )
+
+
+def _ui_host(host: str) -> str:
+    """Where the web UI binds: the API's host, or loopback on a keyless wide bind.
+
+    The UI passes ``/api/*`` to the API over loopback and its server-rendered
+    pages read the API from loopback, so to the API every request the UI
+    relays is local. On a keyless server a UI reachable from the network would
+    therefore hand the network the whole API, so it stays on this machine.
+    """
+    if host in _LOOPBACK_HOSTS or _credential_configured():
+        return host
+    return "127.0.0.1"
 
 
 def _configure_host_env(host: str) -> None:
@@ -57,13 +90,65 @@ def _configure_host_env(host: str) -> None:
     set before uvicorn imports the app factory (workers inherit it).
     """
     os.environ["REPOWISE_HOST"] = host
-    if os.environ.get("REPOWISE_API_KEY") or host in _LOOPBACK_HOSTS:
+    if host in _LOOPBACK_HOSTS or _credential_configured():
         return
     console.print(
         f"[yellow]Binding to {host} without REPOWISE_API_KEY: non-local requests "
-        f"will be refused.[/yellow]\n"
+        f"will be refused, and the web UI listens on 127.0.0.1 only.[/yellow]\n"
         "[dim]Set REPOWISE_API_KEY to allow them, or bind to 127.0.0.1.[/dim]"
     )
+
+
+#: Bind errors that mean the port is held: in use, or (Windows WSAEACCES) in a
+#: reserved range. POSIX EACCES is a privileged port, so it stays a bind error.
+_PORT_TAKEN_ERRNOS = frozenset({errno.EADDRINUSE, 10013})
+
+
+def _startup_error(exc: SystemExit, *, host: str, port: int) -> click.ClickException:
+    """Name why uvicorn exited before serving, as one line the user can act on.
+
+    uvicorn logs the cause and then calls ``sys.exit``: 1 from inside the
+    ``except OSError`` of a failed bind, 3 when the app's startup failed.
+    """
+    cause = exc.__context__
+    if isinstance(cause, OSError):
+        if cause.errno in _PORT_TAKEN_ERRNOS:
+            return reasoned_error(
+                f"Port {port} on {host} was taken before the API server could bind it. "
+                "Stop the other server or pick a port with --port.",
+                reason="port_in_use",
+            )
+        return reasoned_error(
+            f"The API server could not bind {host}:{port} ({cause.strerror or cause}).",
+            reason="bind_failed",
+        )
+    return reasoned_error(
+        "The API server failed to start; the cause is logged above. "
+        "Run repowise doctor to check this repo's index and provider.",
+        reason="startup_failed",
+    )
+
+
+def _stop_like_ctrl_c() -> dict[int, object]:
+    """Make SIGTERM, and Ctrl-Break on Windows, stop serve the way Ctrl-C does.
+
+    uvicorn catches these to shut down gracefully, then raises the signal again
+    under the handler it found. Left at the default, that kills the process on
+    the spot, so the web UI child is orphaned on its port, the lockfile stays
+    behind and the run is never recorded. Python's Ctrl-C handler turns it into
+    ``KeyboardInterrupt`` instead, which uvicorn treats as a normal stop.
+    Returns the handlers it replaced, for the caller to put back.
+    """
+    replaced: dict[int, object] = {}
+    for name in ("SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, name, None)
+        if sig is None or signal.getsignal(sig) is not signal.SIG_DFL:
+            continue
+        try:
+            replaced[sig] = signal.signal(sig, signal.default_int_handler)
+        except ValueError:  # not the main thread: leave the defaults alone
+            break
+    return replaced
 
 
 def _run_api(
@@ -84,6 +169,7 @@ def _run_api(
     if lock_path:
         _lock._write_serve_lock(lock_path, host=host, port=port, ui_port=ui_port)
 
+    replaced = _stop_like_ctrl_c()
     try:
         uvicorn.run(
             "repowise.server.app:create_app",
@@ -92,13 +178,23 @@ def _run_api(
             port=port,
             workers=workers,
             log_level="info",
+            # Keyless access is decided from the socket peer (deps.client_is_local).
+            # uvicorn's default rewrites that peer from X-Forwarded-For whenever
+            # the connection comes from loopback, which every request relayed
+            # by the web UI does, so any client could name itself local.
+            proxy_headers=False,
         )
+    except SystemExit as exc:
+        if exc.code in (0, None):
+            raise
+        raise _startup_error(exc, host=host, port=port) from None
     finally:
         if lock_path:
             _lock._remove_serve_lock(lock_path)
         if frontend_proc:
-            frontend_proc.terminate()
-            frontend_proc.wait(timeout=5)
+            _frontend._stop_frontend(frontend_proc)
+        for sig, handler in replaced.items():
+            signal.signal(sig, handler)
 
 
 def _maybe_open_browser(
@@ -172,9 +268,9 @@ def serve_command(
 
     frontend_proc: subprocess.Popen | None = None
     if not no_ui:
-        # The UI takes the same bind as the API, so probe there.
-        ui_port = _ports._find_free_port(host, ui_port, "web UI")
-        frontend_proc = _frontend._launch_web_ui(host, port, ui_port, refresh_ui=refresh_ui)
+        ui_host = _ui_host(host)
+        ui_port = _ports._find_free_port(ui_host, ui_port, "web UI")
+        frontend_proc = _frontend._launch_web_ui(ui_host, port, ui_port, refresh_ui=refresh_ui)
     _maybe_open_browser(frontend_proc, ui_port, no_open=no_open)
 
     console.print(f"[green]API server starting on http://{host}:{port}[/green]")

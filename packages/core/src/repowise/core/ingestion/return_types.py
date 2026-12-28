@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from .models import TS_JS_LANGUAGES
 from .type_names import bare_type_name, written_type_key
 
 _NULLISH_UNION = re.compile(r"\s*\|\s*(?:null|undefined)\b")
@@ -18,7 +19,7 @@ def declared_return_type(signature: str) -> str | None:
     parameter (``f(cb: () -> Foo) -> Bar``) does not end the list early.
     """
 
-    opened = signature.find("(")
+    opened = parameter_list_start(signature)
     arrow = signature.find(" -> ")
     if 0 <= opened < arrow:
         depth = 0
@@ -34,6 +35,24 @@ def declared_return_type(signature: str) -> str | None:
 _PAIRS = {"(": ")", "[": "]", "{": "}", "<": ">"}
 
 
+def parameter_list_start(signature: str, search_from: int = 0) -> int:
+    """Index of the ``(`` that opens the parameter list, -1 when there is none.
+
+    A PEP 695 type parameter list sits before it and can hold a parenthesized
+    constraint tuple (``def first[T: (int, str)](items)``), so brackets that
+    open before the first ``(`` are skipped.
+    """
+    start = signature.find("(", search_from)
+    bracket = signature.find("[", search_from)
+    if 0 <= bracket < start:
+        depth = 0
+        for index in range(bracket, len(signature)):
+            depth += {"[": 1, "]": -1}.get(signature[index], 0)
+            if depth == 0:
+                return signature.find("(", index)
+    return start
+
+
 def signature_parameters(signature: str) -> list[str] | None:
     """The top-level parameter texts of a stored callable signature.
 
@@ -42,21 +61,25 @@ def signature_parameters(signature: str) -> list[str] | None:
     trailing comma (Kotlin, Swift, Dart, TypeScript) closes no parameter.
     """
     operator = signature.find("operator()")
-    start = signature.find("(", 0 if operator < 0 else operator + len("operator()"))
+    start = parameter_list_start(signature, 0 if operator < 0 else operator + len("operator()"))
     if start < 0:
         return None
     pieces: list[str] = []
     current: list[str] = []
     content = False
     closers: list[str] = []
+    previous = ""
     for char in signature[start + 1 :]:
+        # The ``>`` of ``->`` and of ``=>`` is an arrow, and closes no ``<``.
+        arrow = char == ">" and previous in ("-", "=")
+        previous = char
         if char == ")" and not closers:
             if not pieces or "".join(current).strip():
                 pieces.append("".join(current))
             return pieces if content and [p.strip() for p in pieces] != ["void"] else []
         if char in _PAIRS:
             closers.append(_PAIRS[char])
-        elif closers and char == closers[-1]:
+        elif closers and char == closers[-1] and not arrow:
             closers.pop()
         elif char == "," and not closers:
             pieces.append("".join(current))
@@ -138,7 +161,7 @@ def normalize_return_type(raw: str, language: str) -> str | None:
     """
 
     value = raw.strip()
-    if language in ("typescript", "javascript", "svelte", "vue", "astro"):
+    if language in TS_JS_LANGUAGES:
         value = _NULLISH_UNION.sub("", value).strip()
     if language == "csharp":
         value = value.removeprefix("global::").rstrip("?").strip()

@@ -17,7 +17,7 @@ description = "terraform/tofu/helm plan output: keep the change headers + summar
 priority = 30
 min_lines = 8
 
-match_command = "^(?:terraform|tofu) plan\\b|^helm (?:diff|upgrade)\\b"
+match_command = "^(?:terraform|tofu) plan\\b|^helm diff\\b|^helm upgrade\\b(?=.*\\s--dry-run(?:=(?:client|server|true))?(?=\\s|$))"
 
 match_content = "Terraform will perform the following actions|^Plan: \\d+ to add|No changes\\. Your infrastructure matches"
 
@@ -35,10 +35,9 @@ keep_lines_matching = [
   "^Changes to Outputs:",           # output diffs follow this header
   "^(?:Apply|Destroy) complete!",   # apply/destroy result
   "^Note: ",                        # terraform advisory notes
+  "^[│╷╵]",                         # the box around an error or a warning
   "has changed|has been (?:added|removed|changed)",  # helm-diff resource headers
 ]
-
-on_empty = "plan: no changes"
 
 # ---- inline tests ------------------------------------------------------------
 
@@ -108,4 +107,32 @@ Plan: 0 to add, 0 to change, 0 to destroy.
 """
 expected = """  # aws_instance.web will be created
 Error: Invalid resource type "aws_instances"
+  on main.tf line 12, in resource "aws_instances" "web":
 Plan: 0 to add, 0 to change, 0 to destroy."""
+
+[[tests.infra_plan]]
+name = "a boxed error keeps its location and explanation"
+input = """
+aws_instance.web: Refreshing state... [id=i-0abc]
+aws_subnet.a: Refreshing state... [id=subnet-1]
+aws_subnet.b: Refreshing state... [id=subnet-2]
+aws_subnet.c: Refreshing state... [id=subnet-3]
+aws_subnet.d: Refreshing state... [id=subnet-4]
+aws_vpc.main: Refreshing state... [id=vpc-0abc]
+╷
+│ Error: Unsupported argument
+│
+│   on main.tf line 12, in resource "aws_instance" "web":
+│   12:   amii = "ami-123"
+│
+│ An argument named "amii" is not expected here. Did you mean "ami"?
+╵
+"""
+expected = """╷
+│ Error: Unsupported argument
+│
+│   on main.tf line 12, in resource "aws_instance" "web":
+│   12:   amii = "ami-123"
+│
+│ An argument named "amii" is not expected here. Did you mean "ami"?
+╵"""

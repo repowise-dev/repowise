@@ -45,21 +45,27 @@ def test_rebuild_index_records_graph_decision_in_run_state(monkeypatch, tmp_path
         head="abc",
         base_ref="abc",
         full_generation=False,
+        index_ahead=None,
         wiki_rebuild=False,
+        docs_base_lost=False,
         config=SimpleNamespace(git_changed=False, health_changed=False, generation_changed=False),
         renderer_changed=False,
         analyzer_changed=False,
         extraction_changed=False,
         history_stale=False,
+        refresh_git=False,
         repo_path=Path(tmp_path),
         state={},
         file_diffs=[],
         git_decay_map={},
         full_git_summaries=[],
+        degraded=[],
         timings=None,
         emitter=None,
     )
 
     command._rebuild_index(run)
 
-    assert run.state["graph_update"] == decision
+    recorded = run.state["graph_update"]
+    assert recorded.pop("built_by")
+    assert recorded == decision

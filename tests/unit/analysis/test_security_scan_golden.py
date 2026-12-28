@@ -37,7 +37,7 @@ _SLACK = "xoxb" + "-4721609583-T5Rk9mPz2Qa"
 _GOOGLE = "AIza" + "SyD9K2vQ7xR4mZ1pL8tY6wU3nB0cF5hD9aX"
 _STRIPE = "sk_" + "live_" + "4eC39HqLyjWDarjtT1zdp7dc"
 _GLPAT = "glpat" + "-" + "Zq8RkT2mWx9pL4vN7bY3"
-_AZDO = "0123456789ABCDEFGHIJ" * 3 + "Zq8RkT2mWx9pL4vN" + "AZDO" + "0123"
+_AZDO = "IqxfWADHkrGsVp72umSJE6QDxODCoRxGLE14QOdxc6oGS2srlQkyiXuZ7tK0" + "Zq8RkT2mWx9pL4vN" + "AZDO" + "0123"
 _PEM_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"
 _PEM_HEAD = "-----BEGIN RSA " + "PRIVATE KEY-----"
 _PEM_TAIL = "-----END RSA " + "PRIVATE KEY-----"
@@ -226,6 +226,22 @@ CASES: dict[str, tuple[str, str, list]] = {
         [_sym("authToken", 1)],
     ),
     "vendored_js": ("vendor/lib.min.js", f'eval(x);var k="{_GOOGLE}";\n', []),
+    "vendored_secret_js": (
+        "web/lib.min.js",
+        f'var api_key="q8Rk2mWx9pL4vN7b";var k="{_AWS}";\n',
+        [],
+    ),
+    "generated_secret_ts": (
+        "web/__generated__/client.ts",
+        'export const API_KEY = "q8Rk2mWx9pL4vN7b";\n',
+        [],
+    ),
+    "data_file_secret_csv": (
+        "seed/rows.csv",
+        f'1,api_key = "q8Rk2mWx9pL4vN7b",{_STRIPE}\n',
+        [],
+    ),
+    "provider_key_test_ts": ("web/billing.test.ts", f'const k = "{_AWS}";\n', []),
     "tooling_script": ("scripts/release.py", f'os.system(cmd)\nKEY = "{_AWS}"\n', []),
     "test_path_sink": ("tests/test_app.py", "os.system(cmd)\nx = eval(y)\n", []),
     # -- dialects ------------------------------------------------------------

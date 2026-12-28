@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+from repowise.core.persistence.models import GraphNode, KnowledgeGraphProjectMeta, Repository
 from repowise.server.mcp_server.tool_overview import (
     _compact_overview_content,
     _dedupe_tour_steps,
@@ -31,6 +34,28 @@ class TestCompactOverviewContent:
 
     def test_empty_content(self):
         assert _compact_overview_content("") == ""
+
+    def test_a_lead_of_title_and_stats_carries_the_summary_under_it(self):
+        # The page built without a model: title and a stats line, then the summary.
+        content = (
+            "# Repository Overview: flask\n\n**Files:** 128 | **Lines:** 16030\n\n"
+            "## Project Summary\n\n\n`flask` is a python codebase of 128 files. "
+            "Execution starts at `src/flask/app.py`.\n\n\n\n"
+            "## System map\n\n```mermaid\nflowchart TB\n```\n\n## Primary Execution Flows\n\n- x"
+        )
+        assert _compact_overview_content(content) == (
+            "# Repository Overview: flask\n\n**Files:** 128 | **Lines:** 16030\n\n"
+            "## Project Summary\n\n`flask` is a python codebase of 128 files. "
+            "Execution starts at `src/flask/app.py`."
+        )
+
+    def test_a_lead_with_prose_is_not_extended(self):
+        content = "# repowise: overview\n\nRepowise indexes code.\n\n## Getting Started\n\nRun it."
+        assert _compact_overview_content(content) == "# repowise: overview\n\nRepowise indexes code."
+
+    def test_a_bold_opening_sentence_is_prose(self):
+        lead = "# x\n\n**Repowise** indexes code. **Usage:** run it."
+        assert _compact_overview_content(f"{lead}\n\n## More\n\nText.") == lead
 
 
 class TestDedupeTourSteps:
@@ -63,6 +88,15 @@ class TestDedupeTourSteps:
         assert _dedupe_tour_steps([]) == []
 
 
+class TestTourStepPageId:
+    def test_a_folder_stop_without_a_module_page_carries_no_page_id(self):
+        from repowise.server.mcp_server.tool_overview.tour import _tour_step
+
+        stop = {"page_type": "module_page", "target_path": "tests", "kind": "code"}
+        assert _tour_step(1, stop, {})["page_id"] is None
+        assert _tour_step(1, stop, {"module_page:tests": "4"})["page_id"] == "module_page:tests"
+
+
 class TestBuildGuidedTourOrder:
     def test_order_is_contiguous_after_dedupe(self):
         from types import SimpleNamespace
@@ -82,6 +116,24 @@ class TestBuildGuidedTourOrder:
         orders = [step["order"] for step in result["guided_tour"]]
         assert orders == list(range(1, len(orders) + 1))
 
+    def test_step_count_is_the_steps_served(self):
+        """The count names the folded tour include=["tour"] serves, asked for or not."""
+        from types import SimpleNamespace
+
+        from repowise.server.mcp_server.tool_overview import _build_guided_tour
+
+        tour = [
+            {"title": "a.py", "kind": "code", "reason": "entry"},
+            {"title": "b.py", "kind": "code", "reason": "hub"},
+            {"title": "c.py", "kind": "code", "reason": "hub"},
+        ]
+        page = SimpleNamespace(metadata_json=json.dumps({"guided_tour": tour}))
+        for want_tour in (False, True):
+            result: dict = {"architecture": {"layers": [], "tour_step_count": 3}}
+            _build_guided_tour(page, result, {}, want_tour=want_tour)
+            assert result["architecture"]["tour_step_count"] == 2
+        assert len(result["guided_tour"]) == 2
+
 
 def test_git_health_without_riskiest_files_sends_no_empty_list():
     from types import SimpleNamespace
@@ -95,3 +147,51 @@ def test_git_health_without_riskiest_files_sends_no_empty_list():
     block = _build_git_health([quiet])
 
     assert block == {"hotspot_count": 0, "churn_trend": "stable"}
+
+
+class TestEntryPointFixturePaths:
+    """A fixture directory hides an entry point; a file name that says fixture does not."""
+
+    KEPT = ("app/fixture_service.py", "app/testdata_loader.py", "app/main.py")
+    DROPPED = (
+        "fixtures/app.py",
+        "tests/fixtures/main.py",
+        "pkg/testdata/main.go",
+        "pkg/test_data/main.py",
+        "tests/sample_repo/app.py",
+        "Tests/Fixtures/main.py",
+    )
+    EXCLUDED = "generated/main.py"
+
+    @staticmethod
+    async def _resolve(session, repo_id, paths, curated):
+        import pathspec
+
+        from repowise.server.mcp_server.tool_overview.pages import _resolve_entry_point_ids
+
+        if curated:
+            session.add(
+                KnowledgeGraphProjectMeta(repository_id=repo_id, entry_points_json=json.dumps(paths))
+            )
+        else:
+            session.add_all(
+                GraphNode(repository_id=repo_id, node_id=p, node_type="file", is_entry_point=True)
+                for p in paths
+            )
+        await session.flush()
+        repository = await session.get(Repository, repo_id)
+        exclude_spec = pathspec.PathSpec.from_lines("gitwildmatch", ["generated/"])
+        return await _resolve_entry_point_ids(session, repository, exclude_spec)
+
+    @pytest.mark.parametrize("curated", [True, False], ids=["curated", "flag-fallback"])
+    async def test_a_file_name_is_kept(self, session, repo_id, curated):
+        paths = [*self.KEPT, *self.DROPPED, self.EXCLUDED]
+        ids = await self._resolve(session, repo_id, paths, curated)
+        assert sorted(ids) == sorted(self.KEPT)
+
+    @pytest.mark.parametrize("curated", [True, False], ids=["curated", "flag-fallback"])
+    async def test_a_directory_is_dropped(self, session, repo_id, curated):
+        # Nothing else is left, so the orientation view, which has its own
+        # origin filter, would hand back whatever got through.
+        paths = [*self.DROPPED, self.EXCLUDED]
+        assert await self._resolve(session, repo_id, paths, curated) == []

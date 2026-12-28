@@ -24,10 +24,10 @@ from repowise.core.persistence.crud import (
     load_coverage_map,
     load_file_coverage,
     load_ingest_at_commit,
-    save_coverage_files,
     upsert_repository,
 )
 from repowise.core.persistence.models import CoverageIngest
+from tests.unit.persistence.helpers import save_indexed_coverage
 
 _LCOV = "SF:src/a.py\nDA:1,1\nDA:3,0\nDA:4,2\nBRDA:1,0,0,1\nBRDA:1,0,1,0\nend_of_record\n"
 
@@ -39,7 +39,7 @@ async def repo(async_session, tmp_path):
 
 async def test_executable_lines_survive_a_round_trip(async_session, repo) -> None:
     fc = file_coverage("src/a.py", [1, 4], [1, 3, 4], branches_found=2, branches_hit=1)
-    await save_coverage_files(async_session, repo.id, [fc], source_format="lcov")
+    await save_indexed_coverage(async_session, repo.id, [fc], source_format="lcov")
 
     loaded = await load_file_coverage(async_session, repo.id)
 
@@ -51,7 +51,7 @@ async def test_branch_lines_survive_a_round_trip(async_session, repo) -> None:
         "src/a.py", [1, 4], [1, 3, 4], branches_found=4, branches_hit=3,
         branch_lines={1: (1, 2), 4: (2, 2)},
     )
-    await save_coverage_files(async_session, repo.id, [fc], source_format="lcov")
+    await save_indexed_coverage(async_session, repo.id, [fc], source_format="lcov")
 
     (row,) = await load_coverage_for_repo(async_session, repo.id)
     assert row.branch_lines_json == '{"1":[1,2],"4":[2,2]}'
@@ -62,7 +62,7 @@ async def test_stored_patch_coverage_carries_the_branches(async_session, repo) -
     from repowise.core.analysis.patch_coverage import stored_patch_coverage
 
     fc = file_coverage("src/a.py", [1, 2], [1, 2], branch_lines={2: (1, 2)})
-    await save_coverage_files(
+    await save_indexed_coverage(
         async_session, repo.id, [fc], source_format="lcov", ingested_commit_sha="abc"
     )
     stored = await stored_patch_coverage(
@@ -83,7 +83,7 @@ async def test_stored_rows_without_per_line_branches_say_why(
 
     # A file-level branch figure with no per-line counts: written before they were kept.
     fc = file_coverage("src/a.py", [1], [1], branches_found=branches_found, branches_hit=1)
-    await save_coverage_files(async_session, repo.id, [fc], source_format="lcov")
+    await save_indexed_coverage(async_session, repo.id, [fc], source_format="lcov")
     stored = await stored_patch_coverage(async_session, repo.id, {"src/a.py": {1}})
 
     assert stored is not None
@@ -92,7 +92,7 @@ async def test_stored_rows_without_per_line_branches_say_why(
 
 async def test_stored_map_matches_the_resolved_map(async_session, repo) -> None:
     resolved = resolve_reports([parse_lcov(_LCOV)], {"src/a.py"})
-    await save_coverage_files(
+    await save_indexed_coverage(
         async_session, repo.id, resolved.files, source_format=resolved.source_format
     )
 
@@ -101,7 +101,7 @@ async def test_stored_map_matches_the_resolved_map(async_session, repo) -> None:
 
 async def test_rows_without_line_sets_load_as_unknown(async_session, repo) -> None:
     # A dict row with no line sets, as written before executable lines were stored.
-    await save_coverage_files(
+    await save_indexed_coverage(
         async_session,
         repo.id,
         [{"file_path": "b.py", "line_coverage_pct": 50.0, "total_coverable_lines": 2}],
@@ -121,7 +121,7 @@ async def test_stored_patch_coverage_matches_a_fresh_report(async_session, repo)
 
     fc = file_coverage("src/a.py", [1, 4], [1, 3, 4])
     other = file_coverage("src/b.py", [1], [1])
-    await save_coverage_files(
+    await save_indexed_coverage(
         async_session, repo.id, [fc, other], source_format="lcov", ingested_commit_sha="abc"
     )
     changed = {"src/a.py": {1, 2, 3}, "src/new.py": {1}, "README.md": {1}}
@@ -144,7 +144,7 @@ async def test_stored_patch_coverage_marks_coverage_from_another_commit(
     from repowise.core.analysis.patch_coverage import render_markdown, stored_patch_coverage
 
     fc = file_coverage("src/a.py", [1], [1, 2])
-    await save_coverage_files(
+    await save_indexed_coverage(
         async_session, repo.id, [fc], source_format="lcov", ingested_commit_sha="abcdef0123"
     )
     stored = await stored_patch_coverage(
@@ -189,7 +189,7 @@ async def test_stale_coverage_keeps_figures_only_for_files_untouched_since(
     _git(tmp_path, "commit", "-qam", "B")
     head = _git(tmp_path, "rev-parse", "HEAD")
     files = [file_coverage("src/a.py", [1], [1, 2]), file_coverage("src/b.py", [1], [1, 2])]
-    await save_coverage_files(
+    await save_indexed_coverage(
         async_session, repo.id, files, source_format="lcov", ingested_commit_sha=measured
     )
     changed = {"src/a.py": {2, 3}, "src/b.py": {2}}
@@ -241,7 +241,7 @@ async def test_stale_files_resolve_against_a_checkout_below_the_git_top_level(
     _git(top, "commit", "-qam", "head")
     head = _git(top, "rev-parse", "HEAD")
     files = [file_coverage("src/a.py", [1], [1, 2]), file_coverage("src/b.py", [1], [1, 2])]
-    await save_coverage_files(
+    await save_indexed_coverage(
         async_session, repo.id, files, source_format="lcov", ingested_commit_sha=measured
     )
 
@@ -265,7 +265,7 @@ async def test_stored_patch_coverage_is_none_without_coverage(async_session, rep
 
 async def _scoped_ingest(session, repo_id: str, lcov: str, commit: str, minute: int) -> None:
     resolved = resolve_reports([parse_lcov(lcov)], {"src/a.py"})
-    await save_coverage_files(
+    await save_indexed_coverage(
         session,
         repo_id,
         resolved.files,
@@ -344,7 +344,7 @@ async def test_ingest_provenance_reaches_the_summary_and_stored_patch_scope(
 
     lcov = _LCOV + "SF:/elsewhere/gone.py\nDA:1,1\nend_of_record\n"
     resolved = resolve_reports([parse_lcov(lcov)], {"src/a.py"})
-    await save_coverage_files(
+    await save_indexed_coverage(
         async_session,
         repo.id,
         resolved.files,
@@ -375,7 +375,7 @@ async def test_an_ingest_without_provenance_leaves_path_counts_unknown(
 ) -> None:
     from repowise.core.persistence.crud import get_coverage_summary
 
-    await save_coverage_files(
+    await save_indexed_coverage(
         async_session, repo.id, [file_coverage("a.py", [1], [1])], source_format="cobertura"
     )
     summary = await get_coverage_summary(async_session, repo.id)
@@ -390,7 +390,7 @@ async def test_a_reingest_replaces_the_previous_provenance(async_session, repo) 
 
     resolved = resolve_reports([parse_lcov(_LCOV)], {"src/a.py"})
     for commit in ("one", "two"):
-        await save_coverage_files(
+        await save_indexed_coverage(
             async_session,
             repo.id,
             resolved.files,
@@ -410,7 +410,7 @@ async def test_summary_counts_covered_lines_exactly(async_session, repo) -> None
     from repowise.core.persistence.crud import get_coverage_summary
 
     fc = file_coverage("big.py", range(1, 10_002), range(1, 20_002))
-    await save_coverage_files(async_session, repo.id, [fc], source_format="lcov")
+    await save_indexed_coverage(async_session, repo.id, [fc], source_format="lcov")
 
     summary = await get_coverage_summary(async_session, repo.id)
     assert fc.line_coverage_pct == 50.0
@@ -424,7 +424,7 @@ def _at(minute: int) -> datetime:
 async def _ingest(session, repo_id: str, covered: int, minute: int, **kwargs) -> None:
     """One report of ten coverable lines with *covered* of them hit."""
     fc = file_coverage("a.py", range(1, covered + 1), range(1, 11))
-    await save_coverage_files(
+    await save_indexed_coverage(
         session, repo_id, [fc], source_format="lcov", ingested_at=_at(minute), **kwargs
     )
 
@@ -459,7 +459,7 @@ async def test_ingests_past_the_retention_are_pruned(async_session, repo, monkey
 
 async def test_the_summary_reads_the_latest_ingest(async_session, repo) -> None:
     resolved = resolve_reports([parse_lcov(_LCOV)], {"src/a.py"})
-    await save_coverage_files(
+    await save_indexed_coverage(
         async_session,
         repo.id,
         resolved.files,
@@ -478,7 +478,7 @@ async def test_the_summary_reads_the_latest_ingest(async_session, repo) -> None:
 
 async def test_the_stored_figures_match_the_summary(async_session, repo) -> None:
     resolved = resolve_reports([parse_lcov(_LCOV)], {"src/a.py"})
-    await save_coverage_files(
+    await save_indexed_coverage(
         async_session, repo.id, resolved.files, source_format="lcov", ingested_at=_at(0)
     )
 
@@ -569,7 +569,7 @@ async def test_an_ingest_records_the_scope_it_measured(async_session, repo) -> N
     resolved = resolve_reports(
         [parse_lcov(_LCOV), parse_lcov(_LCOV)], {"src/a.py"}, ignore=["gen/"]
     )
-    await save_coverage_files(
+    await save_indexed_coverage(
         async_session,
         repo.id,
         resolved.files,
@@ -593,7 +593,7 @@ async def test_an_ingest_with_no_coverable_lines_stays_off_the_trend(
     async_session, repo
 ) -> None:
     await _ingest(async_session, repo.id, 5, 0)
-    await save_coverage_files(
+    await save_indexed_coverage(
         async_session,
         repo.id,
         [file_coverage("empty.py", [], [])],

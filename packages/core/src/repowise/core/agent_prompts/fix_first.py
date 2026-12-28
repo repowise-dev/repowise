@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .fix_and_verify import measure_lines
 from .preamble import preamble
 from .sections import and_more, bullet_list, closing_sections, join_sections, repo_suffix
 
@@ -35,13 +36,21 @@ def _where(target: Mapping[str, Any]) -> str:
 
 
 def render_verify_lines(item: Mapping[str, Any]) -> str:
-    """The Verify block, worded the way the card words it."""
+    """The Verify block, worded the way the card words it, then the timing a
+    performance item carries."""
     verify = item["verify"]
+    measure = verify.get("measure")
+    tests = _test_lines(verify)
+    return "\n".join([tests, "", *measure_lines(measure)]) if measure else tests
+
+
+def _test_lines(verify: Mapping[str, Any]) -> str:
     tests = verify["tests"]
     if not tests:
         # The fallback covers items stored before Verify named its prerequisite.
         return verify.get("prerequisite") or (
-            "No guarding tests found. Write a test that pins the current behaviour before you change anything."
+            "No guarding tests found. Check whether a test runs this code; if none does, write one "
+            "that pins the current behaviour before you change anything."
         )
     listed = "\n".join(
         f"- `{t['path']}`" + (f": {t['reason']}" if t.get("reason") else "") for t in tests

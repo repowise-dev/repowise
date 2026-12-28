@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { HostedNudge } from "@repowise-dev/ui/shared/hosted-nudge";
+import { useEffect, useState, type ReactNode } from "react";
+import { HostedNudge, type HostedNudgeProps } from "@repowise-dev/ui/shared/hosted-nudge";
 import { config } from "@/lib/config";
-import { NUDGES, hostedLink, pickNudge, type NudgeId } from "@/lib/hosted";
+import { NUDGES, hostedLink, pickNudge, type Nudge, type NudgeId } from "@/lib/hosted";
 import { useHostedIdentity } from "@/lib/hooks/use-hosted-identity";
 import { PublishItFree } from "./publish";
 
@@ -13,27 +13,41 @@ interface Props {
   candidates: readonly (NudgeId | false | null | undefined)[];
   /** The repo the page is about; without one the action is the CLI command. */
   repoId?: string;
+  /** The tip's sentence in the page's language; the English one otherwise. */
+  text?: string;
+  /** Replaces the "Publish it free" step; `null` shows none. */
+  action?: ReactNode;
+  tone?: HostedNudgeProps["tone"];
   className?: string;
 }
 
-export function HostedNudgeSlot({ candidates, repoId, className }: Props) {
+/** The one tip whose moment applies here, or none (`pickNudge`, read after mount). */
+export function useNudgeId(
+  candidates: readonly (NudgeId | false | null | undefined)[],
+): NudgeId | null {
   const { identity } = useHostedIdentity();
   // Off until read after mount, so SSR and the first client render agree.
   const [tipsShown, setTipsShown] = useState(false);
   useEffect(() => setTipsShown(!config.getHostedTipsHidden()), []);
+  return pickNudge(candidates, identity, tipsShown);
+}
 
-  const id = pickNudge(candidates, identity, tipsShown);
+export function HostedNudgeSlot({ candidates, repoId, text, action, tone, className }: Props) {
+  const id = useNudgeId(candidates);
   if (!id) return null;
-  const nudge = NUDGES[id];
+  const nudge: Nudge = NUDGES[id];
 
   return (
     <HostedNudge
       id={id}
-      text={nudge.text}
-      href={hostedLink(nudge.surface, nudge.moment)}
+      text={text ?? nudge.text}
+      href={nudge.href ?? hostedLink(nudge.surface, nudge.moment)}
+      tone={tone}
       className={className}
       action={
-        repoId ? (
+        action !== undefined ? (
+          action
+        ) : repoId ? (
           <PublishItFree repoId={repoId} />
         ) : (
           <span>

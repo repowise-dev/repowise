@@ -24,6 +24,7 @@ from repowise.core.persistence.models import (
     KnowledgeGraphProjectMeta,
 )
 from repowise.server.services import c4_builder
+from tests.unit._build_units import store_units_at
 
 
 async def _seed_monorepo(session):
@@ -66,6 +67,8 @@ async def _seed_monorepo(session):
     id_map = await bulk_upsert_external_systems(session, repo.id, externals)
     name_to_id = {name: sid for (name, _), sid in id_map.items()}
     await link_graph_nodes_to_external_systems(session, repo.id, name_to_id)
+    manifests = ["packages/core/pyproject.toml", "packages/web/package.json"]
+    await store_units_at(session, repo.id, manifests)
     await session.commit()
     return repo
 
@@ -154,6 +157,7 @@ async def _seed_single_package(session):
         {"node_id": f, "node_type": "file", "language": "python", "symbol_count": 2}
         for f in files
     ]
+    await store_units_at(session, repo.id, files)
     # An unresolved-import target — must never become a file/component.
     nodes.append({"node_id": "external:@/lib/thing", "node_type": "file", "language": "python", "symbol_count": 0})
     await batch_upsert_graph_nodes(session, repo.id, nodes)
@@ -266,6 +270,7 @@ async def _seed_nodes_and_edges(session, local_path, nodes, edges=()):
             repo.id,
             [{"source_node_id": s, "target_node_id": t, "edge_type": e} for s, t, e in edges],
         )
+    await store_units_at(session, repo.id, [n for n, _ in nodes])
     await session.commit()
     return repo
 
@@ -306,8 +311,7 @@ async def test_fixture_manifest_not_container(async_session):
     # Fixture and sample files fold into the nearest remaining container.
     assert by_path[""].file_count == 6
     assert by_path["packages/core"].file_count == 3
-    # With no readable manifest a container is named by its relative path.
-    assert by_path["packages/core"].name == "packages/core"
+    assert by_path["packages/core"].name == "core"
     assert by_path[""].name == "shop"
 
 
@@ -336,7 +340,7 @@ async def test_container_named_from_manifest(async_session, tmp_path):
     ]
     repo = await _seed_nodes_and_edges(async_session, str(tmp_path), nodes)
     names = {c.path: c.name for c in (await c4_builder.build_l2(async_session, repo.id)).containers}
-    assert names == {"": "shop-root", "packages/core": "@shop/core"}
+    assert names == {"": "shop", "packages/core": "core"}
 
 
 async def _seed_two_containers_with_edges(session, edges):
@@ -353,7 +357,12 @@ async def _seed_two_containers_with_edges(session, edges):
 @pytest.mark.asyncio
 async def test_l2_excludes_cochange(async_session):
     repo = await _seed_two_containers_with_edges(
-        async_session, [("packages/a/index.ts", "packages/b/index.ts", "co_changes")]
+        async_session,
+        [
+            ("packages/a/index.ts", "packages/b/index.ts", "co_changes"),
+            # A doc link stays off L2 even with the co-change overlay on.
+            ("packages/a/index.ts", "packages/b/index.ts", "documents"),
+        ],
     )
     assert (await c4_builder.build_l2(async_session, repo.id)).relations == []
     # The shared roll-up drops history everywhere, the export included.
@@ -361,8 +370,9 @@ async def test_l2_excludes_cochange(async_session):
     assert model.container_relations == [] and model.component_relations == []
 
     overlay = await c4_builder.build_l2(async_session, repo.id, include_co_changes=True)
-    assert [(r.source_id, r.target_id, r.label) for r in overlay.relations] == [
-        ("pkg:packages/a", "pkg:packages/b", "co-changes")
+    # edge_count 1: a doc edge folded into the co-change box pair would still read "co-changes".
+    assert [(r.source_id, r.target_id, r.label, r.edge_count) for r in overlay.relations] == [
+        ("pkg:packages/a", "pkg:packages/b", "co-changes", 1)
     ]
 
 
@@ -432,6 +442,36 @@ async def test_container_view_and_dependencies_agree_without_tests(async_session
 
 
 @pytest.mark.asyncio
+async def test_edges_are_read_between_files_only(async_session):
+    """Symbol edges are most of the table and never reach a box, so they are not read."""
+    from repowise.server.services.c4_builder.relations import load_edges
+
+    repo = await _seed_monorepo(async_session)
+    before = await c4_builder.build_l2(async_session, repo.id)
+    symbol = "packages/web/lib/api.ts::fetchModel"
+    await batch_upsert_graph_nodes(
+        async_session,
+        repo.id,
+        [{"node_id": symbol, "node_type": "symbol", "language": "typescript", "symbol_count": 0}],
+    )
+    await batch_upsert_graph_edges(
+        async_session,
+        repo.id,
+        [
+            {"source_node_id": "packages/web/lib/api.ts", "target_node_id": symbol, "edge_type": "defines"},
+            {"source_node_id": symbol, "target_node_id": "packages/core/persistence/models.py", "edge_type": "calls"},
+        ],
+    )
+    await async_session.commit()
+
+    edges = await load_edges(async_session, repo.id)
+    assert all(symbol not in (src, tgt) for src, tgt, _ in edges)
+    assert ("packages/core/ingestion/parser.py", "external:fastapi", "imports") in edges
+    after = await c4_builder.build_l2(async_session, repo.id)
+    assert after.relations == before.relations
+
+
+@pytest.mark.asyncio
 async def test_container_dependencies_honour_exclusions(async_session):
     import pathspec
 
@@ -489,6 +529,7 @@ async def test_overview_dependency_block_is_cached_and_empty_for_one_package(asy
         single.id,
         [{"source_node_id": "src/app.py", "target_node_id": "src/util.py", "edge_type": "imports"}],
     )
+    await store_units_at(async_session, single.id, ["pyproject.toml"])
     await async_session.commit()
     single_handle = SimpleNamespace(id=single.id, head_commit="c1")
     assert await _build_package_dependencies(async_session, single_handle) == {}

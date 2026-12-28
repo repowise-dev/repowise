@@ -9,17 +9,16 @@
  * (health / maintainability / performance / churn) so the cross-tab redundancy
  * collapses.
  *
- * Performance has its own causal-opportunity tab; raw observations remain its
- * evidence rather than competing with the ranked finding queue. Hotspots is
- * gone: it rendered a *second* galaxy map
- * on the churn lens directly under this page's, so churn became a lens here and
+ * Performance evidence lives on the Production page; the performance lens
+ * stays here, and a cause's "show on map" link lands on it. Hotspots is gone:
+ * it rendered a *second* galaxy map on the churn lens directly under this page's, so churn became a lens here and
  * what the lens cannot say — bus factor, the ranked table — became a section
  * under the map. Blast radius keeps its `impact` tab id (existing file-card and
  * symbol-drawer deep links point at it) but is labelled for what it is.
  *
- * Four tabs, defined in `./tabs`: Map, Findings, Performance, Dead code.
- * Tests and Security are pages of their own now, Doc drift a Docs view and
- * blast radius the Commits page's "Review a change".
+ * Three tabs, defined in `./tabs`: Map, Findings, Dead code. Tests, Security
+ * and Production are pages of their own now, Doc drift a Docs view and blast
+ * radius the Commits page's "Review a change".
  *
  * Tabs carry their count where one is cheap to get, so a clean repo says so
  * before you spend a click. Dead code dedupes onto the key its own tab uses.
@@ -31,7 +30,7 @@ import dynamic from "next/dynamic";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useMemo, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
-import { HeartPulse, RotateCw } from "lucide-react";
+import { RotateCw } from "lucide-react";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { ReleaseNotice } from "@repowise-dev/ui/shared/release-notice";
 import { ViewTabs } from "@repowise-dev/ui/shared/view-tabs";
@@ -48,6 +47,7 @@ import {
 import { formatDateTime } from "@repowise-dev/ui/lib/format";
 import type { CodeHealthOverlay } from "@repowise-dev/ui/health";
 import type { DeadCodeSummary } from "@repowise-dev/types/dead-code";
+import { nothingJudged } from "@repowise-dev/ui/dead-code/dead-code-lede";
 import {
   HEALTH_COUNTS,
   HEALTH_SCOPES,
@@ -73,6 +73,7 @@ import {
   resolveCodeHealthTab,
   type CodeHealthTabId,
 } from "./tabs";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 // The tabs render one at a time behind `?tab=` and the Map is the default, so
 // the others are split out: landing here downloads the Map chunk only.
@@ -80,10 +81,6 @@ import {
 const TabFallback = () => <Skeleton className="h-[60vh] w-full rounded-lg" />;
 const FindingsTab = dynamic(
   () => import("@/components/code-health/findings-tab").then((m) => m.FindingsTab),
-  { ssr: false, loading: TabFallback },
-);
-const PerformanceTab = dynamic(
-  () => import("@/components/code-health/performance-tab").then((m) => m.PerformanceTab),
   { ssr: false, loading: TabFallback },
 );
 const DeadCodeTab = dynamic(
@@ -107,9 +104,8 @@ const OVERLAYS: CodeHealthOverlay[] = [
 ];
 
 /**
- * Tabs whose data honours `scope`. Dead code has no production/test split,
- * and performance carries its own execution-context control, so the toggle is
- * offered where it does something rather than sitting inert on the others.
+ * Tabs whose data honours `scope`. Dead code has no production/test split, so
+ * the toggle is offered where it does something rather than sitting inert.
  */
 const SCOPED_TABS: CodeHealthTabId[] = ["map", "findings"];
 
@@ -178,13 +174,12 @@ export function CodeHealthView() {
   const searchParams = useSearchParams();
   const repoId = params.id;
 
-  // `?pillar=` predates the lens and the performance tab: the Overview health
-  // card still links with it. Performance now has a tab of its own and the
-  // other two are lenses, so the parameter resolves onto whichever surface
-  // actually answers it rather than onto a control that no longer exists.
+  // `?pillar=` predates the lens: the Overview health card still links with
+  // it. `performance` redirects to the Production page before this renders;
+  // `maintainability` opens that lens.
   const rawPillar = searchParams.get("pillar");
 
-  const activeTab = resolveCodeHealthTab(searchParams.get("tab"), rawPillar);
+  const activeTab = resolveCodeHealthTab(searchParams.get("tab"));
 
   const rawScope = searchParams.get("scope");
   const scope: HealthScope = (HEALTH_SCOPES as readonly string[]).includes(rawScope ?? "")
@@ -212,7 +207,7 @@ export function CodeHealthView() {
       : "health";
 
   // The map's selection and its opportunity highlight live in the URL, so a
-  // link from the performance queue opens this field on the file it is about.
+  // link from the Production page opens this field on the file it is about.
   const selectedPath = searchParams.get("file");
   const opportunityId = searchParams.get("opportunity");
 
@@ -231,9 +226,8 @@ export function CodeHealthView() {
   const refresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await mutateAll((key) => typeof key === "string" && key.includes(repoId), undefined, {
-        revalidate: true,
-      });
+      // No data argument, so each key keeps what it shows while it refetches.
+      await mutateAll((key) => typeof key === "string" && key.includes(repoId));
     } finally {
       setRefreshing(false);
     }
@@ -277,7 +271,8 @@ export function CodeHealthView() {
     { revalidateOnFocus: false },
   );
   const badges: Partial<Record<CodeHealthTabId, number>> = {};
-  if (deadCode) badges["dead-code"] = deadCode.total_findings;
+  // No count over code no pass judged: a 0 badge would read as an all-clear.
+  if (deadCode && !nothingJudged(deadCode)) badges["dead-code"] = deadCode.total_findings;
 
   const setTab = useCallback(
     (next: string) => {
@@ -337,7 +332,7 @@ export function CodeHealthView() {
   return (
     <PageShell
       title={t("title")}
-      icon={<HeartPulse />}
+      icon={<VIEW_ICONS.codeHealth />}
       // What the page is for; the lede below says what the score is built from.
       description={t("description")}
       // "wide" rather than the style's usual 1280 — a deliberate divergence. At
@@ -385,13 +380,14 @@ export function CodeHealthView() {
           release's version so a reader who dismissed an earlier one sees it. */}
       <ReleaseNotice
         id="health-scoring"
-        version="0.60.0"
+        version="0.65.0"
+        title={t("coChangeNoticeTitle")}
         detail={t("coChangeNoticeBody")}
         detailLabel={t("coChangeNoticeMore")}
         hideLabel={t("coChangeNoticeLess")}
         dismissLabel={tc("dismiss")}
       >
-        {t("coChangeNoticeTitle")}
+        {t("coChangeNoticeLine")}
       </ReleaseNotice>
 
       {meta ? (
@@ -449,7 +445,6 @@ export function CodeHealthView() {
           />
         )}
         {activeTab === "findings" && <FindingsTab repoId={repoId} scope={scope} counts={counts} />}
-        {activeTab === "performance" && <PerformanceTab repoId={repoId} />}
         {activeTab === "dead-code" && <DeadCodeTab repoId={repoId} />}
       </ViewTabs>
     </PageShell>

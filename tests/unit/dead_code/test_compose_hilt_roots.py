@@ -271,3 +271,29 @@ def test_glide_module_is_instantiated_by_the_generated_component(tmp_path: Path)
 
 def test_framework_registration_accepts_the_glide_annotation():
     assert _is_framework_registered(["@GlideModule"])
+
+
+_LOMBOK_FILES = {
+    "src/main/java/com/x/App.java": (
+        "package com.x;\n\n"
+        "public class App {\n"
+        '    public static void main(String[] a) { System.out.println("hi"); }\n'
+        "}\n"
+    ),
+    "src/main/java/com/x/Order.java": (
+        "package com.x;\n\n"
+        "import lombok.Builder;\n\n"
+        "@Builder\npublic class Order {\n    private String id;\n}\n"
+    ),
+}
+
+
+def test_lombok_builder_class_with_no_users_is_still_reported(tmp_path: Path):
+    # Lombok's ``@Builder`` generates a builder; it registers the class with
+    # nothing, so an unused one stays a finding.
+    assert "Order" in _of(_report(tmp_path, _LOMBOK_FILES), DeadCodeKind.UNUSED_EXPORT)
+
+
+def test_generic_decorator_words_are_not_framework_registration():
+    for annotation in ("@Builder", "@Entry", "@Monitor", "@Computed", "@Extend", "@Styles"):
+        assert not _is_framework_registered([annotation]), annotation

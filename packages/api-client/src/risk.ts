@@ -10,8 +10,11 @@ import type { RiskAuthority } from "@repowise-dev/types/risk-semantics";
 import type { RiskDriverResponse } from "./types/git";
 
 export interface RiskRangeParams {
-  /** Base revision of the comparison (branch name, sha, or ref). */
-  base: string;
+  /**
+   * Base revision of the comparison (branch name, sha, or ref). Omit it to
+   * score `head` as one commit, which also covers a root commit.
+   */
+  base?: string;
   /** Head revision; the server defaults to HEAD when omitted. */
   head?: string;
   /**
@@ -44,7 +47,8 @@ export interface FixHistory {
 }
 
 export interface RiskRangeResponse {
-  base: string;
+  /** Null when `head` was scored as a single commit. */
+  base: string | null;
   head: string;
   /** Separate historical evidence about where the change lands. */
   fix_history: FixHistory;
@@ -63,6 +67,14 @@ export interface RiskRangeResponse {
   is_fix: boolean;
   features: Record<string, number | null>;
   drivers: RiskDriverResponse[];
+  /** Recent commits the percentiles were ranked against. */
+  baseline_sample_size?: number;
+  /** Paths left out of the score: `.riskignore`, then the request's `exclude`. */
+  exclude_patterns?: string[];
+  /** The ref the fix history and baseline were read at, before the change. */
+  history_ref?: string | null;
+  /** The commit the baseline sample ran back from; null when none was walked. */
+  baseline_as_of?: string | null;
 }
 
 /** Assesses a live diff; lead with its repo-relative percentile/classification. */
@@ -83,7 +95,7 @@ export async function getRiskRange(
  */
 export async function getPatchCoverage(
   repoId: string,
-  params: Pick<RiskRangeParams, "base" | "head">,
+  params: { base: string; head?: string },
 ): Promise<PatchCoverageResponse | null> {
   return apiGet<PatchCoverageResponse | null>(
     `/api/repos/${repoId}/health/coverage/patch`,

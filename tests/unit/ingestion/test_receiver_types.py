@@ -6,6 +6,8 @@ is a wrong edge the resolver's validator has to catch.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from repowise.core.ingestion.languages.receiver_types import (
@@ -13,6 +15,7 @@ from repowise.core.ingestion.languages.receiver_types import (
     RECEIVER_TYPE_LANGUAGES,
     CallAssignment,
     external_type_name,
+    holds_function,
     scan_call_assignments,
     scan_declarations,
     types_by_class,
@@ -32,6 +35,41 @@ def fields(source: str, language: str, methods: list[tuple[int, int]]) -> dict[s
     return types_by_class(
         scan_declarations(source, language), {"f.cs::C": (1, lines)}, methods, language
     ).get("f.cs::C", {})
+
+
+@pytest.mark.parametrize(
+    "language, declaration, name",
+    [
+        ("vbnet", "Public Cb As Action", "Cb"),
+        ("vbnet", "Public Convert aS fUnC(oF Integer, String)", "convert"),
+        ("vbnet", "Public Convert As Func(Of Integer,\n    String)", "Convert"),
+        ("vbnet", "Public Cb As EventHandler", "Cb"),
+        ("vbnet", "Public Event Changed(sender As Object)", "Changed"),
+        ("pascal", "property OnClick: TNotifyEvent read FOnClick;", "OnClick"),
+        ("pascal", "property OnClick { don't inline }: TNotifyEvent read FOnClick;", "OnClick"),
+        ("pascal", "PrOpErTy Callback: tthreadmethod ReAd FCallback;", "CALLBACK"),
+        ("pascal", "Callback: procedure of object;", "Callback"),
+    ],
+)
+def test_holds_function_recognizes_callable_members(
+    language: str, declaration: str, name: str
+) -> None:
+    assert holds_function(declaration, name, language)
+
+
+@pytest.mark.parametrize(
+    "language, declaration, name",
+    [
+        ("vbnet", "Public Count As Integer", "Count"),
+        ("pascal", "property Items: TStringList read FItems;", "Items"),
+        ("pascal", "property Signal: TSimpleEvent read FSignal;", "Signal"),
+        ("pascal", "'property OnClick: TNotifyEvent read FOnClick;'", "OnClick"),
+    ],
+)
+def test_holds_function_refuses_ordinary_members(
+    language: str, declaration: str, name: str
+) -> None:
+    assert not holds_function(declaration, name, language)
 
 
 class TestJavaShapes:
@@ -138,90 +176,6 @@ class TestCsharpShapes:
             "}"
         )
         assert fields(source, "csharp", []) == {}
-
-
-class TestPythonShapes:
-    """Python annotates after the name and constructs without a keyword.
-
-    Neither shape is ``T name``, so nothing the C family matches applies here.
-    """
-
-    def test_annotated_parameter(self) -> None:
-        body = "def run(self, crawler: Crawler):\n    crawler.stop()"
-        assert declared_types(body, "python")["crawler"] == "Crawler"
-
-    def test_annotated_assignment(self) -> None:
-        body = "def run():\n    record: LogRecord = caplog.records[0]"
-        assert declared_types(body, "python")["record"] == "LogRecord"
-
-    def test_construction(self) -> None:
-        body = "def run():\n    graph = DependencyGraph()\n    graph.add_arc(x)"
-        assert declared_types(body, "python")["graph"] == "DependencyGraph"
-
-    def test_a_parameter_in_a_multi_line_signature(self) -> None:
-        body = "def run(\n    self,\n    jar: CookieJar,\n): ..."
-        assert declared_types(body, "python")["jar"] == "CookieJar"
-
-
-class TestPythonRefusals:
-    """Prose is the false-positive source the C-family shape never had."""
-
-    def test_a_docstring_is_not_a_declaration(self) -> None:
-        """``context: The caller`` reads as an annotation until docstrings go."""
-        body = '''def run():
-    """Do the thing.
-
-    Args:
-        context: Crawler that owns this run.
-    """
-    context.stop()'''
-        assert "context" not in declared_types(body, "python")
-
-    def test_a_hash_comment_is_not_a_declaration(self) -> None:
-        body = "def run():\n    # loader: SpiderLoader once lived here\n    pass"
-        assert declared_types(body, "python") == {}
-
-    def test_a_generic_annotation_is_refused(self) -> None:
-        """``x: Optional[Crawler]`` is an Optional, not a Crawler.
-
-        Unwrapping the payload would type ``x`` as something it provably is
-        not, and the validator would happily accept the result.
-        """
-        body = "def run(a: Optional[Crawler], b: list[Spider]):\n    a.stop()"
-        types = declared_types(body, "python")
-        assert "a" not in types
-        assert "b" not in types
-
-    def test_a_factory_call_is_not_a_construction(self) -> None:
-        """``x = Foo.bar()`` calls a class; it does not build a ``Foo``."""
-        body = "def run():\n    result = GroupResult.restore(id)\n    result.get()"
-        assert "result" not in declared_types(body, "python")
-
-    def test_a_keyword_argument_is_not_a_construction(self) -> None:
-        """``f(logger=Emitter())`` binds a parameter of ``f``, not a local.
-
-        Read as a declaration it answers for a ``logger`` that came from
-        somewhere else, which is a wrong edge rather than a missed one. The C
-        family never had this shape because its equivalent needs ``var``.
-        """
-        body = "def run():\n    logger = get_logger()\n    dispatch(logger=Emitter())"
-        assert declared_types(body, "python") == {}
-
-    def test_a_lowercase_callee_is_not_a_construction(self) -> None:
-        body = "def run():\n    spider = build_spider()\n    spider.crawl()"
-        assert declared_types(body, "python") == {}
-
-    def test_two_types_for_one_name_yields_neither(self) -> None:
-        body = "def run():\n    thing = Crawler()\n    thing = SpiderLoader()"
-        assert declared_types(body, "python") == {"thing": None}
-
-    def test_python_never_reaches_class_scope(self) -> None:
-        """A Python field is written ``self.foo``, so no bare receiver names one.
-
-        The declaration is still found — it is the resolver that declines to
-        ask class scope for a language whose fields are always qualified.
-        """
-        assert "python" not in IMPLICIT_FIELD_LANGUAGES
 
 
 class TestRefusals:
@@ -383,12 +337,10 @@ class TestKotlinRefusals:
         source = "class C {\n    fun f() {\n        val local: Logger = make()\n    }\n}"
         assert "local" not in fields(source, "kotlin", [(2, 4)])
 
-
     def test_a_chained_construction_types_nothing(self) -> None:
         """``val x = Builder().build()`` makes ``x`` whatever ``build()``
         returns, so typing it as a ``Builder`` is a wrong answer rather than a
-        missing one. ``_PY_CONSTRUCTED`` still has this shape; moving Python is
-        its own measured change."""
+        missing one."""
         body = "fun f() {\n    val x = Builder().build()\n}"
         assert declared_types(body, "kotlin") == {}
 
@@ -467,117 +419,6 @@ class TestKotlinFieldScope:
     def test_an_uninitialised_property_is_a_field(self) -> None:
         source = "abstract class Repo {\n    abstract val api: Api\n}"
         assert fields(source, "kotlin", [])["api"] == "Api"
-
-
-
-class TestSwiftShapes:
-    """Swift annotates after the name, and one shape reaches 88% of it.
-
-    Measured over swift-nio and Alamofire: 4,001 single-name parameters, 2,876
-    stored properties, 2,104 `var`s, 1,356 underscore-label parameters, 1,304
-    `let`s and 736 two-name-label parameters are all `name: Type`.
-    """
-
-    def test_a_typed_let(self) -> None:
-        body = "func run() {\n    let ctx: ChannelContext = loop.context\n}"
-        assert declared_types(body, "swift")["ctx"] == "ChannelContext"
-
-    def test_a_typed_var(self) -> None:
-        body = "func run() {\n    var channel: ServerChannel = make()\n}"
-        assert declared_types(body, "swift")["channel"] == "ServerChannel"
-
-    def test_a_plain_parameter(self) -> None:
-        body = "func handle(request: HTTPRequest) { request.body() }"
-        assert declared_types(body, "swift")["request"] == "HTTPRequest"
-
-    def test_an_underscore_label_names_the_second_identifier(self) -> None:
-        body = "func handle(_ request: HTTPRequest) { request.body() }"
-        assert declared_types(body, "swift")["request"] == "HTTPRequest"
-
-    def test_a_two_name_label_names_the_second_identifier(self) -> None:
-        """The declared name is `loop`, not `on`. A pattern anchored at `(` or
-        `,` takes the label and is wrong 736 times over the two repos; taking
-        the identifier adjacent to the colon is right in all three spellings
-        with no branch on any of them."""
-        body = "func handle(on loop: EventLoop) { loop.execute() }"
-        types = declared_types(body, "swift")
-        assert types["loop"] == "EventLoop"
-        assert "on" not in types
-
-    def test_a_construction(self) -> None:
-        body = "func run() {\n    let body = ResponseBody(request)\n}"
-        assert declared_types(body, "swift")["body"] == "ResponseBody"
-
-    def test_an_opaque_type_keeps_its_type(self) -> None:
-        """`some Foo` is a `Foo` at the call site, as `any Foo` is."""
-        body = "func run() {\n    let opaque: some Renderer = make()\n}"
-        assert declared_types(body, "swift")["opaque"] == "Renderer"
-
-    def test_an_optional_keeps_its_type(self) -> None:
-        body = "func run() {\n    var channel: ServerChannel? = nil\n}"
-        assert declared_types(body, "swift")["channel"] == "ServerChannel"
-
-    def test_an_implicitly_unwrapped_optional_keeps_its_type(self) -> None:
-        body = "func run() {\n    let session: Session! = current\n}"
-        assert declared_types(body, "swift")["session"] == "Session"
-
-
-class TestSwiftRefusals:
-    def test_an_array_types_nothing(self) -> None:
-        """The value is an Array of Header, not a Header. The type token starts
-        with `[`, so it matches nothing rather than matching wrongly."""
-        body = "func run() {\n    let items: [Header] = request.headers\n}"
-        assert "items" not in declared_types(body, "swift")
-
-    def test_a_dictionary_types_nothing(self) -> None:
-        """`]` is kept out of the closer set precisely so the inner `k: V` of a
-        dictionary type cannot close on it."""
-        body = "func run() {\n    let lookup: [String: Header] = request.map\n}"
-        assert declared_types(body, "swift") == {}
-
-    def test_a_factory_call_is_not_a_construction(self) -> None:
-        body = "func run() {\n    let cache = Store.shared(request)\n}"
-        assert "cache" not in declared_types(body, "swift")
-
-    def test_a_chained_construction_types_nothing(self) -> None:
-        body = "func run() {\n    let x = Builder().build()\n}"
-        assert declared_types(body, "swift") == {}
-
-    def test_a_doc_comment_parameter_is_not_a_declaration(self) -> None:
-        """swift-nio carries 18,722 `///` lines and 331 `- Parameter Name:`
-        ones, which read exactly like `name: Type`. `///` starts with `//`, so
-        one line-comment pattern covers them; Swift needs no block strip, since
-        genuine `/* */` runs are 15 in swift-nio and 2 in Alamofire."""
-        body = "/// - Parameter Handler: the RequestHandler to use\nfunc run() { }"
-        assert declared_types(body, "swift") == {}
-
-    def test_an_initialiser_parameter_is_not_a_field(self) -> None:
-        """It sits at type scope and closes on `=` exactly as a stored property
-        does, and it is a parameter. The captured keyword is what refuses it."""
-        source = (
-            "class C {\n    init(timeout: Duration = .seconds(5)) { }\n"
-            "    func run() { timeout.tick() }\n}"
-        )
-        assert "timeout" not in fields(source, "swift", [(2, 2), (3, 3)])
-
-    def test_a_stored_property_is_a_field(self) -> None:
-        source = (
-            "class C {\n    private let logger: Logger = Logger()\n"
-            "    func run() {\n        logger.debug()\n    }\n}"
-        )
-        assert fields(source, "swift", [(3, 5)])["logger"] == "Logger"
-
-    def test_an_init_assigned_stored_property_is_a_field(self) -> None:
-        """`let api: Api` has no initialiser; `init` assigns it, so it ends its line."""
-        source = (
-            "final class Repo {\n    private let api: Api\n"
-            "    init(api: Api) { self.api = api }\n    func run() { api.get() }\n}"
-        )
-        assert fields(source, "swift", [(4, 4)]) == {"api": "Api"}
-
-    def test_a_computed_property_is_a_field(self) -> None:
-        source = "class C {\n    var store: Store { Store.shared }\n}"
-        assert fields(source, "swift", [])["store"] == "Store"
 
 
 class TestDartShapes:
@@ -717,9 +558,9 @@ class TestGoShapes:
 def go_fields(source: str) -> dict[str, str | None]:
     """The fields of one struct spanning the whole text; Go methods sit outside it."""
     lines = source.count("\n") + 1
-    return types_by_class(
-        scan_declarations(source, "go"), {"f.go::C": (1, lines)}, [], "go"
-    ).get("f.go::C", {})
+    return types_by_class(scan_declarations(source, "go"), {"f.go::C": (1, lines)}, [], "go").get(
+        "f.go::C", {}
+    )
 
 
 class TestGoFields:
@@ -748,10 +589,11 @@ class TestGoFields:
         source = "type C struct {\n\t*Base\n\tLogger\n}"
         assert go_fields(source) == {"Base": "Base", "Logger": "Logger"}
 
-    def test_a_package_qualified_type_is_refused(self) -> None:
-        """``sftp.File`` is not the ``File`` this file declares, so it types nothing."""
+    def test_a_package_qualified_type_keeps_its_qualifier(self) -> None:
+        """``sftp.File`` is not the ``File`` this file declares: kept whole, a
+        chain hop follows ``sftp`` to its package instead of reading ``File``."""
         source = "type C struct {\n\tfd *sftp.File\n\tsync.Mutex\n}"
-        assert go_fields(source) == {}
+        assert go_fields(source) == {"fd": "sftp.File"}
 
     def test_a_trailing_comment_is_ignored(self) -> None:
         assert go_fields("type C struct {\n\tcfg Config // the config\n}") == {"cfg": "Config"}
@@ -779,22 +621,53 @@ class TestGoFields:
         body = "func f() {\n\tcfg Config\n\treturn err\n}"
         assert declared_types(body, "go") == {}
 
+    def test_a_single_line_struct_field(self) -> None:
+        """``type C struct{ A *Api }`` types its field like a multi-line one."""
+        assert go_fields("type C struct{ parent *Command }") == {"parent": "Command"}
+        assert go_fields("type C struct{ cfg Config }") == {"cfg": "Config"}
+
+    def test_single_line_fields_separated_by_semicolons(self) -> None:
+        assert go_fields("type C struct{ a *Api; b *Bee }") == {"a": "Api", "b": "Bee"}
+
+    def test_single_line_fields_sharing_one_type(self) -> None:
+        assert go_fields("type C struct{ left, right *Node }") == {
+            "left": "Node",
+            "right": "Node",
+        }
+
+    def test_a_single_line_struct_field_keeps_its_tag(self) -> None:
+        assert go_fields('type C struct{ Cmd GitCmd `json:"cmd"` }') == {"Cmd": "GitCmd"}
+
+    def test_a_single_line_embedded_field(self) -> None:
+        assert go_fields("type C struct{ *Base }") == {"Base": "Base"}
+        assert go_fields("type C struct{ Logger }") == {"Logger": "Logger"}
+
+    def test_a_single_line_package_qualified_type_keeps_its_qualifier(self) -> None:
+        assert go_fields("type C struct{ fd *sftp.File }") == {"fd": "sftp.File"}
+
+    def test_a_field_inside_a_nested_single_line_struct_is_not_the_outer_type(self) -> None:
+        """``Cfg struct{ A *Api }`` nests its field: ``A`` stays the outer type's."""
+        source = "type C struct {\n\tA   *Real\n\tCfg struct{ A *Api }\n}"
+        assert go_fields(source) == {"A": "Real"}
+
+    def test_a_field_inside_a_nested_single_line_struct_after_an_embedded_type(self) -> None:
+        """An embedded ``Base`` still types ``A``; the slice's anon struct does not."""
+        source = "type C struct {\n\tBase\n\topts []struct{ A *Api }\n}"
+        assert go_fields(source) == {"Base": "Base"}
+
+    def test_an_embedded_field_inside_a_nested_single_line_struct_is_not_the_outer_type(
+        self,
+    ) -> None:
+        source = "type C struct {\n\tA *Real\n\tCfg struct{ Base }\n}"
+        assert go_fields(source) == {"A": "Real"}
+
+    def test_a_generic_single_line_struct_still_types_its_field(self) -> None:
+        """The type header's parameters must not read as a nested struct."""
+        assert go_fields("type C[T any] struct{ A *Api }") == {"A": "Api"}
+
 
 class TestKotlinTrailingLambda:
-    """A trailing lambda is the call's last argument, not more expression (#3761)."""
-
-    def test_a_call_with_a_trailing_lambda_is_a_call_assignment(self) -> None:
-        body = 'fun f() {\n    val n = build(1) { x -> println(")}") }\n    n.go()\n}'
-        assert scan_call_assignments(body, "kotlin") == (CallAssignment(2, "n", None, "build"),)
-
-    def test_a_lambda_across_lines_still_ends_the_statement(self) -> None:
-        body = 'fun f() {\n    val n = build("a") {\n        println("x")\n    }\n    n.go()\n}'
-        assert [a.name for a in scan_call_assignments(body, "kotlin")] == ["n"]
-
-    def test_a_chain_after_the_lambda_is_not_the_call(self) -> None:
-        for rest in ("{ }.bar()", "{ } ?: y", "{ }\n        .bar()"):
-            body = f"fun f() {{\n    val n = build(1) {rest}\n}}"
-            assert scan_call_assignments(body, "kotlin") == (), rest
+    """A property built by a constructor whose only argument is a lambda (#3761)."""
 
     def test_a_constructor_with_only_a_trailing_lambda(self) -> None:
         body = 'fun f() {\n    val c = Client {\n        println("}")\n    }\n    c.get()\n}'
@@ -822,6 +695,14 @@ class TestGoCallAssignments:
         body = "func f() {\n\td, err := New()\n}"
         assert scan_call_assignments(body, "go") == (CallAssignment(2, "d", None, "New"),)
 
+    def test_a_generic_call(self) -> None:
+        body = "func f() {\n\tx := New[T](cfg)\n}"
+        assert scan_call_assignments(body, "go") == (CallAssignment(2, "x", None, "New"),)
+
+    def test_a_generic_qualified_call_with_nested_type_args(self) -> None:
+        body = "func f() {\n\tx := pkg.New[Pair[int, string]](cfg)\n}"
+        assert scan_call_assignments(body, "go") == (CallAssignment(2, "x", "pkg", "New"),)
+
     def test_arguments_may_span_lines_and_quote_parens(self) -> None:
         body = 'func f() {\n\td := New(\n\t\t")", `(`,\n\t)\n\td.Run()\n}'
         assert [a.name for a in scan_call_assignments(body, "go")] == ["d"]
@@ -844,34 +725,12 @@ class TestGoCallAssignments:
         assert scan_call_assignments("x := f()\n", "java") == ()
 
 
-class TestPythonCallAssignments:
-    """``x = f(..)``: a whole-statement call, awaited or not."""
-
-    def test_a_dotted_call_and_an_awaited_one(self) -> None:
-        body = "def f():\n    r = self.client.get(\n        ')'\n    )\n    s = await g()\n"
-        assert scan_call_assignments(body, "python") == (
-            CallAssignment(2, "r", "self.client", "get"),
-            CallAssignment(5, "s", None, "g", awaited=True),
-        )
-
-    def test_a_comparison_a_chain_and_a_target_list_are_refused(self) -> None:
-        body = "def f():\n    x == g()\n    y = g().h()\n    a, b = g()\n    c = g() or d\n"
-        assert scan_call_assignments(body, "python") == ()
-
-    def test_a_statement_after_a_semicolon_is_refused(self) -> None:
-        """``u = f(); u = 3`` rebinds where no binding scan looks."""
-        assert scan_call_assignments("def f():\n    u = g(); u = 3\n", "python") == ()
-
-
-class TestKotlinSwiftDartCallAssignments:
-    """``val x = f(..)``, ``let x = try f(..)``, ``final x = await f(..);``."""
+class TestDartCallAssignments:
+    """``final x = await f(..);``."""
 
     @pytest.mark.parametrize(
         ("language", "statement", "expected"),
         [
-            ("kotlin", "val r = repo.make(1)", CallAssignment(2, "r", "repo", "make")),
-            ("swift", "let r = try await make()", CallAssignment(2, "r", None, "make")),
-            ("swift", "var r = try? A.make()", CallAssignment(2, "r", "A", "make")),
             (
                 "dart",
                 "final r = await make(\n    ')');",
@@ -889,59 +748,15 @@ class TestKotlinSwiftDartCallAssignments:
     @pytest.mark.parametrize(
         ("language", "statement"),
         [
-            ("kotlin", "val r = make()\n    .other()"),
-            ("kotlin", "val r = make()\n    ?.other()"),
-            ("kotlin", "val r = make()\n    ?: Other()"),
-            ("kotlin", "val r = make()\n    as Other"),
-            ("kotlin", "val r = make()\n    && ok"),
-            ("kotlin", "val r: Repo = make()"),  # its declaration types it
-            ("swift", "let r = make()\n    .other()"),
-            ("swift", "let r = make()\n    as! Other"),
             ("dart", "final r = make()\n    .other();"),
             ("dart", "final r = make()\n    ..other();"),
+            ("java", "var r = make()\n    .other();"),
         ],
     )
     def test_a_call_continued_on_the_next_line_is_refused(
         self, language: str, statement: str
     ) -> None:
         assert scan_call_assignments(f"f() {{\n  {statement}\n}}", language) == ()
-
-    def test_a_new_statement_on_the_next_line_keeps_the_call(self) -> None:
-        body = "f() {\n  val r = make()\n  r.load()\n}"
-        assert scan_call_assignments(body, "kotlin") == (CallAssignment(2, "r", None, "make"),)
-
-    @pytest.mark.parametrize(
-        ("statement", "expected"),
-        [
-            ("if let r = findRepo() {", CallAssignment(2, "r", None, "findRepo")),
-            ("if var r = findRepo() {", CallAssignment(2, "r", None, "findRepo")),
-            ("guard let r = findRepo() else { return }", CallAssignment(2, "r", None, "findRepo")),
-            ("while let r = findRepo() {", CallAssignment(2, "r", None, "findRepo")),
-        ],
-    )
-    def test_swift_optional_binding(
-        self, statement: str, expected: CallAssignment
-    ) -> None:
-        body = f"f() {{\n  {statement}\n}}"
-        assert scan_call_assignments(body, "swift") == (expected,)
-
-    def test_swift_optional_binding_multiple_clauses(self) -> None:
-        body = "f() {\n  if let o = makeRepo(), let r = findRepo() {\n  }\n}"
-        assert scan_call_assignments(body, "swift") == (
-            CallAssignment(2, "o", None, "makeRepo"),
-            CallAssignment(2, "r", None, "findRepo"),
-        )
-
-    @pytest.mark.parametrize(
-        "statement",
-        [
-            "let r = makeRepo() { Other() }",
-            "if case let .some(r) = findRepo() {",
-        ],
-    )
-    def test_swift_call_without_a_binding_is_refused(self, statement: str) -> None:
-        body = f"f() {{\n  {statement}\n}}"
-        assert scan_call_assignments(body, "swift") == ()
 
 
 class TestClassScope:
@@ -959,6 +774,13 @@ class TestClassScope:
         source = "class C {\nprivate final CacheLoader loader;\n}"
         assert fields(source, "java", [])["loader"] == "CacheLoader"
 
+    def test_a_java_field_named_by_capitals(self) -> None:
+        source = (
+            "class C {\npublic static final ImmutableSet<Kind>\n"
+            "    KINDS = ImmutableSet.of(Kind.A);\n}"
+        )
+        assert fields(source, "java", [])["KINDS"] == "ImmutableSet"
+
     def test_a_local_inside_a_method_is_not_a_field(self) -> None:
         source = "class C {\nvoid run() {\nCacheLoader loader = a();\n}\n}"
         assert fields(source, "java", [(2, 4)]) == {}
@@ -975,7 +797,9 @@ class TestClassScope:
         assert fields(source, "java", [])["factory"] == "NodeFactory"
 
     def test_an_inner_class_field_answers_for_the_inner_class(self) -> None:
-        source = "class C {\nprivate CacheLoader outer;\nclass D {\nprivate NodeFactory inner;\n}\n}"
+        source = (
+            "class C {\nprivate CacheLoader outer;\nclass D {\nprivate NodeFactory inner;\n}\n}"
+        )
         by_class = types_by_class(
             scan_declarations(source, "java"),
             {"f.java::C": (1, 6), "f.java::C::D": (3, 5)},
@@ -1007,10 +831,6 @@ def test_the_language_set_is_what_the_patterns_declare() -> None:
         "java",
         "kotlin",
         "pascal",
-        "python",
-        "rust",
-        "swift",
-        "typescript",
     }
 
 
@@ -1054,6 +874,49 @@ class TestCppDeclarations:
     def test_the_shapes_it_reads(self, body: str, expected: dict[str, str]) -> None:
         assert declared_types(body, "cpp") == expected
 
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ("Iterator* const iter_;", {"iter_": "Iterator"}),
+            ("Context *const ctx_;", {"ctx_": "Context"}),
+            ("class Pool* pool_;", {"pool_": "Pool"}),
+            ("const Poly* prev, *poly, *next;", {"prev": "Poly", "poly": "Poly", "next": "Poly"}),
+            ("Node* a = nullptr, *b = f(1, 2), c;", {"a": "Node", "b": "Node", "c": "Node"}),
+        ],
+    )
+    def test_the_field_and_declarator_forms_it_reads(
+        self, body: str, expected: dict[str, str]
+    ) -> None:
+        assert declared_types(body, "cpp") == expected
+
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ("void f(Slice key, int n);", {"key": "Slice"}),
+            ("Slice a, b(3);", {"a": "Slice"}),
+            ("Slice a, b) {", {"a": "Slice"}),
+            ("x = y < z, w;", {}),
+            ('Label a = "x, q;";', {"a": "Label"}),
+            ("typedef Foo a, b;", {"a": "Foo"}),
+            ("total = a * b, c;", {"b": "a"}),
+            ("Foo a{1}, b;", {"a": "Foo"}),
+            ("Peer * factor, item;", {"factor": "Peer"}),
+            ("Peer* a = make<int, item == 0>(), *b;", {"a": "Peer"}),
+        ],
+    )
+    def test_a_list_that_ends_no_declaration_adds_no_later_name(
+        self, body: str, expected: dict[str, str]
+    ) -> None:
+        """Only a list closed by ``;`` declares its later names."""
+        assert declared_types(body, "cpp") == expected
+
+    def test_a_later_declarator_of_a_field_list_is_a_field(self) -> None:
+        source = "class Host {\n  Peer a, *b;\n};\n"
+        assert {(d.name, d.closer) for d in scan_declarations(source, "cpp")} == {
+            ("a", ";"),
+            ("b", ";"),
+        }
+
     def test_a_method_declaration_is_not_a_variable(self) -> None:
         """The commonest line in a C++ header, and the reason ``(`` cannot close.
 
@@ -1062,9 +925,46 @@ class TestCppDeclarations:
         """
         assert declared_types("Status doIt(int x);", "cpp") == {}
 
-    def test_a_constructed_local_is_given_up_rather_than_guessed(self) -> None:
-        """Same exclusion seen from the other side: a real declaration, dropped."""
-        assert declared_types("BtRequestMessage msg(0, 16);", "cpp") == {}
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ("BtRequestMessage msg(0, 16);", {"msg": "BtRequestMessage"}),
+            ("EdgeEnv env(this, EdgeEnv::kShellEscape);", {"env": "EdgeEnv"}),
+            ("GraphViz graph(&state_,\n    &disk_);", {"graph": "GraphViz"}),
+            ("for (Cursor it(str); it.ok(); it.next()) {}", {"it": "Cursor"}),
+            ("for (Node* node : nodes) {}", {"node": "Node"}),
+            ("for (const Edge& edge : edges) {}", {"edge": "Edge"}),
+            ("auto peer = new Peer(1, 2);", {"peer": "Peer"}),
+            ("auto* peer = new Peer;", {"peer": "Peer"}),
+            ("auto spec = Spec{1};", {"spec": "Spec"}),
+            ("auto buf = detail::counting_buffer<>();", {"buf": "counting_buffer"}),
+            ("auto rule = std::unique_ptr<Rule>(new Rule(name));", {"rule": "Rule"}),
+        ],
+    )
+    def test_a_constructed_local_is_typed(self, body: str, expected: dict[str, str]) -> None:
+        assert declared_types(body, "cpp") == expected
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "Peer make(Config);",
+            "Peer make(const Config&);",
+            "Peer make(int);",
+            "Peer make();",
+            "Peer make(config) {",
+            "Peer make(x) const;",
+            "return a * b(c);",
+            "for (auto* node : nodes) {}",
+            "auto peer = makePeer(1);",
+            "auto peer = makePeer();",
+            "auto spec = Spec(s).Clone();",
+            "auto spec = Spec{1}.Clone();",
+            "auto peer = new Peer(1)\n  ->Next();",
+        ],
+    )
+    def test_a_function_declaration_or_call_is_not_a_construction(self, body: str) -> None:
+        """``T name(..)`` also declares a function, and ``auto x = f(..)`` is typed by ``f``."""
+        assert declared_types(body, "cpp") == {}
 
     def test_auto_names_no_type(self) -> None:
         assert declared_types("auto it = m.begin();", "cpp") == {}
@@ -1128,65 +1028,93 @@ def test_c_has_no_shapes_of_its_own() -> None:
     assert scan_declarations("Widget* w;", "c") == ()
 
 
-class TestRustShapes:
-    """Rust annotates after the name, and a constructor is an associated fn."""
+def test_kotlin_plain_constructor_parameter_used_in_property_initializer(tmp_path: Path) -> None:
+    from repowise.core.ingestion.call_resolver import CallResolver
+    from repowise.core.ingestion.models import FileInfo
+    from repowise.core.ingestion.parser import parse_file
 
-    def test_a_parameter(self) -> None:
-        assert declared_types("fn run(searcher: Searcher) {}", "rust") == {"searcher": "Searcher"}
+    source = """\
+package app
 
-    def test_a_borrowed_parameter_is_its_referent(self) -> None:
-        body = "fn run(a: &Searcher, b: &mut Printer, c: &'a mut Sink<'a>) {}"
-        assert declared_types(body, "rust") == {"a": "Searcher", "b": "Printer", "c": "Sink"}
+class UserDataRepository {
+    fun userData(): String = ""
+}
 
-    def test_a_boxed_parameter_is_its_contents(self) -> None:
-        assert declared_types("fn run(m: Box<Matcher>) {}", "rust") == {"m": "Matcher"}
+class PlainParamViewModel(
+    repository: UserDataRepository,
+) {
+    val data = repository.userData()
 
-    def test_a_typed_let_and_a_closure_parameter(self) -> None:
-        body = "fn run() {\n    let w: Walker = make();\n    let f = |p: Printer| p.go();\n}"
-        assert declared_types(body, "rust") == {"w": "Walker", "p": "Printer"}
+    class Nested(other: UserDataRepository) {
+        val nestedData = repository.userData()
+    }
+}
+"""
+    path = tmp_path / "App.kt"
+    path.write_text(source, encoding="utf-8")
+    info = FileInfo(
+        path="App.kt",
+        abs_path=str(path),
+        language="kotlin",
+        size_bytes=len(source),
+        git_hash="",
+        last_modified=None,
+        is_test=False,
+        is_config=False,
+        is_api_contract=False,
+        is_entry_point=False,
+    )
+    parsed = {"App.kt": parse_file(info, source.encode("utf-8"))}
+    resolver = CallResolver(parsed, {"App.kt": set()}, repo_path=str(tmp_path))
+    calls_by_caller = {
+        rc.caller_id: rc.callee_id for rc in resolver.resolve_file("App.kt", parsed["App.kt"].calls)
+    }
+    assert (
+        calls_by_caller.get("App.kt::PlainParamViewModel::data")
+        == "App.kt::UserDataRepository::userData"
+    )
+    # Nested class property does NOT see outer constructor parameter
+    assert "App.kt::Nested::nestedData" not in calls_by_caller
 
-    def test_a_constructor_local(self) -> None:
-        body = (
-            "fn run() {\n    let b = IgnoreBuilder::new();\n"
-            "    let mut e = PartialErrorBuilder::default();\n"
-            "    let g = GlobSet::from(x)?;\n    let v = Buf::with_capacity(8);\n}"
-        )
-        assert declared_types(body, "rust") == {
-            "b": "IgnoreBuilder",
-            "e": "PartialErrorBuilder",
-            "g": "GlobSet",
-            "v": "Buf",
-        }
 
-    def test_a_crate_relative_path_is_kept(self) -> None:
-        assert declared_types("fn run(m: crate::walk::Walker) {}", "rust") == {"m": "Walker"}
+def test_kotlin_plain_constructor_parameter_after_default_lambda(tmp_path: Path) -> None:
+    """A plain constructor parameter following a default lambda expression is typed for property initializers."""
+    from repowise.core.ingestion.call_resolver import CallResolver
+    from repowise.core.ingestion.models import FileInfo
+    from repowise.core.ingestion.parser import parse_file
 
+    source = """
+class UserDataRepository {
+    fun userData(): String = "data"
+}
 
-class TestRustRefusals:
-    def test_a_path_from_outside_the_crate_is_refused(self) -> None:
-        """``std::process::Child`` would bare to a ``Child`` the repo may declare."""
-        body = "fn run(c: &mut std::process::Child) {\n    let p = io::Path::new(x);\n}"
-        assert declared_types(body, "rust") == {}
-
-    def test_a_trait_object_or_impl_type_is_refused(self) -> None:
-        body = "fn run(w: &mut dyn Write, b: Box<dyn Sink>, i: impl Matcher) {}"
-        assert declared_types(body, "rust") == {}
-
-    def test_builtins_and_type_parameters_are_refused(self) -> None:
-        body = "fn run<M>(v: Vec<Foo>, s: String, m: M, me: Self) {\n    let x = Self::new();\n}"
-        assert declared_types(body, "rust") == {}
-
-    def test_a_chained_constructor_types_nothing(self) -> None:
-        body = "fn run() {\n    let w = WalkBuilder::new(p).hidden(false).build();\n}"
-        assert declared_types(body, "rust") == {}
-
-    def test_an_associated_fn_not_named_as_a_constructor_types_nothing(self) -> None:
-        """``Glob::compile(..)`` may return anything; only constructor names are read."""
-        assert declared_types("fn run() {\n    let g = Glob::compile(p);\n}", "rust") == {}
-
-    def test_a_declaration_in_a_comment_is_ignored(self) -> None:
-        assert declared_types("fn run() {\n    // let w: Walker = x;\n}", "rust") == {}
-
-    def test_rust_is_not_a_field_language(self) -> None:
-        """A field is read through ``self.``, a dotted receiver not walked yet."""
-        assert "rust" not in IMPLICIT_FIELD_LANGUAGES
+class PlainParamLambdaViewModel(
+    callback: () -> Unit = {},
+    repository: UserDataRepository,
+) {
+    val data = repository.userData()
+}
+"""
+    path = tmp_path / "App.kt"
+    path.write_text(source, encoding="utf-8")
+    info = FileInfo(
+        path="App.kt",
+        abs_path=str(path),
+        language="kotlin",
+        size_bytes=len(source),
+        git_hash="",
+        last_modified=None,
+        is_test=False,
+        is_config=False,
+        is_api_contract=False,
+        is_entry_point=False,
+    )
+    parsed = {"App.kt": parse_file(info, source.encode("utf-8"))}
+    resolver = CallResolver(parsed, {"App.kt": set()}, repo_path=str(tmp_path))
+    calls_by_caller = {
+        rc.caller_id: rc.callee_id for rc in resolver.resolve_file("App.kt", parsed["App.kt"].calls)
+    }
+    assert (
+        calls_by_caller.get("App.kt::PlainParamLambdaViewModel::data")
+        == "App.kt::UserDataRepository::userData"
+    )

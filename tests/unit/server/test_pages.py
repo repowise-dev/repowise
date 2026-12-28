@@ -84,6 +84,33 @@ async def test_list_pages_summary_drops_the_heavy_fields(
 
 
 @pytest.mark.asyncio
+async def test_list_pages_encodes_rows_as_the_generic_encoder_would(
+    client: AsyncClient, app
+) -> None:
+    """Both listing shapes keep the exact JSON the route returned before it
+    encoded rows with the models' own serializer: UTC instants with a ``Z``,
+    every field present, nothing renamed."""
+    from fastapi.encoders import jsonable_encoder
+
+    from repowise.server.schemas import PageResponse, PageSummaryResponse
+
+    repo_id, _ = await _create_page(client, app.state.session_factory)
+    async with get_session(app.state.session_factory) as session:
+        page = await crud.get_page(session, repo_id, "file_page:src/main.py")
+        rows = await crud.list_page_summaries(session, repo_id, crud.PageListing())
+        expected_full = jsonable_encoder([PageResponse.from_orm(page)])
+        expected_summary = jsonable_encoder([PageSummaryResponse.from_row(rows[0])])
+
+    full = await client.get("/api/pages", params={"repo_id": repo_id})
+    summary = await client.get("/api/pages", params={"repo_id": repo_id, "fields": "summary"})
+
+    assert full.headers["content-type"] == "application/json"
+    assert full.json() == expected_full
+    assert summary.json() == expected_summary
+    assert summary.json()[0]["created_at"].endswith("Z")
+
+
+@pytest.mark.asyncio
 async def test_list_pages_summary_keeps_the_layer_stamp(
     client: AsyncClient, app
 ) -> None:
@@ -270,7 +297,7 @@ async def test_a_row_is_named_in_its_place_whichever_window_lists_it(
                 provider_name="mock",
             )
             if parent:
-                row = await crud.get_page(session, page_id)
+                row = await crud.get_page(session, repo_id, page_id)
                 row.parent_page_id = parent
 
     labels = {}
@@ -639,7 +666,7 @@ async def test_a_retired_file_page_serves_the_page_that_superseded_it(
     assert resp.headers["x-repowise-redirected-from"] == page_id
 
     async with get_session(app.state.session_factory) as session:
-        await session.delete(await session.get(Page, contract_id))
+        await session.delete(await session.get(Page, (repo_id, contract_id)))
         await mark_tombstone_pages(session, repo_id, [("src/main.py", [])])
     resp = await client.get(f"/api/pages/{page_id}")
     assert resp.json()["id"] == page_id
@@ -735,7 +762,9 @@ async def test_ambiguous_overview_is_refused_not_guessed(client: AsyncClient, ap
                 provider_name="mock",
             )
     resp = await client.get("/api/pages/layer_page:layer:analysis")
-    assert resp.status_code == 404
+    assert resp.status_code == 409
+    candidates = resp.json()["detail"]["candidates"]
+    assert {c["repository_id"] for c in candidates} == {repo_a["id"], repo_b["id"]}
 
 
 @pytest.mark.asyncio

@@ -22,6 +22,7 @@ from repowise.core.analysis.health.perf.opportunities import (
     PERFORMANCE_MODEL_VERSION,
     link_performance_findings,
 )
+from repowise.core.analysis.health.perf.serving import PlanLink, plan_link
 from repowise.core.analysis.health.refactoring.performance_fix import PerformancePlanPolicy
 from repowise.core.persistence import crud
 from repowise.core.persistence.models import (
@@ -97,6 +98,7 @@ async def test_one_pass_materializes_the_queue_its_plans_and_its_headline(
     assert row.performance_model_version == PERFORMANCE_MODEL_VERSION
     assert row.analyzed_commit == "b" * 40
     assert row.cost_proof == "proven"
+    assert row.static_cost == "grows_with_data"
 
     # Filter and order live in columns; the rest stays in the open payload, and
     # nothing appears in both.
@@ -211,12 +213,76 @@ async def test_a_cause_nobody_observes_is_resolved_and_its_plan_withdrawn(
 
     assert rows[before.opportunity_id].status == "resolved"
     assert len([row for row in rows.values() if row.status == "open"]) == 1
-    # The withdrawn cause's plan goes with it: plans are replaced wholesale
-    # from the current opportunities, never left behind pointing at nothing.
+    # The withdrawn cause's plan goes with it, never left pointing at nothing.
     plans = await crud.get_refactoring_suggestions(
         async_session, repo.id, refactoring_type="performance_fix"
     )
     assert before.opportunity_id not in {plan.opportunity_id for plan in plans}
+    links = await crud.get_performance_plan_rows(
+        async_session, repo.id, [before.opportunity_id]
+    )
+    assert links == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["acknowledged", "false_positive", "resolved"])
+async def test_what_a_person_decided_about_a_plan_outlives_the_next_analysis(
+    async_session, status
+) -> None:
+    repo = await insert_repo(async_session)
+    await _write(async_session, repo.id, _corpus())
+    (cause,) = await _rows(async_session, repo.id)
+    plans = await crud.get_performance_plan_rows(async_session, repo.id, [cause.opportunity_id])
+    row = plans[cause.opportunity_id]
+    row_id, public_id, serving = row.id, row.public_id, cause.details_json
+    await crud.update_refactoring_suggestion_status(
+        async_session, repo.id, public_id, status, note="known"
+    )
+
+    for _ in range(2):
+        await _write(async_session, repo.id, _corpus())
+
+    stored = (await async_session.execute(select(RefactoringSuggestion))).scalars().all()
+    assert [(p.id, p.public_id, p.status, p.status_reason, p.status_note) for p in stored] == [
+        (row_id, public_id, status, "user", "known")
+    ]
+    (cause,) = await _rows(async_session, repo.id)
+    assert (cause.plan_state, cause.details_json) == ("available", serving)
+
+
+@pytest.mark.asyncio
+async def test_a_decided_plan_is_not_linked_once_plans_are_disabled(async_session) -> None:
+    repo = await insert_repo(async_session)
+    await _write(async_session, repo.id, _corpus())
+    (cause,) = await _rows(async_session, repo.id)
+    plans = await crud.get_performance_plan_rows(async_session, repo.id, [cause.opportunity_id])
+    plan = plans[cause.opportunity_id]
+    assert plan_link(cause, plan, plan.public_id).state == "available"
+    await crud.update_refactoring_suggestion_status(
+        async_session, repo.id, plan.id, "false_positive"
+    )
+
+    await _write(
+        async_session, repo.id, _corpus(), plan_policy=PerformancePlanPolicy(enabled=False)
+    )
+    (cause,) = await _rows(async_session, repo.id)
+    assert plan.status == "false_positive"
+    assert plan_link(cause, plan, plan.public_id) == PlanLink("not_persisted")
+
+
+@pytest.mark.asyncio
+async def test_an_acknowledged_plan_comes_back_acknowledged_with_its_cause(async_session) -> None:
+    repo = await insert_repo(async_session)
+    await _write(async_session, repo.id, _corpus())
+    (cause,) = await _rows(async_session, repo.id)
+    plans = await crud.get_performance_plan_rows(async_session, repo.id, [cause.opportunity_id])
+    row = plans[cause.opportunity_id]
+    await crud.update_refactoring_suggestion_status(async_session, repo.id, row.id, "acknowledged")
+
+    await _write(async_session, repo.id, [])
+    assert row.status == "resolved"
+    await _write(async_session, repo.id, _corpus())
+    assert row.status == "acknowledged"
 
 
 @pytest.mark.asyncio
@@ -411,6 +477,7 @@ async def test_an_unmeasured_loop_is_stored_unproven_and_never_leads(async_sessi
 
     (row,) = await _rows(async_session, repo.id)
     assert row.cost_proof == "unproven"
+    assert row.static_cost == "size_unknown"
     assert json.loads(row.details_json)["may_lead"] is False
     summary = json.loads((await crud.get_performance_summary(async_session, repo.id)).summary_json)
     assert summary["lead"] is None

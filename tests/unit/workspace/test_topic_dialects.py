@@ -44,19 +44,25 @@ class TestKafka:
         assert sorted(c.contract_id for c in rows) == ["topic::orders", "topic::refunds"]
 
     def test_kafka_template_provider(self, tmp_path: Path) -> None:
-        c = _one(_extract(tmp_path, "Publisher.java", 'kafkaTemplate.send("orders", p);'), "provider")
+        c = _one(
+            _extract(tmp_path, "Publisher.java", 'kafkaTemplate.send("orders", p);'), "provider"
+        )
         assert c.contract_id == "topic::orders"
 
     def test_kafkajs_producer_reads_the_topic_key(self, tmp_path: Path) -> None:
         c = _one(
-            _extract(tmp_path, "producer.js", "await producer.send({ topic: 'payments', messages });"),
+            _extract(
+                tmp_path, "producer.js", "await producer.send({ topic: 'payments', messages });"
+            ),
             "provider",
         )
         assert c.contract_id == "topic::payments"
 
     def test_kafkajs_subscribe_reads_a_topics_array(self, tmp_path: Path) -> None:
         rows = _extract(
-            tmp_path, "consumer.ts", "await consumer.subscribe({ topics: ['a.created', 'a.deleted'] });"
+            tmp_path,
+            "consumer.ts",
+            "await consumer.subscribe({ topics: ['a.created', 'a.deleted'] });",
         )
         assert sorted(c.contract_id for c in rows) == ["topic::a.created", "topic::a.deleted"]
 
@@ -94,7 +100,10 @@ class TestKafka:
         ("rel", "src"),
         [
             ("pub.go", 'const Orders = "orders"\nc.ConsumePartition(Orders, 0, 0)\n'),
-            ("Pub.java", 'static final String ORDERS = "orders";\nkafkaTemplate.send(ORDERS, p);\n'),
+            (
+                "Pub.java",
+                'static final String ORDERS = "orders";\nkafkaTemplate.send(ORDERS, p);\n',
+            ),
         ],
     )
     def test_constants_fold_in_go_and_java(self, tmp_path: Path, rel: str, src: str) -> None:
@@ -183,10 +192,38 @@ class TestRabbitMq:
             "order.created",
         )
 
-    def test_spring_two_argument_send_routes_nowhere(self, tmp_path: Path) -> None:
-        src = 'rabbitTemplate.convertAndSend("jobs", event);'
+    def test_spring_two_argument_send_names_the_queue(self, tmp_path: Path) -> None:
+        src = 'rabbitTemplate.convertAndSend("jobs", build(order, now));'
         c = _one(_extract(tmp_path, "P.java", src), "provider")
-        assert c.meta["routing_key_unresolved"] is True
+        assert (c.contract_id, c.meta["kind"]) == ("topic::jobs", "queue")
+        assert "routing_key" not in c.meta
+        assert "routing_key_unresolved" not in c.meta
+
+    def test_spring_two_argument_send_of_a_cast_message_names_the_queue(
+        self, tmp_path: Path
+    ) -> None:
+        src = 'rabbitTemplate.convertAndSend("jobs", (Object) order);'
+        c = _one(_extract(tmp_path, "P.java", src), "provider")
+        assert (c.contract_id, c.meta["kind"]) == ("topic::jobs", "queue")
+
+    def test_spring_send_with_a_post_processor_keeps_its_exchange(self, tmp_path: Path) -> None:
+        src = 'rabbitTemplate.convertAndSend("orders", "order.created", event, m -> tag(m, id));'
+        c = _one(_extract(tmp_path, "P.java", src), "provider")
+        assert (c.meta["kind"], c.meta["routing_key"]) == ("exchange", "order.created")
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            '"hello"',
+            '"hello", m -> tag(m)',
+            '"hello", (m) -> m',
+            '"hello", (MessagePostProcessor) m -> m',
+            '"hello", (MessagePostProcessor) (m) -> m',
+            '"hello", (org.springframework.amqp.core.MessagePostProcessor) this::tag',
+        ],
+    )
+    def test_spring_send_of_a_message_alone_names_nothing(self, tmp_path: Path, args: str) -> None:
+        assert _extract(tmp_path, "P.java", f"rabbitTemplate.convertAndSend({args});") == []
 
     @pytest.mark.parametrize(
         "call",
@@ -323,9 +360,7 @@ class TestGoAmqp:
 
 
 class TestDeclaredQueues:
-    def test_amqplib_assert_queue_names_the_bound_and_consumed_queue(
-        self, tmp_path: Path
-    ) -> None:
+    def test_amqplib_assert_queue_names_the_bound_and_consumed_queue(self, tmp_path: Path) -> None:
         src = _AMQP + (
             "const q = await ch.assertQueue('audit');\n"
             "await ch.bindQueue(q.queue, 'orders', 'order.*');\n"
@@ -351,9 +386,7 @@ class TestDeclaredQueues:
 
 
 class TestPythonClassConstants:
-    def test_pika_publish_reads_unspaced_class_constants_through_self(
-        self, tmp_path: Path
-    ) -> None:
+    def test_pika_publish_reads_unspaced_class_constants_through_self(self, tmp_path: Path) -> None:
         src = (
             "import pika\n\nclass Publisher:\n"
             "    EXCHANGE='robot-shop'\n"
@@ -384,13 +417,37 @@ class TestNats:
         ("rel", "src", "role"),
         [
             ("sub.py", 'import nats\nawait nc.subscribe("events.created", cb=h)\n', "consumer"),
-            ("Pub.java", 'import io.nats.client.Connection;\nnc.publish("events.created", data);', "provider"),
+            (
+                "Pub.java",
+                'import io.nats.client.Connection;\nnc.publish("events.created", data);',
+                "provider",
+            ),
             ("pub.ts", _NATS_TS + "nc.publish('events.created', sc.encode(x));", "provider"),
-            ("pub.mjs", "import { connect } from '@nats-io/transport-node';\nnc.publish('events.created', x);", "provider"),
-            ("ws.js", 'import { connect } from "nats.ws";\nnc.publish("events.created", x);', "provider"),
-            ("cjs.js", 'const { connect } = require("nats");\nnc.publish("events.created", x);', "provider"),
-            ("aio.py", "from nats.aio.client import Client\nawait nc.publish('events.created', b)\n", "provider"),
-            ("deno.ts", 'import { connect } from "npm:nats@2";\nnc.publish("events.created", x);', "provider"),
+            (
+                "pub.mjs",
+                "import { connect } from '@nats-io/transport-node';\nnc.publish('events.created', x);",
+                "provider",
+            ),
+            (
+                "ws.js",
+                'import { connect } from "nats.ws";\nnc.publish("events.created", x);',
+                "provider",
+            ),
+            (
+                "cjs.js",
+                'const { connect } = require("nats");\nnc.publish("events.created", x);',
+                "provider",
+            ),
+            (
+                "aio.py",
+                "from nats.aio.client import Client\nawait nc.publish('events.created', b)\n",
+                "provider",
+            ),
+            (
+                "deno.ts",
+                'import { connect } from "npm:nats@2";\nnc.publish("events.created", x);',
+                "provider",
+            ),
         ],
     )
     def test_nats_in_other_languages(self, tmp_path: Path, rel: str, src: str, role: str) -> None:
@@ -400,8 +457,6 @@ class TestNats:
     @pytest.mark.parametrize(
         ("rel", "src"),
         [
-            ("mqtt.js", "const mqtt = require('mqtt');\nclient.publish('home/kitchen/temp', v);\nclient.subscribe('home/#');\n"),
-            ("paho.py", "import paho.mqtt.client as mqtt\nclient.publish('home/kitchen/temp', v)\nclient.subscribe('home/#')\n"),
             ("ably.ts", "import * as Ably from 'ably';\nclient.publish('orders', d);\n"),
             ("main.go", 'nc.Publish("events.created", d)\n'),
         ],
@@ -425,6 +480,77 @@ class TestNats:
         src = _NATS_GO + 'nc.Subscribe("events.created", h)\n'
         c = _one(_extract(tmp_path, "sub.go", src), "consumer")
         assert "pattern" not in c.meta
+
+
+class TestMqtt:
+    @pytest.mark.parametrize(
+        ("rel", "src"),
+        [
+            (
+                "mqtt.js",
+                "const mqtt = require('mqtt');\nclient.publish('home/kitchen/temp', v);\nclient.subscribe('home/#');\n",
+            ),
+            (
+                "paho.py",
+                "import paho.mqtt.client as mqtt\nclient.publish('home/kitchen/temp', v)\nclient.subscribe('home/#')\n",
+            ),
+            (
+                "paho.java",
+                'import org.eclipse.paho.client.mqttv3.MqttClient;\nclient.publish("home/kitchen/temp", v);\nclient.subscribe("home/#");\n',
+            ),
+            (
+                "hivemq.java",
+                'import com.hivemq.client.mqtt.MqttClient;\nclient.topic("home/kitchen/temp");\nclient.topicFilter("home/#");\n',
+            ),
+            (
+                "app.cs",
+                'using MQTTnet;\nbuilder.WithTopic("home/kitchen/temp");\nclient.SubscribeAsync("home/#");\n',
+            ),
+        ],
+    )
+    def test_mqtt_clients(self, tmp_path: Path, rel: str, src: str) -> None:
+        rows = _extract(tmp_path, rel, src)
+        pub = _one(rows, "provider")
+        sub = _one(rows, "consumer")
+        assert pub.contract_id == "topic::home/kitchen/temp"
+        assert pub.meta["broker"] == "mqtt"
+        assert "pattern" not in pub.meta
+        assert sub.contract_id == "topic::home/#"
+        assert sub.meta["broker"] == "mqtt"
+        assert sub.meta["pattern"] == "mqtt"
+
+    def test_nothing_without_an_mqtt_client(self, tmp_path: Path) -> None:
+        src = "client.publish('home/kitchen/temp', v);\nclient.subscribe('home/#');\n"
+        assert _extract(tmp_path, "plain.js", src) == []
+
+    @pytest.mark.parametrize(
+        ("rel", "src"),
+        [
+            (
+                "hivemq.java",
+                "import com.hivemq.client.mqtt.MqttClient;\n"
+                'subtopic("x/y"); retopic("x/y"); $topic("x/y"); client.retopicFilter("x/#");\n',
+            ),
+            (
+                "mqttnet.cs",
+                'using MQTTnet;\nclient.ReSubscribeAsync("x/#"); builder.BuildWithTopic("x/y");\n',
+            ),
+        ],
+    )
+    def test_mqtt_method_suffixes_are_not_contracts(
+        self, tmp_path: Path, rel: str, src: str
+    ) -> None:
+        assert _extract(tmp_path, rel, src) == []
+
+    def test_plain_topic_is_not_a_pattern(self, tmp_path: Path) -> None:
+        src = "const mqtt = require('mqtt');\nclient.subscribe('home/kitchen/temp');\n"
+        sub = _one(_extract(tmp_path, "mqtt.js", src), "consumer")
+        assert "pattern" not in sub.meta
+
+    def test_single_level_wildcard_is_a_pattern(self, tmp_path: Path) -> None:
+        src = "const mqtt = require('mqtt');\nclient.subscribe('home/+/temp');\n"
+        sub = _one(_extract(tmp_path, "mqtt.js", src), "consumer")
+        assert sub.meta["pattern"] == "mqtt"
 
 
 class TestKafkaPattern:
@@ -473,6 +599,321 @@ class TestBullMq:
         )
         assert _one(_extract(tmp_path, "f.ts", src), "provider").contract_id == "topic::renders"
 
+    @pytest.mark.parametrize(
+        "call",
+        [
+            "visit.process(async (job) => save(job.data));",
+            "visit.process(6, async (job) => save(job.data));",
+            'visit.process("job", async (job) => save(job.data));',
+            'visit.process("job", 6, async (job) => save(job.data));',
+        ],
+    )
+    def test_bull_queue_process_forms_emit_consumer(self, tmp_path: Path, call: str) -> None:
+        src = (
+            'const Queue = require("bull");\n'
+            'const visit = new Queue("visit", { redis: {} });\n'
+            f"{call}\n"
+        )
+        rows = _extract(tmp_path, "queues.js", src)
+        assert {(c.role, c.contract_id, c.meta["broker"], c.meta["kind"]) for c in rows} == {
+            ("provider", "topic::visit", "bullmq", "queue"),
+            ("consumer", "topic::visit", "bullmq", "queue"),
+        }
+
+    def test_bee_queue_process_emits_consumer(self, tmp_path: Path) -> None:
+        src = (
+            "import Queue from 'bee-queue';\n"
+            "const jobs = new Queue('emails');\n"
+            "jobs.process(4, handleEmail);\n"
+        )
+        rows = _extract(tmp_path, "worker.ts", src)
+        assert {(c.role, c.contract_id, c.meta["kind"]) for c in rows} == {
+            ("provider", "topic::emails", "queue"),
+            ("consumer", "topic::emails", "queue"),
+        }
+
+    def test_bull_queue_process_folds_constant_name_and_this_field(self, tmp_path: Path) -> None:
+        src = (
+            "import Queue from 'bull';\n"
+            "const QUEUE_NAME = 'visit';\n"
+            "const visit: Queue = new Queue<Job>(QUEUE_NAME);\n"
+            "visit.process(handleVisit);\n"
+            "class Runner {\n"
+            "  constructor() {\n"
+            "    this.audit = new Queue('audit');\n"
+            "    this.audit.process(2, handleAudit);\n"
+            "  }\n"
+            "}\n"
+        )
+        rows = _extract(tmp_path, "queues.ts", src)
+        assert {(c.role, c.contract_id) for c in rows} == {
+            ("provider", "topic::visit"),
+            ("consumer", "topic::visit"),
+            ("provider", "topic::audit"),
+            ("consumer", "topic::audit"),
+        }
+
+    def test_another_objects_process_is_not_a_consumer(self, tmp_path: Path) -> None:
+        src = (
+            'const Queue = require("bull");\n'
+            'const visit = new Queue("visit");\n'
+            "const other = makeRunner();\n"
+            "other.process(fn);\n"
+            "unbound.process(fn);\n"
+            "holder.visit.process(fn);\n"
+            "this.visit.process(fn);\n"
+        )
+        rows = _extract(tmp_path, "queues.js", src)
+        assert [(c.role, c.contract_id) for c in rows] == [("provider", "topic::visit")]
+
+    @pytest.mark.parametrize(
+        "src",
+        [
+            (
+                'const Queue = require("bull");\n'
+                'let q = new Queue("a");\n'
+                'q = new Queue("b");\n'
+                "q.process(fn);\n"
+            ),
+            (
+                'const Queue = require("bull");\n'
+                'let q = new Queue("a");\n'
+                'q = new Queue("a");\n'
+                "q.process(fn);\n"
+            ),
+            (
+                'const Queue = require("bull");\n'
+                'let q = new Queue("a");\n'
+                "q = otherQueue;\n"
+                "q.process(fn);\n"
+            ),
+            (
+                'const Queue = require("bull");\n'
+                'const q = new Queue("a");\n'
+                "function run(q) { q.process(fn); }\n"
+            ),
+        ],
+    )
+    def test_reassigned_or_shadowed_queue_variable_emits_no_consumer(
+        self, tmp_path: Path, src: str
+    ) -> None:
+        rows = _extract(tmp_path, "queues.js", src)
+        assert [c for c in rows if c.role == "consumer"] == []
+        assert any(c.role == "provider" and c.contract_id == "topic::a" for c in rows)
+
+    def test_bullmq_and_nest_do_not_read_queue_process(self, tmp_path: Path) -> None:
+        bullmq_src = (
+            "import { Queue } from 'bullmq';\n"
+            "const visit = new Queue('visit');\n"
+            "visit.process(fn);\n"
+        )
+        rows = _extract(tmp_path, "q.ts", bullmq_src)
+        assert [(c.role, c.contract_id) for c in rows] == [("provider", "topic::visit")]
+
+        nest_src = (
+            "import { InjectQueue } from '@nestjs/bull';\n"
+            "const visit = new Queue('visit');\n"
+            "visit.process(fn);\n"
+        )
+        nest_rows = _extract(tmp_path, "nest.ts", nest_src)
+        assert [c for c in nest_rows if c.role == "consumer"] == []
+
+    def test_commented_process_is_not_a_consumer(self, tmp_path: Path) -> None:
+        src = (
+            'const Queue = require("bull");\n'
+            '// const visit = new Queue("old");\n'
+            'const visit = new Queue("visit");\n'
+            "// visit.process(fn);\n"
+        )
+        rows = _extract(tmp_path, "queues.js", src)
+        assert [(c.role, c.contract_id) for c in rows] == [("provider", "topic::visit")]
+
+    def test_bull_subpath_import_emits_provider_and_consumer(self, tmp_path: Path) -> None:
+        src = (
+            "import Queue from 'bull/lib/queue';\n"
+            "const emails = new Queue('emails');\n"
+            "emails.process(handleEmail);\n"
+        )
+        rows = _extract(tmp_path, "subpath.ts", src)
+        assert {(c.role, c.contract_id, c.meta["kind"]) for c in rows} == {
+            ("provider", "topic::emails", "queue"),
+            ("consumer", "topic::emails", "queue"),
+        }
+
+    def test_index_assignment_and_ternary_call_do_not_suppress_consumer(
+        self, tmp_path: Path
+    ) -> None:
+        src = (
+            'const Queue = require("bull");\n'
+            'const visit = new Queue("visit");\n'
+            "handlers[visit] = fn;\n"
+            "const fallback = ok ? notify(visit) : () => 0;\n"
+            "const alt = ok ? notify(visit) : { ok: true };\n"
+            "const other = ok ? notify(visit) : x => x;\n"
+            "visit.process(handleVisit);\n"
+        )
+        rows = _extract(tmp_path, "queues.js", src)
+        assert {(c.role, c.contract_id) for c in rows} == {
+            ("provider", "topic::visit"),
+            ("consumer", "topic::visit"),
+        }
+
+    @pytest.mark.parametrize(
+        "shadow",
+        [
+            "for await (const q of queues) { q.process(fn); }",
+            "for (const { q } of items) { q.process(fn); }",
+            "for await (const [q] of pairs) { q.process(fn); }",
+            "function run({ q }) { q.process(fn); }",
+            "const run = ([q]) => q.process(fn);",
+            "const [q] = pair; q.process(fn);",
+            "[q] = pair; q.process(fn);",
+        ],
+    )
+    def test_loop_and_destructured_shadowing_emits_no_consumer(
+        self, tmp_path: Path, shadow: str
+    ) -> None:
+        src = (
+            'const Queue = require("bull");\n'
+            'const q = new Queue("emails");\n'
+            f"{shadow}\n"
+        )
+        rows = _extract(tmp_path, "shadow.js", src)
+        assert [c for c in rows if c.role == "consumer"] == []
+        assert any(c.role == "provider" and c.contract_id == "topic::emails" for c in rows)
+
+    def test_invalid_process_calls_and_unresolved_queue_emit_no_consumer(
+        self, tmp_path: Path
+    ) -> None:
+        src = (
+            'const Queue = require("bull");\n'
+            'const visit = new Queue("visit");\n'
+            "const dynamic = new Queue(queueName);\n"
+            'const s = "visit.process(fn)";\n'
+            "visit.process();\n"
+            "visit.process('a', 1, fn, extra);\n"
+            "dynamic.process(fn);\n"
+        )
+        rows = _extract(tmp_path, "edge.js", src)
+        assert [(c.role, c.contract_id) for c in rows] == [("provider", "topic::visit")]
+
+
+class TestTemporal:
+    @staticmethod
+    def _ids(rows) -> set[tuple[str, str]]:
+        assert all(c.meta["broker"] == "temporal" and c.meta["kind"] == "queue" for c in rows)
+        return {(c.role, c.contract_id) for c in rows}
+
+    def test_typescript_worker_and_client(self, tmp_path: Path) -> None:
+        worker = (
+            "import { Worker } from '@temporalio/worker';\n"
+            "await Worker.create({ taskQueue: 'orders', workflowsPath, activities });\n"
+        )
+        client = (
+            "import { Client } from '@temporalio/client';\n"
+            "await client.workflow.start(placeOrder, { taskQueue: 'orders', workflowId });\n"
+        )
+        assert self._ids(_extract(tmp_path / "worker", "w.ts", worker)) == {
+            ("consumer", "topic::orders")
+        }
+        assert self._ids(_extract(tmp_path / "api", "c.ts", client)) == {
+            ("provider", "topic::orders")
+        }
+
+    def test_typescript_child_workflow_names_its_queue(self, tmp_path: Path) -> None:
+        src = (
+            "import { executeChild } from '@temporalio/workflow';\n"
+            "await executeChild(refund, { taskQueue: 'refunds' });\n"
+        )
+        assert self._ids(_extract(tmp_path, "w.ts", src)) == {("provider", "topic::refunds")}
+
+    def test_go_worker_and_client(self, tmp_path: Path) -> None:
+        src = (
+            'import "go.temporal.io/sdk/worker"\n'
+            'w := worker.New(c, "orders", worker.Options{})\n'
+            'opts := client.StartWorkflowOptions{ID: "id", TaskQueue: "billing"}\n'
+        )
+        assert self._ids(_extract(tmp_path, "main.go", src)) == {
+            ("consumer", "topic::orders"),
+            ("provider", "topic::billing"),
+        }
+
+    def test_java_worker_and_client(self, tmp_path: Path) -> None:
+        src = (
+            "import io.temporal.worker.WorkerFactory;\n"
+            'Worker w = factory.newWorker("orders");\n'
+            'WorkflowOptions.newBuilder().setTaskQueue("billing").build();\n'
+        )
+        assert self._ids(_extract(tmp_path, "A.java", src)) == {
+            ("consumer", "topic::orders"),
+            ("provider", "topic::billing"),
+        }
+
+    def test_python_worker_and_client(self, tmp_path: Path) -> None:
+        src = (
+            "from temporalio.worker import Worker\n"
+            'w = Worker(client, task_queue="orders", workflows=[W])\n'
+            'await client.start_workflow(W.run, id="i", task_queue="billing")\n'
+        )
+        assert self._ids(_extract(tmp_path, "m.py", src)) == {
+            ("consumer", "topic::orders"),
+            ("provider", "topic::billing"),
+        }
+
+    def test_dotnet_worker_and_client(self, tmp_path: Path) -> None:
+        src = (
+            "using Temporalio.Worker;\n"
+            'var w = new TemporalWorker(c, new TemporalWorkerOptions("orders"));\n'
+            "await c.StartWorkflowAsync(W.Run,\n"
+            '    new WorkflowOptions(id: "i", taskQueue: "billing"));\n'
+        )
+        assert self._ids(_extract(tmp_path, "P.cs", src)) == {
+            ("consumer", "topic::orders"),
+            ("provider", "topic::billing"),
+        }
+
+    def test_a_queue_named_by_a_constant_folds(self, tmp_path: Path) -> None:
+        src = (
+            "import { Worker } from '@temporalio/worker';\n"
+            "const QUEUE = 'orders';\n"
+            "await Worker.create({ taskQueue: QUEUE });\n"
+        )
+        assert self._ids(_extract(tmp_path, "w.ts", src)) == {("consumer", "topic::orders")}
+
+    def test_a_file_not_importing_temporal_is_not_read(self, tmp_path: Path) -> None:
+        assert _extract(tmp_path, "w.ts", "await Worker.create({ taskQueue: 'orders' });\n") == []
+        assert _extract(tmp_path, "w.py", 'w = Worker(client, task_queue="orders")\n') == []
+
+    def test_a_queue_from_the_environment_is_refused(self, tmp_path: Path) -> None:
+        src = (
+            "import { Worker } from '@temporalio/worker';\n"
+            "await Worker.create({ taskQueue: process.env.QUEUE });\n"
+        )
+        assert _extract(tmp_path, "w.ts", src) == []
+
+
+class TestSpringExpressions:
+    """``#{...}`` is evaluated at startup, so it names no destination in the file."""
+
+    @pytest.mark.parametrize(
+        "annotation",
+        [
+            '@KafkaListener(topics = "#{cfg.orders}")',
+            '@RabbitListener(queues = "#{ordersQueue.name}")',
+            '@JmsListener(destination = "#{cfg.orders}")',
+            '@KafkaListener(topics = "orders-#{cfg.env}")',
+        ],
+    )
+    def test_an_expression_is_counted_not_read(self, tmp_path: Path, annotation: str) -> None:
+        (tmp_path / "L.java").write_text(f"{annotation}\nvoid f(String m) {{}}", encoding="utf-8")
+        stats: dict[str, int] = {}
+        assert TopicExtractor().extract(tmp_path, "svc", stats=stats) == []
+        assert stats == {"topic_names_unresolved": 1}
+
+    def test_a_literal_beside_an_expression_is_still_read(self, tmp_path: Path) -> None:
+        src = '@KafkaListener(topics = {"#{cfg.orders}", "refunds"})\nvoid f(String m) {}'
+        assert _one(_extract(tmp_path, "L.java", src), "consumer").contract_id == "topic::refunds"
+
 
 class TestAws:
     def test_sqs_queue_url_names_its_last_segment(self, tmp_path: Path) -> None:
@@ -486,6 +927,11 @@ class TestAws:
             ("provider", "topic::orders", "sqs"),
             ("consumer", "topic::orders", "sqs"),
         }
+
+    def test_a_queue_url_written_as_a_condition_on_a_setting(self, tmp_path: Path) -> None:
+        url = "process.env.Q ? `${process.env.Q}/orders` : '/orders'"
+        src = f"new SendMessageCommand({{ QueueUrl: {url}, MessageBody: b }});\n"
+        assert _one(_extract(tmp_path, "q.ts", src), "provider").contract_id == "topic::orders"
 
     def test_a_queue_url_from_the_environment_is_refused(self, tmp_path: Path) -> None:
         src = "new SendMessageCommand({ QueueUrl: process.env.QUEUE_URL, MessageBody: b });\n"
@@ -512,8 +958,8 @@ class TestAws:
     def test_brace_headed_refusals_count_apart(self, tmp_path: Path) -> None:
         (tmp_path / "main.go").write_text(
             'import "github.com/segmentio/kafka-go"\n'
-            "w := &kafka.Writer{Topic: os.Getenv(\"A\")}\n"
-            "r := kafka.NewReader(kafka.ReaderConfig{Topic: os.Getenv(\"B\")})\n",
+            'w := &kafka.Writer{Topic: os.Getenv("A")}\n'
+            'r := kafka.NewReader(kafka.ReaderConfig{Topic: os.Getenv("B")})\n',
             encoding="utf-8",
         )
         stats: dict[str, int] = {}
@@ -523,7 +969,11 @@ class TestAws:
     def test_sns_topic_arn_names_its_last_field(self, tmp_path: Path) -> None:
         src = "new PublishCommand({ TopicArn: 'arn:aws:sns:eu-west-1:123:orders', Message: m });\n"
         c = _one(_extract(tmp_path, "p.ts", src), "provider")
-        assert (c.contract_id, c.meta["broker"], c.meta["kind"]) == ("topic::orders", "sns", "topic")
+        assert (c.contract_id, c.meta["broker"], c.meta["kind"]) == (
+            "topic::orders",
+            "sns",
+            "topic",
+        )
 
     def test_boto3_keywords(self, tmp_path: Path) -> None:
         src = "sqs.send_message(QueueUrl='https://sqs.x/1/jobs', MessageBody='x')\n"
@@ -569,11 +1019,260 @@ class TestRedis:
         ]
 
 
+class TestRedisStreamsAndLanguages:
+    """Redis in Go, Java and .NET, and streams: the shapes of issue #4662."""
+
+    _GO = 'import "github.com/redis/go-redis/v9"\n'
+    _LETTUCE = "import io.lettuce.core.api.sync.RedisCommands;\n"
+    _JEDIS = "import redis.clients.jedis.Jedis;\n"
+    _SPRING = "import org.springframework.data.redis.listener.RedisMessageListenerContainer;\n"
+    _SE = "using StackExchange.Redis;\n"
+
+    @staticmethod
+    def _rows(contracts) -> set[tuple[str, str, str, str]]:
+        return {
+            (c.role, c.contract_id, c.meta["kind"], c.meta.get("pattern", "")) for c in contracts
+        }
+
+    # -- Go ---------------------------------------------------------------
+
+    def test_go_pubsub(self, tmp_path: Path) -> None:
+        src = self._GO + (
+            'rdb.Publish(ctx, "orders", payload)\n'
+            'sub := rdb.Subscribe(ctx, "orders", "refunds")\n'
+            'rdb.PSubscribe(ctx, "audit.*")\n'
+        )
+        assert self._rows(_extract(tmp_path, "main.go", src)) == {
+            ("provider", "topic::orders", "channel", ""),
+            ("consumer", "topic::orders", "channel", ""),
+            ("consumer", "topic::refunds", "channel", ""),
+            ("consumer", "topic::audit.*", "channel", "glob"),
+        }
+
+    def test_go_xadd_reads_the_stream_field(self, tmp_path: Path) -> None:
+        src = self._GO + 'rdb.XAdd(ctx, &redis.XAddArgs{Stream: "orders", Values: m})\n'
+        c = _one(_extract(tmp_path, "pub.go", src), "provider")
+        assert c.contract_id == "topic::orders"
+        assert c.meta == {"topic": "orders", "broker": "redis", "kind": "stream"}
+        assert c.symbol_name == "redis.XAdd('orders')"
+
+    def test_go_xreadgroup_drops_the_ids_beside_the_streams(self, tmp_path: Path) -> None:
+        src = self._GO + (
+            "rdb.XReadGroup(ctx, &redis.XReadGroupArgs{Group: g, Consumer: c,\n"
+            '  Streams: []string{"orders", "refunds", ">", ">"}})\n'
+        )
+        rows = _extract(tmp_path, "w.go", src)
+        assert sorted(c.contract_id for c in rows) == ["topic::orders", "topic::refunds"]
+        assert {c.role for c in rows} == {"consumer"}
+
+    def test_go_constant_folds_into_a_stream_name(self, tmp_path: Path) -> None:
+        src = self._GO + 'const Orders = "orders"\nrdb.XAdd(ctx, &redis.XAddArgs{Stream: Orders})\n'
+        assert _one(_extract(tmp_path, "pub.go", src), "provider").contract_id == "topic::orders"
+
+    def test_go_publish_needs_a_go_redis_import(self, tmp_path: Path) -> None:
+        assert _extract(tmp_path, "bus.go", 'bus.Publish(ctx, "orders", payload)\n') == []
+
+    def test_go_redis_under_its_former_import_path(self, tmp_path: Path) -> None:
+        src = 'import "github.com/go-redis/redis/v8"\nrdb.Publish(ctx, "orders", p)\n'
+        assert _one(_extract(tmp_path, "pub.go", src), "provider").contract_id == "topic::orders"
+
+    # -- Java -------------------------------------------------------------
+
+    def test_spring_convert_and_send(self, tmp_path: Path) -> None:
+        src = (
+            "import org.springframework.data.redis.core.StringRedisTemplate;\n"
+            'redisTemplate.convertAndSend("orders", payload);\n'
+            'stringRedisTemplate.convertAndSend("refunds", payload);\n'
+        )
+        rows = _extract(tmp_path, "Pub.java", src)
+        assert sorted((c.contract_id, c.meta["broker"]) for c in rows) == [
+            ("topic::orders", "redis"),
+            ("topic::refunds", "redis"),
+        ]
+
+    def test_convert_and_send_on_a_rabbit_template_is_not_redis(self, tmp_path: Path) -> None:
+        src = (
+            "import org.springframework.data.redis.core.RedisTemplate;\n"
+            'rabbitTemplate.convertAndSend("orders", payload);\n'
+        )
+        assert {c.meta["broker"] for c in _extract(tmp_path, "Pub.java", src)} == {"rabbitmq"}
+
+    def test_spring_listener_container_topics(self, tmp_path: Path) -> None:
+        src = self._SPRING + (
+            'container.addMessageListener(a, new ChannelTopic("orders"));\n'
+            'container.addMessageListener(a, new PatternTopic("audit.*"));\n'
+        )
+        assert self._rows(_extract(tmp_path, "Cfg.java", src)) == {
+            ("consumer", "topic::orders", "channel", ""),
+            ("consumer", "topic::audit.*", "channel", "glob"),
+        }
+
+    def test_a_channel_topic_with_no_listener_container_is_not_a_consumer(
+        self, tmp_path: Path
+    ) -> None:
+        src = (
+            "import org.springframework.data.redis.listener.ChannelTopic;\n"
+            'ChannelTopic topic = new ChannelTopic("orders");\n'
+        )
+        assert _extract(tmp_path, "Pub.java", src) == []
+
+    def test_lettuce_publish_and_subscribe(self, tmp_path: Path) -> None:
+        src = self._LETTUCE + (
+            'commands.publish("orders", msg);\npubsub.sync().subscribe("orders", "refunds");\n'
+        )
+        assert self._rows(_extract(tmp_path, "L.java", src)) == {
+            ("provider", "topic::orders", "channel", ""),
+            ("consumer", "topic::orders", "channel", ""),
+            ("consumer", "topic::refunds", "channel", ""),
+        }
+
+    def test_jedis_subscribe_skips_the_listener(self, tmp_path: Path) -> None:
+        src = self._JEDIS + (
+            'jedis.subscribe(listener, "orders", "refunds");\n'
+            'jedis.psubscribe(listener, "audit.*");\n'
+            'jedis.publish("orders", msg);\n'
+        )
+        assert self._rows(_extract(tmp_path, "J.java", src)) == {
+            ("provider", "topic::orders", "channel", ""),
+            ("consumer", "topic::orders", "channel", ""),
+            ("consumer", "topic::refunds", "channel", ""),
+            ("consumer", "topic::audit.*", "channel", "glob"),
+        }
+
+    def test_java_streams(self, tmp_path: Path) -> None:
+        src = self._LETTUCE + (
+            'commands.xadd("orders", body);\n'
+            'commands.xreadgroup(Consumer.from("g", "c"), StreamOffset.lastConsumed("refunds"));\n'
+        )
+        assert self._rows(_extract(tmp_path, "S.java", src)) == {
+            ("provider", "topic::orders", "stream", ""),
+            ("consumer", "topic::refunds", "stream", ""),
+        }
+
+    def test_jedis_xreadgroup_reads_the_stream_of_its_entry(self, tmp_path: Path) -> None:
+        src = self._JEDIS + (
+            'jedis.xreadGroup("g", "c", p, Map.entry("orders", StreamEntryID.XREADGROUP_UNDELIVERED_ENTRY));\n'
+            'Map.entry("not-a-stream", "x");\n'
+        )
+        assert [c.contract_id for c in _extract(tmp_path, "J.java", src)] == ["topic::orders"]
+
+    def test_spring_ops_for_stream(self, tmp_path: Path) -> None:
+        src = "import org.springframework.data.redis.core.StringRedisTemplate;\n" + (
+            'redisTemplate.opsForStream().add("orders", body);\n'
+            "redisTemplate.opsForStream().add(record);\n"
+        )
+        rows = _extract(tmp_path, "S.java", src)
+        assert self._rows(rows) == {("provider", "topic::orders", "stream", "")}
+
+    def test_java_calls_need_a_redis_client_import(self, tmp_path: Path) -> None:
+        src = 'bus.publish("orders", msg);\nbus.subscribe("orders");\nbus.xadd("orders", b);\n'
+        assert _extract(tmp_path, "Bus.java", src) == []
+
+    # -- .NET -------------------------------------------------------------
+
+    def test_stackexchange_pubsub(self, tmp_path: Path) -> None:
+        src = self._SE + (
+            "await sub.PublishAsync(\n"
+            '  new RedisChannel("orders", RedisChannel.PatternMode.Literal), msg);\n'
+            'sub.Publish(RedisChannel.Literal("refunds"), msg);\n'
+            'await sub.SubscribeAsync(RedisChannel.Pattern("audit.*"), h);\n'
+            'sub.Subscribe("plain", h);\n'
+        )
+        assert self._rows(_extract(tmp_path, "Svc.cs", src)) == {
+            ("provider", "topic::orders", "channel", ""),
+            ("provider", "topic::refunds", "channel", ""),
+            ("consumer", "topic::audit.*", "channel", "glob"),
+            ("consumer", "topic::plain", "channel", ""),
+        }
+
+    def test_stackexchange_streams(self, tmp_path: Path) -> None:
+        src = self._SE + (
+            'await db.StreamAddAsync("orders", "k", "v");\n'
+            'await db.StreamReadGroupAsync("refunds", "g", "c", ">");\n'
+            'db.StreamRead(new[] { new StreamPosition("audit", "0") });\n'
+        )
+        assert self._rows(_extract(tmp_path, "Svc.cs", src)) == {
+            ("provider", "topic::orders", "stream", ""),
+            ("consumer", "topic::refunds", "stream", ""),
+            ("consumer", "topic::audit", "stream", ""),
+        }
+
+    def test_a_dotnet_observable_is_not_a_channel(self, tmp_path: Path) -> None:
+        src = self._SE + "events.Subscribe(e => log(e));\n"
+        assert _extract(tmp_path, "Svc.cs", src) == []
+
+    def test_dotnet_calls_need_stackexchange_redis(self, tmp_path: Path) -> None:
+        assert _extract(tmp_path, "Svc.cs", 'bus.Publish("orders", m);\n') == []
+
+    # -- JS and Python streams -------------------------------------------
+
+    def test_xadd_in_js_and_python(self, tmp_path: Path) -> None:
+        js = _extract(
+            tmp_path, "p.ts", "import Redis from 'ioredis';\nr.xadd('orders', '*', 'k', 'v');\n"
+        )
+        py = _extract(tmp_path, "p.py", "import redis\nr.xadd('refunds', {'k': 'v'})\n")
+        assert {(c.role, c.contract_id, c.meta["kind"]) for c in js + py} == {
+            ("provider", "topic::orders", "stream"),
+            ("provider", "topic::refunds", "stream"),
+        }
+
+    def test_node_redis_xreadgroup_reads_the_key(self, tmp_path: Path) -> None:
+        src = "import { createClient } from 'redis';\nawait c.xReadGroup(g, n, { key: 'orders', id: '>' });\n"
+        c = _one(_extract(tmp_path, "w.ts", src), "consumer")
+        assert (c.contract_id, c.meta["kind"]) == ("topic::orders", "stream")
+
+    # -- ends meeting -----------------------------------------------------
+
+    def test_a_go_stream_producer_links_a_java_reader(self, tmp_path: Path) -> None:
+        from repowise.core.workspace.matching import match_contracts
+
+        go = _extract(
+            tmp_path / "go-svc",
+            "pub.go",
+            self._GO + 'rdb.XAdd(ctx, &redis.XAddArgs{Stream: "orders", Values: m})\n',
+            alias="go-svc",
+        )
+        java = _extract(
+            tmp_path / "java-worker",
+            "W.java",
+            self._LETTUCE + 'commands.xreadgroup(c, StreamOffset.lastConsumed("orders"));\n',
+            alias="java-worker",
+        )
+        links = match_contracts([*go, *java])
+        assert [(lk.provider_repo, lk.consumer_repo, lk.contract_id) for lk in links] == [
+            ("go-svc", "java-worker", "topic::orders")
+        ]
+
+    def test_a_dotnet_publisher_links_a_go_subscriber(self, tmp_path: Path) -> None:
+        from repowise.core.workspace.matching import match_contracts
+
+        cs = _extract(
+            tmp_path / "cs",
+            "Pub.cs",
+            self._SE + 'await sub.PublishAsync(RedisChannel.Literal("orders"), msg);\n',
+            alias="cs-svc",
+        )
+        go = _extract(
+            tmp_path / "go",
+            "sub.go",
+            self._GO + 'rdb.Subscribe(ctx, "orders")\n',
+            alias="go-svc",
+        )
+        links = match_contracts([*cs, *go])
+        assert [(lk.provider_repo, lk.consumer_repo) for lk in links] == [("cs-svc", "go-svc")]
+
+    def test_bullmq_keeps_its_own_kind(self, tmp_path: Path) -> None:
+        src = "import { Queue } from 'bullmq';\nconst q = new Queue('orders');\nawait q.add('job', {});\n"
+        assert {c.meta["broker"] for c in _extract(tmp_path, "q.ts", src)} <= {"bullmq"}
+
+
 class TestNestMicroservices:
     _IMPORT = "import { EventPattern, MessagePattern, ClientProxy } from '@nestjs/microservices';\n"
 
     def test_handlers(self, tmp_path: Path) -> None:
-        src = self._IMPORT + "@EventPattern('ticket.sold')\nf() {}\n@MessagePattern('sum')\ng() {}\n"
+        src = (
+            self._IMPORT + "@EventPattern('ticket.sold')\nf() {}\n@MessagePattern('sum')\ng() {}\n"
+        )
         rows = _extract(tmp_path, "c.ts", src)
         assert {(c.role, c.contract_id, c.meta["broker"]) for c in rows} == {
             ("consumer", "topic::ticket.sold", "nestjs"),
@@ -670,6 +1369,336 @@ class TestDapr:
 
     def test_a_broken_manifest_is_skipped(self, tmp_path: Path) -> None:
         assert _extract(tmp_path, "bad.yaml", "dapr.io: [unclosed\n  kind: Subscription") == []
+
+    _JAVA_IMPORT = "import io.dapr.Topic;\nimport io.dapr.client.DaprClient;\n"
+
+    def test_java_topic_annotation_is_a_consumer(self, tmp_path: Path) -> None:
+        src = (
+            self._JAVA_IMPORT
+            + '@Topic(name = "orders", pubsubName = "pubsub")\n'
+            + "public Mono<Void> handle(CloudEvent<String> e) { }\n"
+        )
+        c = _one(_extract(tmp_path, "Orders.java", src), "consumer")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_java_publish_event_on_a_dapr_client_is_a_provider(self, tmp_path: Path) -> None:
+        src = (
+            self._JAVA_IMPORT
+            + "private DaprClient client;\n"
+            + 'client.publishEvent("pubsub", "orders", evt).block();\n'
+        )
+        c = _one(_extract(tmp_path, "Pub.java", src), "provider")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_java_publish_event_on_another_receiver_is_not_read(self, tmp_path: Path) -> None:
+        src = self._JAVA_IMPORT + 'bus.publishEvent("pubsub", "orders", evt);\n'
+        assert _extract(tmp_path, "Other.java", src) == []
+
+    def test_java_topic_annotation_needs_the_dapr_import(self, tmp_path: Path) -> None:
+        src = '@Topic(name = "orders", pubsubName = "pubsub")\npublic void handle() { }\n'
+        assert _extract(tmp_path, "NoDapr.java", src) == []
+
+    _JS_IMPORT = "import { DaprClient, DaprServer } from '@dapr/dapr';\n"
+
+    def test_js_pubsub_publish_on_a_dapr_client_is_a_provider(self, tmp_path: Path) -> None:
+        src = (
+            self._JS_IMPORT
+            + "const client = new DaprClient({ daprHost });\n"
+            + "await client.pubsub.publish(PUBSUB, 'orders', data);\n"
+        )
+        c = _one(_extract(tmp_path, "pub.ts", src), "provider")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_js_pubsub_subscribe_on_a_dapr_server_is_a_consumer(self, tmp_path: Path) -> None:
+        src = (
+            self._JS_IMPORT
+            + "const server = new DaprServer({ serverHost });\n"
+            + "await server.pubsub.subscribe('pubsub', 'orders', async (e) => {});\n"
+        )
+        c = _one(_extract(tmp_path, "sub.ts", src), "consumer")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_js_pubsub_publish_on_another_receiver_is_not_read(self, tmp_path: Path) -> None:
+        src = self._JS_IMPORT + "await bus.pubsub.publish('pubsub', 'orders', data);\n"
+        assert _extract(tmp_path, "other.ts", src) == []
+
+    def test_js_pubsub_subscribe_on_another_receiver_is_not_read(self, tmp_path: Path) -> None:
+        src = self._JS_IMPORT + "await bus.pubsub.subscribe('pubsub', 'orders', h);\n"
+        assert _extract(tmp_path, "other_sub.ts", src) == []
+
+    def test_js_pubsub_needs_the_dapr_import(self, tmp_path: Path) -> None:
+        src = (
+            "const client = new DaprClient({});\n"
+            "await client.pubsub.publish('pubsub', 'orders', data);\n"
+        )
+        assert _extract(tmp_path, "nodapr.ts", src) == []
+
+    _PY_IMPORT = "from dapr.clients import DaprClient\nfrom dapr.ext.grpc import App\n"
+
+    def test_python_publish_event_is_a_provider(self, tmp_path: Path) -> None:
+        src = (
+            self._PY_IMPORT
+            + "with DaprClient() as client:\n"
+            + "    client.publish_event(pubsub_name='pubsub', topic_name='orders', data=d)\n"
+        )
+        c = _one(_extract(tmp_path, "pub.py", src), "provider")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_python_subscribe_decorator_is_a_consumer(self, tmp_path: Path) -> None:
+        src = (
+            self._PY_IMPORT
+            + "app = App()\n"
+            + "@app.subscribe(pubsub_name='pubsub', topic='orders')\n"
+            + "def handle(event):\n"
+            + "    pass\n"
+        )
+        c = _one(_extract(tmp_path, "sub.py", src), "consumer")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_python_subscribe_decorator_reads_a_positional_topic(self, tmp_path: Path) -> None:
+        src = (
+            self._PY_IMPORT
+            + "app = App()\n"
+            + "@app.subscribe('pubsub', 'orders')\n"
+            + "def handle(event):\n"
+            + "    pass\n"
+        )
+        c = _one(_extract(tmp_path, "pos_sub.py", src), "consumer")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_python_publish_event_needs_the_dapr_import(self, tmp_path: Path) -> None:
+        src = "client.publish_event(pubsub_name='pubsub', topic_name='orders', data=d)\n"
+        assert _extract(tmp_path, "nodapr.py", src) == []
+
+    def test_python_subscribe_decorator_needs_the_dapr_import(self, tmp_path: Path) -> None:
+        src = "@app.subscribe(pubsub_name='pubsub', topic='orders')\ndef handle(event):\n    pass\n"
+        assert _extract(tmp_path, "nodapr_sub.py", src) == []
+
+    def test_python_publish_event_reads_a_positional_topic(self, tmp_path: Path) -> None:
+        src = (
+            self._PY_IMPORT
+            + "with DaprClient() as client:\n"
+            + "    client.publish_event('pubsub', 'orders', d)\n"
+        )
+        c = _one(_extract(tmp_path, "pos.py", src), "provider")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_python_publish_event_is_read_with_only_the_grpc_import(self, tmp_path: Path) -> None:
+        src = (
+            "from dapr.ext.grpc import App\n"
+            "client.publish_event(pubsub_name='pubsub', topic_name='orders', data=d)\n"
+        )
+        c = _one(_extract(tmp_path, "grpc_only.py", src), "provider")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_python_subscribe_is_read_with_only_the_clients_import(self, tmp_path: Path) -> None:
+        src = (
+            "from dapr.clients import DaprClient\n"
+            "@app.subscribe(pubsub_name='pubsub', topic='orders')\n"
+            "def handle(event):\n"
+            "    pass\n"
+        )
+        c = _one(_extract(tmp_path, "clients_only.py", src), "consumer")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_python_fastapi_subscribe_decorator_is_a_consumer(self, tmp_path: Path) -> None:
+        src = (
+            "from dapr.ext.fastapi import DaprApp\n"
+            "dapr_app = DaprApp(app)\n"
+            "@dapr_app.subscribe(pubsub='pubsub', topic='orders')\n"
+            "def handle(event):\n"
+            "    pass\n"
+        )
+        c = _one(_extract(tmp_path, "fastapi_sub.py", src), "consumer")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_python_flask_dapr_subscribe_decorator_is_a_consumer(self, tmp_path: Path) -> None:
+        src = (
+            "from flask_dapr import DaprApp\n"
+            "dapr_app = DaprApp(app)\n"
+            "@dapr_app.subscribe(pubsub='pubsub', topic='orders')\n"
+            "def handle(event):\n"
+            "    pass\n"
+        )
+        c = _one(_extract(tmp_path, "flask_sub.py", src), "consumer")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_python_async_client_publish_event_is_a_provider(self, tmp_path: Path) -> None:
+        src = (
+            "from dapr.aio.clients import DaprClient\n"
+            "async with DaprClient() as client:\n"
+            "    await client.publish_event(pubsub_name='pubsub', topic_name='orders', data=d)\n"
+        )
+        c = _one(_extract(tmp_path, "async_pub.py", src), "provider")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_python_publish_event_definition_is_not_a_provider(self, tmp_path: Path) -> None:
+        src = (
+            self._PY_IMPORT
+            + "async def publish_event(self, pubsub_name, topic_name='orders', data=None):\n"
+            + "    pass\n"
+        )
+        assert not [c for c in _extract(tmp_path, "wrapper.py", src) if c.role == "provider"]
+
+    def test_python_publish_event_needs_a_dapr_import_not_a_lookalike(self, tmp_path: Path) -> None:
+        src = (
+            "from daprlib import publish_event\n"
+            "client.publish_event(pubsub_name='p', topic_name='orders', data=d)\n"
+        )
+        assert _extract(tmp_path, "daprlib.py", src) == []
+
+    _GO_IMPORT = (
+        "import (\n"
+        '  dapr "github.com/dapr/go-sdk/client"\n'
+        '  "github.com/dapr/go-sdk/service/common"\n'
+        ")\n"
+    )
+
+    def test_go_publish_event_is_a_provider(self, tmp_path: Path) -> None:
+        src = (
+            self._GO_IMPORT
+            + "client, err := dapr.NewClient()\n"
+            + 'err = client.PublishEvent(ctx, "pubsub", "orders", data)\n'
+        )
+        c = _one(_extract(tmp_path, "pub.go", src), "provider")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_go_subscription_is_a_consumer(self, tmp_path: Path) -> None:
+        src = (
+            self._GO_IMPORT
+            + "var sub = &common.Subscription{\n"
+            + '  PubsubName: "pubsub",\n'
+            + '  Topic:    "orders",\n'
+            + '  Route:    "/checkout",\n'
+            + "}\n"
+        )
+        c = _one(_extract(tmp_path, "sub.go", src), "consumer")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_go_publish_events_is_a_provider(self, tmp_path: Path) -> None:
+        src = (
+            self._GO_IMPORT
+            + "client, err := dapr.NewClient()\n"
+            + 'err = client.PublishEvents(ctx, "pubsub", "orders", events)\n'
+        )
+        c = _one(_extract(tmp_path, "pub_many.go", src), "provider")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_go_subscription_is_read_under_an_import_alias(self, tmp_path: Path) -> None:
+        src = (
+            "import (\n"
+            '  daprcommon "github.com/dapr/go-sdk/service/common"\n'
+            ")\n"
+            'var sub = &daprcommon.Subscription{PubsubName: "pubsub", Topic: "orders"}\n'
+        )
+        c = _one(_extract(tmp_path, "alias_sub.go", src), "consumer")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_go_subscription_needs_the_service_common_import(self, tmp_path: Path) -> None:
+        src = (
+            'import dapr "github.com/dapr/go-sdk/client"\n'
+            'var sub = &foo.Subscription{Topic: "orders"}\n'
+        )
+        assert not [c for c in _extract(tmp_path, "client_only.go", src) if c.role == "consumer"]
+
+    def test_go_publish_event_needs_the_dapr_import(self, tmp_path: Path) -> None:
+        src = 'err = client.PublishEvent(ctx, "pubsub", "orders", data)\n'
+        assert _extract(tmp_path, "nodapr.go", src) == []
+
+    def test_go_subscription_needs_the_dapr_import(self, tmp_path: Path) -> None:
+        src = 'var sub = &common.Subscription{\n  Topic: "orders",\n}\n'
+        assert _extract(tmp_path, "nodapr_sub.go", src) == []
+
+    def test_go_subscription_slice_reads_every_element(self, tmp_path: Path) -> None:
+        src = (
+            self._GO_IMPORT
+            + "var subs = []common.Subscription{\n"
+            + '  {PubsubName: "pubsub", Topic: "orders"},\n'
+            + '  {PubsubName: "pubsub", Topic: "refunds"},\n'
+            + "}\n"
+        )
+        rows = _extract(tmp_path, "subs.go", src)
+        assert sorted((c.role, c.contract_id, c.line) for c in rows) == [
+            ("consumer", "topic::orders", 6),
+            ("consumer", "topic::refunds", 7),
+        ]
+
+    def test_a_gcp_pubsub_subscription_is_not_a_dapr_one(self, tmp_path: Path) -> None:
+        src = (
+            self._GO_IMPORT
+            + "sub := &pubsubpb.Subscription{\n"
+            + '  Name:  "projects/p/subscriptions/s",\n'
+            + '  Topic: "projects/p/topics/t",\n'
+            + "}\n"
+        )
+        assert _extract(tmp_path, "gcp.go", src) == []
+
+    def test_a_local_struct_with_a_pubsubname_field_is_not_a_subscription(
+        self, tmp_path: Path
+    ) -> None:
+        src = (
+            self._GO_IMPORT
+            + 'cfg := Config{PubsubName: "pubsub", Topic: "orders"}\n'
+            + 'cfg2 := &myapp.Settings{PubsubName: "pubsub", Topic: "orders"}\n'
+        )
+        assert _extract(tmp_path, "config.go", src) == []
+
+    def test_go_subscription_is_bound_to_the_line_of_its_literal(self, tmp_path: Path) -> None:
+        src = (
+            self._GO_IMPORT
+            + "var sub = &common.Subscription{\n"
+            + '  PubsubName: "pubsub",\n'
+            + '  Topic:      "orders",\n'
+            + "}\n"
+        )
+        c = _one(_extract(tmp_path, "line.go", src), "consumer")
+        assert (c.contract_id, c.line) == ("topic::orders", 5)
+
+    def test_an_unresolved_go_subscription_topic_is_counted(self, tmp_path: Path) -> None:
+        (tmp_path / "env_sub.go").write_text(
+            self._GO_IMPORT
+            + 'var sub = &common.Subscription{PubsubName: "pubsub", Topic: os.Getenv("T")}\n',
+            encoding="utf-8",
+        )
+        stats: dict[str, int] = {}
+        assert TopicExtractor().extract(tmp_path, "svc", stats=stats) == []
+        assert stats == {"topic_names_unresolved": 1}
+
+    def test_js_dapr_subscribe_route_names_a_topic(self, tmp_path: Path) -> None:
+        src = (
+            "app.get('/dapr/subscribe', (req, res) => {\n"
+            "  res.json([{ pubsubname: 'pubsub', topic: 'orders', routes: { default: '/o' } }]);\n"
+            "});\n"
+        )
+        c = _one(_extract(tmp_path, "server.js", src), "consumer")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_python_dapr_subscribe_route_names_a_topic(self, tmp_path: Path) -> None:
+        src = (
+            "@app.route('/dapr/subscribe', methods=['GET'])\n"
+            "def subscribe():\n"
+            "    return jsonify([{'pubsubname': 'pubsub', 'topic': 'orders'}])\n"
+        )
+        c = _one(_extract(tmp_path, "server.py", src), "consumer")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_go_dapr_subscribe_route_names_a_topic(self, tmp_path: Path) -> None:
+        src = (
+            'router.HandleFunc("/dapr/subscribe", handler)\n'
+            "t := []subscription{\n"
+            '    {PubsubName: "pubsub", Topic: "orders"},\n'
+            "}\n"
+        )
+        c = _one(_extract(tmp_path, "server.go", src), "consumer")
+        assert (c.contract_id, c.meta["broker"]) == ("topic::orders", "dapr")
+
+    def test_a_subscription_object_needs_the_dapr_subscribe_route(self, tmp_path: Path) -> None:
+        src = "const s = { pubsubname: 'pubsub', topic: 'orders' };\n"
+        assert _extract(tmp_path, "nosub.js", src) == []
+
+    def test_an_object_without_pubsubname_is_not_a_subscription(self, tmp_path: Path) -> None:
+        src = "app.get('/dapr/subscribe', h);\nconst s = { topic: 'orders' };\n"
+        assert _extract(tmp_path, "nopubsub.js", src) == []
 
 
 class TestKafkaByReceiverType:
@@ -831,11 +1860,7 @@ class TestGoKafka:
         }
 
     def test_a_consume_without_a_topic_list_is_not_read(self, tmp_path: Path) -> None:
-        src = (
-            'import "github.com/IBM/sarama"\n'
-            "var g sarama.ConsumerGroup\n"
-            'db.Consume(ctx, "x")\n'
-        )
+        src = 'import "github.com/IBM/sarama"\nvar g sarama.ConsumerGroup\ndb.Consume(ctx, "x")\n'
         assert _extract(tmp_path, "main.go", src) == []
 
     def test_a_segmentio_message_is_not_a_publish(self, tmp_path: Path) -> None:
@@ -859,7 +1884,9 @@ _SB = "using Azure.Messaging.ServiceBus;\n"
 
 class TestAzureServiceBus:
     def test_a_sender_and_a_processor_meet_on_the_queue(self, tmp_path: Path) -> None:
-        sender = _SB + 'var sender = client.CreateSender("orders");\nawait sender.SendMessageAsync(m);\n'
+        sender = (
+            _SB + 'var sender = client.CreateSender("orders");\nawait sender.SendMessageAsync(m);\n'
+        )
         processor = (
             _SB
             + 'var processor = client.CreateProcessor("orders", new ServiceBusProcessorOptions());\n'
@@ -903,8 +1930,23 @@ class TestAzureServiceBus:
             ("consumer", "topic::orders", "topic", ContractOrigin.ROUTE_REGISTRATION),
         }
 
+    @pytest.mark.parametrize(
+        "args", ['"%OrdersQueue%"', '"%OrdersTopic%", "billing"', '"orders-%Env%"']
+    )
+    def test_a_trigger_naming_an_app_setting_is_counted_not_read(
+        self, tmp_path: Path, args: str
+    ) -> None:
+        src = f'public static void Run([ServiceBusTrigger({args}, Connection = "SB")] string m) {{ }}\n'
+        (tmp_path / "Run.cs").write_text(src, encoding="utf-8")
+        stats: dict[str, int] = {}
+        assert TopicExtractor().extract(tmp_path, "svc", stats=stats) == []
+        assert stats == {"topic_names_unresolved": 1}
+
     def test_a_commented_out_call_is_not_read(self, tmp_path: Path) -> None:
-        src = _SB + '// var sender = client.CreateSender("old-orders");\n/* client.CreateProcessor("x"); */\n'
+        src = (
+            _SB
+            + '// var sender = client.CreateSender("old-orders");\n/* client.CreateProcessor("x"); */\n'
+        )
         assert _extract(tmp_path, "Old.cs", src) == []
 
     def test_client_calls_need_the_library_import(self, tmp_path: Path) -> None:

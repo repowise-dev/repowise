@@ -12,6 +12,7 @@ from repowise.core.upgrade import (
     assess,
     mark_wiki_rebuilt,
     pending_wiki_rebuilds,
+    rebuild_depends_on_sharing,
     stamp,
 )
 from repowise.core.upgrade import manager as mgr
@@ -81,6 +82,39 @@ def test_full_index_satisfies_everything(with_rebuild: None) -> None:
     state = stamp(_store(2), package_version="0.60.0", full_index=True)
     assert state["store_format_version"] == 3
     assert pending_wiki_rebuilds(state) == ()
+
+
+@pytest.fixture
+def with_shared_store_rebuild(with_rebuild: None, monkeypatch: pytest.MonkeyPatch) -> Migration:
+    shared = Migration(
+        4, UpgradeTier.AUTO, "own pages", UpgradeActionKind.REBUILD_WIKI, shared_store_only=True
+    )
+    monkeypatch.setattr(reg, "MIGRATIONS", (*reg.MIGRATIONS, shared))
+    monkeypatch.setattr(mgr, "STORE_FORMAT_VERSION", 4)
+    return shared
+
+
+def test_a_shared_store_step_is_owed_only_where_repositories_share(
+    with_shared_store_rebuild: Migration,
+) -> None:
+    state = _store(3)
+    assert rebuild_depends_on_sharing(state)
+    assert pending_wiki_rebuilds(state, shared_store=True) == (with_shared_store_rebuild,)
+    assert pending_wiki_rebuilds(state, shared_store=False) == ()
+    assert assess(state, current_store_version=4, shared_store=True).rebuilds_wiki
+    assert not assess(state, current_store_version=4, shared_store=False).rebuilds_wiki
+    # An older step is owed either way, and one rebuild settles both.
+    assert pending_wiki_rebuilds(_store(2), shared_store=False) == (_REBUILD,)
+
+
+def test_a_persist_holds_the_shared_store_step_until_an_update_looked(
+    with_shared_store_rebuild: Migration,
+) -> None:
+    state = stamp(_store(3), package_version=None)
+    assert state["store_format_version"] == 3
+    mark_wiki_rebuilt(state)
+    assert not rebuild_depends_on_sharing(state)
+    assert stamp(state, package_version=None)["store_format_version"] == 4
 
 
 async def test_apply_auto_leaves_the_rebuild_to_the_update(with_rebuild: None) -> None:

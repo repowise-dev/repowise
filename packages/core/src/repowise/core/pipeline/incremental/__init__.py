@@ -45,6 +45,7 @@ from .commits import (
     persist_incremental_fix_events,
     reconcile_commit_experience,
     reconcile_commit_offsets,
+    reconcile_issue_fix_flags,
 )
 from .external_systems import (
     refresh_external_systems,
@@ -71,9 +72,12 @@ from .knowledge_graph import (
     refresh_knowledge_graph,
 )
 from .loaders import (
+    as_full_index_git_rows,
     load_stored_coverage_map,
+    load_stored_file_signals,
     load_stored_function_mod_p80,
     load_stored_git_meta,
+    load_stored_git_rows,
     load_stored_performance_callers,
 )
 from .persist_index import (
@@ -82,6 +86,7 @@ from .persist_index import (
 from .prune import (
     prune_deleted_files,
 )
+from .routes import refresh_routes, refresh_sites
 
 __all__ = [
     "DocDriftUpdate",
@@ -101,11 +106,14 @@ __all__ = [
     "_recompute_commit_experience",
     "_record_structural_episodes",
     "_refreshed_metric",
+    "as_full_index_git_rows",
     "build_filtered_changed_paths",
     "build_repo_graph",
     "load_stored_coverage_map",
+    "load_stored_file_signals",
     "load_stored_function_mod_p80",
     "load_stored_git_meta",
+    "load_stored_git_rows",
     "load_stored_performance_callers",
     "logger",
     "persist_incremental_commits",
@@ -116,8 +124,11 @@ __all__ = [
     "rebuild_graph_and_git",
     "reconcile_commit_experience",
     "reconcile_commit_offsets",
+    "reconcile_issue_fix_flags",
     "refresh_external_systems",
     "refresh_knowledge_graph",
+    "refresh_routes",
+    "refresh_sites",
     "refresh_unchanged_history",
     "run_doc_drift_partial",
     "run_partial_analysis",

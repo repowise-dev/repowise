@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import errno
+import hashlib
+import itertools
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -10,20 +15,112 @@ from pathlib import Path
 
 import pytest
 
+# Git's auto-maintenance runs detached after commands like ``git commit`` and
+# creates and removes ``.git/objects/maintenance.lock`` while a test may be
+# copying that ``.git`` with ``shutil.copytree``. Turn it off for every git
+# process the suite starts, appending to any GIT_CONFIG_* pairs already set.
+_count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+for _i, (_key, _value) in enumerate((("maintenance.auto", "false"), ("gc.auto", "0")), _count):
+    os.environ[f"GIT_CONFIG_KEY_{_i}"] = _key
+    os.environ[f"GIT_CONFIG_VALUE_{_i}"] = _value
+os.environ["GIT_CONFIG_COUNT"] = str(_count + 2)
+
+#: Seconds per test file from a CI run, written by scripts/shard_weights.py.
+SHARD_WEIGHTS = Path(__file__).with_name("shard_weights.json")
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--shard",
+        metavar="K/N",
+        help="Run only shard K of N (1-based). Whole test files go to one shard: "
+        "files in tests/shard_weights.json are packed by their recorded time, "
+        "the rest go by a hash of their path, so every run splits the same way.",
+    )
+
+
+def _shard(value: str) -> tuple[int, int]:
+    try:
+        k, n = (int(part) for part in value.split("/"))
+    except ValueError:
+        raise pytest.UsageError(f"--shard takes K/N, e.g. 1/2; got {value!r}") from None
+    if not 1 <= k <= n:
+        raise pytest.UsageError(f"--shard {value}: K must be between 1 and N")
+    return k, n
+
+
+def shard_buckets(files: set[str], n: int, weights: dict[str, float]) -> dict[str, int]:
+    """0-based shard per test file.
+
+    Weighted files are packed greedily, heaviest first, into the lightest
+    shard; ties break by path so every xdist worker agrees. A file with no
+    weight (new, or under the recorded floor) goes by an md5 of its path;
+    ``hash()`` is salted per process.
+    """
+    totals = [0.0] * n
+    out: dict[str, int] = {}
+    for path in sorted(files & weights.keys(), key=lambda p: (-weights[p], p)):
+        out[path] = totals.index(min(totals))
+        totals[out[path]] += weights[path]
+    for path in files - out.keys():
+        out[path] = int(hashlib.md5(path.encode(), usedforsecurity=False).hexdigest(), 16) % n
+    return out
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    value = config.getoption("--shard")
+    if not value:
+        return
+    k, n = _shard(value)
+    rel = {item: item.path.relative_to(config.rootpath).as_posix() for item in items}
+    weights = json.loads(SHARD_WEIGHTS.read_text(encoding="utf-8")) if SHARD_WEIGHTS.exists() else {}
+    buckets = shard_buckets(set(rel.values()), n, weights)
+    keep = [item for item in items if buckets[rel[item]] == k - 1]
+    if len(keep) < len(items):
+        config.hook.pytest_deselected(items=[item for item in items if buckets[rel[item]] != k - 1])
+        items[:] = keep
+
+
+@pytest.fixture(scope="session")
+def new_temp_dir(tmp_path_factory: pytest.TempPathFactory):
+    """Makes a new empty directory in the run's temp root, named *prefix* plus a number.
+
+    ``tmp_path_factory.mktemp`` lists the whole temp root to find the next
+    number, so its cost grows with every test already run: about 100 ms a test
+    by the end of a CI shard. A counter needs no listing, and no path is ever
+    used twice, so a cache keyed on a path cannot carry over between tests.
+    """
+    root = tmp_path_factory.getbasetemp()
+    numbers = itertools.count()
+
+    def make(prefix: str) -> Path:
+        path = root / f"{prefix}-{next(numbers)}"
+        path.mkdir(mode=0o700)
+        return path
+
+    return make
+
+
+@pytest.fixture
+def tmp_path(request: pytest.FixtureRequest, new_temp_dir) -> Path:
+    """pytest's ``tmp_path``, numbered by a counter (see :func:`new_temp_dir`)."""
+    return new_temp_dir(re.sub(r"\W", "_", request.node.name)[:30])
+
 
 @pytest.fixture(autouse=True)
-def _ceiling_workspace_walk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Keep the workspace walk inside each test's tmp_path.
+def _ceiling_workspace_walk(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    """Keep the workspace walk inside the run's temp root.
 
     ``find_workspace_root`` walks up to the filesystem root, so a tmp_path
     that sits below a directory holding ``.repowise-workspace.yaml`` (say
     ``~/work/.tmp``) makes unit tests find the developer's real workspace
-    instead of none. Ceiling the walk at tmp_path: the directory itself is
-    still checked, so workspaces a test creates inside it keep working.
+    instead of none. Ceiling the walk at the root of every tmp_path, which no
+    test writes to. Asking for tmp_path itself would make a directory for each
+    test, most of which never use one.
     """
     from repowise.core.workspace.config import WORKSPACE_CEILING_ENV_VAR
 
-    monkeypatch.setenv(WORKSPACE_CEILING_ENV_VAR, str(tmp_path))
+    monkeypatch.setenv(WORKSPACE_CEILING_ENV_VAR, str(tmp_path_factory.getbasetemp()))
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -96,6 +193,46 @@ def _no_real_editor_setup():
     mp.undo()
 
 
+@pytest.fixture(autouse=True)
+def _no_declared_claude_plugin(monkeypatch):
+    """The developer's plugin declaration never reaches a test.
+
+    With it set, registration writes nothing and every test expecting a write fails.
+    """
+    monkeypatch.delenv("REPOWISE_CLAUDE_PLUGIN_INSTALLED", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _not_run_from_a_worktree(monkeypatch):
+    """Registration tests read the same whether pytest runs from a worktree's venv or not."""
+    from repowise.cli.editor_integrations import claude_config
+
+    monkeypatch.setattr(claude_config, "running_from_worktree", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def _no_local_ollama_probe(monkeypatch):
+    """No test reaches an Ollama on this machine: the probe answers "not running".
+
+    Provider checks connect to localhost:11434, so a test would pass or fail by
+    whether the developer has Ollama up. Tests about a running server patch it to True.
+    """
+    from repowise.cli.ui import provider_selection
+
+    monkeypatch.setattr(provider_selection, "endpoint_answers", lambda _url: False)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_claude_config_dir():
+    """A developer's CLAUDE_CONFIG_DIR must not send a faked HOME's Claude writes elsewhere."""
+    from _pytest.monkeypatch import MonkeyPatch
+
+    mp = MonkeyPatch()
+    mp.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    yield
+    mp.undo()
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _no_background_commit_health():
     """Keep updates and inits under test from leaving detached scanner processes behind."""
@@ -103,6 +240,7 @@ def _no_background_commit_health():
 
     mp = MonkeyPatch()
     mp.setenv("REPOWISE_COMMIT_HEALTH_BACKGROUND", "0")
+    mp.setenv("REPOWISE_CHANGE_SUMMARIES_BACKGROUND", "0")
     yield
     mp.undo()
 
@@ -154,6 +292,12 @@ def _isolate_tokens_file(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pyte
     """Keep a developer's ``~/.repowise/tokens.yaml`` from turning server auth on."""
     missing = tmp_path_factory.getbasetemp() / "no-tokens.yaml"
     monkeypatch.setenv("REPOWISE_TOKENS_FILE", str(missing))
+
+
+@pytest.fixture(autouse=True)
+def _strict_graph_build(monkeypatch: pytest.MonkeyPatch):
+    """A resolver bug fails the test instead of being skipped per file."""
+    monkeypatch.setenv("REPOWISE_STRICT_GRAPH", "1")
 
 
 _REAL_HOME = Path.home()
@@ -305,3 +449,31 @@ def dry_violation_shown(monkeypatch: pytest.MonkeyPatch) -> None:
     from repowise.core.analysis import finding_registry
 
     monkeypatch.delitem(finding_registry.REGISTRY, "dry_violation")
+
+
+@pytest.fixture
+def deny_listing(monkeypatch: pytest.MonkeyPatch):
+    """``deny(path, error)`` makes listing *path* raise *error*; ``deny(path, None)`` allows it again.
+
+    ``os.walk`` sees the same failure on every system, where a real permission
+    change needs a non-root POSIX user or a Windows ACL.
+    """
+    denied: dict[str, type[OSError]] = {}
+    real = os.scandir
+
+    def scandir(path="."):
+        error = None if isinstance(path, int) else denied.get(os.path.normcase(os.path.abspath(path)))
+        if error is not None:
+            code = {PermissionError: errno.EACCES, FileNotFoundError: errno.ENOENT}[error]
+            raise error(code, os.strerror(code), os.fspath(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    def deny(path: Path, error: type[OSError] | None = PermissionError) -> None:
+        key = os.path.normcase(os.path.abspath(path.resolve()))
+        denied.pop(key, None)
+        if error is not None:
+            denied[key] = error
+
+    return deny

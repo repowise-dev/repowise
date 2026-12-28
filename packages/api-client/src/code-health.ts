@@ -28,7 +28,7 @@ import type {
   HealthCounts,
   RelatedWorkResponse,
 } from "@repowise-dev/types/health";
-import type { FixFirstQueue, FixItem, FixScope } from "@repowise-dev/types/fix-first";
+import type { FixFirstQueue, FixItem, FixPart, FixScope } from "@repowise-dev/types/fix-first";
 import type { AgentPromptFlavor, AgentPromptResponse } from "@repowise-dev/types/agent-prompts";
 import type { Paginated } from "@repowise-dev/types";
 import { apiGet, apiPatch, apiPost } from "./client";
@@ -135,6 +135,7 @@ export async function getPerformanceOpportunities(
       confidence: opts.confidence,
       actionability: opts.actionability,
       proof: opts.proof,
+      static_cost: opts.static_cost,
       role: opts.role,
       queue: opts.queue || undefined,
       area: opts.area,
@@ -302,11 +303,12 @@ export async function getChurnComplexity(
  */
 export async function getFixFirst(
   repoId: string,
-  opts: { limit?: number; scope?: FixScope } = {},
+  opts: { limit?: number; scope?: FixScope; part?: FixPart } = {},
 ): Promise<FixFirstQueue> {
   return apiGet<FixFirstQueue>(`/api/repos/${repoId}/health/fix-first`, {
     limit: opts.limit,
     scope: opts.scope,
+    part: opts.part,
   });
 }
 

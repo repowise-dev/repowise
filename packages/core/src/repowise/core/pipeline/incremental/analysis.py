@@ -37,6 +37,16 @@ def _performance_only_config(config: dict | None, performance_only: set[str]) ->
     return out
 
 
+def _aged_rows(
+    paths: Iterable[str],
+    stored_git_meta: dict[str, dict],
+    git_decay_map: dict[str, dict] | None,
+) -> dict[str, dict]:
+    """The stored git rows of *paths* under this run's time-dependent fields."""
+    aged = git_decay_map or {}
+    return {path: {**stored_git_meta.get(path, {}), **aged.get(path, {})} for path in paths}
+
+
 def run_partial_analysis(
     repo_path: Any,
     graph_builder: Any,
@@ -46,12 +56,16 @@ def run_partial_analysis(
     *,
     source_map: dict[str, bytes] | None = None,
     stored_git_meta: dict[str, dict] | None = None,
+    git_decay_map: dict[str, dict] | None = None,
     stored_performance_callers: set[str] | None = None,
     repo_function_mod_p80: int | None = None,
+    stored_file_signals: dict[str, Any] | None = None,
     coverage_map: dict[str, dict] | None = None,
     log: LogFn | None = None,
     timings: PhaseTimings | None = None,
     dead_code: bool = True,
+    health: bool = True,
+    base_ref: str | None = None,
 ) -> tuple[Any, Any]:
     """Run partial code-health + repo-wide dead-code analysis.
 
@@ -65,7 +79,7 @@ def run_partial_analysis(
     indexed rows, which on an incremental update means the changed files and
     nothing else; every other file would otherwise be scored against an empty
     dict and land on the ``commit_count_90d == 0`` rung of the confidence
-    ladder at 0.7 / ``safe_to_delete=True``. It is supplied whole to dead-code
+    ladder at 0.7. It is supplied whole to dead-code
     and to performance ranking, but deliberately not merged into health's
     general ``git_meta_map``: widening that aggregate would silently move
     nonperformance scores (the same reason idle-decay rows stay out of it).
@@ -81,16 +95,26 @@ def run_partial_analysis(
     repo instead of this run's changed-files subset (issue #1484). ``None``
     makes the analyzer fall back to deriving it from the walked files.
 
-    ``None`` means the store could not be read, which is different from an
+    *stored_file_signals* is what the index says of each file's test and clones
+    (:mod:`~repowise.core.analysis.health.neighbours`). An unchanged file whose
+    answer this run's changes moved gets the markers reading it again, with
+    *git_decay_map*, this run's time-dependent fields of the idle files, over
+    *stored_git_meta* as its history. ``None`` keeps every stored answer.
+
+    ``None`` git metadata means the store could not be read, which is different from an
     empty mapping and narrows what the resulting report is allowed to
     overwrite. See ``load_stored_git_meta``.
+
+    *git_decay_map* holds this run's time-dependent fields of the idle files. They
+    are stored after this pass, so dead code reads them over *stored_git_meta*.
 
     ``timings`` records the two analyses as ``analysis.health`` and
     ``analysis.dead_code``. Their costs move independently with the edit, so
     they are never folded into one row.
 
     ``dead_code=False`` skips the dead-code pass and returns ``None`` for it,
-    which keeps the stored findings.
+    which keeps the stored findings. ``health=False`` skips the health pass
+    the same way, for a caller that re-scores every file afterwards.
     """
     log = log or _noop_log
 
@@ -99,99 +123,147 @@ def run_partial_analysis(
     # The full file-list is needed because duplication is cross-file —
     # but only files in ``changed_paths`` produce new findings/metrics.
     partial_health_report = None
-    if timings is not None:
-        timings.start("analysis.health")
-    try:
-        # Performance is interprocedural. Recompute one bounded bidirectional
-        # execution closure so a changed caller can still see an unchanged sink
-        # and an unchanged caller can react to a changed sink. The index is
-        # built once; this is a multi-source walk, not one walk per finding.
-        from repowise.core.analysis.communities import file_community_labels
-        from repowise.core.analysis.execution_graph import ExecutionGraphIndex
-        from repowise.core.analysis.health import HealthAnalyzer
-        from repowise.core.analysis.health.config import HealthConfig
-        from repowise.core.analysis.health.scope import scores_language
-
-        _health_changed = {
-            fd.path for fd in file_diffs if fd.status in ("added", "modified", "renamed")
-        }
-        parsed_paths = {pf.file_info.path for pf in parsed_files}
-        execution_index = ExecutionGraphIndex(graph_builder.graph())
-        _performance_changed = execution_index.affected_files(_health_changed) & parsed_paths
-        if stored_performance_callers is not None:
-            historical_callers = stored_performance_callers & parsed_paths
-            _performance_changed |= (
-                execution_index.affected_files(historical_callers) & parsed_paths
-            )
-        _health_scope = _health_changed | _performance_changed
-        _health_analyzer = HealthAnalyzer(
-            graph_builder.graph(),
-            git_meta_map=git_meta_map,
-            parsed_files=parsed_files,
-            community_label_map=file_community_labels(graph_builder),
-            duplication_cache_dir=Path(repo_path) / ".repowise",
-            repo_root=repo_path,
-            coverage_map=coverage_map,
-        )
-        if _health_scope:
-            _hcfg = HealthConfig.load(repo_path)
-            _analyzer_config = (
-                _hcfg.to_analyzer_config([pf.file_info.path for pf in parsed_files])
-                if _hcfg.has_overrides()
-                else None
-            )
-            _analyzer_config = _performance_only_config(
-                _analyzer_config, _performance_changed - _health_changed
-            )
-            partial_health_report = _health_analyzer.analyze(
-                _analyzer_config,
-                changed_files=_health_scope,
-                repo_function_mod_p80=repo_function_mod_p80,
-                timings=timings,
-                # Clone pairs are read only for code; a prose-only change splices nothing.
-                duplication_files={
-                    pf.file_info.path
-                    for pf in parsed_files
-                    if pf.file_info.path in _health_changed
-                    and scores_language(pf.file_info.language)
-                },
-            )
-            # The closure exists only to refresh interprocedural performance.
-            # Preserve the historical changed-file scope for every other
-            # dimension, metric, blame row, and refactoring detector.
-            partial_health_report.authoritative_paths = set(_health_changed)
-            partial_health_report.performance_authoritative_paths = set(_performance_changed)
-            partial_health_report.metrics = [
-                metric
-                for metric in partial_health_report.metrics
-                if metric.file_path in _health_changed
-            ]
-            partial_health_report.findings = [
-                finding
-                for finding in partial_health_report.findings
-                if finding.file_path in _health_changed or finding.dimension == "performance"
-            ]
-            partial_health_report.refactoring_suggestions = [
-                suggestion
-                for suggestion in partial_health_report.refactoring_suggestions
-                if suggestion.file_path in _health_changed
-                or suggestion.refactoring_type == "performance_fix"
-            ]
-            partial_health_report.function_blame_rows = [
-                row
-                for row in partial_health_report.function_blame_rows
-                if row.get("file_path") in _health_changed
-            ]
-            log(
-                f"Health analysis (partial): [cyan]{len(_health_changed)} changed[/cyan], "
-                f"[cyan]{len(_performance_changed)} performance-affected[/cyan], "
-                f"[yellow]{len(partial_health_report.findings)} findings[/yellow]"
-            )
-    except Exception as exc:
-        log(f"[yellow]Health analysis skipped: {exc}[/yellow]")
-    finally:
+    if health:
         if timings is not None:
-            timings.stop("analysis.health")
+            timings.start("analysis.health")
+        try:
+            # Performance is interprocedural. Recompute one bounded bidirectional
+            # execution closure so a changed caller can still see an unchanged sink
+            # and an unchanged caller can react to a changed sink. The index is
+            # built once; this is a multi-source walk, not one walk per finding.
+            from repowise.core.analysis.communities import file_community_labels
+            from repowise.core.analysis.execution_graph import ExecutionGraphIndex
+            from repowise.core.analysis.health import HealthAnalyzer
+            from repowise.core.analysis.health.config import HealthConfig
+            from repowise.core.analysis.health.neighbours import StoredSignals
+            from repowise.core.analysis.health.scope import scores_language
+
+            _health_changed = {
+                fd.path for fd in file_diffs if fd.status in ("added", "modified", "renamed")
+            }
+            parsed_paths = {pf.file_info.path for pf in parsed_files}
+            execution_index = ExecutionGraphIndex(graph_builder.graph())
+            _performance_changed = execution_index.affected_files(_health_changed) & parsed_paths
+            if stored_performance_callers is not None:
+                historical_callers = stored_performance_callers & parsed_paths
+                _performance_changed |= (
+                    execution_index.affected_files(historical_callers) & parsed_paths
+                )
+            # A loop owner the closure re-scores keeps a cross-function finding
+            # only if the pass walks the sink its calls reach, and the closure
+            # walks back to an owner without following the owner's other calls.
+            # So the walk also covers every file the owners reach within the
+            # cross-function depth (one hop to the loop callee, three to the
+            # sink). Those files are read for their sinks, not re-scored.
+            _sink_files = (
+                execution_index.affected_files(
+                    _performance_changed, forward_depth=4, reverse_depth=0
+                )
+                & parsed_paths
+            ) - _performance_changed
+            _health_scope = _health_changed | _performance_changed | _sink_files
+            _health_analyzer = HealthAnalyzer(
+                graph_builder.graph(),
+                git_meta_map=git_meta_map,
+                parsed_files=parsed_files,
+                community_label_map=file_community_labels(graph_builder),
+                duplication_cache_dir=Path(repo_path) / ".repowise",
+                repo_root=repo_path,
+                coverage_map=coverage_map,
+            )
+            if _health_scope:
+                _analyzer_config = HealthConfig.analyzer_config(
+                    repo_path, [pf.file_info.path for pf in parsed_files]
+                )
+                _stored = None
+                # Without the stored git rows no file would read as a hotspot.
+                if stored_file_signals is not None and stored_git_meta is not None:
+                    _idle = {
+                        path: signals
+                        for path, signals in stored_file_signals.items()
+                        if path not in _health_changed
+                    }
+                    _stored = StoredSignals(
+                        files=_idle,
+                        git_meta=_aged_rows(_idle, stored_git_meta, git_decay_map),
+                        co_change_known=bool(git_decay_map),
+                        config=_analyzer_config,
+                    )
+                _analyzer_config = _performance_only_config(
+                    _analyzer_config, (_performance_changed | _sink_files) - _health_changed
+                )
+                partial_health_report = _health_analyzer.analyze(
+                    _analyzer_config,
+                    changed_files=_health_scope,
+                    repo_function_mod_p80=repo_function_mod_p80,
+                    timings=timings,
+                    # Clone pairs are read only for code; a prose-only change splices nothing.
+                    duplication_files={
+                        pf.file_info.path
+                        for pf in parsed_files
+                        if pf.file_info.path in _health_changed
+                        and scores_language(pf.file_info.language)
+                    },
+                    stored=_stored,
+                )
+                # The closure exists only to refresh interprocedural performance.
+                # Preserve the historical changed-file scope for every other
+                # dimension, metric, blame row, and refactoring detector.
+                partial_health_report.authoritative_paths = set(_health_changed)
+                partial_health_report.performance_authoritative_paths = set(_performance_changed)
+                partial_health_report.base_commit = base_ref
+                partial_health_report.renamed_paths = {
+                    fd.old_path: fd.path for fd in file_diffs if fd.status == "renamed" and fd.old_path
+                }
+                partial_health_report.deleted_paths = {
+                    fd.path for fd in file_diffs if fd.status == "deleted"
+                }
+                partial_health_report.metrics = [
+                    metric
+                    for metric in partial_health_report.metrics
+                    if metric.file_path in _health_changed
+                ]
+                partial_health_report.findings = [
+                    finding
+                    for finding in partial_health_report.findings
+                    if finding.file_path in _health_changed
+                    or (
+                        finding.dimension == "performance"
+                        and finding.file_path in _performance_changed
+                    )
+                ]
+                partial_health_report.refactoring_suggestions = [
+                    suggestion
+                    for suggestion in partial_health_report.refactoring_suggestions
+                    if suggestion.file_path in _health_changed
+                    or suggestion.refactoring_type == "performance_fix"
+                ]
+                partial_health_report.function_blame_rows = [
+                    row
+                    for row in partial_health_report.function_blame_rows
+                    if row.get("file_path") in _health_changed
+                ]
+                # The writer replaces facts only for the re-scored files, so a
+                # sink file's rows would land on top of its stored ones.
+                if partial_health_report.function_facts is not None:
+                    from repowise.core.ingestion.symbol_identity import file_of_symbol
+
+                    _rescored = _health_changed | _performance_changed
+                    partial_health_report.function_facts = [
+                        row
+                        for row in partial_health_report.function_facts
+                        if file_of_symbol(row["symbol_id"]) in _rescored
+                    ]
+                log(
+                    f"Health analysis (partial): [cyan]{len(_health_changed)} changed[/cyan], "
+                    f"[cyan]{len(_performance_changed)} performance-affected[/cyan], "
+                    f"[yellow]{len(partial_health_report.findings)} findings[/yellow]"
+                )
+        except Exception as exc:
+            log(f"[yellow]Health analysis skipped: {exc}[/yellow]")
+        finally:
+            if timings is not None:
+                timings.stop("analysis.health")
 
     # Run dead-code analysis up front so both branches can persist its
     # results. Previously this sat below the ``if index_only``
@@ -211,7 +283,11 @@ def run_partial_analysis(
         # This run's freshly indexed rows win over the stored ones for the
         # files they cover; the stored rows carry every other file, which is
         # what init's analyzer had and this path did not.
-        _dead_code_git_meta = {**(stored_git_meta or {}), **git_meta_map}
+        _dead_code_git_meta = dict(stored_git_meta or {})
+        for _path, _row in (git_decay_map or {}).items():
+            if _path in _dead_code_git_meta:
+                _dead_code_git_meta[_path] = {**_dead_code_git_meta[_path], **_row}
+        _dead_code_git_meta.update(git_meta_map)
         # Files the walk dropped (size, no language spec, generated). This
         # report is persisted repo-wide (see below), so without them an update
         # would re-derive the verdicts init had clamped and write them back
@@ -228,6 +304,7 @@ def run_partial_analysis(
                 _traversal_stats.unindexed_source_files() if _traversal_stats is not None else []
             ),
             dotnet_index=getattr(graph_builder, "dotnet_index", None),
+            build_units=getattr(graph_builder, "build_units", None),
         )
         # Repo-wide, and persisted repo-wide. The detectors were always
         # repo-wide — the update path just discarded everything outside the
@@ -338,6 +415,7 @@ def run_doc_drift_partial(
                 tracked_paths=tracked_paths,
                 repo_root=root,
                 symbols=_drift_symbol_options(graph_builder, root, update or DocDriftUpdate()),
+                cache_dir=root / ".repowise" if root is not None else None,
             ).analyze()
             report.authoritative_paths = report.documents
             if report.total_findings:

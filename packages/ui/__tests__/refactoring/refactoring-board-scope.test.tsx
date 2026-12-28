@@ -104,6 +104,21 @@ describe("RefactoringBoard scope", () => {
       screen.getByText("None of these is worth doing first. 3 more are in the full inventory."),
     ).toBeTruthy();
   });
+
+  it("says one more is in the full inventory, not one more are", () => {
+    render(
+      <RefactoringBoard
+        opportunities={[]}
+        showLede={false}
+        summary={null}
+        serverState={{ ...state, total: 0, hidden: { total: 1, by_reason: { below_min_worth: 1 } } }}
+        onServerStateChange={() => {}}
+      />,
+    );
+    expect(
+      screen.getByText("None of these is worth doing first. 1 more is in the full inventory."),
+    ).toBeTruthy();
+  });
 });
 
 describe("RefactoringBoard without a host scope", () => {

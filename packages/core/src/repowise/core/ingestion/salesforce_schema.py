@@ -8,7 +8,6 @@ tokens. A reference binds one canonical copy; a name with no definition binds no
 
 from __future__ import annotations
 
-import json
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
@@ -19,7 +18,10 @@ from xml.parsers import expat
 
 import yaml
 
+from repowise.core.config_text import load_json, load_yaml
+
 from .models import FileInfo, ParsedFile, SchemaReference, Symbol
+from .symbol_identity import make_symbol_id
 
 if TYPE_CHECKING:  # read paths import this module and must not load networkx
     import networkx as nx
@@ -99,7 +101,7 @@ def _object_symbol(path: str, name: str, root: _Element) -> Symbol:
     label = root.first("label")
     signature = f'SObject {name} "{label}"' if label else f"SObject {name}"
     return Symbol(
-        id=f"{path}::{name}",
+        id=make_symbol_id(path, name),
         name=name,
         qualified_name=name,
         kind="class",
@@ -152,7 +154,7 @@ def parse_object_metadata(file_info: FileInfo, source: bytes) -> ParsedFile:
         # objects/<Obj>/fields/<F>.field-meta.xml; any other layout names no object.
         obj = pure.parent.parent.name if pure.parent.name == "fields" else None
         obj = _strip_namespace_tokens(obj) if obj else None
-        sym, refs = _field_symbol(f"{path}::{name}", obj, name, root, None)
+        sym, refs = _field_symbol(make_symbol_id(path, name), obj, name, root, None)
         symbols.append(sym)
     elif root.tag == "CustomObject":
         suffix = _OBJECT_META if lowered.endswith(_OBJECT_META) else ".object"
@@ -164,7 +166,7 @@ def parse_object_metadata(file_info: FileInfo, source: bytes) -> ParsedFile:
             if not name:
                 continue
             name = _strip_namespace_tokens(name)
-            sym, field_refs = _field_symbol(f"{path}::{obj}::{name}", obj, name, el, obj)
+            sym, field_refs = _field_symbol(make_symbol_id(path, obj, name), obj, name, el, obj)
             symbols.append(sym)
             refs.extend(field_refs)
     return ParsedFile(
@@ -225,7 +227,8 @@ def _read_project(repo_path: Path | None) -> _Project:
     namespaces: set[str] = set()
     if repo_path is not None:
         try:
-            data = json.loads((repo_path / "sfdx-project.json").read_text(encoding="utf-8"))
+            path = repo_path / "sfdx-project.json"
+            data = load_json(path.read_text(encoding="utf-8"), path)
             entries = [e for e in data.get("packageDirectories") or [] if isinstance(e, dict)]
             # The default package directory ranks first, the rest in listed order.
             for entry in sorted(entries, key=lambda e: e.get("default") is not True):
@@ -238,11 +241,12 @@ def _read_project(repo_path: Path | None) -> _Project:
         except (OSError, ValueError, AttributeError):
             pass
         try:
-            config = yaml.safe_load((repo_path / "cumulusci.yml").read_text(encoding="utf-8"))
+            path = repo_path / "cumulusci.yml"
+            config = load_yaml(path.read_text(encoding="utf-8"), path)
             namespace = config["project"]["package"]["namespace"]
             if namespace:
                 namespaces.add(str(namespace))
-        except (OSError, yaml.YAMLError, KeyError, TypeError):
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, KeyError, TypeError):
             pass
     return _Project(tuple(dirs), frozenset(f"{ns.lower()}__" for ns in namespaces))
 

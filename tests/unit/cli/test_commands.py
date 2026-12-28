@@ -2,38 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
 
 from repowise.cli import __version__
-from repowise.cli.commands.generate_cmd.command import _write_state
 from repowise.cli.main import cli
 
 
 @pytest.fixture
 def runner():
     return CliRunner()
-
-
-def test_generate_state_preserves_sync_commit_when_head_is_unavailable():
-    state = {"last_sync_commit": "known-good-commit"}
-    outcome = SimpleNamespace(total_pages=1, remaining_template_pages=0)
-    provider = SimpleNamespace(provider_name="mock", model_name="mock")
-
-    with (
-        patch(
-            "repowise.cli.commands.generate_cmd.command.get_head_commit",
-            return_value=None,
-        ),
-        patch("repowise.cli.commands.generate_cmd.command.save_state"),
-    ):
-        _write_state(Path("/tmp/not-a-git-repository"), state, provider, outcome)
-
-    assert state["last_sync_commit"] == "known-good-commit"
 
 
 # ---------------------------------------------------------------------------
@@ -157,6 +138,7 @@ class TestErrorCases:
         the test below covers.
         """
         self._clear_provider_env_impl(monkeypatch)
+        (tmp_path / "app.py").write_text("def main():\n    return 1\n", encoding="utf-8")
         result = runner.invoke(cli, ["init", str(tmp_path)])
         assert result.exit_code == 0, result.output
         assert "No model configured" in result.output
@@ -183,6 +165,7 @@ class TestErrorCases:
         """
         self._clear_provider_env_impl(monkeypatch)
         monkeypatch.setenv("REPOWISE_PROVIDER", "")
+        (tmp_path / "app.py").write_text("def main():\n    return 1\n", encoding="utf-8")
         result = runner.invoke(cli, ["init", str(tmp_path)])
         assert result.exit_code == 0, result.output
         assert "Unknown provider" not in result.output
@@ -254,7 +237,6 @@ class TestInitYesFlag:
 
     def test_yes_skips_offer_hook_install(self):
         """offer_hook_install returns immediately when yes=True, never calling click.confirm."""
-        from pathlib import Path
         from unittest.mock import patch
 
         from repowise.cli.commands.init_cmd._interactive import offer_hook_install
@@ -272,7 +254,6 @@ class TestInitYesFlag:
 
     def test_yes_skips_offer_distill_rewrite_hook_when_flag_is_none(self):
         """offer_distill_rewrite_hook skips any prompt when yes=True and flag=None."""
-        from pathlib import Path
         from unittest.mock import patch
 
         from repowise.cli.commands.init_cmd._interactive import offer_distill_rewrite_hook
@@ -342,6 +323,7 @@ class TestInitYesFlag:
                 return_value=fake_scan,
             ),
             patch("sys.stdin.isatty", return_value=True),
+            patch("repowise.cli._stdio._windows_console", return_value=True),
             patch(
                 "repowise.cli.commands.init_cmd._plan.run_plan_screen",
                 side_effect=lambda *_a, **_kw: mode_select_called.append(True),
@@ -409,16 +391,116 @@ class TestRescoreFailureFingerprint:
             assert json.loads(state_file.read_text()).get("config_fingerprint") != "NEWFP"
 
 
-def test_config_generation_embedding_warning_is_fatal():
-    from repowise.cli.commands.update_cmd.command import _generation_warning_handler
+def _config_page(page_id: str):
+    from types import SimpleNamespace
 
-    degraded: list[str] = []
-    callback = _generation_warning_handler(degraded, require_embedding_success=True)
+    return SimpleNamespace(
+        page_id=page_id,
+        title=page_id,
+        page_type="file_page",
+        target_path=f"{page_id}.py",
+        summary="",
+        content="body",
+        metadata={},
+        digest=None,
+    )
 
-    with pytest.raises(RuntimeError, match="page embedding failed"):
-        callback("Embedding failed for 2 page(s)")
 
-    assert degraded == ["Embedding failed for 2 page(s)"]
+class _FailingStore:
+    async def embed_batch(self, items):
+        raise ConnectionError("embedder unreachable")
+
+
+def test_config_embed_failure_is_counted_not_raised():
+    """A config-driven re-embed that fails reports a count; the run carries on.
+
+    Raising here kept the sync pointer behind, so a broken embedder failed
+    every later update before anything was saved.
+    """
+    from repowise.cli.commands.update_cmd.command import _embed_config_pages
+
+    pages = [_config_page("a"), _config_page("b")]
+
+    outcome = _embed_config_pages(_FailingStore(), pages)
+
+    assert (len(outcome.failed), outcome.error_type) == (2, "ConnectionError")
+
+
+def test_config_vector_store_routes_failed_embeds_to_the_embed_failed_exit(monkeypatch):
+    from types import SimpleNamespace
+
+    from repowise.cli.commands.update_cmd import command
+
+    monkeypatch.setattr(command, "_build_update_vector_store", lambda *a, **k: _FailingStore())
+    monkeypatch.setattr(command, "_vector_refresh_required", lambda run: True)
+    run = SimpleNamespace(
+        index_lost=False,
+        config=SimpleNamespace(traversal_changed=False, generation_changed=True),
+        repo_path=None,
+        cfg={},
+        degraded=[],
+    )
+    pages = SimpleNamespace(
+        docs_deferred=False,
+        pages=[_config_page("a"), _config_page("b")],
+        render_stats={"embed_failed_pages": 1},
+    )
+
+    command._config_vector_store(run, pages)
+
+    # Not summed with the render step's count: both cover the same pages.
+    assert pages.render_stats["embed_failed_pages"] == 2
+    assert pages.render_stats["embed_error_type"] == "ConnectionError"
+    # Not degraded, which a config rebuild would turn into an abort.
+    assert run.degraded == []
+
+
+def test_config_run_defers_structure_page_embeds_to_the_config_re_embed(monkeypatch):
+    """Structure pages rendered on a config run are embedded once, at persist.
+
+    Embedding them at render time put a failed embed into ``degraded``, which a
+    config run turns into an abort before anything is saved.
+    """
+    from types import SimpleNamespace
+
+    from repowise.cli.commands.update_cmd import command, deterministic
+
+    calls: dict[str, bool] = {}
+    kg_data = {"layers": []}
+
+    def _pages(**kwargs):
+        calls["pages"] = kwargs.get("embed_during_generation", True)
+        # The stored file still holds the graph of the run before.
+        assert kwargs["kg_data"] is kg_data
+        return []
+
+    def _page_ids(**kwargs):
+        calls["page_ids"] = kwargs.get("embed_during_generation", True)
+        assert kwargs["kg_data"] is kg_data
+        return []
+
+    monkeypatch.setattr(deterministic, "regenerate_deterministic_pages", _pages)
+    monkeypatch.setattr(deterministic, "regenerate_deterministic_page_ids", _page_ids)
+    monkeypatch.setattr(command, "structure_ids_to_render", lambda run, prior: {"scc:1"})
+    run = SimpleNamespace(
+        config=SimpleNamespace(generation_changed=True),
+        **{
+            name: None
+            for name in ["repo_path", "parsed_files", "source_map", "graph_builder", "repo_structure", "render_git_meta", "git_decay_map", "cfg", "degraded", "dead_code_report"]
+        },
+        kg_data=kg_data,
+        affected=SimpleNamespace(regenerate=[]),
+    )
+
+    command._render_template_page_set(
+        SimpleNamespace(concurrency=1),
+        run,
+        SimpleNamespace(render_stats={}),
+        {},
+        full_scope=False,
+    )
+
+    assert calls == {"pages": False, "page_ids": False}
 
 
 class TestBuildRepoGraph:
@@ -435,10 +517,10 @@ class TestBuildRepoGraph:
 
         real_parse = ASTParser.parse_file
 
-        def _maybe_raise(self, fi, source):
+        def _maybe_raise(self, fi, source, *facts):
             if fi.path.endswith("bad.py"):
                 raise ValueError("boom")
-            return real_parse(self, fi, source)
+            return real_parse(self, fi, source, *facts)
 
         monkeypatch.setattr(ASTParser, "parse_file", _maybe_raise)
         # The patch above cannot reach a spawned parse worker, so run the
@@ -479,8 +561,8 @@ class TestBuildRepoGraph:
         (tmp_path / "good.py").write_text("x = 1\n", encoding="utf-8")
 
         monkeypatch.setattr(
-            "repowise.core.generation.editor_files.tech_stack.detect_tech_stack",
-            lambda _p: [],
+            "repowise.core.ingestion.tech_stack.detect_tech_stack",
+            lambda _p, _units=None: [],
         )
 
         calls: list = []
@@ -497,19 +579,41 @@ class TestBuildRepoGraph:
         assert calls, "framework-edge step must run in the shared rebuild path"
 
 
-def test_required_vector_refresh_rejects_incompatible_existing_store(
+def test_a_required_vector_refresh_without_an_embedder_leaves_the_store_alone(
     tmp_path, monkeypatch
 ):
-    import repowise.cli.providers as providers
     from repowise.cli.commands.update_cmd.incremental import _build_update_vector_store
+    from repowise.core.persistence.vector_store import NumpyVectorStore
 
-    (tmp_path / ".repowise" / "lancedb").mkdir(parents=True)
-    monkeypatch.setattr(providers, "build_embedder", lambda *_args, **_kwargs: object())
-    monkeypatch.setattr(providers, "resolve_embedder", lambda *_args, **_kwargs: "mock")
-    monkeypatch.setattr(providers, "build_vector_store", lambda *_args, **_kwargs: None)
+    store = NumpyVectorStore(tmp_path / ".repowise" / "vectors", embedder=object())
+    asyncio.run(store.upsert_vectors([("page", [1.0] * 16, {"title": "Page"})]))
+    monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
+    before = {p.name: p.read_bytes() for p in (tmp_path / ".repowise" / "vectors").iterdir()}
     degraded: list[str] = []
 
-    with pytest.raises(RuntimeError, match="cannot safely refresh"):
-        _build_update_vector_store(tmp_path, {"embedder": "mock"}, degraded, required=True)
+    built = _build_update_vector_store(tmp_path, {"embedder": "mock"}, degraded, required=True)
 
-    assert degraded and "cannot safely refresh" in degraded[0]
+    assert (built, degraded) == (None, [])
+    after = {p.name: p.read_bytes() for p in (tmp_path / ".repowise" / "vectors").iterdir()}
+    assert after == before
+
+
+def test_delete_empties_the_repositorys_vector_stores(tmp_path):
+    """Every vector left after the repository's rows are gone is an orphan."""
+    from repowise.cli.commands.delete_cmd import _remove_vector_stores
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+
+    store = NumpyVectorStore(tmp_path / ".repowise" / "vectors", embedder=object())
+    asyncio.run(store.upsert_vectors([("page", [1.0] * 8, {"title": "Page"})]))
+    asyncio.run(store.list_page_ids())  # a reader loaded it: it holds no file open
+    (tmp_path / ".repowise" / "lancedb" / "wiki_pages.lance").mkdir(parents=True)
+    (tmp_path / ".repowise" / "wiki.db").write_bytes(b"")
+
+    asyncio.run(_remove_vector_stores(str(tmp_path)))
+
+    # Emptied under the writer lock, with a manifest left so a LanceDB store
+    # an older process still holds open never reads as needing a reindex.
+    assert asyncio.run(store.list_page_ids()) == set()
+    assert (tmp_path / ".repowise" / "vectors" / "manifest.json").is_file()
+    assert not (tmp_path / ".repowise" / "lancedb").exists()
+    assert (tmp_path / ".repowise" / "wiki.db").exists()

@@ -9,6 +9,8 @@ The engine owns the safety guarantees the filters rely on:
 
 - **fallback-to-raw**: any filter exception, storage failure, or
   non-improvement returns the original output untouched;
+- **only its own lines**: a filter renders the lines it claims
+  (``OutputFilter.own_runs``); every other line is printed as it is;
 - **reversibility**: the full raw output is persisted before a marker is
   emitted, so ``repowise expand <ref>`` always round-trips;
 - **net-positive only**: distilled text (marker included) must actually be
@@ -19,6 +21,7 @@ The engine owns the safety guarantees the filters rely on:
 from __future__ import annotations
 
 import contextlib
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,8 +29,9 @@ from pathlib import Path
 import structlog
 
 from repowise.core.distill.budget import estimate_tokens, savings_pct
+from repowise.core.distill.filters.base import OutputFilter, strip_ansi
 from repowise.core.distill.markers import render_marker
-from repowise.core.distill.router import select_filter
+from repowise.core.distill.router import runs_several_commands, select_filter
 from repowise.core.distill.store import OmissionStore
 
 __all__ = [
@@ -38,6 +42,9 @@ __all__ = [
 ]
 
 logger = structlog.get_logger(__name__)
+
+# Here the colours are the content: they mark which words changed.
+_COLOUR_IS_CONTENT_RE = re.compile(r"\s--(?:color-words|word-diff=color|color-moved)")
 
 #: Distillation must save at least this many tokens to be worth a marker.
 MIN_SAVED_TOKENS = 40
@@ -50,18 +57,14 @@ MIN_SAVED_TOKENS = 40
 #: Applied to every source here, which is the *smallest* known host cap and
 #: so an undersell for the others rather than an overclaim: a human at a real
 #: terminal has no cap at all, and Codex's own measured cap is 40,000
-#: characters. This path cannot do better, deliberately -- it records
-#: ``agent: "unknown"`` because knowing the rewrite hook's shell is not
-#: knowing which agent ran it, and the contract says an unknown field stays
-#: unknown rather than being filled with the likeliest answer. Choosing a cap
-#: per agent here would be exactly that guess.
+#: characters. A hook-sourced run knows its agent from the hook's
+#: ``--source`` label, but a direct ``repowise distill`` does not, so the one
+#: cap stays the smallest host's for every source.
 #:
-#: The transcript backfill *does* know the harness, having read that
-#: harness's own file, so it applies a per-agent cap
+#: The transcript backfill applies a per-agent cap
 #: (``savings/transcript.py:_HARNESS_OUTPUT_CAP_TOKENS``). The two therefore
 #: disagree by at most 2,500 tokens for one Codex result distilled live
-#: versus recovered from a transcript. Recorded rather than hidden; closing
-#: it needs an agent identity this path has decided not to invent.
+#: versus recovered from a transcript.
 HOST_OUTPUT_CAP_CHARS = 30_000
 
 
@@ -110,11 +113,13 @@ def _record_event(
     ``<root>/.repowise/omissions/omissions.db`` records nothing. An event
     attributed to the wrong repository is worse than one not recorded.
 
-    Attribution stays ``unknown``. The source distinguishes the CLI from the
-    rewrite hook's shell, which is not the same thing as knowing which agent ran
-    it, and the contract says an unknown field stays unknown rather than being
-    filled with the likeliest answer.
+    The agent comes from the rewrite hook's ``--source`` label, which names
+    the adapter that rewrote the command; a direct run names none and stays
+    ``unknown``. No subagent id reaches this path: the hook could only pass one
+    as a new ``repowise distill`` flag, which an older install on PATH would run
+    as the program (see ``cli.commands.distill_cmd``).
     """
+    from repowise.core.agents.identity import slug_for_hook_source
     from repowise.core.savings import recorder
     from repowise.core.savings.correlation import new_event_id, scoped_idempotency_key
     from repowise.core.savings.pricing import resolve_pricing_snapshot
@@ -125,13 +130,14 @@ def _record_event(
             return
         event_id = new_event_id()
         surface = "hook" if source.startswith("hook") else "distill"
+        agent = slug_for_hook_source(source)
         # A hook-sourced run is not a CLI command a human typed: the rewrite
         # hook turns the agent's own Bash call into `repowise distill`, so this
         # runs synchronously inside that tool call. Detecting the model scans
         # the local transcripts -- seconds, on a repository with no Codex
         # history -- so the hook reads the cache and never fills it, exactly as
         # the PostToolUse hook does. A direct `repowise distill` may scan.
-        pricing = resolve_pricing_snapshot(repo_root, allow_scan=surface != "hook")
+        pricing = resolve_pricing_snapshot(repo_root, allow_scan=surface != "hook", agent=agent)
         recorder.record_event_in(
             store,
             repo_root,
@@ -141,8 +147,8 @@ def _record_event(
                 "occurred_at": datetime.now(UTC),
                 # The rewrite hook tags its shell; everything else is the CLI.
                 "surface": surface,
-                "integration": "unknown",
-                "agent": "unknown",
+                "integration": agent,
+                "agent": agent,
                 "operation": filter_name,
                 "evidence_kind": "measured",
                 "estimator": "chars_per_token_floor_v1",
@@ -160,6 +166,30 @@ def _record_event(
         )
     except Exception:
         logger.debug("distill savings event failed", exc_info=True)
+
+
+def _render_own_lines(
+    chosen: OutputFilter, text: str, *, command: str, exit_code: int
+) -> str | None:
+    """*text* with the lines *chosen* claims rendered; None when nothing got smaller."""
+    lines = text.splitlines()
+    out: list[str] = []
+    shown = 0
+    alone = not runs_several_commands(command)
+    for start, end in chosen.own_runs(lines, command=command, alone=alone):
+        if end - start < chosen.min_lines:
+            continue
+        run = "\n".join(lines[start:end])
+        try:
+            kept = chosen.distill(run, command=command, exit_code=exit_code)
+        except Exception:
+            logger.debug("distill filter failed; falling back to raw", filter=chosen.name)
+            continue
+        if len(kept) >= len(run):
+            continue
+        out.extend([*lines[shown:start], kept])
+        shown = end
+    return "\n".join([*out, *lines[shown:]]) if shown else None
 
 
 def distill_output(
@@ -194,20 +224,23 @@ def distill_output(
     )
 
     try:
-        chosen = select_filter(command, output, disabled=disabled_filters)
+        # Filters read plain text; the store keeps the colours for `expand`.
+        text = output if _COLOUR_IS_CONTENT_RE.search(command) else strip_ansi(output)
+        chosen = select_filter(command, text, disabled=disabled_filters)
     except Exception:
         logger.debug("distill filter selection failed", exc_info=True)
         return raw
     if chosen is None:
         return raw
-    if len(output.splitlines()) < chosen.min_lines:
-        return raw
-
     try:
-        kept = chosen.distill(output, command=command, exit_code=exit_code)
+        kept = _render_own_lines(chosen, text, command=command, exit_code=exit_code)
     except Exception:
-        logger.debug("distill filter failed; falling back to raw", filter=chosen.name)
+        logger.debug("distill rendering failed; falling back to raw", filter=chosen.name)
         return raw
+    if kept is None:
+        if len(text) == len(output):
+            return raw
+        kept = text  # every line, only without its colours
 
     kept_tokens = estimate_tokens(kept)
     omitted_lines = max(0, len(output.splitlines()) - len(kept.splitlines()))

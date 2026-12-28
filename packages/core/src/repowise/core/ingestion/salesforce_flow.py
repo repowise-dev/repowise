@@ -17,7 +17,10 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
+from repowise.core.config_text import load_xml
+
 from .models import FileInfo, ParsedFile, SchemaReference, Symbol
+from .symbol_identity import make_symbol_id
 
 # A legacy metadata API flow carries its version number: ``Foo-3.flow``.
 _LEGACY_VERSION_RE = re.compile(r"-\d+$")
@@ -111,10 +114,10 @@ def _stage_step_flows(stage: ET.Element) -> list[str]:
     ]
 
 
-def read_flow(source: bytes) -> FlowRefs | None:
+def read_flow(source: bytes, path: str) -> FlowRefs | None:
     """The names *source* reaches, or None when it is not a well-formed ``<Flow>``."""
     try:
-        root = ET.fromstring(source)
+        root = load_xml(source, path)
     except ET.ParseError:
         return None
     if _local(root.tag) != "Flow":
@@ -139,7 +142,7 @@ def _signature(name: str, refs: FlowRefs) -> str:
 
 def parse_flow_file(file_info: FileInfo, source: bytes) -> ParsedFile:
     """One function-kind symbol for the flow, named by its API name."""
-    refs = read_flow(source)
+    refs = read_flow(source, file_info.path)
     if refs is None:
         return ParsedFile(
             file_info=file_info,
@@ -152,7 +155,7 @@ def parse_flow_file(file_info: FileInfo, source: bytes) -> ParsedFile:
     name = flow_api_name(file_info.path)
     line_count = source.count(b"\n") + 1
     symbol = Symbol(
-        id=f"{file_info.path}::{name}",
+        id=make_symbol_id(file_info.path, name),
         name=name,
         qualified_name=name,
         kind="function",

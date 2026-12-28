@@ -14,6 +14,7 @@ Design rules:
   shipped CLI always talks to ``https://api.repowise.dev``.
 * **Fail-silent.** The OSS CLI must work fully offline, so every method
   swallows network/parse errors and returns a sentinel instead of raising.
+  With ``REPOWISE_OFFLINE`` set no method opens a connection at all.
 * **One auth seam.** :meth:`PlatformClient._auth_headers` is the one place the
   ``repowise login`` bearer token gets attached, so every platform call is
   authenticated uniformly (and stays anonymous when signed out).
@@ -21,7 +22,10 @@ Design rules:
 
 from __future__ import annotations
 
+import sys
 from typing import Any
+
+from repowise.core.platform.offline import is_offline, require_online
 
 #: Production base URL for the hosted platform. Intentionally not configurable
 #: from the OSS package (see module docstring).
@@ -39,6 +43,27 @@ def _user_agent() -> str:
         return f"repowise-cli/{__version__}"
     except Exception:
         return "repowise-cli"
+
+
+_offline_noted = False
+
+
+def _httpx() -> Any:
+    """``httpx``, or ``OfflineError`` when ``REPOWISE_OFFLINE`` is set.
+
+    Every verb calls this inside its ``try``, so offline each one returns its
+    usual no-answer sentinel without opening a connection. The first refusal
+    in a process says why on stderr, so a command that needed repowise.dev
+    does not read as a network fault.
+    """
+    global _offline_noted
+    if is_offline() and not _offline_noted:
+        _offline_noted = True
+        print("REPOWISE_OFFLINE is set, so repowise.dev was not contacted.", file=sys.stderr)
+    require_online("repowise.dev")
+    import httpx
+
+    return httpx
 
 
 class PlatformClient:
@@ -106,7 +131,7 @@ class PlatformClient:
         request never got an answer. Never raises."""
         url = f"{self.base_url}/{path.lstrip('/')}"
         try:
-            import httpx
+            httpx = _httpx()
 
             resp = httpx.post(
                 url,
@@ -133,13 +158,61 @@ class PlatformClient:
         status and body come back instead of a bool. A body that is not a
         JSON object reads as ``{}``; no answer at all is ``(0, {})``.
         """
+        return self.send_json("POST", path, payload, timeout=timeout)
+
+    def send_json(
+        self,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """Send *payload* as JSON with *method* and return ``(status_code, parsed_body)``.
+
+        :meth:`post_json` for any verb (``PATCH`` a setting, ``POST`` an
+        action with no body). Same contract: never raises, ``(0, {})`` when
+        nothing answered.
+        """
         url = f"{self.base_url}/{path.lstrip('/')}"
         try:
-            import httpx
+            httpx = _httpx()
 
-            resp = httpx.post(
+            resp = httpx.request(
+                method,
                 url,
                 json=payload,
+                headers=self._headers(),
+                timeout=timeout or self.timeout,
+            )
+        except Exception:
+            return 0, {}
+        try:
+            body = resp.json()
+        except Exception:
+            body = {}
+        return resp.status_code, body if isinstance(body, dict) else {}
+
+    def get_json(
+        self,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        timeout: float | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        """GET ``path`` and return ``(status_code, parsed_body)``, like :meth:`post_json`.
+
+        For reads whose refusal the caller acts on (a repo not published yet, a
+        route an older server lacks), where :meth:`get` would fold it into the
+        same ``None`` as offline. No answer at all is ``(0, {})``.
+        """
+        url = f"{self.base_url}/{path.lstrip('/')}"
+        try:
+            httpx = _httpx()
+
+            resp = httpx.get(
+                url,
+                params=params,
                 headers=self._headers(),
                 timeout=timeout or self.timeout,
             )
@@ -169,7 +242,7 @@ class PlatformClient:
         """
         url = f"{self.base_url}/{path.lstrip('/')}"
         try:
-            import httpx
+            httpx = _httpx()
 
             resp = httpx.post(
                 url,
@@ -195,7 +268,7 @@ class PlatformClient:
         """DELETE ``path``. Returns success, never raises."""
         url = f"{self.base_url}/{path.lstrip('/')}"
         try:
-            import httpx
+            httpx = _httpx()
 
             resp = httpx.delete(
                 url,
@@ -218,7 +291,7 @@ class PlatformClient:
         """GET ``path`` and return parsed JSON, or ``None`` on any failure."""
         url = f"{self.base_url}/{path.lstrip('/')}"
         try:
-            import httpx
+            httpx = _httpx()
 
             resp = httpx.get(
                 url,

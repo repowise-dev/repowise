@@ -7,15 +7,20 @@ and vector store so a single query covers the whole workspace. Pass
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy.exc import SQLAlchemyError
 
 from repowise.core.persistence.search import SearchResult
 from repowise.core.providers.embedding import store_has_semantic_vectors
 from repowise.server.deps import (
     get_fts,
     get_vector_store,
+    reachable_repo_ids,
     verify_api_key,
 )
 from repowise.server.schemas import SearchResultResponse
@@ -37,6 +42,7 @@ def _to_response(r) -> SearchResultResponse:
         score=r.score,
         snippet=r.snippet,
         search_type=r.search_type,
+        repository_id=r.repository_id,
     )
 
 
@@ -62,18 +68,58 @@ async def search(
     Behavior matrix:
       - Single-repo mode: uses the primary FTS / vector store as before.
       - Workspace mode + ``repo_id``: scopes to that repo's FTS / vector
-        store; falls back to the primary if the repo isn't loaded yet.
+        store; a repo with no vector store is searched by full text.
       - Workspace mode without ``repo_id``: fans out across every loaded
         repo's index and merges results by score.
+      - A caller limited to some repos, without ``repo_id``: the same merge
+        over one ``repo_id`` search per repo it may reach.
     """
-    if search_type == "fulltext" or not store_has_semantic_vectors(vector_store):
-        results = await _fulltext(request, query, limit, repo_id=repo_id, primary_fts=fts)
+    if not repo_id and (reachable := await reachable_repo_ids(request)) is not None:
+        found: list[SearchResult] = []
+        failed: list[SQLAlchemyError] = []
+        for rid in reachable:
+            try:
+                found += await _search(request, query, search_type, limit, rid, fts, vector_store)
+            except SQLAlchemyError as exc:  # one broken store must not hide the others' results
+                logging.getLogger(__name__).warning("repo_search_failed: %s", rid, exc_info=True)
+                failed.append(exc)
+        if failed and len(failed) == len(reachable):
+            raise failed[0]
+        results = _best(found, limit)
     else:
-        results = await _semantic(request, query, limit, repo_id=repo_id, primary_vs=vector_store)
-        if results is None:
-            results = await _fulltext(request, query, limit, repo_id=repo_id, primary_fts=fts)
-
+        results = await _search(request, query, search_type, limit, repo_id, fts, vector_store)
     return [_to_response(r) for r in results]
+
+
+def _best(results: Iterable[SearchResult], limit: int) -> list[SearchResult]:
+    """The *limit* highest-scored of several stores' *results*."""
+    return sorted(results, key=lambda r: r.score, reverse=True)[:limit]
+
+
+async def _search(
+    request: Request, query: str, search_type: str, limit: int, repo_id, fts, vector_store
+) -> list[SearchResult]:
+    """Search *repo_id*, or every served repository when it is None.
+
+    Full text answers when it was asked for, and when there are no usable vectors.
+    """
+    if search_type != "fulltext" and store_has_semantic_vectors(vector_store):
+        from repowise.core.persistence.vector_store.numpy_store import (
+            VectorStoreUnreadableError,
+        )
+
+        try:
+            results = await _semantic(
+                request, query, limit, repo_id=repo_id, primary_vs=vector_store
+            )
+        except VectorStoreUnreadableError as exc:
+            # A store that cannot be read (or an old one that cannot be
+            # converted) leaves full-text search working, as in the MCP server.
+            logging.getLogger(__name__).warning("semantic_search_store_unreadable: %s", exc)
+            results = None
+        if results is not None:
+            return results
+    return await _fulltext(request, query, limit, repo_id=repo_id, primary_fts=fts)
 
 
 # ---------------------------------------------------------------------------
@@ -116,13 +162,17 @@ async def _fulltext(request: Request, query: str, limit: int, *, repo_id, primar
         except Exception:
             continue
         all_results.extend(per_repo)
-    all_results.sort(key=lambda r: r.score, reverse=True)
-    return all_results[:limit]
+    return _best(all_results, limit)
 
 
 # ---------------------------------------------------------------------------
 # Semantic fan-out
 # ---------------------------------------------------------------------------
+
+
+def _held_by(repository_id: str | None, results: list[SearchResult]) -> list[SearchResult]:
+    """*results* naming their repository. A vector store belongs to one and does not know it."""
+    return [replace(r, repository_id=repository_id) for r in results]
 
 
 async def _semantic(request: Request, query: str, limit: int, *, repo_id, primary_vs):
@@ -135,24 +185,26 @@ async def _semantic(request: Request, query: str, limit: int, *, repo_id, primar
         if repo_id.startswith("ws:"):
             return []
         vs = await resolve_repo_vector_store(request.app.state, repo_id)
-        target = primary_vs if vs is None else vs
         # None, not [], so the caller can serve this repo lexically. An empty
-        # list here would be indistinguishable from "nothing matched".
-        if not store_has_semantic_vectors(target):
+        # list here would be indistinguishable from "nothing matched". A repo
+        # with no store of its own is never answered from the primary's: those
+        # pages belong to another repo.
+        if vs is None or not store_has_semantic_vectors(vs):
             return None
-        return await target.search(query, limit=limit)
+        return _held_by(repo_id, await vs.search(query, limit=limit))
 
+    primary_id = getattr(request.app.state, "primary_vector_repo_id", None)
     if ws_config is None:
         # Single-repo mode. Startup resolves the primary store from the same
         # repo-local database used by `repowise serve`.
-        return await primary_vs.search(query, limit=limit)
+        return _held_by(primary_id, await primary_vs.search(query, limit=limit))
 
     # Fan-out: iterate over every workspace repo and try to load its
-    # persisted LanceDB store. Repos without one fall back to FTS so the
+    # persisted vector store. Repos without one fall back to FTS so the
     # user still gets some signal.
     ws_root = getattr(request.app.state, "workspace_root", None)
     if ws_root is None:
-        return await primary_vs.search(query, limit=limit)
+        return _held_by(primary_id, await primary_vs.search(query, limit=limit))
     ws_root_path = Path(ws_root)
 
     all_results = []
@@ -195,18 +247,19 @@ async def _semantic(request: Request, query: str, limit: int, *, repo_id, primar
                 per_repo = []
         # Fall back to FTS when no vector data is available — better
         # than silently returning nothing on workspaces that haven't
-        # built LanceDB indexes yet.
+        # built vector stores yet.
         if not per_repo and rid in workspace_fts:
             fts_inst = workspace_fts[rid]
             try:
                 per_repo = await fts_inst.search(query, limit=limit, repository_id=rid)
             except Exception:
                 per_repo = []
-        all_results.extend(per_repo)
+        all_results.extend(_held_by(rid, per_repo))
 
-    unique_results: dict[str, SearchResult] = {}
+    # The same page id in two repositories is two pages.
+    unique_results: dict[tuple[str | None, str], SearchResult] = {}
     for r in all_results:
-        if r.page_id not in unique_results or r.score > unique_results[r.page_id].score:
-            unique_results[r.page_id] = r
-    all_results = sorted(unique_results.values(), key=lambda r: r.score, reverse=True)
-    return all_results[:limit]
+        key = (r.repository_id, r.page_id)
+        if key not in unique_results or r.score > unique_results[key].score:
+            unique_results[key] = r
+    return _best(unique_results.values(), limit)

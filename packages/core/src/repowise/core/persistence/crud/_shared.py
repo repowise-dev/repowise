@@ -8,16 +8,38 @@ Private to the package.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections import Counter
+from collections.abc import Callable, Coroutine, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import cache
-from typing import Any
+from typing import Any, TypeVar
 
-from sqlalchemy import delete, insert, inspect, select
+from sqlalchemy import bindparam, delete, insert, inspect, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
+from repowise.core.persistence.batches import chunked
 from repowise.core.persistence.models import _new_uuid, _now_utc
+
+_T = TypeVar("_T")
+
+
+def run_sync(read: Callable[[], Coroutine[Any, Any, _T]]) -> _T:
+    """The result of *read*, for sync code that may itself run inside a loop.
+
+    ``asyncio.run`` refuses to nest, so such a caller gets a loop on a worker thread.
+    """
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(read())
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(lambda: asyncio.run(read())).result()
+
 
 _VALID_JOB_STATUSES = frozenset(
     {"pending", "running", "completed", "failed", "cancelled", "paused"}
@@ -60,18 +82,21 @@ class UpsertGate:
     table: the graph node / metric / membership snapshots rewrite every row
     every update, and on a steady-state update almost none of them moved.
     With a gate, :func:`_batch_upsert_keyed` reads the comparison columns as
-    plain tuples first (no ORM hydration), and hydrates + touches only the
-    rows that actually differ.
+    plain tuples first (no ORM hydration), and writes only the rows that
+    actually differ, as plain UPDATE statements of the moved columns where
+    enough rows share them (see :func:`_rewrite_gated_rows`).
 
     - *columns* are the comparison columns, keyed positionally; the key column
       is not one of them.
     - *item_values_fn* returns exactly the fields ``update_fn`` would write for
-      that item. A field it returns that is not in *columns* makes the item
-      unconditionally "changed": the gate can never suppress a write it cannot
-      prove is redundant, so a payload that grows a field degrades to the
-      ungated behaviour instead of silently dropping it.
+      that item, with the values it would write: a changed column is written from
+      it, without ``update_fn``. A field it returns that is not in *columns*
+      makes the item unconditionally "changed" and sends it through
+      ``update_fn``: the gate can never suppress a write it cannot prove is
+      redundant, so a payload that grows a field degrades to the ungated
+      behaviour instead of silently dropping it.
     - *float_columns* are compared with ``float_atol`` absolute tolerance. See
-      :func:`_gate_unchanged` for why that is not the same thing as sloppiness.
+      :func:`_moved_columns` for why that is not the same thing as sloppiness.
     - *prefetched* lets a caller that already scans the table for its own
       reasons hand the comparison data over, so the gate costs no extra read.
       Keys are the row keys; values are tuples ordered like *columns*. It must
@@ -81,6 +106,8 @@ class UpsertGate:
       the rows that change was about. Build it from a SELECT in the same call,
       after any write the caller makes to that table, and exclude any key the
       caller then deletes.
+    - *stamp* is written on every changed row and never compared, such as an
+      ``updated_at`` that ``update_fn`` sets: an unchanged row keeps its own.
     """
 
     key_column: Any
@@ -89,10 +116,13 @@ class UpsertGate:
     float_columns: frozenset[str] = field(default_factory=frozenset)
     float_atol: float = 0.0
     prefetched: dict[Any, tuple] | None = None
+    stamp: dict[str, Any] = field(default_factory=dict)
 
 
-def _gate_unchanged(gate: UpsertGate, index: dict[str, int], item: Any, stored: tuple) -> bool:
-    """True when writing *item* over *stored* would not move any column.
+def _moved_columns(
+    gate: UpsertGate, index: dict[str, int], values: dict[str, Any], stored: tuple
+) -> tuple[str, ...] | None:
+    """The names in *values* that differ from *stored*, ``None`` when one is not compared.
 
     Float columns compare with an absolute tolerance because the centrality
     kernels are not bit-stable across processes: PageRank sums in graph
@@ -105,24 +135,25 @@ def _gate_unchanged(gate: UpsertGate, index: dict[str, int], item: Any, stored: 
     *stored* value, never against the previous run's fresh value, so a real drift
     that creeps by less than the tolerance per run still crosses it once the
     total distance from the stored number exceeds ``float_atol`` — at which
-    point the row is written and the anchor resets. The stored value is
+    point the column is written and the anchor resets. The stored value is
     therefore never further than ``float_atol`` from the truth.
     """
-    for name, new in gate.item_values_fn(item).items():
+    moved: list[str] = []
+    for name, new in values.items():
         pos = index.get(name)
         if pos is None:
-            return False
+            return None
         old = stored[pos]
-        if old == new:
-            continue
-        if name in gate.float_columns and old is not None and new is not None:
-            try:
-                if abs(float(old) - float(new)) <= gate.float_atol:
-                    continue
-            except (TypeError, ValueError):
-                return False
+        if old != new and not (name in gate.float_columns and _within(old, new, gate.float_atol)):
+            moved.append(name)
+    return tuple(sorted(moved))
+
+
+def _within(old: Any, new: Any, atol: float) -> bool:
+    try:
+        return abs(float(old) - float(new)) <= atol
+    except (TypeError, ValueError):
         return False
-    return True
 
 
 async def _batch_upsert_keyed(
@@ -157,7 +188,7 @@ async def _batch_upsert_keyed(
     primary key included, exactly as they would be passed to ``model(...)``.
 
     *gate*, when given, skips items whose stored row already matches (see
-    :class:`UpsertGate`). Only the surviving items are hydrated as ORM rows.
+    :class:`UpsertGate`) and writes the changed ones without hydrating them.
     It is disabled for a batch with duplicate keys, where "already matches"
     would have to reason about the whole run of items sharing that key.
     """
@@ -184,18 +215,11 @@ async def _batch_upsert_keyed(
                 ).all()
                 stored = {row[0]: row[1:] for row in stored_rows}
             stored_count = len(stored)
-            surviving: list[Any] = []
-            gated_keys = []
-            for item, key in zip(materialized, keys, strict=True):
-                current = stored.get(key)
-                if current is None:
-                    surviving.append(item)  # new row — nothing to compare against
-                    continue
-                if _gate_unchanged(gate, index, item, current):
-                    continue
-                surviving.append(item)
-                gated_keys.append(key)
-            materialized = surviving
+            materialized, gated_keys, rewrites = _sort_gated_items(
+                gate, index, materialized, keys, stored
+            )
+            if rewrites:
+                await _rewrite_gated_rows(session, model, prefilter, gate, rewrites)
             if not materialized:
                 await session.flush()
                 return
@@ -260,16 +284,143 @@ async def _batch_upsert_keyed(
         await session.flush()
 
 
+# A changed row: its key, the columns that moved, every value it then holds.
+_Rewrite = tuple[Any, tuple[str, ...], dict[str, Any]]
+
+# Rows that must share a set of moved columns before it gets its own statement.
+_SHARED_SET_ROWS = 50
+
+
+def _sort_gated_items(
+    gate: UpsertGate,
+    index: dict[str, int],
+    items: list[Any],
+    keys: list[Any],
+    stored: dict[Any, tuple],
+) -> tuple[list[Any], list[Any], list[_Rewrite]]:
+    """Split items into those for the ORM path, their stored keys, and rewrites.
+
+    Unchanged items are dropped. A changed item whose fields the gate fully
+    compares is a rewrite; a new or partly comparable one stays.
+    """
+    surviving: list[Any] = []
+    gated_keys: list[Any] = []
+    rewrites: list[_Rewrite] = []
+    for item, key in zip(items, keys, strict=True):
+        current = stored.get(key)
+        if current is None:
+            surviving.append(item)  # new row — nothing to compare against
+            continue
+        values = gate.item_values_fn(item)
+        moved = _moved_columns(gate, index, values, current)
+        if moved is None:
+            surviving.append(item)
+            gated_keys.append(key)
+        elif moved:
+            # An unmoved float keeps its stored value, whichever statement writes the row.
+            kept = {name: current[index[name]] for name in values if name not in moved}
+            rewrites.append((key, moved, {**values, **kept, **gate.stamp}))
+    return surviving, gated_keys, rewrites
+
+
+async def _rewrite_gated_rows(
+    session: AsyncSession,
+    model: type[Any],
+    prefilter: tuple[Any, ...],
+    gate: UpsertGate,
+    rewrites: list[_Rewrite],
+) -> None:
+    """Write the rows the gate found changed as executemany UPDATEs.
+
+    A gate's ``item_values_fn`` is exactly what ``update_fn`` would set, so
+    these rows need no ORM object. Hydrating and flushing them one by one
+    issued an UPDATE per row with its own column set (the unit of work cannot
+    batch rows whose changed columns differ): ~0.4 ms each, 5-10 s on a
+    structural change that renumbers or renormalises most of a large graph.
+    Rows that moved the same columns set only those: SQLite rewrites every
+    index that holds a column the statement names, moved or not. A set of
+    columns few rows share is not worth its own statement, so those rows set
+    every field together.
+    """
+    # Pending ORM changes land first, so the statements below have the last word.
+    await session.flush()
+    table = model.__table__
+    mapper = inspect(model)
+    key_column = gate.key_column.property.columns[0]
+    groups: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    shared = Counter(moved for _, moved, _ in rewrites)
+    for key, moved, values in rewrites:
+        if shared[moved] >= _SHARED_SET_ROWS:
+            values = {name: values[name] for name in (*moved, *gate.stamp)}
+        params = {"_gate_key": key}
+        params.update({f"_gate_{name}": value for name, value in values.items()})
+        groups.setdefault(tuple(sorted(values)), []).append(params)
+    for names, params in groups.items():
+        stmt = (
+            update(table)
+            .where(*prefilter, key_column == bindparam("_gate_key"))
+            .values({mapper.attrs[name].columns[0]: bindparam(f"_gate_{name}") for name in names})
+        )
+        for start in range(0, len(params), _BATCH_SIZE):
+            await session.execute(stmt, params[start : start + _BATCH_SIZE])
+    now_stored = {key: values for key, _, values in rewrites}
+    await _refresh_held_rows(session, model, prefilter, gate, now_stored)
+
+
+async def _refresh_held_rows(
+    session: AsyncSession,
+    model: type[Any],
+    prefilter: tuple[Any, ...],
+    gate: UpsertGate,
+    written: dict[Any, dict[str, Any]],
+) -> None:
+    """Put the written values on rows the session already holds.
+
+    The statements bypass the identity map, and the ORM path this replaces
+    left held rows carrying the new values. Expiring them instead would make
+    the next attribute read a lazy load, which an async session cannot do.
+    Only rows the prefilter selects are touched: another repository may hold
+    the same key.
+    """
+    key_attr = gate.key_column.key
+    held: dict[tuple, Any] = {}
+    for obj in list(session.sync_session.identity_map.values()):
+        if not isinstance(obj, model):
+            continue
+        state = inspect(obj)
+        if state.dict.get(key_attr) in written and state.identity is not None:
+            held[state.identity] = obj
+    if not held:
+        return
+    mapper = inspect(model)
+    keys = list({inspect(obj).dict[key_attr] for obj in held.values()})
+    for start in range(0, len(keys), _GATE_LOAD_CHUNK):
+        rows = await session.execute(
+            select(*mapper.primary_key).where(
+                *prefilter, gate.key_column.in_(keys[start : start + _GATE_LOAD_CHUNK])
+            )
+        )
+        for row in rows:
+            obj = held.get(tuple(row))
+            if obj is None:
+                continue
+            for name, value in written[inspect(obj).dict[key_attr]].items():
+                set_committed_value(obj, name, value)
+
+
 @cache
 def _insert_columns(model: type[Any]) -> tuple[tuple[str, Any, bool], ...]:
-    """Per mapped column: attribute key, Python default, server-default-only flag."""
+    """Per mapped column: attribute key, Python default, and whether only the
+    database can fill it (a server default, or the key it counts up)."""
+    counted = model.__table__.autoincrement_column
     return tuple(
         (
             prop.key,
-            prop.columns[0].default,
-            prop.columns[0].default is None and prop.columns[0].server_default is not None,
+            column.default,
+            column.default is None and (column.server_default is not None or column is counted),
         )
         for prop in inspect(model).column_attrs
+        for column in prop.columns[:1]
     )
 
 
@@ -300,6 +451,19 @@ def _column_values(model: type[Any], values: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+async def _bulk_insert(session: AsyncSession, model: type[Any], rows: list[dict[str, Any]]) -> None:
+    """INSERT *rows*, one statement per batch, as a flush of the same values would store them.
+
+    Left to itself the ORM drops every None from its row, and the batch splits
+    into another statement wherever the next row has other Nones. A column only
+    the database has a default for still splits it, so a caller names its value.
+    """
+    stmt = insert(model).execution_options(render_nulls=True)
+    for start in range(0, len(rows), _BATCH_SIZE):
+        batch = [_column_values(model, row) for row in rows[start : start + _BATCH_SIZE]]
+        await session.execute(stmt, batch)
+
+
 async def _batch_delete_in(
     session: AsyncSession,
     model: Any,
@@ -312,15 +476,9 @@ async def _batch_delete_in(
 
     Returns how many were removed.
     """
-    items = list(values)
     removed = 0
-    for start in range(0, len(items), _BATCH_SIZE):
-        chunk = items[start : start + _BATCH_SIZE]
-        if not chunk:
-            continue
-        result = await session.execute(
-            delete(model).where(*prefilter, column.in_(chunk))
-        )
+    for chunk in chunked(list(dict.fromkeys(values))):
+        result = await session.execute(delete(model).where(*prefilter, column.in_(chunk)))
         removed += int(result.rowcount or 0)
     await session.flush()
     return removed

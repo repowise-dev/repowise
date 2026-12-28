@@ -47,6 +47,7 @@ from repowise.cli.ci import (
     repo_root,
     write_gate_summary,
 )
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import console, repo_index_session, run_async
 from repowise.cli.output import emit_json, format_option
 from repowise.core.analysis.health.coverage import PARSERS as COVERAGE_PARSERS
@@ -158,6 +159,7 @@ def coverage_check(
 
     Examples:
 
+    
         repowise coverage check origin/main...HEAD --report coverage/lcov.info --fail-under 80
         repowise coverage check --report coverage.out --format github
         repowise coverage check --report 'artifacts/**/lcov.info' --min-coverable-lines 5
@@ -196,7 +198,7 @@ def coverage_check(
         cannot_evaluate(fmt, exc.code, str(exc))
     _emit(pc, fmt)
     if pc.gate == "fail":
-        raise click.exceptions.Exit(EXIT_GATE_FAILED)
+        raise IntendedExit(EXIT_GATE_FAILED, "check_failed")
 
 
 def _evaluate(
@@ -607,6 +609,7 @@ def _emit(pc, fmt: str) -> None:
         emit_json(pc.to_dict())
     elif fmt == "markdown":
         click.echo(render_markdown(pc), nl=False)
+        write_gate_summary(gate_summary(pc))
     elif fmt == "github":
         for line in github_annotations(pc):
             click.echo(line)

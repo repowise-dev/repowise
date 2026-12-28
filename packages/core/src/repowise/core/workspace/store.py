@@ -109,6 +109,8 @@ def store_path(workspace_root: Path) -> Path:
 
 def repo_stamp(repo_path: Path) -> str:
     """What must move for a repo's rows to be re-read."""
+    from repowise.core.components.catalog import DERIVATION
+
     from .registry import repo_db_path
 
     try:
@@ -116,7 +118,8 @@ def repo_stamp(repo_path: Path) -> str:
         state = f"{st.st_mtime_ns}:{st.st_size}"
     except OSError:
         state = "-"
-    return f"{state}|{int(repo_db_path(repo_path).is_file())}"
+    # The derivation version re-reads component rows derived the older way.
+    return f"{state}|{int(repo_db_path(repo_path).is_file())}|{DERIVATION}"
 
 
 @dataclass
@@ -184,9 +187,16 @@ class WorkspaceStore:
         self._conn.close()
 
     def stamps(self) -> dict[str, tuple[str, str]]:
-        """``alias -> (path, stamp)`` for every repo the store holds."""
-        rows = self._conn.execute("SELECT alias, path, stamp FROM repos")
-        return {alias: (path, stamp) for alias, path, stamp in rows}
+        """``alias -> (path, stamp)`` for every repo the store holds. A repo
+        whose stored stats another version computed reads as stamp ``""``, so
+        the refresh rewrites it although its index has not moved."""
+        from .repo_stats import stats_of_another_version
+
+        rows = self._conn.execute("SELECT alias, path, stamp, stats_stamp FROM repos")
+        return {
+            alias: (path, "" if stats_of_another_version(stats) else stamp)
+            for alias, path, stamp, stats in rows
+        }
 
     def replace_repo(self, alias: str, path: str, stamp: str, rows: RepoRows) -> None:
         """Swap one repo's rows for *rows* in one transaction."""
@@ -264,7 +274,7 @@ def discard(path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def read_repo_rows(alias: str, repo_path: Path, services: list[tuple[str, str]]) -> RepoRows:
+async def read_repo_rows(alias: str, repo_path: Path) -> RepoRows:
     """Read one repo's store rows from its ``wiki.db``; never raises."""
     from .registry import repo_db_path
     from .repo_stats import stamped_member_stats
@@ -272,14 +282,14 @@ async def read_repo_rows(alias: str, repo_path: Path, services: list[tuple[str, 
     db_path = repo_db_path(repo_path)
     if not db_path.is_file():
         return RepoRows()
-    rows = await _read_index(alias, repo_path, services)
+    rows = await _read_index(alias, repo_path)
     stamped = await asyncio.to_thread(stamped_member_stats, db_path)
     if stamped is not None:
         rows.stats_stamp, rows.stats = stamped
     return rows
 
 
-async def _read_index(alias: str, repo_path: Path, services: list[tuple[str, str]]) -> RepoRows:
+async def _read_index(alias: str, repo_path: Path) -> RepoRows:
     from .registry import open_repo_db
 
     try:
@@ -289,7 +299,7 @@ async def _read_index(alias: str, repo_path: Path, services: list[tuple[str, str
         return RepoRows(error=f"{type(exc).__name__}: {exc}"[:200])
     try:
         async with session_factory() as session:
-            return await _read(session, repo_path, services)
+            return await _read(session, repo_path)
     except Exception as exc:
         _log.warning("Workspace store: could not read the index of %r", alias, exc_info=True)
         return RepoRows(error=f"{type(exc).__name__}: {exc}"[:200])
@@ -297,7 +307,7 @@ async def _read_index(alias: str, repo_path: Path, services: list[tuple[str, str
         await engine.dispose()
 
 
-async def _read(session: Any, repo_path: Path, services: list[tuple[str, str]]) -> RepoRows:
+async def _read(session: Any, repo_path: Path) -> RepoRows:
     from sqlalchemy import select
 
     from repowise.core.components.store import load_repo_components
@@ -338,9 +348,7 @@ async def _read(session: Any, repo_path: Path, services: list[tuple[str, str]]) 
             ).where(WikiSymbol.repository_id == repo.id)
         )
     ]
-    resolved = (
-        await load_repo_components(session, repo.id, repo_path, services=services)
-    ).resolved
+    resolved = (await load_repo_components(session, repo.id, repo_path)).resolved
     rows.components = [
         (
             c.name,
@@ -403,8 +411,6 @@ async def refresh_workspace_store(ws_config: Any, workspace_root: Path) -> Path 
     Every SQLite and file step runs in a worker thread, so a writer holding the
     store (a concurrent ``repowise update``) never blocks the caller's loop.
     """
-    from repowise.core.components.store import services_from_system_graph
-
     path = store_path(workspace_root)
     wanted = {
         e.alias: (Path(workspace_root) / e.path).resolve() for e in ws_config.repos
@@ -415,11 +421,9 @@ async def refresh_workspace_store(ws_config: Any, workspace_root: Path) -> Path 
     stamps, stale = plan
     if not stale:
         return path
-    graph = await asyncio.to_thread(_system_graph_dict, workspace_root)
     rows: dict[str, RepoRows] = {}
     for alias in stale:
-        services = services_from_system_graph(graph, alias)
-        rows[alias] = await read_repo_rows(alias, wanted[alias], services)
+        rows[alias] = await read_repo_rows(alias, wanted[alias])
     ok = await asyncio.to_thread(_write, path, stamps, rows)
     return path if ok else None
 
@@ -494,13 +498,6 @@ def _failed(store: WorkspaceStore, path: Path, exc: sqlite3.Error) -> None:
         discard(path)  # rebuilt on the next refresh rather than served
 
 
-def _system_graph_dict(workspace_root: Path) -> dict[str, Any] | None:
-    from .system_graph import load_system_graph
-
-    graph = load_system_graph(workspace_root)
-    return graph.to_dict() if graph else None
-
-
 def lookup_symbols(
     path: Path, names: Iterable[str], *, components_of: str | None = None
 ) -> tuple[dict[str, list[tuple[str, str, str]]], set[str]] | None:
@@ -573,14 +570,15 @@ def read_repo_health(path: Path) -> dict[str, dict[str, Any]] | None:
 def read_member_stats(path: Path, wanted: dict[str, Path]) -> dict[str, dict[str, Any]]:
     """``alias -> stored member stats`` for the repos of *wanted* (``alias ->
     repo path``) whose stored figures are still current: same path, same
-    ``state.json`` stamp and same ``wiki.db`` stamp. A repo missing here is
+    ``state.json`` stamp, same ``wiki.db`` stamp and the same version of
+    the figures (:func:`.repo_stats.stats_stamp`). A repo missing here is
     read from its own ``wiki.db`` by the caller, so a write the store has not
     seen (``repowise health`` persisting scores, say) is never served stale.
     Empty when the store is absent, unreadable or of another schema version;
     read only, so a reader never rebuilds it.
     """
     from .registry import repo_db_path
-    from .repo_stats import db_stamp
+    from .repo_stats import stats_stamp
 
     if not Path(path).is_file():
         return {}
@@ -597,10 +595,10 @@ def read_member_stats(path: Path, wanted: dict[str, Path]) -> dict[str, dict[str
     except sqlite3.Error:
         return {}
     out: dict[str, dict[str, Any]] = {}
-    for alias, key, stamp, stats, stats_stamp in rows:
+    for alias, key, stamp, stats, stored_stamp in rows:
         repo = wanted.get(alias)
         if repo is None or key != str(repo) or stamp != repo_stamp(repo):
             continue
-        if stats_stamp == db_stamp(repo_db_path(repo)):
+        if stored_stamp == stats_stamp(repo_db_path(repo)):
             out[alias] = json.loads(stats)
     return out

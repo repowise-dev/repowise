@@ -15,12 +15,12 @@ from pathlib import PurePosixPath
 from typing import Any, Literal, NamedTuple, TypeVar
 
 from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES, FILE_DEPENDENCY_EDGE_TYPES
-from repowise.core.test_paths import is_test_related_path
+from repowise.core.test_paths import is_test_related_path, is_test_support_module
 
 from .hubs import call_hub_files
 from .model import UNRELIABLE_CALL_ORIGINS
 
-NeedKind = Literal["declared", "callers", "importers", "known"]
+NeedKind = Literal["declared", "callers", "importers", "known", "chained"]
 
 
 class Need(NamedTuple):
@@ -30,6 +30,7 @@ class Need(NamedTuple):
     ``callers``: ``(caller, callee)`` along reliable execution edges into the nodes.
     ``importers``: ``(dependent, dependency)`` along file-dependency edges into the files.
     ``known``: the subset of the paths the index holds a node for.
+    ``chained``: the subset of the files some chain of imports leads to from a test.
     """
 
     kind: NeedKind
@@ -47,6 +48,19 @@ LEGACY_CONFTEST_HINT = "pytest_conftest"
 
 def is_legacy_conftest_hint(edge_type: str | None, hint_source: str | None) -> bool:
     return edge_type == "dynamic_uses" and hint_source == LEGACY_CONFTEST_HINT
+
+
+#: Sources whose ``type_only`` imports never run: a Python import under
+#: ``if TYPE_CHECKING:``, or any import in a stub. A TypeScript ``import type``
+#: stays, since a type-checking runner (ts-jest) compiles it with the test.
+NEVER_RUN_SUFFIXES = (".py", ".pyi")
+
+
+def never_runs(source: str, type_only: Any) -> bool:
+    """Whether the dependency edge from *source* is never executed, so no test reaches
+    through it. On a package ``__init__.py`` such an edge would otherwise reach every
+    module under the package (:meth:`ImportGraph.with_package_inits`)."""
+    return bool(type_only) and source.endswith(NEVER_RUN_SUFFIXES)
 
 
 @dataclass(frozen=True)
@@ -84,6 +98,23 @@ class ImportGraph:
             best.update(dict.fromkeys(fresh, depth))
             frontier = fresh
         return best
+
+    def loaded_by(self, tests: Collection[str]) -> frozenset[str]:
+        """The files any chain of imports leads to from one of *tests*, one pass over
+        the graph. A chain ends at another test, as the reverse walk's does."""
+        imports: dict[str, list[str]] = {}
+        for dependency, dependents in self.importers.items():
+            for dependent in dependents:
+                imports.setdefault(dependent, []).append(dependency)
+        found: set[str] = set()
+        frontier = list(tests)
+        while frontier:
+            for dependency in imports.get(frontier.pop(), ()):
+                if dependency not in found:
+                    found.add(dependency)
+                    if dependency not in tests:
+                        frontier.append(dependency)
+        return frozenset(found)
 
     def with_package_inits(self) -> ImportGraph:
         """This graph plus the edge every Python import adds: a module depends on each
@@ -143,6 +174,8 @@ class WalkMaps:
             return [(c, n) for n in need.keys for c in self.callers.get(n, ())]
         if need.kind == "importers":
             return self.imports.edges_into(need.keys)
+        if need.kind == "chained":
+            return self.imports.loaded_by(self.test_files).intersection(need.keys)
         return {path for path in need.keys if path in self.files}
 
 
@@ -178,7 +211,7 @@ def build_walk_maps(graph: Any) -> WalkMaps:
         for node, attrs in graph.nodes(data=True):
             if attrs.get("node_type") == "file":
                 files.add(node)
-                if attrs.get("is_test"):
+                if attrs.get("is_test") and not is_test_support_module(node):
                     tests.add(node)
         for source, target, attrs in graph.edges(data=True):
             edge_type = attrs.get("edge_type")
@@ -189,8 +222,10 @@ def build_walk_maps(graph: Any) -> WalkMaps:
                 and attrs.get("resolution_origin") not in UNRELIABLE_CALL_ORIGINS
             ):
                 callers.setdefault(target, set()).add(source)
-            if edge_type in FILE_DEPENDENCY_EDGE_TYPES and not is_legacy_conftest_hint(
-                edge_type, attrs.get("hint_source")
+            if (
+                edge_type in FILE_DEPENDENCY_EDGE_TYPES
+                and not is_legacy_conftest_hint(edge_type, attrs.get("hint_source"))
+                and not never_runs(source, attrs.get("type_only"))
             ):
                 importers.setdefault(target, set()).add(source)
     # Sorted, so a bounded walk does not depend on the order edges were added in.

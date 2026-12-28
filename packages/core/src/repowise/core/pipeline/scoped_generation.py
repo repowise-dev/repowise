@@ -226,6 +226,7 @@ async def execute_scoped_generation(
         mark_page_ids_stale,
         sweep_retired_pages,
         sweep_superseded_generated_pages,
+        sweep_unyielded_module_pages,
     )
 
     # Bill this run's LLM calls to the caller's tracker. run_generation reads the
@@ -272,7 +273,10 @@ async def execute_scoped_generation(
         # delete every page of a type this run did not reproduce, which on a
         # scoped run is nearly all of them.
         swept_page_ids = await sweep_superseded_generated_pages(
-            session, repo_id, generated_pages
+            session,
+            repo_id,
+            generated_pages,
+            existing_files={p.file_info.path for p in rehydrated.parsed_files},
         )
         # Rows of a page type that no longer exists. Safe on a scoped run
         # precisely because it does not ask what the run produced: nothing can
@@ -280,6 +284,17 @@ async def execute_scoped_generation(
         # Here rather than only on the full path because an index that is only
         # ever updated incrementally is exactly the one still serving them.
         swept_page_ids += await sweep_retired_pages(session, repo_id)
+        # A module page this run planned that the whole-repository plan no
+        # longer yields (its files were regrouped, deleted or left in no
+        # group) can never be written again. Retire it rather than let it
+        # stay stale and be planned, and reported as unproducible, on every run.
+        swept_page_ids += await sweep_unyielded_module_pages(
+            session,
+            repo_id,
+            plan.generate_ids,
+            rehydrated.deps.module_page_of,
+            {p.page_id for p in generated_pages},
+        )
         # A scoped run holds only the pages it was asked for, so it cannot
         # work out where they sit. Placement comes from the store, which has
         # the whole set; without this the pages it touched lose their place.
@@ -289,8 +304,7 @@ async def execute_scoped_generation(
         await rebuild_page_tree(session, repo_id)
         # Dependents this run did not regenerate go stale, not wrong.
         marked_stale = await mark_page_ids_stale(session, repo_id, plan.stale_ids)
-        # Heal backlinks + related-pages across the whole wiki, LLM-free. The
-        # pages this run just wrote already carry fresh metadata, so skip them.
+        # Heal related-pages across the whole wiki, LLM-free.
         # O(total pages), same as the incremental-update path's heal; a narrow
         # scope on a huge wiki pays for the whole table. Upgrade path if that
         # ever bites: scope the heal to the regenerated pages' import
@@ -303,9 +317,7 @@ async def execute_scoped_generation(
                 session,
                 repo_id,
                 import_edges=file_import_edges(rehydrated.graph_builder),
-                git_meta_map=rehydrated.git_meta_map,
                 pagerank=rehydrated.graph_builder.pagerank(),
-                skip_page_ids={p.page_id for p in generated_pages},
             )
         except Exception as exc:
             logger.debug("related_pages_backfill_skipped", error=str(exc))
@@ -324,6 +336,7 @@ async def execute_scoped_generation(
     # touch after that session has closed.
     if fts is not None:
         try:
+            fts = fts.for_repository(repo_id)
             if swept_page_ids:
                 await fts.delete_many(swept_page_ids)
             await fts.index_pages(generated_pages)

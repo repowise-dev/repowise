@@ -1,10 +1,10 @@
 "use client";
 
 import { AlertTriangle } from "lucide-react";
-import type { DocPage } from "@repowise-dev/types/docs";
+import type { DocPageSummary } from "@repowise-dev/types/docs";
 
 export interface DriftBannerProps {
-  pages: DocPage[];
+  pages: Pick<DocPageSummary, "freshness_status">[];
   /** Inclusive — shown only when count > threshold (default 0). */
   threshold?: number;
 }

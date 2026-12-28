@@ -13,19 +13,30 @@ import re
 from collections import deque
 from typing import ClassVar
 
-from repowise.core.distill.filters.base import OutputFilter, cap_block, is_error_line
-from repowise.core.distill.registry import filter_registry
-
-_COMMAND_RE = re.compile(
-    r"^(pytest\b|py\.test\b|jest\b|vitest\b|cargo(?:\.exe)? (?:test|nextest)\b|"
-    r"go(?:\.exe)? test\b|npm(?:\.cmd)? (?:test|run test)\b|pnpm (?:test|run test)\b|"
-    r"yarn (?:test|run test)\b)"
+from repowise.core.distill.filters.base import (
+    OutputFilter,
+    cap_block,
+    explains_failure,
+    is_error_line,
+    is_failure_line,
+    may_be_cut,
 )
+from repowise.core.distill.registry import filter_registry
+from repowise.core.test_commands import DISTILL_TEST_RE
 
 # pytest --------------------------------------------------------------------
 _PYTEST_SEP_RE = re.compile(r"^=+ (?P<title>.+?) =+$")
 _PYTEST_SUBSEP_RE = re.compile(r"^_+ .+ _+$")
 _PYTEST_FINAL_RE = re.compile(r"^=+ .*\b(passed|failed|error|errors|skipped|no tests ran)\b.* =+$")
+# A passing test's own line, whose name may say "error".
+_PYTEST_PASSED_RE = re.compile(r"\sPASSED(?:\s+\[\s*\d+%\])?\s*$")
+# The first line and the last line only pytest prints. `-q` has no banner, and
+# no `=` rule around its last line.
+_PYTEST_START_RE = re.compile(r"^=+ (?:(?P<banner>test session starts)|FAILURES|ERRORS) =+$")
+_PYTEST_END_RE = re.compile(
+    r"^(?P<ruled>=+ )?(?:no tests ran|\d+ (?:passed|failed|errors?|skipped|deselected|x?passed|xfailed|"
+    r"warnings?)\b.*) in [\d.]+s\b"
+)
 _PYTEST_PROGRESS_FAIL_RE = re.compile(r"\b(FAILED|ERROR)\b")
 
 # go test -------------------------------------------------------------------
@@ -34,17 +45,31 @@ _GO_RUN_PARSE_RE = re.compile(r"^===\s+(?P<verb>RUN|PAUSE|CONT|NAME)(?:\s+(?P<na
 _GO_STATUS_PARSE_RE = re.compile(r"^\s*--- (?:FAIL|PASS|SKIP):\s+(?P<name>\S+)")
 _GO_PASS_RE = re.compile(r"^\s*--- PASS:|^PASS$|^ok\s+\S+")
 _GO_FAIL_RE = re.compile(r"^\s*--- FAIL:|^FAIL\b")
+# "# ex.com/a [ex.com/a.test]": a package that does not build, its errors follow.
+_GO_PACKAGE_RE = re.compile(r"^# \S+(?: \[\S+\])?$")
 _GO_MAX_BUFFERED_TEST_LINES = 20
+_GO_MAX_BUILD_ERROR_LINES = 20
 
 # cargo test ----------------------------------------------------------------
 _CARGO_OK_RE = re.compile(r"^test \S+ \.\.\. ok$")
 _CARGO_RESULT_RE = re.compile(r"^test result:")
 
 # jest / vitest -------------------------------------------------------------
-_JEST_PASS_SUITE_RE = re.compile(r"^\s*(PASS|√|✓)\s")
-_JEST_SUMMARY_RE = re.compile(
-    r"^\s*(Tests?(?: Suites)?|Test Files|Snapshots|Time|Duration|Ran all)\b"
+# jest counts "N total" in its summary, vitest "3 failed | 30 passed (33)"; prose
+# that merely mentions "Tests:" (a commit body) must not sniff as a test run.
+_JEST_OUTPUT_RE = re.compile(
+    r"^[ \t]*(?:(?:Tests?(?: Suites)?|Test Files):.*\btotal\b"
+    r"|(?:Test Files|Tests)[ \t]{2,}\d+ (?:passed|failed)\b"
+    r"|(?:PASS|FAIL)[ \t]+\S+\.(?:test|spec)\.[jt]sx?)",
+    re.MULTILINE,
 )
+_JEST_PASS_SUITE_RE = re.compile(r"^\s*(PASS|√|✓)\s")
+# With its count, so "Test timed out" in an error message is not a summary.
+_JEST_SUMMARY_RE = re.compile(
+    r"^\s*(?:(?:Test Suites|Tests|Test Files|Snapshots|Time|Duration)(?::\s*|\s{2,})(?:\d|no tests)|Ran all\b)"
+)
+# The first line of one failure: jest's bullet, vitest's rule or FAIL line.
+_JEST_FAILURE_START_RE = re.compile(r"^\s*(?:●|⎯|FAIL\s)")
 
 #: Per-failure-block cap (head keeps the test id, tail keeps the assertion).
 _BLOCK_HEAD = 10
@@ -58,10 +83,15 @@ class TestOutputFilter(OutputFilter):
     min_lines: ClassVar[int] = 10
 
     def matches_command(self, command: str) -> bool:
-        return bool(_COMMAND_RE.match(command))
+        return DISTILL_TEST_RE.match(command) is not None
 
     def matches_content(self, output: str) -> bool:
         return _detect_format(output) is not None
+
+    def own_runs(self, lines: list[str], *, command: str, alone: bool) -> list[tuple[int, int]]:
+        if alone:
+            return [(0, len(lines))]
+        return [] if may_be_cut(command) else _pytest_reports(lines)
 
     def distill(self, output: str, *, command: str = "", exit_code: int = 0) -> str:
         fmt = _detect_format(output)
@@ -77,6 +107,25 @@ class TestOutputFilter(OutputFilter):
         return _distill_generic(lines)
 
 
+def _pytest_reports(lines: list[str]) -> list[tuple[int, int]]:
+    """Each whole pytest report, from its first line to its totals.
+
+    A report without its end (a killed run) is dropped when the next one opens
+    or ends: the lines after it may be another command's.
+    """
+    reports: list[tuple[int, int]] = []
+    start: int | None = None
+    banner = False
+    for i, line in enumerate(lines):
+        if (m := _PYTEST_START_RE.match(line)) and (start is None or m["banner"]):
+            start, banner = i, bool(m["banner"])
+        elif start is not None and (m := _PYTEST_END_RE.match(line)):
+            if bool(m["ruled"]) == banner:
+                reports.append((start, i + 1))
+            start = None
+    return reports
+
+
 def _detect_format(output: str) -> str | None:
     if "test session starts" in output:
         return "pytest"
@@ -84,11 +133,7 @@ def _detect_format(output: str) -> str | None:
         return "cargo"
     if re.search(r"^(=== RUN|--- (PASS|FAIL):|ok\s+\S+\s+[\d.]+s)", output, re.MULTILINE):
         return "go"
-    # jest/vitest: the summary block always counts "N total"; prose that merely
-    # mentions "Tests:" (e.g. commit bodies) must not sniff as a test run.
-    if re.search(r"^\s*(Tests?(?: Suites)?|Test Files):.*\btotal\b", output, re.MULTILINE) or (
-        re.search(r"^\s*(PASS|FAIL)\s+\S+\.(test|spec)\.[jt]sx?", output, re.MULTILINE)
-    ):
+    if _JEST_OUTPUT_RE.search(output):
         return "jest"
     return None
 
@@ -146,7 +191,9 @@ def _distill_pytest(lines: list[str]) -> str:
             continue
 
         if section == "header":
-            if (
+            if _PYTEST_PASSED_RE.search(line):
+                dropped_progress += 1
+            elif (
                 line.startswith(("platform ", "collected ", "rootdir:"))
                 or _PYTEST_PROGRESS_FAIL_RE.search(line)
                 or is_error_line(line)
@@ -186,6 +233,7 @@ class _TestBuffer:
         self.max_middle_errors = max_middle_errors
         self.head: list[str] = []
         self.middle_errors: list[str] = []
+        self.elided = 0
         self.tail: deque[str] = deque(maxlen=tail_lines)
 
     def append(self, line: str) -> None:
@@ -194,13 +242,17 @@ class _TestBuffer:
         elif is_error_line(line):
             if len(self.middle_errors) >= self.max_middle_errors:
                 self.middle_errors.pop(0)
+                self.elided += 1
             self.middle_errors.append(line)
         else:
+            self.elided += len(self.tail) == self.tail_lines
             self.tail.append(line)
 
     def drain(self) -> list[str]:
         out = list(self.head)
         out.extend(self.middle_errors)
+        if self.elided:
+            out.append(f"  ... ({self.elided} lines elided) ...")
         out.extend(self.tail)
         self.head.clear()
         self.middle_errors.clear()
@@ -226,6 +278,7 @@ class _GoDistiller:
         self.passes = 0
         self.runs = 0
         self.in_fail_block = False
+        self.build_error_lines = 0  # still to keep after a package line
         self.current_test: str | None = None
         self.buffers: dict[str, _TestBuffer] = {}
 
@@ -302,9 +355,15 @@ class _GoDistiller:
         if line.startswith("exit status "):
             self._handle_exit_status(line)
         elif self._handle_run(line) or self._handle_fail(line) or self._handle_pass_or_skip(line):
-            return
+            self.build_error_lines = 0
         elif self.current_test is not None:
             self.buffers[self.current_test].append(line)
+        elif _GO_PACKAGE_RE.match(line):
+            self.build_error_lines = _GO_MAX_BUILD_ERROR_LINES
+            self.out.append(line)
+        elif self.build_error_lines:
+            self.build_error_lines -= 1
+            self.out.append(line)
         elif self.in_fail_block or is_error_line(line):
             self.out.append(line)
 
@@ -314,10 +373,10 @@ class _GoDistiller:
         for buf in self.buffers.values():
             self.out.extend(buf.drain_errors())
 
-        if not self.out and self.passes == 0 and self.runs == 0:
+        if not self.out and self.passes == 0:
             raise ValueError("not go test output")
-        if self.passes or self.runs:
-            self.out.insert(0, f"({self.passes or self.runs} passing tests omitted)")
+        if self.passes:
+            self.out.insert(0, f"({self.passes} passing tests omitted)")
         return "\n".join(self.out)
 
 
@@ -372,13 +431,14 @@ def _distill_jest(lines: list[str]) -> str:
 
     for line in lines:
         stripped = line.strip()
-        if stripped.startswith("●") or stripped.startswith("⎯") or is_error_line(line):
-            in_failure_block = True
-            block.append(line)
-        elif _JEST_SUMMARY_RE.match(line):
+        if _JEST_SUMMARY_RE.match(line):
             in_failure_block = False
             flush()
             out.append(line)
+        elif _JEST_FAILURE_START_RE.match(line):
+            flush()  # the caps are per failure, not for all of them together
+            in_failure_block = True
+            block.append(line)
         elif _JEST_PASS_SUITE_RE.match(line):
             in_failure_block = False
             flush()
@@ -386,7 +446,8 @@ def _distill_jest(lines: list[str]) -> str:
                 pass_suites += 1
             else:
                 passing += 1
-        elif in_failure_block:
+        elif in_failure_block or is_error_line(line):
+            in_failure_block = True
             block.append(line)
     flush()
     if passing or pass_suites:
@@ -405,11 +466,13 @@ def _distill_jest(lines: list[str]) -> str:
 
 
 def _distill_generic(lines: list[str]) -> str:
-    """Errors + anchors: head, tail, and every error line with light context."""
+    """Errors + anchors: head, tail, and every failure line with light context."""
     keep = set(range(min(5, len(lines))))
     keep.update(range(max(0, len(lines) - 10), len(lines)))
-    for i, line in enumerate(lines):
-        if is_error_line(line):
+    for i, (line, explains) in enumerate(zip(lines, explains_failure(lines), strict=True)):
+        if explains:
+            keep.add(i)
+        elif is_failure_line(line):
             keep.update((max(0, i - 1), i, min(len(lines) - 1, i + 1)))
     out: list[str] = []
     last = -1

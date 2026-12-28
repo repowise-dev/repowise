@@ -25,11 +25,12 @@ from .base import (
     Route,
     ServiceNameSource,
     SourceFile,
-    host_of,
+    address_path,
+    address_target,
     literal_prefix,
     template_upstream,
 )
-from .yarp import base_path, catch_all
+from .yarp import catch_all
 
 _FORWARDER_RE = re.compile(
     r"\.MapForwarder\s*\(\s*@?\"([^\"]*)\"\s*,\s*@?\"([^\"]*)\"\s*(?:,\s*@?\"([^\"]*)\"\s*)?([,)])"
@@ -46,11 +47,11 @@ def read(file: SourceFile) -> Iterable[Claim]:
         if not prefix:
             continue  # a catch-all is never more specific than a real route
         upstream: str | None = None
-        base = base_path(destination)
+        base = address_path(destination)
         if end == ")" and kind == PREFIX and catch_all(pattern) and base is not None:
             upstream = prefix if template is None else template_upstream(pattern, template)
         yield Claim(
-            name=host_of("destination", destination) or "",
+            *address_target(destination),
             route=Route(prefix, None if upstream is None or base is None else base + upstream),
         )
 

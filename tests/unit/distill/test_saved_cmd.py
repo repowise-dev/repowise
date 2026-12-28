@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import time
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -77,6 +79,8 @@ def _canonical(
     evidence_kind: str = "measured",
     priced: bool = False,
     occurred_at: str | None = None,
+    avoided_files: tuple = (),
+    session_id: str | None = None,
 ) -> None:
     """Write one canonical savings event, which is what the command reads."""
     from datetime import UTC, datetime
@@ -102,6 +106,9 @@ def _canonical(
         "baseline_input_tokens": baseline,
         "pre_budget_input_tokens": baseline,
         "delivered_input_tokens": delivered,
+        "avoided_files": avoided_files,
+        "host_session_id": "session-1",
+        "session_id": session_id,
     }
     if priced:
         payload.update(
@@ -238,6 +245,40 @@ def test_saved_keeps_measured_and_inferred_apart(repo_cwd: Path) -> None:
     assert "Inferred: 400" in flat
 
 
+def test_saved_reports_files_not_opened(repo_cwd: Path) -> None:
+    _store(repo_cwd).close()
+    _canonical(repo_cwd, surface="mcp", avoided_files=(("a.py", 1_200), ("b.py", 300)))
+    _canonical(repo_cwd, surface="hook", avoided_files=(("a.py", 1_200),))
+    result = CliRunner().invoke(saved_command, [])
+    assert result.exit_code == 0
+    flat = " ".join(result.output.split())
+    assert "Files not opened: 2 (~1,500 tokens of Reads, once per session)" in flat
+    assert "tool calls answered: 2" in flat
+
+    data = json.loads(CliRunner().invoke(saved_command, ["--format", "json"]).output)
+    assert data["summary"]["files_not_opened"] == 2
+    assert data["summary"]["tool_calls_answered"] == 2
+
+
+@pytest.mark.parametrize(
+    ("name", "value"), [("TRANSCRIPT_ESTIMATOR", "x'"), ("CODEX_OUTPUT_CAP_TOKENS", None)]
+)
+def test_saved_is_unchanged_when_the_codex_cap_fails(
+    repo_cwd: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: object
+) -> None:
+    """The report-time Codex cap is best-effort: failing it never fails the command."""
+    from repowise.core.savings import service
+
+    _seed_canonical(repo_cwd)
+    expected = CliRunner().invoke(saved_command, ["--format", "json"])
+    monkeypatch.setattr(service, name, value)
+
+    result = CliRunner().invoke(saved_command, ["--format", "json"])
+
+    assert result.exit_code == 0
+    assert result.output == expected.output
+
+
 def test_saved_by_day(repo_cwd: Path) -> None:
     _seed_canonical(repo_cwd)
     result = CliRunner().invoke(saved_command, ["--by", "day"])
@@ -264,6 +305,59 @@ def test_saved_reports_unpriced_tokens_rather_than_valuing_them(repo_cwd: Path) 
     flat = " ".join(result.output.split())
     assert "1,000,000 tokens carry no recorded rate" in flat
     assert "Estimated saved" not in flat
+
+
+def test_saved_labels_the_output_estimate_as_from_the_benchmark(repo_cwd: Path) -> None:
+    _store(repo_cwd).close()
+    _canonical(repo_cwd, surface="mcp", baseline=1_000_000, delivered=0, priced=True, session_id="s")
+    result = CliRunner().invoke(saved_command, [])
+    assert result.exit_code == 0
+    flat = " ".join(result.output.split())
+    assert "Output saved (estimated from benchmark)" in flat
+    assert "over 1 questions in 1 sessions" in flat
+    assert "Estimated total" in flat
+
+    as_json = CliRunner().invoke(saved_command, ["--format", "json"])
+    import json
+
+    summary = json.loads(as_json.output)["summary"]
+    assert summary["output_tokens_saved_estimated"] > 0
+    assert summary["calibration"]["per_model"][0]["basis"] == "measured"
+    assert summary["total_usd_saved_estimated"] == pytest.approx(
+        summary["estimated_usd"] + summary["output_usd_saved_estimated"]
+    )
+
+
+def test_saved_names_both_causes_of_unpriced_output_estimate(repo_cwd: Path) -> None:
+    _store(repo_cwd).close()
+    _canonical(repo_cwd, surface="mcp", baseline=1_000_000, delivered=0, session_id="s")
+    result = CliRunner().invoke(saved_command, [])
+    assert result.exit_code == 0
+    flat = " ".join(result.output.split())
+    assert "from sessions with no recorded model or output rate and are not priced" in flat
+
+
+def test_saved_without_a_calibration_prints_the_same_report(repo_cwd: Path, monkeypatch) -> None:
+    from repowise.core.savings import output_estimate
+
+    _store(repo_cwd).close()
+    _canonical(repo_cwd, surface="mcp", baseline=1_000_000, delivered=0, priced=True, session_id="s")
+    with_estimate = CliRunner().invoke(saved_command, [])
+
+    def boom():
+        raise RuntimeError("calibration unavailable")
+
+    monkeypatch.setattr(output_estimate, "_load_calibration", boom)
+    without = CliRunner().invoke(saved_command, [])
+    assert without.exit_code == 0
+    added = ("estimated from benchmark", "Estimated total", "(input priced + output")
+    kept = [
+        line
+        for line in with_estimate.output.splitlines()
+        if not any(marker in line for marker in added)
+    ]
+    assert len(kept) < len(with_estimate.output.splitlines())
+    assert without.output.splitlines() == kept
 
 
 class TestPricingModelResolution:
@@ -377,6 +471,22 @@ def test_saved_since_filters_events(repo_cwd: Path) -> None:
     assert result.exit_code == 0
     assert "git_status" not in result.output
     assert "test_output" in result.output
+
+
+def test_saved_since_uses_the_exact_inclusive_cutoff(repo_cwd: Path) -> None:
+    cutoff = datetime.now(UTC) - timedelta(hours=2)
+    _canonical(
+        repo_cwd, operation="git_status", occurred_at=(cutoff - timedelta(seconds=1)).isoformat()
+    )
+    _canonical(repo_cwd, operation="test_output", occurred_at=cutoff.isoformat())
+    since = cutoff.astimezone(timezone(timedelta(hours=5, minutes=30))).isoformat()
+
+    result = CliRunner().invoke(saved_command, ["--since", since, "--format", "json"])
+
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["summary"]["events"] == 1
+    assert payload["summary"]["saved_input_tokens"] == 9_000
 
 
 def test_saved_bad_since_fails_cleanly(repo_cwd: Path) -> None:

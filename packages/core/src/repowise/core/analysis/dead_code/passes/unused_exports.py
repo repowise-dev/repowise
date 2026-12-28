@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ....entry_candidacy import is_reachability_root
-from ..apex_reachability import is_apex_entry_member
+from ....ingestion.models import REACHABILITY_USE_EDGE_TYPES
 from ..constants import (
     _CONTAINER_USE_LANGUAGES,
     _DEAD_CODE_EXEMPT_LANGUAGES,
     _PREPROCESSED_LANGUAGES,
+    JVM_NESTED_TYPE_REGISTRARS,
     _is_fixture_path,
 )
 from ..contract_methods import is_com_method_implementation, is_contract_method
@@ -21,8 +23,14 @@ from ..decorator_rules import (
     _is_symbol_deprecated,
 )
 from ..finding_helpers import _is_synthetic_node, _symbol_span
-from ..jvm_reachability import defines_main
+from ..jvm_reachability import (
+    annotation_names,
+    defines_main,
+    is_framework_handler,
+    is_named_bean,
+)
 from ..models import DeadCodeFindingData, DeadCodeKind
+from ..name_occurrences import file_identifiers, searchable_token
 from ..risk_factors import (
     RISK_CAP_CONFIDENCE,
     SAFE_CONFIDENCE_THRESHOLD,
@@ -32,11 +40,13 @@ from ..risk_factors import (
 )
 from ..symbol_rules import (
     _ENTRY_POINT_SYMBOL_NAMES,
+    _TYPE_DECLARATION_KINDS,
     _is_compiler_invoked,
     _is_declaration_only,
     _nested_class_used,
     _non_importable_kinds,
 )
+from ..type_members import TypeMembers
 from ..vbnet_modules import vbnet_module_names
 
 if TYPE_CHECKING:
@@ -59,7 +69,20 @@ class _ExportFile:
     # unqualified: no importer would name either.
     extension_containers: frozenset[str]
     imported_as_namespace: bool
+    # Python: identifiers the namespace importers write, where ``from pkg
+    # import mod`` then ``mod.attr`` names every attribute it uses. ``None``
+    # elsewhere, or when an importer is unread or reads attributes by a
+    # computed name: then every public symbol counts as reachable.
+    namespace_tokens: frozenset[bytes] | None
     enclosing_ranges: list[tuple[int, int]]
+
+
+# A module's attributes read by a computed name (``getattr(mod, "cmd_" + k)``,
+# ``vars(mod)``, ``mod.__dict__``): the importer never writes the names it uses.
+_COMPUTED_ATTRIBUTE_RE = re.compile(rb"\b(?:getattr|vars|dir|getmembers)\s*\(|__dict__")
+
+# Module-level bindings (``const``/``let``), whose same-file reads are references.
+_MODULE_BINDING_KINDS = frozenset({"variable", "constant"})
 
 
 class UnusedExportPass:
@@ -68,6 +91,7 @@ class UnusedExportPass:
     def __init__(self, ctx: DeadCodeAnalyzer) -> None:
         self.ctx = ctx
         self.graph = ctx.graph
+        self._members = TypeMembers(ctx)
 
     def run(
         self,
@@ -86,6 +110,8 @@ class UnusedExportPass:
                     continue
                 if not self._is_export_candidate(file_ctx, sym, dynamic_patterns):
                     continue
+                if self._framework_holds(file_ctx, sym_id, sym):
+                    continue
                 rescued, unsatisfied_guard = self._export_use_evidence(file_ctx, sym_id, sym)
                 if rescued:
                     continue
@@ -93,10 +119,30 @@ class UnusedExportPass:
 
         return findings
 
+    def _used_beyond_own_reads(self, sym_id: str, sym: dict) -> bool:
+        """Whether a use edge rescues this export, not counting its own file's reads of a binding.
+
+        An exported ``const`` read only in its own file is used, and only its
+        export is unneeded: that finding is kept and marked export-only by
+        ``demote_used_in_own_file``, so a same-file ``references`` edge onto a
+        module binding does not rescue it here.
+        """
+        if sym.get("kind") not in _MODULE_BINDING_KINDS or not self.graph.has_node(sym_id):
+            return self.ctx._has_inbound_use(sym_id)
+        own_file = sym.get("file_path")
+        return any(
+            data.get("edge_type") in REACHABILITY_USE_EDGE_TYPES
+            and not (
+                data.get("edge_type") == "references"
+                and self.graph.nodes[pred].get("file_path") == own_file
+            )
+            for pred, _, data in self.graph.in_edges(sym_id, data=True)
+        )
+
     def _member_is_used(self, sym_id: str, language: str | None) -> bool:
         """True when this container declares a method something else uses.
 
-        Only a ``calls`` edge from outside the container counts: the class's own
+        Only a call from outside the container counts: the class's own
         methods calling each other prove nothing, and an ``implements`` edge
         says the member fits a contract, not that anyone reaches the class.
         """
@@ -108,13 +154,15 @@ class UnusedExportPass:
             if data.get("edge_type") == "has_method"
         }
         within = members | {sym_id}
-        for method_id in members:
-            if any(
-                pred not in within and self.graph[pred][method_id].get("edge_type") == "calls"
-                for pred in self.graph.predecessors(method_id)
-            ):
-                return True
-        return False
+        return any(self.ctx._callers_of(method_id) - within for method_id in members)
+
+    def _type_is_used(self, sym_id: str, sym: Any, path: str) -> bool:
+        """Whether a call reaches a constructor or a static member of a nested type."""
+        return (
+            sym.get("language") in _CONTAINER_USE_LANGUAGES
+            and sym.get("kind") in _TYPE_DECLARATION_KINDS
+            and self._members.used(sym_id, path, sym.get("name", ""))
+        )
 
     def _export_file_context(self, node: Any, whitelist: set[str]) -> _ExportFile | None:
         """The file-level facts the unused-export pass needs, or None to skip the file."""
@@ -131,7 +179,7 @@ class UnusedExportPass:
         # Roots include framework-instantiated files the runtime constructs.
         # Not ``is_file_reachable``: its barrel rescue is scoped to files, and an
         # unused symbol defined in a barrel should still be flagged.
-        # A JVM ``main`` launches its file the same way.
+        # A JVM or C# ``main`` launches its file the same way.
         if is_reachability_root(node_data) or defines_main(self.graph, str(node)):
             return None
         if node_data.get("is_test", False):
@@ -153,13 +201,17 @@ class UnusedExportPass:
             return None
 
         symbols = [sym for _, sym in symbol_pairs]
+        namespace_importers = self._namespace_importers(node, node_data)
         return _ExportFile(
             node=node,
             node_data=node_data,
             symbol_pairs=symbol_pairs,
             importers_name_symbols=self._importers_name_symbols(node, symbols),
             extension_containers=self._extension_containers(node, node_data, symbol_pairs),
-            imported_as_namespace=self._imported_as_namespace(node, node_data),
+            imported_as_namespace=bool(namespace_importers),
+            namespace_tokens=self._identifiers_of(namespace_importers)
+            if node_data.get("language") == "python"
+            else None,
             # Function bodies, so nested defs (closures) can be skipped.
             enclosing_ranges=[
                 (sym.get("start_line", 0), sym.get("end_line", 0))
@@ -177,7 +229,10 @@ class UnusedExportPass:
         handler), which the importer check rescues one name at a time.
         """
         return any(
-            (edge.get("edge_type") in ("dynamic_uses", "framework") and not edge.get("imported_names"))
+            (
+                edge.get("edge_type") in ("dynamic_uses", "framework")
+                and not edge.get("imported_names")
+            )
             or edge.get("dynamic_hint")
             for edge in (
                 self.graph.get_edge_data(pred, node, {}) for pred in self.graph.predecessors(node)
@@ -207,20 +262,31 @@ class UnusedExportPass:
             if self._declares_extension_method(sym_id)
         )
 
-    def _imported_as_namespace(self, node: Any, node_data: dict) -> bool:
-        """Whether an importer pulled this file by its module name.
+    def _namespace_importers(self, node: Any, node_data: dict) -> list[str]:
+        """The files that import this one by its module name.
 
         Then any public symbol may be reached as ``mod.<attr>``. Not for Go,
         where every import names a package and package calls resolve precisely.
         """
         file_stem = Path(str(node)).stem
-        if (
-            not file_stem
-            or file_stem in ("__init__", "index")
-            or node_data.get("language") == "go"
-        ):
-            return False
-        return any(file_stem in imported for imported in self.ctx._imported_names_by_edge(node))
+        if not file_stem or file_stem in ("__init__", "index") or node_data.get("language") == "go":
+            return []
+        importers = []
+        for pred in self.graph.predecessors(node):
+            edge = self.graph.get_edge_data(pred, node, {})
+            if edge.get("edge_type") == "imports" and file_stem in edge.get("imported_names", []):
+                importers.append(str(pred))
+        return importers
+
+    def _identifiers_of(self, paths: list[str]) -> frozenset[bytes] | None:
+        """Every identifier *paths* write, or ``None`` when one is unread or reads names it never writes."""
+        tokens: set[bytes] = set()
+        for path in paths:
+            blob = self.ctx._source_map.get(path)
+            if blob is None or _COMPUTED_ATTRIBUTE_RE.search(blob):
+                return None
+            tokens |= file_identifiers(blob, path)
+        return frozenset(tokens)
 
     def _is_export_candidate(
         self, file_ctx: _ExportFile, sym: dict, dynamic_patterns: tuple[str, ...]
@@ -228,7 +294,7 @@ class UnusedExportPass:
         """Whether a public symbol is the kind of thing the pass may report."""
         if not self._is_importable_by_name(file_ctx, sym):
             return False
-        return not self._used_without_an_edge(file_ctx.node_data, sym, dynamic_patterns)
+        return not self._used_without_an_edge(file_ctx, sym, dynamic_patterns)
 
     def _is_importable_by_name(self, file_ctx: _ExportFile, sym: dict) -> bool:
         """False for symbols no importer can name: members, intrinsics, declarations."""
@@ -257,6 +323,10 @@ class UnusedExportPass:
             return False
         if _is_declaration_only(sym):
             return False
+        # A generator's output (a Lombok builder, a MapStruct ``Impl``): no
+        # source declares it, so there is nothing to delete.
+        if sym.get("is_synthesized"):
+            return False
         # Dotted names are namespace path fragments, not exports.
         if "." in sym_name:
             return False
@@ -269,17 +339,19 @@ class UnusedExportPass:
         )
 
     def _used_without_an_edge(
-        self, node_data: dict, sym: dict, dynamic_patterns: tuple[str, ...]
+        self, file_ctx: _ExportFile, sym: dict, dynamic_patterns: tuple[str, ...]
     ) -> bool:
         """Uses the graph cannot carry: framework registration, dynamic names, local refs."""
+        node_data = file_ctx.node_data
         sym_name = sym.get("name", "")
         decorators = sym.get("decorators", [])
 
         meta = self.ctx._framework_meta_annotations(sym.get("file_path", ""))
-        if _is_framework_registered(decorators, meta):
+        if _is_framework_registered(decorators, meta) or is_named_bean(sym):
             return True
-        # A ``global`` nested Apex class is reached by subscribers and ``Type.forName``.
-        if is_apex_entry_member(sym):
+        # A ``global`` nested Apex class is reached by subscribers and
+        # ``Type.forName``, an Apex interface method through its interface.
+        if self.ctx._apex().reached_by_runtime(sym):
             return True
         if _declared_deliberately_unused(decorators):
             return True
@@ -287,7 +359,7 @@ class UnusedExportPass:
         if self.ctx._name_matches_dynamic(sym_name, dynamic_patterns):
             return True
 
-        if _nested_class_used(node_data, sym):
+        if _nested_class_used(node_data, sym, lambda: self._imported_packages(file_ctx.node)):
             return True
 
         # TS/JS: type names referenced in type positions of the same file.
@@ -299,6 +371,30 @@ class UnusedExportPass:
         # as values, annotations, decorators), see ``ingestion/python_local_refs.py``.
         local_refs = node_data.get("local_refs")
         return bool(local_refs and sym_name in local_refs)
+
+    def _framework_holds(self, file_ctx: _ExportFile, sym_id: str, sym: dict) -> bool:
+        """Whether a framework holds this type: it declares a method the framework
+        dispatches to, or sits in a type that registers its nested types."""
+        if sym.get("kind") == "class" and any(
+            data.get("edge_type") == "has_method" and is_framework_handler(self.graph.nodes[member])
+            for _, member, data in self.graph.out_edges(sym_id, data=True)
+        ):
+            return True
+        parent = sym.get("parent_name")
+        return bool(parent) and any(
+            other.get("name") == parent
+            and not JVM_NESTED_TYPE_REGISTRARS.isdisjoint(annotation_names(other))
+            for _, other in file_ctx.symbol_pairs
+        )
+
+    def _imported_packages(self, node: Any) -> frozenset[str]:
+        """Top-level packages *node* imports, from its ``external:`` edges."""
+        prefix = "external:"
+        return frozenset(
+            str(target)[len(prefix) :].split(".", 1)[0]
+            for target in self.graph.successors(node)
+            if str(target).startswith(prefix)
+        )
 
     def _export_use_evidence(
         self, file_ctx: _ExportFile, sym_id: str, sym: dict
@@ -335,18 +431,22 @@ class UnusedExportPass:
             if unsatisfied_guard is None:
                 return True, None
 
-        # Namespace-import rescue: see ``_imported_as_namespace``. Any public
-        # symbol in a file pulled by module name could be the dispatch target
-        # for ``<modname>.<attr>(...)``.
-        if file_ctx.imported_as_namespace and unsatisfied_guard is None:
+        # Namespace-import rescue: see ``_namespace_importers``. A public
+        # symbol in a file pulled by module name is the dispatch target of
+        # ``<modname>.<attr>(...)`` when an importer writes its name. One no
+        # importer writes falls through to the repository-wide name checks,
+        # which clamp it if any other file names it.
+        if unsatisfied_guard is None and _namespace_rescues(file_ctx, sym_name):
             return True, None
 
         # Any symbol-level use edge counts even when ``imported_names`` missed
         # it; a use of one overload uses the set.
-        if unsatisfied_guard is None and self.ctx._has_inbound_use(sym_id):
+        if unsatisfied_guard is None and self._used_beyond_own_reads(sym_id, sym):
             return True, None
 
-        if self._member_is_used(sym_id, sym.get("language")):
+        if self._member_is_used(sym_id, sym.get("language")) or self._type_is_used(
+            sym_id, sym, str(file_ctx.node)
+        ):
             return True, None
         return False, unsatisfied_guard
 
@@ -376,7 +476,7 @@ class UnusedExportPass:
             risk_line = risk_evidence(risk_factors)
             if risk_line:
                 evidence.append(risk_line)
-            if self.ctx._dynamic_import_files and confidence <= RISK_CAP_CONFIDENCE:
+            if self.ctx._in_dynamic_package(str(node)):
                 evidence.append(
                     "Package uses dynamic imports or runtime-resolved edges, "
                     "so the absence of a static reference does not establish disuse"
@@ -447,7 +547,7 @@ class UnusedExportPass:
         if risk_factors:
             confidence = min(confidence, RISK_CAP_CONFIDENCE)
 
-        if self.ctx._dynamic_import_dirs and str(Path(node).parent) in self.ctx._dynamic_import_dirs:
+        if self.ctx._in_dynamic_package(str(node)):
             confidence = min(confidence, RISK_CAP_CONFIDENCE)
         return confidence
 
@@ -471,3 +571,16 @@ class UnusedExportPass:
                 if self.graph[pred][succ].get("edge_type") in implementor_edges:
                     return True
         return False
+
+
+def _namespace_rescues(file_ctx: _ExportFile, sym_name: str) -> bool:
+    """Whether a namespace importer may reach *sym_name* as ``mod.<attr>``.
+
+    A name the identifier scan cannot see (too short, non-ASCII) is never read
+    as absent: it keeps the rescue.
+    """
+    if not file_ctx.imported_as_namespace:
+        return False
+    tokens = file_ctx.namespace_tokens
+    token = searchable_token(sym_name, path=str(file_ctx.node))
+    return tokens is None or not token or token in tokens

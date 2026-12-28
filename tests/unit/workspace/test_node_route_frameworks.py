@@ -291,14 +291,17 @@ class TestFastify:
 
     def test_plugin_scan_is_linear_on_a_large_flat_table(self) -> None:
         # A data table in a Fastify file once cost seconds in the arrow scan.
-        import time
-
         from repowise.core.ingestion.framework_routes_fastify import fastify_plugins
+        from tests.unit._timing import assert_linear_growth
 
-        content = "import Fastify from 'fastify';\n" + "  key: 'value',\n" * 20000
-        start = time.perf_counter()
-        fastify_plugins(content, {"key", "app"})
-        assert time.perf_counter() - start < 2.0
+        def table(rows: int) -> str:
+            return "import Fastify from 'fastify';\n" + "  key: 'value',\n" * rows
+
+        assert_linear_growth(
+            lambda content: fastify_plugins(content, {"key", "app"}),
+            table(10_000),
+            table(40_000),
+        )
 
     def test_type_argument_between_verb_and_call(self) -> None:
         (route,) = list(express_routes("app.get<{Params: {id: string}}>('/x/:id', h)"))
@@ -547,6 +550,73 @@ class TestNextPagesApi:
         assert next_pages_api_verbs("export const config = {};\n") is None
         # A helper module kept under pages/api touches no request or response.
         assert next_pages_api_verbs("export default function slugify(s) { return s; }\n") is None
+
+    def test_verbs_from_a_destructured_method(self) -> None:
+        # Next.js's api-routes example takes `method` out of `req` first.
+        assert [v for v, _ in next_pages_api_verbs(
+            "export default function userHandler(req, res) {\n"
+            "  const {\n    query: { id, name },\n    method,\n  } = req;\n"
+            "  switch (method) {\n    case 'GET': res.json({ id }); break;\n"
+            "    case 'PUT': res.json({ id, name }); break;\n"
+            "    default: res.status(405).end();\n  }\n}\n"
+        )] == ["GET", "PUT"]
+        assert [v for v, _ in next_pages_api_verbs(
+            "export default async function handler(req, res) {\n"
+            "  const { method: verb } = req;\n"
+            "  if (verb !== 'POST') return res.status(405).end();\n  res.json({});\n}\n"
+        )] == ["POST"]
+        # A `method` nested in another key is not the request's.
+        assert [v for v, _ in next_pages_api_verbs(
+            "export default function h(req, res) {\n"
+            "  const { body: { method } } = req;\n"
+            "  if (method === 'DELETE') return res.json({});\n  res.end();\n}\n"
+        )] == ["*"]
+        # Nor is a local named `method` that holds another property.
+        assert [v for v, _ in next_pages_api_verbs(
+            "export default function h(req, res) {\n"
+            "  const { query: method } = req;\n"
+            "  if (method === 'DELETE') return res.json({});\n  res.end();\n}\n"
+        )] == ["*"]
+        # A `method` taken out of fetch options is not the request's.
+        assert [v for v, _ in next_pages_api_verbs(
+            "export default async function h(req, res) {\n"
+            "  if (req.method !== 'POST') return res.status(405).end();\n"
+            "  const init = { method: 'DELETE' };\n  const { method } = init;\n"
+            "  if (method === 'DELETE') await fetch(url, init);\n  res.end();\n}\n"
+        )] == ["POST"]
+        # Nor one out of an object a call passes along with another argument.
+        assert [v for v, _ in next_pages_api_verbs(
+            "export default function h(req, res) {\n"
+            "  if (req.method !== 'GET') return res.status(405).end();\n"
+            "  send(init, done);\n  const { method } = init;\n"
+            "  if (method === 'DELETE') res.end();\n}\n"
+        )] == ["GET"]
+        # Nor a callback's parameter.
+        assert [v for v, _ in next_pages_api_verbs(
+            "export default function h(req, res) {\n"
+            "  if (req.method !== 'GET') return res.status(405).end();\n"
+            "  items.forEach((init, i) => {\n    const { method } = init;\n"
+            "    if (method === 'DELETE') drop(i);\n  });\n  res.end();\n}\n"
+        )] == ["GET"]
+        # A typed arrow handler's own request parameter does count.
+        assert [v for v, _ in next_pages_api_verbs(
+            "const handler = async (rq: NextApiRequest, rs: NextApiResponse): Promise<void> => {\n"
+            "  const { method } = rq;\n  if (method === 'PATCH') rs.end();\n};\n"
+            "export default handler;\n"
+        )] == ["PATCH"]
+        # A handler exported through a wrapper keeps its own parameter name.
+        assert [v for v, _ in next_pages_api_verbs(
+            "async function handler(rq, rs) {\n"
+            "  const { method } = rq;\n  if (method === 'PUT') rs.json({});\n}\n"
+            "export default withSessionRoute(handler);\n"
+        )] == ["PUT"]
+        # Only the cases of the switch on the method count.
+        assert [v for v, _ in next_pages_api_verbs(
+            "export default function h(request, response) {\n"
+            "  const { method } = request;\n"
+            "  switch (method) {\n    case 'GET': break;\n    default: response.status(405);\n  }\n"
+            "  switch (upstream.kind) {\n    case 'DELETE': break;\n  }\n}\n"
+        )] == ["GET"]
 
     def test_contracts(self, tmp_path: Path) -> None:
         root = _write(

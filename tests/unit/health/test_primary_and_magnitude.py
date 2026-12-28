@@ -93,18 +93,49 @@ def test_primary_finding_prefers_code_shape_over_history() -> None:
     assert primary_finding([history]) is history
 
 
+def test_primary_finding_explains_the_lost_points() -> None:
+    """A finding that cost nothing never leads, whatever its severity: the lead
+    stands beside the deduction as its reason."""
+    from repowise.core.analysis.health.models import primary_finding
+
+    query = _f("h.py", "io_in_loop", 0.0, "a query in a loop", severity="high")
+    undecided = _f("h.py", "ungoverned_hotspot", 0.0, "no decision")
+    history = _f("h.py", "change_entropy", 0.3, "changed with 25 files")
+    shaped = _f("h.py", "deep_nesting", 0.1, "nests 5", severity="low")
+    assert primary_finding([query, undecided]) is None
+    assert primary_finding([query, undecided, history]) is history
+    assert primary_finding([query, undecided, history, shaped]) is shaped
+
+
+def test_work_lead_names_work_that_cost_nothing() -> None:
+    """A work list names a file by something to do, so work that costs no
+    points comes before git history, and after work that does."""
+    from repowise.core.analysis.health.models import work_lead
+
+    history = _f("q.sql", "change_entropy", 0.5, "changed with 25 files")
+    update = _f("q.sql", "sql_update_delete_without_where", 0.0, "no WHERE", severity="high")
+    star = _f("q.sql", "sql_select_star", 0.0, "SELECT *", severity="low")
+    shaped = _f("q.sql", "deep_nesting", 0.1, "nests 5", severity="low")
+    assert work_lead([history, star, update]) is update
+    assert work_lead([history, update, shaped]) is shaped
+    assert work_lead([history]) is history
+    advisory = _f("q.sql", "assertion_free_test", 0.0, "asserts nothing")
+    assert work_lead([advisory]) is None
+    assert work_lead([]) is None
+
+
 def test_primary_finding_tie_does_not_depend_on_input_order() -> None:
     """Equal impacts must not let row order pick the lead: two indexes of one
     tree read the rows in different orders and disagreed on it."""
     from repowise.core.analysis.health.models import primary_finding
 
-    cohesion = _f("f.java", "low_cohesion", 0.871, "lcom 0.9")
+    god = _f("f.java", "god_class", 0.871, "nloc 400")
     complex_ = _f("f.java", "complex_method", 0.871, "ccn 30")
-    assert primary_finding([cohesion, complex_]) is complex_
-    assert primary_finding([complex_, cohesion]) is complex_
+    assert primary_finding([god, complex_]) is complex_
+    assert primary_finding([complex_, god]) is complex_
 
     # Severity breaks the tie before the name does.
-    severe = _f("f.java", "low_cohesion", 0.871, "lcom 0.9", severity="high")
+    severe = _f("f.java", "god_class", 0.871, "nloc 400", severity="high")
     assert primary_finding([complex_, severe]) is severe
     assert primary_finding([severe, complex_]) is severe
 

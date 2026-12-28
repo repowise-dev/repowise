@@ -7,6 +7,7 @@ from pathlib import Path
 
 import click
 
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.helpers import console, load_config
 
 _GLOBAL_CONFIG_DIR = Path.home() / ".repowise"
@@ -30,6 +31,14 @@ def _setup_embedder() -> None:
       3. Prompt the user interactively → save choice for next time.
     """
     if os.environ.get("REPOWISE_EMBEDDER") or _restore_saved_embedder():
+        return
+    if not stdin_is_console():
+        # Nobody can answer: an agent or a script started serve. A prompt here
+        # reads EOF and aborts the whole server.
+        console.print(
+            "[dim]No embedder set, so chat and search are off. "
+            "Set REPOWISE_EMBEDDER or run serve in a terminal to choose one.[/dim]\n"
+        )
         return
 
     choice = _prompt_embedder_choice()

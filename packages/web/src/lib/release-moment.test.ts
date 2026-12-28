@@ -2,21 +2,15 @@
 
 import { beforeEach, describe, expect, it } from "vitest";
 import {
-  NEW_MARK_DAYS,
-  activeNewRoutes,
   decideMoment,
   highlightRepoId,
   rememberRepo,
   linkPullRequests,
   previewMoment,
-  readNewSurfaces,
   repoIdFromPath,
   resolveHighlightHref,
-  routeMatches,
-  startNewSurfaces,
   takeUpgradeMoment,
   upgradeMoment,
-  visitNewSurface,
 } from "./release-moment";
 
 const HL = (href: string | null) => ({ id: "x", title: "X", blurb: "", href });
@@ -71,28 +65,6 @@ describe("browsers from before the last-seen key", () => {
   });
 });
 
-describe("new surfaces", () => {
-  it("marks highlight routes until visited", () => {
-    startNewSurfaces("0.57.0", [HL("/repos/:id/chat"), HL("/settings"), HL(null)]);
-    const now = Date.now();
-    expect(activeNewRoutes(readNewSurfaces(), now)).toEqual(["/repos/:id/chat", "/settings"]);
-    visitNewSurface("/repos/abc/chat/42");
-    expect(activeNewRoutes(readNewSurfaces(), now)).toEqual(["/settings"]);
-  });
-
-  it("drops every mark after the window", () => {
-    startNewSurfaces("0.57.0", [HL("/settings")]);
-    const later = Date.now() + (NEW_MARK_DAYS + 1) * 24 * 60 * 60 * 1000;
-    expect(activeNewRoutes(readNewSurfaces(), later)).toEqual([]);
-  });
-
-  it("matches routes by segment", () => {
-    expect(routeMatches("/repos/:id/chat", "/repos/a/chat")).toBe(true);
-    expect(routeMatches("/settings", "/repos/a/settings")).toBe(false);
-    expect(routeMatches("/repos/:id/chat", "/repos/a")).toBe(false);
-  });
-});
-
 describe("links", () => {
   it("resolves repo-scoped routes for the current repository only", () => {
     expect(resolveHighlightHref("/repos/:id/chat", "my repo")).toBe("/repos/my%20repo/chat");
@@ -123,10 +95,9 @@ describe("decideMoment", () => {
     expect(window.localStorage.getItem("repowise:last-seen-server-version")).toBeNull();
   });
 
-  it("starts the New marks only for a real upgrade", () => {
+  it("opens the dialog on a real upgrade with highlights", () => {
     window.localStorage.setItem("repowise:last-seen-server-version", "0.56.0");
     expect(decideMoment("0.57.0", [HL("/settings")], "")).toEqual({ moment: "dialog", preview: false });
-    expect(readNewSurfaces()?.routes).toEqual(["/settings"]);
   });
 
   it("stays quiet on a tour load and keeps the upgrade for the next session", () => {

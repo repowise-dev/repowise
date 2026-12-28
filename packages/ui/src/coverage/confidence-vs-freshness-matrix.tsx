@@ -1,7 +1,7 @@
 "use client";
 
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
-import type { DocPage } from "@repowise-dev/types/docs";
+import type { DocPageSummary } from "@repowise-dev/types/docs";
 
 const CONFIDENCE_BUCKETS = [
   { key: "high", label: "High (≥0.8)", min: 0.8 },
@@ -24,7 +24,7 @@ const CELL_COLORS: Record<string, string> = {
 };
 
 export interface ConfidenceVsFreshnessMatrixProps {
-  pages: DocPage[];
+  pages: Pick<DocPageSummary, "confidence" | "freshness_status">[];
 }
 
 export function ConfidenceVsFreshnessMatrix({ pages }: ConfidenceVsFreshnessMatrixProps) {

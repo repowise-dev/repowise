@@ -8,7 +8,6 @@ import json
 
 import click
 import pytest
-from click.testing import CliRunner
 from rich.console import Console
 
 from repowise.cli import agent_events
@@ -20,6 +19,7 @@ from repowise.cli.ui.brand import THEME, print_phase_header
 from repowise.cli.ui.mode_names import TITLE_BUILT_FROM_CODE
 from repowise.cli.ui.progress_json import JsonProgressCallback
 from repowise.cli.ui.result_panels import print_completion_panel
+from tests.unit._cli_runner import split_runner
 
 _SUMMARY_KEYS = {
     "v",
@@ -32,6 +32,12 @@ _SUMMARY_KEYS = {
     "files_written",
     "next",
     "findings",
+    "mcp_tools",
+    "restart_hosts",
+    "connect",
+    "long_running",
+    "first_prompt",
+    "onboarding",
 }
 
 _KEYS = (
@@ -63,7 +69,7 @@ def repo(tmp_path, monkeypatch):
 
 
 def _init(repo, *flags):
-    return CliRunner(mix_stderr=False).invoke(
+    return split_runner().invoke(
         cli, ["init", str(repo), "--no-workspace", "--yes", "--no-prose", *flags]
     )
 
@@ -185,7 +191,6 @@ def test_a_piped_init_stays_within_the_line_width(repo):
 
 
 def test_json_init_writes_only_events_and_ends_with_a_ready_summary(repo, monkeypatch):
-    # No agent CLI probe: the model command is then the same on every machine.
     monkeypatch.setenv("REPOWISE_OFFLINE", "1")
     result = _init(repo, "--no-editor-setup", "--progress", "json")
 
@@ -198,11 +203,23 @@ def test_json_init_writes_only_events_and_ends_with_a_ready_summary(repo, monkey
     assert summary["mode"] == {"key": "template", "label": "Built from code", "run_mode": "standard"}
     assert summary["restart_required"] is False
     assert summary["spend"] == {"tokens": 0, "usd": 0.0}
-    assert summary["next"][:2] == ["repowise serve", "repowise generate"]
+    # serve does not return, so it comes last and is named as long running.
+    assert summary["next"] == ["repowise agents add", "repowise serve"]
+    assert summary["long_running"] == ["repowise serve"]
+    assert summary["first_prompt"].startswith(("Before I change ", "Call Repowise's get_overview"))
+    assert "Repowise" in summary["first_prompt"]
     findings = summary["findings"]
     assert set(findings) == {"health", "dead_code", "hotspot", "decision_candidates"}
     assert isinstance(findings["decision_candidates"], int)
     assert findings["dead_code"]["unreachable_files"] >= 0
+    # The step the panel leads with, shaped as `next --format json` serves it.
+    assert summary["onboarding"] == {
+        "stage": "connect_agent",
+        "rung": 2,
+        "title": "Connect your coding agent",
+        "impact": "No agent has called this index yet. Connect one, then ask it about this repo.",
+        "command": "repowise agents add",
+    }
     # The human screen still happens, on stderr.
     assert TITLE_BUILT_FROM_CODE in result.stderr
 
@@ -240,3 +257,76 @@ def test_json_init_interrupted_summary(repo, monkeypatch):
     assert summary["status"] == "interrupted"
     assert summary["next"] == ["repowise init --resume"]
     assert "Interrupted." in result.stderr
+
+
+def test_json_workspace_init_ends_with_its_own_summary(tmp_path, monkeypatch):
+    import git as gitpython
+
+    for var in _KEYS:
+        monkeypatch.delenv(var, raising=False)
+    for name in ("api", "web"):
+        member = tmp_path / name
+        member.mkdir()
+        (member / "app.py").write_text("def main():\n    return 1\n", encoding="utf-8")
+        g = gitpython.Repo.init(member)
+        g.index.add(["app.py"])
+        g.index.commit("init")
+
+    result = split_runner().invoke(
+        cli,
+        [
+            "init", str(tmp_path), "--yes", "--all", "--no-prose",
+            "--no-editor-setup", "--progress", "json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.stderr
+    summary = _lines(result.stdout)[-1]
+    assert summary["event"] == "summary" and summary["status"] == "ready"
+    assert set(summary) >= _SUMMARY_KEYS
+    assert summary["next"] == ["repowise agents add", "repowise serve"]
+    assert summary["long_running"] == ["repowise serve"]
+    assert summary["first_prompt"].startswith("Call Repowise's get_overview with repo=\"all\"")
+    assert "api" in summary["first_prompt"] and "web" in summary["first_prompt"]
+    assert summary["restart_required"] is False
+
+
+def test_workspace_setup_diffs_every_agent_config_not_only_claude(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from repowise.cli import editor_setup
+    from repowise.cli.commands.init_cmd import workspace
+
+    seen = {}
+    monkeypatch.setattr(
+        editor_setup, "detect_editor_setup_outcome", lambda path, **kw: seen.update(kw)
+    )
+    before = {"vscode": {"x/.vscode/mcp.json": None}}
+    ctx = SimpleNamespace(
+        dry_run=False, yes=True, first_index=False, editor_setup=True,
+        agent_configs_before=before,
+    )
+    workspace._workspace_setup(tmp_path, ctx, repointed=True)
+    assert seen["configs_before"] is before
+    assert seen["claude_repointed"] is True
+
+
+def test_steps_put_the_restart_first_and_the_server_last() -> None:
+    fields = agent_events.summary_fields(
+        agent_events.STATUS_READY,
+        restart_required=True,
+        restart_hosts=[{"id": "claude-code", "name": "Claude Code"}],
+        first_prompt="Give me a tour",
+        next_commands=["repowise generate", "repowise serve"],
+        long_running=["repowise serve"],
+    )
+
+    assert fields["next"] == ["repowise generate", "repowise serve"]
+    assert fields["steps"] == [
+        {"do": "restart", "hosts": ["Claude Code"]},
+        {"do": "run", "command": "repowise generate", "background": False},
+        {"do": "ask", "prompt": "Give me a tour"},
+        {"do": "run", "command": "repowise serve", "background": True},
+    ]
+    quiet = agent_events.summary_fields(agent_events.STATUS_READY, next_commands=["repowise serve"])
+    assert [s["do"] for s in quiet["steps"]] == ["run"]

@@ -118,7 +118,7 @@ async def _estate(tmp_path: Path) -> dict[str, dict]:
         },
     )
     await _index(
-        ws / "api", "api", commits=12, health=9.1, files={"main.go": (0.4, False, False, 0, "production", 0)}
+        ws / "api", "api", commits=12, health=9.15, files={"main.go": (0.4, False, False, 0, "production", 0)}
     )
     await _index(
         ws / "lib", "lib", commits=8, health=None, files={"lib.cs": (0.3, False, False, 0, "production", None)}
@@ -165,6 +165,9 @@ async def test_estate_rollups_read_each_index_and_the_store(tmp_path):
     assert health["reason"].startswith("3 of 5 repo(s) carry a health snapshot")
     assert health["details"][0].startswith("web: 6.5 average file health")
     assert "indexed with no health snapshot: lib" in health["details"]
+    # One rounding everywhere: 9.15 prints as 9.1, as the repo report and health page print it.
+    assert health["reason"].endswith("runs from 6.5 (web) to 9.1 (api) out of 10")
+    assert any(d.startswith("api: 9.1 average file health") for d in health["details"])
     assert "not indexed: docs" in health["details"]
 
     churn = found["estate-health"]["churn-hotspots"]
@@ -227,9 +230,66 @@ async def test_start_files_rank_on_exact_words_not_page_length(tmp_path):
     engine, factory = await open_repo_db(repo)
     async with factory() as session:
         # long.py: more characters, fewer words; short.py: fewer characters, more words
-        (await session.get(Page, "file_page:long.py")).content = "x" * 40
-        (await session.get(Page, "file_page:short.py")).content = "a b c d e"
+        (await session.get(Page, ("repo-web", "file_page:long.py"))).content = "x" * 40
+        (await session.get(Page, ("repo-web", "file_page:short.py"))).content = "a b c d e"
         await session.commit()
-        rows = await _targets(session, "repo-web")
+        rows = await _targets(session, "repo-web", repo)
     await engine.dispose()
     assert [(r["path"], r["doc_words"]) for r in rows] == [("long.py", 1), ("short.py", 5)]
+
+
+async def test_git_facts_count_hotspots_in_the_hotspot_lists_scope(tmp_path):
+    # A production hotspot, a test-origin one and a generated one (#6266): the
+    # hotspot list shows only the first, so the report counts and names only it.
+    from repowise.core.report.sections._estate import _git_facts
+
+    repo = tmp_path / "web"
+    files = {
+        "app.py": (0.5, True, False, 0, "production", None),
+        "test_app.py": (0.9, True, False, 0, "test", None),
+        "app_pb2.py": (0.8, True, False, 0, "generated", None),
+    }
+    await _index(repo, "web", commits=30, health=None, files=files)
+    engine, factory = await open_repo_db(repo)
+    async with factory() as session:
+        facts = await _git_facts(session, "repo-web", repo)
+    await engine.dispose()
+    assert facts["hotspots"] == 1
+    assert facts["top_hotspots"] == ["app.py"]
+
+
+async def _capped_estate(tmp_path: Path, *, cap: int | None, commits: int) -> dict[str, dict]:
+    """One indexed member whose git history is at, under, or has no known cap."""
+    ws = tmp_path / "ws"
+    repo = ws / "web"
+    await _index(repo, "web", commits=commits, health=None, files={"app.py": (0.5, True, False, 0, "production", None)})
+    if cap is not None:
+        # The scope the pipeline stores: the cap sits under ``index_scope``.
+        (repo / ".repowise" / "state.json").write_text(
+            f'{{"index_scope": {{"git_commit_cap": {cap}}}}}', encoding="utf-8"
+        )
+    (ws / ".repowise-workspace.yaml").write_text(
+        "version: 1\nrepos:\n  - path: web\n    alias: web\n", encoding="utf-8"
+    )
+    await refresh_workspace_store(WorkspaceConfig.load(ws), ws)
+    ctx = WorkspaceReportContext(ws, repos=[{"alias": "web", "head_commit": "a" * 40}])
+    wanted = [s for s in available_sections("estate") if s[0] == "estate-health"]
+    sections = await collect_workspace(ctx, wanted)
+    return {c["name"]: c for s in sections for c in s["checks"]}
+
+
+async def test_a_history_at_the_cap_names_the_cap(tmp_path):
+    churn = (await _capped_estate(tmp_path, cap=5000, commits=5000))["churn-hotspots"]
+    assert churn["details"][0] == (
+        "web: 1 of 1 code file(s), 5000 commits indexed (the commit cap): app.py"
+    )
+
+
+async def test_a_history_under_the_cap_reads_as_before(tmp_path):
+    churn = (await _capped_estate(tmp_path, cap=5000, commits=120))["churn-hotspots"]
+    assert churn["details"][0] == "web: 1 of 1 code file(s), 120 commits indexed: app.py"
+
+
+async def test_an_unknown_cap_leaves_the_count_alone(tmp_path):
+    churn = (await _capped_estate(tmp_path, cap=None, commits=120))["churn-hotspots"]
+    assert churn["details"][0] == "web: 1 of 1 code file(s), 120 commits indexed: app.py"

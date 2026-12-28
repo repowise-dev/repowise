@@ -10,14 +10,14 @@ from __future__ import annotations
 
 import sys
 from collections import Counter
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import TypeVar
 
 from repowise.core.analysis.dead_code.file_reachability import BARREL_FILENAMES
-from repowise.core.analysis.execution_graph import file_of_symbol
 from repowise.core.analysis.test_selection import is_code_file, is_runnable_test
+from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.test_paths import names_test_for
 
 from .hubs import HUB_MIN_FAN_IN
@@ -32,6 +32,8 @@ from .model import (
     ReachedBy,
     ReachRow,
     capped,
+    chain_says_nothing,
+    tests_named_for,
 )
 from .type_only import is_type_only
 
@@ -56,6 +58,7 @@ def call_walk(
     symbol_seeds: Mapping[str, Collection[str]] | None = None,
     avoid: Collection[str] = frozenset(),
     fan_in_cap: int | None = None,
+    groups: Mapping[str, Collection[str]] | None = None,
 ) -> Walk[dict[str, dict[str, ReachDistance]]]:
     """Tests that can execute into each seed file, walking call edges backwards.
 
@@ -78,9 +81,13 @@ def call_walk(
 
     With *fan_in_cap*, a node with more callers than that carries nothing
     further: reach through a dispatcher every test calls says nothing.
+
+    *groups* (:func:`_seed_nodes`) lets a seed stand for a set of files.
+    Ceiling: *avoid* keeps only seeds named for the file itself, so a group's
+    label carries nothing through an avoided file.
     """
     # node -> seed -> call hops from the node to the seed.
-    origins = yield from _call_origins(seeds, symbol_seeds)
+    origins = yield from _call_origins(seeds, symbol_seeds, groups)
     if not origins:
         return {}
 
@@ -108,7 +115,7 @@ def call_walk(
                 continue
             if owner in avoid:
                 # A hub carries on only the seeds it declares itself.
-                carried = {s: d for s, d in carried.items() if s.split("::", 1)[0] == owner}
+                carried = {s: d for s, d in carried.items() if file_of_symbol(s) == owner}
             if not _carry_closer(origins, caller, carried):
                 continue
             if caller not in queued:
@@ -121,7 +128,9 @@ def call_walk(
 
 
 def _call_origins(
-    seeds: list[str], symbol_seeds: Mapping[str, Collection[str]] | None
+    seeds: list[str],
+    symbol_seeds: Mapping[str, Collection[str]] | None,
+    groups: Mapping[str, Collection[str]] | None = None,
 ) -> Walk[dict[str, dict[str, int]]]:
     """The symbols each seed enters the call walk at, each at distance 0 from its seed."""
     origins: dict[str, dict[str, int]] = {}
@@ -133,11 +142,29 @@ def _call_origins(
     for seed, symbol_ids in seeded.items():
         for symbol in symbol_ids:
             origins.setdefault(symbol, {})[seed] = 0
-    unseeded = tuple(seed for seed in seeds if seed not in seeded)
-    if unseeded:
-        for seed, symbol in (yield Need("declared", unseeded)):
-            origins.setdefault(symbol, {})[seed] = 0
+    files = _seed_nodes([seed for seed in seeds if seed not in seeded], groups)
+    if files:
+        for file, symbol in (yield Need("declared", tuple(files))):
+            for seed in files[file]:
+                origins.setdefault(symbol, {})[seed] = 0
     return origins
+
+
+def _seed_nodes(
+    seeds: list[str], groups: Mapping[str, Collection[str]] | None
+) -> dict[str, set[str]]:
+    """``{graph node: the seeds it carries}``.
+
+    A seed is its own node unless *groups* names it: then it is a label for
+    those files, walked as one unit and answered once for all of them. A walk
+    cost grows with seeds per node, so a package's thousand files walked as
+    one label cost one seed, not a thousand.
+    """
+    nodes: dict[str, set[str]] = {}
+    for seed in seeds:
+        for node in (groups or {}).get(seed, (seed,)):
+            nodes.setdefault(node, set()).add(seed)
+    return nodes
 
 
 def _record_test_hit(
@@ -174,17 +201,21 @@ def _carry_closer(
 
 
 def import_walk(
-    seeds: list[str], test_files: Collection[str], max_depth: int
+    seeds: list[str],
+    test_files: Collection[str],
+    max_depth: int,
+    groups: Mapping[str, Collection[str]] | None = None,
 ) -> Walk[tuple[dict[str, set[str]], dict[str, dict[str, set[str]]]]]:
     """Tests that import each seed file, directly or within *max_depth* hops.
 
     Also ``{seed: {test: the files it imports on a route to the seed}}``.
+    *groups* lets a seed stand for a set of files (:func:`_seed_nodes`).
     """
-    origins: dict[str, set[str]] = {s: {s} for s in seeds}
+    origins = _seed_nodes(seeds, groups)
     # (test, file it imports) -> seeds carried in: one set union per edge, not
     # a dict write per seed; split per seed once the walk ends.
     reached: dict[tuple[str, str], set[str]] = {}
-    frontier = list(seeds)
+    frontier = list(origins)
 
     for _ in range(max_depth):
         if not frontier:
@@ -257,7 +288,7 @@ def helper_walk(
         if tests and (tests == who or PurePosixPath(middle).name in BARREL_FILENAMES):
             for target in middles[middle]:
                 reached.setdefault(target, set()).update(tests)
-    edited = frozenset(c.split("::", 1)[0] for c in targets)
+    edited = frozenset(file_of_symbol(c) for c in targets)
     return {
         target: capped(target, tests, "import-graph", changed=targets, edited=edited, rank=rank)
         for target, tests in reached.items()
@@ -309,7 +340,7 @@ def package_walk(
                 elif _carry_in_package(dependent, carried, home, origins):
                     queued[dependent] = None
         frontier = list(queued)
-    edited = frozenset(c.split("::", 1)[0] for c in seeds)
+    edited = frozenset(file_of_symbol(c) for c in seeds)
     return {
         target: capped(target, found, "import-graph", changed=seeds, edited=edited, rank=rank)
         for target, found in reached.items()
@@ -356,7 +387,7 @@ def use_walk(
             tests = set(found.get(symbol, ())) | loaded.get(file_of_symbol(symbol), set())
             if tests:
                 reached.setdefault(seed, set()).update(tests)
-    edited = frozenset(c.split("::", 1)[0] for c in seeds)
+    edited = frozenset(file_of_symbol(c) for c in seeds)
     return {
         seed: capped(seed, tests, "call-graph", changed=seeds, edited=edited, rank=rank)
         for seed, tests in reached.items()
@@ -434,7 +465,7 @@ def _carry_to_callers(
             origins.setdefault(caller, set()).update(fresh)
             queued[caller] = None
             # A caller in another file than the seed is where its tests may join.
-            for seed in (s for s in fresh if owner != s.split("::", 1)[0]):
+            for seed in (s for s in fresh if owner != file_of_symbol(s)):
                 joins.setdefault(seed, set()).add(caller)
     return list(queued)
 
@@ -487,7 +518,7 @@ def _carry_in_package(
 
 def _directory(path: str) -> str:
     """The directory part of a file path or a directory, ``""`` at the root."""
-    return path.split("::", 1)[0].rpartition("/")[0]
+    return file_of_symbol(path).rpartition("/")[0]
 
 
 def tier_walk(
@@ -501,6 +532,9 @@ def tier_walk(
     helpers: bool = False,
     hubs: Collection[str] = frozenset(),
     rank: bool = True,
+    groups: Mapping[str, Collection[str]] | None = None,
+    masks: Mapping[str, Collection[str]] | None = None,
+    mocked: dict[str, set[str]] | None = None,
 ) -> Walk[dict[str, ReachedBy]]:
     """The call walk, the import walk for what it left, then (*helpers*) the helper and package hops.
 
@@ -511,15 +545,27 @@ def tier_walk(
     With *hubs*, a call-tier test is tagged ``transitive`` when it reaches the
     target only through a hub (:func:`transitive_tests`). A listing passes
     them; a selection does not, since a tagged test still runs the target.
+
+    *groups* names targets that are labels for a set of files, each walked as
+    one unit by the call and import walks (:func:`_seed_nodes`). Like any
+    target, a label one of its files' calls answers skips the import tier; a
+    caller wanting every importer too runs the import walk itself
+    (``test_collection._tier_picks``). Ceiling: *hubs* and *helpers* still
+    treat a label as a file.
+
+    With *masks* (``{test: files it replaces}``), a test that replaces the
+    target is no answer: it goes to *mocked*, and a target left with none is
+    asked of the next tier.
     """
+    mocked = {} if mocked is None else mocked
     seeds = sorted({t for t in targets if t})
     if not seeds or not test_files:
         return {}
     out: dict[str, ReachedBy] = {}
-    edited = frozenset(c.split("::", 1)[0] for c in seeds)
+    edited = frozenset(file_of_symbol(c) for c in seeds)
     if call_depth >= 1:
         found = yield from call_walk(
-            seeds, test_files, call_depth, symbol_seeds=symbol_seeds, avoid=avoid
+            seeds, test_files, call_depth, symbol_seeds=symbol_seeds, avoid=avoid, groups=groups
         )
         tagged: dict[str, set[str]] = {}
         if hubs:
@@ -537,15 +583,17 @@ def tier_walk(
                 transitive=tagged.get(seed, ()),
                 rank=rank,
             )
+        out = _unmasked(out, masks, mocked)
     unanswered = [seed for seed in seeds if seed not in out]
     if unanswered and import_depth >= 1:
-        found, entries = yield from import_walk(unanswered, test_files, import_depth)
+        found, entries = yield from import_walk(unanswered, test_files, import_depth, groups)
+        imported: dict[str, ReachedBy] = {}
         for seed, tests in found.items():
-            file = seed.split("::", 1)[0]
+            file = file_of_symbol(seed)
             by_test = {t: frozenset(via) for t, via in entries[seed].items()}
             # A test importing the target itself, not a file on the way to it.
             direct = {t for t, via in by_test.items() if file in via}
-            out[seed] = capped(
+            imported[seed] = capped(
                 seed,
                 tests,
                 "import-graph",
@@ -555,15 +603,12 @@ def tier_walk(
                 entries=by_test,
                 rank=rank,
             )
-    unanswered = [seed for seed in seeds if seed not in out]
-    if unanswered and helpers:
-        out |= yield from helper_walk(unanswered, test_files, rank=rank)
+        out |= _unmasked(imported, masks, mocked)
+    for hop in (helper_walk, package_walk, use_walk) if helpers else ():
         unanswered = [seed for seed in seeds if seed not in out]
-        if unanswered:
-            out |= yield from package_walk(unanswered, test_files, rank=rank)
-        unanswered = [seed for seed in seeds if seed not in out]
-        if unanswered:
-            out |= yield from use_walk(unanswered, test_files, rank=rank)
+        if not unanswered:
+            break
+        out |= _unmasked((yield from hop(unanswered, test_files, rank=rank)), masks, mocked)
     return out
 
 
@@ -634,28 +679,15 @@ def reaching_by_tier(
 
 
 def closure_walk(
-    targets: list[str],
-    test_files: Collection[str],
-    *,
-    rank: bool = True,
+    targets: list[str], test_files: Collection[str]
 ) -> Walk[dict[str, ReachedBy]]:
     """Tests anywhere up the import closure of each target, in batches of ``CLOSURE_SEED_CAP``."""
     out: dict[str, ReachedBy] = {}
-    edited = frozenset(c.split("::", 1)[0] for c in targets)
     for start in range(0, len(targets), CLOSURE_SEED_CAP):
         batch = targets[start : start + CLOSURE_SEED_CAP]
-        found, entries = yield from import_walk(batch, test_files, CLOSURE_DEPTH)
+        found, _entries = yield from import_walk(batch, test_files, CLOSURE_DEPTH)
         for seed, tests in found.items():
-            by_test = {t: frozenset(via) for t, via in entries[seed].items()}
-            out[seed] = capped(
-                seed,
-                tests,
-                "import-graph",
-                changed=targets,
-                edited=edited,
-                entries=by_test,
-                rank=rank,
-            )
+            out[seed] = capped(seed, tests, "import-graph", rank=False)
     return out
 
 
@@ -668,6 +700,7 @@ def states_walk(
     masks: Mapping[str, Collection[str]] | None = None,
     rank: bool = True,
     origins: Mapping[str, str | None] | None = None,
+    named: Callable[[list[str]], Mapping[str, ReachedBy]] | None = None,
 ) -> Walk[dict[str, ReachRow]]:
     """A :class:`~.model.ReachRow` per path, the negative claim made only when it holds.
 
@@ -677,11 +710,12 @@ def states_walk(
     adds or edits (*changed_tests*) that is named for the path or imports it
     and does not replace it, then by the path's own inline tests; ``new`` for
     a path the index lacks; ``no_signal`` when the index holds no test; ``reached`` by the call walk,
-    the import walk, the helper and barrel hop or the package walk; ``reached`` through the whole
-    import closure; ``mocked_only`` when every test those found replaces the
+    the import walk, the helper and barrel hop or the package walk, or by a test
+    named for it (*named*, asked only for the paths left); ``cannot_tell`` when only the
+    import closure connects a test to it (:func:`~.model.chain_says_nothing`);
+    ``mocked_only`` when every test those found replaces the
     path (*masks*, ``{test: files it replaces}``, :func:`~.mocks.replaced_files`);
-    else ``unreached``. A path whose walked tiers find only replacing tests
-    goes on to the import closure, so a test that runs it is still found.
+    else ``unreached``.
     """
     contents = contents or {}
     mocked: dict[str, set[str]] = {}
@@ -707,14 +741,14 @@ def states_walk(
         ):
             rows[path] = ReachRow("type_only")
             continue
-        named = [t for t in touched if t in imported_by.get(path, ()) or names_test_for(t, path)]
-        replacing = [t for t in named if masks and path in masks.get(t, ())]
+        ours = [t for t in touched if t in imported_by.get(path, ()) or names_test_for(t, path)]
+        replacing = [t for t in ours if masks and path in masks.get(t, ())]
         if replacing:
             mocked.setdefault(path, set()).update(replacing)
-            named = [t for t in named if t not in replacing]
-        if named:
+            ours = [t for t in ours if t not in replacing]
+        if ours:
             rows[path] = ReachRow(
-                "reached", capped(path, named, "changed-test", changed=named, rank=rank)
+                "reached", capped(path, ours, "changed-test", changed=ours, rank=rank)
             )
             continue
         own = inline_tests(path, content, go_tests.get(str(PurePosixPath(path).parent), ()))
@@ -729,15 +763,23 @@ def states_walk(
         elif not test_files:
             rows[path] = ReachRow("no_signal")
     rest = [p for p in rest if p not in rows]
-    found = _unmasked(
-        (yield from tier_walk(rest, test_files, helpers=True, rank=rank)), masks, mocked
+    found = yield from tier_walk(
+        rest, test_files, helpers=True, rank=rank, masks=masks, mocked=mocked
     )
-    left = [p for p in rest if p not in found]
-    found |= _unmasked((yield from closure_walk(left, test_files, rank=rank)), masks, mocked)
+    if named and (unnamed := [p for p in rest if p not in found]):
+        found |= _unmasked(dict(named(unnamed)), masks, mocked)
+    left = [p for p in rest if p not in found and chain_says_nothing(p)]
+    chained = set((yield Need("chained", tuple(left)))) if left else set()
+    # Where some test replaces the file, it matters which tests the chain starts at.
+    replaceable = chained & set().union(*masks.values()) if masks else set()
+    chained -= replaceable
+    exact = yield from closure_walk(sorted(replaceable), test_files)
+    chained |= _unmasked(exact, masks, mocked).keys()
     for path in rest:
-        hit = found.get(path)
-        if hit:
-            rows[path] = ReachRow("reached", hit)
+        if path in found:
+            rows[path] = ReachRow("reached", found[path])
+        elif path in chained:
+            rows[path] = ReachRow("cannot_tell")
         elif path in mocked:
             rows[path] = ReachRow("mocked_only", mocked_by=tuple(sorted(mocked[path])))
         else:
@@ -831,6 +873,7 @@ def reach_states(
             masks=masks,
             rank=rank,
             origins=origins,
+            named=lambda left: tests_named_for(left, maps.test_files, maps.files),
         ),
         maps,
     )

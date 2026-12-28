@@ -7,8 +7,9 @@ every public name, so existing imports are unaffected.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import ColumnElement, and_, delete, func, or_, select, text, update
 from sqlalchemy.engine import Connection
@@ -24,6 +25,7 @@ from ..models import (
     GitCommitFile,
     GitCommitHealthDelta,
     GitCommitHealthFinding,
+    GitCommitHealthScan,
     GitFunctionBlame,
     GitMetadata,
     Repository,
@@ -33,6 +35,7 @@ from ..models import (
 from ..sql import LIKE_ESCAPE, escape_like
 from ._shared import (
     _BATCH_SIZE,
+    UpsertGate,
     _batch_delete_in,
     _batch_upsert_keyed,
     _row_inserter,
@@ -183,13 +186,15 @@ async def get_short_history_paths(session: AsyncSession, repository_id: str) -> 
     return {row.file_path for row in result.all() if _history_basis(row)}
 
 
-#: The only git fields dead-code confidence is scored from
-#: (``analyzer._make_unreachable_finding`` and its sibling detectors).
+#: The git fields dead-code confidence is scored from
+#: (``analyzer._make_unreachable_finding`` and its sibling detectors), and the
+#: hotspot verdict the untested markers read (``analysis.health.neighbours``).
 _DEAD_CODE_GIT_FIELDS = (
     "commit_count_90d",
     "last_commit_at",
     "age_days",
     "primary_owner_name",
+    "is_hotspot",
 )
 
 
@@ -222,17 +227,16 @@ async def get_dead_code_git_fields(session: AsyncSession, repository_id: str) ->
     The incremental update path re-indexes git metadata for the *changed* files
     only, so the dead-code analyzer otherwise sees an empty dict for every
     unchanged file — which lands each one on the ``commit_count_90d == 0``
-    branch of the confidence ladder (0.7, ``safe_to_delete=True``) however
+    branch of the confidence ladder (0.7) however
     actively the file is committed to. This supplies the stored value instead.
 
-    Deliberately four narrow columns rather than ``get_all_git_metadata``'s
+    Deliberately a few narrow columns rather than ``get_all_git_metadata``'s
     whole ORM rows: this runs on every update over every file in the repo, and
-    hydrating 60k full rows to read four fields is the cost that was just taken
+    hydrating 60k full rows to read these is the cost that was just taken
     out of ``backfill_related_pages``.
 
-    The values are one update-interval stale for idle files, whose time-decayed
-    windows are rewritten later in the same run, after analysis. That is
-    strictly closer to the truth than the empty dict it replaces.
+    For idle files the values are the last run's: this run's are stored after
+    analysis, so the caller lays them over these (``git_decay_map``).
 
     ``last_commit_at`` comes back tz-aware. SQLite drops the offset from
     ``DateTime(timezone=True)``, and the analyzer merges these rows with freshly
@@ -243,21 +247,37 @@ async def get_dead_code_git_fields(session: AsyncSession, repository_id: str) ->
     and every finding kept its previous verdict. Normalizing at the read is what
     keeps that from reaching either site.
     """
-    rows = (
-        await session.execute(
-            select(
-                GitMetadata.file_path,
-                *(getattr(GitMetadata, f) for f in _DEAD_CODE_GIT_FIELDS),
-            ).where(GitMetadata.repository_id == repository_id)
+    rows = await _git_fields(session, repository_id, _DEAD_CODE_GIT_FIELDS)
+    for row in rows.values():
+        row["last_commit_at"] = _as_aware_utc(row["last_commit_at"])
+    return rows
+
+
+async def _git_fields(
+    session: AsyncSession, repository_id: str, fields: tuple[str, ...]
+) -> dict[str, dict[str, Any]]:
+    rows = await session.execute(
+        select(GitMetadata.file_path, *(getattr(GitMetadata, f) for f in fields)).where(
+            GitMetadata.repository_id == repository_id
         )
-    ).all()
-    return {
-        r[0]: {
-            f: _as_aware_utc(v) if f == "last_commit_at" else v
-            for f, v in zip(_DEAD_CODE_GIT_FIELDS, r[1:], strict=True)
-        }
-        for r in rows
-    }
+    )
+    return {path: dict(zip(fields, values, strict=True)) for path, *values in rows}
+
+
+#: What ``git_indexer.enrich.compute_percentiles`` ranks a file by.
+_RANKED_GIT_FIELDS = (
+    "temporal_hotspot_score",
+    "commit_count_90d",
+    "history_only",
+    "change_entropy",
+    "co_change_mass",
+    "prior_defect_count",
+)
+
+
+async def get_ranked_git_fields(session: AsyncSession, repository_id: str) -> dict[str, dict]:
+    """``{file_path: {field: value}}``: what files are ranked by, and the last hotspot flag."""
+    return await _git_fields(session, repository_id, (*_RANKED_GIT_FIELDS, "is_hotspot"))
 
 
 # Repo-wide-walk signals (co-change pairs, Hassan entropy). A pass that did
@@ -278,15 +298,33 @@ _WALK_FIELD_EMPTIES: dict[str, tuple] = {
 }
 
 
-def _update_git_metadata(existing: GitMetadata, meta: dict) -> None:
+#: The columns an upsert may write on a stored row.
+_GIT_METADATA_COLUMNS = tuple(
+    attr.key
+    for attr in GitMetadata.__mapper__.column_attrs
+    if attr.key not in ("id", "repository_id", "file_path", "created_at", "updated_at")
+)
+
+
+def _git_metadata_values(stored: Mapping[str, Any], meta: dict) -> dict[str, Any]:
+    """The fields of *meta* to write over the row that holds *stored*."""
+    values: dict[str, Any] = {}
     for key, val in meta.items():
-        if key in ("id", "repository_id") or not hasattr(existing, key):
+        if key not in stored:
             continue
+        current = stored[key]
         empties = _WALK_FIELD_EMPTIES.get(key)
-        if empties is not None and val in empties:
-            current = getattr(existing, key, None)
-            if current is not None and current not in empties:
-                continue  # keep the previously computed signal
+        if empties is not None and val in empties and current not in (None, *empties):
+            continue  # keep the previously computed signal
+        if isinstance(val, datetime) and _as_aware_utc(current) == _as_aware_utc(val):
+            val = current  # the same instant: SQLite hands it back without its offset
+        values[key] = val
+    return values
+
+
+def _update_git_metadata(existing: GitMetadata, meta: dict) -> None:
+    stored = {key: getattr(existing, key) for key in _GIT_METADATA_COLUMNS}
+    for key, val in _git_metadata_values(stored, meta).items():
         setattr(existing, key, val)
     existing.updated_at = _now_utc()
 
@@ -296,7 +334,20 @@ async def upsert_git_metadata_bulk(
     repository_id: str,
     metadata_list: list[dict],
 ) -> None:
-    """Bulk upsert git metadata rows in batches."""
+    """Bulk upsert git metadata rows in batches.
+
+    A row whose values did not move is not written, and keeps its ``updated_at``.
+    """
+    columns = [getattr(GitMetadata, name) for name in _GIT_METADATA_COLUMNS]
+    rows = await session.execute(
+        select(GitMetadata.file_path, *columns).where(GitMetadata.repository_id == repository_id)
+    )
+    stored = {row[0]: tuple(row[1:]) for row in rows}
+
+    def values(meta: dict) -> dict[str, Any]:
+        current = stored[meta.get("file_path", "")]
+        return _git_metadata_values(dict(zip(_GIT_METADATA_COLUMNS, current, strict=True)), meta)
+
     await _batch_upsert_keyed(
         session,
         GitMetadata,
@@ -307,6 +358,13 @@ async def upsert_git_metadata_bulk(
         update_fn=_update_git_metadata,
         insert_fn=_row_inserter(GitMetadata, repository_id),
         batch_size=_BATCH_SIZE,
+        gate=UpsertGate(
+            key_column=GitMetadata.file_path,
+            columns=_GIT_METADATA_COLUMNS,
+            item_values_fn=values,
+            prefetched=stored,
+            stamp={"updated_at": _now_utc()},
+        ),
     )
 
 
@@ -390,15 +448,32 @@ async def recompute_git_percentiles(
         HOTSPOT_MIN_TEMPORAL_SCORE,
     )
 
-    # First check how many rows exist so we can return the count without an
-    # extra query after the UPDATE.
-    count_result = await session.execute(
-        select(GitMetadata).where(GitMetadata.repository_id == repository_id)
+    row_count = await session.scalar(
+        select(func.count()).select_from(GitMetadata).where(
+            GitMetadata.repository_id == repository_id
+        )
     )
-    rows = count_result.scalars().all()
-    if not rows:
+    if not row_count:
         return 0
 
+    # Ties rank by path in code-point order, as the Python ranker sorts them;
+    # a Postgres locale collation would order the same paths differently.
+    #
+    # ``ranks`` is computed once and joined by id. A correlated subquery per
+    # column re-runs the CTE scan for every updated row on PostgreSQL, which
+    # is quadratic in the file count (minutes to hours on a large repo).
+    # SQLite keeps the correlated form, which it plans well (86k rows in
+    # about 8 s, as before), since ``UPDATE ... FROM`` needs SQLite 3.33 and
+    # some distro Pythons still predate it.
+    bind = session.get_bind()
+    if bind.dialect.name == "postgresql":
+        path_order = 'file_path COLLATE "C"'
+        rank = "ranks.{}"
+        target = "FROM ranks WHERE git_metadata.id = ranks.id"
+    else:
+        path_order = "file_path"
+        rank = "(SELECT {} FROM ranks WHERE ranks.id = git_metadata.id)"
+        target = "WHERE repository_id = :repo_id"
     sql = """
 WITH ranked AS (
   SELECT id,
@@ -411,7 +486,7 @@ WITH ranked AS (
 ),
 entropy_ranked AS (
   SELECT id,
-    (ROW_NUMBER() OVER (ORDER BY COALESCE(change_entropy, 0.0)) - 1) * 1.0
+    (ROW_NUMBER() OVER (ORDER BY COALESCE(change_entropy, 0.0), {path_order}) - 1) * 1.0
       / (SELECT COUNT(*) FROM git_metadata
          WHERE repository_id = :repo_id AND NOT history_only
            AND COALESCE(change_entropy, 0.0) > 0.0) AS erank
@@ -420,7 +495,7 @@ entropy_ranked AS (
 ),
 scatter_ranked AS (
   SELECT id,
-    (ROW_NUMBER() OVER (ORDER BY COALESCE(co_change_mass, 0.0)) - 1) * 1.0
+    (ROW_NUMBER() OVER (ORDER BY COALESCE(co_change_mass, 0.0), {path_order}) - 1) * 1.0
       / (SELECT COUNT(*) FROM git_metadata
          WHERE repository_id = :repo_id AND NOT history_only
            AND COALESCE(co_change_mass, 0.0) > 0.0) AS crank
@@ -432,40 +507,66 @@ defect_ranked AS (
     PERCENT_RANK() OVER (ORDER BY COALESCE(prior_defect_count, 0)) AS drank
   FROM git_metadata
   WHERE repository_id = :repo_id AND NOT history_only
+),
+ranks AS (
+  SELECT g.id,
+    COALESCE(r.prank, 0.0) AS prank,
+    COALESCE(e.erank, 0.0) AS erank,
+    COALESCE(s.crank, 0.0) AS crank,
+    COALESCE(d.drank, 0.0) AS drank
+  FROM git_metadata g
+  LEFT JOIN ranked r ON r.id = g.id
+  LEFT JOIN entropy_ranked e ON e.id = g.id
+  LEFT JOIN scatter_ranked s ON s.id = g.id
+  LEFT JOIN defect_ranked d ON d.id = g.id
+  WHERE g.repository_id = :repo_id
 )
 UPDATE git_metadata
-SET churn_percentile = COALESCE(
-      (SELECT prank FROM ranked WHERE ranked.id = git_metadata.id), 0.0),
-    is_hotspot = (COALESCE((SELECT prank FROM ranked WHERE ranked.id = git_metadata.id), 0.0)
-                  >= 0.75
+SET churn_percentile = {prank},
+    is_hotspot = ({prank} >= 0.75
                   AND git_metadata.commit_count_90d >= :min_commits_90d
                   AND (git_metadata.commit_count_90d >= :high_commits_90d
                        OR COALESCE(git_metadata.temporal_hotspot_score, 0.0)
                           >= :min_temporal_score)),
-    change_entropy_pct = COALESCE(
-      (SELECT erank FROM entropy_ranked WHERE entropy_ranked.id = git_metadata.id), 0.0),
-    co_change_scatter_pct = COALESCE(
-      (SELECT crank FROM scatter_ranked WHERE scatter_ranked.id = git_metadata.id), 0.0),
-    prior_defect_pct = COALESCE(
-      (SELECT drank FROM defect_ranked WHERE defect_ranked.id = git_metadata.id), 0.0)
-WHERE repository_id = :repo_id;
+    change_entropy_pct = {erank},
+    co_change_scatter_pct = {crank},
+    prior_defect_pct = {drank}
+{target};
 """
     await session.execute(
-        text(sql),
+        text(
+            sql.format(
+                path_order=path_order,
+                target=target,
+                **{col: rank.format(col) for col in ("prank", "erank", "crank", "drank")},
+            )
+        ),
         {
             "repo_id": repository_id,
             "min_commits_90d": HOTSPOT_MIN_COMMITS_90D,
             "high_commits_90d": HOTSPOT_HIGH_COMMITS_90D,
             "min_temporal_score": HOTSPOT_MIN_TEMPORAL_SCORE,
         },
+        execution_options={"repository_id": repository_id},
     )
     await session.flush()
-    return len(rows)
+    return row_count
 
 
 # ---------------------------------------------------------------------------
 # GitCommit CRUD (per-commit rows + just-in-time change-risk)
 # ---------------------------------------------------------------------------
+
+
+def _commit_prefilter(model: Any, repository_id: str, rows: list[dict]) -> tuple[Any, ...]:
+    """The stored rows an upsert of *rows* can meet.
+
+    An update writes a few new commits into a table of tens of thousands, so
+    only their own rows are read while the list fits one statement.
+    """
+    scope = (model.repository_id == repository_id,)
+    shas = {row.get("sha", "") for row in rows}
+    return (*scope, model.sha.in_(shas)) if len(shas) <= _BATCH_SIZE else scope
 
 
 _update_git_commit = _row_updater("sha")
@@ -481,7 +582,7 @@ async def upsert_git_commits_bulk(
         session,
         GitCommit,
         commit_rows,
-        prefilter=(GitCommit.repository_id == repository_id,),
+        prefilter=_commit_prefilter(GitCommit, repository_id, commit_rows),
         item_key_fn=lambda row: row.get("sha", ""),
         row_key_fn=lambda row: row.sha,
         update_fn=_update_git_commit,
@@ -503,7 +604,7 @@ async def upsert_git_commit_files_bulk(
         session,
         GitCommitFile,
         rows,
-        prefilter=(GitCommitFile.repository_id == repository_id,),
+        prefilter=_commit_prefilter(GitCommitFile, repository_id, rows),
         item_key_fn=lambda row: (row.get("sha", ""), row.get("file_path", "")),
         row_key_fn=lambda row: (row.sha, row.file_path),
         update_fn=_update_git_commit_file,
@@ -555,6 +656,7 @@ async def delete_git_commit_files_by_sha(
 
 _update_git_commit_health_delta = _row_updater("sha")
 _update_git_commit_health_finding = _row_updater("sha", "change_finding_id")
+_update_git_commit_health_scan = _row_updater("sha")
 
 
 async def upsert_commit_health_bulk(
@@ -562,16 +664,34 @@ async def upsert_commit_health_bulk(
     repository_id: str,
     delta_rows: list[dict],
     finding_rows: list[dict],
+    mark_rows: Sequence[dict] = (),
 ) -> None:
     """Store a scan's rows, replacing the findings of every commit it covers.
 
     The findings are deleted first rather than upserted in place: a rescan can
     return fewer findings than the row it replaces, and a plain upsert would
     leave the surplus behind as findings no commit ever produced.
+
+    *mark_rows* are the commits the scan reached that store no delta row
+    (:class:`GitCommitHealthScan`). A commit that does store one drops its
+    marker, so a deferred commit stops reading as deferred once scanned.
     """
     shas = [row["sha"] for row in delta_rows if row.get("sha")]
     if shas:
         await delete_commit_health_findings_by_sha(session, repository_id, shas)
+        await _delete_commit_health_marks(session, repository_id, shas)
+    if mark_rows:
+        await _batch_upsert_keyed(
+            session,
+            GitCommitHealthScan,
+            mark_rows,
+            prefilter=(GitCommitHealthScan.repository_id == repository_id,),
+            item_key_fn=lambda row: row.get("sha", ""),
+            row_key_fn=lambda row: row.sha,
+            update_fn=_update_git_commit_health_scan,
+            insert_fn=_row_inserter(GitCommitHealthScan, repository_id),
+            batch_size=_BATCH_SIZE,
+        )
     await _batch_upsert_keyed(
         session,
         GitCommitHealthDelta,
@@ -648,9 +768,41 @@ async def get_scanned_commit_shas(
     return {sha for (sha,) in rows}
 
 
+async def get_commit_health_marks(
+    session: AsyncSession,
+    repository_id: str,
+    *,
+    analyzer_version: int,
+    rules_fingerprint: str,
+    performance_model_version: int,
+) -> dict[str, str]:
+    """``{sha: outcome}`` for the commits *this* analyzer reached and stored nothing for."""
+    rows = await session.execute(
+        select(GitCommitHealthScan.sha, GitCommitHealthScan.outcome).where(
+            GitCommitHealthScan.repository_id == repository_id,
+            GitCommitHealthScan.analyzer_version == analyzer_version,
+            GitCommitHealthScan.rules_fingerprint == rules_fingerprint,
+            GitCommitHealthScan.performance_model_version == performance_model_version,
+        )
+    )
+    return {sha: outcome for sha, outcome in rows}
+
+
+async def _delete_commit_health_marks(
+    session: AsyncSession, repository_id: str, shas: Sequence[str]
+) -> int:
+    return await _batch_delete_in(
+        session,
+        GitCommitHealthScan,
+        GitCommitHealthScan.sha,
+        shas,
+        prefilter=(GitCommitHealthScan.repository_id == repository_id,),
+    )
+
+
 async def delete_commit_health(session: AsyncSession, repository_id: str) -> None:
-    """Remove every stored delta and finding (before a clean reindex)."""
-    for model in (GitCommitHealthFinding, GitCommitHealthDelta):
+    """Remove every stored delta, finding and marker (before a clean reindex)."""
+    for model in (GitCommitHealthFinding, GitCommitHealthDelta, GitCommitHealthScan):
         await session.execute(delete(model).where(model.repository_id == repository_id))
     await session.flush()
 
@@ -671,8 +823,9 @@ async def delete_commit_health_findings_by_sha(
 async def delete_commit_health_by_sha(
     session: AsyncSession, repository_id: str, shas: Sequence[str]
 ) -> int:
-    """Drop both rows for specific commits, so they leave with their commit."""
+    """Drop every row for specific commits, so they leave with their commit."""
     await delete_commit_health_findings_by_sha(session, repository_id, shas)
+    await _delete_commit_health_marks(session, repository_id, shas)
     return await _batch_delete_in(
         session,
         GitCommitHealthDelta,
@@ -851,6 +1004,19 @@ async def get_latest_commit_committed_at(session: AsyncSession, repository_id: s
     return result.scalar_one_or_none()
 
 
+async def get_latest_commit_shas_at_timestamp(
+    session: AsyncSession, repository_id: str, committed_at: datetime
+) -> set[str]:
+    """Return all commit SHAs persisted at or after *committed_at* for a repository."""
+    result = await session.execute(
+        select(GitCommit.sha).where(
+            GitCommit.repository_id == repository_id,
+            GitCommit.committed_at >= committed_at,
+        )
+    )
+    return set(result.scalars().all())
+
+
 async def get_git_commit(session: AsyncSession, repository_id: str, sha: str) -> GitCommit | None:
     """Return one commit by sha (or a unique prefix), or None."""
     result = await session.execute(
@@ -862,21 +1028,26 @@ async def get_git_commit(session: AsyncSession, repository_id: str, sha: str) ->
     return result.scalars().first()
 
 
-async def get_commit_risk_scores(session: AsyncSession, repository_id: str) -> list[float]:
-    """Return every persisted ``change_risk_score`` for a repository (unsorted).
+async def get_commit_risk_history(
+    session: AsyncSession, repository_id: str
+) -> list[tuple[str, float]]:
+    """Every scored commit as ``(sha, change_risk_score)``, oldest first.
 
-    Used to build a repo-relative :class:`~repowise.core.analysis.change_risk.
-    RiskNormalizer` so the commits surface can rank a commit against its own
-    repo's distribution rather than the absolute calibration band. Bounded by
-    the indexer's ``commit_limit``, so the full pull is cheap.
+    The input to :func:`~repowise.core.analysis.change_risk.ranks_before`, so
+    the commits surface ranks each commit against the ones before it rather
+    than the absolute calibration band. Ties on the commit time fall back to
+    the sha, so every read sees one order. Bounded by the indexer's
+    ``commit_limit``, so the full pull is cheap.
     """
     result = await session.execute(
-        select(GitCommit.change_risk_score).where(
+        select(GitCommit.sha, GitCommit.change_risk_score)
+        .where(
             GitCommit.repository_id == repository_id,
             GitCommit.change_risk_score.is_not(None),
         )
+        .order_by(GitCommit.committed_at.asc().nulls_first(), GitCommit.sha.asc())
     )
-    return [float(s) for s in result.scalars().all() if s is not None]
+    return [(sha, float(score)) for sha, score in result.all()]
 
 
 async def get_git_commits(
@@ -931,6 +1102,38 @@ async def upsert_git_function_blame_bulk(
     )
 
 
+async def replace_git_function_blame_for_files(
+    session: AsyncSession,
+    repository_id: str,
+    rows: list[dict],
+) -> None:
+    """Upsert *rows*, then drop the other stored rows of the files they cover.
+
+    Rows key on the function's symbol id, so a re-blamed file whose function
+    moved or vanished kept the old id's row beside the new one, and every
+    repo-wide rollup over the table (``function_mod_p80``) counted it.
+    """
+    keep = {row.get("symbol_id", "") for row in rows}
+    paths = sorted({row.get("file_path", "") for row in rows} - {""})
+    stale: list[str] = []
+    for start in range(0, len(paths), _BATCH_SIZE):
+        stored = await session.execute(
+            select(GitFunctionBlame.id, GitFunctionBlame.symbol_id).where(
+                GitFunctionBlame.repository_id == repository_id,
+                GitFunctionBlame.file_path.in_(paths[start : start + _BATCH_SIZE]),
+            )
+        )
+        stale.extend(row_id for row_id, symbol_id in stored if symbol_id not in keep)
+    await _batch_delete_in(
+        session,
+        GitFunctionBlame,
+        GitFunctionBlame.id,
+        stale,
+        prefilter=(GitFunctionBlame.repository_id == repository_id,),
+    )
+    await upsert_git_function_blame_bulk(session, repository_id, rows)
+
+
 async def delete_git_function_blame(session: AsyncSession, repository_id: str) -> None:
     """Remove all per-function blame rows for a repository (clean reindex)."""
     await session.execute(
@@ -963,6 +1166,7 @@ async def get_git_function_mod_counts(session: AsyncSession, repository_id: str)
         select(GitFunctionBlame.mod_count).where(
             GitFunctionBlame.repository_id == repository_id,
             GitFunctionBlame.mod_count > 0,
+            GitFunctionBlame.history_only.is_(False),
         )
     )
     return [int(mod_count) for (mod_count,) in result.all()]
@@ -986,6 +1190,7 @@ async def get_function_commit_shas(
         ).where(
             GitFunctionBlame.repository_id == repository_id,
             GitFunctionBlame.commit_shas_json.isnot(None),
+            GitFunctionBlame.history_only.is_(False),
         )
     )
     out: dict[str, list[tuple[str, int, int, list[str]]]] = {}
@@ -1030,6 +1235,84 @@ async def get_git_function_blames(
     q = q.order_by(GitFunctionBlame.mod_count.desc()).limit(limit).offset(offset)
     result = await session.execute(q)
     return list(result.scalars().all())
+
+
+async def function_blame_rows(
+    session: AsyncSession,
+    repository_id: str,
+    spans: Sequence[tuple[str, int, int]],
+) -> dict[str, GitFunctionBlame]:
+    """Each symbol's own ``git_function_blame`` row, history-only rows included.
+
+    *spans* are ``(symbol_id, start_line, end_line)`` of indexed symbols. A
+    row serves a symbol when its file, bare name and both lines match, so a
+    method finds its row although rows key on ``path::name``; a symbol with
+    no such row has no entry.
+    """
+    from ...ingestion.symbol_identity import file_of_symbol, id_segment_name, local_symbol_id
+
+    wanted: dict[tuple[str, str, int, int], str] = {}
+    for symbol_id, start, end in spans:
+        name = id_segment_name(local_symbol_id(symbol_id).rpartition("::")[2])
+        wanted[(file_of_symbol(symbol_id), name, start, end)] = symbol_id
+    paths = sorted({key[0] for key in wanted})
+    matched: dict[str, GitFunctionBlame] = {}
+    for start in range(0, len(paths), _BATCH_SIZE):
+        result = await session.execute(
+            select(GitFunctionBlame).where(
+                GitFunctionBlame.repository_id == repository_id,
+                GitFunctionBlame.file_path.in_(paths[start : start + _BATCH_SIZE]),
+            )
+        )
+        for row in result.scalars():
+            key = (row.file_path, row.function_name, row.start_line, row.end_line)
+            if key in wanted:
+                matched[wanted[key]] = row
+    return matched
+
+
+async def function_owner_history(
+    session: AsyncSession,
+    repository_id: str,
+    spans: Sequence[tuple[str, int, int]],
+) -> dict[str, dict]:
+    """Owner and last change of each function, from the blame of its own lines.
+
+    *spans* are ``(symbol_id, start_line, end_line)`` of indexed symbols. A
+    blame row serves a symbol when its file, bare name and both lines match,
+    so a method finds its row although rows key on ``path::name``. A function
+    with no such row has no entry: never the file's owner in its place.
+
+    Ceiling: rows key on ``path::name``, so of two same-named functions in a
+    file (two classes' ``__init__``, an overload stub and its implementation)
+    one row is stored and the other function gets no entry. Upgrade path: key
+    rows on the symbol id, with Fix first matching blame rows by name.
+    """
+    from ...evidence.payloads import owner_history_payload
+
+    matched = await function_blame_rows(session, repository_id, spans)
+    newest: dict[str, str] = {}
+    for symbol_id, row in matched.items():
+        try:
+            shas = json.loads(row.commit_shas_json or "[]")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(shas, list) and shas:
+            newest[symbol_id] = str(shas[0])
+    commits: dict[str, GitCommit] = {}
+    shas = sorted(set(newest.values()))
+    for start in range(0, len(shas), _BATCH_SIZE):
+        result = await session.execute(
+            select(GitCommit).where(
+                GitCommit.repository_id == repository_id,
+                GitCommit.sha.in_(shas[start : start + _BATCH_SIZE]),
+            )
+        )
+        commits.update({c.sha: c for c in result.scalars()})
+    return {
+        symbol_id: owner_history_payload(row, commits.get(newest.get(symbol_id, "")))
+        for symbol_id, row in matched.items()
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1106,14 +1389,13 @@ async def prune_fix_events_for_missing_paths(
     stale = [path for path in result.scalars().all() if path not in tracked_paths]
     if not stale:
         return 0
-    deleted = await session.execute(
-        delete(FixEvent).where(
-            FixEvent.repository_id == repository_id,
-            FixEvent.file_path.in_(stale),
-        )
+    return await _batch_delete_in(
+        session,
+        FixEvent,
+        FixEvent.file_path,
+        stale,
+        prefilter=(FixEvent.repository_id == repository_id,),
     )
-    await session.flush()
-    return int(deleted.rowcount or 0)
 
 
 async def prune_fix_events_for_shas(
@@ -1122,14 +1404,13 @@ async def prune_fix_events_for_shas(
     """Drop the fix events of commits the fix rule no longer names a fix."""
     if not shas:
         return 0
-    deleted = await session.execute(
-        delete(FixEvent).where(
-            FixEvent.repository_id == repository_id,
-            FixEvent.fix_sha.in_(sorted(shas)),
-        )
+    return await _batch_delete_in(
+        session,
+        FixEvent,
+        FixEvent.fix_sha,
+        sorted(shas),
+        prefilter=(FixEvent.repository_id == repository_id,),
     )
-    await session.flush()
-    return int(deleted.rowcount or 0)
 
 
 async def get_fix_event_shas(session: AsyncSession, repository_id: str) -> set[str]:

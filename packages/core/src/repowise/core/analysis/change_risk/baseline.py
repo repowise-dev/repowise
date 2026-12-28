@@ -11,7 +11,7 @@ from __future__ import annotations
 import subprocess
 from typing import NamedTuple
 
-from ..git_cli import path_filter
+from ..git_cli import GIT, path_filter
 from .features import GIT_TIMEOUT_SECONDS, _git, features_from_file_changes
 from .fix_history import change_fix_density
 from .model import score_change
@@ -133,7 +133,7 @@ def baseline_samples(
     # No returncode check: the anchor was already validated by the feature
     # extraction, and a failed sample degrades honestly to "no percentile".
     out = subprocess.run(
-        ["git", "log", f"-n{limit}", "--no-merges", "--format=%x1e%H", "--numstat", anchor],
+        [*GIT, "log", f"-n{limit}", "--no-merges", "--format=%x1e%H", "--numstat", anchor],
         cwd=repo_path,
         capture_output=True,
         text=True,
@@ -163,7 +163,7 @@ def baseline_samples(
             changes.append((path, a, d))
         if not changes:
             continue
-        feats = features_from_file_changes(changes, exp=None)
+        feats = features_from_file_changes(changes, exp=None, by_origin=True)
         samples.append(BaselineSample(sha, score_change(feats).score, feats.file_churn))
     return samples
 

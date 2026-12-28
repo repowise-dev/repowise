@@ -11,6 +11,7 @@ from repowise.cli.ui.brand import BRAND, WARN, key_value_table
 from repowise.cli.ui.mode_names import BUILT_FROM_CODE, INDEX_ONLY, written_by
 from repowise.cli.ui.mode_selection import LARGE_REPO_FILE_THRESHOLD
 from repowise.cli.ui.plan_screen.state import (
+    ALREADY_INDEXED,
     PlanState,
     eta_phrase,
     eta_seconds,
@@ -102,7 +103,18 @@ def _connect_rows(state: PlanState) -> list[tuple[str, str]]:
         if state.sync
         else "off: run repowise update yourself"
     )
-    return [("Connect", agents), ("Keep in sync", sync)]
+    rows = [("Connect", agents)]
+    if state.also_installed:
+        from repowise.cli.editor_setup import connect_command
+
+        names = ", ".join(escape(a["name"]) for a in state.also_installed)
+        codex = any(a["id"] == "codex" for a in state.also_installed)
+        hint = "--codex connects Codex now; " if codex else ""
+        command = escape(connect_command(a["id"] for a in state.also_installed))
+        rows.append(
+            ("Also installed", f"{names} [dim](not connected: {hint}later {command})[/dim]")
+        )
+    return [*rows, ("Keep in sync", sync)]
 
 
 def _keep_out_line(state: PlanState) -> str:
@@ -178,6 +190,8 @@ def _key_line(state: PlanState, extra_keys: tuple[tuple[str, str], ...]) -> str:
 def render_plan(console: Console, state: PlanState) -> None:
     """Print the plan screen for *state*."""
     _say(console, _scan_line(state).strip(), indent=2)
+    if state.already_indexed:
+        _say(console, ALREADY_INDEXED, indent=2)
     _say(console, _eta_line(state).strip(), indent=2)
     if state.large_repo and state.run_mode != "fast":
         _say(

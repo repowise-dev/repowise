@@ -14,12 +14,17 @@ from __future__ import annotations
 
 import contextlib
 import json
+import sys
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from repowise.core.platform.telemetry import network_disabled
+# The leading numeric release parts (``0.15.2`` -> ``(0, 15, 2)``), one parser for every version,
+# and the comparison every update notice makes (light to import, so hooks read it too).
+from repowise.core.inventory.versions import is_newer_version
+from repowise.core.inventory.versions import release_parts as parse_release
+from repowise.core.platform.telemetry import update_check_disabled
 
 from .changelog import (
     ChangelogEntry,
@@ -64,42 +69,59 @@ _HIGHLIGHTS_CACHE_PATH = Path.home() / ".repowise" / "release-highlights.json"
 _NEWER_NOTES_CACHE_PATH = Path.home() / ".repowise" / "release-notes.json"
 
 
-# --- version comparison ---------------------------------------------------
+# --- upgrade command ------------------------------------------------------
 
 
-def parse_release(version: str) -> tuple[int, ...] | None:
-    """Parse the leading numeric release parts of *version* (``0.15.2`` -> ``(0,15,2)``).
+def suggest_update_command(executable: str | None, python: str) -> tuple[str, str]:
+    """Suggest an upgrade command and human-readable install hint.
 
-    Pre-release/local suffixes (``-rc1``, ``+local``) are ignored. Returns
-    ``None`` when no numeric component can be parsed.
+    Heuristic, based on the resolved executable path. Returns
+    ``(command, hint)``. When the install method is unknown, falls back to a
+    safe ``<python> -m pip install -U repowise``.
     """
-    parts: list[int] = []
-    for chunk in version.strip().split("."):
-        digits = ""
-        for ch in chunk:
-            if ch.isdigit():
-                digits += ch
-            else:
-                break
-        if not digits:
-            break
-        parts.append(int(digits))
-    return tuple(parts) or None
+    path = (executable or "").replace("\\", "/").lower()
+
+    if "pipx" in path:
+        return ("pipx upgrade repowise", "pipx")
+    # uv tool installs live under a uv data dir, e.g.
+    # ~/.local/share/uv/tools/... or a uv-managed bin shim.
+    if "/uv/" in path or "uv/tools" in path or "/uv/tools/" in path:
+        return ("uv tool upgrade repowise", "uv tool")
+    return (f"{python} -m pip install -U repowise", "pip")
 
 
-def is_newer_version(latest: str, current: str) -> bool:
-    """Return ``True`` if *latest* is a strictly newer release than *current*.
+def editable_checkout() -> Path | None:
+    """Return the repo root when repowise is running from a source checkout.
 
-    Unparsable versions yield ``False`` (no update decision) rather than raising.
+    Detected by the package not living under ``site-packages``/``dist-packages``
+    while a parent directory carries both ``pyproject.toml`` and ``.git``.
     """
-    lat = parse_release(latest)
-    cur = parse_release(current)
-    if lat is None or cur is None:
-        return False
-    length = max(len(lat), len(cur))
-    lat = lat + (0,) * (length - len(lat))
-    cur = cur + (0,) * (length - len(cur))
-    return lat > cur
+    pkg = Path(__file__).resolve()
+    if "site-packages" in pkg.parts or "dist-packages" in pkg.parts:
+        return None
+    for parent in pkg.parents:
+        if (parent / "pyproject.toml").exists() and (parent / ".git").exists():
+            return parent
+    return None
+
+
+def upgrade_command_for(
+    executable: str | None, python: str, checkout: Path | None
+) -> tuple[str, str]:
+    """``(command, hint)`` for an install: a source checkout, else by *executable*."""
+    if checkout is not None:
+        return (f"cd {checkout} && git pull && {python} -m pip install -e .", "editable")
+    return suggest_update_command(executable, python)
+
+
+def running_upgrade_command() -> str:
+    """The upgrade command for the interpreter running now.
+
+    For the server and the MCP server, which share the CLI's interpreter but
+    not its ``PATH`` lookup: a uv tool or pipx venv shows in ``sys.executable``.
+    """
+    python = sys.executable or "python"
+    return upgrade_command_for(python, python, editable_checkout())[0]
 
 
 # --- PyPI freshness -------------------------------------------------------
@@ -111,7 +133,7 @@ def fetch_latest_version(timeout: float = 2.0) -> tuple[str | None, str | None]:
     Returns ``(latest, error)``. ``latest`` is ``None`` on any failure (network,
     JSON, or a version we cannot compare), with ``error`` describing why.
     """
-    if network_disabled():
+    if update_check_disabled():
         return None, "network checks are off"
     try:
         import httpx
@@ -151,12 +173,15 @@ def check_latest_version_cached(
     Reuses the last fetched ``latest_version`` from the shared
     ``~/.repowise/update-check.json`` while younger than *ttl_hours* (the same
     file the CLI advisory uses, so the two share a single network call). On a
-    miss it fetches live and persists the result. All cache I/O is best-effort.
+    miss it fetches live and persists the result. A failed fetch is kept for
+    :data:`_EMPTY_TTL_HOURS` only, so an offline machine does not retry on
+    every request but a flaky first check does not hide a release for the
+    whole TTL. All cache I/O is best-effort.
     """
     latest, error = _read_cached_latest(ttl_hours)
     if latest is _MISS:
         latest, error = fetch_latest_version(timeout=timeout)
-        if latest is not None:
+        if not update_check_disabled():
             _write_cached_latest(latest, error)
     update_available = is_newer_version(latest, current_version) if latest else None
     return ReleaseCheck(
@@ -175,8 +200,10 @@ def _read_cached_latest(ttl_hours: float):
     try:
         cached = json.loads(_CACHE_PATH.read_text(encoding="utf-8"))
         age = time.time() - float(cached["checked_at"])
-        if 0 <= age < ttl_hours * 3600:
-            return cached.get("latest_version"), cached.get("error")
+        latest = cached.get("latest_version")
+        ttl = ttl_hours if latest else min(ttl_hours, _EMPTY_TTL_HOURS)
+        if 0 <= age < ttl * 3600:
+            return latest, cached.get("error")
     except Exception:
         pass
     return _MISS, None
@@ -200,7 +227,7 @@ def fetch_release_highlights(version: str, timeout: float = 2.0) -> list[str] | 
     ``None`` on any network or parse failure, so the caller keeps its plain
     wording. Nothing is sent but the GET.
     """
-    if network_disabled():
+    if update_check_disabled():
         return None
     import httpx
 
@@ -239,7 +266,7 @@ def latest_highlights_cached(
             return titles
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass  # no cache yet, or a malformed one: fetch
-    if network_disabled():
+    if update_check_disabled():
         return []  # not cached, so the titles show once the switch is off
     titles = fetch_release_highlights(version, timeout=timeout)
     with contextlib.suppress(OSError):  # a read-only home only costs a refetch
@@ -268,7 +295,7 @@ def fetch_newer_changelog(
     # ("0.59.1.dev3+g1a2b") would otherwise open the lower bound and repeat
     # the whole changelog above the bundled one.
     current = parse_release(current_version)
-    if network_disabled() or current is None or parse_release(latest_version) is None:
+    if update_check_disabled() or current is None or parse_release(latest_version) is None:
         return None
     import httpx
 
@@ -309,7 +336,7 @@ def newer_changelog_cached(
             return entries
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass  # no cache yet, or a malformed one: fetch
-    if network_disabled():
+    if update_check_disabled():
         return []  # not cached, so the notes show once the switch is off
     entries = fetch_newer_changelog(current_version, latest_version, timeout=timeout) or []
     with contextlib.suppress(OSError):  # a read-only home only costs a refetch

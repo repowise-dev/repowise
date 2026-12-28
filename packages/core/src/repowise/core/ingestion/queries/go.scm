@@ -20,9 +20,15 @@
   parameters: (parameter_list) @symbol.params
 ) @symbol.def
 
-; Type declaration (struct, interface, alias)
+; Type declaration (struct, interface, defined type)
 ; type_spec is always inside type_declaration
 (type_spec
+  name: (type_identifier) @symbol.name
+) @symbol.def
+
+; Alias declaration: type Old = int
+; The `=` form is its own node, not a type_spec.
+(type_alias
   name: (type_identifier) @symbol.name
 ) @symbol.def
 
@@ -36,8 +42,11 @@
 ) @symbol.def
 
 ; Package-level const: const MaxRetries = 3
+; No `name:` field here: in the grammar it wraps the whole name list, so the
+; field matches only the first name of `const X, Y = 3, 4`. Every direct
+; `identifier` child is a name (the type and values sit in their own nodes).
 (const_spec
-  name: (identifier) @symbol.name
+  (identifier) @symbol.name
 ) @symbol.def
 
 ; Package-level var: var ErrNotFound = errors.New("not found")

@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useCallback, useEffect, useLayoutEffect, useMemo } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import useSWR from "swr";
 import { useSearchParams, useRouter } from "next/navigation";
-import { BookOpen, PanelLeftClose, PanelLeft, Search } from "lucide-react";
+import { BookOpen } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import { usePages } from "@/lib/hooks/use-pages";
 import { DocsTree } from "@repowise-dev/ui/docs/docs-tree";
@@ -14,25 +14,17 @@ import {
   canPresent,
   loadPresentSource,
 } from "@repowise-dev/ui/present";
-import {
-  DEFAULT_PERSONA,
-  type ReaderPersona,
-  isReaderPersona,
-  personaFilteringApplies,
-} from "@repowise-dev/ui/docs/reader-persona";
 import { DocsHeader } from "./docs-header";
+import { TREE_COLUMN, TreeToggle, useDocsPanels } from "./docs-panels";
 import { DocsViewer } from "./docs-viewer";
-import { AskAboutThis, AskAboutThisField } from "@repowise-dev/ui/chat";
-import {
-  ReaderLevelControl,
-  SidebarToggle,
-} from "@repowise-dev/ui/docs/docs-page-actions";
+import { SidebarToggle } from "@repowise-dev/ui/docs/docs-page-actions";
 import { BulkGenerateDialogs, BulkWriteButton, NoProseNotice } from "./bulk-generate-dialogs";
 import { useDocsTreeCopy } from "./use-docs-copy";
 import { buildDocsMenuGroups } from "./docs-menu";
 import { useBulkGenerate } from "@/lib/hooks/use-bulk-generate";
-import { HostedNudgeSlot } from "@/components/hosted/hosted-nudge-slot";
-import { isStubPage } from "@repowise-dev/ui/lib/page-types";
+import { usePageStepBand } from "@/components/setup/page-step";
+import type { StepAction } from "@repowise-dev/ui/setup/step-states";
+import { isStubPage, isWrittenByModel } from "@repowise-dev/ui/lib/page-types";
 import { search as searchPages } from "@/lib/api/search";
 import { getPageById, listAllPages } from "@/lib/api/pages";
 import { downloadTextFile } from "@/lib/utils/download";
@@ -45,9 +37,10 @@ interface DocsExplorerProps {
   repoId: string;
 }
 
+
+
 export function DocsExplorer({ repoId }: DocsExplorerProps) {
   const t = useTranslations("docs");
-  const tc = useTranslations("common");
   const { pages, isLoading, mutate } = usePages(repoId);
   // The list carries no bodies, so the reader's page is fetched on its own.
   // Only the id is state; the page itself is whatever that id resolves to,
@@ -58,52 +51,20 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     isLoading: pageLoading,
     mutate: mutateSelectedPage,
   } = useSWR(
-    selectedPageId ? `page:${selectedPageId}` : null,
+    // The key usePage gives the same page, so both read one cache entry.
+    selectedPageId ? `page:${repoId}:${selectedPageId}` : null,
     () => getPageById(selectedPageId!, repoId),
     // No retry: the one expected failure is a ?page= id that no longer exists,
     // and retrying a 404 just delays the empty state.
     { revalidateOnFocus: false, shouldRetryOnError: false },
   );
-  // Both panels default to whether the layout can afford them, not to `true`:
-  // the tree from md, the rail from the 2xl breakpoint the reader uses to place
-  // its sections. A manual toggle wins from then on, same contract as the app
-  // sidebar's route-based collapse. The server cannot see the viewport, so the
-  // default is CSS until hydration: `null` renders the tree hidden below md and
-  // as a column from md (the rail is already `hidden 2xl:block`), and a phone
-  // never paints an open drawer. The layout effect then takes the breakpoint
-  // as state before paint; reading it during render failed hydration.
-  const [treePanelOpen, setTreePanelOpen] = useState<boolean | null>(null);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  useLayoutEffect(() => {
-    setTreePanelOpen(window.matchMedia("(min-width: 768px)").matches);
-    setSidebarOpen(window.matchMedia("(min-width: 1536px)").matches);
-  }, []);
+  const { treePanelOpen, treeDrawerOpen, setTreeOpen, sidebarOpen, setSidebarOpen } =
+    useDocsPanels();
+  const treeToggleRef = useRef<HTMLButtonElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const searchParams = useSearchParams();
   const router = useRouter();
-
-  // Reader persona — a client-side section filter, persisted in the URL
-  // (?reader=) so a chosen depth is shareable and survives navigation. Owned
-  // here (not in the viewer) because the control renders in the DocsHeader.
-  const readerParam = searchParams.get("reader");
-  const persona: ReaderPersona = isReaderPersona(readerParam) ? readerParam : DEFAULT_PERSONA;
-  const setPersona = useCallback(
-    (next: ReaderPersona) => {
-      const params = new URLSearchParams(searchParams.toString());
-      if (next === DEFAULT_PERSONA) params.delete("reader");
-      else params.set("reader", next);
-      const qs = params.toString();
-      router.replace(qs ? `?${qs}` : "?", { scroll: false });
-    },
-    [router, searchParams],
-  );
-  // The reader control only renders when filtering would change this page —
-  // on curated pages (guided tour, overviews) it's a no-op, so it hides.
-  const personaHasEffect = useMemo(
-    () => (selectedPage ? personaFilteringApplies(selectedPage.content) : false),
-    [selectedPage],
-  );
 
   // The bar's one bulk model action, shown only while concept pages are still
   // stubs, with how many. A structural page is never a stub.
@@ -112,7 +73,31 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     [pages],
   );
   const hasStubs = stubCount > 0;
+  const modelAskApplies = useMemo(
+    () => showsModelAsk(selectedPage, hasStubs, pages),
+    [selectedPage, hasStubs, pages],
+  );
   const bulk = useBulkGenerate(repoId);
+  // The open docs step, in the reading column; it also carries the page's one
+  // hosted tip while pages are still rendered from structure.
+  const docsStep = usePageStepBand({
+    repoId,
+    view: "repo.docs",
+    nudges: [hasStubs && "docs"],
+    // The write button is the same action as the model step: it moves into
+    // the band while the band is up, and the tree and menu drop their copy.
+    actions: modelStepActions(stubCount, t("bulk.button", { count: stubCount }), bulk),
+    // With no model step served (no model found here), the landing page's
+    // NoProseNotice asks in its own words and carries the hosted tip.
+    ownAsk: modelAskApplies,
+    className: "mb-5",
+  });
+  // One ask for the write action: the band while the model step is up, else
+  // the landing page's notice, else the tree and the More menu.
+  const modelStep = docsStep.shown && docsStep.step?.rule === "docs_model_ready";
+  // While the payload is read on the landing page, the button waits too, so it
+  // never shows for a moment before the notice or the band takes over.
+  const writeAsked = modelStep || docsStep.ownAskUp || (modelAskApplies && !docsStep.settled);
   const treeCopy = useDocsTreeCopy();
 
   // Keep the selected page in sync with the ?page= URL param. This fires on
@@ -135,12 +120,18 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
       setSelectedPageId(pageParam);
       return;
     }
-    // No ?page= in the URL — open the repo overview by default (falling back
-    // to the first page) so the viewer never lands on an empty state.
-    if (selectedPageId || pages.length === 0) return;
+    // No ?page= in the URL — keep the open page, else open the repo overview
+    // (falling back to the first page) so the viewer never lands on an empty
+    // state. Its id goes into the URL: chat reads the open page from there.
     const overview = pages.find((p) => p.page_type === "repo_overview");
-    setSelectedPageId((overview ?? pages[0])?.id ?? null);
-  }, [pages, pageParam, selectedPageId]);
+    const id = selectedPageId ?? (overview ?? pages[0])?.id;
+    if (!id) return;
+    const params = new URLSearchParams(searchParams.toString());
+    params.set("page", id);
+    setSelectedPageId(id);
+    // Not a navigation: the page is already on its way.
+    window.history.replaceState(null, "", `?${params.toString()}`);
+  }, [pages, pageParam, selectedPageId, searchParams]);
 
   // After a page is (re)generated, pull the fresh list (freshness and stub
   // state live there) and refetch the page on screen so its content and
@@ -246,15 +237,18 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     downloadTextFile(header + selectedPage.content, filename);
   }, [selectedPage]);
 
+  const writeCount = writeAsked ? 0 : stubCount;
+  const writing = bulk.jobId != null;
   const menuGroups = buildDocsMenuGroups({
     t,
+    onSearch: () => setSearchOpen(true),
+    write: writeCount > 0 ? { count: writeCount, running: writing, open: bulk.open } : null,
     hasPage: !!selectedPage,
     onExportPage: handleExportPage,
     onExportAll: handleExportAll,
     exporting: isExporting,
     zipHref: `/api/repos/${repoId}/export`,
     onPresent: presentable ? () => setPresent(true) : null,
-    reader: personaHasEffect ? { persona, setPersona } : null,
   });
 
   // The tree panel, rendered at every state so it keeps the full height of the
@@ -264,17 +258,14 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
     // No right border. Tree, reading column and rail sit on one plane and are
     // separated by space; a rule on each side of the reading column made it
     // read as a trench between two panels.
-    // Below md the tree is a drawer over the reader, not a column beside it.
-    // As a column it would claim the full width and starve the header column
-    // it now sits next to, squashing the view switch into a few pixels.
+    // Below lg the tree is a drawer over the reader, not a column beside it:
+    // it shares the reader's grid cell, under the docs bar, so the toggle that
+    // closes it stays in view. From lg it is a column spanning both rows.
     <div
+      id="docs-pages-tree"
       className={cn(
-        "bg-[var(--color-bg-surface)] transition-all duration-200 shrink-0 overflow-y-auto",
-        treePanelOpen === null
-          ? "absolute inset-y-0 left-0 z-30 w-full hidden md:static md:block md:w-[288px]"
-          : treePanelOpen
-            ? "absolute inset-y-0 left-0 z-30 w-full md:static md:w-[288px]"
-            : "w-0 overflow-hidden",
+        "z-30 col-start-1 row-start-2 min-h-0 overflow-y-auto bg-[var(--color-bg-surface)] lg:row-span-2 lg:row-start-1 lg:w-[288px]",
+        treePanelOpen === null ? "hidden lg:block" : treePanelOpen ? "block" : "hidden",
       )}
     >
       {isLoading ? (
@@ -291,13 +282,17 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
         <DocsTree
           pages={pages}
           copy={treeCopy}
+          summaryAction={<BulkWriteButton count={writeCount} running={writing} onClick={bulk.open} />}
           // The id, not the fetched page: the row should highlight on click,
           // not once its body has come back.
           selectedPageId={selectedPageId}
           onSelectPage={(p) => {
             handleSelectPage(p);
-            if (typeof window !== "undefined" && !window.matchMedia("(min-width: 768px)").matches) {
-              setTreePanelOpen(false);
+            // A drawer closes on a pick; the focused row goes with it, so
+            // focus goes back to the toggle that opened it.
+            if (treeDrawerOpen) {
+              setTreeOpen(false);
+              treeToggleRef.current?.focus();
             }
           }}
         />
@@ -308,17 +303,21 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
   // The reader no longer waits on the page list — it has an id from the URL
   // and fetches its own page — so the only thing that blocks on the list is
   // knowing whether there is any documentation at all.
+  const noDocs = !isLoading && pages.length === 0;
+  const readerLoading = pageLoading || (!selectedPageId && isLoading);
+  // The reader shows a page, and with it the page's h1, only past its
+  // skeleton and with a page in hand. The bar carries the h1 otherwise.
+  const pageTitled = !noDocs && !readerLoading && !!selectedPage;
   let body: React.ReactNode;
-  if (!isLoading && pages.length === 0) {
+  if (noDocs) {
     body = (
       <div className="flex flex-col items-center justify-center h-full gap-4 text-center px-8">
-        <div className="rounded-full bg-[var(--color-bg-elevated)] border border-[var(--color-border-default)] p-4">
-          <BookOpen className="h-8 w-8 text-[var(--color-text-tertiary)]" />
-        </div>
+        <div className="w-full max-w-[720px] text-left">{docsStep.element}</div>
+        <BookOpen aria-hidden className="h-5 w-5 text-[var(--color-text-tertiary)]" />
         <div className="space-y-1">
-          <h3 className="text-sm font-semibold text-[var(--color-text-primary)]">
+          <h2 className="text-sm font-semibold text-[var(--color-text-primary)]">
             {t("explorer.emptyTitle")}
-          </h3>
+          </h2>
           <p className="text-xs text-[var(--color-text-secondary)] max-w-sm">
             {t("explorer.emptyBody")}
           </p>
@@ -334,7 +333,7 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
           repoId={repoId}
           // Reading-column skeleton while its own page is in flight, and while
           // the list is still deciding which page to open on.
-          isLoading={pageLoading || (!selectedPageId && isLoading)}
+          isLoading={readerLoading}
           // The id resolved to nothing. Guarded on `!pageLoading` so the
           // "no page for this one" line cannot flash over a request still in
           // flight, and on `!selectedPage` so it never shows over a page that
@@ -343,9 +342,9 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
             selectedPageId && !pageLoading && !selectedPage ? selectedPageId : undefined
           }
           onSelectPage={handleSelectPage}
-          persona={persona}
           sidebarOpen={sidebarOpen}
           onGenerated={handleGenerated}
+          topSlot={docsStep.element}
         />
       </div>
     );
@@ -356,64 +355,32 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
   // that much of the list for a bar that says "Documentation" on a page whose
   // route is already /docs. The tree now starts at the top and the bar sits to
   // the right of it, over the reading column it actually acts on.
+  const treeToggle = (
+    <TreeToggle
+      ref={treeToggleRef}
+      open={treePanelOpen}
+      onToggle={() => setTreeOpen(!(treePanelOpen ?? window.matchMedia(TREE_COLUMN).matches))}
+    />
+  );
+
   return (
-    <div className="relative flex h-full">
-      {treePanel}
-
-      <button
-        onClick={() => setTreePanelOpen((o) => !o)}
-        aria-label={treePanelOpen ? t("explorer.hideTree") : t("explorer.showTree")}
-        aria-expanded={treePanelOpen ?? undefined}
-        className={cn(
-          "absolute top-3.5 z-20 rounded-md p-1 text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-elevated)] transition-colors",
-          treePanelOpen === null
-            ? "left-1 md:left-[292px]"
-            : treePanelOpen
-              ? "hidden md:block left-[292px]"
-              : "left-1",
-        )}
-      >
-        {treePanelOpen === null ? (
-          <>
-            <PanelLeft className="h-3.5 w-3.5 md:hidden" />
-            <PanelLeftClose className="hidden h-3.5 w-3.5 md:block" />
-          </>
-        ) : treePanelOpen ? (
-          <PanelLeftClose className="h-3.5 w-3.5" />
-        ) : (
-          <PanelLeft className="h-3.5 w-3.5" />
-        )}
-      </button>
-
-      <div className="flex flex-1 min-w-0 flex-col">
-        {/* Reading, searching and the one bulk model action stay in the bar;
-            the rest is in More. The page's own model action and its freshness
-            live in the reader's metadata row, under the title they act on. */}
-        <DocsHeader menuGroups={menuGroups} menuBusy={isExporting}>
-          {personaHasEffect && (
-            <ReaderLevelControl
-              persona={persona}
-              setPersona={setPersona}
-              className="hidden sm:inline-flex"
-            />
-          )}
-          {selectedPage && <PageAsk page={selectedPage} />}
-          <BulkWriteButton
-            count={stubCount}
-            running={bulk.jobId != null}
-            onClick={bulk.open}
-          />
-          <button
-            onClick={() => setSearchOpen(true)}
-            aria-label={tc("search")}
-            className="flex h-7 shrink-0 items-center gap-2 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-2 text-xs text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-secondary)] sm:px-2.5"
-          >
-            <Search className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{tc("search")}</span>
-            <kbd className="hidden rounded border border-[var(--color-border-default)] px-1 py-0.5 text-[10px] sm:inline">
-              ⌘K
-            </kbd>
-          </button>
+    // One grid for both layouts. Below lg: bar on row 1, and the reader and
+    // the tree drawer share row 2. From lg: the tree is column 1 across both
+    // rows (an `auto` track, so a closed tree takes no width), and the bar and
+    // reader sit in column 2.
+    // The tree follows the bar in DOM order, so Tab moves from its toggle
+    // straight into it; the grid, not the order, places it.
+    <div className="grid h-full grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] lg:grid-cols-[auto_minmax(0,1fr)]">
+      <div className="col-start-1 row-start-1 min-w-0 lg:col-start-2">
+        {/* The bar switches views and panels; every action is in More. The
+            page's own model action and its freshness live in the reader's
+            metadata row, under the title they act on. */}
+        <DocsHeader
+          leading={treeToggle}
+          pageTitled={pageTitled}
+          menuGroups={menuGroups}
+          menuBusy={isExporting}
+        >
           {selectedPage && (
             <SidebarToggle
               open={sidebarOpen}
@@ -421,22 +388,24 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
             />
           )}
         </DocsHeader>
+      </div>
 
+      {treePanel}
+
+      {/* Covered by the drawer below lg: out of the tab order until it closes. */}
+      <div
+        className="col-start-1 row-start-2 flex min-h-0 min-w-0 flex-col lg:col-start-2"
+        inert={treeDrawerOpen}
+      >
         <BulkGenerateDialogs flow={bulk} repoId={repoId} onGenerated={handleGenerated} />
 
-        {/* Only while pages are still rendered from structure. */}
-        <HostedNudgeSlot
-          candidates={[hasStubs && "docs"]}
-          repoId={repoId}
-          className="mx-3 mt-2 sm:mx-6"
-        />
-
-        {selectedPage?.page_type === "repo_overview" && (
+        {docsStep.ownAskUp && (
           <NoProseNotice
             pages={pages}
             count={stubCount}
             running={bulk.jobId != null}
             onClick={bulk.open}
+            link={docsStep.tipLink}
             className="mx-3 mt-3 sm:mx-6"
           />
         )}
@@ -465,33 +434,21 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
   );
 }
 
-/**
- * Ask about the page being read: a field where the bar has room for one, the
- * icon where it does not. Both hand the page to chat as its context.
- */
-function PageAsk({ page }: { page: { id: string; title: string } }) {
-  const t = useTranslations("docs");
-  const context = {
-    kind: "documentation",
-    label: page.title,
-    target: page.id,
-    targetKind: "documentation",
-  } as const;
-  const question = t("explorer.askQuestion", { title: page.title });
-  return (
-    <>
-      <AskAboutThisField
-        context={context}
-        question={question}
-        placeholder={t("explorer.askPlaceholder")}
-        className="hidden w-56 lg:flex"
-      />
-      <AskAboutThis
-        context={context}
-        question={question}
-        label={t("explorer.askLabel", { title: page.title })}
-        className="shrink-0 lg:hidden"
-      />
-    </>
-  );
+/** The bulk write action, for the docs model step's band; none without stubs. */
+function modelStepActions(
+  stubCount: number,
+  label: string,
+  bulk: { open: () => void; jobId: string | null },
+): Partial<Record<string, StepAction>> | undefined {
+  if (stubCount === 0) return undefined;
+  return { docs_model_ready: { label, onClick: bulk.open, disabled: bulk.jobId != null } };
+}
+
+/** The landing page's NoProseNotice applies: no page carries model prose yet. */
+function showsModelAsk(
+  page: { page_type?: string } | null,
+  hasStubs: boolean,
+  pages: readonly PageSummary[],
+): boolean {
+  return page?.page_type === "repo_overview" && hasStubs && !pages.some(isWrittenByModel);
 }

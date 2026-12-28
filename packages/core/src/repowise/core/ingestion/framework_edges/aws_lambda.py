@@ -26,7 +26,10 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from repowise.core.config_text import load_yaml
+
 from ..resolvers import ResolverContext
+from ..symbol_identity import module_symbol_id
 from .aws_lambda_terraform import SOURCE_SUFFIXES, terraform_handlers, wanted
 from .base import (
     DetectionContext,
@@ -57,9 +60,9 @@ class _TagTolerantLoader(yaml.SafeLoader):
 _TagTolerantLoader.add_multi_constructor("!", lambda _loader, _suffix, _node: None)
 
 
-def _load(text: str) -> dict[str, Any]:
+def _load(text: str, path: str) -> dict[str, Any]:
     try:
-        data = yaml.load(text, Loader=_TagTolerantLoader)
+        data = load_yaml(text, path, _TagTolerantLoader)
     except yaml.YAMLError:
         return {}
     return data if isinstance(data, dict) else {}
@@ -84,7 +87,7 @@ def _sam_handlers(data: dict[str, Any]) -> Iterator[tuple[tuple[str, ...], str]]
     defaults = _mapping(_mapping(data.get("Globals")).get("Function"))
     for resource in _mapping(data.get("Resources")).values():
         resource = _mapping(resource)
-        if resource.get("Type") not in _FUNCTION_TYPES:
+        if _string(resource.get("Type")) not in _FUNCTION_TYPES:
             continue
         props = _mapping(resource.get("Properties"))
         code = props.get("CodeUri", props.get("Code", defaults.get("CodeUri", "")))
@@ -138,9 +141,10 @@ def _link(
             None,
         )
         if symbol is not None:
-            count += add_symbol_edge(graph, f"{config}::__module__", symbol)
-        # ``exports.create = ...`` declares no symbol, so the name in the
-        # text is the evidence that the handler exists.
+            count += add_symbol_edge(graph, module_symbol_id(config), symbol)
+        # ``exports.create = handler`` (a name, not a function written
+        # there) declares no symbol, so the name in the text is the evidence
+        # that the handler exists.
         elif not re.search(
             rf"(?<![\w$]){re.escape(export)}(?![\w$])",
             source_text(target, parsed, source_map),
@@ -174,7 +178,7 @@ def _add_lambda_edges(
             read_handlers = _sam_handlers
         else:
             continue
-        data = _load(source_text(config, parsed_files[config], source_map))
+        data = _load(source_text(config, parsed_files[config], source_map), config)
         count += _link(graph, config, read_handlers(data), parsed_files, path_set, source_map)
     for tf_dir, texts in tf_texts.items():
         by_file: dict[str, list[tuple[tuple[str, ...], str]]] = {}

@@ -152,6 +152,7 @@ async def test_preflight_reports_provider_and_estimate(
     data = resp.json()
     assert data["provider"] == {
         "ok": True,
+        "configured": True,
         "name": "mock",
         "model": "claude-sonnet-4-6",
         "error": None,
@@ -261,6 +262,10 @@ async def test_execute_job_records_cancelled_status(session_factory, tmp_path) -
 async def test_execute_job_initial_index_writes_state_baseline(session_factory, tmp_path) -> None:
     repo_dir = tmp_path / "repo"
     repo_dir.mkdir()
+    (repo_dir / "app.py").write_text(
+        "from fastapi import FastAPI\napp = FastAPI()\n@app.get('/a')\ndef a(): ...\n",
+        encoding="utf-8",
+    )
     async with session_factory() as session:
         repo = await upsert_repository(session, name="r", local_path=str(repo_dir))
         job = await upsert_generation_job(
@@ -298,10 +303,140 @@ async def test_execute_job_initial_index_writes_state_baseline(session_factory, 
     assert state["git_tier"] == "full"
     assert state["config_fingerprint"]
     assert state["store_format_version"]
+    # The repo's own contracts follow the index here too, not only from the CLI.
+    stored = json.loads((repo_dir / ".repowise" / "contracts.json").read_text(encoding="utf-8"))
+    assert [c["contract_id"] for c in stored["contracts"]] == ["http::GET::/a"]
 
     # The template-wiki notice reached the event buffer for the SSE stream.
     events = app_state.job_events[job_id].since(0)
     assert any("No LLM provider configured" in e["text"] for e in events)
+
+
+@pytest.mark.parametrize("mode", ["initial_index", "sync", "full_resync"])
+async def test_a_commit_made_during_the_job_waits_for_the_next_one(
+    session_factory, tmp_path, mode
+) -> None:
+    import subprocess
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t.co", *args],
+            cwd=tmp_path, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    def commit() -> None:
+        git("commit", "-q", "--allow-empty", "-m", "change")
+
+    async def pipeline(*_args, **_kwargs):
+        commit()  # after the code was read
+        return SimpleNamespace(generated_pages=[], parsed_files=[], file_count=2, symbol_count=3)
+
+    git("init", "-q")
+    commit()
+    old = git("rev-parse", "HEAD")
+    async with session_factory() as session:
+        repo = await upsert_repository(session, name="r", local_path=str(tmp_path))
+        job = await upsert_generation_job(session, repository_id=repo.id, config={"mode": mode})
+        await session.commit()
+    app_state = SimpleNamespace(session_factory=session_factory, fts=None, vector_store=None)
+    with (
+        patch("repowise.server.job_executor.run_pipeline", side_effect=pipeline),
+        patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
+        patch(
+            "repowise.server.provider_config.get_chat_provider_instance",
+            side_effect=RuntimeError("no provider"),
+        ),
+    ):
+        await execute_job(job.id, app_state)
+
+    state = json.loads((tmp_path / ".repowise" / "state.json").read_text(encoding="utf-8"))
+    assert git("rev-parse", "HEAD") != old
+    assert state["last_sync_commit"] == old
+
+
+def _persist_first_index(repo_dir: Path, provider: str, model: str) -> tuple[dict, dict]:
+    """Run the first index's persist step; return (config.yaml, state.json)."""
+    from repowise.core.repo_config import load_repo_config
+    from repowise.server.job_state import _persist_initial_index_state
+
+    _persist_initial_index_state(
+        repo_dir,
+        head=None,
+        llm_client=SimpleNamespace(provider_name=provider, model_name=model),
+        docs_mode="llm",
+        docs_skip_reason=None,
+        total_pages=3,
+        wiki_style="",
+        exclude_patterns=[],
+    )
+    state = json.loads((repo_dir / ".repowise" / "state.json").read_text(encoding="utf-8"))
+    return load_repo_config(repo_dir), state
+
+
+@pytest.fixture
+def default_provider(monkeypatch):
+    """Set the Settings default (the suite isolates ``provider_config.json``)."""
+    from repowise.core.providers.llm.resolve import update_global_config
+
+    monkeypatch.delenv("REPOWISE_PROVIDER", raising=False)
+    monkeypatch.delenv("REPOWISE_MODEL", raising=False)
+
+    def _set(provider: str, model: str) -> None:
+        update_global_config(
+            lambda config: config.update(active_provider=provider, active_model=model)
+        )
+
+    return _set
+
+
+def test_first_index_on_the_default_writes_no_provider(tmp_path, default_provider) -> None:
+    """#5709: the repo must keep following Settings, so nothing is copied down."""
+    from repowise.core.providers.llm.inherited_pin import PIN_REVIEWED_KEY
+    from repowise.core.providers.llm.resolve import resolve_llm
+    from repowise.core.repo_config import config_fingerprint
+
+    default_provider("openrouter", "or-model")
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+
+    config, state = _persist_first_index(repo_dir, "openrouter", "or-model")
+
+    assert "provider" not in config and "model" not in config
+    # state.json still says what the index ran on.
+    assert (state["provider"], state["model"]) == ("openrouter", "or-model")
+    assert state[PIN_REVIEWED_KEY] is True
+    assert state["config_fingerprint"] == config_fingerprint(repo_dir)
+
+    default_provider("ollama", "qwen")
+
+    selection = resolve_llm(repo_dir)
+    assert (selection.provider, selection.model) == ("ollama", "qwen")
+
+
+def test_first_index_on_another_provider_writes_it(tmp_path, default_provider) -> None:
+    default_provider("openrouter", "or-model")
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+
+    config, _ = _persist_first_index(repo_dir, "ollama", "qwen")
+
+    assert (config["provider"], config["model"]) == ("ollama", "qwen")
+
+
+def test_first_index_keeps_the_provider_config_yaml_already_names(
+    tmp_path, default_provider
+) -> None:
+    """A provider the repo chose before its first index is still there after it."""
+    default_provider("openrouter", "or-model")
+    repo_dir = tmp_path / "repo"
+    (repo_dir / ".repowise").mkdir(parents=True)
+    (repo_dir / ".repowise" / "config.yaml").write_text(
+        "provider: ollama\nmodel: qwen\nwiki_style: terse\n", encoding="utf-8"
+    )
+
+    config, _ = _persist_first_index(repo_dir, "ollama", "qwen")
+
+    assert config == {"provider": "ollama", "model": "qwen", "wiki_style": "terse"}
 
 
 # ---------------------------------------------------------------------------

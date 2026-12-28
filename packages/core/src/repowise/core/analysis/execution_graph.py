@@ -16,36 +16,24 @@ do not pay for their own graph build or sort.
 
 from __future__ import annotations
 
-import re
 from collections import deque
 from collections.abc import Callable, Container, Hashable, Iterable, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Literal, TypeVar
 
+from repowise.core.code_origin import CodeOrigin, code_origin
 from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES
+from repowise.core.ingestion.resolution_basis import RETIRED_GUESSES
+from repowise.core.ingestion.symbol_identity import file_of_symbol, module_symbol_id
+from repowise.core.support_paths import is_example_project_path
+from repowise.core.test_paths import is_test_double_path, is_test_related_path
 
-UNRELIABLE_EXECUTION_ORIGINS = frozenset({"global_unique"})
-# Not a test classifier: flows also leave out demos, examples, scripts and
-# benchmarks, which are no more product code than tests are.
-_NON_PRODUCT_FLOW_PATH_RE = re.compile(
-    r"(test[s_/]|_test\.|\.test\.|\.spec\.|__tests__|conftest|"
-    r"fixture[s]?[/.]|mock[s]?[/.]|stub[s]?[/.]|fake[s]?[/.]|"
-    r"demo[_/.]|example[s]?[/.]|sample[s]?[/.]|benchmark[s]?[/.]|"
-    r"_bench\.|scripts?/)",
-    re.IGNORECASE,
-)
+UNRELIABLE_EXECUTION_ORIGINS = RETIRED_GUESSES | {"global_unique"}
+# Generated and vendored code stays in: a generated client is a real step on the way.
+_NOT_IN_FLOWS: frozenset[CodeOrigin] = frozenset({"test", "docs_example", "tooling", "build"})
 CallTargetBasis = Literal["call-site", "name-fallback"]
 _KeyT = TypeVar("_KeyT", bound=Hashable)
-
-
-def file_of_symbol(symbol_id: str) -> str:
-    """Return the file component of a ``path::symbol`` node id."""
-    return symbol_id.split("::", 1)[0]
-
-
-def module_node_id(path: str) -> str:
-    """Return the synthetic module-scope symbol id for *path*."""
-    return f"{path}::__module__"
 
 
 def is_reliable_execution_edge(edge_type: str | None, resolution_origin: str | None = None) -> bool:
@@ -74,9 +62,21 @@ def is_walkable_execution_edge(
     )
 
 
-def is_excluded_execution_path(path: str) -> bool:
-    """Whether a flow target is test/demo/fixture/tooling material."""
-    return bool(_NON_PRODUCT_FLOW_PATH_RE.search(path))
+@lru_cache(maxsize=65536)
+def is_excluded_execution_path(path: str, *, is_test: bool | None = None) -> bool:
+    """Whether a flow leaves out *path*: tests, doubles, examples, tooling and build files.
+
+    *is_test* is the flag ingestion stored for the file, when the caller has it.
+    """
+    # Generated or vendored test code has another origin first, and is still a test.
+    test = is_test_related_path(path) if is_test is None else is_test
+    # ``code_origin`` reads fewer folder names as examples than this does.
+    return (
+        test
+        or is_test_double_path(path)
+        or is_example_project_path(path)
+        or code_origin(path, is_test=is_test) in _NOT_IN_FLOWS
+    )
 
 
 def _append_unique(
@@ -326,7 +326,7 @@ class ExecutionGraphIndex:
         answer the same node for all of them.
         """
         if func_start == 0:
-            module = module_node_id(path)
+            module = module_symbol_id(path)
             return module if module in self.nodes else None
         exact = self._by_file_line.get((path, func_start))
         if exact is not None and (func_end is None or self._span_end.get(exact, func_end) <= func_end):
@@ -373,6 +373,26 @@ class ExecutionGraphIndex:
             ),
             "name-fallback",
         )
+
+    def called_only_at(
+        self, sites: Mapping[str, Container[tuple[str, int]]]
+    ) -> dict[str, set[str]]:
+        """The callees each caller in *sites* reaches at none but its
+        ``(callee name, line)`` pairs there."""
+        only: dict[str, set[str]] = {}
+        elsewhere: set[tuple[str, str]] = set()
+        for (caller, line), targets in self._by_caller_line.items():
+            if caller not in sites:
+                continue
+            for target in targets:
+                if (self.name.get(target), line) in sites[caller]:
+                    only.setdefault(caller, set()).add(target)
+                else:
+                    elsewhere.add((caller, target))
+        return {
+            caller: {t for t in targets if (caller, t) not in elsewhere}
+            for caller, targets in only.items()
+        }
 
     def affected_files(
         self,
@@ -507,12 +527,11 @@ __all__ = [
     "UNRELIABLE_EXECUTION_ORIGINS",
     "ExecutionGraphIndex",
     "ReachInfo",
-    "file_of_symbol",
+    "file_of_symbol",  # re-exported for code outside this package
     "is_excluded_execution_path",
     "is_reliable_call_edge",
     "is_reliable_execution_edge",
     "is_walkable_execution_edge",
-    "module_node_id",
     "path_to_sink",
     "reachable_to_sink",
 ]

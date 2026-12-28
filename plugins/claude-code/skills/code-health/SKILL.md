@@ -1,10 +1,6 @@
 ---
 name: code-health
-description: >
-  Use when the user asks about code health, code quality, complexity, technical debt, which files
-  are risky or hard to maintain, what to refactor next, untested hotspots, or coverage gaps in a
-  Repowise-indexed codebase (.repowise/ directory exists). Also use to get a before/after health
-  read when planning or finishing a refactor.
+description: Code health, tech debt, what to refactor next.
 user-invocable: false
 ---
 
@@ -33,6 +29,7 @@ not just *bigger*.
 - `"refactoring"` — deterministic, ranked refactoring suggestions (by impact/effort).
 - `"coverage"` — surface coverage data when it's been ingested.
 - `"trend"` — recent health snapshots + declining / predicted-decline signal.
+- `"errors"`: stored production error groups (Sentry, OpenTelemetry), most users first, with the function each was raised in or why none is named; with `"suspects"`, the changes to read for each. No targets needed.
 
 `include` adds blocks; `only=[...]` subtracts them.
 

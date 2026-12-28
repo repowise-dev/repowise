@@ -64,7 +64,8 @@ async def rebuild_page_tree(session: Any, repo_id: str) -> int:
         # A tombstoned page documents a file that no longer exists. Leaving it
         # in the tree would show deleted files in the navigation, so it keeps
         # its row and its content but loses its place.
-        if freshness == "tombstone":
+        # A document section is a search row, never a node in the tree.
+        if freshness == "tombstone" or page_type == "document_section":
             before[pid] = (parent, order, section)
             continue
         try:

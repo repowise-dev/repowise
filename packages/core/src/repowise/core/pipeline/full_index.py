@@ -66,6 +66,10 @@ async def index_repo_full(
     if require_health_success and getattr(result, "health_report", None) is None:
         raise RuntimeError("Health analysis failed during a required configuration rebuild")
 
+    from repowise.core.pipeline.incremental.graph_seed import invalidate_seed_edge_cache
+
+    # The rewrite below would leave a prior update's graph snapshot stale.
+    invalidate_seed_edge_cache(repo_path)
     url = resolve_db_url(repo_path)
     engine = create_engine(url)
     stale_page_ids: list[str] = []
@@ -86,6 +90,7 @@ async def index_repo_full(
                     repo.id,
                     replace_full_git_history=require_git_success,
                     scan_commit_health=False,
+                    progress=progress,
                 )
                 or []
             )
@@ -109,29 +114,35 @@ async def index_repo_full(
 
         debt = load_cleanup_debt(repo_path)
         fts_cleanup_ids = set(stale_page_ids) | debt["fts"]
-        if fts_cleanup_ids:
+        section_pages = getattr(result, "document_section_pages", None) or []
+        if fts_cleanup_ids or section_pages:
+            from repowise.core.ingestion.document_sections import section_fts_rows
             from repowise.core.persistence.search import FullTextSearch
 
             try:
-                fts = FullTextSearch(engine)
+                fts = FullTextSearch(engine, repository_id=repo.id)
                 await fts.ensure_index()
                 await fts.delete_many(sorted(fts_cleanup_ids))
                 clear_cleanup_debt(repo_path, "fts", fts_cleanup_ids)
             except Exception:
                 record_cleanup_debt(repo_path, "fts", fts_cleanup_ids)
                 raise
+            # An index-only run writes no other page, so sections are all it adds.
+            await fts.index_many(section_fts_rows(section_pages))
 
         vector_cleanup_ids = set(stale_page_ids) | debt["vectors"]
         if vector_cleanup_ids:
-            lance_dir = repo_path / ".repowise" / "lancedb"
-            if lance_dir.exists():
-                from repowise.core.persistence.vector_store import LanceDBVectorStore
+            from repowise.core.persistence.vector_store.numpy_store import vectors_dir
+
+            store_dir = vectors_dir(repo_path)
+            if store_dir.exists():
+                from repowise.core.persistence.vector_store import NumpyVectorStore
                 from repowise.core.providers.embedding.base import MockEmbedder
 
                 # Deletion does not embed or validate vector dimensions, so a
-                # mock instance can safely open a real-embedder table here.
+                # mock instance can safely open a real-embedder store here.
                 try:
-                    vector_store = LanceDBVectorStore(str(lance_dir), embedder=MockEmbedder())
+                    vector_store = NumpyVectorStore(store_dir, embedder=MockEmbedder())
                     await vector_store.delete_many(sorted(vector_cleanup_ids))
                     clear_cleanup_debt(repo_path, "vectors", vector_cleanup_ids)
                 except Exception:

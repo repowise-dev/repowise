@@ -41,51 +41,46 @@ class HealthFindingData:
 
 
 def primary_finding(findings: Sequence[Any]) -> Any | None:
-    """The one finding that best names why a file is unhealthy.
+    """The one finding that best names why a file lost points, for every surface.
+
+    ``None`` when no finding cost any: a performance, advisory or governance
+    finding is never the reason for a score. A work list asks
+    :func:`work_lead`.
 
     The strongest **discrete** finding wins. A continuous biomarker fires on
-    every file carrying its input signal, so on a repo with coverage data
-    ``coverage_gradient`` takes the max-impact tiebreak nearly everywhere: it
-    led 22 of the top 50 worst files with "N% of lines uncovered", which is true
-    and says nothing about why this file rather than any other. It still leads
-    when it is a file's only finding.
-
-    Extracted because the rule was written out four times - the MCP file leads,
-    the REST work queue, the code-health serializers and the CLI table - and
-    only the MCP copy remembered the continuous exclusion. All four read this
-    one now. Adopting it did change what three of them lead with, which is why
-    it was a surface decision rather than a refactor: on the dogfood index 134
-    of 3,011 files moved, and every one of them had been led by
-    ``coverage_gradient``.
+    every file carrying its input signal, so ``coverage_gradient`` would lead
+    nearly everywhere on a repo with coverage data and say nothing about why
+    this file rather than any other. It still leads when nothing else cost.
     """
+    from .rows import field as row_field
+
+    return work_lead([f for f in findings if float(row_field(f, "health_impact") or 0.0) > 0])
+
+
+def work_lead(findings: Sequence[Any]) -> Any | None:
+    """The finding a work list names a file by. Work that costs no points (a
+    query in a loop, a SQL marker) is still work, and comes before git history.
+    ``None`` when every finding is advisory."""
     return lead_and_worth(findings)[0]
 
 
 def lead_and_worth(findings: Sequence[Any]) -> tuple[Any | None, bool]:
-    """:func:`primary_finding`, and whether its function is worth breaking up
+    """:func:`work_lead`, and whether its function is worth breaking up
     first by the shared rule (:func:`worth.low_priority`, at the break-up bar).
     A surface that tells someone to simplify the lead asks the second."""
     from .biomarkers.registry import continuous_biomarkers
     from .governance import GOVERNANCE_BIOMARKERS
     from .rows import field as row_field
-    from .scoring import HISTORY_CATEGORY, biomarker_category, is_advisory
+    from .scoring import HISTORY_CATEGORY, biomarker_category, finding_is_advisory
 
-    if not findings:
-        return None, False
-    # An advisory finding describes; it never accuses. Leaving it eligible made
-    # it the stated "one reason" for any file whose only open finding was
-    # advisory - printed beside a total deduction of zero.
-    candidates = [
-        item for item in findings if not is_advisory(row_field(item, "biomarker_type"))
-    ]
+    # An advisory finding describes; it never accuses.
+    candidates = [item for item in findings if not finding_is_advisory(item)]
     if not candidates:
         return None, False
     # A history marker is measured from git, so it names a file's context, not
-    # something an edit changes. When the file also carries a code-shape
-    # finding, that one leads: the Findings list put `change_entropy` at the
-    # head of four of its top five rows and asked an agent to fix it.
-    # Governance markers share the category but are work: writing or updating
-    # a decision clears them, so they stay eligible to lead.
+    # something an edit changes: a code-shape finding leads it. Governance
+    # markers share the category but are work: writing or updating a decision
+    # clears them, so they stay eligible to lead.
     shaped = [
         item
         for item in candidates
@@ -116,6 +111,8 @@ def lead_and_worth(findings: Sequence[Any]) -> tuple[Any | None, bool]:
             str(row_field(item, "biomarker_type") or ""),
             row_field(item, "line_start") or 0,
             str(row_field(item, "function_name") or ""),
+            # Two findings of one ``except`` line differ only here.
+            str(row_field(item, "reason") or ""),
         ),
     )
     return lead, id(lead) in break_up
@@ -180,7 +177,7 @@ def split_by_origin(findings: Iterable[Any]) -> tuple[list[Any], list[Any]]:
 
 
 def primary_biomarker_by_file(findings: Iterable[Any]) -> dict[str, str]:
-    """Each file's dominant cause, keyed by path. See :func:`primary_finding`.
+    """The finding each file's work starts from, by path. See :func:`work_lead`.
 
     A type the finding registry withholds never leads: the refactoring surfaces
     that read this would otherwise name a finding no other surface shows.
@@ -193,7 +190,7 @@ def primary_biomarker_by_file(findings: Iterable[Any]) -> dict[str, str]:
         if finding.biomarker_type in withheld:
             continue
         by_file.setdefault(finding.file_path, []).append(finding)
-    leads = {path: primary_finding(items) for path, items in by_file.items()}
+    leads = {path: work_lead(items) for path, items in by_file.items()}
     return {path: lead.biomarker_type for path, lead in leads.items() if lead is not None}
 
 
@@ -253,6 +250,9 @@ class HealthReport:
     # function. Set only when the run actually saw the whole repo, so an
     # incremental run never offers its changed-files subset for storage.
     repo_function_mod_p80: int | None = None
+    # The changes of each walked file's functions (``function_churn``), by path; a
+    # file without any is absent. None when the run had no blame to count them by.
+    function_churn: dict[str, list[Any]] | None = None
     # Deterministic refactoring suggestions (``RefactoringSuggestion``), one
     # per detected opportunity. Produced by the refactoring layer in the same
     # per-file pass that produces findings; empty when the layer is disabled
@@ -273,6 +273,15 @@ class HealthReport:
     # closure whose performance rows/plans were recomputed for full parity.
     authoritative_paths: set[str] = field(default_factory=set)
     performance_authoritative_paths: set[str] = field(default_factory=set)
+    # Files outside both sets whose test pairing or clones this run's changes
+    # moved (``neighbours.NeighbourFile``): only the markers reading those are replaced.
+    neighbours: list[Any] = field(default_factory=list)
+    # What an incremental run diffed, for the writer that carries each
+    # function's lineage (``analysis.lineage``): the base commit, renamed
+    # files ``{old: new}`` and deleted files.
+    base_commit: str | None = None
+    renamed_paths: dict[str, str] = field(default_factory=dict)
+    deleted_paths: set[str] = field(default_factory=set)
     # Plan policy for the writer that persists these findings. The performance
     # plans in ``refactoring_suggestions`` above are a report-level convenience
     # built from one run's findings; the authoritative ones are generated once,

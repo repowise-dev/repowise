@@ -48,7 +48,9 @@ export function addressesPrimaryShort(value: boolean | null | undefined): string
 }
 
 /** `3 steps - 2 mechanical`: the shape of the work, in the row's own words. */
-export function stepSummary(opportunity: RefactoringOpportunity): string {
+export function stepSummary(
+  opportunity: Pick<RefactoringOpportunity, "step_count" | "mechanical_steps" | "judgment_steps">,
+): string {
   const steps = `${opportunity.step_count} step${opportunity.step_count === 1 ? "" : "s"}`;
   if (opportunity.mechanical_steps === 0) return `${steps}, all judgment`;
   if (opportunity.judgment_steps === 0) return `${steps}, all mechanical`;
@@ -62,13 +64,13 @@ export function humanizeBiomarker(token: string): string {
   return /^[A-Z][a-z]/.test(label) ? label.charAt(0).toLowerCase() + label.slice(1) : label;
 }
 
-/** One sentence naming what the opportunity is, for a row's second line. */
+/** What the opportunity is against, for a row that names its type beside it. */
 export function opportunityLede(opportunity: RefactoringOpportunity): string {
   const meta = typeMeta(opportunity.lead_refactoring_type || "");
   const cause = opportunity.lead_biomarker
     ? humanizeBiomarker(opportunity.lead_biomarker)
     : null;
-  return cause ? `${meta.label}, against ${cause}` : meta.label;
+  return cause ? `Against ${cause}` : meta.blurb;
 }
 
 /**
@@ -177,12 +179,12 @@ export function salienceOrder(marks: StructuralMark[]): string[] {
  * anything becoming unreadable.
  *
  * **`--color-accent-primary`, not `--color-accent-fill`.** They are the same
- * bright orange in dark mode, but light mode deepens the former to `#A16215`
- * precisely so it reads on warm paper: measured against `--color-bg-root`,
+ * bright orange in dark mode, but light mode deepens the former precisely so
+ * it reads on warm paper: measured against `--color-bg-root`,
  * `accent-fill` is 2.12:1 in light and `accent-primary` is 4.58:1, against a
  * 3.0 floor for non-text UI. The theme doc records the same correction being
  * made once already, when the community graph's orange hub had to be deepened
- * from `#F59520` to `#C0641A` for the same reason on the same kind of canvas.
+ * for the same reason on the same kind of canvas.
  *
  * The neutral tiers do *not* clear that floor on their own (1.25 to 2.45:1),
  * and they are not asked to: every mark carries a separating stroke, so the

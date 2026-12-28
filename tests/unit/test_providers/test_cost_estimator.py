@@ -19,11 +19,14 @@ from repowise.cli.cost_estimator.heuristics import heuristic_tokens
         ("gpt-5.4-nano", 0.0002, 0.00125),
         ("gpt-5.4-mini", 0.00075, 0.0045),
         ("gpt-5.4", 0.0025, 0.015),
+        ("gpt-5.6-luna", 0.0002, 0.0012),
         # The default. An unpriced model is estimated as free (lookup_cost
         # returns None), so this row is the guard.
-        ("gpt-5.6-luna", 0.0002, 0.0012),
         ("gpt-6-luna", 0.0001, 0.0005),
         ("gpt-6-sol", 0.002, 0.010),
+        ("gpt-6.2-sol", 0.002, 0.010),
+        ("gpt-6.1-terra", 0.001, 0.005),
+        ("gpt-6.3-astra", 0.008, 0.04),
         # Gemini
         ("gemini-3.1-flash-lite-preview", 0.00025, 0.0015),
         ("gemini-3-flash-preview", 0.0005, 0.003),
@@ -35,6 +38,13 @@ from repowise.cli.cost_estimator.heuristics import heuristic_tokens
         ("claude-haiku-5-5", 0.0001, 0.0005),
         ("claude-sonnet-5-5", 0.002, 0.01),
         ("claude-opus-5-5", 0.004, 0.02),
+        ("claude-sonnet-5-6", 0.002, 0.01),
+        ("claude-opus-5-6", 0.004, 0.02),
+        ("claude-fable-5-2", 0.008, 0.04),
+        # A suffixed id keeps its own price, not the older family's
+        ("claude-opus-5-6-20261201", 0.004, 0.02),
+        ("claude-sonnet-5-6-20261201", 0.002, 0.01),
+        ("claude-fable-5-2-20261201", 0.008, 0.04),
         # Free/local models
         ("mock", 0.0, 0.0),
         ("llama3", 0.0, 0.0),
@@ -135,3 +145,80 @@ def test_the_embedding_note_names_the_share():
     assert free == "Embedding 1,000 pages with ollama adds no cost."
     assert embedding_note(estimate_cost(plans, "mock", "mock", embedder="mock")) is None
     assert embedding_note(estimate_cost(plans, "mock", "mock")) is None
+
+
+# ---------------------------------------------------------------------------
+# Telemetry-based calibration from .repowise/wiki.db
+# ---------------------------------------------------------------------------
+
+
+def test_calibration_from_wiki_db(tmp_path):
+    """A .repowise/wiki.db with >=3 samples per page_type produces calibrated estimates."""
+    import sqlite3
+
+    from repowise.core.cost_estimator.calibration import load_telemetry_averages
+
+    repowise_dir = tmp_path / ".repowise"
+    repowise_dir.mkdir()
+    db_file = repowise_dir / "wiki.db"
+
+    with sqlite3.connect(db_file) as conn:
+        conn.execute(
+            """
+            CREATE TABLE wiki_pages (
+                id TEXT PRIMARY KEY,
+                page_type TEXT,
+                input_tokens INTEGER,
+                output_tokens INTEGER
+            )
+            """
+        )
+        # 4 samples for module_page: avg input 20,000, avg output 3,000
+        for i in range(4):
+            conn.execute(
+                "INSERT INTO wiki_pages VALUES (?, 'module_page', 20000, 3000)",
+                (f"page-{i}",),
+            )
+        # 2 samples for flow_page: fewer than 3 samples, should not calibrate
+        for i in range(2):
+            conn.execute(
+                "INSERT INTO wiki_pages VALUES (?, 'flow_page', 15000, 2000)",
+                (f"flow-{i}",),
+            )
+
+    telemetry = load_telemetry_averages(tmp_path)
+    assert "module_page" in telemetry
+    assert telemetry["module_page"] == (20000.0, 3000.0)
+    assert "flow_page" not in telemetry  # < 3 samples ignored
+
+    plans = [PageTypePlan("module_page", 10, 4)]
+    est = estimate_cost(plans, "openai", "gpt-5.4-nano", repo_path=tmp_path)
+    assert est.is_calibrated is True
+    assert est.estimated_input_tokens == 200000
+    assert est.estimated_output_tokens == 30000
+    expected = (200000 / 1000) * 0.0002 + (30000 / 1000) * 0.00125
+    assert est.estimated_cost_usd == pytest.approx(expected, rel=1e-6)
+    # Calibrated runs have tighter variance (0.10)
+    assert est.cost_range.low == pytest.approx(expected * 0.90, rel=1e-6)
+    assert est.cost_range.high == pytest.approx(expected * 1.10, rel=1e-6)
+
+
+def test_missing_wiki_db_keeps_heuristics(tmp_path):
+    """When .repowise/wiki.db does not exist, cold-start heuristics are used."""
+    plans = [PageTypePlan("module_page", 10, 4)]
+    est = estimate_cost(plans, "openai", "gpt-5.4-nano", repo_path=tmp_path)
+    assert est.is_calibrated is False
+    inp, out = heuristic_tokens("module_page")
+    assert est.estimated_input_tokens == inp * 10
+    assert est.estimated_output_tokens == out * 10
+
+
+def test_corrupt_or_non_sqlite_db_degrades_cleanly(tmp_path):
+    """Corrupt or non-SQLite files degrade cleanly to empty telemetry."""
+    from repowise.core.cost_estimator.calibration import load_telemetry_averages
+
+    repowise_dir = tmp_path / ".repowise"
+    repowise_dir.mkdir()
+    (repowise_dir / "wiki.db").write_text("not a valid sqlite file")
+
+    assert load_telemetry_averages(tmp_path) == {}

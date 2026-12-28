@@ -88,6 +88,11 @@ def test_a_file_is_marked_by_its_first_fix_first_item() -> None:
     assert got == {"a.py": ("now", 1), "c.py": (None, None)}
 
 
+def test_a_measured_hotspot_with_no_step_marks_its_file_investigate() -> None:
+    marks = fix_first_marks([{"rank": 0, "tier": "investigate", "target": {"file_path": "a.py"}}])
+    assert marks == {"a.py": ("investigate", 1)}
+
+
 def test_as_dict_carries_the_scope_fields() -> None:
     body = build_impact_effort([_file("a.py")]).as_dict()
     assert set(body) == {

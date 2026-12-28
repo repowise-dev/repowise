@@ -143,8 +143,8 @@ def test_render_markdown_without_github_omits_first_time():
 
 def test_render_thanks():
     text = rs.render_thanks(["a", "b"], ["c"])
-    assert "@a and @b, thank you" in text
-    assert "**1 person whose first contribution landed in this release**: @c." in text
+    assert "this release: [@a](https://github.com/a) and [@b](https://github.com/b)." in text
+    assert "1 person whose first contribution landed in this release: [@c](https://github.com/c)." in text
     assert rs.render_thanks([], []) == ""
 
 

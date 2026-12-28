@@ -25,9 +25,15 @@ from repowise.core.analysis.attention import (
     silo_source,
 )
 from repowise.core.analysis.dead_code.risk_factors import REVIEW_ONLY_KINDS
-from repowise.core.analysis.dead_code.serving import CrossRepoLookup, is_safe, serve_findings
+from repowise.core.analysis.dead_code.serving import (
+    CrossRepoLookup,
+    is_safe,
+    serve_findings,
+    split_production,
+)
 from repowise.core.analysis.finding_registry import excluded_types
-from repowise.core.analysis.health.scoring import HISTORY_CATEGORY, biomarker_category
+from repowise.core.analysis.health.models import primary_finding
+from repowise.core.persistence.crud.analysis.dead_code import finding_origins
 from repowise.core.persistence.crud.analysis.refactoring import shown_plan_predicate
 from repowise.core.persistence.crud.analysis.shown import ungated
 from repowise.core.persistence.models import (
@@ -110,26 +116,20 @@ async def _health_items(session: AsyncSession, repo_id: str) -> tuple[list[dict]
     if not rows:
         return [], int(total), ""
 
-    # The biomarker to name each file by: its own heaviest one. Bounded to the
-    # handful of files above, so this is a keyed read rather than a scan.
+    # The biomarker to name each file by: what cost it the points the row
+    # states, or none. Bounded to the handful of files above, so this is a
+    # keyed read rather than a scan.
     paths = [r.file_path for r in rows]
-    # A history marker names only when the file has nothing an edit can fix,
-    # the same rule `primary_finding` applies everywhere else.
-    lead_biomarker: dict[str, str] = {}
-    history_lead: dict[str, str] = {}
-    for path, biomarker in (
-        await session.execute(
-            select(HealthFinding.file_path, HealthFinding.biomarker_type)
-            .where(*scoped, HealthFinding.file_path.in_(paths))
-            .order_by(HealthFinding.health_impact.desc())
-        )
-    ).all():
-        if biomarker_category(biomarker) == HISTORY_CATEGORY:
-            history_lead.setdefault(path, biomarker)
-        else:
-            lead_biomarker.setdefault(path, biomarker)
-    for path, biomarker in history_lead.items():
-        lead_biomarker.setdefault(path, biomarker)
+    by_file: dict[str, list[HealthFinding]] = {}
+    for finding in await session.scalars(
+        select(HealthFinding).where(*scoped, HealthFinding.file_path.in_(paths))
+    ):
+        by_file.setdefault(finding.file_path, []).append(finding)
+    lead_biomarker = {
+        path: lead.biomarker_type
+        for path, found in by_file.items()
+        if (lead := primary_finding(found)) is not None
+    }
 
     items = [
         {
@@ -138,7 +138,7 @@ async def _health_items(session: AsyncSession, repo_id: str) -> tuple[list[dict]
             "title": row.file_path,
             "description": (
                 f"{row.findings} finding{'' if row.findings == 1 else 's'}"
-                f" · {float(row.impact or 0.0):.1f} deducted"
+                + (f" · {float(row.impact):.1f} deducted" if row.impact else " · no points deducted")
             ),
             "severity": severity_of_file_score(
                 max(1.0, 10.0 - float(row.impact or 0.0))
@@ -365,6 +365,9 @@ async def _dead_code_items(
         )
     ).all()
     safe = [f for f in serve_findings(list(rows), lookup, alias) if is_safe(f)]
+    # Production code only, as the Dead code page lists it: a docs example or
+    # tooling script is unused by design.
+    safe, _outside = split_production(safe, await finding_origins(session, repo_id, safe))
     safe.sort(key=lambda f: -f.confidence)
     items = [
         {
@@ -388,13 +391,12 @@ def _decision_source(decision_health: dict) -> SourceResult:
 
     def lane(key: str) -> list[DecisionAttentionInput]:
         return [
-            DecisionAttentionInput(id=d.id, title=d.title, source=getattr(d, "source", ""))
+            DecisionAttentionInput(id=d.id, title=d.title)
             for d in decision_health.get(key, []) or []
         ]
 
     return decision_source(
         lane("stale_decisions"),
-        lane("proposed_awaiting_review"),
         decision_health.get("ungoverned_hotspots", []) or [],
     )
 

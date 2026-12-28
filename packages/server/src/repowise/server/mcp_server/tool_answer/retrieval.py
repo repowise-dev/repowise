@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from pathlib import PurePosixPath
 from typing import Any
 
 from sqlalchemy import select
@@ -18,6 +19,7 @@ from sqlalchemy import select
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import Page
 from repowise.core.persistence.search import strip_leading_headings
+from repowise.server.mcp_server._helpers import _get_repo
 from repowise.server.mcp_server._page_paths import PAGELESS_FILE, hit_file_path
 from repowise.server.mcp_server._query_terms import content_terms
 from repowise.server.mcp_server._retrieval_rank import rerank_pages_first
@@ -28,6 +30,7 @@ from repowise.server.mcp_server.tool_answer.config import (
     _CANDIDATE_FILES_SCORE_FLOOR,
     _COVERAGE_FLOOR,
     _DEFINES_CHAR_BUDGET,
+    _DIGEST_SLOT_CHARS,
     _DOMAIN_PENALTY,
     _GATED_EXCERPT_CHARS,
     _PAGE_EXCERPT_HITS,
@@ -294,14 +297,13 @@ async def _attach_page_excerpts(hits: list[dict], ctx: Any = None) -> int:
         return len(top)
     try:
         async with get_session(ctx.session_factory) as session:
+            repository = await _get_repo(session)
             res = await session.execute(
-                select(Page.id, Page.content, Page.digest).where(Page.id.in_(page_ids))
+                select(Page.id, Page.content, Page.digest).where(
+                    Page.repository_id == repository.id, Page.id.in_(page_ids)
+                )
             )
-            # The digest carries what the page answers in an agent's words.
-            content_by_id = {
-                row[0]: "\n\n".join(part for part in (row[1], row[2]) if part)
-                for row in res.all()
-            }
+            content_by_id = {row[0]: _page_excerpt(row[1], row[2]) for row in res.all()}
     except Exception:
         # Never fail the answer over an excerpt fetch, but never hide it either.
         _log.warning(
@@ -315,10 +317,29 @@ async def _attach_page_excerpts(hits: list[dict], ctx: Any = None) -> int:
     for h in top:
         body = content_by_id.get(h.get("page_id"), "")
         if body:
-            h["excerpt"] = body[:_GATED_EXCERPT_CHARS]
+            h["excerpt"] = body
         else:
             missing += 1
     return missing
+
+
+def _page_excerpt(content: str | None, digest: str | None) -> str:
+    """A page's body cut to fit the excerpt, then the head of its agent digest.
+
+    The digest carries what the page answers in an agent's words. Joined after
+    the body and cut as one, it never reached synthesis, so it gets its own
+    slot: at most ``_DIGEST_SLOT_CHARS``, ended at a line, with the body taking
+    the rest.
+    """
+    content, digest = content or "", (digest or "").strip()
+    if len(digest) > _DIGEST_SLOT_CHARS:
+        cut = digest[:_DIGEST_SLOT_CHARS]
+        digest = cut[: cut.rfind("\n")].rstrip() if "\n" in cut else cut
+    if not digest:
+        return content[:_GATED_EXCERPT_CHARS]
+    if not content:
+        return digest
+    return f"{content[: _GATED_EXCERPT_CHARS - len(digest) - 2]}\n\n{digest}"
 
 
 _DOMAIN_WORD_SUFFIXES = ("", "s", "es", "er", "ers")
@@ -395,7 +416,11 @@ def _candidate_justification(h: dict) -> str:
     if summary:
         # First sentence only; the rest is mostly cache-write cost.
         first = summary.split(". ")[0]
-        return (first[:160].rstrip() + ".") if first else ""
+        # A generated summary opens with the file's own name, which the row gives.
+        own = f"`{PurePosixPath(hit_file_path(h) or '').name}` defines "
+        if first.startswith(own):
+            first = "Defines " + first[len(own) :]
+        return (first[:160].rstrip(". ") + ".") if first else ""
     title = h.get("title") or ""
     return title[:160]
 

@@ -15,17 +15,23 @@ import { useRepositoryChat } from "./repository-chat-provider";
 import { useTranslations } from "next-intl";
 import { NoProviderReason } from "./no-provider-reason";
 import { useModelUpgrade } from "@/components/model-upgrade/model-upgrade";
+import { useModelReady } from "@/components/setup/use-setup-actions";
 
 interface ChatInterfaceProps {
   repoId: string;
   repoName?: string;
+  /** Questions about this repository's own files, ahead of the general ones on an empty chat. */
+  starters?: readonly string[];
   /** Question to send immediately on mount (quick-ask deep links, `?q=`). */
   initialQuestion?: string;
 }
 
+const NO_STARTERS: readonly string[] = [];
+
 export function ChatInterface({
   repoId,
   repoName,
+  starters = NO_STARTERS,
   initialQuestion,
 }: ChatInterfaceProps) {
   const t = useTranslations("chat");
@@ -50,14 +56,17 @@ export function ChatInterface({
   const emptyChatSuggestions = useMemo(
     () =>
       [
-        t("emptySuggestions.treemap"),
-        t("emptySuggestions.riskiest"),
-        t("emptySuggestions.weeklyChanges"),
-        t("emptySuggestions.healthSlide"),
-        t("emptySuggestions.coverageGaps"),
-        t("emptySuggestions.deadCode"),
-      ].map((text) => ({ text, source: "static" as const })),
-    [t],
+        ...starters.map((text) => ({ text, source: "page" as const })),
+        ...[
+          t("emptySuggestions.treemap"),
+          t("emptySuggestions.riskiest"),
+          t("emptySuggestions.weeklyChanges"),
+          t("emptySuggestions.healthSlide"),
+          t("emptySuggestions.coverageGaps"),
+          t("emptySuggestions.deadCode"),
+        ].map((text) => ({ text, source: "static" as const })),
+      ],
+    [starters, t],
   );
   const visibleSuggestions =
     suggestions ?? (pageContext.kind === "chat" ? emptyChatSuggestions : undefined);
@@ -85,6 +94,8 @@ export function ChatInterface({
   const upgrade = useModelUpgrade(repoId);
   const anyConfigured =
     providers === undefined || providers.providers.some((p) => p.configured);
+  // Read only while chat has no model, to name a key or local model found here.
+  const modelReady = useModelReady(anyConfigured ? null : repoId);
 
   // A plain /chat URL is an explicit fresh workspace. Only an addressable
   // conversation URL restores history, which keeps returning users from being
@@ -218,7 +229,7 @@ export function ChatInterface({
       artifactOverrides={artifactOverrides}
       unverifiedFigureCopy={{ flag: t("unverifiedFigure"), note: t("unverifiedFiguresNote") }}
       sendDisabled={!anyConfigured}
-      sendDisabledReason={<NoProviderReason message="noProvider" onAddModel={upgrade.openSheet} />}
+      sendDisabledReason={<NoProviderReason message="noProvider" onAddModel={upgrade.openSheet} ready={modelReady} />}
       historySlot={
         <div className="lg:hidden">
           <ConversationHistory

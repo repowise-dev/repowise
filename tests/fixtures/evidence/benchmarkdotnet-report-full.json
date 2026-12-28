@@ -1,0 +1,536 @@
+{
+  "Title": "Shop.Benchmarks-20261210-101530",
+  "HostEnvironmentInfo": {
+    "BenchmarkDotNetCaption": "BenchmarkDotNet",
+    "BenchmarkDotNetVersion": "0.14.0",
+    "OsVersion": "macOS Sequoia 15.1 (24B83) [Darwin 24.1.0]",
+    "ProcessorName": "Apple M3 Pro, 1 CPU, 12 logical and 12 physical cores",
+    "PhysicalProcessorCount": 1,
+    "PhysicalCoreCount": 12,
+    "LogicalCoreCount": 12,
+    "RuntimeVersion": ".NET 8.0.10 (8.0.1024.46610)",
+    "Architecture": "Arm64",
+    "HasAttachedDebugger": false,
+    "HasRyuJit": true,
+    "Configuration": "RELEASE",
+    "DotNetCliVersion": "8.0.403",
+    "ChronometerFrequency": {
+      "Hertz": 1000000000
+    },
+    "HardwareTimerKind": "Unknown"
+  },
+  "Benchmarks": [
+    {
+      "DisplayInfo": "CartBench.Total: DefaultJob",
+      "Namespace": "Shop",
+      "Type": "CartBench",
+      "Method": "Total",
+      "MethodTitle": "Total",
+      "Parameters": "",
+      "FullName": "Shop.CartBench.Total",
+      "HardwareIntrinsics": [
+        "AdvSimd,AES,CRC32,Dp,Sha1,Sha256,ArmBase=VectorSize=128"
+      ],
+      "Statistics": {
+        "OriginalValues": [
+          27.8487,
+          28.0128,
+          28.1768,
+          28.3409,
+          28.5049,
+          28.669,
+          28.833,
+          28.9971,
+          29.1612,
+          29.3252,
+          29.4893,
+          29.6533,
+          29.8174,
+          29.9814,
+          30.1455
+        ],
+        "N": 15,
+        "Min": 27.8487,
+        "LowerFence": 26.8487,
+        "Q1": 28.41,
+        "Median": 28.71,
+        "Mean": 28.9971,
+        "Q3": 29.01,
+        "UpperFence": 31.1455,
+        "Max": 30.1455,
+        "InterquartileRange": 0.6,
+        "LowerOutliers": [],
+        "UpperOutliers": [],
+        "AllOutliers": [],
+        "StandardError": 0.11619,
+        "Variance": 0.2025,
+        "StandardDeviation": 0.45,
+        "Skewness": 0.12,
+        "Kurtosis": 1.9,
+        "ConfidenceInterval": {
+          "N": 15,
+          "Mean": 28.9971,
+          "StandardError": 0.11619,
+          "Level": 12,
+          "Margin": 0.405,
+          "Lower": 28.5471,
+          "Upper": 29.4471
+        },
+        "Percentiles": {
+          "P0": 27.8487,
+          "P25": 28.41,
+          "P50": 28.71,
+          "P67": 28.91,
+          "P80": 29.11,
+          "P85": 29.21,
+          "P90": 29.310000000000002,
+          "P95": 30.045499999999997,
+          "P100": 30.1455
+        }
+      },
+      "Memory": {
+        "Gen0Collections": 3,
+        "Gen1Collections": 0,
+        "Gen2Collections": 0,
+        "TotalOperations": 67108864,
+        "BytesAllocatedPerOperation": 96
+      },
+      "Measurements": [
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 1,
+          "Operations": 4194304,
+          "Nanoseconds": 120418467.8
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 2,
+          "Operations": 4194304,
+          "Nanoseconds": 120419467.8
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 3,
+          "Operations": 4194304,
+          "Nanoseconds": 120420467.8
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 4,
+          "Operations": 4194304,
+          "Nanoseconds": 120421467.8
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 5,
+          "Operations": 4194304,
+          "Nanoseconds": 120422467.8
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 6,
+          "Operations": 4194304,
+          "Nanoseconds": 120423467.8
+        }
+      ],
+      "Metrics": []
+    },
+    {
+      "DisplayInfo": "CartBench.Count: DefaultJob",
+      "Namespace": "Shop",
+      "Type": "CartBench",
+      "Method": "Count",
+      "MethodTitle": "Count",
+      "Parameters": "",
+      "FullName": "Shop.CartBench.Count",
+      "HardwareIntrinsics": [
+        "AdvSimd,AES,CRC32,Dp,Sha1,Sha256,ArmBase=VectorSize=128"
+      ],
+      "Statistics": {
+        "OriginalValues": [
+          1.2001,
+          1.2152,
+          1.2303,
+          1.2453,
+          1.2604,
+          1.2755,
+          1.2906,
+          1.3056,
+          1.3207,
+          1.3358,
+          1.3509,
+          1.366,
+          1.381,
+          1.3961,
+          1.4112
+        ],
+        "N": 15,
+        "Min": 1.2001,
+        "LowerFence": 0.20009999999999994,
+        "Q1": 0.9561,
+        "Median": 1.2561,
+        "Mean": 1.2873,
+        "Q3": 1.5561,
+        "UpperFence": 2.4112,
+        "Max": 1.4112,
+        "InterquartileRange": 0.6,
+        "LowerOutliers": [],
+        "UpperOutliers": [],
+        "AllOutliers": [],
+        "StandardError": 0.015802,
+        "Variance": 0.003745,
+        "StandardDeviation": 0.0612,
+        "Skewness": 0.12,
+        "Kurtosis": 1.9,
+        "ConfidenceInterval": {
+          "N": 15,
+          "Mean": 1.2873,
+          "StandardError": 0.015802,
+          "Level": 12,
+          "Margin": 0.05508,
+          "Lower": 1.2261000000000002,
+          "Upper": 1.3485
+        },
+        "Percentiles": {
+          "P0": 1.2001,
+          "P25": 0.9561,
+          "P50": 1.2561,
+          "P67": 1.4561,
+          "P80": 1.6561,
+          "P85": 1.7561,
+          "P90": 1.8561,
+          "P95": 1.3112,
+          "P100": 1.4112
+        }
+      },
+      "Memory": {
+        "Gen0Collections": 3,
+        "Gen1Collections": 0,
+        "Gen2Collections": 0,
+        "TotalOperations": 67108864,
+        "BytesAllocatedPerOperation": 0
+      },
+      "Measurements": [
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 1,
+          "Operations": 4194304,
+          "Nanoseconds": 5268465.3
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 2,
+          "Operations": 4194304,
+          "Nanoseconds": 5269465.3
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 3,
+          "Operations": 4194304,
+          "Nanoseconds": 5270465.3
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 4,
+          "Operations": 4194304,
+          "Nanoseconds": 5271465.3
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 5,
+          "Operations": 4194304,
+          "Nanoseconds": 5272465.3
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 6,
+          "Operations": 4194304,
+          "Nanoseconds": 5273465.3
+        }
+      ],
+      "Metrics": []
+    },
+    {
+      "DisplayInfo": "SortBench.Sort: DefaultJob [Size=10]",
+      "Namespace": "Shop.Sorting",
+      "Type": "SortBench",
+      "Method": "Sort",
+      "MethodTitle": "Sort",
+      "Parameters": "Size=10",
+      "FullName": "Shop.Sorting.SortBench.Sort(Size: 10)",
+      "HardwareIntrinsics": [
+        "AdvSimd,AES,CRC32,Dp,Sha1,Sha256,ArmBase=VectorSize=128"
+      ],
+      "Statistics": {
+        "OriginalValues": [
+          101.7,
+          102.2857,
+          102.8714,
+          103.4571,
+          104.0429,
+          104.6286,
+          105.2143,
+          105.8,
+          106.3857,
+          106.9714,
+          107.5571,
+          108.1429,
+          108.7286,
+          109.3143,
+          109.9
+        ],
+        "N": 15,
+        "Min": 101.7,
+        "LowerFence": 100.7,
+        "Q1": 104.08200000000001,
+        "Median": 104.382,
+        "Mean": 105.1,
+        "Q3": 104.682,
+        "UpperFence": 110.9,
+        "Max": 109.9,
+        "InterquartileRange": 0.6,
+        "LowerOutliers": [],
+        "UpperOutliers": [],
+        "AllOutliers": [],
+        "StandardError": 0.555128,
+        "Variance": 4.6225,
+        "StandardDeviation": 2.15,
+        "Skewness": 0.12,
+        "Kurtosis": 1.9,
+        "ConfidenceInterval": {
+          "N": 15,
+          "Mean": 105.1,
+          "StandardError": 0.555128,
+          "Level": 12,
+          "Margin": 1.935,
+          "Lower": 102.94999999999999,
+          "Upper": 107.25
+        },
+        "Percentiles": {
+          "P0": 101.7,
+          "P25": 104.08200000000001,
+          "P50": 104.382,
+          "P67": 104.58200000000001,
+          "P80": 104.78200000000001,
+          "P85": 104.882,
+          "P90": 104.982,
+          "P95": 109.80000000000001,
+          "P100": 109.9
+        }
+      },
+      "Memory": null,
+      "Measurements": [
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 1,
+          "Operations": 4194304,
+          "Nanoseconds": 437809840.1
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 2,
+          "Operations": 4194304,
+          "Nanoseconds": 437810840.1
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 3,
+          "Operations": 4194304,
+          "Nanoseconds": 437811840.1
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 4,
+          "Operations": 4194304,
+          "Nanoseconds": 437812840.1
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 5,
+          "Operations": 4194304,
+          "Nanoseconds": 437813840.1
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 6,
+          "Operations": 4194304,
+          "Nanoseconds": 437814840.1
+        }
+      ],
+      "Metrics": []
+    },
+    {
+      "DisplayInfo": "SortBench.Sort: DefaultJob [Size=1000]",
+      "Namespace": "Shop.Sorting",
+      "Type": "SortBench",
+      "Method": "Sort",
+      "MethodTitle": "Sort",
+      "Parameters": "Size=1000",
+      "FullName": "Shop.Sorting.SortBench.Sort(Size: 1000)",
+      "HardwareIntrinsics": [
+        "AdvSimd,AES,CRC32,Dp,Sha1,Sha256,ArmBase=VectorSize=128"
+      ],
+      "Statistics": {
+        "OriginalValues": [
+          17990.2,
+          18054.5,
+          18118.8,
+          18183.1,
+          18247.4,
+          18311.7,
+          18376.0,
+          18440.3,
+          18504.6,
+          18568.9,
+          18633.2,
+          18697.5,
+          18761.8,
+          18826.1,
+          18890.4
+        ],
+        "N": 15,
+        "Min": 17990.2,
+        "LowerFence": 17989.2,
+        "Q1": 18211.2,
+        "Median": 18211.5,
+        "Mean": 18302.75,
+        "Q3": 18211.8,
+        "UpperFence": 18891.4,
+        "Max": 18890.4,
+        "InterquartileRange": 0.6,
+        "LowerOutliers": [],
+        "UpperOutliers": [],
+        "AllOutliers": [],
+        "StandardError": 63.413647,
+        "Variance": 60319.36,
+        "StandardDeviation": 245.6,
+        "Skewness": 0.12,
+        "Kurtosis": 1.9,
+        "ConfidenceInterval": {
+          "N": 15,
+          "Mean": 18302.75,
+          "StandardError": 63.413647,
+          "Level": 12,
+          "Margin": 221.04,
+          "Lower": 18057.15,
+          "Upper": 18548.35
+        },
+        "Percentiles": {
+          "P0": 17990.2,
+          "P25": 18211.2,
+          "P50": 18211.5,
+          "P67": 18211.7,
+          "P80": 18211.9,
+          "P85": 18212.0,
+          "P90": 18212.1,
+          "P95": 18890.300000000003,
+          "P100": 18890.4
+        }
+      },
+      "Memory": null,
+      "Measurements": [
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 1,
+          "Operations": 4194304,
+          "Nanoseconds": 76384567296.0
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 2,
+          "Operations": 4194304,
+          "Nanoseconds": 76384568296.0
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 3,
+          "Operations": 4194304,
+          "Nanoseconds": 76384569296.0
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 4,
+          "Operations": 4194304,
+          "Nanoseconds": 76384570296.0
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 5,
+          "Operations": 4194304,
+          "Nanoseconds": 76384571296.0
+        },
+        {
+          "IterationMode": "Workload",
+          "IterationStage": "Actual",
+          "LaunchIndex": 1,
+          "IterationIndex": 6,
+          "Operations": 4194304,
+          "Nanoseconds": 76384572296.0
+        }
+      ],
+      "Metrics": []
+    },
+    {
+      "DisplayInfo": "SortBench.Broken: DefaultJob",
+      "Namespace": "Shop.Sorting",
+      "Type": "SortBench",
+      "Method": "Broken",
+      "MethodTitle": "Broken",
+      "Parameters": "",
+      "FullName": "Shop.Sorting.SortBench.Broken",
+      "HardwareIntrinsics": [
+        "AdvSimd,AES,CRC32,Dp,Sha1,Sha256,ArmBase=VectorSize=128"
+      ],
+      "Statistics": null,
+      "Memory": null,
+      "Measurements": [],
+      "Metrics": []
+    }
+  ]
+}

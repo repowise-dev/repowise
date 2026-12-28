@@ -4,18 +4,17 @@ Grammar: tree-sitter-gdscript (import name ``tree_sitter_gdscript``),
 maintained by Preston Knopp
 (https://github.com/PrestonKnopp/tree-sitter-gdscript), MIT.
 
-``heritage_node_types`` covers both places a parent can be declared:
+``heritage_node_types`` covers the places a parent can be declared:
 ``class_name_statement`` (the script-level class, whose grammar carries an
 optional ``extends`` field AND may be preceded by a standalone
-``extends_statement`` sibling) and ``class_definition`` (inner classes,
-which always carry their own ``extends`` field). See
-extractors/heritage/gdscript.py for the sibling walk the first case needs.
+``extends_statement`` sibling), ``class_definition`` (inner classes, which
+carry their own ``extends`` field) and ``extends_statement``, for a script with
+no ``class_name``. See extractors/heritage/gdscript.py.
 
 A .gd file with no ``class_name`` declares an *anonymous* class. It gets no
-class symbol and therefore no symbol-level heritage edge -- see the note in
-queries/gdscript.scm on why a synthesized file-stem name would produce a
-dangling graph node. Its ``extends "res://..."`` still yields a file-level
-import edge, which is the edge that actually carries the dependency.
+class symbol; the file's module symbol stands for it, as the child and the
+parent of heritage edges and as the owner of its functions
+(languages/godot_project.py).
 """
 
 from ..spec import LanguageSpec
@@ -26,7 +25,7 @@ SPEC = LanguageSpec(
     extensions=frozenset({".gd"}),
     grammar_package="tree_sitter_gdscript",
     scm_file="gdscript.scm",
-    heritage_node_types=frozenset({"class_name_statement", "class_definition"}),
+    heritage_node_types=frozenset({"class_name_statement", "class_definition", "extends_statement"}),
     # Dedicated resolver: `res://` is an absolute path from the directory
     # holding project.godot, so resolution is exact rather than a stem guess.
     import_support="full",
@@ -68,9 +67,6 @@ SPEC = LanguageSpec(
         # engine method name (`ConfigFile.load`, `Image.load`, save
         # managers), so listing it would silently delete those call edges.
         "preload",
-        # Not a global, but GDScript 4's bare `super()` parses as a plain
-        # call whose target can never resolve to a project symbol.
-        "super",
         # Math
         "abs", "absi", "absf", "min", "mini", "minf", "max", "maxi", "maxf",
         "clamp", "clampi", "clampf", "round", "roundi", "roundf", "floor",

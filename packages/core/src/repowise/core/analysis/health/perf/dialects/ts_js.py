@@ -13,7 +13,7 @@ from .. import loop_lexicon as lex
 from ..loop_facts import BatchForm, LoopSource
 from .iterables import IterableSources
 from .python import HTTP_VERBS
-from .ts_js_markers import TsJsMarkerHooks, first_named_child, identifier_name
+from .ts_js_markers import TsJsMarkerHooks, first_named_child, identifier_name, node_text
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -89,12 +89,29 @@ _PRISMA_BULK_FORMS: dict[str, str] = {
 _LIMITER_NAME_RE = re.compile(r"(?i)(sem|semaphore|limiter|limit|mutex)$")
 _LIMITER_METHODS: frozenset[str] = frozenset({"runExclusive", "schedule"})
 
+# DOM events only a user's action fires.
+_USER_EVENTS: frozenset[str] = frozenset(
+    {
+        "blur", "change", "click", "contextmenu", "dblclick", "dragend", "dragover", "dragstart",
+        "drop", "focus", "input", "keydown", "keypress", "keyup", "mousedown", "mouseenter",
+        "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup", "pointerdown",
+        "pointermove", "pointerup", "scroll", "submit", "touchend", "touchmove", "touchstart",
+        "wheel",
+    }
+)
+
 # ESLint's rule for an ``await`` inside a loop, and its directive comments:
 # ``// eslint-disable-next-line no-await-in-loop -- why`` and friends.
 _AWAIT_IN_LOOP_RULE = "no-await-in-loop"
 _ESLINT_DIRECTIVE_RE = re.compile(
     rb"(?://|/\*)[ \t]*eslint-(disable-next-line|disable-line|disable|enable)\b([^\r\n]*)"
 )
+
+
+def _is_on_event(node: Node | None) -> bool:
+    """*node* names ``onclick`` / ``onClick``."""
+    name = node_text(node) or ""
+    return name[:2] == "on" and name[2:].lower() in _USER_EVENTS
 
 
 def _directive_rules(tail: bytes) -> set[str]:
@@ -665,6 +682,31 @@ class TsJsPerfDialect(TsJsMarkerHooks, IterableSources):
 
     def runs_in_place(self, closure: Node) -> bool:
         return self._limiter_of(closure) is not None
+
+    def runs_on_event(self, closure: Node) -> bool:
+        """``b.onclick = fn``, ``b.addEventListener("click", fn)``, ``$(b).on("click", fn)``
+        and JSX ``onClick={fn}``, for the events a user makes. Others (``onload``,
+        ``.on("data", fn)``) may fire as part of the work itself, so they do not count."""
+        parent = closure.parent
+        if parent is None or closure.type not in ("arrow_function", "function_expression"):
+            return False
+        if parent.type == "assignment_expression":
+            left = parent.child_by_field_name("left")
+            prop = left.child_by_field_name("property") if left is not None else None
+            return parent.child_by_field_name("right") == closure and _is_on_event(prop)
+        if parent.type == "jsx_expression":
+            attribute = parent.parent
+            return attribute.type == "jsx_attribute" and _is_on_event(first_named_child(attribute))
+        return parent.type == "arguments" and self._listens_for_event(parent)
+
+    def _listens_for_event(self, arguments: Node) -> bool:
+        """``addEventListener("click", ...)`` / ``.on("click.menu", ...)``."""
+        if self.callee_method_name(arguments.parent) not in ("addEventListener", "on"):
+            return False
+        event = first_named_child(arguments)
+        if event is None or event.type != "string":
+            return False
+        return (node_text(event) or "")[1:-1].split(".")[0] in _USER_EVENTS
 
     def is_awaited(self, node: Node) -> bool:
         # ``await limit(() => fetch(x))`` awaits what the closure's expression body returns.

@@ -238,7 +238,9 @@ async def test_a_component_batch_reads_each_fact_table_once(setup_mcp, tmp_path,
     )
     reads: list[int] = []
     runs: list[int] = []
+    dead_reads: list[int] = []
     real_rows, real_ran = store._rows_for, store.dead_code_ran
+    real_dead = store.shown_production_findings
 
     async def rows_for(*args, **kwargs):
         reads.append(1)
@@ -248,14 +250,19 @@ async def test_a_component_batch_reads_each_fact_table_once(setup_mcp, tmp_path,
         runs.append(1)
         return await real_ran(*args, **kwargs)
 
+    async def dead(*args, **kwargs):
+        dead_reads.append(1)
+        return await real_dead(*args, **kwargs)
+
     monkeypatch.setattr(store, "_rows_for", rows_for)
+    monkeypatch.setattr(store, "shown_production_findings", dead)
     monkeypatch.setattr(store, "dead_code_ran", ran)
     from repowise.server.mcp_server import get_context
 
     result = await get_context(targets=["component:auth", "component:db", "component:middleware"])
     assert all("facts" in result["targets"][t] for t in result["targets"])
     # git, health and dead-code rows once each, and the run status once, for three components.
-    assert (len(reads), len(runs)) == (3, 1)
+    assert (len(reads), len(dead_reads), len(runs)) == (2, 1, 1)
 
 
 _TEAMS = """\

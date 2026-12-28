@@ -15,10 +15,10 @@ export default async function AgentsSettingsPage() {
   const tg = await getTranslations("settings.groups");
   const repos = await listRepos().catch(() => []);
   return (
-    <SettingsGroup title={tg("agents.title")} description={tg("agents.description")}>
+    <SettingsGroup title={tg("agents.title")} description={tg("agents.globalDescription")}>
       <HostedNudgeSlot candidates={["mcp"]} />
       <SettingsRows>
-        <McpSection />
+        <McpSection repos={repos.map((r) => ({ id: r.id, name: r.name }))} />
         <SettingsRow label={ts("mcpTools.perRepoLabel")} hint={ts("mcpTools.perRepoHint")}>
           <McpToolsRepoLinks repos={repos} />
         </SettingsRow>

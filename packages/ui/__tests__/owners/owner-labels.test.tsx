@@ -117,6 +117,8 @@ describe("payloads and callers from the previous release", () => {
         onSelect={() => {}}
       />,
     );
+    // The count names its population, people on current files.
+    expect(screen.getByText("40 people on current files")).toBeTruthy();
     fireEvent.click(screen.getByText("Show all 40 people"));
     expect(loads).toBe(1);
   });

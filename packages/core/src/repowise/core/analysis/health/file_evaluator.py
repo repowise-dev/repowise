@@ -2,28 +2,36 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from repowise.core.ingestion.symbol_identity import file_of_symbol
+from repowise.core.settings.model import flag
+
+from ...code_origin import UNMAINTAINED_ORIGINS
 from ...ingestion.git_indexer.function_blame import BlameIndex
 from ...ingestion.package_roots import module_for as _module_for
-from ..execution_graph import file_of_symbol
 from ..graph_view import HasEdge
 from ..test_reach.type_only import is_type_only, may_be_type_only
 from .asserts.lexicon import AssertVocabulary
 from .biomarkers import FileContext, detect_all
 from .biomarkers.base import BiomarkerResult
+from .biomarkers.code_age_volatility import restore_severity
 from .biomarkers.function_hotspot import refresh_replayed
 from .complexity import FileComplexity, FunctionComplexity
+from .complexity.class_analysis import clear_split_partials
 from .complexity.languages import has_health_dialect
 from .coverage_actions import nearest_test_file
 from .dataflow import FileDataflowCache
 from .duplication import ClonePair, DuplicationReport
 from .finding_identity import SYMBOL_INDEX_KEY, SYMBOL_KEY, SYMBOL_LINE_KEY
 from .function_blame_rollup import blame_commit_entries, commit_spans
+from .function_churn import FileChurn, read_candidates
 from .history_refresh import BLAME_MARKERS, as_biomarker_result
+from .marks import is_detected
 from .models import HealthFileMetricData, HealthFindingData, Severity
+from .pool_jobs import ExtractMethodJob, extract_method_units
 from .reexport_only import is_reexport_only
 from .refactoring import RefactoringContext, RefactoringSuggestion, detect_refactorings
 from .scoring import attach_impacts, file_score_fields, remap_severities, score_file
@@ -34,13 +42,14 @@ if TYPE_CHECKING:
     from .engine import HealthAnalyzer
 
 #: Function facts a finding inside the function carries in its details.
-_FUNCTION_FACTS = ("deprecated", "gated_off")
+_FUNCTION_FACTS = ("deprecated", "gated_off", "test_code")
 
 
 def _mark_function_facts(
     findings: list[HealthFindingData], functions: list[FunctionComplexity]
 ) -> None:
-    """Stamp ``deprecated`` / ``gated_off`` on findings inside such a function; absent elsewhere."""
+    """Stamp ``deprecated`` / ``gated_off`` / ``test_code`` on findings inside
+    such a function; absent elsewhere."""
     spans = [
         (fact, fc.name, fc.start_line, fc.end_line)
         for fc in functions
@@ -127,6 +136,18 @@ def _stamp_symbol_lines(findings: list[HealthFindingData], fcx: FileComplexity) 
 _EXTRACT_METHOD_SOURCES = frozenset({"large_method", "brain_method", "complex_method"})
 
 
+def _wants_extract_method(findings: list[HealthFindingData]) -> bool:
+    return any(getattr(f, "biomarker_type", "") in _EXTRACT_METHOD_SOURCES for f in findings)
+
+
+@dataclass(frozen=True)
+class _Assessed:
+    """What :meth:`FileEvaluator.suggest` reads from :meth:`FileEvaluator.assess`."""
+
+    ctx: FileContext
+    source_lines: list[str] | None
+
+
 def _commit_entries(fcx: FileComplexity, git_meta: dict) -> list:
     """Per-function commit sets: from the blame index, else the stored rows."""
     idx = git_meta.get("blame_index") or git_meta.get("commit_set_blame")
@@ -177,6 +198,8 @@ class _RunConfig:
     disabled_refactorings: list[str]
     refactoring_enabled: bool
     refactoring_min_confidence: str | None
+    #: ``health.duplication.enabled``: off, the pass drops the clone caches too.
+    duplication_enabled: bool = True
 
     @classmethod
     def read(cls, config: dict | None) -> _RunConfig:
@@ -188,8 +211,9 @@ class _RunConfig:
             severity_overrides=cfg.get("severity_overrides", {}) or {},
             per_file_severity_overrides=cfg.get("per_file_severity_overrides", {}) or {},
             disabled_refactorings=list(cfg.get("disabled_refactorings", ())),
-            refactoring_enabled=bool(cfg.get("refactoring_enabled", True)),
+            refactoring_enabled=flag(cfg.get("refactoring_enabled"), True),
             refactoring_min_confidence=cfg.get("refactoring_min_confidence"),
+            duplication_enabled=flag(cfg.get("duplication_enabled"), True),
         )
 
     @property
@@ -220,6 +244,8 @@ class FileEvaluator:
     run: _RunConfig = field(default_factory=lambda: _RunConfig.read(None))
     graph_view: HasEdge | None = None
     function_mod_p80: int | None = None
+    #: Function changes by file (``function_churn``).
+    function_churn: Mapping[str, FileChurn] = field(default_factory=dict)
     dependents_p80: int | None = None
     active_contributors: int | None = None
     file_scc_index: dict[str, tuple[str, ...]] | None = None
@@ -229,16 +255,21 @@ class FileEvaluator:
     function_tests: FunctionTests | None = None
     #: Test files by file name (``coverage_actions.paired_test_index``).
     paired_test_files: dict[str, list[str]] | None = None
+    #: The files' git rows, when they are not the analyzer's own.
+    git_meta: Mapping[str, dict] | None = None
 
-    def evaluate(
+    def assess(
         self, pf: Any, fcx: FileComplexity
-    ) -> tuple[HealthFileMetricData, list[HealthFindingData], list[RefactoringSuggestion]]:
+    ) -> tuple[HealthFileMetricData, list[HealthFindingData], _Assessed]:
+        """The file's metric and findings, and what :meth:`suggest` reads next."""
         file_path = pf.file_info.path
-        clones, dup_pct = self.analyzer._without_kit_clones(
-            file_path,
-            self.dup_report.pairs_by_file.get(file_path, []),
-            self.dup_report.duplication_pct.get(file_path),
+        fcx.classes = clear_split_partials(
+            fcx.classes,
+            None
+            if self.split_partial_types is None
+            else self.split_partial_types.get(file_path, frozenset()),
         )
+        clones, dup_pct = self.clones(file_path)
         source_lines = (
             _read_source_lines(pf.file_info.abs_path, self.analyzer.read_source)
             if clones
@@ -247,10 +278,65 @@ class FileEvaluator:
         ctx = self._context(pf, fcx, clones, dup_pct, source_lines)
         findings, scores = self._findings(ctx, fcx)
         metric = self._metric(pf, fcx, ctx, scores, findings)
+        return metric, findings, _Assessed(ctx, source_lines)
 
-        if not self.run.refactoring_enabled:
-            return metric, findings, []
-        return metric, findings, self._suggestions(pf, fcx, ctx, findings, source_lines)
+    def clones(self, file_path: str) -> tuple[list[ClonePair], float | None]:
+        """The clone pairs that count for a file, and its duplication percentage."""
+        return self.analyzer._without_kit_clones(
+            file_path,
+            self.dup_report.pairs_by_file.get(file_path, []),
+            self.dup_report.duplication_pct.get(file_path),
+        )
+
+    def suggest(
+        self,
+        pf: Any,
+        fcx: FileComplexity,
+        findings: list[HealthFindingData],
+        assessed: _Assessed,
+        extract_method: list[RefactoringSuggestion] | None = None,
+    ) -> list[RefactoringSuggestion]:
+        """The file's refactorings; *extract_method* is that detector's output
+        when an :class:`ExtractMethodJob` already computed it."""
+        # A copied library or generated file is refactored upstream, not here.
+        if not self.run.refactoring_enabled or assessed.ctx.code_origin in UNMAINTAINED_ORIGINS:
+            return []
+        return self._suggestions(
+            pf, fcx, assessed.ctx, findings, assessed.source_lines, extract_method
+        )
+
+    def evaluate(
+        self, pf: Any, fcx: FileComplexity
+    ) -> tuple[HealthFileMetricData, list[HealthFindingData], list[RefactoringSuggestion]]:
+        metric, findings, assessed = self.assess(pf, fcx)
+        return metric, findings, self.suggest(pf, fcx, findings, assessed)
+
+    def extract_method_job(
+        self, pf: Any, findings: list[HealthFindingData]
+    ) -> ExtractMethodJob | None:
+        """The file's Extract Method work as a job a worker process can run, or
+        None when the detector would read no analyses for it."""
+        if (
+            not self.run.refactoring_enabled
+            or "extract_method" in (self.run.disabled_refactorings or ())
+            or not _wants_extract_method(findings)
+            or self._code_origin(pf) in UNMAINTAINED_ORIGINS
+        ):
+            return None
+        source = self.analyzer.read_source(pf.file_info.abs_path)
+        if source is None:
+            return None
+        clones, _ = self.analyzer._without_kit_clones(
+            pf.file_info.path, self.dup_report.pairs_by_file.get(pf.file_info.path, []), None
+        )
+        return ExtractMethodJob(
+            pf.file_info.abs_path,
+            pf.file_info.language,
+            pf.file_info.path,
+            source,
+            findings,
+            tuple(clones),
+        )
 
     def _context(
         self,
@@ -271,7 +357,8 @@ class FileEvaluator:
             if source_lines is not None and pf.file_info.is_test
             else {}
         )
-        file_git_meta = analyzer.git_meta_map.get(file_path, {}) or {}
+        rows = analyzer.git_meta_map if self.git_meta is None else self.git_meta
+        file_git_meta = rows.get(file_path, {}) or {}
         blame_idx_obj = file_git_meta.get("blame_index")
         return FileContext(
             file_path=file_path,
@@ -307,6 +394,7 @@ class FileEvaluator:
             graph_view=self.graph_view,
             split_partial_types=(self.split_partial_types or {}).get(file_path, frozenset()),
             blame_index=blame_idx_obj if isinstance(blame_idx_obj, BlameIndex) else None,
+            hotspot_candidates=read_candidates(self.function_churn.get(file_path, ())),
             repo_function_mod_p80=self.function_mod_p80,
             repo_active_contributors_90d=self.active_contributors,
             error_handling_hits=fcx.error_handling_hits,
@@ -360,8 +448,8 @@ class FileEvaluator:
         biomarker_results = remap_severities(
             biomarker_results, self.run.file_severity_overrides(file_path)
         )
-        scores, deductions = score_file(biomarker_results)
-        findings = attach_impacts(biomarker_results, deductions)
+        scores, deductions = score_file(biomarker_results, ctx.language)
+        findings = attach_impacts(biomarker_results, deductions, ctx.language)
         for f in findings:
             f.file_path = file_path
         _mark_function_facts(findings, fcx.functions)
@@ -374,13 +462,19 @@ class FileEvaluator:
         out = []
         claimed: set[int] = set()  # function start lines a replayed hotspot took
         for stored in self.analyzer.stored_blame_findings.get(ctx.file_path, ()):
+            if not is_detected(stored):
+                continue
             replayed = as_biomarker_result(stored)
             if replayed.biomarker_type not in BLAME_MARKERS or replayed.biomarker_type in disabled:
                 continue
-            if replayed.biomarker_type == "function_hotspot" and not refresh_replayed(
-                replayed, ctx.all_functions, claimed
+            # The index that has every function's changes has judged this one already.
+            if replayed.biomarker_type == "function_hotspot" and (
+                self.analyzer.stored_function_churn is not None
+                or not refresh_replayed(replayed, ctx.all_functions, claimed)
             ):
                 continue
+            if replayed.biomarker_type == "code_age_volatility":
+                restore_severity(replayed)
             out.append(replayed)
         return out
 
@@ -422,6 +516,7 @@ class FileEvaluator:
         ctx: FileContext,
         findings: list[HealthFindingData],
         source_lines: list[str] | None,
+        extract_method: list[RefactoringSuggestion] | None = None,
     ) -> list[RefactoringSuggestion]:
         file_path = ctx.file_path
         analyzer = self.analyzer
@@ -441,7 +536,9 @@ class FileEvaluator:
                 if self.methods_by_file is not None
                 else None
             ),
-            function_analyses=self._extract_method_analyses(pf, findings),
+            function_analyses=(
+                self._extract_method_analyses(pf, findings) if extract_method is None else []
+            ),
             commit_spans=commit_spans(fcx.functions, _commit_entries(fcx, ctx.git_meta)),
             source_lines=source_lines,
             read_lines=analyzer._repo_lines,
@@ -450,18 +547,19 @@ class FileEvaluator:
             rctx,
             disabled=self.run.disabled_refactorings or (),
             min_confidence=self.run.refactoring_min_confidence,
+            precomputed=None if extract_method is None else {"extract_method": extract_method},
         )
 
     def _extract_method_analyses(self, pf: Any, findings: list[HealthFindingData]) -> list[Any]:
         """Dataflow analyses for Extract Method, built only for files with a method-level smell."""
-        if not any(getattr(f, "biomarker_type", "") in _EXTRACT_METHOD_SOURCES for f in findings):
+        if not _wants_extract_method(findings):
             return []
         cache = (
             self.dataflow_cache
             if self.dataflow_cache is not None
             else FileDataflowCache(self.analyzer.read_source)
         )
-        return cache.get(pf.file_info.abs_path, pf.file_info.language).flagged_analyses()
+        return extract_method_units(cache.get(pf.file_info.abs_path, pf.file_info.language))
 
 
 def _declares_only_types(file_path: str, pf: Any, read_source: SourceReader) -> bool:

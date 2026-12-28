@@ -12,13 +12,20 @@ import { formatNumber } from "../lib/format";
 import type { Commit } from "@repowise-dev/types/git";
 import type { HealthDeltaLabels } from "./health-delta-mark";
 import { commitColumns } from "./commit-columns";
+import {
+  COMMITS_FILTER_LABEL,
+  HIGH_SIZE_AND_SPREAD_LABEL,
+  SIZE_AND_SPREAD_LABEL,
+} from "./risk-copy";
 
 export type CommitSort = "risk" | "date";
 export type CommitAuthorship = "all" | "human" | "agent" | "unknown";
 export type CommitKind = "all" | "high" | "fixes";
 
 /** Review priority and fixes, server-driven. `counts` are repo-wide: pass
- *  them only when nothing else narrows the list. */
+ *  them only when nothing else narrows the list. `counts.high` is optional:
+ *  the top size tercile is a third of commits by construction, so a host may
+ *  leave it out and the chip then shows no count. */
 export function CommitKindControl({
   value,
   onChange,
@@ -26,15 +33,15 @@ export function CommitKindControl({
 }: {
   value: CommitKind;
   onChange: (kind: CommitKind) => void;
-  counts?: { all: number; high: number; fixes: number } | undefined;
+  counts?: { all: number; high?: number | undefined; fixes: number } | undefined;
 }) {
   return (
     <Segmented<CommitKind>
-      label="Review priority and fixes"
+      label={COMMITS_FILTER_LABEL}
       value={value}
       options={[
         { value: "all", label: "All", count: counts && formatNumber(counts.all) },
-        { value: "high", label: "High priority", count: counts && formatNumber(counts.high) },
+        { value: "high", label: HIGH_SIZE_AND_SPREAD_LABEL, count: counts?.high != null ? formatNumber(counts.high) : undefined },
         { value: "fixes", label: "Fixes", count: counts && formatNumber(counts.fixes) },
       ]}
       onChange={onChange}
@@ -56,7 +63,7 @@ export function CommitSortControl({
       value={value}
       options={[
         { value: "date", label: "Most recent" },
-        { value: "risk", label: "Review priority" },
+        { value: "risk", label: SIZE_AND_SPREAD_LABEL },
       ]}
       onChange={onChange}
     />
@@ -116,6 +123,14 @@ export interface CommitListProps {
   healthLabels?: Partial<HealthDeltaLabels> | undefined;
   /** Word marking a commit that made health worse in a hotspot file. */
   hotspotLabel?: string | undefined;
+  /** Word marking a bug fix commit. */
+  fixLabel?: string | undefined;
+  /**
+   * When only the time window narrows the list, what an empty list says and
+   * the one step that widens it: "No commits in the past month" with "Show
+   * all time", rather than "No matches" over filters nobody set.
+   */
+  emptyWindow?: { title: string; actionLabel: string; onAction: () => void } | undefined;
 }
 
 /**
@@ -132,16 +147,28 @@ export function CommitList({
   loadingMore,
   onLoadMore,
   healthLabels,
-  hotspotLabel = "Hotspot",
+  hotspotLabel = "hotspot",
+  fixLabel = "bug fix",
+  emptyWindow,
 }: CommitListProps) {
-  const cols = useMemo(() => commitColumns(healthLabels, hotspotLabel), [healthLabels, hotspotLabel]);
+  const cols = useMemo(() => commitColumns(healthLabels, hotspotLabel, fixLabel), [healthLabels, hotspotLabel, fixLabel]);
   const shown = useMemo(() => filterCommits(commits, search), [commits, search]);
 
   if (commits.length === 0 && !narrowed && !search.trim()) {
     return (
       <EmptyState
         title="No commits indexed"
-        description="Per-commit change-risk is captured on the next full index of this repo."
+        description="Commits and their change risk come from git history. A folder without git has none to show; in a git repository, the next full index reads them."
+      />
+    );
+  }
+  if (commits.length === 0 && emptyWindow && !search.trim()) {
+    return (
+      <EmptyState
+        tone="filtered"
+        size="default"
+        title={emptyWindow.title}
+        action={{ label: emptyWindow.actionLabel, onClick: emptyWindow.onAction }}
       />
     );
   }
@@ -149,7 +176,7 @@ export function CommitList({
     return <EmptyState title="No matches" description="Try adjusting your search or filters." />;
   }
   return (
-    <div className="overflow-hidden rounded-lg border border-[var(--color-border-default)]">
+    <div className="border-y border-[var(--color-border-default)]">
       <ResponsiveTable
         columns={cols}
         rows={shown.map((c, i) => ({ ...c, _idx: i }))}
@@ -157,7 +184,6 @@ export function CommitList({
         caption="Commits, each led by what it did to code health"
         {...(onSelect ? { onRowClick: onSelect } : {})}
         stacked="sm"
-        bare
       />
       {total != null && (
         <ResultsFooter
@@ -190,7 +216,7 @@ export interface CommitTableProps extends Omit<CommitListProps, "search" | "narr
   /** Server-driven review-priority / fixes filter. */
   kind?: CommitKind;
   onKindChange?: (kind: CommitKind) => void;
-  counts?: { all: number; high: number; fixes: number } | undefined;
+  counts?: { all: number; high?: number | undefined; fixes: number } | undefined;
   narrowed?: boolean | undefined;
 }
 

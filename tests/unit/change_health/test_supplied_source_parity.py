@@ -293,11 +293,27 @@ def test_skipped_files_are_a_reason_not_an_action():
     assert any("not analysed" in r for r in rendered["reasons"])
 
 
-def test_directive_says_to_run_every_test_and_why():
+def test_directive_says_to_run_every_test_and_where_the_reason_is():
     from repowise.server.mcp_server._change_health import directive
 
-    tests = {"run_all": True, "reasons": ["uv.lock changed."], "tests_to_run": ["t0"]}
-    assert directive(_clean_delta(), tests)["next_actions"] == ["Run every test: uv.lock changed."]
+    tests = {"run_all": True, "reasons": ["uv.lock changed."], "tests_to_run": []}
+    assert directive(_clean_delta(), tests)["next_actions"] == [
+        "Run every test: see impacted_tests."
+    ]
+
+
+def test_directive_names_the_tests_to_run_first_when_every_test_must_run():
+    from repowise.server.mcp_server._change_health import directive
+
+    tests = {
+        "run_all": True,
+        "reasons": ["uv.lock changed."],
+        "tests_to_run": [f"t{i}" for i in range(9)],
+    }
+    # The reason stays in ``impacted_tests.reasons``.
+    assert directive(_clean_delta(), tests)["next_actions"] == [
+        "Run impacted_tests.tests_to_run first, then every other test, here or in CI."
+    ]
 
 
 def test_directive_renders_at_most_three_tests_in_one_run_command():

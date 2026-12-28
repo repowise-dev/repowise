@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import structlog
@@ -41,6 +42,7 @@ async def persist_git(
     commit_rows = getattr(summary, "commit_rows", None)
     if commit_rows:
         await upsert_git_commits_bulk(session, repo_id, commit_rows)
+        await _flag_linked_fixes(session, repo_id)
 
     commit_file_rows = getattr(summary, "commit_file_rows", None)
     if commit_file_rows:
@@ -48,7 +50,7 @@ async def persist_git(
     await clear_attribution_if_disabled(session, repo_id)
     if summary is not None:
         with timed(timings, "persist.changes"):
-            await _rebuild_changes(session, repo_id)
+            await _rebuild_changes(session, repo_id, getattr(summary, "commit_limit", None))
 
     # Per fix-commit x file rows (with their SZZ candidates). The prune keeps a
     # re-index of an already-indexed repo from leaving behind events that have
@@ -92,7 +94,21 @@ async def persist_git(
         )
 
 
-async def _rebuild_changes(session: Any, repo_id: str) -> None:
+async def _flag_linked_fixes(session: Any, repo_id: str) -> None:
+    """A linked bug issue marks its commit a fix, as the update does.
+
+    The rows were just written by the git rule, so with no links there is
+    nothing to do.
+    """
+    from repowise.core.persistence.crud.issue_links import load_tracker_fixes
+    from repowise.core.pipeline.incremental.commits import reconcile_issue_fix_flags
+
+    tracker_fixes = await load_tracker_fixes(session, repo_id)
+    if tracker_fixes:
+        await reconcile_issue_fix_flags(session, repo_id, tracker_fixes)
+
+
+async def _rebuild_changes(session: Any, repo_id: str, commit_limit: int | None) -> None:
     """Change records from the same history, after the commit labels they read."""
     from repowise.core.changes.store import refresh_changes
     from repowise.core.persistence.models import Repository
@@ -103,7 +119,9 @@ async def _rebuild_changes(session: Any, repo_id: str) -> None:
         logger.debug("changes_repo_lookup_failed", repo_id=repo_id, error=str(exc))
         return
     if repo is not None and repo.local_path:
-        await refresh_changes(session, repo_id, repo.local_path, rebuild=True)
+        await refresh_changes(
+            session, repo_id, repo.local_path, rebuild=True, commit_limit=commit_limit
+        )
 
 
 async def replace_git_history(
@@ -133,13 +151,18 @@ async def replace_git_history(
         GitCommitFile,
         GitCommitHealthDelta,
         GitCommitHealthFinding,
+        GitCommitHealthScan,
         GitMetadata,
     )
 
     # Function blame describes the current source tree and is produced by the
     # health pass, not by persist_git. Preserve it across a history-window
     # replacement; scope reconciliation prunes entries for excluded files.
-    health = () if keep_commit_health else (GitCommitHealthDelta, GitCommitHealthFinding)
+    health = (
+        ()
+        if keep_commit_health
+        else (GitCommitHealthDelta, GitCommitHealthFinding, GitCommitHealthScan)
+    )
     for model in (FixEvent, GitCommit, GitCommitFile, *health, GitMetadata):
         await session.execute(delete(model).where(model.repository_id == repo_id))
     await persist_git(
@@ -152,6 +175,20 @@ async def replace_git_history(
     )
 
 
+def _with_owner_name(row: dict, name: str | None, email: str | None) -> dict:
+    """*row* with the stored owner under the name its author list now uses.
+
+    Blame picked the owner, so an idle file keeps them, but a person's name can
+    change with any commit, and health compares it with the recent owner's.
+    """
+    if not name or not email or json.dumps(name) in row.get("top_authors_json", ""):
+        return row
+    for author in json.loads(row.get("top_authors_json") or "[]"):
+        if author.get("email") == email:
+            return {**row, "primary_owner_name": author["name"]}
+    return row
+
+
 async def persist_git_refresh(
     session: Any,
     repo_id: str,
@@ -160,8 +197,15 @@ async def persist_git_refresh(
     full_git_summary: Any | None,
     *,
     keep_commit_health: bool = False,
+    gone_paths: set[str] | None = None,
 ) -> None:
-    """Persist either a full history replacement or an incremental refresh."""
+    """Persist either a full history replacement or an incremental refresh.
+
+    *gone_paths* are files the range deleted. Their rows leave before the
+    percentiles are ranked, or every rank is taken over a population a fresh
+    index does not have; the deleted-file prune would remove them only after
+    the health markers were scored against those ranks.
+    """
     if full_git_summary is not None:
         await replace_git_history(
             session,
@@ -183,20 +227,35 @@ async def persist_git_refresh(
 
     decay_rows = list((git_decay_map or {}).values())
     if decay_rows:
-        stored = set(
-            (
-                await session.execute(
-                    select(GitMetadata.file_path).where(GitMetadata.repository_id == repo_id)
-                )
-            ).scalars()
+        owners = await session.execute(
+            select(
+                GitMetadata.file_path,
+                GitMetadata.primary_owner_name,
+                GitMetadata.primary_owner_email,
+            ).where(GitMetadata.repository_id == repo_id)
         )
+        stored = {path: (name, email) for path, name, email in owners}
         # A decay row is partial, so it only refreshes a stored row: inserted,
         # it is a fragment with no totals or owner. History-tier rows are
         # complete and upsert whole, which also fills the non-code rows an
         # index built before that tier never wrote.
         decay_rows = [
-            row for row in decay_rows if row.get("history_only") or row["file_path"] in stored
+            row if row.get("history_only") else _with_owner_name(row, *stored[row["file_path"]])
+            for row in decay_rows
+            if row.get("history_only") or row["file_path"] in stored
         ]
-    await upsert_git_metadata_bulk(session, repo_id, [*git_meta_map.values(), *decay_rows])
+    gone = gone_paths or set()
+    rows = [row for row in (*git_meta_map.values(), *decay_rows) if row["file_path"] not in gone]
+    await upsert_git_metadata_bulk(session, repo_id, rows)
+    if gone:
+        from repowise.core.persistence.crud._shared import _batch_delete_in
+
+        await _batch_delete_in(
+            session,
+            GitMetadata,
+            GitMetadata.file_path,
+            sorted(gone),
+            prefilter=(GitMetadata.repository_id == repo_id,),
+        )
     await recompute_git_percentiles(session, repo_id)
     await clear_attribution_if_disabled(session, repo_id)

@@ -6,7 +6,9 @@ and everything else is a ``risks[]`` line a person reads before applying it.
 Nothing here creates, removes or hides a plan.
 
 Every read is one bulk query over the whole plan set, made at finalize and
-stored with the plan's rank, so plan detail serves it without a query.
+stored with the plan's rank, so plan detail serves it without a query. The
+queries import the database layer themselves: the detectors' pool workers load
+this module and never run one.
 """
 
 from __future__ import annotations
@@ -17,19 +19,15 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
-
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from typing import TYPE_CHECKING, Any, Literal
 
 from ....co_change import parse_partners
-from ....persistence.crud.analysis.dead_code import get_dead_code_findings
-from ....persistence.crud.authority import governing_decisions_by_file
-from ....persistence.crud.git import get_git_metadata_bulk
-from ....persistence.models import GitCommit, GitFunctionBlame, GraphNode
 from ..queue.eligibility import DeadSpan, dead_spans, dead_target
 from .extract_helper import ACTIVE_CO_CHANGE
 from .models import RefactoringSuggestion
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
 
 RiskKind = Literal["decision", "public_api", "active_edit", "dead_code", "source_text"]
 
@@ -54,6 +52,8 @@ _BATCH = 500
 _GETSOURCE = re.compile(r"\bgetsource(?:lines)?\(\s*([A-Za-z_][\w.]*)\s*\)")
 #: Larger files are not read for it: generated fixtures, not tests.
 _MAX_TEST_BYTES = 1 << 20
+#: Past this the grep is abandoned and every test file is read, as before.
+_GREP_TIMEOUT_SECONDS = 10
 
 FunctionCommits = tuple[int, int, tuple[str, ...]]
 
@@ -211,8 +211,8 @@ def _relocation_risk(suggestion: RefactoringSuggestion) -> PlanRisk | None:
         return None
     files = "1 file" if dependents == 1 else f"{dependents} files"
     if kind == "split_file":
-        verb = "imports" if dependents == 1 else "import"
-        text = f"{files} {verb} from this file; update them unless it re-exports what moves."
+        verb = "uses" if dependents == 1 else "use"
+        text = f"{files} {verb} this file; update them unless it re-exports what moves."
     else:
         verb = "depends" if dependents == 1 else "depend"
         text = f"{files} {verb} on this file; the class they use changes shape."
@@ -319,9 +319,18 @@ def _sources_read(root: Path, files: Iterable[str]) -> dict[str, frozenset[str]]
     """Per test file under *root* that reads any, the ``getsource``
     arguments it passes. Read once at finalize; a file outside *root*,
     missing (a hosted index has no checkout) or too large says nothing."""
+    files = list(files)
+    if not files:
+        return {}
     base = root.resolve()
+    lacking = _lacking_getsource(root)
     out: dict[str, frozenset[str]] = {}
     for rel in files:
+        # Opening every test file the plans run took seconds a run on a cold
+        # disk; git has already said which files never name ``getsource``. A
+        # tracked link is still read: git judges its target path, not the file.
+        if rel in lacking and not (root / rel).is_symlink():
+            continue
         path = (root / rel).resolve()
         try:
             if not path.is_relative_to(base) or path.stat().st_size > _MAX_TEST_BYTES:
@@ -333,6 +342,35 @@ def _sources_read(root: Path, files: Iterable[str]) -> dict[str, frozenset[str]]
         if reads:
             out[rel] = reads
     return out
+
+
+def _lacking_getsource(root: Path) -> frozenset[str]:
+    """Tracked files under *root* (paths relative to it) whose working-tree bytes
+    never hold ``getsource``, from one ``git grep``; empty when git cannot answer,
+    so every file is read. Untracked files are never listed, so they are read.
+    Git judges an assume-unchanged or skip-worktree entry by its staged text,
+    which its file may no longer match, so those entries are read too.
+    """
+    from ....analysis.doc_drift.suggest import git_run
+
+    ran = git_run(
+        root, "grep", "-L", "-z", "-F", "--no-color", "-e", "getsource", "--",
+        timeout=_GREP_TIMEOUT_SECONDS,
+    )  # fmt: skip
+    # Exit 1 is "nothing to list": every tracked file names it.
+    if ran is None or ran[0] not in (0, 1):
+        return frozenset()
+    listed = git_run(root, "ls-files", "-v", "-z", timeout=_GREP_TIMEOUT_SECONDS)
+    if listed is None or listed[0] != 0:
+        return frozenset()
+    # ``-v`` tags an assume-unchanged entry in lower case, a skip-worktree one ``S``.
+    staged_only = {
+        entry[2:]
+        for entry in listed[1].decode("utf-8", errors="surrogateescape").split("\0")
+        if entry[:1].islower() or entry[:1] == "S"
+    }
+    lacking = ran[1].decode("utf-8", errors="surrogateescape").split("\0")
+    return frozenset(p for p in lacking if p and p not in staged_only)
 
 
 def _unaliased(read: str, text: str) -> str:
@@ -379,6 +417,10 @@ async def load_annotation_facts(
     """Every fact :func:`annotate` reads, for the whole plan set at once;
     *tests* are the ones the Extract Method plans run, and *root* is the
     checkout the caller already looked up (None reads no test sources)."""
+    from ....persistence.crud.analysis.dead_code import get_dead_code_findings
+    from ....persistence.crud.authority import governing_decisions_by_file
+    from ....persistence.crud.git import get_git_metadata_bulk
+
     files = sorted({item.file_path for item in suggestions if item.file_path})
     metadata = await get_git_metadata_bulk(session, repository_id, files)
     dead = await get_dead_code_findings(session, repository_id)
@@ -399,6 +441,10 @@ async def _exported_symbols(
 ) -> dict[str, dict[str, str]]:
     """Per plan file, its exported symbols and the file exporting each; one
     query per chunk of files, not per file."""
+    from sqlalchemy import select
+
+    from ....persistence.models import GraphNode
+
     out: dict[str, dict[str, str]] = {}
     for index in range(0, len(files), _BATCH):
         rows = await session.execute(
@@ -447,6 +493,10 @@ async def _recent_commits(
     line, is the oldest stored row (or, capped, not stored at all), so the
     span guard already keeps it two windows clear of this one.
     """
+    from sqlalchemy import func, select
+
+    from ....persistence.models import GitCommit
+
     newest, oldest = (
         await session.execute(
             select(func.max(GitCommit.committed_at), func.min(GitCommit.committed_at)).where(
@@ -470,6 +520,10 @@ async def _function_commits(
     session: AsyncSession, repository_id: str, files: Sequence[str]
 ) -> dict[str, list[FunctionCommits]]:
     """Each function's blame commits, for the plans' files."""
+    from sqlalchemy import select
+
+    from ....persistence.models import GitFunctionBlame
+
     blame = GitFunctionBlame
     out: dict[str, list[FunctionCommits]] = {}
     for index in range(0, len(files), _BATCH):
@@ -478,6 +532,7 @@ async def _function_commits(
                 blame.repository_id == repository_id,
                 blame.file_path.in_(list(files[index : index + _BATCH])),
                 blame.commit_shas_json.is_not(None),
+                blame.history_only.is_(False),
             )
         )
         for path, start, end, shas in rows:

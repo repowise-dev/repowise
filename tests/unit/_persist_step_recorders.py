@@ -16,6 +16,58 @@ import networkx as nx
 
 FAILURE = "boom"
 
+#: The calls behind ``INDEX_STEPS``, which both persisters run first.
+INDEX_ORDER = [
+    "reconcile_full_index_scope",
+    "restore_stored_complexity",
+    "tombstone_candidates",
+    "mark_tombstone_pages",
+    "persist_git_refresh",
+    "persist_incremental_commits",
+    "replace_dead_code_findings",
+    "replace_doc_drift_guarded",
+    "persist_graph_nodes",
+    "persist_partial_health",
+    "persist_incremental_symbols",
+    "persist_incremental_security_findings",
+    "persist_incremental_edges",
+    "refresh_external_systems",
+    "prune_deleted_file_rows",
+    "prune_absent_synthetic_nodes",
+    "_analyzed_commit",
+    "finalize_performance_opportunities",
+    "finalize_refactoring_opportunities",
+    "apply_fix_rollups",
+]
+#: The same when every step fails: the queue rebuild stops at its first half, and
+#: new dead code is checked on the stored evidence because health could not.
+INDEX_ORDER_FAILING = [x for x in INDEX_ORDER if x != "finalize_refactoring_opportunities"]
+INDEX_ORDER_FAILING.insert(
+    INDEX_ORDER_FAILING.index("persist_partial_health") + 1, "refresh_ran_findings"
+)
+#: What those failures are reported as.
+INDEX_FAILURES = [
+    f"{step}: {FAILURE}"
+    for step in (
+        "Config scope reconciliation",
+        "Stored complexity restore",
+        "Tombstone marking",
+        "Git persist",
+        "Commit capture",
+        "Dead-code persist",
+        "Doc-drift persist",
+        "Graph nodes persist",
+        "Health persist",
+        "Symbol persist",
+        "Security persist",
+        "Graph edges persist",
+        "External systems refresh",
+        "Synthetic graph node prune",
+        "Queue rebuild after prune",
+        "Git rollups",
+    )
+]
+
 
 class StepRecorder:
     def __init__(self, monkeypatch: Any, *, fail: frozenset[str] = frozenset()) -> None:
@@ -68,10 +120,9 @@ class StepRecorder:
     def fts_class(self) -> type:
         rec = self
 
-        class _FTS:
-            def __init__(self, _engine: Any) -> None:
-                pass
+        from repowise.core.persistence.search import FullTextSearch
 
+        class _FTS(FullTextSearch):
             async def ensure_index(self) -> None:
                 rec._record("fts.ensure_index", (), {}, None)
 
@@ -105,6 +156,7 @@ def install_shared_steps(rec: StepRecorder, *, prune_ret: tuple[int, list[str]] 
     import repowise.core.persistence as persistence
     import repowise.core.persistence.search as search
     import repowise.core.pipeline.commit_health as commit_health
+    import repowise.core.pipeline.fix_rollups as fix_rollups
     import repowise.core.pipeline.incremental as incremental
     import repowise.core.pipeline.incremental.commits as commits
     import repowise.core.pipeline.incremental.external_systems as external_systems
@@ -116,10 +168,11 @@ def install_shared_steps(rec: StepRecorder, *, prune_ret: tuple[int, list[str]] 
 
     rec.patch(persist, "reconcile_full_index_scope", ret=[])
     rec.patch(persist, "tombstone_pages_outside_generation", ret=[])
+    rec.patch(persist, "restore_stored_complexity")
     rec.patch(persist, "sweep_store_hygiene", ret=[SWEPT])
-    rec.patch(persist, "sweep_absent_cycle_pages", ret=[])
     rec.patch(persist, "sweep_absent_symbol_spotlights", ret=[])
     rec.patch(persist, "sweep_deselected_pages", ret=[])
+    rec.patch(persist, "sweep_deselected_flow_pages", ret=[])
     # One value for both persisters, so their sweep inputs compare equal.
     rec.monkeypatch.setattr(persist_index, "_generation_config", lambda _path: "config")
     rec.patch(persist, "tombstone_candidates", ret=[], sync=True)
@@ -130,6 +183,7 @@ def install_shared_steps(rec: StepRecorder, *, prune_ret: tuple[int, list[str]] 
     reexported = (incremental, persist_index)
     rec.patch(commits, "persist_incremental_commits", where=reexported)
     rec.patch(crud, "replace_dead_code_findings")
+    rec.patch(crud, "refresh_ran_findings")
     rec.patch(crud, "replace_doc_drift_guarded")
     rec.patch(persist, "persist_graph_nodes")
     rec.patch(health, "persist_partial_health", where=reexported)
@@ -141,24 +195,32 @@ def install_shared_steps(rec: StepRecorder, *, prune_ret: tuple[int, list[str]] 
     rec.patch(persist, "persist_kg")
     rec.patch(external_systems, "refresh_external_systems", where=reexported)
     rec.patch(crud, "purge_proposed_decisions_by_source")
+    rec.patch(persist, "refresh_governance_findings")
     rec.patch(persist, "prune_deleted_file_rows", ret=prune_ret)
+    rec.patch(persist, "prune_absent_synthetic_nodes", ret=0)
     rec.patch(persist, "_analyzed_commit", ret="abc123")
     rec.patch(crud, "finalize_performance_opportunities")
     rec.patch(crud, "finalize_refactoring_opportunities")
+    rec.patch(crud, "recompute_git_percentiles", ret=0)
+    rec.patch(fix_rollups, "apply_fix_rollups", ret=0)
     rec.patch(commit_health, "refresh_commit_health_after_update")
     # Core reads it from the search module, the CLI from the package.
+    # Patch the lazy export on repowise.core.persistence first so __getattr__
+    # caches the real class before search.FullTextSearch is replaced.
     fts = rec.fts_class()
-    rec.monkeypatch.setattr(search, "FullTextSearch", fts)
     rec.monkeypatch.setattr(persistence, "FullTextSearch", fts)
+    rec.monkeypatch.setattr(search, "FullTextSearch", fts)
 
 
 def install_decision_chain(rec: StepRecorder) -> None:
     """The decision repairs shared by ``persist_analysis`` and the CLI full update."""
     import repowise.core.analysis.decision_evolution as decision_evolution
+    import repowise.core.analysis.decisions.adr_presence as adr_presence
     import repowise.core.analysis.decisions.head_artifacts as head_artifacts
     import repowise.core.analysis.decisions.reverts as reverts
     import repowise.core.persistence.decision_id_migration as decision_id_migration
     import repowise.core.persistence.decision_migration as decision_migration
+    import repowise.core.persistence.decision_retention as decision_retention
     import repowise.core.pipeline.persist as persist
     from repowise.core.persistence import crud
 
@@ -183,7 +245,9 @@ def install_decision_chain(rec: StepRecorder) -> None:
     )
     rec.patch(crud, "recompute_decision_staleness", ret=0)
     rec.patch(reverts, "apply_revert_supersession")
+    rec.patch(adr_presence, "apply_adr_presence")
     rec.patch(head_artifacts, "apply_head_artifact_check")
+    rec.patch(decision_retention, "apply_retention")
     rec.patch(persist, "refresh_governance_findings")
 
 

@@ -8,7 +8,6 @@ both land and agree, not that one replaced the other.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 from sqlite3 import Row
 
@@ -27,18 +26,7 @@ PYTEST_OUTPUT = "\n".join(
 
 
 @pytest.fixture
-def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from repowise.core.distill import session_model
-
-    monkeypatch.setattr(
-        session_model,
-        "resolve_session_model",
-        partial(
-            session_model.resolve_session_model,
-            projects_root=tmp_path / "agent-transcripts" / "claude",
-            codex_sessions_root=tmp_path / "agent-transcripts" / "codex",
-        ),
-    )
+def store(tmp_path: Path):
     opened = OmissionStore(recorder.sidecar_path(tmp_path))
     try:
         yield opened
@@ -60,14 +48,16 @@ def test_distillation_uses_synthetic_transcript_roots(
 
     def capture(
         _repo_root: Path, projects_root: Path | None, codex_sessions_root: Path | None
-    ) -> session_model.ResolvedModel:
+    ) -> dict:
         roots.append((projects_root, codex_sessions_root))
-        return session_model.ResolvedModel("claude-sonnet-4-6", "claude-sonnet-4-6", "unknown", "default")
+        return {}
 
     monkeypatch.setattr(session_model, "_resolve", capture)
     distill_output(PYTEST_OUTPUT, command="pytest", source="cli", store=store)
 
-    assert roots == [(tmp_path / "agent-transcripts" / "claude", tmp_path / "agent-transcripts" / "codex")]
+    assert roots == [
+        (tmp_path / "agent-transcripts" / "claude", tmp_path / "agent-transcripts" / "codex")
+    ]
 
 
 def test_a_distillation_records_one_measured_event(store: OmissionStore) -> None:
@@ -103,13 +93,32 @@ def test_the_recovery_reference_links_the_event_to_its_artifact(store: OmissionS
     assert store.get(result.ref) is not None
 
 
-def test_the_rewrite_hooks_shell_is_a_hook_not_the_cli(store: OmissionStore) -> None:
-    """``source`` separates the surfaces; it does not name an agent."""
-    distill_output(PYTEST_OUTPUT, command="pytest", source="hook-bash", store=store)
+@pytest.mark.parametrize(
+    ("source", "agent"),
+    [
+        ("hook-bash", "claude_code"),
+        ("hook-powershell", "claude_code"),
+        ("hook-codex", "codex"),
+        ("hook-cursor", "cursor"),
+        ("hook-someone-new", "unknown"),
+    ],
+)
+def test_the_rewrite_hooks_label_names_its_agent(
+    store: OmissionStore, source: str, agent: str
+) -> None:
+    """The ``--source`` label names the adapter that rewrote the command."""
+    distill_output(PYTEST_OUTPUT, command="pytest", source=source, store=store)
     event = _events(store)[0]
     assert event["surface"] == "hook"
+    assert event["agent"] == agent
+    assert event["integration"] == agent
+
+
+def test_a_direct_distill_names_no_agent(store: OmissionStore) -> None:
+    distill_output(PYTEST_OUTPUT, command="pytest", source="cli", store=store)
+    event = _events(store)[0]
+    assert event["surface"] == "distill"
     assert event["agent"] == "unknown"
-    assert event["integration"] == "unknown"
 
 
 def test_output_not_worth_distilling_records_nothing(store: OmissionStore) -> None:
@@ -176,3 +185,22 @@ def test_a_home_directory_store_is_refused(tmp_path: Path, monkeypatch) -> None:
         assert opened.savings_summary()["saved_tokens"] > 0
     finally:
         opened.close()
+
+
+def test_failing_attribution_leaves_the_distilled_output_unchanged(
+    store: OmissionStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Attribution is recording, and recording never changes what the agent reads."""
+    from repowise.core.agents import identity
+
+    clean = distill_output(PYTEST_OUTPUT, command="pytest", source="hook-bash", store=store)
+
+    def boom(source: str | None) -> str:
+        raise RuntimeError("attribution exploded")
+
+    monkeypatch.setattr(identity, "slug_for_hook_source", boom)
+    failed = distill_output(PYTEST_OUTPUT, command="pytest", source="hook-bash", store=store)
+    assert failed.distilled
+    assert failed.text == clean.text
+    # Only the first call's event: the second was dropped, not half-written.
+    assert len(_events(store)) == 1

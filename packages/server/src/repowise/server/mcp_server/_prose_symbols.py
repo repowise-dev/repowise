@@ -50,18 +50,19 @@ from sqlalchemy import select
 from repowise.core.persistence.crud.tombstoned_pages import deleted_file_paths
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphNode, Page, WikiSymbol
-from repowise.core.test_paths import is_test_path, is_test_related_path
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server._graph_files import graph_file_paths, per_index
 from repowise.server.mcp_server._helpers import (
     _get_exclude_spec,
     _get_repo,
     is_excluded,
 )
-from repowise.server.mcp_server._page_paths import PAGELESS_FILE
+from repowise.server.mcp_server._page_paths import PAGELESS_FILE, in_scope
 from repowise.server.mcp_server._query_terms import _MAX_TERMS, STOPWORDS
 from repowise.server.mcp_server._query_terms import content_terms as content_terms
 from repowise.server.mcp_server.tool_search_symbols import (
     _stem,
+    _symbol_graph,
     _symbol_kind_for_request_kind,
     _symbol_result,
     _tokens,
@@ -112,6 +113,7 @@ class _SymbolTextIndex(NamedTuple):
 
     symbol_ids: tuple[str, ...]
     names: tuple[str, ...]
+    paths: tuple[str, ...]
     # Lowercased name, qualified name and path, space-joined (no term has a
     # space, so none can match across two fields).
     haystacks: tuple[str, ...]
@@ -143,26 +145,34 @@ async def _symbol_text_index(session, repo_id: str) -> _SymbolTextIndex:
         return _SymbolTextIndex(
             tuple(row[0] for row in rows),
             tuple(row[1] or "" for row in rows),
+            tuple(row[3] or "" for row in rows),
             tuple(f"{row[1] or ''} {row[2] or ''} {row[3] or ''}".lower() for row in rows),
             {word: tuple(pos) for word, pos in postings.items()},
         )
 
-    return await per_index(session, repo_id, "prose_symbol_text", build)
+    return await per_index(session, repo_id, "prose_symbol_text", build, persist=True)
 
 
-def _candidates_for_term(index: _SymbolTextIndex, term: str) -> tuple[list[int], bool]:
+def _candidates_for_term(
+    index: _SymbolTextIndex, term: str, scope: str | None = None
+) -> tuple[list[int], bool]:
     """Up to :data:`_PER_TERM_CANDIDATES` symbols whose identity mentions *term*.
 
     Returns ``(positions, saturated)``. Shorter names first: a term is a larger
     share of a short name, so ``persist`` identifies ``persist_pages`` far
     more strongly than it identifies ``_persist_symbols_for_changed_files``,
-    and the window should not be spent on the latter.
+    and the window should not be spent on the latter. A ``scope`` spends the
+    window on symbols under it; whether the term is saturated (too common to
+    tell symbols apart) is still judged over the whole repository, so a small
+    scope never turns a common word into a strong one.
     """
     needle = term.lower()
     hits = [i for i, text in enumerate(index.haystacks) if needle in text]
+    saturated = len(hits) >= _PER_TERM_CANDIDATES
+    if scope:
+        hits = [i for i in hits if in_scope(index.paths[i], scope)]
     hits.sort(key=lambda i: len(index.names[i]))
-    window = hits[:_PER_TERM_CANDIDATES]
-    return window, len(window) >= _PER_TERM_CANDIDATES
+    return hits[:_PER_TERM_CANDIDATES], saturated
 
 
 def _covered_positions(
@@ -191,7 +201,9 @@ def _covered_positions(
     )
 
 
-def _name_cover_candidates(index: _SymbolTextIndex, terms: list[str]) -> list[int]:
+def _name_cover_candidates(
+    index: _SymbolTextIndex, terms: list[str], scope: str | None = None
+) -> list[int]:
     """Symbols whose name the query's words mostly spell (see :func:`_name_covered`).
 
     The per-term windows rank by name length, so a long name that combines two
@@ -199,6 +211,8 @@ def _name_cover_candidates(index: _SymbolTextIndex, terms: list[str]) -> list[in
     asks for the combination directly, from the inverted name words.
     """
     hits = _covered_positions(index.postings, lambda i: len(_name_words(index.names[i])), terms)
+    if scope:
+        hits = Counter({i: n for i, n in hits.items() if in_scope(index.paths[i], scope)})
     covered = sorted(hits, key=lambda i: (-hits[i], len(index.names[i]), index.symbol_ids[i]))
     return covered[:_PER_TERM_CANDIDATES]
 
@@ -228,15 +242,14 @@ def _name_covered(row: WikiSymbol, terms: Iterable[str]) -> bool:
     """Whether the question's words make up most of *row*'s name."""
     words = _name_words(row.name)
     hit = words & {_stem(t) for t in terms}
-    return (
-        len(hit) >= _NAME_COVER_MIN_WORDS and len(hit) >= _NAME_COVER_MIN_SHARE * len(words)
-    )
+    return len(hit) >= _NAME_COVER_MIN_WORDS and len(hit) >= _NAME_COVER_MIN_SHARE * len(words)
 
 
 def _score(
     row: WikiSymbol,
     gnode: GraphNode | None,
     covered: dict[str, float],
+    flags: FileTestFlags,
 ) -> float:
     """Rank one candidate by how much of the question its name accounts for.
 
@@ -253,7 +266,7 @@ def _score(
         score += min(gnode.betweenness or 0.0, 0.1) * 20.0
         if gnode.is_entry_point:
             score += 3.0
-    if (gnode is not None and gnode.is_test) or is_test_path(row.file_path or "", row.language):
+    if flags.is_test(row.file_path or "", row.language):
         score -= 5.0
     return score
 
@@ -296,6 +309,8 @@ async def search_symbols_by_terms(
     *,
     kind: str | None = None,
     max_terms: int | None = None,
+    scope: str | None = None,
+    include_test_flag: bool = False,
 ) -> list[dict]:
     """Rank indexed symbols against the content words of a question.
 
@@ -303,7 +318,8 @@ async def search_symbols_by_terms(
     :func:`tool_search_symbols.search_symbols_single`, which needs the caller
     to have typed an identifier. Returns the same result shape, so a caller
     can interleave the two without special-casing either. ``max_terms`` keeps
-    only that many of *terms*, the rarest among symbol names.
+    only that many of *terms*, the rarest among symbol names. ``scope`` keeps
+    only symbols under that directory.
     """
     terms = [t for t in terms if t]
     if not terms:
@@ -317,12 +333,12 @@ async def search_symbols_by_terms(
         matched: dict[str, set[str]] = {}
         saturated: set[str] = set()
         for term in terms:
-            window, is_saturated = _candidates_for_term(index, term)
+            window, is_saturated = _candidates_for_term(index, term, scope)
             if is_saturated:
                 saturated.add(term)
             for i in window:
                 matched.setdefault(index.symbol_ids[i], set()).add(term)
-        for i in _name_cover_candidates(index, terms):
+        for i in _name_cover_candidates(index, terms, scope):
             matched.setdefault(index.symbol_ids[i], set())
         if not matched:
             return []
@@ -334,13 +350,7 @@ async def search_symbols_by_terms(
         )
         by_id = {row.symbol_id: row for row in res.scalars().all()}
 
-        gres = await session.execute(
-            select(GraphNode).where(
-                GraphNode.repository_id == repository.id,
-                GraphNode.node_id.in_(list(by_id)),
-            )
-        )
-        gmap = {g.node_id: g for g in gres.scalars().all()}
+        gmap, flags = await _symbol_graph(session, repository.id, by_id.values())
         deleted = await deleted_file_paths(
             session, repository.id, {r.file_path for r in by_id.values()}
         )
@@ -351,9 +361,7 @@ async def search_symbols_by_terms(
         if is_excluded(row.file_path, spec) or row.file_path in deleted:
             continue
         gnode = gmap.get(symbol_id)
-        is_test = (gnode is not None and gnode.is_test) or is_test_related_path(
-            row.file_path or "", row.language
-        )
+        is_test = flags.is_test_material(row.file_path or "", row.language)
         if not _symbol_kind_for_request_kind(kind, is_test):
             continue
         # A term counts as covered when it survives tokenisation of the symbol
@@ -373,10 +381,14 @@ async def search_symbols_by_terms(
             covered.update({t: 1.0 for t in terms if _stem(t) in words})
         if not _corroborated(row, covered, saturated):
             continue
-        scored.append((_score(row, gnode, covered), row))
+        scored.append((_score(row, gnode, covered, flags), row))
 
     scored.sort(key=lambda pair: (-pair[0], pair[1].symbol_id or ""))
-    return [_symbol_result(row, score) for score, row in scored[:limit]]
+    results = [_symbol_result(row, score) for score, row in scored[:limit]]
+    if include_test_flag:
+        for result in results:
+            result["_is_test"] = flags.get(result["file"])
+    return results
 
 
 async def symbol_backed_pages(
@@ -386,6 +398,7 @@ async def symbol_backed_pages(
     max_files: int,
     symbol_limit: int = 20,
     pageless: bool = False,
+    scope: str | None = None,
 ) -> list[dict]:
     """File pages whose indexed symbols the words of *question* name.
 
@@ -400,28 +413,29 @@ async def symbol_backed_pages(
     only place those names are searchable, and until now it was consulted only
     when the caller happened to type one.
 
-    Never raises: a missing or slow symbol index leaves the page retrievers to
-    answer on their own, which is the behaviour that shipped before this.
+    Raises when the index cannot be read, so the caller can name the leg that
+    broke while the other retrievers answer on their own.
     """
     terms = content_terms(question, max_terms=_TERM_POOL)
     if not terms or max_files <= 0:
         return []
-    try:
-        symbols = await search_symbols_by_terms(ctx, terms, symbol_limit, max_terms=_MAX_TERMS)
-    except Exception:
-        return []
+    symbols = await search_symbols_by_terms(
+        ctx, terms, symbol_limit, max_terms=_MAX_TERMS, scope=scope, include_test_flag=True
+    )
     if not symbols:
         return []
 
     paths: list[str] = []
     names: dict[str, list[str]] = {}
     signatures: dict[str, str] = {}
+    flags: dict[str, bool | None] = {}
     for hit in symbols:
         path = hit.get("file")
         if not path:
             continue
         if path not in names:
             paths.append(path)
+            flags[path] = hit.get("_is_test")
             signatures[path] = hit.get("signature") or ""
         names.setdefault(path, []).append(hit.get("name") or "")
     paths = paths[:max_files]
@@ -429,25 +443,29 @@ async def symbol_backed_pages(
         return []
 
     async with get_session(ctx.session_factory) as session:
-        by_path = await _file_pages(session, paths)
+        repository = await _get_repo(session)
+        by_path = await _file_pages(session, repository.id, paths)
     # Without ``pageless`` a file with no page is dropped: the caller only
     # ranks pages.
     out = [
-        by_path.get(p) or _pageless_row(p, signatures[p])
-        for p in paths
-        if p in by_path or pageless
+        by_path.get(p) or _pageless_row(p, signatures[p]) for p in paths if p in by_path or pageless
     ]
     for row in out:
         # The names that earned the page its place, for a ranker that would
         # otherwise judge it on prose that never mentions them.
         row["symbol_names"] = names[row["target_path"]]
+        row["_is_test"] = flags[row["target_path"]]
     return out
 
 
-async def _file_pages(session, paths: list[str]) -> dict[str, dict]:
+async def _file_pages(session, repo_id: str, paths: list[str]) -> dict[str, dict]:
     """The live file page of each of *paths* that has one, by path."""
     res = await session.execute(
         select(Page.id, Page.target_path, Page.title, Page.summary, Page.page_type).where(
+            Page.repository_id == repo_id,
+            # The primary key (``file_page:<path>``) finds the rows without a
+            # scan of every page, which ``target_path`` alone would cost.
+            Page.id.in_([f"file_page:{p}" for p in paths]),
             Page.target_path.in_(paths),
             Page.page_type == "file_page",
             Page.freshness_status != "tombstone",
@@ -521,16 +539,19 @@ async def _filename_index(session, repo_id: str) -> _FilenameIndex:
             {w: tuple(pos) for w, pos in postings.items()},
         )
 
-    return await per_index(session, repo_id, "prose_filename_words", build)
+    return await per_index(session, repo_id, "prose_filename_words", build, persist=True)
 
 
-async def filename_backed_pages(ctx: Any, question: str, *, max_files: int) -> list[dict]:
+async def filename_backed_pages(
+    ctx: Any, question: str, *, max_files: int, scope: str | None = None
+) -> list[dict]:
     """Files whose file name the words of *question* mostly spell, as page rows.
 
     The same cover rule as symbol names: ``exec command highlighting`` reaches
     ``exec-command-highlighting.ts``. A file with no page gets a pageless row,
     and ``full_cover`` says the question spells every word of the name.
-    Most-covered first, then shorter names.
+    Most-covered first, then shorter names. ``scope`` keeps only files under
+    that directory.
     """
     terms = content_terms(question)
     if not terms or max_files <= 0:
@@ -539,13 +560,13 @@ async def filename_backed_pages(ctx: Any, question: str, *, max_files: int) -> l
         repository = await _get_repo(session)
         index = await _filename_index(session, repository.id)
         hits = _covered_positions(index.postings, index.sizes.__getitem__, terms, _fold)
+        if scope:
+            hits = Counter({i: n for i, n in hits.items() if in_scope(index.paths[i], scope)})
         if not hits:
             return []
-        ranked = sorted(hits, key=lambda i: (-hits[i], index.sizes[i], index.paths[i]))[
-            :max_files
-        ]
+        ranked = sorted(hits, key=lambda i: (-hits[i], index.sizes[i], index.paths[i]))[:max_files]
         ranked_paths = [index.paths[i] for i in ranked]
-        by_path = await _file_pages(session, ranked_paths)
+        by_path = await _file_pages(session, repository.id, ranked_paths)
         deleted = await deleted_file_paths(session, repository.id, ranked_paths)
     rows = []
     for i in ranked:

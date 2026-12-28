@@ -29,7 +29,7 @@ interface NarrowingSpec {
 }
 
 /**
- * The server filters behind "More filters". Actionability is not among them:
+ * The server filters behind "Filter". Actionability is not among them:
  * the actionability bar is that axis's one control. Context is offered only
  * in Everything, where more than production is listed.
  */
@@ -38,6 +38,7 @@ const NARROWING: NarrowingSpec[] = [
   { key: "boundary", facet: "boundary", anyLabel: "Any" },
   { key: "confidence", facet: "confidence", anyLabel: "Any" },
   { key: "proof", facet: "proof", anyLabel: "Any" },
+  { key: "static_cost", facet: "static_cost", anyLabel: "Any" },
   { key: "role", facet: "role", anyLabel: "Any" },
 ];
 
@@ -109,7 +110,7 @@ export function NarrowingFilters({
     <NarrowingControl key={spec.key} spec={spec} filters={filters} facets={facets} onChange={onChange} />
   ));
   if (controls.length === 0) return null;
-  return <MoreFilters active={active}>{controls}</MoreFilters>;
+  return <MoreFilters active={active} label="Filter">{controls}</MoreFilters>;
 }
 
 /** The chip label for one active narrowing, "Boundary: Database". */

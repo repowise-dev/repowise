@@ -95,6 +95,45 @@ def test_get_answer_credits_the_real_read_of_each_cited_file() -> None:
     )
 
 
+def test_get_answer_credits_cited_reads_up_to_the_ceiling_in_citation_order() -> None:
+    """An answer citing dozens of files does not stand in for opening all of them.
+    Reads are credited in the order the answer names them until the ceiling; a
+    file past it is never sized, so nothing marks it as read for a later call."""
+    paths = [f"f{i}.py" for i in range(36)]
+    result = {"answer": "x", "confidence": "high", "citations": paths}
+    sized: list[str] = []
+
+    def read_cost(path: str) -> int:
+        sized.append(path)
+        return 15_000
+
+    assert cf.answer_replaced_tokens(result, read_cost) == (
+        cf.ANSWER_SEARCH_FLOOR + cf.ANSWER_READ_CEILING
+    )
+    assert sized == paths[:3]
+
+
+def test_get_answer_under_the_ceiling_credits_every_cited_read() -> None:
+    result = {"answer": "x", "confidence": "high", "citations": ["a.py", "b.py", "a.py"]}
+    sizes = {"a.py": 12_000, "b.py": 20_000}
+    assert cf.answer_replaced_tokens(result, sizes.get) == cf.ANSWER_SEARCH_FLOOR + 32_000
+
+
+def test_a_keyless_answer_caps_the_bodies_it_credits() -> None:
+    paths = ["z.py", "m.py", "a.py", "q.py", "b.py", "c.py"]
+    bodies = [{"path": path, "verified": True} for path in paths]
+    result = {"answer": "", "degraded": "no-llm-provider", "symbol_bodies": bodies}
+    sized: list[str] = []
+
+    def read_cost(path: str) -> int:
+        sized.append(path)
+        return 10_000
+
+    assert cf.answer_replaced_tokens(result, read_cost) == cf.ANSWER_READ_CEILING
+    # In the order the bodies were served, not by name.
+    assert sized == paths[:4]
+
+
 def test_a_low_or_keyless_answer_credits_only_what_it_served() -> None:
     """A reply that tells the agent to go read does not replace those reads.
     It replaces the search for each file it points at, and a Read of each file
@@ -473,4 +512,52 @@ def test_empty_diff_and_unmatched_lookups_claim_nothing() -> None:
     # A clean sweep is still an answer the agent would have had to work out.
     assert cf.replaced_tokens_for("get_dead_code", {"summary": {"total_findings": 0}}) == (
         cf.DEAD_CODE_FLOOR
+    )
+
+
+def test_search_lines_credit_the_capped_grep_they_replaced() -> None:
+    """Lines mode is the grep replacement; it used to read only ``results`` and earn 0."""
+    lines = [{"path": "a.py", "line": 3, "kind": "definition", "text": "def f():"}]
+    assert cf.replaced_tokens_for("search_codebase", {"lines": lines, "_meta": {}}) == (
+        cf.SEARCH_GREP_TOKENS
+    )
+    both = {"lines": lines, "results": [{"path": "a.py"}, {"path": "b.py"}], "_meta": {}}
+    assert cf.replaced_tokens_for("search_codebase", both) == (
+        cf.SEARCH_GREP_TOKENS + 2 * cf.SEARCH_FLOOR_PER_HIT
+    )
+    # No lines served, no grep replaced.
+    assert cf.replaced_tokens_for("search_codebase", {"lines": [], "results": []}) == 0
+
+
+def test_a_complete_references_block_credits_a_search_hit_per_file() -> None:
+    def card(complete: bool) -> dict:
+        return {
+            "targets": {
+                "a.py::f": {
+                    "type": "symbol",
+                    "references": {
+                        "complete": complete,
+                        "files": {"a.py": {"definition": [3]}, "b.py": {"call": [9, 12]}},
+                    },
+                }
+            }
+        }
+
+    assert cf.context_replaced_tokens(card(True)) == (
+        cf.CONTEXT_SYMBOL_FLOOR + 2 * cf.SEARCH_FLOOR_PER_HIT
+    )
+    # An incomplete list names only some of the files: no extra credit.
+    assert cf.context_replaced_tokens(card(False)) == cf.CONTEXT_SYMBOL_FLOOR
+
+
+def test_a_file_referencing_two_targets_is_one_search_hit() -> None:
+    def symbol(files: list[str]) -> dict:
+        return {
+            "type": "symbol",
+            "references": {"complete": True, "files": {f: {"call": [1]} for f in files}},
+        }
+
+    result = {"targets": {"a.py::f": symbol(["a.py", "b.py"]), "a.py::g": symbol(["b.py"])}}
+    assert cf.context_replaced_tokens(result) == (
+        2 * cf.CONTEXT_SYMBOL_FLOOR + 2 * cf.SEARCH_FLOOR_PER_HIT
     )

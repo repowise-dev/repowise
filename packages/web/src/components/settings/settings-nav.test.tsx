@@ -22,6 +22,7 @@ import {
   type SettingsGroupId,
 } from "./settings-groups";
 import { SettingsNav, SettingsRedirect } from "./settings-nav";
+import { SettingsBreadcrumb } from "./settings-breadcrumb";
 
 const titles = Object.fromEntries(SETTINGS_GROUPS.map((g) => [g, `T-${g}`])) as Record<
   SettingsGroupId,
@@ -82,5 +83,20 @@ describe("SettingsRedirect", () => {
     window.location.hash = "#provider";
     render(<SettingsRedirect base="/repos/r1/settings" groups={REPO_SETTINGS_GROUPS} />);
     expect(nav.replace).toHaveBeenCalledWith("/repos/r1/settings/models");
+  });
+});
+
+describe("SettingsBreadcrumb", () => {
+  it("reads Settings > <tab> on a global settings page", () => {
+    nav.pathname = "/settings/privacy";
+    const { container } = render(<SettingsBreadcrumb />);
+    expect(screen.getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("/settings");
+    expect(container.querySelector('[aria-current="location"]')?.textContent).toBe("Privacy");
+  });
+
+  it("renders nothing off a settings tab", () => {
+    nav.pathname = "/settings";
+    const { container } = render(<SettingsBreadcrumb />);
+    expect(container.textContent).toBe("");
   });
 });

@@ -11,12 +11,17 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Literal, get_args
 
-from sqlalchemy import func, select, true
+from sqlalchemy import func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.finding_registry import GateLayer
 from repowise.core.analysis.health.perf.opportunities import PERFORMANCE_MODEL_VERSION
-from repowise.core.analysis.health.queue.counts import NOT_JUDGED, QueueCounts, queue_counts
+from repowise.core.analysis.health.queue.counts import (
+    NOT_JUDGED,
+    OBSERVATION,
+    QueueCounts,
+    queue_counts,
+)
 
 from ...models import HealthFinding, PerformanceOpportunity, RefactoringOpportunity
 from .fix_first import (
@@ -26,6 +31,7 @@ from .fix_first import (
     stored_item_counts,
     unjudged,
 )
+from .performance import agent_hidden
 from .shown import gated_counts, ungated
 
 Unit = Literal["findings", "causes", "plans", "items"]
@@ -52,6 +58,8 @@ def _population(unit: str, repo_id: str) -> tuple[Any, Any]:
             (p.repository_id == repo_id)
             & (p.status == "open")
             & (p.performance_model_version == PERFORMANCE_MODEL_VERSION)
+            # An observation is no unit: not served, and not gated either.
+            & or_(p.queue_reason.is_(None), p.queue_reason != OBSERVATION)
         )
     return RefactoringOpportunity, open_opportunities(repo_id)
 
@@ -70,6 +78,7 @@ async def unit_counts(
     shown: int = 0,
     file_paths: Sequence[str] | None = None,
     include_unverified: bool = False,
+    include_measured_hotspots: bool = True,
 ) -> QueueCounts:
     """``unit``'s counts over its open inventory, in ``file_paths`` when named.
 
@@ -92,14 +101,24 @@ async def unit_counts(
         return (await load_fix_first(session, repo_id, limit=None)).counts(shown)
     model, population = _population(unit, repo_id)
     scoped = model.file_path.in_(list(file_paths)) if file_paths is not None else true()
+    if unit == "causes" and not include_measured_hotspots:
+        # The agent surface counts no measured hotspot it leaves out.
+        scoped = scoped & ~agent_hidden(model)
     layer, kind = _GATE_LAYERS[unit]
     kind_col = getattr(model, kind)
     served = ungated(layer, model.file_path, kind_col, include_unverified=include_unverified)
-    rows = await session.execute(
-        select(model.queue_eligible, model.queue_reason, model.queue_tier, func.count())
-        .where(population, scoped, served)
-        .group_by(model.queue_eligible, model.queue_reason, model.queue_tier)
-    )
+    if unit == "plans" and await any_unjudged(session, repo_id, "plans"):
+        groups = await _live_plan_groups(session, repo_id, population, scoped, served)
+    else:
+        rows = await session.execute(
+            select(model.queue_eligible, model.queue_reason, model.queue_tier, func.count())
+            .where(population, scoped, served)
+            .group_by(model.queue_eligible, model.queue_reason, model.queue_tier)
+        )
+        groups = [
+            (NOT_JUDGED if eligible is None else None if eligible else reason, tier, n)
+            for eligible, reason, tier, n in rows.all()
+        ]
     gated = await gated_counts(
         session,
         layer,
@@ -109,14 +128,31 @@ async def unit_counts(
         kind_col=kind_col,
         include_unverified=include_unverified,
     )
-    return queue_counts(
-        (
-            (NOT_JUDGED if eligible is None else None if eligible else reason, tier, n)
-            for eligible, reason, tier, n in rows.all()
-        ),
-        shown,
-        gated=sum(cell["count"] for cell in gated.values()),
-    )
+    return queue_counts(groups, shown, gated=sum(cell["count"] for cell in gated.values()))
+
+
+async def _live_plan_groups(
+    session: AsyncSession, repo_id: str, population: Any, scoped: Any, served: Any
+) -> list[tuple[str | None, str | None, int]]:
+    """The plans' ``(reason, tier, n)`` groups on a store whose plans are not
+    all judged: eligible are the ones the live Fix first queue takes, at its
+    tier, as the refactoring list's ``fix_first`` scope reads them; the rest
+    are not judged.
+
+    Ceiling: builds the queue once per store write (it is cached); the next
+    index stores every plan's judgement and the grouped read replaces this.
+    """
+    queue = await load_fix_first(session, repo_id, limit=None, verify=False)
+    tiers = {i.source.opportunity_id: i.tier for i in queue.items if i.kind == "refactor"}
+    o = RefactoringOpportunity
+    ids = (
+        await session.execute(select(o.opportunity_id).where(population, scoped, served))
+    ).scalars()
+    groups: dict[tuple[str | None, str | None], int] = {}
+    for opportunity_id in ids:
+        key = (None, tiers[opportunity_id]) if opportunity_id in tiers else (NOT_JUDGED, None)
+        groups[key] = groups.get(key, 0) + 1
+    return [(reason, tier, n) for (reason, tier), n in groups.items()]
 
 
 async def all_unit_counts(

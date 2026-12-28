@@ -34,6 +34,7 @@ without a real repository.
 
 from __future__ import annotations
 
+import re
 import subprocess
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -43,7 +44,7 @@ from typing import Any
 from repowise.core.analysis.git_cat_file import cat_file_batch
 from repowise.core.analysis.git_cli import run_git
 from repowise.core.analysis.secret_allowlist import secret_path_allowlist
-from repowise.core.analysis.security_gate import _KEY_SHAPE_KINDS, fingerprint_of
+from repowise.core.analysis.security.fingerprint import row_fingerprint
 from repowise.core.analysis.security_scan import (
     SECRET_KINDS,
     SecurityScanner,
@@ -66,6 +67,23 @@ def _run_git(repo_path: Path, args: list[str], *, timeout: float = 30.0) -> str:
     if result.returncode != 0:
         return ""
     return result.stdout
+
+
+def check_range(repo_path: Path, since: str | None, to: str | None) -> None:
+    """Raise ``ValueError`` when git cannot read the range asked for.
+
+    :func:`_run_git` reads any failure as no output, so without this a mistyped
+    revision scans nothing and looks like a clean history.
+    """
+    if not _run_git(repo_path, ["rev-parse", "--git-dir"]):
+        raise ValueError(f"git cannot read {repo_path} as a repository")
+    # Without an upper bound, a lower one reads up to HEAD.
+    for bound in (since, to or (since and "HEAD")):
+        # git also takes a range here; an end left out is HEAD.
+        for ref in filter(None, re.split(r"\.{2,3}", bound or "")):
+            spec = ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}"]
+            if not _run_git(repo_path, spec):
+                raise ValueError(f"unknown revision {ref!r} in {repo_path}")
 
 
 def _parse_author_date(iso: str) -> datetime | None:
@@ -340,7 +358,11 @@ class HistorySecurityScanner:
                 progress(f"scanned blob {idx}/{len(source_items)}")
 
             content = contents_map.get(blob_sha, "")
-            findings = await self._scanner.scan_file(path, content, [])
+            # Ceiling: the folder rules (docs site, data folder) read today's
+            # working tree, not the tree the blob was committed in.
+            findings = await self._scanner.scan_file(
+                path, content, [], repo_root=str(repo_path)
+            )
             if not findings:
                 continue
 
@@ -363,12 +385,7 @@ class HistorySecurityScanner:
 
             lines = source_lines(content)
             for f in kept:
-                material = ""
-                if f["kind"] in _KEY_SHAPE_KINDS:
-                    material = "\n".join(lines[f["line"] - 1 : f.get("end_line", f["line"])])
-                fingerprint = fingerprint_of(
-                    path or "<unknown>", f["kind"], f.get("snippet", ""), material
-                )
+                fingerprint = row_fingerprint(path or "<unknown>", f, lines)
                 if fingerprint in seen:
                     continue
                 seen.add(fingerprint)

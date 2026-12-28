@@ -27,7 +27,11 @@ from repowise.core.generation.cascade import (
     build_page_dependencies,
     expand_cascade,
 )
-from repowise.core.generation.models import GENERATION_LEVELS, compute_page_id
+from repowise.core.generation.models import (
+    GENERATION_LEVELS,
+    MODEL_WRITTEN_PAGE_TYPES,
+    compute_page_id,
+)
 from repowise.core.generation.page_selection import (
     PageRecord,
     PageSelectionIntent,
@@ -82,7 +86,8 @@ def load_page_records(pages: list[Any]) -> list[PageRecord]:
             meta = json.loads(getattr(p, "metadata_json", None) or "{}")
         except ValueError:
             meta = {}
-        is_template = not meta.get("model_free") and (
+        model_free = bool(meta.get("model_free"))
+        is_template = not model_free and (
             getattr(p, "provider_name", "") == "template" or bool(meta.get("deterministic"))
         )
         records.append(
@@ -93,9 +98,77 @@ def load_page_records(pages: list[Any]) -> list[PageRecord]:
                 is_template=is_template,
                 freshness_status=getattr(p, "freshness_status", "fresh"),
                 pinned=bool(getattr(p, "pinned", False)),
+                model_free=model_free,
             )
         )
     return records
+
+
+async def _model_page_records(session: Any, repo_id: str) -> list[PageRecord]:
+    """The stored pages of the types a model writes, as the planner reads them.
+
+    Tombstones are left out because generation never schedules a retired page
+    (the same filter as ``_load_page_rows``).
+    """
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import Page
+
+    rows = (
+        await session.execute(
+            select(Page).where(
+                Page.repository_id == repo_id,
+                Page.page_type.in_(list(MODEL_WRITTEN_PAGE_TYPES)),
+                Page.freshness_status != "tombstone",
+            )
+        )
+    ).scalars()
+    return load_page_records(list(rows))
+
+
+async def unwritten_model_page_count(session: Any, repo_id: str) -> int:
+    """Pages a model writes that are still on their stub: what ``generate`` writes by default.
+
+    Uses :func:`load_page_records`'s predicate, so a ``model_free`` page (written
+    by a deterministic subkind) is not counted when ``generate --unwritten``
+    would never select it.
+    """
+    return sum(1 for record in await _model_page_records(session, repo_id) if record.is_template)
+
+
+async def has_model_written_page(session: Any, repo_id: str) -> bool:
+    """Whether a model wrote any live page, of any type, in this wiki."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import Page
+    from repowise.core.providers.llm.template import TEMPLATE_PROVIDER_NAME
+
+    row = await session.execute(
+        select(Page.id)
+        .where(
+            Page.repository_id == repo_id,
+            Page.provider_name != TEMPLATE_PROVIDER_NAME,
+            Page.freshness_status != "tombstone",
+        )
+        .limit(1)
+    )
+    return row.first() is not None
+
+
+async def generate_model_calls(session: Any, repo_id: str, repo_path: Any) -> int:
+    """Model calls a default ``generate`` makes: its pages plus the pending decision lanes.
+
+    The pages are the unwritten ones and the pinned ones, which ``generate``
+    always rewrites. The count any "about N minutes" for that run is sized
+    by, so an estimate made before the run matches the one ``generate`` prints.
+    """
+    from pathlib import Path
+
+    from repowise.core.decision_lanes import planned_lane_calls
+
+    records = await _model_page_records(session, repo_id)
+    pages = sum(1 for record in records if record.is_template or record.pinned)
+    return pages + await planned_lane_calls(session, repo_id, Path(repo_path))
 
 
 def _selection_inputs(
@@ -127,7 +200,6 @@ def _selection_inputs(
         betweenness=graph_builder.betweenness_centrality(),
         community=graph_builder.community_detection(),
         community_info=community_info_map,
-        sccs=list(graph_builder.strongly_connected_components()),
         git_meta_map=None,
         config=config,
         kg_modules=kg_modules,
@@ -147,12 +219,12 @@ def build_dependencies(
     """Compute the structural file -> container-page map for cascade.
 
     Uses the same full-coverage selection the engine will use
-    (``select_all=True``), so the module/SCC page ids it derives match the ones
+    (``select_all=True``), so the module page ids it derives match the ones
     generation emits. Repo-wide ids are the overview + architecture pages
     (keyed by repo name) plus every persisted onboarding page.
     """
     # Full selection, not the ranked/budgeted path: cascade needs every
-    # module/SCC group's real page id, not a coverage-limited subset.
+    # module group's real page id, not a coverage-limited subset.
     # This runs on every `update` (post-commit hook, watcher, polling), so its
     # cost was benchmarked rather than assumed cheap: median 15.33ms select /
     # 23.48ms build_dependencies on a ~1,250-file repo, 137.86ms / 204.91ms on
@@ -174,7 +246,6 @@ def build_dependencies(
 
     return build_page_dependencies(
         module_groups=selection.module_groups,
-        scc_groups=selection.scc_groups,
         repo_wide_ids=repo_wide_ids,
         flow_pages_of=_flow_dependencies(parsed_files, graph_builder),
     )
@@ -208,7 +279,6 @@ def selection_page_ids(sel: Selection, repo_name: str) -> set[str]:
     ids: set[str] = set()
     ids.update(compute_page_id("file_page", p) for p in sel.file_page_paths)
     ids.update(compute_page_id("module_page", mg.key) for mg in sel.module_groups)
-    ids.update(compute_page_id("scc_page", scc_id) for scc_id, _ in sel.scc_groups)
     ids.update(compute_page_id("api_contract", p) for p in sel.api_contract_paths)
     ids.update(compute_page_id("infra_page", p) for p in sel.infra_paths)
     ids.update(
@@ -234,7 +304,7 @@ def build_ranked_seed(
 
     Runs the *budgeted* selection at ``coverage_pct`` (the same importance model
     ``repowise init`` uses at that coverage) and maps it to page ids. The
-    file / module / cycle / symbol content pages are what coverage rations;
+    file / module / symbol content pages are what coverage rations;
     the repo-wide and structural pages (overview, architecture, layers,
     onboarding) are always included when unwritten, as init emits them at every
     coverage. Only ids that exist as template pages survive: a written page is
@@ -291,6 +361,32 @@ def build_cost_plans(generate_ids: set[str]) -> list[PageTypePlan]:
         PageTypePlan(page_type=ptype, count=n, level=GENERATION_LEVELS.get(ptype, 2))
         for ptype, n in sorted(counts.items(), key=lambda kv: GENERATION_LEVELS.get(kv[0], 2))
     ]
+
+
+def narrow_to_model_written(plan: ScopePlan, records: list[PageRecord]) -> ScopePlan:
+    """Keep the pages a model writes, in the generate set and the fallout, and re-price.
+
+    A structural page has no model to write it, and neither has a ``model_free``
+    one: ``repowise update`` refreshes the first from code, ``repowise update
+    --full`` the second. Kept, they would be counted and priced as model pages.
+    An id with no record yet is judged by its type alone.
+    """
+    model_free = {r.page_id for r in records if r.model_free}
+
+    def written(ids: set[str]) -> set[str]:
+        return {
+            pid
+            for pid in ids
+            if pid.split(":", 1)[0] in MODEL_WRITTEN_PAGE_TYPES and pid not in model_free
+        }
+
+    gen = written(plan.generate_ids)
+    return replace(
+        plan,
+        generate_ids=gen,
+        stale_ids=written(plan.stale_ids),
+        cost_plans=build_cost_plans(gen),
+    )
 
 
 def resolve_scope(

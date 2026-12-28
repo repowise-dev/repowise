@@ -65,6 +65,19 @@ describe("HealthOverviewCard performance", () => {
     expect(waiting.container.textContent).toContain("0worth fixing now");
   });
 
+  it("names the causes to investigate, which fix now leaves out", () => {
+    const { container } = render(
+      <HealthOverviewCard
+        data={data({
+          ...perf,
+          performance_causes: { now: 0, production: 7, all: 7, per_10k_loc: 3, investigate: 3 },
+        })}
+        repoId="r"
+      />,
+    );
+    expect(container.textContent).toContain("0worth fixing now· 3 to investigate · 7 in production");
+  });
+
   it("shows an older payload's open count rather than all clear", () => {
     const { container } = render(
       <HealthOverviewCard data={data({ ...perf, performance_findings: 942 })} repoId="r" />,

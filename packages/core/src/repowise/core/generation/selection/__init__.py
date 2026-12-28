@@ -17,7 +17,6 @@ from .scoring import (
     score_api_contract,
     score_file,
     score_infra,
-    score_scc,
     score_symbol,
 )
 from .selector import (
@@ -28,6 +27,7 @@ from .selector import (
     SelectionInputs,
     auto_file_page_cap,
     count_documentable_files,
+    count_eligible_file_pages,
     recommended_file_page_cap,
     select_pages,
     summarize_selection,
@@ -41,11 +41,11 @@ __all__ = [
     "SelectionInputs",
     "auto_file_page_cap",
     "count_documentable_files",
+    "count_eligible_file_pages",
     "recommended_file_page_cap",
     "score_api_contract",
     "score_file",
     "score_infra",
-    "score_scc",
     "score_symbol",
     "select_pages",
     "summarize_selection",

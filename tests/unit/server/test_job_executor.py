@@ -8,10 +8,13 @@ are not re-indexed.
 
 from __future__ import annotations
 
+import json
+from itertools import zip_longest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import networkx as nx
 import pytest
 from sqlalchemy import text
 
@@ -20,6 +23,7 @@ from repowise.core.persistence.crud import (
     get_generation_job,
     update_job_status,
     upsert_generation_job,
+    upsert_page,
     upsert_repository,
 )
 from repowise.core.pipeline.index_persistence import index_persistence
@@ -337,6 +341,49 @@ async def test_execute_job_uses_repository_vector_store(session_factory, tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_execute_job_writes_fulltext_rows_to_repository_index(session_factory, tmp_path):
+    """A workspace job indexes pages in the repo's own FTS, which search reads (#5602)."""
+    job_id = await _seed_repo_and_job(session_factory, tmp_path)
+    async with session_factory() as session:
+        repo_id = (await get_generation_job(session, job_id)).repository_id
+    repo_fts = MagicMock(name="repo_fts")
+    app_state = SimpleNamespace(
+        session_factory=session_factory,
+        fts=MagicMock(name="primary_fts"),
+        vector_store=None,
+        workspace_fts={repo_id: repo_fts},
+    )
+    refresh_fts = AsyncMock()
+
+    with (
+        patch("repowise.server.job_executor.run_pipeline", AsyncMock(return_value=_fake_result())),
+        patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
+        patch("repowise.server.job_executor._refresh_fts", refresh_fts),
+        patch(
+            "repowise.server.provider_config.get_chat_provider_instance",
+            side_effect=RuntimeError("no provider"),
+        ),
+    ):
+        await execute_job(job_id, app_state)
+
+    refresh_fts.assert_awaited_once()
+    assert refresh_fts.await_args.args[0] is repo_fts
+
+
+def test_job_fts_skips_the_primary_index_for_a_member_without_its_own():
+    """A member DB whose FTS failed to open must not write into the primary's index."""
+    from repowise.server.job_executor import _resolve_job_fts
+
+    primary = MagicMock(name="primary_fts")
+    spec = SimpleNamespace(repo_id="member")
+    member_state = SimpleNamespace(fts=primary, workspace_fts={}, workspace_sessions={"member": object()})
+    single_state = SimpleNamespace(fts=primary)
+
+    assert _resolve_job_fts(member_state, spec) is None
+    assert _resolve_job_fts(single_state, spec) is primary
+
+
+@pytest.mark.asyncio
 async def test_incremental_page_regen_passes_repo_path(tmp_path):
     """Incremental regen must forward repo_path to generate_all.
 
@@ -355,12 +402,10 @@ async def test_incremental_page_regen_passes_repo_path(tmp_path):
         source_map={},
         graph_builder=SimpleNamespace(graph=lambda: object(), pagerank=lambda: {}),
         repo_structure=object(),
+        knowledge_graph_result=SimpleNamespace(to_dict=lambda: {"layers": []}),
         repo_name="test-repo",
         git_meta_map={},
     )
-
-    # Stub git HEAD lookup to a sha != base so regen proceeds.
-    head_proc = SimpleNamespace(returncode=0, stdout="head-sha\n")
 
     # Detector reports one changed/affected file so generation runs.
     detector = MagicMock()
@@ -372,7 +417,6 @@ async def test_incremental_page_regen_passes_repo_path(tmp_path):
     generator.generate_all = AsyncMock(return_value=[])
 
     with (
-        patch("subprocess.run", return_value=head_proc),
         patch(
             "repowise.core.ingestion.ChangeDetector",
             return_value=detector,
@@ -393,10 +437,14 @@ async def test_incremental_page_regen_passes_repo_path(tmp_path):
             llm_client=object(),
             job_config={},
             progress=None,
+            head="head-sha",
         )
 
+    detector.get_changed_files.assert_called_once_with("base-sha", "head-sha")
     generator.generate_all.assert_awaited_once()
     assert generator.generate_all.await_args.kwargs["repo_path"] == Path(repo_path)
+    # The stored file still holds the graph of the run before.
+    assert generator.generate_all.await_args.kwargs["kg_data"] == {"layers": []}
 
 
 @pytest.mark.asyncio
@@ -419,6 +467,7 @@ async def test_incremental_page_regen_offloads_change_detection(session_factory,
             llm_client=object(),
             job_config={"before": "base-sha"},
             progress=None,
+            head="head-sha",
             session_factory=session_factory,
             repo_id="repo-id",
         )
@@ -430,6 +479,7 @@ async def test_incremental_page_regen_offloads_change_detection(session_factory,
         result,
         {"before": "base-sha"},
         stale_pages,
+        "head-sha",
     )
 
 
@@ -454,11 +504,10 @@ async def test_incremental_page_regen_sets_file_pages_only(tmp_path):
         source_map={},
         graph_builder=SimpleNamespace(graph=lambda: object(), pagerank=lambda: {}),
         repo_structure=object(),
+        knowledge_graph_result=SimpleNamespace(to_dict=lambda: {"layers": []}),
         repo_name="test-repo",
         git_meta_map={},
     )
-
-    head_proc = SimpleNamespace(returncode=0, stdout="head-sha\n")
 
     detector = MagicMock()
     detector.get_changed_files.return_value = [object()]
@@ -470,7 +519,6 @@ async def test_incremental_page_regen_sets_file_pages_only(tmp_path):
 
     # GenerationConfig is left unpatched so we inspect the real one.
     with (
-        patch("subprocess.run", return_value=head_proc),
         patch("repowise.core.ingestion.ChangeDetector", return_value=detector),
         patch(
             "repowise.core.ingestion.change_detector.compute_adaptive_budget",
@@ -487,6 +535,7 @@ async def test_incremental_page_regen_sets_file_pages_only(tmp_path):
             llm_client=object(),
             job_config={},
             progress=None,
+            head="head-sha",
         )
 
     # PageGenerator(llm_client, assembler, generation_config, ...)
@@ -495,30 +544,36 @@ async def test_incremental_page_regen_sets_file_pages_only(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_incremental_page_regen_renders_a_new_cycle_page(tmp_path):
+async def test_incremental_page_regen_renders_a_missing_infra_page(tmp_path):
     """A sync renders structure pages the file-scoped pass cannot reach.
 
-    The same ids ``repowise update`` renders: here a cycle the store has no
-    page for, rendered from the whole parse with the ladder scoped to its id.
+    The same ids ``repowise update`` renders: here an infra page the store
+    lacks, rendered from the whole parse with the ladder scoped to its id.
     """
-    from repowise.core.generation.models import compute_page_id, scc_page_slug
+    from repowise.core.generation.models import compute_page_id
 
     repo_path = tmp_path
     (repo_path / ".repowise").mkdir()
     (repo_path / ".repowise" / "state.json").write_text(
         '{"last_sync_commit": "base-sha"}', encoding="utf-8"
     )
-    cycle = frozenset({"src/a.py", "src/b.py"})
+    dockerfile = SimpleNamespace(
+        file_info=SimpleNamespace(
+            path="Dockerfile",
+            language="dockerfile",
+            is_test=False,
+            is_api_contract=False,
+            size_bytes=100,
+        ),
+        symbols=[],
+    )
     result = SimpleNamespace(
         file_count=10,
-        parsed_files=[],
+        parsed_files=[dockerfile],
         source_map={},
-        graph_builder=SimpleNamespace(
-            graph=lambda: object(),
-            pagerank=lambda: {},
-            strongly_connected_components=lambda: [cycle],
-        ),
+        graph_builder=SimpleNamespace(graph=lambda: object(), pagerank=lambda: {}),
         repo_structure=object(),
+        knowledge_graph_result=SimpleNamespace(to_dict=lambda: {"layers": []}),
         repo_name="test-repo",
         git_meta_map={},
     )
@@ -530,7 +585,6 @@ async def test_incremental_page_regen_renders_a_new_cycle_page(tmp_path):
     page_generator_cls = MagicMock(return_value=generator)
 
     with (
-        patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="head-sha\n")),
         patch("repowise.core.ingestion.ChangeDetector", return_value=detector),
         patch(
             "repowise.core.ingestion.change_detector.compute_adaptive_budget",
@@ -542,14 +596,79 @@ async def test_incremental_page_regen_renders_a_new_cycle_page(tmp_path):
         patch("repowise.core.repo_config.load_repo_config", return_value={}),
     ):
         await _incremental_page_regen(
-            Path(repo_path), result, llm_client=object(), job_config={}, progress=None
+            Path(repo_path),
+            result,
+            llm_client=object(),
+            job_config={},
+            progress=None,
+            head="head-sha",
         )
 
-    cycle_id = compute_page_id("scc_page", scc_page_slug(sorted(cycle)))
     file_pass, structure_pass = generator.generate_all.await_args_list
     assert "only_page_ids" not in file_pass.kwargs
-    assert structure_pass.kwargs["only_page_ids"] == {cycle_id}
+    assert file_pass.kwargs["kg_data"] == structure_pass.kwargs["kg_data"] == {"layers": []}
+    assert structure_pass.kwargs["only_page_ids"] == {compute_page_id("infra_page", "Dockerfile")}
     assert page_generator_cls.call_args_list[1].args[2].file_pages_only is False
+
+
+@pytest.mark.asyncio
+async def test_a_sync_links_the_pages_it_wrote_to_the_stored_ones(session_factory, tmp_path):
+    """They land after the wiki was linked, with the links of their own run only."""
+    from repowise.core.generation.models import GeneratedPage
+    from repowise.core.persistence.models import Page
+    from repowise.server.job_executor import _persist_index_result
+    from tests.unit.persistence.helpers import make_page_kwargs
+
+    link = {"target_page_id": "file_page:a.py", "anchor": "a.py", "kind": "file"}
+    async with session_factory() as session:
+        repo = await upsert_repository(session, name="r", local_path=str(tmp_path), settings={})
+        await upsert_page(
+            session,
+            **make_page_kwargs(
+                repo.id, page_id="file_page:b.py", target_path="b.py", metadata={"wiki_links": [link]}
+            ),
+        )
+        await session.commit()
+    written = GeneratedPage(
+        page_id="file_page:a.py",
+        page_type="file_page",
+        title="a.py",
+        content="A.",
+        source_hash="h",
+        model_name="template",
+        provider_name="template",
+        input_tokens=0,
+        output_tokens=0,
+        cached_tokens=0,
+        generation_level=2,
+        target_path="a.py",
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+        metadata={"wiki_links": [], "backlinks": []},
+    )
+    graph = nx.DiGraph()
+    graph.add_edge("b.py", "a.py", edge_type="imports")
+    result = SimpleNamespace(
+        graph_builder=SimpleNamespace(graph=lambda: graph, pagerank=lambda: {})
+    )
+    run = SimpleNamespace(
+        spec=SimpleNamespace(repo_id=repo.id),
+        session_factory=session_factory,
+        progress=None,
+        vector_store=None,
+    )
+
+    with (
+        patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock(return_value=[])),
+        patch("repowise.core.persistence.crud.analysis.actions.write_read_snapshots", AsyncMock()),
+    ):
+        await _persist_index_result(run, result, [written])
+
+    async with session_factory() as session:
+        page = await session.get(Page, (repo.id, "file_page:a.py"))
+        metadata = json.loads(page.metadata_json)
+    assert [b["source_page_id"] for b in metadata["backlinks"]] == ["file_page:b.py"]
+    assert [r["reason"] for r in metadata["related_pages"]] == ["imported-by"]
 
 
 # ---------------------------------------------------------------------------
@@ -623,6 +742,10 @@ async def test_initial_index_without_provider_writes_deterministic_docs_mode(
     persist_state.assert_called_once()
     assert persist_state.call_args.kwargs["docs_mode"] == "deterministic"
     assert persist_state.call_args.kwargs["llm_client"] is None
+    # The run summary says so too, so the dashboard calls it an index.
+    async with session_factory() as session:
+        job = await get_generation_job(session, job_id)
+    assert json.loads(job.config_json)["docs_mode"] == "deterministic"
 
 
 @pytest.mark.asyncio
@@ -650,6 +773,9 @@ async def test_initial_index_with_provider_uses_llm_mode(session_factory, tmp_pa
     assert run_pipeline_mock.await_args.kwargs["mode"] == OrchestratorMode.STANDARD
     assert run_pipeline_mock.await_args.kwargs["generate_docs"] is True
     assert persist_state.call_args.kwargs["docs_mode"] == "llm"
+    async with session_factory() as session:
+        job = await get_generation_job(session, job_id)
+    assert json.loads(job.config_json)["docs_mode"] == "llm"
 
 
 @pytest.mark.asyncio
@@ -969,7 +1095,7 @@ async def test_sync_job_holds_the_update_lock_and_stamps_its_analyzer(session_fa
     with (
         patch("repowise.server.job_executor.run_pipeline", side_effect=pipeline),
         patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
-        patch("repowise.server.job_state._read_head_sha", return_value="new"),
+        patch("repowise.server.job_executor._read_head_sha", return_value="new"),
         _no_provider(),
     ):
         await execute_job(job_id, app_state)
@@ -983,22 +1109,24 @@ async def test_sync_job_holds_the_update_lock_and_stamps_its_analyzer(session_fa
 
 
 @pytest.mark.asyncio
-async def test_sync_job_does_not_run_while_a_cli_update_holds_the_lock(session_factory, tmp_path):
+@pytest.mark.parametrize("mode", ["sync", "generate"])
+async def test_job_does_not_run_while_a_cli_update_holds_the_lock(session_factory, tmp_path, mode):
     from repowise.core.update_lock import (
         read_update_lock,
         release_update_lock,
         try_acquire_update_lock,
     )
 
-    job_id = await _seed_job_with_config(session_factory, tmp_path, {"mode": "sync"})
+    job_id = await _seed_job_with_config(session_factory, tmp_path, {"mode": mode})
     app_state = SimpleNamespace(session_factory=session_factory, fts=None, vector_store=None)
     assert try_acquire_update_lock(tmp_path, "cli-target") is None
     run_pipeline_mock = AsyncMock(return_value=_fake_result())
+    run_generate_mock = AsyncMock()
     try:
         with (
             patch("repowise.server.job_executor.run_pipeline", run_pipeline_mock),
-            patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
-            _no_provider(),
+            patch("repowise.server.job_executor._run_generate_job", run_generate_mock),
+            patch("repowise.server.provider_config.get_chat_provider_instance", return_value=object()),
         ):
             await execute_job(job_id, app_state)
         # The CLI's lock is left in place for its owner.
@@ -1007,9 +1135,62 @@ async def test_sync_job_does_not_run_while_a_cli_update_holds_the_lock(session_f
         release_update_lock(tmp_path)
 
     run_pipeline_mock.assert_not_called()
+    run_generate_mock.assert_not_called()
     job = await _job_row(session_factory, job_id)
     assert job.status == "cancelled"
     assert "Another repowise update" in job.error_message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sync", "generate", "single_page"])
+async def test_job_recovers_pending_decision_vectors_before_writing(session_factory, tmp_path, mode):
+    import json
+    from uuid import uuid4
+
+    from repowise.core.persistence.vector_store import NumpyVectorStore
+    from repowise.core.providers.embedding.base import MockEmbedder
+    from repowise.core.update_lock import read_update_lock
+    job_id = await _seed_job_with_config(session_factory, tmp_path, {"mode": mode})
+    job = await _job_row(session_factory, job_id)
+    embedder = MockEmbedder()
+    store = NumpyVectorStore(tmp_path / ".repowise" / "vectors", embedder)
+    key = "decision:fixture"
+    await store.upsert_vectors([(key, [0.25] * embedder.dimensions, {"title": "Original"})])
+    before = await store.snapshot_vectors({key})
+    journal = store.decision_vector_journal(job.repository_id)
+    journal.write_text(
+        json.dumps({"revision": uuid4().hex, "previous": None, "rows": before}),
+        encoding="utf-8",
+    )
+    await store.upsert_vectors([(key, [0.75] * embedder.dimensions, {"title": "Interrupted"})])
+    app_state = SimpleNamespace(
+        session_factory=None,
+        fts=None,
+        vector_store=None,
+        workspace_vector_stores={job.repository_id: store},
+    )
+
+    writes = []
+
+    async def writer(*args, **kwargs):
+        writes.append(
+            (read_update_lock(tmp_path) is not None, journal.exists(),
+             await store.snapshot_vectors({key}))
+        )
+        return _fake_result()
+
+    try:
+        with (
+            patch("repowise.server.job_executor.run_pipeline", side_effect=writer),
+            patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
+            patch("repowise.server.job_executor._run_generate_job", side_effect=writer),
+            patch("repowise.server.provider_config.get_chat_provider_instance", return_value=object()),
+        ):
+            await execute_job(job_id, app_state, session_factory_override=session_factory)
+        assert writes == [(True, False, before)]
+        assert read_update_lock(tmp_path) is None
+    finally:
+        await store.close()
 
 
 @pytest.mark.asyncio
@@ -1085,7 +1266,9 @@ async def test_cancelled_sync_job_releases_the_update_lock(session_factory, tmp_
         await task
 
     assert read_update_lock(tmp_path) is None
-    assert (await _job_row(session_factory, job_id)).status == "cancelled"
+    job = await _job_row(session_factory, job_id)
+    assert job.status == "cancelled"
+    assert job.error_message == "Worker cancelled"
 
 
 @pytest.mark.asyncio
@@ -1098,7 +1281,7 @@ async def test_sync_job_without_a_health_report_keeps_the_stored_stamp(session_f
     with (
         patch("repowise.server.job_executor.run_pipeline", AsyncMock(return_value=_fake_result())),
         patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
-        patch("repowise.server.job_state._read_head_sha", return_value="new"),
+        patch("repowise.server.job_executor._read_head_sha", return_value="new"),
         _no_provider(),
     ):
         await execute_job(job_id, app_state)
@@ -1131,6 +1314,110 @@ async def test_stale_structure_lookup_degrades_only_on_a_store_failure(session_f
 
     with patch(
         "repowise.core.persistence.get_stale_update_targets",
-        AsyncMock(return_value=([], {"scc_page:scc-1"})),
+        AsyncMock(return_value=([], {"infra_page:Dockerfile"})),
     ):
-        assert await _stale_structure_ids(session_factory, "repo-id") == {"scc_page:scc-1"}
+        assert await _stale_structure_ids(session_factory, "repo-id") == {"infra_page:Dockerfile"}
+
+
+def _callback() -> JobProgressCallback:
+    """A callback whose record writes are no-ops (no running loop): the counts alone."""
+    return JobProgressCallback("job", session_factory=None)
+
+
+def test_concurrent_phases_report_one_coherent_bar():
+    """The four analyses run at once (issue #4691): ticks from every phase
+    count for their own phase, and the record shows the group's sum, never a
+    numerator above its denominator."""
+    cb = _callback()
+    cb.on_phase_start("dead_code", 4)
+    cb.on_phase_start("health", 2 * 1000)
+    cb.on_phase_start("decisions", 2)
+    cb.on_phase_start("doc_drift", 3)  # started last: used to own the total
+    # Interleaved, the way the worker threads deliver them.
+    per_phase = [["health"] * 2000, ["dead_code"] * 4, ["decisions"] * 2, ["doc_drift"] * 3]
+    ticks = [p for row in zip_longest(*per_phase) for p in row if p]
+    seen = []
+    for phase in ticks:
+        cb.on_item_done(phase)
+        completed, total = cb._progress_counts()
+        assert completed <= total
+        seen.append(completed)
+    assert cb._progress_counts() == (2009, 2009)
+    assert seen == sorted(seen)  # the bar only moves forward
+
+
+def test_overshooting_phase_is_capped_at_its_own_total():
+    cb = _callback()
+    cb.on_phase_start("health", 2)
+    cb.on_phase_start("doc_drift", 3)
+    for _ in range(5):
+        cb.on_item_done("health")
+    assert cb._progress_counts() == (2, 5)
+
+
+def test_sequential_phase_starts_a_new_bar():
+    """A phase that starts after the earlier ones finished shows its own
+    progress, as before."""
+    cb = _callback()
+    cb.on_phase_start("parse", 3)
+    for _ in range(3):
+        cb.on_item_done("parse")
+    cb.on_phase_start("graph.imports", 10)
+    cb.on_item_done("graph.imports")
+    assert cb._progress_counts() == (1, 10)
+
+
+def test_phase_done_and_stage_end_the_group():
+    cb = _callback()
+    cb.on_phase_start("parse", 100)
+    cb.on_item_done("parse")
+    cb.on_phase_done("parse")  # finished short of its total (skipped files)
+    cb.on_phase_start("graph.calls", 4)
+    assert cb._progress_counts() == (0, 4)
+    cb.on_phase_start("git", 50)  # concurrent with graph.calls
+    assert cb._progress_counts() == (0, 54)
+    cb.on_stage("analysis")
+    cb.on_phase_start("health", 6)
+    assert cb._progress_counts() == (0, 6)
+
+
+def test_subphase_ticks_count_for_their_parent_and_unknown_ticks_are_ignored():
+    cb = _callback()
+    cb.on_phase_start("generation", 10)
+    cb.on_item_done("generation.llm")  # no start of its own: counts for generation
+    cb.on_item_done("onboarding")  # never started: not part of the bar
+    assert cb._progress_counts() == (1, 10)
+    cb.on_phase_start("generation.llm", 5)  # now its own phase, joining generation
+    cb.on_item_done("generation.llm")
+    assert cb._progress_counts() == (2, 15)
+
+
+def test_phase_without_total_stays_indeterminate():
+    cb = _callback()
+    cb.on_phase_start("traverse", None)
+    cb.on_item_done("traverse")
+    cb.on_item_done("traverse")
+    assert cb._progress_counts() == (2, 0)
+    cb.on_phase_start("parse", 8)  # an unknown total does not hold a group together
+    assert cb._progress_counts() == (0, 8)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_phases_write_a_coherent_record(session_factory, tmp_path):
+    """The job record itself: the phase that starts last no longer pairs every
+    phase's ticks with its own small total (``3,905 / 3 pages``)."""
+    job_id = await _seed_repo_and_job(session_factory, tmp_path)
+    callback = JobProgressCallback(job_id, session_factory)
+    callback.on_phase_start("health", 40)
+    callback.on_phase_start("doc_drift", 3)
+    for _ in range(40):
+        callback.on_item_done("health")
+    callback.on_item_done("doc_drift")
+    callback._min_write_interval_s = 0.0
+    callback._inflight = False
+    callback._sync_job_status(force=True)
+    await callback.drain_and_stop()
+
+    async with session_factory() as session:
+        job = await get_generation_job(session, job_id)
+        assert (job.completed_pages, job.total_pages) == (41, 43)

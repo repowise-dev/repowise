@@ -25,6 +25,22 @@ export type { SecurityFinding };
 // The scanner's `med` is the shared scale's `medium`. No level maps to
 // critical: a pattern match is a lead to confirm, not a proven path to harm.
 const MARK: Record<SecurityLevel, Severity> = { high: "high", med: "medium", low: "low" };
+
+/** A finding's severity on the shared scale. */
+export function securitySeverity(finding: SecurityFinding): Severity {
+  return MARK[securityLevel(finding.severity)];
+}
+
+/** A finding's line as shown, with the word that qualifies it: see `FindingLocation`. */
+export function findingLine(finding: SecurityFinding): {
+  line: number | string | null;
+  note: string | null;
+} {
+  const line = finding.line_number;
+  if (line == null) return { line: null, note: "line moved" };
+  return finding.line_verified ? { line, note: null } : { line: `~${line}`, note: "unconfirmed" };
+}
+
 const LEVEL_RANK: Record<SecurityLevel, number> = { high: 0, med: 1, low: 2 };
 const CLASS_RANK = { source: 0, test: 1, docs: 2 } as const;
 
@@ -48,8 +64,7 @@ const FILTERS: { value: SeverityFilter; label: string }[] = [
  * The path is the row's name: its file name never clips.
  */
 function FindingLocation({ finding }: { finding: SecurityFinding }) {
-  const line = finding.line_number;
-  const verified = finding.line_verified;
+  const { line, note } = findingLine(finding);
   // Tests and docs are labelled, never headlined: shipped code ranks first.
   const where = finding.path_class ?? "source";
   const tag =
@@ -61,12 +76,11 @@ function FindingLocation({ finding }: { finding: SecurityFinding }) {
   // not confirm is marked `~` and named, and a line that moved away is named.
   // The file name leads; the directory clips before it, and the tooltip and
   // accessible name keep the whole `path:line`.
-  const note = line == null ? "line moved" : verified ? null : "unconfirmed";
   return (
     <span className="flex min-w-[14rem] max-w-[28rem] items-baseline text-[var(--color-text-primary)]">
       <FilePath
         path={finding.file_path}
-        line={line == null ? null : verified ? line : `~${line}`}
+        line={line}
         fold
         className="min-w-0"
       />
@@ -141,7 +155,7 @@ export function SecurityFindingsTable({
         key: "severity",
         header: "Severity",
         headerClassName: "w-24",
-        render: (f) => <SeverityMark severity={MARK[securityLevel(f.severity)]} />,
+        render: (f) => <SeverityMark severity={securitySeverity(f)} />,
       },
       {
         key: "file_path",
@@ -189,7 +203,7 @@ export function SecurityFindingsTable({
         headerClassName: "w-28",
         priority: 3,
         render: (f) => (
-          <span className="text-xs tabular-nums text-[var(--color-text-tertiary)]">
+          <span className="whitespace-nowrap text-xs tabular-nums text-[var(--color-text-tertiary)]">
             {formatDate(f.detected_at)}
           </span>
         ),
@@ -210,9 +224,11 @@ export function SecurityFindingsTable({
   if (findings.length === 0) {
     return (
       <div className="flex flex-col items-center gap-2">
+        {/* A findings list was handed over, so the scan ran: zero is a clean result. */}
         <EmptyState
-          title="No findings"
-          description="The pattern scan has no security findings to show for this repository."
+          tone="positive"
+          title="No security findings at this commit"
+          description="The pattern scan checked this repository and found nothing to flag."
         />
         <CiHint command="repowise security check" checks="what each change adds" />
       </div>

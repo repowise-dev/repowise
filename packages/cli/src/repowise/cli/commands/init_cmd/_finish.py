@@ -2,15 +2,27 @@
 
 from __future__ import annotations
 
-import sys
+import contextlib
 from pathlib import Path
 from typing import Any
 
-from repowise.cli.commands._index_outcome import record_index_outcome, refresh_read_snapshots
-from repowise.cli.editor_setup import register_editor_clients, write_editor_project_files
+import structlog
+
+from repowise.cli._stdio import stdin_is_console
+from repowise.cli.commands._index_outcome import (
+    record_index_outcome,
+    refresh_read_snapshots,
+    refresh_repo_contracts,
+)
+from repowise.cli.cost_gate import _is_noninteractive_stream
+from repowise.cli.editor_setup import (
+    is_editor_setup_disabled,
+    register_editor_clients,
+    snapshot_agent_configs,
+    write_editor_project_files,
+)
 from repowise.cli.helpers import (
     console,
-    get_head_commit,
     load_config,
     load_state,
     run_async,
@@ -20,9 +32,12 @@ from repowise.cli.helpers import (
 from repowise.cli.state_persistence import build_kg_state, save_knowledge_graph_json
 from repowise.cli.ui import OK, mascot, print_stage, progress_steps
 from repowise.cli.ui.glyphs import glyph
+from repowise.core.analysis.decisions import mining_state
 from repowise.core.decision_lanes import record_decision_lanes
 from repowise.core.docs_mode import docs_mode_state_fields
 from repowise.core.generation.styles import DEFAULT_STYLE
+from repowise.core.pipeline.held_files import tree_of_result
+from repowise.core.settings.model import flag
 
 from ._ingest import decision_llm_client
 from ._interactive import (
@@ -37,9 +52,12 @@ from .persistence import (
     keep_prior_documentation,
     persist_result,
     save_full_state_and_config,
+    save_kept_documentation_state,
     stamp_fresh_index,
 )
 from .reporting import show_completion
+
+logger = structlog.get_logger(__name__)
 
 
 def persist_index(run: InitRun) -> None:
@@ -120,6 +138,13 @@ def save_run_config(run: InitRun) -> None:
     if opts.commit_limit is not None:
         save_config_partial(repo_path, commit_limit=run.resolved_commit_limit)
 
+    # Written only when the run's choice differs from the file's (#5367): a
+    # prompt answered with the default leaves the file alone.
+    if opts.follow_renames is not None and opts.follow_renames != flag(
+        run.config.get("follow_renames"), False
+    ):
+        save_config_partial(repo_path, follow_renames=opts.follow_renames)
+
 
 def register_clients(run: InitRun) -> None:
     """Global client registration, then the workspace's distill verdict."""
@@ -129,6 +154,10 @@ def register_clients(run: InitRun) -> None:
     )
 
     no_editor_setup = not run.opts.editor_setup
+    if not is_editor_setup_disabled(no_editor_setup):
+        # A failed snapshot only costs the restart list its non-Claude hosts.
+        with contextlib.suppress(Exception):
+            run.agent_configs_before = snapshot_agent_configs(run.repo_path)
     if run.global_mcp_consent is False:
         console.print(
             "  [dim]Global Claude config left as is (this repo only). Run "
@@ -142,7 +171,9 @@ def register_clients(run: InitRun) -> None:
         no_editor_setup=no_editor_setup,
     ):
         run.mcp_repointed = _mcp_entry_moves(run.repo_path)
-        register_editor_clients(console, run.repo_path, no_editor_setup=no_editor_setup)
+        run.files_written += register_editor_clients(
+            console, run.repo_path, no_editor_setup=no_editor_setup
+        )
 
     # Before the config fingerprint: left unwritten, the first update writes it,
     # sees a fingerprint change and re-scores every file.
@@ -167,7 +198,7 @@ def _docs_mode(run: InitRun) -> str:
     """``llm``, ``deterministic`` (templates) or ``none`` (fast mode)."""
     if run.opts.run_mode == "fast":
         return "none"
-    if not run.effective_index_only and run.provider is not None:
+    if run.keep_written_docs or (not run.effective_index_only and run.provider is not None):
         return "llm"
     return "deterministic"
 
@@ -180,7 +211,11 @@ def _search_scope(run: InitRun) -> dict[str, Any]:
     if not result.generated_pages:
         # Fast mode has no pages for reindex to embed.
         return {"full_text": "unavailable", "semantic": "unavailable", "next_command": None}
-    semantic = semantic_search_status(run.scope_embedder, getattr(result, "embed_failed_pages", 0))
+    semantic = semantic_search_status(
+        run.scope_embedder,
+        getattr(result, "embed_failed_pages", 0),
+        getattr(result, "vector_store", None),
+    )
     return {
         "full_text": "available",
         "semantic": semantic,
@@ -208,9 +243,7 @@ def _stamp_scope(run: InitRun, base_state: dict[str, Any], docs_mode: str) -> No
         base_state,
         {"commit_limit": run.resolved_commit_limit, "max_file_pages": run.max_file_pages},
         run_mode=run_mode,
-        content_provenance={"none": "none", "deterministic": "template", "llm": "model"}[
-            docs_mode
-        ],
+        content_provenance={"none": "none", "deterministic": "template", "llm": "model"}[docs_mode],
         git_tier=git_tier_for_run_mode(run_mode),
         git_commit_cap=run.resolved_commit_limit,
         dropped_files=dropped_files_scope(getattr(result, "traversal_stats", None)),
@@ -254,9 +287,14 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     repo_path = run.repo_path
     result = run.result
     run_mode = run.opts.run_mode
-    head = get_head_commit(repo_path)
+    head = run.indexed_commit
     prior_state = load_state(repo_path)
     base_state = load_state(repo_path)
+    from repowise.core.pipeline.incremental.prune import clear_prune_refusal
+    from repowise.core.pipeline.index_ahead import clear_index_ahead
+
+    clear_prune_refusal(base_state, repo_path)
+    clear_index_ahead(base_state)
     base_state["last_sync_commit"] = head
     docs_mode = _docs_mode(run)
     base_state.update(docs_mode_state_fields(docs_mode))
@@ -269,21 +307,16 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     record_decision_lanes(
         base_state, repo_path, ran_with_model=decision_llm_client(run) is not None
     )
-    keep_prior_documentation(base_state, prior_state, run_mode)
+    # The ledger has to read "ran" from the first status page: init's
+    # extraction is the only one this index has had (#6031).
+    mining_state.record_extraction_report(
+        base_state, getattr(result, "decision_report", None), head
+    )
+    keep_prior_documentation(base_state, prior_state, run_mode, kept=run.keep_written_docs)
     base_state["include_submodules"] = run.opts.include_submodules
-    from repowise.core.pipeline.incremental.feature import incremental_graph_enabled
+    from repowise.core.pipeline.incremental.feature import stamp_graph_update
 
-    graph_cache_enabled = incremental_graph_enabled()
-    base_state["graph_update"] = {
-        "enabled": graph_cache_enabled,
-        "mode": "full",
-        "reason": (
-            "initial full graph build; incremental cache primed"
-            if graph_cache_enabled
-            else "feature disabled"
-        ),
-        "files": [],
-    }
+    stamp_graph_update(base_state)
     if run.phase_timings:
         base_state["phase_timings"] = run.phase_timings
     # Never inherit the previous run's degradation report.
@@ -310,11 +343,17 @@ def _save_index_only_state(run: InitRun, base_state: dict[str, Any]) -> None:
         exclude_patterns=run.exclude_patterns if run.exclude_patterns else None,
         commit_limit=run.resolved_commit_limit if run.opts.commit_limit is not None else None,
         embedder=embedder,
-        embedding_model=resolve_embedding_model(embedder) if embedder else None,
+        embedding_model=resolve_embedding_model(embedder, repo_path=repo_path)
+        if embedder
+        else None,
     )
     # After the config writes, so the first update doesn't false-positive.
+    prior_state = load_state(repo_path)
     stamp_fresh_index(base_state, repo_path, run.result)
-    save_state(repo_path, base_state, full_index=True)
+    if run.keep_written_docs:
+        save_kept_documentation_state(repo_path, base_state, prior_state)
+    else:
+        save_state(repo_path, base_state, full_index=True)
 
 
 def write_run_state(run: InitRun) -> None:
@@ -329,6 +368,7 @@ def write_run_state(run: InitRun) -> None:
     if not run.effective_index_only and run.provider:
         opts = run.opts
         save_full_state_and_config(
+            indexed_commit=run.indexed_commit,
             repo_path=run.repo_path,
             result=run.result,
             provider=run.provider,
@@ -344,6 +384,13 @@ def write_run_state(run: InitRun) -> None:
             save_key=opts.save_key,
         )
         _stamp_test_run(run)
+    from repowise.core.ingestion.content_baseline import drop_baseline, save_baseline
+
+    if run.content_snapshot is None:
+        drop_baseline(run.repo_path)
+    elif not run.keep_written_docs:
+        # Kept pages describe the older files, so an update still diffs against those.
+        save_baseline(run.repo_path, run.content_snapshot)
 
 
 def _stamp_test_run(run: InitRun) -> None:
@@ -370,10 +417,9 @@ def _record_init_outcome(run: InitRun) -> None:
             top_language = max(lang_dist.items(), key=lambda kv: kv[1])[0]
 
         pages = getattr(result, "generated_pages", None) or []
-        if not run.effective_index_only and run.provider is not None:
-            docs_mode = "llm"
-        else:
-            docs_mode = "deterministic" if pages else "none"
+        docs_mode = _docs_mode(run)
+        if docs_mode == "deterministic" and not pages:
+            docs_mode = "none"
         buckets = {
             "file_count": getattr(result, "file_count", 0) or 0,
             "symbol_count": getattr(result, "symbol_count", 0) or 0,
@@ -408,6 +454,8 @@ def _write_editor_files(run: InitRun, steps: Any) -> list[Path]:
     # Before the editor files, which quote Fix first from these views.
     with steps.step("views"):
         refresh_read_snapshots(repo_path)
+    # No step row of its own: a repo without contracts would show one for nothing.
+    refresh_repo_contracts(repo_path, tree_of_result(run.result))
     if not editor_setup:
         return write_editor_project_files(
             console, repo_path, options=run.editor_options, no_editor_setup=True
@@ -425,6 +473,76 @@ def _write_editor_files(run: InitRun, steps: Any) -> list[Path]:
     return files_written
 
 
+def first_look_provider(run: InitRun) -> Any:
+    """The provider the repo report is written with; ``None`` on a run meant
+    to cost nothing (keyless, ``--no-prose``, a declined cost) or a dry run, even
+    when a key sits in the environment."""
+    opts = run.opts
+    if opts.dry_run or opts.index_only or run.no_provider or run.effective_index_only:
+        return None
+    return run.provider
+
+
+def _write_first_look(run: InitRun, steps: Any) -> Any:
+    """Write the repo report from the finished index; ``None`` when off or failed.
+
+    Written once: a later init keeps the stamped report (``--since-last`` shows
+    progress against it). A failure is logged and never fails init.
+    """
+    try:
+        from repowise.core.report.first_look.config import first_look_settings
+
+        settings = first_look_settings(run.repo_path)
+        if not settings.enabled:
+            return None
+        with steps.step("first_look"):
+            return run_async(_first_look(run, settings))
+    except Exception:
+        logger.warning("first_look_report_failed", repo=str(run.repo_path), exc_info=True)
+        return None
+
+
+async def _first_look(run: InitRun, settings: Any) -> Any:
+    from repowise.cli.commands.serve_cmd._lock import live_web_url
+    from repowise.cli.helpers import repo_index_session
+    from repowise.cli.ui.finish_panel import FirstLook
+    from repowise.core.report.first_look.context import repository_scope
+    from repowise.core.report.first_look.marks import item_statuses
+    from repowise.core.report.first_look.store import read_report_file
+    from repowise.core.report.first_look.write import rendered_path, write_files, write_first_look
+
+    root = run.repo_path
+    async with repo_index_session(root) as opened:
+        if opened is None:
+            return None
+        session, repo_id = opened
+        web = live_web_url(root)
+        report = read_report_file(root, await repository_scope(session, repo_id, root))
+        if report is not None and not rendered_path(root, ".html").exists():
+            await write_files(session, repo_id, root, report, app_url=web)
+        provider = first_look_provider(run)
+        if report is None and provider is not None and run.cost_tracker is not None:
+            provider._cost_tracker = run.cost_tracker
+        report = report or await write_first_look(
+            session, repo_id, root, provider=provider, settings=settings, app_url=web
+        )
+        statuses = await item_statuses(session, repo_id, report.items())
+    if provider is not None and run.cost_tracker is not None:
+        await run.cost_tracker.flush()
+    where = (
+        f"{web}/repos/{repo_id}/report"
+        if web
+        else rendered_path(root, ".html").relative_to(root).as_posix()
+    )
+    return FirstLook(
+        where,
+        report.stamp.generator,
+        report.stamp.cost,
+        agent=_is_noninteractive_stream(),
+        open_items=sum(s.status == "open" for s in statuses.values()),
+    )
+
+
 def _keep_out_of_git(run: InitRun) -> None:
     """The plan screen's exclude offer, over the machine-specific files now on disk."""
     if not run.git_exclude:
@@ -436,8 +554,25 @@ def _keep_out_of_git(run: InitRun) -> None:
         console.print(f"  [dim]Kept out of git (.git/info/exclude): {', '.join(added)}[/dim]")
 
 
+def _record_setup_answer(repo_path: Path) -> None:
+    """Store the first setup answer in ``.repowise/setup.json``. Best-effort.
+
+    An agent's first MCP call marks that answer called and offering
+    (``setup_state.record_agent_call``) with no index read, so its next
+    session is offered the pass even when the first one ended at once. With
+    no answer stored there is nothing to mark until a full read runs.
+    """
+    from repowise.cli.commands.next_cmd import load_view
+
+    load_view(repo_path)
+
+
 def complete_setup(run: InitRun) -> None:
-    """State, read views and editor files, hook offers, then the completion panel."""
+    """State, read views, editor files and the sync hook, then the completion panel.
+
+    The rewrite hook comes after the panel, so its question never stands
+    between a finished run and its result.
+    """
     opts = run.opts
     repo_path = run.repo_path
     # The prompts below cannot run under a live display, so it closes first.
@@ -445,10 +580,13 @@ def complete_setup(run: InitRun) -> None:
         with steps.step("state"):
             write_run_state(run)
         files_written = _write_editor_files(run, steps)
+        first_look = _write_first_look(run, steps)
     _keep_out_of_git(run)
     _record_init_outcome(run)
+    _record_setup_answer(repo_path)
 
-    offer_hook_install(
+    run.files_written += files_written
+    run.files_written += offer_hook_install(
         console,
         [repo_path],
         flag=opts.hook,
@@ -456,7 +594,41 @@ def complete_setup(run: InitRun) -> None:
         no_editor_setup=not opts.editor_setup,
     )
 
-    offer_distill_rewrite_hook(
+    # After registration and the sync hook, so the panel reflects what setup did.
+    from repowise.cli.editor_setup import detect_editor_setup_outcome
+
+    run.setup_outcome = setup_outcome = detect_editor_setup_outcome(
+        repo_path,
+        interactive=(stdin_is_console() and not opts.yes),
+        first_index=run.first_index,
+        no_editor_setup=not opts.editor_setup,
+        configs_before=run.agent_configs_before,
+        claude_repointed=run.mcp_repointed,
+    )
+    completion = show_completion(
+        repo_path=repo_path,
+        result=run.result,
+        start=run.start,
+        effective_index_only=run.effective_index_only,
+        kept_docs=run.keep_written_docs,
+        run_mode=opts.run_mode,
+        provider=run.provider,
+        setup=setup_outcome,
+        files_written=files_written,
+        verbose=opts.verbose,
+        owl=_finish_owl(run),
+        first_look=first_look,
+    )
+    run.next_steps = completion.steps
+    run.stood_out = completion.stood_out
+    run.first_prompt = completion.first_prompt or None
+    run.onboarding = completion.onboarding
+    run.first_look = first_look
+    from repowise.cli.providers.vector_store import warn_truncated_embed_pages
+
+    warn_truncated_embed_pages()
+
+    run.files_written += offer_distill_rewrite_hook(
         console,
         [repo_path],
         opts.distill_hook,
@@ -464,33 +636,6 @@ def complete_setup(run: InitRun) -> None:
         no_editor_setup=not opts.editor_setup,
     )
     warn_unresolved_hooks(console, [repo_path], no_editor_setup=not opts.editor_setup)
-
-    # Last, so the panel reflects what setup did. `interactive` mirrors the
-    # offers' gate: when they were skipped the panel names their hooks.
-    from repowise.cli.editor_setup import detect_editor_setup_outcome
-
-    run.files_written = files_written
-    run.setup_outcome = setup_outcome = detect_editor_setup_outcome(
-        repo_path,
-        interactive=(sys.stdin.isatty() and not opts.yes),
-        first_index=run.first_index,
-        no_editor_setup=not opts.editor_setup,
-    )
-    completion = show_completion(
-        repo_path=repo_path,
-        result=run.result,
-        start=run.start,
-        effective_index_only=run.effective_index_only,
-        run_mode=opts.run_mode,
-        provider=run.provider,
-        setup=setup_outcome,
-        files_written=files_written,
-        verbose=opts.verbose,
-        owl=_finish_owl(run),
-    )
-    run.next_steps = completion.steps
-    run.stood_out = completion.stood_out
-    run.model_upgrade = completion.model_upgrade
 
 
 def _gaps(run: InitRun) -> list[str]:
@@ -505,6 +650,7 @@ def _gaps(run: InitRun) -> list[str]:
         embed_error=embed_failure_message(
             run.scope_embedder, getattr(result, "embed_failed_pages", 0)
         ),
+        from_code=run.effective_index_only,
     )
 
 

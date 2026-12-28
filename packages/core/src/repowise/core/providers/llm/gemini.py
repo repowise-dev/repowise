@@ -52,11 +52,23 @@ logging.getLogger("google_genai._api_client").setLevel(logging.ERROR)
 log = structlog.get_logger(__name__)
 
 _DEFAULT_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
-_GEMINI_THINKING_MODES: tuple[ReasoningMode, ...] = (
-    "minimal",
-    "low",
-    "medium",
-    "high",
+# models.list says only whether a model thinks, not which levels it takes. These
+# come from the "Levels Supported" table at ai.google.dev/gemini-api/docs/thinking;
+# the first matching prefix wins, and an unlisted model gets the levels common to
+# nearly all of them.
+_GEMINI_DEFAULT_LEVELS: tuple[ReasoningMode, ...] = ("low", "medium", "high")
+_GEMINI_ALL_LEVELS: tuple[ReasoningMode, ...] = ("minimal", *_GEMINI_DEFAULT_LEVELS)
+_GEMINI_LEVELS_BY_PREFIX: tuple[tuple[str, tuple[ReasoningMode, ...]], ...] = (
+    # 2.5 models think but answer 400 "Thinking level is not supported".
+    ("gemini-2.5", ()),
+    ("gemini-3-pro-preview", ("low", "high")),
+    ("gemini-3-flash-preview", _GEMINI_ALL_LEVELS),
+    ("gemini-3.1-flash-lite-image", ("minimal", "high")),
+    ("gemini-3.1-flash-lite", _GEMINI_ALL_LEVELS),
+    ("gemini-3.5-flash-lite", _GEMINI_ALL_LEVELS),
+    ("gemini-3.6-flash", _GEMINI_ALL_LEVELS),
+    ("gemini-helium", _GEMINI_ALL_LEVELS),
+    ("gemini-nano-banana", ("minimal", "medium", "high")),
 )
 _GEMINI_THINKING_MODELS_BY_BASE: dict[str, set[str]] = {}
 
@@ -79,6 +91,14 @@ def _gemini_retry_delay(exc_str: str) -> float | None:
     return None
 
 
+def _gemini_thinking_levels(model: str) -> tuple[ReasoningMode, ...]:
+    """The thinking levels *model* takes, given that it thinks."""
+    return next(
+        (levels for prefix, levels in _GEMINI_LEVELS_BY_PREFIX if model.startswith(prefix)),
+        _GEMINI_DEFAULT_LEVELS,
+    )
+
+
 def _gemini_cache_key(base_url: str | None) -> str:
     return (base_url or _DEFAULT_MODELS_URL).rstrip("/")
 
@@ -89,7 +109,7 @@ def _gemini_supported_reasoning_modes(
     base_url: str | None,
 ) -> tuple[ReasoningMode, ...]:
     if model in _GEMINI_THINKING_MODELS_BY_BASE.get(_gemini_cache_key(base_url), set()):
-        return _GEMINI_THINKING_MODES
+        return _gemini_thinking_levels(model)
     return ()
 
 
@@ -106,7 +126,8 @@ def _resolve_gemini_reasoning_mode(
         _gemini_supported_reasoning_modes(model, base_url=base_url),
         detail=(
             "Gemini reasoning options are exposed only for models whose "
-            "models.list entry advertises thinking support."
+            "models.list entry advertises thinking support, at the levels "
+            "Google documents for the model."
         ),
     )
 
@@ -196,7 +217,7 @@ def _gemini_model_option(raw: dict[str, Any], fallback_model: str) -> ProviderMo
     return ProviderModelOption(
         model=model_id,
         label=display_name if isinstance(display_name, str) else model_id,
-        reasoning_modes=("auto", *_GEMINI_THINKING_MODES) if has_thinking else ("auto",),
+        reasoning_modes=("auto", *(_gemini_thinking_levels(model_id) if has_thinking else ())),
         recommended=model_id == fallback_model,
         source="api",
         notes=(
@@ -211,7 +232,7 @@ def _gemini_error(exc: Exception) -> ProviderError:
     """Classify a google-genai failure; quota errors become ``RateLimitError``.
 
     The SDK does not type its 429s consistently, so the status attribute and
-    the message text are both consulted.
+    the message text are both consulted. Other failures keep the SDK status.
     """
     exc_str = str(exc)
     status_code = getattr(exc, "status_code", None) or getattr(exc, "code", None)
@@ -222,7 +243,11 @@ def _gemini_error(exc: Exception) -> ProviderError:
             status_code=429,
             retry_after=_gemini_retry_delay(exc_str),
         )
-    return ProviderError("gemini", f"{type(exc).__name__}: {exc_str}")
+    return ProviderError(
+        "gemini",
+        f"{type(exc).__name__}: {exc_str}",
+        status_code=status_code if isinstance(status_code, int) else None,
+    )
 
 
 class GeminiProvider(BaseProvider):
@@ -373,16 +398,19 @@ class GeminiProvider(BaseProvider):
             stop_reason, provider_stop_reason = normalize_stop_reason(
                 getattr(candidate, "finish_reason", None)
             )
+            thoughts_token_count = _thought_token_count(usage)
             return GeneratedResponse(
                 content=response.text or "",
                 input_tokens=getattr(usage, "prompt_token_count", 0) or 0,
-                output_tokens=getattr(usage, "candidates_token_count", 0) or 0,
+                output_tokens=(getattr(usage, "candidates_token_count", 0) or 0)
+                + thoughts_token_count,
                 cached_tokens=getattr(usage, "cached_content_token_count", 0) or 0,
                 stop_reason=stop_reason,
                 provider_stop_reason=provider_stop_reason,
                 usage={
                     "prompt_token_count": getattr(usage, "prompt_token_count", 0) or 0,
                     "candidates_token_count": getattr(usage, "candidates_token_count", 0) or 0,
+                    "thoughts_token_count": thoughts_token_count,
                     "total_token_count": getattr(usage, "total_token_count", 0) or 0,
                 }
                 if usage
@@ -570,6 +598,12 @@ class GeminiProvider(BaseProvider):
             )
 
 
+def _thought_token_count(metadata: Any) -> int:
+    """Return a valid Gemini thinking-token count, or zero when it is malformed."""
+    value = getattr(metadata, "thoughts_token_count", None)
+    return value if type(value) is int and value >= 0 else 0
+
+
 class _UsageTotal:
     """Token counts summed over the internal tool loop's calls."""
 
@@ -583,7 +617,7 @@ class _UsageTotal:
         output = getattr(metadata, "candidates_token_count", None)
         if isinstance(prompt, int):
             self.input_tokens += prompt
-            self.output_tokens += output if isinstance(output, int) else 0
+            self.output_tokens += (output if isinstance(output, int) else 0) + _thought_token_count(metadata)
             self.reported = True
 
 
