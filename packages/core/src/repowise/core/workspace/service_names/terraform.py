@@ -94,7 +94,7 @@ def _fields(tokens: list[str]) -> Iterator[tuple[str, list[str]]]:
             if end < 0:
                 return
             i = end + 1
-        elif i + 1 < len(tokens) and tokens[i + 1] == "=":
+        elif i + 1 < len(tokens) and tokens[i + 1] in {"=", ":"}:
             key = _literal(tokens[i]) if tokens[i].startswith('"') else tokens[i]
             start = i + 2
             i = _expression_end(tokens, start)
