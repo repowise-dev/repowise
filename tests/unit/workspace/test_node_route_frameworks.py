@@ -364,6 +364,22 @@ class TestHapi:
         )
         assert set(_providers(root)) == {"http::GET::/api/orders", "http::POST::/api/orders"}
 
+    def test_shorthand_and_method_handlers(self, tmp_path: Path) -> None:
+        root = _write(tmp_path, {"server.js": (
+            "const server = require('@hapi/hapi').server();\n"
+            "const path = '/carts';\n"
+            "server.route({ method: 'GET', path: '/users', handler });\n"
+            "server.route({ method: 'POST', path, handler });\n"
+            "server.route({\n  method: 'PUT',\n  path: '/users',\n"
+            "  async handler(request, h) { return h.response({ ok }); },\n});\n"
+            "http.request({ method: 'GET', path: '/upstream' }, handler);\n"
+        )})
+        assert set(_providers(root)) == {
+            "http::GET::/users",
+            "http::POST::/carts",
+            "http::PUT::/users",
+        }
+
     def test_optional_param(self, tmp_path: Path) -> None:
         root = _write(tmp_path, {"server.js": (
             "const server = require('@hapi/hapi').server();\n"
