@@ -630,9 +630,10 @@ class _ChainFacts:
     def _judge(self, call: Node) -> _CallFacts:
         arguments = _call_arguments(call)
         previous = _previous_link(call)
-        links, literal_links, nested_links, has_literal = (
+        links, literal_links, nested_links, _ = (
             self._known[previous.id] if previous is not None else (0, 0, 0, False)
         )
+        has_literal = False
         for position, child in enumerate(call.named_children):
             literal, nested = self._scan(child)
             has_literal = has_literal or literal
@@ -703,6 +704,19 @@ def _is_builder(top: Node, facts: _ChainFacts) -> bool:
     )
 
 
+def _argument_chain(call: Node, facts: _ChainFacts, code: set[int]) -> list[Node]:
+    """The links of the chain *call* ends in an argument, empty when it sets no literals.
+
+    The chain is judged at each earlier link too: the last one that sets no
+    literals makes its rows *code*.
+    """
+    links = _chain_links(call)
+    plain = next((link for link in links if not facts.of(link).sets_literals), None)
+    if plain is not None:
+        code.update(_rows(plain))
+    return [] if plain == call else links
+
+
 def _chain_rows(top: Node, facts: _ChainFacts, data: set[int], code: set[int]) -> None:
     """Sort the token rows of the builder chain *top* into *data* and *code*.
 
@@ -716,15 +730,10 @@ def _chain_rows(top: Node, facts: _ChainFacts, data: set[int], code: set[int]) -
         kind = node.type
         if "comment" in kind:
             continue
-        if kind in CALL_KINDS:
+        if node.is_named and kind in CALL_KINDS:
             if node.id not in spine:
-                links = _chain_links(node)
-                # A chain is also judged at each earlier link: the last one that
-                # sets no literals makes its rows code.
-                plain = next((link for link in links if not facts.of(link).sets_literals), None)
-                if plain is not None:
-                    code.update(_rows(plain))
-                if plain == node:
+                links = _argument_chain(node, facts, code)
+                if not links:
                     continue
                 spine.update(link.id for link in links)
             if _call_arguments(node) is None:
