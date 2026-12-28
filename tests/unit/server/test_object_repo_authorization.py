@@ -21,9 +21,10 @@ from repowise.core.persistence.models import (
 )
 from repowise.core.persistence.vector_store import InMemoryVectorStore
 from repowise.core.providers.embedding.base import MockEmbedder
+from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from repowise.server import auth
 from repowise.server.auth import Action, Principal
-from repowise.server.routers import mcp, platform, providers
+from repowise.server.routers import mcp, platform, providers, workspace
 
 PAGE_A = "file_page:a.py"
 PAGE_B = "file_page:b.py"
@@ -706,3 +707,88 @@ async def test_server_wide_provider_write_still_asks_about_no_repository(
     method, url, body = BODY_ROUTES[route]
     grant({repos["alpha"]: BOTH})
     assert (await client.request(method, url, json=body)).status_code in (200, 204)
+
+
+# -- routes that change what every repository shares ---------------------------
+
+
+@pytest.fixture
+def shared_routes(app, repos, tmp_path, monkeypatch):
+    """Each route's request, on a workspace with the member ``gamma`` not indexed yet."""
+    config = WorkspaceConfig(repos=[RepoEntry(path="alpha", alias="alpha")])
+    config.repos.append(RepoEntry(path="gamma", alias="gamma"))
+    app.include_router(workspace.router)
+    app.state.workspace_config = config
+    app.state.workspace_root = str(tmp_path)
+    app.state.workspace_path_to_repo_id = {str((tmp_path / "alpha").resolve()): repos["alpha"]}
+    monkeypatch.setattr(providers, "set_api_key", lambda *a, **kw: None)
+    (tmp_path / "beta" / ".git").mkdir()
+    again = {"name": "renamed", "local_path": str(tmp_path / "beta"), "index": False}
+    return {
+        "sync": ("POST", "/api/workspace/sync?repo_alias=none", None, 404),
+        "remove": ("DELETE", "/api/workspace/repos/none", None, 404),
+        "key": ("DELETE", "/api/providers/openai/key", None, 204),
+        "register": ("POST", "/api/repos", again, 201),
+    }
+
+
+@pytest.mark.parametrize("route", ["sync", "remove", "key", "register"])
+async def test_a_shared_change_needs_write_access_to_every_repository(
+    client, session_factory, repos, grant, shared_routes, route
+) -> None:
+    method, url, body, served = shared_routes[route]
+
+    async def send() -> int:
+        return (await client.request(method, url, json=body)).status_code
+
+    alpha, beta = repos["alpha"], repos["beta"]
+    for grants in (
+        {alpha: BOTH, "gamma": BOTH},
+        {alpha: BOTH, beta: frozenset({Action.READ}), "gamma": BOTH},
+        {alpha: BOTH, beta: BOTH},  # the member without an index counts too
+    ):
+        grant(grants)
+        assert await send() == 403
+    async with session_factory() as session:
+        assert (await crud.get_repository(session, beta)).name == "beta"
+
+    grant({alpha: BOTH, beta: BOTH, "gamma": BOTH})
+    assert await send() == served
+    auth.set_authorizer(None)  # AnyCaller is unrestricted under the built-in authorizer
+    assert await send() == served
+
+
+async def test_a_registered_path_is_recognized_in_another_spelling(
+    client, session_factory, repos, grant, tmp_path
+) -> None:
+    async with session_factory() as session:
+        beta = await crud.get_repository(session, repos["beta"])
+        beta.local_path = f"{tmp_path.as_posix()}/./beta"
+        await session.commit()
+    (tmp_path / "beta" / ".git").mkdir()
+    grant({repos["alpha"]: BOTH})
+    body = {"name": "x", "local_path": str(tmp_path / "beta"), "index": False}
+    assert (await client.post("/api/repos", json=body)).status_code == 403
+
+
+async def test_a_member_without_an_index_counts_as_registered(
+    client, session_factory, repos, grant, shared_routes, tmp_path
+) -> None:
+    grant({repos["alpha"]: BOTH, repos["beta"]: BOTH})
+    (tmp_path / "gamma" / ".git").mkdir(parents=True)
+    for index in (False, True):
+        body = {"name": "mine", "local_path": str(tmp_path / "gamma"), "index": index}
+        assert (await client.post("/api/repos", json=body)).status_code == 403
+    assert not (tmp_path / "gamma" / ".repowise").exists()
+
+
+async def test_a_new_path_is_registered_without_access_to_the_others(
+    client, session_factory, repos, grant, tmp_path, monkeypatch
+) -> None:
+    grant({repos["alpha"]: BOTH})
+    (tmp_path / "delta" / ".git").mkdir(parents=True)
+    # A stored row without a path must not stand for the working directory.
+    await _add(session_factory, Repository(name="remote", url="", local_path=""))
+    monkeypatch.chdir(tmp_path / "delta")
+    body = {"name": "delta", "local_path": str(tmp_path / "delta"), "index": False}
+    assert (await client.post("/api/repos", json=body)).status_code == 201

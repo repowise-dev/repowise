@@ -25,7 +25,7 @@ from typing import Any, Literal
 from repowise.core.analysis.health.biomarker_names import canonical_biomarker
 from repowise.core.analysis.health.effort import EFFORT_WEIGHT, effort_bucket
 from repowise.core.analysis.health.fix_first.model import FIX_TIERS
-from repowise.core.analysis.health.models import primary_finding, split_by_origin
+from repowise.core.analysis.health.models import split_by_origin, work_lead
 from repowise.core.analysis.health.queue.eligibility import MIN_WORTH
 from repowise.core.analysis.health.rows import detail_map, field
 from repowise.core.analysis.health.suggestions import suggestion_for
@@ -215,7 +215,7 @@ def _finding_filter(
 
 
 def _lead_finding(fs: list[Any]) -> Any:
-    primary = primary_finding(fs)
+    primary = work_lead(fs)
     if primary is not None:
         return primary
     # Every finding here is advisory, so no cause accuses this file and the

@@ -10,11 +10,10 @@ import networkx as nx
 import pytest
 from sqlalchemy import select
 
-from repowise.core.generation.models import GenerationConfig
+from repowise.core.generation.models import GeneratedPage, GenerationConfig
 from repowise.core.persistence.models import Base, Page, PageVersion
 from repowise.core.pipeline.persist import (
     _sweep_stale_generated_pages,
-    sweep_absent_cycle_pages,
     sweep_absent_symbol_spotlights,
     sweep_deselected_file_keyed_pages,
     sweep_deselected_pages,
@@ -119,7 +118,6 @@ async def test_native_page_pruning_preserves_complete_history(async_session):
     [
         ("retired", "architecture_diagram:old", "retired"),
         ("stale", "module_page:old", "stale_generation"),
-        ("cycle", "scc_page:old", "cycle_absent"),
         ("symbol", "symbol_spotlight:src/demo.py::removed", "symbol_absent"),
         ("deselected", "file_page:tests/test_demo.py", "deselected"),
         ("file_keyed", "api_contract:tests/test_demo.py", "deselected"),
@@ -172,7 +170,6 @@ async def test_each_sweep_preserves_complete_retired_records(async_session, swee
     calls = {
         "retired": lambda: sweep_retired_pages(session, repo.id),
         "stale": lambda: _sweep_stale_generated_pages(session, repo.id, generated),
-        "cycle": lambda: sweep_absent_cycle_pages(session, repo.id, builder),
         "symbol": lambda: sweep_absent_symbol_spotlights(session, repo.id, builder),
         "deselected": lambda: sweep_deselected_pages(
             session, repo.id, [parsed], builder, GenerationConfig()
@@ -295,6 +292,101 @@ async def test_reused_live_identity_does_not_inherit_retired_history(async_sessi
         json.loads((await _archived(session, "module_page:old"))["record_json"])["content"]
         == "Unique original prose"
     )
+
+
+async def _write_again(session, repo_id, page_id, *, batch):
+    """Generate *page_id*, through the one-page writer or the batch one."""
+    from repowise.core.persistence import crud
+
+    page_type, target = page_id.split(":", 1)
+    generated = GeneratedPage(
+        page_id=page_id,
+        page_type=page_type,
+        title="Fresh title",
+        content="Fresh body",
+        source_hash="fresh",
+        model_name="template",
+        provider_name="template",
+        input_tokens=0,
+        output_tokens=0,
+        cached_tokens=0,
+        generation_level=1,
+        target_path=target,
+        created_at=NOW.isoformat(),
+        updated_at=NOW.isoformat(),
+    )
+    if batch:
+        await crud.upsert_pages_from_generated(session, [generated], repo_id)
+    else:
+        await crud.upsert_page_from_generated(session, generated, repo_id)
+    row = await session.execute(
+        select(Page.human_notes, Page.pinned, Page.content).where(
+            Page.repository_id == repo_id, Page.id == page_id
+        )
+    )
+    return tuple(row.one())
+
+
+@pytest.mark.parametrize("batch", [False, True])
+async def test_a_page_that_returns_has_its_note_and_pin(async_session, batch):
+    from repowise.core.persistence import crud
+
+    session = async_session
+    repo = await insert_repo(session)
+    other = await insert_repo(session, name="other", local_path="/tmp/other")
+    page_id = "flow_page:src/mail.py::send"
+    await _add_page(session, repo.id, page_id, notes="See the runbook")
+    await crud.retire_pages(session, repo.id, [page_id], "deselected")
+
+    assert await _write_again(session, repo.id, page_id, batch=batch) == (
+        "See the runbook",
+        True,
+        "Fresh body",
+    )
+    assert await _write_again(session, other.id, page_id, batch=batch) == (None, False, "Fresh body")
+
+
+@pytest.mark.parametrize("batch", [False, True])
+async def test_only_the_newest_retirement_is_read(async_session, batch):
+    """A note the person changed or removed since stays changed or removed."""
+    from repowise.core.persistence import crud
+
+    session = async_session
+    repo = await insert_repo(session)
+    page_id = "symbol_spotlight:src/mail.py::send"
+    await _add_page(session, repo.id, page_id, notes="First")
+    for kept, note in (("First", "Second"), ("Second", None)):
+        await crud.retire_pages(session, repo.id, [page_id], "deselected")
+        assert (await _write_again(session, repo.id, page_id, batch=batch))[0] == kept
+        page = (await session.execute(select(Page).where(Page.id == page_id))).scalar_one()
+        page.human_notes = note
+        page.pinned = note is not None
+        await session.flush()
+        # The page has a row, so writing it again leaves the person's edit alone.
+        assert (await _write_again(session, repo.id, page_id, batch=batch))[0] == note
+
+    await crud.retire_pages(session, repo.id, [page_id], "deselected")
+    assert await _write_again(session, repo.id, page_id, batch=batch) == (None, False, "Fresh body")
+
+
+async def test_a_note_that_went_to_a_successor_stays_there(async_session):
+    from repowise.core.persistence import crud
+
+    session = async_session
+    repo = await insert_repo(session)
+    await _add_page(session, repo.id, "module_page:old", notes="Keep this insight")
+    await _add_page(session, repo.id, "module_page:new", notes=None)
+    await crud.retire_pages(
+        session, repo.id, ["module_page:old"], "superseded", {"module_page:old": "module_page:new"}
+    )
+
+    returned = await _write_again(session, repo.id, "module_page:old", batch=True)
+
+    assert returned == (None, True, "Fresh body")
+    successor = await session.execute(
+        select(Page.human_notes).where(Page.id == "module_page:new")
+    )
+    assert "Keep this insight" in successor.scalar_one()
 
 
 async def test_caller_rollback_keeps_live_data_and_removes_retirement(session_factory):

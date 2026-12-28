@@ -3,6 +3,7 @@ export * from "./decision-review-lanes";
 export * from "./decision-agent-prompts";
 export * from "./decision-digest";
 export * from "./decision-review-drawer";
+export * from "./decision-record-verbs";
 export * from "./decision-confirm";
 export * from "./decision-origin";
 export * from "./decision-capture-settings";

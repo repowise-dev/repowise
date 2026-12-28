@@ -16,6 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from repowise.core.workspace.contract_places import rows_by_function
 from repowise.core.workspace.package_reach import package_link_reaches
 
 _log = logging.getLogger("repowise.mcp.enrichment")
@@ -163,11 +164,13 @@ class CrossRepoEnricher:
     @classmethod
     def for_workspace(cls, ws_root: Path) -> CrossRepoEnricher:
         """The enricher over every artifact a workspace update wrote under *ws_root*."""
-        from repowise.core.workspace.breaking_change import BREAKING_CHANGES_FILENAME
-        from repowise.core.workspace.config import WORKSPACE_DATA_DIR
-        from repowise.core.workspace.conformance import CONFORMANCE_FILENAME
-        from repowise.core.workspace.contracts import CONTRACTS_FILENAME
-        from repowise.core.workspace.system_graph import SYSTEM_GRAPH_FILENAME
+        from repowise.core.workspace.config import (
+            BREAKING_CHANGES_FILENAME,
+            CONFORMANCE_FILENAME,
+            CONTRACTS_FILENAME,
+            SYSTEM_GRAPH_FILENAME,
+            WORKSPACE_DATA_DIR,
+        )
 
         data_dir = Path(ws_root) / WORKSPACE_DATA_DIR
         return cls(
@@ -425,9 +428,9 @@ class CrossRepoEnricher:
             )
 
         for contract in self._contracts:
-            symbol_id = contract.get("symbol_id")
-            if symbol_id:
-                self._contract_symbol_index[symbol_id].append(contract)
+            for row in rows_by_function(contract):
+                if row.get("symbol_id"):
+                    self._contract_symbol_index[row["symbol_id"]].append(row)
             key = (
                 contract.get("repo"),
                 contract.get("file_path"),

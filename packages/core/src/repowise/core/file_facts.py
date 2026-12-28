@@ -10,6 +10,7 @@ load or save error means a cold run.
 
 from __future__ import annotations
 
+import hashlib
 import sys
 from collections.abc import Callable, Hashable
 from pathlib import Path
@@ -35,6 +36,12 @@ def fact_fingerprint(*sources: str) -> str | None:
         return f"{sys.version}|{code_digest(*sources)}"
     except OSError:
         return None
+
+
+def text_digest(text: str | bytes) -> bytes:
+    """A file's text as part of a key. The stored keys hold these bytes."""
+    raw = text.encode("utf-8", "surrogatepass") if isinstance(text, str) else text
+    return hashlib.sha1(raw, usedforsecurity=False).digest()
 
 
 class FileFacts(Generic[T]):
@@ -74,12 +81,23 @@ class FileFacts(Generic[T]):
         self._fresh[key] = value
         return value
 
-    def save(self) -> None:
-        """Write the facts used this run, unless they are the ones already stored."""
-        if self._path is None or self._fresh == self._stored:
+    def save(self, *, spare: int = 0) -> None:
+        """Write the facts used this run, unless they are the ones already stored.
+
+        With *spare*, for a cache whose callers each use a part of it: only when
+        this run found new facts, and beside them the stored ones it did not
+        use, unless those are more than *spare*.
+        """
+        entries = self._fresh
+        if spare:
+            if entries.keys() <= self._stored.keys():
+                return
+            if len(self._stored.keys() - entries.keys()) <= spare:
+                entries = {**self._stored, **entries}
+        if self._path is None or entries == self._stored:
             return
         try:
-            payload = {"fingerprint": self._fingerprint, "entries": self._fresh}
+            payload = {"fingerprint": self._fingerprint, "entries": entries}
             dump_sealed_pickle(self._path, payload, domain=self._filename)
         except Exception as exc:
             log.debug("file_facts_save_failed", file=self._filename, error=str(exc))

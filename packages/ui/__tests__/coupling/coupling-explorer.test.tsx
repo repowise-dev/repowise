@@ -186,7 +186,7 @@ describe("CouplingExplorer pair selection", () => {
     fireEvent.click(inTable().getByText("↔ c.py").closest("tr")!);
     const panel = screen.getByRole("dialog");
     // The claim, the labelled AI action, and a route onward to each file.
-    expect(within(panel).getByRole("button", { name: /ai decouple prompt/i })).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: /^copy prompt$/i })).toBeInTheDocument();
     const links = within(panel).getAllByRole("link", { name: /open file page/i });
     expect(links).toHaveLength(2);
     expect(links[0]).toHaveAttribute("href", "/repos/r/files/core/a.py");

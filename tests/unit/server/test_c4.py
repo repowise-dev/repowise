@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from repowise.core.persistence import (
     bulk_upsert_external_systems,
     link_graph_nodes_to_external_systems,
 )
+from repowise.core.persistence.models import KnowledgeGraphProjectMeta
 from tests.unit._build_units import store_units_at
 
 
@@ -328,12 +330,19 @@ async def test_zoom_map_endpoint_returns_json_and_restores_the_collector(
     import gc
 
     repo_id = await _seed_two_containers(client, app)
+    async with app.state.session_factory() as session:
+        entries = json.dumps(["packages/core/parser.py"])
+        session.add(KnowledgeGraphProjectMeta(repository_id=repo_id, entry_points_json=entries))
+        await session.commit()
     assert gc.isenabled()
     resp = await client.get(f"/api/graph/{repo_id}/zoom-map")
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "application/json"
     body = resp.json()
-    assert body["root_id"] and isinstance(body["nodes"], list)
+    root = next(n for n in body["nodes"] if n["id"] == body["root_id"])
+    assert root["entry_files"] == [
+        {"path": "packages/core/parser.py", "walkthrough_page_id": None}
+    ]
     assert gc.isenabled()
 
 

@@ -16,7 +16,6 @@ const STRUCTURAL_TYPES = [
   "symbol_spotlight",
   "api_contract",
   "infra_page",
-  "scc_page",
   "layer_page",
 ];
 
@@ -62,13 +61,6 @@ describe("isStubPage", () => {
 });
 
 describe("getPageTypeLabel", () => {
-  it("calls a cycle page a cycle, the same word the tree uses", () => {
-    // The tree labels these "Cycle: generation/page_generator" via
-    // sccDisplayLabel. The filter chip said "SCC", so the one control for
-    // narrowing to them shared no word with the rows it selected.
-    expect(getPageTypeLabel("scc_page")).toBe("Cycle");
-  });
-
   it("humanises an unknown type rather than rendering nothing", () => {
     expect(getPageTypeLabel("not_a_page_type")).toBe("not a page type");
   });

@@ -43,6 +43,8 @@ def resolve_import_targets(
 
         return tuple(resolve_python_import_all(imp, path, ctx))
     if isinstance(imp, GlobImport):
+        if imp.computed:
+            return ()  # Names no one file; the ``template_paths`` pass draws its edges.
         # Vite ``import.meta.glob``: one edge per file the patterns match.
         from ..resolvers.typescript import resolve_ts_js_glob
 

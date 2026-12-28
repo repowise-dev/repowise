@@ -51,7 +51,9 @@ const coverage: Sign = (m) => {
 
 const churn: Sign = (_m, s) => {
   if (s?.commit_count_90d == null) return null;
-  const often = s.commit_count_90d >= 10;
+  // The Hotspots list's own rule, so the two never disagree about one file.
+  // The commit count answers only for an older server that does not send it.
+  const often = s.is_hotspot ?? s.commit_count_90d >= 10;
   return { label: "Changes often", value: often ? "yes" : "no", tone: often ? "warn" : "good" };
 };
 
@@ -61,7 +63,7 @@ const bugFixes: Sign = (_m, s) => {
   if (n === 0) return { label: "Bug fixes", value: "none", tone: "good" };
   return n >= 3
     ? { label: "Bug fixes", value: "frequent", tone: "bad" }
-    : { label: "Bug fixes", value: "a few", tone: "warn" };
+    : { label: "Bug fixes", value: String(n), tone: "warn" };
 };
 
 /** Code facts only where health measures the code; an unanalysed file keeps

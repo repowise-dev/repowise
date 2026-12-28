@@ -20,6 +20,9 @@ class RunViewNode(BaseModel):
     kind: Literal[
         "app", "worker", "job", "client", "gateway", "topic", "store", "outside", "unplaced"
     ]
+    #: One of ``repowise.core.workspace.part_kinds.PART_KINDS``, the words of a
+    #: system-graph node's ``kind``: what a store holds, or what a program is.
+    part_kind: str = "service"
     name: str
     #: The repository its code is in; None for topics, stores, outside systems and
     #: images that were not placed.
@@ -33,6 +36,9 @@ class RunViewNode(BaseModel):
     basis: Literal["deploy_file", "runnable_code", "contract", "config"]
     detail: dict[str, Any]
     libraries: list[str]
+    #: What its service provides, by contract type, each contract once. Empty when
+    #: it provides nothing, or when several programs run the service.
+    provides: dict[str, int] = {}
     evidence: list[RunViewEvidence]
     evidence_total: int
     #: Rows over the cap by repo. Absent when every row is in ``evidence``.
@@ -53,6 +59,8 @@ class RunViewEdge(BaseModel):
     basis: Literal["contract", "config"]
     #: Distinct contracts behind it; 0 when only configuration names the other end.
     count: int
+    #: Those contracts are gRPC services as a whole, not methods of one.
+    whole_services: bool = False
     level: Literal["guess", "unmeasured", "proven"] | None
     repos: list[str]
     evidence: list[RunViewEvidence]
@@ -63,7 +71,11 @@ class RunViewEdge(BaseModel):
 
 
 class RunViewServicesFirst(BaseModel):
+    #: The view to open first.
     show: bool
+    #: Two parts of the code are connected, so there is something to see. True whenever
+    #: ``show`` is; absent on a view stored before it was worked out.
+    offer: bool = False
     why: str
     running: int
     connections: int

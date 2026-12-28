@@ -135,7 +135,7 @@ export function FilePathPicker({ selected, onAdd, onRemove, onSearch }: FilePath
           onFocus={() => suggestions.length > 0 && setOpenList(true)}
           placeholder={
             selected.length === 0
-              ? "src/auth/login.py — type to search, paste a list, Enter to add"
+              ? "src/auth/login.py: type to search, paste a list, Enter to add"
               : "Add another…"
           }
           aria-label="Changed file paths"

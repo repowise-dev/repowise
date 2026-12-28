@@ -18,6 +18,7 @@ from repowise.core.persistence.models import (
     GitFunctionBlame,
     GraphMetric,
     GraphNode,
+    GraphNodeMembership,
     HealthFileMetric,
     WikiSymbol,
 )
@@ -238,6 +239,13 @@ async def test_route_serves_records_from_the_database(client: AsyncClient, app) 
                     repository_id=repo["id"], node_id=path, in_degree=in_degree, pagerank=0.1
                 )
             )
+        session.add_all(
+            GraphNodeMembership(
+                repository_id=repo["id"], node_id=path, node_type="file", scc_id=scc, scc_size=2
+            )
+            for scc, loop in enumerate((("api/a.py", "core/b.py"), ("pkg/c.py", "pkg/sub/d.py")))
+            for path in loop
+        )
         await session.commit()
         await upsert_git_commits_bulk(
             session, repo["id"], [_commit("a1", 1000, 5), _commit("b1", 1000 + _DAY, 7, files=3)]
@@ -245,6 +253,7 @@ async def test_route_serves_records_from_the_database(client: AsyncClient, app) 
 
     async with get_session(app.state.session_factory) as session:
         body = await stats_highlights(repo["id"], session)
+    assert body["records"]["largest_cycle"] == {"files": 2, "cycle_count": 2, "between_folders": 1}
     assert body["records"]["most_central_file"]["path"] == "src/latest/api.py"
     assert body["records"]["biggest_commit"]["sha"] == "b1"
     assert body["scale"]["file_count"] == 2

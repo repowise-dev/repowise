@@ -55,3 +55,19 @@ def test_stale_governance_fix_first_fact_claims_only_that_files_changed():
     assert fact is not None
     assert "out of date" not in fact
     assert "predates changes" in fact
+
+
+def test_prior_defect_suggestion_holds_for_a_file_with_one_fix():
+    # The marker fires on a single fix, and every finding shares this text.
+    text = suggestion_for("prior_defect").lower()
+    assert "repeatedly" not in text
+    assert "keep breaking" not in text
+    assert "regression test" in text
+
+
+def test_ownership_suggestion_holds_where_one_person_has_most_commits():
+    # The marker also fires on three minor contributors beside a majority owner,
+    # so naming an owner is advice only for a file that has none.
+    text = suggestion_for("ownership_risk")
+    assert "assign a clear owner" not in text.lower()
+    assert "If nobody is responsible" in text

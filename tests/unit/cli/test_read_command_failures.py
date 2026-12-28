@@ -101,7 +101,7 @@ def _stored_index(monkeypatch, languages: dict[str, str]) -> None:
     from repowise.core.persistence import crud
 
     @contextlib.asynccontextmanager
-    async def session(_root):
+    async def session(_root, **_kw):
         yield object(), "repo-id"
 
     async def no_metrics(*_a, **_k):

@@ -20,8 +20,8 @@ class _FileMembers(NamedTuple):
 
 
 class TypeMembers:
-    """The members of each type, found by name: a nested type's have no
-    ``has_method`` edge, as its id holds the name of the type around it."""
+    """The members of each type, found by name: only a method has a
+    ``has_method`` edge, not a field or a property."""
 
     def __init__(self, ctx: DeadCodeAnalyzer) -> None:
         self._ctx = ctx

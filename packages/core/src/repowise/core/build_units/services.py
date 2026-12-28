@@ -169,6 +169,22 @@ def services_of_index(index: BuildUnitIndex, files: Iterable[str]) -> RepoServic
     return services_from_units(index.units.values(), owned, files)
 
 
+def services_of_build(graph_builder: Any) -> RepoServices:
+    """The services :func:`load_repo_services` reads once *graph_builder*'s index is stored."""
+    from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
+
+    units = getattr(graph_builder, "build_units", None)
+    if units is None:
+        return NO_SERVICES
+    files = (
+        node
+        for node, data in graph_builder.graph().nodes(data=True)
+        if data.get("node_type") == "file"
+        and data.get("language", "unknown") not in IMPORT_TARGET_LANGUAGES
+    )
+    return services_of_index(units, files)
+
+
 def shared_root_units(units: Iterable[BuildUnit]) -> set[str]:
     """Ids of the package units that share their root with another."""
     by_root: dict[str, list[str]] = {}
@@ -217,16 +233,16 @@ def dockerfile_folders(files: Iterable[str]) -> set[str]:
         and (folder := posixpath.dirname(path))
         and _serves(folder)
     }
-    if not folders:
-        return set()
-    return {
-        "/".join(parts[:depth])
-        for path in paths
-        if path_language(path) in _CODE_LANGUAGES and _ships(path)
-        for parts in (path.split("/"),)
-        for depth in range(1, len(parts))
-        if "/".join(parts[:depth]) in folders
-    }
+    found: set[str] = set()
+    for path in paths:
+        if len(found) == len(folders):
+            break
+        parts = path.split("/")
+        around = {"/".join(parts[:depth]) for depth in range(1, len(parts))} & folders
+        # One file is enough for a folder, and whether it ships is the slow question.
+        if around - found and path_language(path) in _CODE_LANGUAGES and _ships(path):
+            found |= around
+    return found
 
 
 def _inside(folder: str, roots: set[str]) -> bool:
@@ -297,7 +313,22 @@ async def load_libraries(
 ) -> dict[str, tuple[str, ...]]:
     """The other services whose code each service ships, by path (``""`` for the repo itself).
 
-    What a package depends on inside the repo, and what that depends on. An npm
+    What a package depends on inside the repo, and what that depends on
+    (:func:`load_package_dependencies`).
+    """
+    deps: dict[str, set[str]] = {}
+    for source, target in await load_package_dependencies(session, repository_id, services):
+        deps.setdefault(source, set()).add(target)
+    return {path: tuple(sorted(found)) for path in deps if (found := _reachable(path, deps))}
+
+
+async def load_package_dependencies(
+    session: AsyncSession, repository_id: str, services: RepoServices
+) -> dict[tuple[str, str], BuildUnit]:
+    """``(service, another its manifest declares a dependency on)``, with the package declaring it.
+
+    By path, ``""`` for the repo itself, which is never the one depended on. A
+    package that is no service, a test or an example, is on neither side. An npm
     manifest names its linter settings and test helpers beside what it runs, so
     there a dependency counts when shipped code imports it.
     """
@@ -310,27 +341,24 @@ async def load_libraries(
     ]
     at = {u.id: u.manifest if u.manifest in services.paths else u.root for u in packages}
     known = {"", *services.paths}
-    deps: dict[str, set[str]] = {}
-    by_import: set[tuple[str, str]] = set()
-    for unit in packages:
-        for target in {at[d] for d in unit.deps if d in at} & known - {at[unit.id], ""}:
-            deps.setdefault(at[unit.id], set()).add(target)
-            if unit.ecosystem == "npm":
-                by_import.add((at[unit.id], target))
+    declared: dict[tuple[str, str], BuildUnit] = {}
+    # npm last: what another manifest of the service declares too needs no import.
+    for unit in sorted(packages, key=lambda u: (u.ecosystem == "npm", u.id)):
+        source = at[unit.id]
+        if source not in known:
+            continue
+        for target in {at[d] for d in unit.deps if d in at} & known - {source, ""}:
+            declared.setdefault((source, target), unit)
+    by_import = {pair for pair, unit in declared.items() if unit.ecosystem == "npm"}
     if by_import:
-        for source, target in by_import - await _imports_between(session, repository_id, services):
-            deps[source].discard(target)
-    return {
-        path: tuple(sorted(found))
-        for path in deps
-        if path in known and (found := _reachable(path, deps))
-    }
+        by_import -= await _imports_between(session, repository_id, services)
+    return {pair: declared[pair] for pair in sorted(declared.keys() - by_import)}
 
 
 async def _imports_between(
     session: AsyncSession, repository_id: str, services: RepoServices
 ) -> set[tuple[str, str]]:
-    """``(service, imported service)`` over the shipped files of the stored graph."""
+    """``(service, another one it imports)`` over the shipped files of the stored graph."""
     from sqlalchemy import select
 
     from repowise.core.persistence.models import GraphEdge
@@ -347,11 +375,12 @@ async def _imports_between(
             placed[path] = services.service_of(path) or ""
         return placed[path]
 
-    return {
-        (place(source), place(target))
-        for source, target in await session.execute(rows)
-        if _ships(source)
-    }
+    # Most imports stay inside one service, and judging a path is the slow part.
+    between: dict[str, set[str]] = {}
+    for source, target in await session.execute(rows):
+        if place(source) != (imported := place(target)):
+            between.setdefault(source, set()).add(imported)
+    return {(place(s), t) for s, targets in between.items() if _ships(s) for t in targets}
 
 
 def _reachable(start: str, deps: Mapping[str, set[str]]) -> set[str]:
@@ -369,6 +398,7 @@ __all__ = [
     "RepoServices",
     "dockerfile_folders",
     "load_libraries",
+    "load_package_dependencies",
     "load_repo_services",
     "services_from_units",
     "services_of_index",

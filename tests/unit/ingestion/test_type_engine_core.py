@@ -64,7 +64,7 @@ def _type(name: str, *members: Member, bases: tuple[str, ...] = ()) -> TypeDecl:
 
 
 def _info(index: Index, name: str) -> TypeInfo:
-    return index.named[name, 0][0]
+    return index.named.of((name, 0))[0]
 
 
 def _of(index: Index, name: str) -> Type:
@@ -225,6 +225,31 @@ def test_equal_declarations_load_as_one_object_and_keep_their_types() -> None:
     assert first.value == ("lit", None, 1)
     assert first.value is second.value
     assert third.value[2] is True
+
+
+def test_a_member_is_found_by_its_id() -> None:
+    twice = _type("Order", _run("Order"), _run("Order"), Member("a::b#", "field"))
+    index = _index(twice, members=(Member("tool", "function"),))
+    order = _info(index, "Order")
+    held = [*index.own(order, "Run"), *index.own(order, "a::b#"), *index.exported("a.x", "tool")]
+    assert len({m.id for m in held}) == 4
+    assert [index.member(m.id) for m in held] == held
+    inside = index.member_at(f"{held[0].id}/f@0", Member("f", "local"), None, Place("a.x"), "")
+    assert index.member(inside.id) is None
+    assert index.member("a.x::tool#1") is None
+
+
+def test_a_log_keeps_each_key_once_and_none_of_the_library() -> None:
+    log = ReadLog()
+    for path in ("a.x", "b.x"):
+        log.enter(path)
+        log.ask(("member", "~|str", "strip"))
+        log.ask(("sig", "~|str::strip#0"))
+        log.ask(("member", "|Order", "".join(("R", "un"))))
+        log.leave()
+    first, second = (sorted(log.reads[path]) for path in ("a.x", "b.x"))
+    assert first == second == [("member", "|Order", "Run"), ("sig", "~|str::strip#0")]
+    assert all(a is b for a, b in zip(first, second, strict=True))
 
 
 def test_the_names_the_repo_can_call_include_those_outside_any_type() -> None:

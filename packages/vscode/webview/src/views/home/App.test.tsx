@@ -24,23 +24,28 @@ const SUMMARY: HomeSummary = {
   },
 };
 
-function makeHost(summary: HomeSummary = SUMMARY) {
+function makeHost(summary: HomeSummary = SUMMARY, agentMissing: Promise<boolean> = Promise.resolve(false)) {
   const openView = vi.fn();
   const updateIndex = vi.fn();
   const setTheme = vi.fn();
+  const copyText = vi.fn();
   let fireUpdateDone: () => void = () => {};
   const host = {
-    api: { homeSummary: vi.fn(() => Promise.resolve(summary)) },
+    api: {
+      homeSummary: vi.fn(() => Promise.resolve(summary)),
+      agentMissing: vi.fn(() => agentMissing),
+    },
     openView,
     updateIndex,
     setTheme,
+    copyText,
     onUpdateDone: (cb: () => void) => {
       fireUpdateDone = cb;
       return () => {};
     },
     onThemeChanged: () => () => {},
   } as unknown as WebviewHost;
-  return { host, openView, updateIndex, setTheme, fireUpdateDone: () => fireUpdateDone() };
+  return { host, openView, updateIndex, setTheme, copyText, fireUpdateDone: () => fireUpdateDone() };
 }
 
 function renderApp(host: WebviewHost) {
@@ -81,6 +86,19 @@ describe("Home sidebar", () => {
 
     fireEvent.click(screen.getByText("Review"));
     expect(openView).toHaveBeenCalledWith("risk");
+  });
+
+  it("leads with connecting an agent only while none is set up to read the index", async () => {
+    const connected = makeHost();
+    renderApp(connected.host);
+    await screen.findByText("7.4");
+    expect(screen.queryByText("Connect your agent")).toBeNull();
+    cleanup();
+
+    const { host, copyText } = makeHost(SUMMARY, Promise.resolve(true));
+    renderApp(host);
+    fireEvent.click(await screen.findByText("Connect your agent"));
+    expect(copyText.mock.calls[0]?.[0]).toContain("repowise agents add");
   });
 
   it("flags a stale index and runs the update through the host", async () => {
@@ -141,7 +159,10 @@ describe("Home sidebar", () => {
 
   it("keeps the launcher usable when the summary fails", async () => {
     const host = {
-      api: { homeSummary: () => Promise.reject(new Error("down")) },
+      api: {
+        homeSummary: () => Promise.reject(new Error("down")),
+        agentMissing: () => Promise.reject(new Error("down")),
+      },
       openView: vi.fn(),
       focusHome: vi.fn(),
       openNativeSettings: vi.fn(),

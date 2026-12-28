@@ -13,6 +13,14 @@ GLOBALS = "~es"
 MISSING: Any = ("missing",)
 #: In the place of type arguments, on what lies outside the repo: a module.
 A_MODULE = (("m", ""),)
+#: Functions of a package that make an instance of one of its types, a default import's
+#: ``default`` left out.
+FACTORIES = {
+    "axios.create": "axios.AxiosInstance",
+    "got.extend": "got.Got",
+    "ky.create": "ky.KyInstance",
+    "ky.extend": "ky.KyInstance",
+}
 #: The type of ``this`` in the members of a class, whatever extends it.
 THIS = "this"
 

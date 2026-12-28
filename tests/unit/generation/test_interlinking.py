@@ -128,7 +128,7 @@ def test_prior_page_ids_widen_forward_resolution():
         _make_page(
             "file_page",
             "src/app/main.py",
-            content="Delegates to `src/lib/utils.py` and reuses `helpers.py`.",
+            content="Delegates to `src/lib/utils.py` in `src/lib` and reuses `helpers.py`.",
         ),
     ]
 
@@ -137,12 +137,34 @@ def test_prior_page_ids_widen_forward_resolution():
         prior_page_ids=[
             "file_page:src/lib/utils.py",
             "file_page:src/lib/helpers.py",
-            "module_page:community-3",  # not path-shaped, ignored
+            "module_page:src/lib",
+            "flow_page:src/lib",  # not path-shaped, ignored
         ],
     )
 
     targets = {link["target_page_id"] for link in pages[0].metadata["wiki_links"]}
-    assert targets == {"file_page:src/lib/utils.py", "file_page:src/lib/helpers.py"}
+    assert targets == {
+        "file_page:src/lib/utils.py",
+        "file_page:src/lib/helpers.py",
+        "module_page:src/lib",
+    }
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        (["repo_overview:shop"], "repo_overview:shop"),
+        # As in a full index, a module of that name wins, in whatever order they are stored.
+        (["repo_overview:shop", "module_page:shop"], "module_page:shop"),
+        (["module_page:shop", "repo_overview:shop"], "module_page:shop"),
+    ],
+)
+def test_the_repository_name_links_to_the_stored_overview(stored, expected):
+    page = _make_page("file_page", "run.sh", "Starts `shop`.")
+
+    attach_wiki_links_and_backlinks([page], prior_page_ids=stored)
+
+    assert [link["target_page_id"] for link in page.metadata["wiki_links"]] == [expected]
 
 
 def test_current_run_pages_win_over_prior_ids():

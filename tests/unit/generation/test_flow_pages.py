@@ -69,7 +69,7 @@ def test_the_operation_nobody_calls_is_the_flow_and_its_steps_are_real_calls():
     g = _graph(_CALLS)
     (plan,) = select_flow_plans(g)
     assert plan.entry_id == "cli/run.py::run_command"
-    assert plan.title == "How run_command works"
+    assert plan.title == "How run_command in run.py works"
     names = [s.name for s in plan.steps]
     assert names[0] == "run_command"
     # Every step after the first is called by an earlier one.
@@ -118,7 +118,7 @@ def test_the_page_budget_grows_with_the_repo():
 def test_an_edit_to_any_step_file_marks_the_flow_page_stale():
     (plan,) = select_flow_plans(_graph(_CALLS))
     deps = build_page_dependencies(
-        module_groups=[], scc_groups=[], flow_pages_of=flow_pages_of_files([plan])
+        module_groups=[], flow_pages_of=flow_pages_of_files([plan])
     )
     result = expand_cascade({"file_page:store/write.py"}, "none", deps)
     assert plan.page_id in result.stale_ids

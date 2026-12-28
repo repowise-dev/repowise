@@ -63,20 +63,19 @@ const drawerData = (
 });
 
 describe("symbol headers", () => {
-  it("shows the fix count beside the hot-file flame on the route", () => {
+  it("shows the fix count in the words line on the route", () => {
     render(
       <SymbolPage
         data={routeData({ fix_count: 2, fix_last_at: daysAgo(5) })}
         repoId="r"
       />,
     );
-    expect(screen.getByText("hot file")).toBeTruthy();
-    expect(screen.getByText("2 fixes · last 5d ago")).toBeTruthy();
+    expect(screen.getByText("function, public, hotspot file, 2 fixes · last 5d ago")).toBeTruthy();
   });
 
   it("leaves the route header unchanged for a symbol with no fixes", () => {
     render(<SymbolPage data={routeData({ fix_count: 0 })} repoId="r" />);
-    expect(screen.getByText("hot file")).toBeTruthy();
+    expect(screen.getByText("function, public, hotspot file")).toBeTruthy();
     expect(screen.queryByText(/fix/)).toBeNull();
   });
 
@@ -87,7 +86,7 @@ describe("symbol headers", () => {
         onClose={() => {}}
       />,
     );
-    expect(screen.getByText("2 fixes · last 5d ago")).toBeTruthy();
+    expect(screen.getByText(/2 fixes · last 5d ago/)).toBeTruthy();
   });
 
   it("leaves the drawer header unchanged for a symbol with no fixes", () => {

@@ -26,7 +26,7 @@ describe("ValidationSummary", () => {
   });
 
   it("says what to do first when no test reaches the change", () => {
-    const step = "No test reaches this; add a characterization test for `walk` before the edit.";
+    const step = "Check whether a test runs `walk`; if none does, add a characterization test before the edit.";
     const { getByText } = render(
       <ValidationSummary
         validation={{ ...validation, basis: "unknown", via: null, total: 0, tests: [], prerequisite: step }}

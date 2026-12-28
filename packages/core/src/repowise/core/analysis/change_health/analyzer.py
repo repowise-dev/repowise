@@ -7,7 +7,6 @@ findings is a difference in the code rather than in how it was analysed.
 
 from __future__ import annotations
 
-import contextlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -93,12 +92,15 @@ class AnalysisCaches:
 
     def save(self) -> None:
         # Ignored by its own .gitignore, so a working-tree comparison never
-        # counts the cache as an untracked change of the next one.
-        with contextlib.suppress(OSError):
-            self.directory.mkdir(parents=True, exist_ok=True)
+        # counts the cache as an untracked change of the next one. No parents:
+        # an index deleted during the comparison must stay deleted.
+        try:
+            self.directory.mkdir(exist_ok=True)
             ignore = self.directory / ".gitignore"
             if not ignore.exists():
                 ignore.write_text("*\n", encoding="utf-8")
+        except OSError:
+            return
         self.parse.save()
         self.walk.save()
 

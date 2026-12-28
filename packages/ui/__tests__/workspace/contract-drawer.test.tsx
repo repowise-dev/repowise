@@ -100,7 +100,7 @@ describe("ContractDrawer", () => {
     expect(screen.getByText("92%")).toBeInTheDocument();
     expect(screen.getByText("fastapi")).toBeInTheDocument();
     expect(screen.getByText("Framework registration")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Agent prompt" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy prompt" })).toBeInTheDocument();
   });
 
   it("links the file and the counterpart code, and swaps to the counterpart", () => {
@@ -180,6 +180,21 @@ describe("ContractDrawer", () => {
     );
     expect(screen.getByText("Outside this workspace")).toBeInTheDocument();
     expect(screen.getByText(/add its repository to the workspace/i)).toBeInTheDocument();
+  });
+
+  it("names a call with no route in place of its recorded reason", () => {
+    render(
+      <ContractDrawer
+        contract={contract({ role: "consumer" })}
+        open
+        onOpenChange={() => {}}
+        unmatchedReason="no_provider"
+        missingRoute={{ repo: "api", commit: null, line: 1, function: "f", usage: "tests_only", used_in: [] }}
+      />,
+    );
+    expect(screen.getByText("No route found")).toBeInTheDocument();
+    expect(screen.getByText("api").tagName).toBe("CODE");
+    expect(screen.getByText(/fits this call\. Only tests use/)).toBeInTheDocument();
   });
 
   it("shows loading until a deep-linked contract arrives", () => {

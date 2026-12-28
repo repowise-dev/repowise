@@ -70,7 +70,7 @@ def is_excluded_execution_path(path: str, *, is_test: bool | None = None) -> boo
     """
     # Generated or vendored test code has another origin first, and is still a test.
     test = is_test_related_path(path) if is_test is None else is_test
-    # ``code_origin`` reads an example folder only at the root, this at any depth.
+    # ``code_origin`` reads fewer folder names as examples than this does.
     return (
         test
         or is_test_double_path(path)
@@ -373,6 +373,26 @@ class ExecutionGraphIndex:
             ),
             "name-fallback",
         )
+
+    def called_only_at(
+        self, sites: Mapping[str, Container[tuple[str, int]]]
+    ) -> dict[str, set[str]]:
+        """The callees each caller in *sites* reaches at none but its
+        ``(callee name, line)`` pairs there."""
+        only: dict[str, set[str]] = {}
+        elsewhere: set[tuple[str, str]] = set()
+        for (caller, line), targets in self._by_caller_line.items():
+            if caller not in sites:
+                continue
+            for target in targets:
+                if (self.name.get(target), line) in sites[caller]:
+                    only.setdefault(caller, set()).add(target)
+                else:
+                    elsewhere.add((caller, target))
+        return {
+            caller: {t for t in targets if (caller, t) not in elsewhere}
+            for caller, targets in only.items()
+        }
 
     def affected_files(
         self,
