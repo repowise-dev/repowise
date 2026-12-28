@@ -13,6 +13,7 @@ from repowise.core.analysis.doc_drift.models import DocReference, DriftKind
 from repowise.core.ingestion.source_reader import read_source
 from repowise.core.persistence.batches import rows_in
 from repowise.core.persistence.models import WikiSymbol
+from repowise.core.private_paths import servable_path
 
 _RENDERED_MARKDOWN = (".md", ".markdown")
 DOCUMENT_SYMBOL_LIMIT = 50
@@ -28,14 +29,8 @@ class DocumentSymbol(TypedDict):
 
 
 def _read_mentions(root: Path, file_path: str) -> list[DocReference]:
-    try:
-        target = (root / file_path).resolve().relative_to(root.resolve())
-    except (OSError, RuntimeError, ValueError):
-        return []
-    if target.suffix.lower() not in _RENDERED_MARKDOWN or any(
-        part.casefold() in (".git", ".repowise") or part.casefold().startswith(".env.")
-        for part in target.parts
-    ):
+    target = servable_path(root, file_path)
+    if target is None or target.suffix.lower() not in _RENDERED_MARKDOWN:
         return []
     source = read_source(root, file_path, allow_extracted=False)
     if not source:
