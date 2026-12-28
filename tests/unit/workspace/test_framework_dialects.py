@@ -398,6 +398,7 @@ class TestRouterDslContracts:
             "app.on(['GET', 'DELETE'], '/files/:name', file);\n"
             "app.on('post', ['/orders', '/en/orders'], add);\n"
             "app.on('PURGE', '/cache', purge);\n"
+            "const $admin = new Hono();\n$admin.on('PATCH', '/flags', flag);\n"
             "emitter.on('GET', '/event', log);\n",
             encoding="utf-8",
         )
@@ -407,6 +408,7 @@ class TestRouterDslContracts:
             "http::DELETE::/files/{param}",
             "http::POST::/orders",
             "http::POST::/en/orders",
+            "http::PATCH::/flags",
         }
 
     def test_a_hono_route_is_labelled_hono_not_express(self, tmp_path: Path) -> None:

@@ -250,7 +250,7 @@ def express_routes(content: str) -> Iterator[RouteMatch]:
 # app.on('PUT', '/users/:id', handler): either argument may be an array.
 _JS_STR_OR_LIST = r"""'[^'"]*'|"[^'"]*"|\[[^\[\]]*\]"""
 _HONO_ON_RE = re.compile(
-    r"(?<![\w@])(?P<receiver>\w+)\s*\.\s*on\s*(?P<paren>\()"
+    r"(?<![\w$@])(?P<receiver>[\w$]+)\s*\.\s*on\s*(?P<paren>\()"
     rf"\s*(?P<verbs>{_JS_STR_OR_LIST})\s*,\s*(?P<paths>{_JS_STR_OR_LIST})\s*,"
 )
 _JS_STR_RE = re.compile(r"""(['"])([^'"]*)\1""")
