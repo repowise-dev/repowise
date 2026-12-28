@@ -129,3 +129,40 @@ def test_local_type_hides_package_type(tmp_path):
     switch v := x.(type) { case Task: v.Run() }
 }"""
     assert "Task::Run" not in targets(tmp_path, body)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "func Process() { var q Queue; q[0].Run() }",
+        "type Alias = Task\nfunc Process(q []Alias) { q[0].Run() }",
+        "type Derived Queue\nfunc Process(q Derived) { q[0].Run() }",
+        "func Process(q ...Task) { q[0].Run() }",
+    ],
+)
+def test_element_types(tmp_path, body):
+    assert targets(tmp_path, body) == {"Task::Run"}
+
+
+def test_method_offset_is_the_target_token(tmp_path):
+    from repowise.core.ingestion.languages.go_scoped_receivers import PackageSites
+    from tests.unit.ingestion.test_chained_receiver_calls import _parse_all
+
+    source = SOURCE + "func Process(x Task) { /* ä */ x.Run() }"
+    parsed = _parse_all(tmp_path, {"sample.go": ("go", source)})["sample.go"]
+    call = next(c for c in parsed.calls if c.target_name == "Run")
+    assert call.start_byte == source.encode().index(b"Run() }")
+    sites = PackageSites(("sample.go",), lambda _: source.encode(), include_tests=False)
+    assert sites.owner("sample.go", call.start_byte) == "Task"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "type NewTask Task\nfunc Process(q []NewTask) { q[0].Run() }",
+        "type A B\ntype B A\nfunc Process(q A) { q[0].Run() }",
+        "type A = B\ntype B = A\nfunc Process(q []A) { q[0].Run() }",
+    ],
+)
+def test_no_method_inheritance_or_alias_cycles(tmp_path, body):
+    assert not targets(tmp_path, body)

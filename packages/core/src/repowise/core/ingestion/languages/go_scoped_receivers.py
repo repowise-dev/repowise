@@ -43,18 +43,17 @@ def _visible_type(node: Node | None, env: dict[str, str]) -> str:
 def _arguments(node: Node | None) -> Iterator[tuple[str, str]]:
     for arg in node.named_children if node else ():
         if arg.type in {"parameter_declaration", "variadic_parameter_declaration"}:
-            typ = (
-                _type(arg.child_by_field_name("type"))
-                if arg.type == "parameter_declaration"
-                else ""
-            )
+            typ = _type(arg.child_by_field_name("type"))
+            if typ and arg.type == "variadic_parameter_declaration":
+                typ = "[]" + typ
             for name in arg.children_by_field_name("name") or [None]:
                 yield _name(name), typ
 
 
 @dataclass
 class _Package:
-    elements: dict[str, str] = field(default_factory=dict)
+    aliases: set[str] = field(default_factory=set)
+    underlying: dict[str, str] = field(default_factory=dict)
     fields: dict[tuple[str, str], str] = field(default_factory=dict)
     results: dict[tuple[str, str], tuple[str, ...]] = field(default_factory=dict)
     declared: set[str] = field(default_factory=set)
@@ -63,7 +62,7 @@ class _Package:
     def declare(self, node: Node) -> None:
         if node.type == "type_declaration":
             for spec in node.named_children:
-                if spec.type == "type_spec":
+                if spec.type in {"type_spec", "type_alias"}:
                     self._declare_type(spec)
         elif node.type in _FUNCTIONS and not _type_parameters(node):
             owner = next(_arguments(node.child_by_field_name("receiver")), ("", ""))[1]
@@ -79,7 +78,9 @@ class _Package:
         body = spec.child_by_field_name("type")
         if body is None:
             return
-        self.elements[name] = _type(body)
+        if spec.type == "type_alias":
+            self.aliases.add(name)
+        self.underlying[name] = _type(body)
         if body.type != "struct_type":
             return
         for group in body.named_children:
@@ -88,9 +89,19 @@ class _Package:
                 for label in member.children_by_field_name("name"):
                     self.fields[name, _text(label)] = typ
 
+    def follow(self, typ: str, *, containers: bool = False) -> str:
+        """Aliases share methods. Defined types only share the underlying shape."""
+        seen = set()
+        while typ in self.aliases or (containers and typ in self.underlying):
+            if typ in seen or typ in self.ambiguous:
+                return ""
+            seen.add(typ)
+            typ = self.underlying.get(typ, "")
+        return "" if typ in self.ambiguous else typ
+
     def element(self, typ: str) -> str:
-        value = self.elements.get(typ, typ)
-        return value[2:] if typ not in self.ambiguous and value.startswith("[]") else ""
+        value = self.follow(typ, containers=True)
+        return value[2:] if value.startswith("[]") else ""
 
 
 def _returns(node: Node | None) -> tuple[str, ...]:
@@ -122,10 +133,9 @@ class _Body:
             )
         if node.type == "selector_expression":
             owner = self.value(node.child_by_field_name("operand"), env, depth + 1)
-            if owner not in self.package.ambiguous:
-                return self.package.fields.get(
-                    (owner, _name(node.child_by_field_name("field"))), ""
-                )
+            return self.package.fields.get(
+                (self.package.follow(owner), _name(node.child_by_field_name("field"))), ""
+            )
         if node.type == "call_expression" and depth == 0:
             results = self.call_results(node, env, depth + 1)
             return results[0] if len(results) == 1 else ""
@@ -139,7 +149,8 @@ class _Body:
             return self.package.results.get(("", _text(fn)), ())
         if fn.type == "selector_expression":
             owner = self.value(fn.child_by_field_name("operand"), env, depth)
-            if owner and owner not in self.package.ambiguous:
+            owner = self.package.follow(owner)
+            if owner:
                 return self.package.results.get((owner, _name(fn.child_by_field_name("field"))), ())
         return ()
 
@@ -186,8 +197,13 @@ class _Body:
         if node.type in {"range_clause", "short_var_declaration"}:
             self.bind(node, env)
         elif node.type in {"var_spec", "const_spec", "type_spec", "type_alias"}:
+            typ = (
+                _visible_type(node.child_by_field_name("type"), env)
+                if node.type == "var_spec"
+                else ""
+            )
             for name in node.children_by_field_name("name"):
-                env[_text(name)] = ""
+                env[_text(name)] = typ
         elif (
             node.type == "expression_list"
             and node.parent.type == "type_switch_statement"
@@ -207,7 +223,8 @@ class _Body:
             return
         method = fn.child_by_field_name("field")
         typ = self.value(fn.child_by_field_name("operand"), env)
-        if method and typ in self.package.declared and typ not in self.package.ambiguous:
+        typ = self.package.follow(typ)
+        if method and typ in self.package.declared:
             self.sites[method.start_byte] = typ
 
 
