@@ -504,9 +504,12 @@ class _Choice:
     base_url: Any
 
     def apply_global(self, config: dict[str, Any]) -> None:
-        if config.get("active_provider") != self.provider:
-            # An address belongs to the provider it was set for.
-            config.pop("active_base_url", None)
+        previous = config.get("active_provider")
+        if previous != self.provider:
+            # An address belongs to the provider it was set for, and waits for it.
+            waiting = config.setdefault("base_urls", {})
+            _set_or_pop(waiting, previous, config.pop("active_base_url", None))
+            _set_or_pop(config, "active_base_url", waiting.pop(self.provider, None))
         config["active_provider"] = self.provider
         _set_or_pop(config, "active_model", self.model)
         if self.base_url is not UNSET:

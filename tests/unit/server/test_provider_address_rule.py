@@ -265,6 +265,11 @@ async def test_the_default_address_stays_with_its_provider(client, tokens, monke
         "/api/providers/active", json={"provider": "openai"}, headers=SERVER_WIDE
     )
     assert resp.json()["active"]["base_url"] is None
+    # Back on the first provider, its address is there again.
+    resp = await client.patch(
+        "/api/providers/active", json={"provider": "ollama"}, headers=SERVER_WIDE
+    )
+    assert resp.json()["active"]["base_url"] == URL
 
 
 async def test_the_embedder_follows_the_same_rule(client, repo, tokens, monkeypatch):

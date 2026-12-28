@@ -1361,7 +1361,8 @@ model and base URL the same way; first match wins:
   - A credential for the whole server may set it while the provider has no key.
     Keys saved in Settings then go there. A key from the environment or a
     `.env` goes there once you run `repowise config set <provider>.base_url <url>`
-    on the server's machine.
+    on the server's machine. A loopback address and the provider's own API need
+    no such step.
   - A token with `repos` may not set one.
   - Addresses confirmed earlier stay in use. They are listed per repository
     under `trusted_base_urls` in `~/.repowise/provider_config.json`; remove one
