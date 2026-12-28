@@ -21,8 +21,8 @@ from repowise.core.persistence.crud.authority import decision_currencies
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.decision_graph import list_conflict_edges
 from repowise.core.persistence.models import DecisionNodeLink, DecisionRecord
-from repowise.core.test_paths import is_test_path
 from repowise.core.test_runners.packages import is_js_test
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._helpers import (
@@ -111,7 +111,7 @@ def _breaking_change_directive(
     try:
         if not _is_workspace_mode():
             return out, 0
-        enricher = _state._cross_repo_enricher
+        enricher = _state.visible_enricher()
         if enricher is None or not getattr(enricher, "has_breaking_changes", False):
             return out, 0
         for change in enricher.get_breaking_changes_for_repo(repo_alias):
@@ -200,7 +200,7 @@ def _conformance_directive(
     try:
         if not _is_workspace_mode():
             return violations, cycles
-        enricher = _state._cross_repo_enricher
+        enricher = _state.visible_enricher()
         if enricher is None or not getattr(enricher, "has_conformance", False):
             return violations, cycles
         scoped = enricher.get_conformance_for_repo(repo_alias)
@@ -257,7 +257,7 @@ def _cross_repo_relationships(
     try:
         if not _is_workspace_mode():
             return unavailable
-        enricher = _state._cross_repo_enricher
+        enricher = _state.visible_enricher()
         raw_graph = enricher.get_system_graph() if enricher is not None else None
         if not raw_graph:
             return unavailable
@@ -514,6 +514,7 @@ class ChangeTests:
     roots: Any = None
     status: str = "selected"
     message: str = ""
+    flags: FileTestFlags = field(default_factory=FileTestFlags)
 
 
 def _tests_to_update(
@@ -532,11 +533,13 @@ def _tests_to_update(
     file reaches tests through runner wiring, not an import, and is not a test.
     """
     selection = tests.selection
+    checkout_tests = frozenset(selection.known_tests) if selection is not None else frozenset()
     runnable = (
         [
             t
             for t in selection.test_files
-            if selected_by_change(selection, t) and is_runnable_test(t, tests.roots)
+            if selected_by_change(selection, t)
+            and (is_runnable_test(t, tests.roots) or t in checkout_tests)
         ]
         if selection is not None
         else []
@@ -565,7 +568,7 @@ def _tests_to_update(
         filter_path_list(runnable, exclude_spec),
         importers,
         filter_path_list(co_changed, exclude_spec),
-        lambda path: path not in known and is_js_test(path) and is_test_path(path),
+        lambda path: path not in known and is_js_test(path) and tests.flags.is_test(path),
     )
 
 

@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import re
 import stat
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -55,10 +56,28 @@ __all__ = [
     "PRUNED_DIRS",
     "PRUNED_DIRS_DERIVED",
     "PYTHON_ENV_DIRS",
+    "UNITY_STATE_DIR_NAMES",
+    "UnlistableDirectoryError",
     "WalkSnapshot",
+    "is_unity_project_root",
+    "is_unity_state_dir",
+    "iter_files",
     "iter_glob",
     "walk_repo",
 ]
+
+
+class UnlistableDirectoryError(RuntimeError):
+    """A folder the index covers could not be listed, so the walk is not the whole tree.
+
+    Not an ``OSError``: callers skip a single unreadable file on that, and this
+    must end the run before anything reads the missing files as deleted.
+    """
+
+
+class NothingToIndexError(RuntimeError):
+    """The walk found no file the index can hold, and the caller asked for at least one."""
+
 
 # The default skip-directory policy lives here and nowhere else. Two sets:
 #
@@ -368,17 +387,31 @@ def walk_repo(
         yield Path(dirpath), dirnames, filenames
 
 
-def _matches(rel_posix: str, basename: str, pattern: str) -> bool:
-    """``rglob`` matching semantics for one already-walked entry.
+def _matcher(patterns: tuple[str, ...]) -> Callable[[str, str], bool]:
+    """``rglob`` matching semantics for already-walked entries: ``(rel_posix, basename)``.
 
     Patterns without ``/`` match the basename (``"*.go"``, ``"go.mod"``).
     Patterns with ``/`` match the *tail* of the root-relative posix path,
     mirroring ``Path.rglob`` == ``glob("**/" + pattern)``:
     ``"META-INF/services"``, ``"META-INF/spring/*.imports"``.
     """
-    if "/" not in pattern:
-        return fnmatch.fnmatch(basename, pattern)
-    return fnmatch.fnmatch(rel_posix, pattern) or fnmatch.fnmatch(rel_posix, "*/" + pattern)
+
+
+    def compiled(found: list[str]) -> Callable[[str], object]:
+        if not found:
+            return lambda _name: False
+        # One pattern for all: ``fnmatch`` would normalize the name once for each.
+        return re.compile("|".join(fnmatch.translate(normcase(p)) for p in found)).match
+
+    normcase = os.path.normcase
+    by_name = compiled([p for p in patterns if "/" not in p])
+    tails = [p for p in patterns if "/" in p]
+    by_path = compiled([form for p in tails for form in (p, "*/" + p)])
+
+    def matches(rel_posix: str, basename: str) -> bool:
+        return bool(by_name(normcase(basename)) or (tails and by_path(normcase(rel_posix))))
+
+    return matches
 
 
 class WalkSnapshot:
@@ -469,6 +502,7 @@ class WalkSnapshot:
         """Replay of ``iter_glob(root, patterns)`` against the snapshot."""
         query_root = Path(root)
         pats = (patterns,) if isinstance(patterns, str) else tuple(patterns)
+        matches = _matcher(pats)
 
         sub_rel: str | None
         if query_root == self.root:
@@ -498,10 +532,29 @@ class WalkSnapshot:
                 continue
             prefix = "" if q_rel == "" else q_rel + "/"
             for name in filenames:
-                if any(_matches(prefix + name, name, p) for p in pats):
+                if matches(prefix + name, name):
                     yield dirpath / name
             for name in dirnames:
-                if any(_matches(prefix + name, name, p) for p in pats):
+                if matches(prefix + name, name):
+                    yield dirpath / name
+
+    def iter_files(self, root: Path | str) -> Iterator[Path]:
+        query_root = Path(root)
+        try:
+            sub_rel = (
+                "" if query_root == self.root else query_root.relative_to(self.root).as_posix()
+            )
+        except ValueError:
+            yield from iter_files(
+                query_root,
+                prune_dirs=self._prune_dirs,
+                prune_nested_git=self._prune_nested_git,
+                prune=self._prune,
+            )
+            return
+        for dirpath, rel_dir, _dirnames, filenames in self._entries:
+            if not sub_rel or rel_dir == sub_rel or rel_dir.startswith(sub_rel + "/"):
+                for name in filenames:
                     yield dirpath / name
 
 
@@ -542,7 +595,7 @@ def iter_glob(
     contain ``/`` to match a relative-path tail (``"META-INF/services"``).
     """
     root_path = Path(root)
-    pats = (patterns,) if isinstance(patterns, str) else tuple(patterns)
+    matches = _matcher((patterns,) if isinstance(patterns, str) else tuple(patterns))
 
     for dirpath, dirnames, filenames in walk_repo(
         root_path, prune_dirs=prune_dirs, prune_nested_git=prune_nested_git, prune=prune
@@ -550,8 +603,47 @@ def iter_glob(
         rel_dir = dirpath.relative_to(root_path).as_posix()
         prefix = "" if rel_dir == "." else rel_dir + "/"
         for name in filenames:
-            if any(_matches(prefix + name, name, p) for p in pats):
+            if matches(prefix + name, name):
                 yield dirpath / name
         for name in dirnames:
-            if any(_matches(prefix + name, name, p) for p in pats):
+            if matches(prefix + name, name):
                 yield dirpath / name
+
+
+def iter_files(
+    root: Path | str,
+    *,
+    prune_dirs: frozenset[str] = PRUNED_DIRS,
+    prune_nested_git: bool = True,
+    prune: Callable[[Path], bool] | None = None,
+) -> Iterator[Path]:
+    for dirpath, _dirnames, filenames in walk_repo(
+        root, prune_dirs=prune_dirs, prune_nested_git=prune_nested_git, prune=prune
+    ):
+        for name in filenames:
+            yield dirpath / name
+
+
+#: Unity generated state and editor data. Pruned only directly inside a Unity
+#: project root (see :func:`is_unity_state_dir`): .NET and C++ repos keep
+#: source in ``Library/``, ``Logs/`` and ``Builds/`` folders.
+UNITY_STATE_DIR_NAMES: frozenset[str] = frozenset(
+    {"Library", "Temp", "Logs", "UserSettings", "MemoryCaptures", "Builds"}
+)
+
+
+def is_unity_state_dir(abs_dir: Path) -> bool:
+    """Whether *abs_dir* is a Unity state directory (see ``UNITY_STATE_DIR_NAMES``).
+
+    Its parent must be a Unity project root (:func:`is_unity_project_root`).
+    Checking the parent, not the repo root, also covers a Unity project nested in a monorepo.
+    """
+    return abs_dir.name in UNITY_STATE_DIR_NAMES and is_unity_project_root(abs_dir.parent)
+
+
+def is_unity_project_root(abs_dir: Path) -> bool:
+    """Whether *abs_dir* holds ``ProjectSettings/`` with its version file, or beside ``Assets/``."""
+    settings = abs_dir / "ProjectSettings"
+    return (settings / "ProjectVersion.txt").is_file() or (
+        settings.is_dir() and (abs_dir / "Assets").is_dir()
+    )

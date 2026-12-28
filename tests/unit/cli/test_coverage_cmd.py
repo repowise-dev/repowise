@@ -52,7 +52,6 @@ def test_coverage_add_help_lists_verbose() -> None:
 def _no_discovered_reports(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """Point the command at an empty repo so auto-discovery finds nothing."""
     monkeypatch.setattr(coverage_cmd, "_resolve_coverage_repo", lambda _p: tmp_path)
-    monkeypatch.setattr(coverage_cmd, "ensure_repowise_dir", lambda _p: None)
     monkeypatch.setattr(coverage_cmd, "_discover_context_reports", lambda _p: [])
 
 
@@ -85,7 +84,6 @@ def test_coverage_add_exit_status_follows_whether_anything_was_stored(
     the wiring that turns that answer into the process exit status.
     """
     monkeypatch.setattr(coverage_cmd, "_resolve_coverage_repo", lambda _p: tmp_path)
-    monkeypatch.setattr(coverage_cmd, "ensure_repowise_dir", lambda _p: None)
 
     def fake_run_async(coro):
         coro.close()  # never awaited; the DB is not part of this test
@@ -341,6 +339,10 @@ def _fake_ingest(monkeypatch: pytest.MonkeyPatch, tmp_path, keys: set[str]) -> l
         async def __aexit__(self, *exc):
             return False
 
+    class _Engine:
+        async def dispose(self):
+            return None
+
     stored: list = []
 
     async def _save(session, repository_id, files, **kwargs):
@@ -361,9 +363,10 @@ def _fake_ingest(monkeypatch: pytest.MonkeyPatch, tmp_path, keys: set[str]) -> l
     monkeypatch.setattr(coverage_cmd, "get_db_url_for_repo", lambda path: "sqlite:///:memory:")
     monkeypatch.setattr("repowise.core.persistence.database.has_db_store", lambda _p=None: True)
     monkeypatch.setattr(coverage_cmd, "reconcile_schema_best_effort", _noop)
+    monkeypatch.setattr("repowise.cli.helpers.reconcile_schema_best_effort", _noop)
     monkeypatch.setattr("repowise.core.persistence.crud.get_repository_by_path", _repo)
     monkeypatch.setattr("repowise.core.persistence.crud.save_coverage_files", _save)
-    monkeypatch.setattr("repowise.core.persistence.create_engine", lambda url: object())
+    monkeypatch.setattr("repowise.core.persistence.create_engine", lambda url: _Engine())
     monkeypatch.setattr("repowise.core.persistence.create_session_factory", lambda e: object())
     monkeypatch.setattr("repowise.core.persistence.get_session", lambda sf: _Session())
     return stored
@@ -783,9 +786,9 @@ def _status_index(tmp_path) -> str:
         CoverageScope,
     )
     from repowise.core.persistence import create_session_factory, get_session
-    from repowise.core.persistence.crud import save_coverage_files
     from repowise.core.persistence.database import create_engine, init_db
     from repowise.core.persistence.models import HealthFileMetric, Repository
+    from tests.unit.persistence.helpers import save_indexed_coverage
 
     url = f"sqlite+aiosqlite:///{tmp_path / 'wiki.db'}"
 
@@ -823,7 +826,7 @@ def _status_index(tmp_path) -> str:
                 scope = CoverageScope(
                     report_formats=("lcov",), ignore=("src/calc/gen/", "!src/calc/gen/keep.py")
                 )
-                await save_coverage_files(
+                await save_indexed_coverage(
                     session,
                     "r1",
                     files,

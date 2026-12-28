@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -92,25 +93,28 @@ def distill_command(
     """
     if files and fmt != "json":
         raise click.UsageError("--file only applies with --format json")
-    # Only a command handed over as ONE token carries shell syntax of its
-    # own — that is the shape the hook wraps a chain or a pipeline in, and the
-    # shape a user quotes deliberately. A multi-token argv is the same command
-    # in either dialect, and rendering it for this host is what has always
-    # worked, so the POSIX shell — and the refusal when there is none — stays
-    # confined to exactly the commands that need it.
-    needs_posix_shell = (
-        dialect_for_hook_source(source) == SHELL_POSIX
-        and sys.platform == "win32"
-        and len(command) == 1
-    )
+    # A POSIX command line on Windows runs in the POSIX shell that sent it.
+    # A multi-token argv is not the same command in cmd.exe: cmd keeps no
+    # quotes, so `find . -name "*.py"` reaches MSYS `find` with `*.py` unquoted
+    # and it globs, and `%NAME%` cannot be carried at all. Only the single
+    # token the hook wraps a chain or pipeline in carries shell syntax cmd.exe
+    # would misread outright, so only that shape refuses when no POSIX shell
+    # can be found; a multi-token argv falls back to this host's shell.
+    posix_dialect = dialect_for_hook_source(source) == SHELL_POSIX and sys.platform == "win32"
+    shell_exe = _posix_shell() if posix_dialect else None
+    needs_posix_shell = posix_dialect and (len(command) == 1 or shell_exe is not None)
     try:
-        command_str = render_command(command)
+        # shlex.join quotes each token for the POSIX shell that will read it.
+        command_str = (
+            shlex.join(command)
+            if needs_posix_shell and len(command) > 1
+            else render_command(command)
+        )
     except UnrenderableCommandError as exc:
         # Refusing is the safe half of the trade: running a command the user
         # did not type is worse than not running one they did.
         raise click.ClickException(str(exc)) from exc
     if needs_posix_shell:
-        shell_exe = _posix_shell()
         if shell_exe is None:
             # cmd.exe would accept most of these and mean something else by
             # them, which is the failure this whole path exists to avoid. Not

@@ -11,6 +11,8 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from repowise.core.analysis.health.coverage import (
     CoverageConfig,
     PathGate,
@@ -24,7 +26,7 @@ from repowise.core.analysis.health.coverage import (
     resolve_reports,
     suggest_prefixes,
 )
-from repowise.core.analysis.health.coverage.model import CoverageReport, FileCoverage
+from repowise.core.analysis.health.coverage.model import CoverageReport, FileCoverage, file_coverage
 
 
 def _fc(path: str, pct: float = 50.0, covered: list[int] | None = None) -> FileCoverage:
@@ -115,6 +117,33 @@ def test_hit_wins_merge_across_reports() -> None:
     res = resolve_reports([r1, r2], keys)
     entry = res.coverage_map["src/a.ts"]
     assert entry["covered_lines"] == [1, 2, 3]
+
+
+@pytest.mark.parametrize(
+    ("other_lines", "other_hit", "total", "pct"),
+    [
+        ([3, 4], 3, 4, 50.0),
+        ([2, 3], 3, 3, 66.67),
+        ([1, 2], 2, 2, 100.0),
+    ],
+    ids=["disjoint", "overlapping", "identical"],
+)
+def test_merge_counts_distinct_coverable_lines(
+    other_lines: list[int], other_hit: int, total: int, pct: float
+) -> None:
+    first = _report([file_coverage("x.py", [1], [1, 2])])
+    second = _report([file_coverage("x.py", [other_hit], other_lines)])
+    result = resolve_reports([first, second], {"x.py"})
+    assert result.files[0].total_coverable_lines == total
+    assert result.coverage_map["x.py"]["line_coverage_pct"] == pct
+
+
+def test_merge_preserves_larger_counts_only_total() -> None:
+    counts = _report([file_coverage("x.py", [], [], total=10, hit=4)])
+    lines = _report([file_coverage("x.py", [1], [1, 2])])
+    result = resolve_reports([counts, lines], {"x.py"})
+    assert result.files[0].total_coverable_lines == 10
+    assert result.coverage_map["x.py"]["line_coverage_pct"] == 40.0
 
 
 def test_strip_prefix_upgrades_suffix_to_exact() -> None:

@@ -17,6 +17,7 @@ from repowise.cli.mcp_config import (
     merge_mcp_entry,
     read_hooks_block,
     resolve_repowise_command,
+    running_from_worktree,
 )
 
 
@@ -115,7 +116,7 @@ def planned_global_entry(
     in the project directory; Claude Desktop has no project, so it gets a path.
     """
     target = _resolve_mcp_target(repo_path)
-    command = resolve_repowise_command()
+    command = _entry_command(None if retarget else stored)
     fresh = _user_entry(None if follows_launch_dir else target, command)
     if stored is None or retarget:
         return fresh
@@ -132,6 +133,21 @@ def planned_global_entry(
     if not Path(current).is_dir():
         return fresh
     return refreshed if _pinned_command_missing(stored) else None
+
+
+def _entry_command(stored: dict | None) -> str:
+    """The running install's command, unless it lives in a git worktree and *stored* still launches.
+
+    A worktree is deleted with its venv, so a working command is never moved onto it.
+    """
+    kept = (stored or {}).get("command")
+    if (
+        isinstance(kept, str)
+        and not _pinned_command_missing(stored or {})
+        and running_from_worktree()
+    ):
+        return kept
+    return resolve_repowise_command()
 
 
 def _user_entry(target: Path | None, command: str) -> dict:
@@ -345,6 +361,10 @@ def _entry_repo_target(entry: dict) -> str | None:
     return target if isinstance(target, str) and not target.startswith("-") else None
 
 
+#: ``platform.json`` key: the tool search setting in settings.json is ours.
+_TOOL_SEARCH_ADDED_KEY = "claude_tool_search_added"
+
+
 def enable_tool_search_in_claude_code() -> Path | None:
     """Set ``env.ENABLE_TOOL_SEARCH=true`` in ~/.claude/settings.json.
 
@@ -358,6 +378,8 @@ def enable_tool_search_in_claude_code() -> Path | None:
     Returns the settings path when it newly sets the key, else None (already
     set, or a write failure — both non-fatal to ``init``).
     """
+    from repowise.cli.platform import store
+
     settings_path = _claude_code_settings_path()
     try:
         if settings_path.exists():
@@ -373,9 +395,45 @@ def enable_tool_search_in_claude_code() -> Path | None:
         env["ENABLE_TOOL_SEARCH"] = "true"
         existing["env"] = env
         settings_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
-        return settings_path
     except (OSError, ValueError):
         return None
+    # Uninstall removes the key only when this says that we added it.
+    store.update(**{_TOOL_SEARCH_ADDED_KEY: True})
+    return settings_path
+
+
+def remove_tool_search_from_claude_code() -> tuple[bool, str | None]:
+    """Drop the ``env.ENABLE_TOOL_SEARCH`` that :func:`enable_tool_search_in_claude_code` added.
+
+    Returns whether the file changed, and a note when the key is there but
+    nothing records who set it (an install by an older release, or the user).
+    A value other than ``"true"`` is the user's and stays.
+    """
+    from repowise.cli.platform import store
+
+    settings_path = _claude_code_settings_path()
+    try:
+        existing = load_existing_config(settings_path) if settings_path.exists() else {}
+    except Exception:
+        return False, None  # claude_code_leftover_reason reports an unreadable file
+    ours = bool(store.load().get(_TOOL_SEARCH_ADDED_KEY))
+    env = existing.get("env")
+    if not isinstance(env, dict) or env.get("ENABLE_TOOL_SEARCH") != "true":
+        if ours:
+            store.write_setting(None, _TOOL_SEARCH_ADDED_KEY, None)
+        return False, None
+    if not ours:
+        return False, (
+            f"env.ENABLE_TOOL_SEARCH is still set in {settings_path}. An earlier repowise "
+            "may have added it; remove it by hand if you did not set it."
+        )
+    env.pop("ENABLE_TOOL_SEARCH")
+    if not env:
+        existing.pop("env")
+    if not _write_settings(settings_path, existing):
+        return False, f"env.ENABLE_TOOL_SEARCH could not be removed from {settings_path}."
+    store.write_setting(None, _TOOL_SEARCH_ADDED_KEY, None)
+    return True, None
 
 
 # Current augment PostToolUse matcher. Read/Edit/Write power the distill
@@ -544,9 +602,10 @@ def _needs_repin(cmd: str, want: str, *, repin: bool) -> bool:
     """Whether to replace *cmd* with *want*.
 
     ``repin`` (init, ``agents refresh``) points the hook at the running
-    install, as the MCP registration is. The self-heal passes False and only
-    moves a command that is unpinned or whose pinned script is gone, so two
-    installs on one machine do not take turns rewriting the file.
+    install, as the MCP registration is, unless that install lives in a git
+    worktree. The self-heal passes False and only moves a command that is
+    unpinned or whose pinned script is gone, so two installs on one machine do
+    not take turns rewriting the file.
     """
     if want == cmd:
         return False
@@ -555,7 +614,9 @@ def _needs_repin(cmd: str, want: str, *, repin: bool) -> bool:
     if not hook_pinned_paths(want):
         return False  # nothing better to offer than what is there
     paths = hook_pinned_paths(cmd)
-    return repin or not paths or not any(Path(p).is_file() for p in paths)
+    live = bool(paths) and any(Path(p).is_file() for p in paths)
+    # A live pin never moves to a worktree's install, which is deleted with it.
+    return not live or (repin and not running_from_worktree())
 
 
 def _all_hooks(hooks: object) -> list[dict]:

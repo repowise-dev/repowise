@@ -11,6 +11,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from repowise.core.config_text import load_json
+
+from ..declared_versions import DeclaredVersion, json_key_line
 from .base import ExternalSystemRecord
 from .classifier import classify, display_name_for
 from .io_kind import classify_io_kind
@@ -28,8 +31,8 @@ _DEP_FIELDS: tuple[tuple[str, bool], ...] = (
 
 def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
     try:
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        data = load_json(manifest_path.read_text(encoding="utf-8"), manifest_path)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return []
     if not isinstance(data, dict):
         return []
@@ -91,3 +94,24 @@ def _normalize_version(value: object) -> str | None:
         return None
     v = value.strip()
     return v or None
+
+
+def node_engine(data: dict) -> str | None:
+    """``engines.node`` of a parsed ``package.json``, as written, or None."""
+    engines = data.get("engines")
+    node = engines.get("node") if isinstance(engines, dict) else None
+    return node.strip() if isinstance(node, str) and node.strip() else None
+
+
+def declared_node_engine(manifest_path: Path, repo_root: Path) -> DeclaredVersion | None:
+    """The ``node`` runtime a ``package.json`` declares in ``engines.node``, or None."""
+    try:
+        text = manifest_path.read_text(encoding="utf-8")
+        data = load_json(text, manifest_path)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    version = node_engine(data) if isinstance(data, dict) else None
+    if version is None:
+        return None
+    file = manifest_path.relative_to(repo_root).as_posix()
+    return DeclaredVersion("node", version, file, json_key_line(text, "engines", "node"))

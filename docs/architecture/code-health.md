@@ -171,7 +171,7 @@ the defect weight (§6.1), "maint" the maintainability and "perf" the performanc
 | `apex_missing_sharing` | Apex | A top-level class with queries or updates and no sharing keyword | Medium; not subclasses, inner or test classes | Advisory |
 | `apex_hardcoded_id` | Apex | A record Id as a string literal | Medium; 18 chars with a valid checksum or 15 on a standard prefix; non-test Apex | Advisory |
 | `apex_see_all_data` | Apex | `@IsTest(SeeAllData=true)` | Low | Advisory |
-| `cobol_unstructured_flow` | COBOL | A paragraph or section with `ALTER`, `GO TO ... DEPENDING ON`, or a `GO TO` that is not a forward jump to an `...EXIT` paragraph of its own `PERFORM THRU` range | Low; one finding per paragraph | Advisory |
+| `cobol_unstructured_flow` | COBOL | A paragraph or section with `ALTER`, `GO TO ... DEPENDING ON`, or a `GO TO` from a performed paragraph to one outside its `PERFORM THRU` range; a paragraph nothing performs has no range to leave | Low; one finding per paragraph | Advisory |
 | `io_in_loop` | Performance | I/O per loop iteration (N+1), across functions | Medium | Listed, never scored |
 | `string_concat_in_loop` | Performance | `+=` of a provable string in a loop | Low | Listed, never scored |
 | `blocking_sync_in_async` | Performance | A sync blocking call in `async def` | Medium; Python, Rust, C#, Kotlin, Scala | perf 0.7 |
@@ -297,7 +297,15 @@ ESSENTIAL tier, files only ever changed alone) keep 0.0. Both live on `git_metad
 Languages with non-empty `LanguageNodeMap.class_kinds` (Python, TS/JS, Java, Kotlin, Rust
 `impl`, C++, C#; Go has no grouping node) get a `ClassComplexity` per class. LCOM4 counts
 connected components of the class's methods, linked by a shared instance field or a call,
-found via `self`/`this`/`$this` member access. **Safety valve:** no detected member
+found via `self`/`this`/`$this` member access. A constructor links nothing and is left out
+of TCC: it assigns every field it is handed, so a class built by constructor
+injection would otherwise always read LCOM4 1 (Hitz and Montazeri leave constructors out for
+the same reason). It stays with the class and never joins an extracted group. A C# `partial`
+class is measured from its part and cleared when the repository holds another part of the
+same type (the .NET index links them, a designer or generated part included), when no .NET
+index was built (a check over a change's files alone), when two parts share a file, when a
+source generator completes it (a `partial` member or an attributed field), or when it is
+markup code-behind (`.xaml.cs`, `.axaml.cs`, `.razor.cs`, `.cshtml.cs`). **Safety valve:** no detected member
 references (a static utility, an unmapped language) gives `lcom4 = 1` ("no signal"), so a
 new language can only turn signal on. Details: `complexity/README.md`.
 
@@ -434,7 +442,7 @@ would need a written rationale and a recalibration corpus.
 ### 6.2 Validation and calibration
 
 Headline results (jEdit 4.0 / 4.1 held out with no git history, structural markers only): [layer page](../layers/CODE_HEALTH.md#accuracy-and-limits) and
-[BENCHMARKS.md](../BENCHMARKS.md#code-health-that-predicts-bugs).
+[How we measured](../BENCHMARKS_METHODS.md#method-health).
 
 - **Protocol.** Files scored at a commit T0 before the bug window, in a detached worktree
   whose history stops at T0; labels are the next six months of fix commits;
@@ -501,11 +509,25 @@ decided with the performance queue's in `analysis/health/queue/`:
 - Tooling includes a root `cmake/` of CMake modules and the scripts they run, and
   scripts (Python, shell, batch, PowerShell, Perl) under a capitalised `Tools/` folder at
   any depth; a lower-case nested `tools/` is often a product package and stays production.
+- Tooling includes the code in a coding agent's folder (`.claude/`, `.agents/`, `.codex/`,
+  `.cursor/`, `.gemini/`, `.kiro/`, `.opencode/`, `.windsurf/`) at any depth: installed
+  skills, hooks and plugins. Test, example, build, vendored and generated files there keep
+  those labels, and prose is not affected. Source in `skills/` or `plugins/` outside such a folder stays production; a
+  repository that keeps its product only inside one reads as tooling.
+- A .NET project folder is a test project when a word after its first dot is a test
+  suffix the language declares, wherever the word sits (`Foo.Tests/`, `Quartz.Tests.Unit/`,
+  `Akka.Tests.Performance/`). One with `Benchmark` or `Benchmarks` after its first dot
+  (`Quartz.Benchmark.Competitors/`) is tooling, as a `benchmarks/` folder is. Words match
+  whole, so a shipped `Foo.Testing/` library stays production.
 - Tooling includes Dart's `tool/` scripts and build files by type anywhere: Gradle,
   CMake, Makefiles, Bazel, MSBuild props/targets, root `setup.py`, `noxfile.py`,
   crate-root `build.rs`, bundler configs.
 - Docs means a root `docs/` or `docs_src/` tree, or one beside a docs-site config; a
   product's `app/docs/` route is production.
+- Docs also means a build module of documentation, named `docs`, `documentation` or
+  `*-docs`, whose AsciiDoc, Markdown or reStructuredText pages sit in its `src/docs/` or an
+  Antora `modules/` tree (`documentation/spring-boot-docs/`, `framework-docs/`). A module
+  that serves API docs and has no pages of its own stays production.
 - Test helpers named for a module's tests (`bot.test-harness.ts`, `card-test-helpers.ts`,
   `test-support.mjs`) are test support and `*.bundle.js` is generated; worst-file lists
   say how many they left out and why. So is a file that opens with the comment terser
@@ -518,9 +540,38 @@ decided with the performance queue's in `analysis/health/queue/`:
   (`LICENSE.BSD-2-Clause`) when that is not the root's own license and the folder is
   not a package of its own. The last two read the checkout. A file named for the repository
   stays production inside a copied release folder when the repository's name is known.
+- A lower-case `vendor/` folder is vendored at any depth, the spelling Go, Composer,
+  Bundler and Cargo write. A `Vendor/` folder in another case counts only with a library
+  folder below it (`Vendor/AFNetworking/`), so an ASP.NET `Views/Vendor/Create.cshtml`
+  for a shop's own vendor pages stays production.
+- Test includes tsd's `test-d/` type-test folder at any depth.
+- Vendored also includes a folder whose README says it is a copy ("This is a copy of",
+  "Forked from"), and a library folder under `libs/`, `external/` or a similar shelf whose files
+  carry someone else's copyright notices and license. "Someone else" is read
+  against the repository: the root license file, the owner and name of its remote, and the
+  notices on its other files. A foreign notice on a single file never makes it vendored, as
+  files that borrow one function or come from a contributor carry one too.
+- Vendored also includes a script in a served asset folder (`static/`, `public/`, `assets/`)
+  or under `resources/` that opens with another project's license line and banner. The
+  banner is a comment a minifier keeps (`/*!`, `/* @preserve`), the library's home page,
+  or, in an asset folder, its release (`Leaflet 1.6.0`). In a kept banner a link to a
+  license file (`.../LICENSE.md`) counts as the license line, and `/* @preserve` needs a
+  release beside it. A single file whose copyright line names the file itself as the only
+  holder above a license text such as MIT's (`Copyright (c) 2017 TGASharpLib` in
+  `TGASharpLib.cs`) is a copied library too, unless it is named for its folder or the
+  repository.
+- Tooling includes `buildSrc/` at any depth, a Gradle build that the root settings script
+  includes inside `pluginManagement { }` (unless its scripts publish it), and anonymous Apex
+  scripts (`.apex`).
+- Test support includes JVM modules of shared test helpers
+  (`orders-test-utilities/src/main/java/`) and the Python in `robot/<project>/resources/`
+  beside Robot Framework suites, as CumulusCI lays them out.
+- Generated includes classes marked "Generated by wsdl2apex" below a license, and unminified
+  esbuild, tsup and webpack bundles, read from the helpers the bundler writes at the top.
 - Vendored and generated also follow the root `.gitattributes`: a path marked
   `linguist-vendored` or `linguist-generated` counts as vendored or generated, and one
   unmarked there (`-linguist-vendored`, `linguist-vendored=false`) is never called so.
+  An update that finds these lines changed scores every file again.
 - Dormant: the body opens with `if not FLAG: return ...` or is one `if FLAG:` block, and
   `FLAG` is a module-level `False`, `0` or `None` (`const FLAG = false` in TS/JS) the file
   never reassigns. Only the file is read: an imported flag, or one flipped by `setattr` or
@@ -542,13 +593,32 @@ decided with the performance queue's in `analysis/health/queue/`:
 3. **Inside a band**: complexity removed × reach (a 4,000-line loop outranks a long print
    routine) × `1 + ln(1 + n)` for the `n` commits that changed the lead function
    (`git_function_blame`); with no function history, a file too large to blame, no lead
-   function, or a performance cause, a top-fifth-churn file weighs 1.25.
+   function, or a performance cause, a top-fifth-churn file weighs 1.25. The product is
+   then weighed by confidence and divided by the effort weight (`S` 1, `M` 2, `L` 3,
+   `XL` 5, `queue/order.priority`).
+4. **Among `later` items** an item waiting on its function's size (`worth.SIZE_WAITS`) is
+   valued by that size alone (`worth.worth_size`), one step more for a duplicate inside.
+   A size the shape makes inherent (`worth.INHERENT_SHAPE`: dispatch, chain, straight,
+   flat) and a fix to one condition or error site (`worth.LOCAL_FIX`) count none. Health
+   recovered does not count there, since it is largest for a short function in a small
+   file. Other later items keep the value above.
+
+Effort is `effort.effort_bucket` over lines touched (40/150/400). A plan item takes its
+plan's bucket. A finding item is sized by `worth.fix_lines`, the one rule for which lines
+a fix touches, and carries them as `effort.lines`. It counts the whole fix, never the
+first lift a borrowed plan sizes: a size or nesting finding by `worth.FIX_SHARE` (0.8) of
+the function's code lines (of its span when no NLOC is stored), a complex condition by
+its terms. Every other finding keeps `M` with the basis `not sized`: an error site is
+stored with no extent, and the other fixes reach past their lines.
 
 `worth.py` marks `later`: under CCN 40, 200 lines and nesting 6 (nesting under 8 counts
 only from 100 lines) and not both CCN 25 and nesting 5; a dominant dispatch; nesting that
-is one else-if or ternary chain; long but CCN under 20 and nesting under 5; a single
-complex condition or error site. CCN 80, 400 lines or nesting 8 is worth doing
-regardless; the hot-file bonus orders but never lifts out of `later`. Items carry up to
+is one else-if or ternary chain; long but CCN under 20 and nesting under 5; flat at any
+CCN, with measured nesting under 4 and cognitive complexity at most 1.15 times CCN
+(`worth.FLAT_COGNITIVE`), which is how a per-field validator, update or mapping method
+reads; a single complex condition or error site. Otherwise CCN 80, 400 lines or nesting
+8 is worth doing regardless; the hot-file bonus orders but never lifts out of `later`.
+Every size finding stores its function's `max_nesting` so the flat rule can read it. Items carry up to
 `MAX_TESTS` (5) tests. The findings list uses the same rule (`lower_priority` on the
 rest; class-design and history-only findings, and performance unless production code
 runs it over growing data).
@@ -586,7 +656,8 @@ User guide (states, default queue, exclusions): [PERFORMANCE.md](../layers/PERFO
   (`<file>::__module__` for top-level code); members are sinks, call sites and
   same-family co-signals (`io_in_loop` with `nested_loop_with_io`), keyed by the sink's
   line. All-cold groups (`perf/cold_paths.py`) are `expected`/`cold_path` with or without a strategy; `gated_off`
-  wins. `execution_context` stays path-only.
+  wins. `execution_context` comes from the path, except that Rust test code inside a
+  source file (`test_code` on the finding) is `test`.
 - **Queue.** Ranked by `rank_score`, exclusions counted in `default_queue`. Fix first, Do
   next and the lead take only queued `plan_ready` causes
   `queue.eligibility.perf_confident_verdict` confirms (`growth_source = loop`); advisory
@@ -623,10 +694,50 @@ User guide (states, default queue, exclusions): [PERFORMANCE.md](../layers/PERFO
 
 ---
 
+#### The default queue's fields
+
+The default queue holds production opportunities in the `plan_ready` and
+`advisory` states whose cost the code shows (`cost_proof = proven`) or a run
+measured. They are ranked by cost first, then state. A loop whose size neither
+the code nor a run shows is `cost_proof = unproven` and shows only with the
+`proof=unproven` filter.
+
+`static_cost` is the code's part alone: `grows_with_data`, `grows_by_shape`,
+`per_call_reached`, `per_call_unreached`, `bounded` or `size_unknown`. The
+dashboard shows it as the Loop size facet, and the REST list filters by it with
+`static_cost=<value>`.
+
+Each opportunity also says what runs its loop (`execution_role`: request, event
+consumer, scheduled job, startup, CLI, UI, tooling, test or unknown), and loops
+run per request rank above the rest. Roles are read for Python and
+TypeScript/JavaScript, other languages show `unknown`. The `role` filter takes
+any one role, or `all`.
+
+Each loop also says what it walks (query rows, a caller's collection, a
+registry, a fixed set, a directory listing or a stream) and whether it grows
+with the data or is bounded. A loop whose size the code does not show stays
+unknown and is never treated as bounded. A loop that stops at the first answer,
+or feeds each result into the next call, gets no batch advice
+(`loop_not_batchable`).
+
+In [Fix first](../layers/CODE_HEALTH.md#fix-first), of the static causes, only a
+`plan_ready` cause whose growth comes from a loop (facet `growth_source = loop`)
+can lead. Every other cause stays on the Production page and is counted in Fix
+first as `unconfirmed_cost`.
+
 #### Detector edge cases
 
 Rules the user page ([PERFORMANCE.md](../layers/PERFORMANCE.md)) summarises:
 
+- A loop that appends to one string several times is one `string_concat_in_loop`
+  finding that lists every append line. TypeScript and JavaScript never get this
+  finding, because JavaScript engines make repeated `+=` linear.
+- A TypeScript or JavaScript `includes` check against a short `const` table of
+  literals is not flagged.
+- A Python schema statement (`CREATE`, `ALTER`, `PRAGMA`) in a loop runs a fixed
+  number of times and is not an N+1.
+- An awaited call that an ESLint `no-await-in-loop` suppression covers is not
+  reported.
 - A `+=` onto the name the loop header binds each pass (`for p in ps: p += "/32"`)
   is not flagged, because each pass grows a different string.
 
@@ -733,6 +844,13 @@ derives them from merged rows). `update_cmd/` takes the set from
 `change_detector.get_changed_files()` and **upserts** (`upsert_health_metrics`,
 `upsert_health_findings`); full init deletes and inserts (`save_health_*`).
 
+`function_hotspot` judges by a bar over the whole repository, the 80th percentile of
+changes per function. `repositories.function_churn` keeps the counts of every file
+(`function_churn.py`, packed JSON). An update replaces the counts of the files it changed,
+drops those of deleted files, takes the percentile again and judges every file by it from
+the stored counts (`refresh_unchanged_history`). An index without the counts keeps its bar
+until the next full index.
+
 ---
 
 ## 10. Persistence schema
@@ -751,7 +869,12 @@ on init and per changed file on update.
 class plus the line offset (absolute lines at file level), so edits above keep it; only
 detail keys that tell findings apart (a coupling partner, an error kind) count, never
 metric values. A re-detected triaged row gets fresh evidence: `acknowledged` and
-`false_positive` stay, `resolved` reopens.
+`false_positive` stay, `resolved` reopens. One that is no longer detected waits with
+`not_detected` in its details.
+
+**Marks and the score** (`health/marks.py`): every detected finding counts except a
+`false_positive`, whose `health_impact` is 0. A mark alone rescores nothing: the next
+index or update with changes does.
 
 ### `health_file_metrics`
 
@@ -766,8 +889,19 @@ dir); `updated_at`.
 ### `health_snapshots` and `coverage_files`
 
 Snapshots keep the latest 50 per repo (`HEALTH_SNAPSHOT_RETENTION`,
-`crud/analysis/health/snapshots.py`). `coverage_files` is overwritten per `coverage add`;
+`crud/analysis/health/snapshots.py`). `coverage_files` is overwritten per `coverage add`, for the indexed files;
 its `covered_lines_json` lets `coverage_gap` name the exact uncovered surface.
+
+### Rows of a file outside the index
+
+A file can leave the index and return: a branch switch, a revert, an exclude pattern.
+Its open findings and metrics are deleted, and its triaged health and dead-code findings
+and its coverage row stay. Until the file has a file node again no list, count or
+coverage total includes them (`crud/analysis/index_presence.py` holds the condition).
+When it returns, a finding with the same identity folds into the triaged row.
+
+An update that sees a rename moves these rows to the new path, with the refactoring plans
+a person decided (`crud/analysis/file_renames.py`), the page note and the pin.
 
 ---
 

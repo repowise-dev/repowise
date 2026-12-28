@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { listHealthFiles } from "@repowise-dev/api-client/code-health";
+import { formatScore } from "@repowise-dev/types/health";
 import type { HealthFileMetric } from "@repowise-dev/api-client/code-health";
 import {
   baseName,
@@ -15,7 +16,7 @@ const FAILING_KEY = "health:failing";
 
 /** Formats a 0-10 health score, or a dash when the score is absent. */
 function score(value: number | null | undefined): string {
-  return value == null ? "-" : value.toFixed(1);
+  return value == null ? "-" : formatScore(value);
 }
 
 /**

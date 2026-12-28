@@ -12,7 +12,6 @@ its class, and what did not map. The steps live in
 
 from __future__ import annotations
 
-import logging
 import os
 from collections.abc import Collection, Iterable
 from datetime import UTC, datetime
@@ -27,11 +26,12 @@ from repowise.cli.commands._report_ingest import (
     open_ingest_target,
     refuse_partial,
     report_stored_partial,
+    say_no_index,
 )
 from repowise.cli.errors import with_reason
 from repowise.cli.helpers import (
-    ensure_repowise_dir,
     get_db_url_for_repo,
+    open_index,
     reconcile_schema_best_effort,
     resolve_command_target,
     run_async,
@@ -232,7 +232,7 @@ def evidence_add(
     FILE is a repowise-evidence-v1 document, or a profile, benchmark
     results or a test report as the tool wrote them (Speedscope JSON, Go pprof,
     V8 .cpuprofile, collapsed stacks, Python cProfile/pstats, pytest-benchmark,
-    hyperfine or Vitest
+    hyperfine, BenchmarkDotNet or Vitest
     benchmark JSON, Criterion estimates,
     go test -bench or go test -json output, JUnit XML, a pg_stat_statements CSV from
     psql --csv, a Micrometer Prometheus scrape), detected from its content. Several
@@ -314,8 +314,10 @@ def evidence_add(
         _refuse(exc, fmt, unset)
     if payload["stored"]:
         from repowise.cli.commands.next_cmd import next_pointer, pointer_line
+        from repowise.cli.editor_setup import refresh_agent_files
 
-        _refresh_agent_files(repo_path, notices)
+        # The speed-work line appears with the first stored run, not at the next update.
+        refresh_agent_files(repo_path, notices)
         payload["next"] = next_pointer(repo_path)
         line = pointer_line(payload["next"])
         if line and fmt != "json":
@@ -358,7 +360,6 @@ def add_run(
     *workload* None takes the one an error file names (:func:`_file_workload`)."""
     named_environment = environment
     environment = environment or detect_environment()
-    ensure_repowise_dir(repo_path)
     root = (checkout_root or repo_path).resolve()
     if not root.is_dir():
         raise with_reason(
@@ -466,32 +467,6 @@ def _read_run(
     )
 
 
-def _refresh_agent_files(repo_path: Path, notices: Any) -> None:
-    """Re-render the managed CLAUDE.md / AGENTS.md sections, best-effort, so
-    their speed-work line appears with the first stored run instead of at the
-    next ``repowise update``.
-
-    Only a file that already carries repowise's section is refreshed: a run is
-    not the place to create one. Setup decides which agent files a repo has
-    (none after ``init --no-editor-setup``), and a new untracked file would
-    also make the tree read dirty for the next measurement.
-    """
-    try:
-        from repowise.cli.editor_integrations.claude import ClaudeCodeSetup
-        from repowise.cli.editor_integrations.codex import CodexSetup
-        from repowise.cli.editor_setup import refresh_editor_project_files
-
-        # The agent instruction files only: no editor config, no hooks. Each
-        # refresh skips a file that has no repowise section.
-        refresh_editor_project_files(
-            notices, repo_path, integrations=(ClaudeCodeSetup(), CodexSetup()), heal_hooks=False
-        )
-    except Exception:  # the run is stored; a stale agent file never fails the add
-        logging.getLogger(__name__).debug(
-            "evidence add: agent file refresh skipped", exc_info=True
-        )
-
-
 def _unreadable(exc: OSError) -> click.BadParameter:
     """The usage error for a FILE that could not be read."""
     message = f"cannot read {exc.filename or 'FILE'}: {exc.strerror}"
@@ -533,7 +508,11 @@ def _option_reason(option: str, *, missing: bool = False) -> str:
 async def _ingest(*, repo_path: Path, **ingest: Any) -> dict[str, Any]:
     """Open the index at *repo_path* and store the run (:func:`_store`)."""
     from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.database import has_db_store
 
+    if not has_db_store(repo_path):
+        say_no_index("evidence", ingest["notices"])
+        return {"stored": False, "reason": "no_index"}
     url = get_db_url_for_repo(repo_path)
     await reconcile_schema_best_effort(url)
     engine = create_engine(url)
@@ -1392,20 +1371,17 @@ async def _read_store(repo_path: Path, read: Any, empty: dict[str, Any]) -> dict
     """``await read(session, repo_row)`` on the repository's store, with ``repo`` and
     ``indexed``; *empty* in its place when the repository is not indexed, so a
     JSON reader never meets a missing key."""
-    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence import get_session
     from repowise.core.persistence.crud import get_repository_by_path
 
-    url = get_db_url_for_repo(repo_path)
-    await reconcile_schema_best_effort(url)
-    engine = create_engine(url)
-    try:
-        async with get_session(create_session_factory(engine)) as session:
-            repo_row = await get_repository_by_path(session, str(repo_path))
-            if repo_row is None:
-                return {"repo": str(repo_path), "indexed": False, **empty}
-            return {"repo": str(repo_path), "indexed": True, **await read(session, repo_row)}
-    finally:
-        await engine.dispose()
+    async with open_index(repo_path) as sessions:
+        if sessions is not None:
+            async with get_session(sessions) as session:
+                repo_row = await get_repository_by_path(session, str(repo_path))
+                if repo_row is not None:
+                    found = await read(session, repo_row)
+                    return {"repo": str(repo_path), "indexed": True, **found}
+    return {"repo": str(repo_path), "indexed": False, **empty}
 
 
 async def _add_error_tallies(session: Any, workloads: list[dict[str, Any]]) -> None:

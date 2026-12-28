@@ -27,11 +27,14 @@ def evidence_rows(ctx: CheckContext) -> list[DoctorCheck]:
     """Coverage and runtime evidence: present or absent, commit, age, stale."""
     from repowise.cli.commands._evidence_freshness import stored_freshness
     from repowise.cli.helpers import StaleIndexError
+    from repowise.core.damaged_index import damaged_index
     from repowise.core.evidence.setup import UPDATE_COMMAND
 
     try:
         block = stored_freshness(ctx.repo_path)
     except Exception as exc:
+        if damaged_index(exc):
+            return []  # the database row says it, with the way out
         stale = isinstance(exc, StaleIndexError)
         return [
             _check(

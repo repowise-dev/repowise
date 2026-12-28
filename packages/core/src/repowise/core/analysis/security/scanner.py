@@ -9,6 +9,8 @@ from typing import Any
 
 from repowise.core.analysis.secret_allowlist import secret_path_allowlist
 from repowise.core.code_origin import code_origin
+from repowise.core.one_file import only_this_file
+from repowise.core.rust_test_code import in_test_lines, rust_test_line_ranges
 
 from .calls import _call_findings, _is_native_declaration, _tls_verify_off_lines
 from .credentials import (
@@ -28,9 +30,12 @@ from .paths import (
     _PROSE_EXTENSIONS,
     PUBLIC_CLIENT_CONTEXT_LINES,
     _holds_no_written_code,
+    _is_compiled_source,
+    _is_demo_key_line,
     _is_low_for_path,
     _is_low_severity_path,
-    _is_native_source,
+    _is_med_for_path,
+    _source_language,
     is_public_client_key,
 )
 from .patterns import (
@@ -44,16 +49,21 @@ from .patterns import (
     _SPANNING_PATTERNS,
     _SYMBOL_KEYWORDS,
     SECRET_KINDS,
+    SINK_SEVERITIES,
+    matches_any_pattern,
 )
 from .refinements import (
     _interpolates_sql_value,
     _is_html_type_annotation,
     _lower_committed_keystore_passwords,
+    _match_keyword_secret,
     _match_starting_in,
     _match_untagged_template,
     _weak_hash_is_an_id,
 )
+from .sinks import find_sinks, sink_spec
 from .suppression import IGNORE_TOKEN, _allowlisted_lines, repo_ignored_kinds, span_silenced
+from .value_names import secret_severity
 
 
 def _around(lines: list[str], lineno: int) -> str:
@@ -103,6 +113,21 @@ def _match_fstring_sql(
     return None
 
 
+def _sink_findings(file_path: str, source: str, lines: list[str]) -> list[dict]:
+    """The risky calls the language's syntax tree shows (:mod:`.sinks`)."""
+    spec = sink_spec(file_path)
+    return [
+        {
+            "kind": kind,
+            "severity": SINK_SEVERITIES[kind],
+            "snippet": _snippet(lines[line - 1]),
+            "line": line,
+            "end_line": end_line,
+        }
+        for kind, line, end_line in (find_sinks(spec, source) if spec else ())
+    ]
+
+
 def scan_source(
     file_path: str,
     source: str,
@@ -145,15 +170,20 @@ def scan_source(
 
     if not secrets_only:
         findings.extend(_call_findings(file_path, source, lambda: mask()[0]))
+        findings.extend(_sink_findings(file_path, source, lines))
 
     # Line-by-line pattern scan. A line's edges and the newline around it read
-    # alike to every lookaround in ``_ANY_PATTERN``, so a file the whole-source
+    # alike to every lookaround in the patterns, so a file the whole-source
     # search rejects has no matching line, and most files are such.
     is_low_sev_file = _is_low_severity_path(file_path, origin)
     is_python = file_path.lower().endswith((".py", ".pyi"))
-    is_native = _is_native_source(file_path)
+    is_compiled = _is_compiled_source(file_path)
+    # ``concat_sql`` is read from the syntax tree where a language has sink rules.
+    not_here = (_JS_ONLY_KINDS if is_python or is_compiled else frozenset()) | (
+        {"concat_sql"} if sink_spec(file_path) else frozenset()
+    )
     tls_lines: list[set[int] | None] = []
-    scan_lines = lines if _ANY_PATTERN.search(source) else []
+    scan_lines = lines if matches_any_pattern(source) else []
     for lineno, line in enumerate(scan_lines, start=1):
         if not _ANY_PATTERN.search(line):
             continue
@@ -164,7 +194,7 @@ def scan_source(
                 continue
             if secrets_only and kind not in SECRET_KINDS:
                 continue
-            if (is_python or is_native) and kind in _JS_ONLY_KINDS:
+            if kind in not_here:
                 continue
             if kind in _MASKED_KINDS:
                 match = pattern.search(masked_line(lineno, line))
@@ -184,14 +214,14 @@ def scan_source(
                 if match and _weak_hash_is_an_id(line, mask()[1], lineno, match.start()):
                     match = None
                 # ``static Error md5(...)`` and ``constexpr Sha1()`` define the hash.
-                if match and is_native:
+                if match and is_compiled:
                     above = mask()[1][max(0, lineno - 4) : lineno - 1]
                     before = "\n".join([*above, masked_line(lineno, line)[: match.start()]])
                     if _is_native_declaration(before):
                         match = None
             elif kind in _KEYWORD_KINDS:
                 # ``password = "..."`` in a comment or docstring is an example.
-                match = _match_starting_in(pattern, line, masked_line(lineno, line))
+                match = _match_keyword_secret(pattern, kind, line, masked_line(lineno, line))
             elif kind == "public_env_secret":
                 # A comment naming the variable is not code reading it. Comments
                 # alone: the name is often quoted (``ENV["NEXT_PUBLIC_KEY"]``).
@@ -214,10 +244,12 @@ def scan_source(
                     name = _assignment_name(line[: value_span[0]])
                     if not _is_secret_value(kind, value, name):
                         continue
+                    severity = secret_severity(kind, value, name, severity)
                 elif kind == "public_env_secret":
                     span = _public_env_value(line, match.end())
                     if span is not None:
                         value = line[slice(*span)]
+                        severity = secret_severity(kind, value, match.group(0), severity)
                 if snippet is None:
                     snippet = _snippet(line)
                 finding = {
@@ -267,7 +299,10 @@ def scan_source(
             findings.append(
                 {
                     "kind": kind,
-                    "severity": severity,
+                    "severity": "low"
+                    if kind == "private_key_pem"
+                    and _is_demo_key_line(source[line_start:line_end])
+                    else severity,
                     "snippet": _snippet(source[line_start:line_end]),
                     "line": start_line,
                     # The last line the match spans, so a diff-scoped reader
@@ -294,12 +329,21 @@ def scan_source(
         if finding["line"] in pem_body_lines:
             finding["snippet"] = _redaction(lines[finding["line"] - 1].strip())
 
+    # Rust keeps tests beside the code: a finding there is rated as in a test file.
+    is_rust = bool(findings) and _source_language(file_path) == "rust"
+    test_lines = rust_test_line_ranges(source) if is_rust else []
     for finding in findings:
-        if _is_low_for_path(finding["kind"], is_low_sev_file, origin) or (
+        in_test = in_test_lines(finding["line"], test_lines)
+        line_origin = "test" if in_test else origin
+        if _is_low_for_path(
+            finding["kind"], in_test or is_low_sev_file, line_origin, file_path
+        ) or (
             finding["kind"] == "google_api_key"
             and is_public_client_key(file_path, _around(lines, finding["line"]))
         ):
             finding["severity"] = "low"
+        elif finding["severity"] == "high" and _is_med_for_path(finding["kind"], line_origin):
+            finding["severity"] = "med"
     _lower_committed_keystore_passwords(
         findings, file_path, lines, lambda: mask()[1], repo_root
     )
@@ -358,6 +402,9 @@ def scan_source_map(
     A kind ``security.ignore_kinds`` turns off drops too, and so does a finding
     a ``repowise-security-ignore`` marker or an active entry of
     ``.repowise/security-dismissals.yaml`` silences.
+
+    A file the scan fails on is in neither: it was not checked, so what is
+    stored for it stays.
     """
     findings_by_file: dict[str, list[dict]] = {}
     scanned_paths: list[str] = []
@@ -381,8 +428,10 @@ def scan_source_map(
             source_text = raw.decode("utf-8", errors="replace")
         else:
             source_text = raw or ""
-        scanned_paths.append(path)
-        findings = scan_source(path, source_text, pf.symbols, repo_root=root)
+        findings: list[dict] = []
+        with only_this_file("security scan", path):
+            findings = scan_source(path, source_text, pf.symbols, repo_root=root)
+            scanned_paths.append(path)
         if findings and allowlisted(path):
             findings = [f for f in findings if f["kind"] not in SECRET_KINDS]
         if findings and ignored:

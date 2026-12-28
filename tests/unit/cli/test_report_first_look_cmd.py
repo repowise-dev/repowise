@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -226,11 +227,12 @@ def test_init_writes_the_report_and_never_fails_on_it(indexed: Path, monkeypatch
         opts=SimpleNamespace(dry_run=False, index_only=False),
     )
     # A person at a terminal gets the path; an agent the one instruction.
-    monkeypatch.setattr(_finish.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("repowise.cli._stdio._windows_console", lambda stream: True)
     first_look = _finish._write_first_look(run, steps)
     assert first_look.line() == "Repo report  .repowise/reports/repo-report.html  (template, free)"
     assert not first_look.agent and first_look.open_items > 0
-    monkeypatch.setattr(_finish.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     piped = _finish._write_first_look(run, steps)
     assert piped.line() == (
         "Repo report: tell the user what it found (repowise report --format md); "

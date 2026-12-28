@@ -15,6 +15,7 @@ __all__ = [
     "HOTSPOT_HELD_ORIGINS",
     "MAP_HELD_ORIGINS",
     "counts_as_hotspot",
+    "shown_hotspot_count",
     "stored_origin",
 ]
 
@@ -69,4 +70,21 @@ def counts_as_hotspot(
     return (
         bool(is_hotspot)
         and stored_origin(code_origin, is_test, unscored_path=unscored_path) not in held
+    )
+
+
+def shown_hotspot_count(git_meta_map: Any, origins: Any) -> int:
+    """How many hotspots the list shows, from a run's git rows and its files' origins.
+
+    ``count_hotspots`` before the rows are stored: *origins* maps a scored
+    file to its ``code_origin``, and a file with none reads its path.
+    """
+    return sum(
+        counts_as_hotspot(
+            meta.get("is_hotspot"),
+            origins.get(path),
+            None,
+            unscored_path=None if path in origins else path,
+        )
+        for path, meta in (git_meta_map or {}).items()
     )

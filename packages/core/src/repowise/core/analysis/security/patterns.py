@@ -22,7 +22,17 @@ import re
 # 10 (0.64.1): a tagged SQL template, a secret that is a shell or CI variable
 # reference and a hand-written provider key are not reported (#7339), and the
 # ignore marker covers every line a finding spans plus a next-line form (#7340).
-SECURITY_SCANNER_VERSION = 10
+#
+# 11 (0.65): a keyword secret whose value is an identifier, a URI or a message is
+# not reported or rates low, a JVM ``eval`` counts only where a script engine is
+# in reach, and an ``exec_call`` of a constant command or in a build file is low.
+# Java and C# gain SQL, command, deserialization and TLS rules read from the
+# syntax tree.
+#
+# 12 (0.66): a file in an example folder below the root is rated as an example's,
+# and Rust test code inside a source file as a test's. An SQL statement is no
+# hard-coded credential.
+SECURITY_SCANNER_VERSION = 12
 
 
 def security_scanner_changed(state: dict) -> bool:
@@ -55,6 +65,25 @@ _CALL_PATTERNS: list[tuple[re.Pattern, str, str]] = [
 ]
 _CALL_KINDS = frozenset(kind for _, kind, _ in _CALL_PATTERNS)
 
+# The text type a declaration may put between a name and its ``=``: ``: str``,
+# ``: Final[str]``, ``: string | null``, ``: &'static str``, or without a colon in
+# Go and VB (``token string``, ``Token As String``). Only a text type: any other
+# word there may be a ternary's branch or a renamed key. Repeats are bounded, so
+# a long line costs no more than its length.
+_TEXT_TYPE = r"(?:[A-Za-z_]\w{0,30}\.){0,3}(?:str|(?i:string))\b"
+_DECLARED_TYPE = (
+    r"(?:\s*:\s*(?:(?:typing\.)?Final|"
+    r"(?:[A-Za-z_][\w.]{0,40}\[){0,2}(?:\w{1,20}\s*\|\s*){0,2}(?:&(?:'\w{1,20}\s+)?)?"
+    rf"{_TEXT_TYPE}(?:\s*\|\s*\w{{1,20}}){{0,2}}\]{{0,2}}[?!]?)"
+    r"|\s+(?:(?i:as)\s+)?(?i:string))"
+)
+
+
+# How an SQL statement opens, up to the word that no other text has in that place.
+_SQL_OPENING = (
+    r"\s*\(?\s*(?:SELECT\b.*\bFROM|INSERT\s+INTO|UPDATE\b.*\bSET|DELETE\s+FROM|MERGE\s+INTO"
+    r"|REPLACE\s+INTO|WITH\b.*\bSELECT)"
+)
 
 _PATTERNS: list[tuple[re.Pattern, str, str]] = [
     *_CALL_PATTERNS,
@@ -73,9 +102,15 @@ _PATTERNS: list[tuple[re.Pattern, str, str]] = [
     # concatenating these patterns' *source text*, which drops per-pattern
     # flags. A flag here would leave the prefilter case-sensitive and it would
     # reject the line before the pattern ever ran.
-    (re.compile(r"(?i:password)\s*=\s*['\"]([^'\"]*)"), "hardcoded_password", "high"),
     (
-        re.compile(r"(?i:api_?key|secret|token|access_?key)\s*=\s*['\"]([^'\"]*)"),
+        re.compile(rf"(?i:password)(?:{_DECLARED_TYPE})?\s*=\s*['\"]([^'\"]*)"),
+        "hardcoded_password",
+        "high",
+    ),
+    (
+        re.compile(
+            rf"(?i:api_?key|secret|token|access_?key)(?:{_DECLARED_TYPE})?\s*=\s*['\"]([^'\"]*)"
+        ),
         "hardcoded_secret",
         "high",
     ),
@@ -234,6 +269,62 @@ _ANY_PATTERN = re.compile(
     "|".join(f"(?:{p.pattern})" for p, kind, _ in _PATTERNS if kind not in _CALL_KINDS)
 )
 
+# Lowercase words per kind: every match of the kind's pattern holds one of them,
+# whatever its case. A plain word lookup is far cheaper than the pattern, and
+# most files hold no word at all. A kind left out is always searched.
+_KIND_WORDS: dict[str, tuple[str, ...]] = {
+    "pickle_loads": ("pickle.loads",),
+    "subprocess_shell_true": ("subprocess.",),
+    "os_system": ("os.system",),
+    "hardcoded_password": ("password",),
+    "hardcoded_secret": ("api_key", "apikey", "secret", "token", "access_key", "accesskey"),
+    "aws_access_key": ("akia", "asia"),
+    "github_token": ("gho_", "ghp_", "ghr_", "ghs_", "ghu_", "github_pat_"),
+    "slack_token": ("xox",),
+    "google_api_key": ("aiza",),
+    "stripe_key": ("k_live_", "k_test_", "k_prod_"),
+    "gitlab_token": (
+        "glpat-",
+        "gldt-",
+        "glrt-",
+        "glptt-",
+        "gloas-",
+        "glimt-",
+        "glcbt-",
+        "gr1348941",
+    ),
+    "azure_devops_pat": ("azdo",),
+    "git_url_credentials": ("://",),
+    "fstring_sql": ("select",),
+    "concat_sql": (".execute(",),
+    "tls_verify_false": ("verify",),
+    "weak_hash": ("md5", "sha1", "sha-1"),
+    "unsafe_inner_html": ("__html",),
+    "template_literal_sql": ("${",),
+    "public_env_secret": ("next_public_", "vite_"),
+    "new_function_call": ("function",),
+    "reject_unauthorized_false": ("rejectunauthorized",),
+}
+
+# The letters a case-insensitive pattern takes for an ``i`` or ``s`` although
+# ``str.lower`` does not turn them into one.
+_ODD_CASE_LETTERS = "\u0130\u0131\u017f"
+
+
+def matches_any_pattern(source: str) -> bool:
+    """Whether ``_ANY_PATTERN`` matches somewhere in *source*."""
+    if any(letter in source for letter in _ODD_CASE_LETTERS):
+        return _ANY_PATTERN.search(source) is not None
+    lowered = source.lower()
+    for pattern, kind, _ in _PATTERNS:
+        if kind in _CALL_KINDS:
+            continue
+        words = _KIND_WORDS.get(kind)
+        if (words is None or any(word in lowered for word in words)) and pattern.search(source):
+            return True
+    return False
+
+
 # Patterns whose calls legitimately span multiple physical lines: the opening
 # ``subprocess.<call>(`` lands on one line and ``shell=True`` on another. The
 # per-line loop can never see such a call (``.*`` stops at the newline), so it
@@ -299,11 +390,22 @@ _JS_ONLY_KINDS = frozenset(
 )
 
 
+# Kinds read from the syntax tree in the languages ``sink_specs`` describes
+# (Java and C#), where one call spans lines and the argument decides it. SQL,
+# commands and TLS share the kind of the same risk in other languages.
+SINK_SEVERITIES: dict[str, str] = {
+    "concat_sql": "med",
+    "exec_call": "high",
+    "tls_verify_false": "med",
+    "unsafe_deserialization": "med",
+}
+
+
 #: Every kind the registry reports, which ``security.ignore_kinds`` may name.
 #: ``security_sensitive_symbol`` is a symbol-name note, never a gate finding.
 RULE_KINDS: frozenset[str] = frozenset(
     kind for _, kind, _ in (*_PATTERNS, *_SPANNING_PATTERNS, *_CALL_PATTERNS)
-)
+) | frozenset(SINK_SEVERITIES)
 
 
 # Patterns whose matches are genuine leaked credentials (as opposed to the

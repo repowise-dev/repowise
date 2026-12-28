@@ -17,8 +17,8 @@ import type { DocDriftResponse } from "@repowise-dev/types/doc-drift";
 import { getDocDrift } from "@/lib/api/doc-drift";
 
 const TABS = [
-  { labelKey: "explorer", segment: "", icon: "explorer" as const },
-  { labelKey: "drift", segment: "/drift", icon: "drift" as const },
+  { labelKey: "explorer", segment: "" },
+  { labelKey: "drift", segment: "/drift" },
 ];
 
 // "Doc freshness", not "Coverage": coverage means test coverage everywhere
@@ -31,12 +31,15 @@ const FRESHNESS_SEGMENT = "/coverage";
  */
 export function DocsHeader({
   leading,
+  pageTitled = false,
   children,
   menuGroups = [],
   menuBusy = false,
 }: {
   /** In-flow control before the view switch (the pages-tree toggle). */
   leading?: React.ReactNode;
+  /** The view below shows a page with its own h1, so the bar adds none. */
+  pageTitled?: boolean;
   children?: React.ReactNode;
   /** The page's own More items (export, present...). The view link is added here. */
   menuGroups?: DocsMenuGroup[];
@@ -64,10 +67,9 @@ export function DocsHeader({
     return {
       label: t(tab.labelKey),
       href,
-      icon: tab.icon,
       isActive:
         tab.segment === "" ? pathname === basePath : pathname.startsWith(href),
-      ...(tab.icon === "drift" && driftCount !== undefined ? { badge: driftCount } : {}),
+      ...(tab.labelKey === "drift" && driftCount !== undefined ? { badge: driftCount } : {}),
     };
   });
 
@@ -89,7 +91,7 @@ export function DocsHeader({
   ];
 
   return (
-    <DocsHeaderShell tabs={tabs} LinkComponent={Link} leading={leading}>
+    <DocsHeaderShell tabs={tabs} LinkComponent={Link} leading={leading} pageTitled={pageTitled}>
       {children}
       <DocsMoreMenu
         label={td("explorer.more")}

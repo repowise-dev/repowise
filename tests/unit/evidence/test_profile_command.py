@@ -15,6 +15,7 @@ from repowise.core.evidence.profile_command import (
     merge_repeated_runs,
     plan_profile,
     profile_samples,
+    run_environment,
     sampled_finely,
     stored_command,
 )
@@ -241,6 +242,31 @@ def test_node_writes_every_process_into_one_directory() -> None:
         "40000",
     )
     assert plan.timed == ("node", "--max-old-space-size=4096", "bin/cli.js", "total", "40000")
+    # The node processes the program starts write into the same directory.
+    flags = f"--cpu-prof --cpu-prof-dir={ROOT / plan.profile}"
+    assert plan.env == (("NODE_OPTIONS", flags),)
+    assert run_environment(plan, {}) == {"NODE_OPTIONS": flags}
+    # Options the caller already set still load, ahead of the profiler's.
+    assert run_environment(plan, {"NODE_OPTIONS": " --require ./setup.js "}) == {
+        "NODE_OPTIONS": f"--require ./setup.js {flags}"
+    }
+
+
+def test_node_options_quote_a_directory_that_node_would_split() -> None:
+    plan = plan_profile(
+        ("node", "app.js"), repo_root=Path("/work/my app"), which=lambda _name: None,
+        imports=lambda _launcher, _module: False, console_scripts={}, platform="linux",
+    )
+
+    assert plan.run[2] == '--cpu-prof-dir=/work/my app/.repowise/node-app-js'
+    assert dict(plan.env)["NODE_OPTIONS"] == '--cpu-prof --cpu-prof-dir="/work/my app/.repowise/node-app-js"'
+
+
+def test_only_node_sets_an_environment_for_its_run() -> None:
+    plan = _plan("app", "build")
+
+    assert plan.env == ()
+    assert run_environment(plan, {"NODE_OPTIONS": "--require ./setup.js"}) is None
 
 
 def test_bun_runs_a_typescript_script_under_its_own_profiler() -> None:
@@ -627,6 +653,11 @@ def test_xdist_in_pytest_toml_comes_first(tmp_path: Path) -> None:
     _config(tmp_path, "pytest.ini", "[pytest]\naddopts = -q\n")
     plan = _pyplan(tmp_path, "tests")
     assert isinstance(plan, ProfilePlan) and plan.timed[-1] == "-n0"
+    # pytest 9 reads a pytest.toml even with no [pytest] table, so pytest.ini is ignored.
+    _config(tmp_path, "pytest.toml", "")
+    _config(tmp_path, "pytest.ini", "[pytest]\naddopts = -n auto\n")
+    plan = _pyplan(tmp_path, "tests")
+    assert isinstance(plan, ProfilePlan) and plan.timed == ("python", "-m", "pytest", "tests")
 
 
 def test_xdist_typed_on_the_command_is_refused_with_the_line_to_run(tmp_path: Path) -> None:

@@ -51,6 +51,7 @@ async def apply_fix_rollups(session: Any, repo_id: str) -> int:
     """
     from sqlalchemy import select
 
+    from repowise.core.persistence.batches import rows_in, scalars_in
     from repowise.core.persistence.models import FixEvent, GitMetadata, WikiSymbol
 
     events = (
@@ -64,30 +65,26 @@ async def apply_fix_rollups(session: Any, repo_id: str) -> int:
         return cleared
 
     symbols_by_path: dict[str, list[SymbolSpan]] = defaultdict(list)
-    for symbol_id, file_path, start_line, end_line in (
-        await session.execute(
-            select(
-                WikiSymbol.symbol_id,
-                WikiSymbol.file_path,
-                WikiSymbol.start_line,
-                WikiSymbol.end_line,
-            ).where(WikiSymbol.repository_id == repo_id, WikiSymbol.file_path.in_(paths))
-        )
-    ).all():
+    for symbol_id, file_path, start_line, end_line in await rows_in(
+        session,
+        select(
+            WikiSymbol.symbol_id,
+            WikiSymbol.file_path,
+            WikiSymbol.start_line,
+            WikiSymbol.end_line,
+        ).where(WikiSymbol.repository_id == repo_id),
+        WikiSymbol.file_path,
+        paths,
+    ):
         symbols_by_path[file_path].append(
             SymbolSpan(symbol_id=symbol_id, start_line=start_line or 0, end_line=end_line or 0)
         )
 
-    meta_rows = (
-        (
-            await session.execute(
-                select(GitMetadata).where(
-                    GitMetadata.repository_id == repo_id, GitMetadata.file_path.in_(paths)
-                )
-            )
-        )
-        .scalars()
-        .all()
+    meta_rows = await scalars_in(
+        session,
+        select(GitMetadata).where(GitMetadata.repository_id == repo_id),
+        GitMetadata.file_path,
+        paths,
     )
     meta_by_path = {m.file_path: m for m in meta_rows}
 

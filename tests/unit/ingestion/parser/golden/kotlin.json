@@ -32,6 +32,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -57,6 +58,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -71,7 +73,7 @@
       "testManyAsserts",
       "testFewAsserts"
     ],
-    "module_name": null,
+    "module_name": "AssertionsKt",
     "export_aliases": {},
     "calls": [
       {
@@ -88,10 +90,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -109,10 +108,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -130,10 +126,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -151,10 +144,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -172,10 +162,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -193,10 +180,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -214,10 +198,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -235,10 +216,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -256,10 +234,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -277,10 +252,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -298,10 +270,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -319,10 +288,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -340,10 +306,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -361,10 +324,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -382,10 +342,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -403,10 +360,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -424,10 +378,7 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "Int",
-          "Int"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -445,14 +396,8 @@
         "bare_name_fallback": false,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          null,
-          "Int"
-        ],
-        "argument_names": [
-          "x",
-          null
-        ],
+        "argument_types": null,
+        "argument_names": null,
         "is_construction": false
       }
     ],
@@ -461,6 +406,7 @@
     "parse_errors": [],
     "content_hash": "6fd9c6b2f64866c9b0d313a968f4ec1aa7bfc785c0747d08c2f38136a8a39c24",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -501,6 +447,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -526,6 +473,7 @@
         "parent_name": "Cohesive",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -551,6 +499,7 @@
         "parent_name": "Cohesive",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -576,6 +525,7 @@
         "parent_name": "Cohesive",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -601,6 +551,7 @@
         "parent_name": "Cohesive",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -626,6 +577,7 @@
         "parent_name": "Cohesive",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -651,6 +603,7 @@
         "parent_name": "Cohesive",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -676,6 +629,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -701,6 +655,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -726,6 +681,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -751,6 +707,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -776,6 +733,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -801,6 +759,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -826,6 +785,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -851,6 +811,7 @@
         "parent_name": "Splintered",
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -873,6 +834,7 @@
     "parse_errors": [],
     "content_hash": "f5b8dc95d44d79479fcd937c1ca83fa15379b2186287e9c988da8340cfc6cdb2",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],
@@ -913,6 +875,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -938,6 +901,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -963,6 +927,7 @@
         "parent_name": null,
         "is_exported_symbol": false,
         "is_declaration": false,
+        "is_synthesized": false,
         "type_parameter_count": null,
         "explicit_interface": null,
         "template_parameters": null,
@@ -978,7 +943,7 @@
       "shallow",
       "manyBranches"
     ],
-    "module_name": null,
+    "module_name": "NestedKt",
     "export_aliases": {},
     "calls": [],
     "heritage": [],
@@ -986,6 +951,7 @@
     "parse_errors": [],
     "content_hash": "2e83ad198d58c3bd478e4fdddcb511c6adcf5441506017a3b20b031001e22507",
     "type_refs": [],
+    "type_mentions": [],
     "local_refs": [],
     "registrars": [],
     "references": [],

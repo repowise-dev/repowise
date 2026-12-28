@@ -218,6 +218,7 @@ async def _index_sample_repo(root: Path):
     """
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+    from repowise.core.ingestion.document_sections import embed_section_pages, section_fts_rows
     from repowise.core.persistence import create_engine, init_db, upsert_repository
     from repowise.core.persistence.search import FullTextSearch
     from repowise.core.persistence.vector_store import InMemoryVectorStore
@@ -252,9 +253,12 @@ async def _index_sample_repo(root: Path):
         row = await upsert_repository(session, name="sample_repo", local_path=str(repo))
         await persist_pipeline_result(result, session, row.id)
         await session.commit()
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=row.id)
     await fts.ensure_index()
     await fts.index_pages(pages)
+    # Document sections, as init indexes them after its session closes.
+    await fts.index_many(section_fts_rows(result.document_section_pages))
+    await embed_section_pages(vector_store, result.document_section_pages)
     return engine, factory, fts, vector_store, repo, known
 
 

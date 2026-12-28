@@ -5,7 +5,7 @@ Look up any `repowise` command, its flags, defaults and exit codes here. For a g
 Top-level commands (alphabetical): `agents`, `ask`, `attribution`, `augment`, `bot`, `changes`, `check`, `ci-summary`, `components`,
 `config`, `context`, `corrections`, `costs`, `coverage`, `dead-code`, `decision`, `delete`, `distill`, `doc-drift`,
 `doctor`, `events`, `evidence`, `expand`, `export`, `generate`, `generate-claude-md`, `grammars`, `health`, `hook`, `hosted`,
-`impacted-tests`, `init`, `login`, `logout`, `mark`, `mcp`, `next`, `overlap`, `packages`, `pages`, `perf`, `plugins`, `publish`,
+`impacted-tests`, `init`, `login`, `logout`, `mark`, `mcp`, `next`, `offline`, `overlap`, `packages`, `pages`, `perf`, `plugins`, `publish`,
 `reindex`, `report`, `restyle`, `risk`,
 `saved`, `savings`, `search`, `security`, `serve`, `status`, `suspects`, `symbol`, `telemetry`, `uninstall`, `update`,
 `watch`, `whats-new`, `whoami`, `why`, `wiki-styles`, `workspace`. `repowise --version` prints the version.
@@ -13,7 +13,7 @@ Top-level commands (alphabetical): `agents`, `ask`, `attribution`, `augment`, `b
 
 **Do you need an LLM key?** Usually not. Most commands only read the index.
 
-- `init` never needs one. It calls an LLM only with a resolvable provider or `--prose`, else it renders from structure.
+- `init` never needs one. It calls an LLM only when you chose one (on the plan screen, with `--provider`, `--model` or `--prose`, or in the config), else it renders from structure.
 - LLM callers: `update` (unless `--index-only` or `--no-docs`), `generate`, `restyle`, `watch` (when it regenerates a page), `health --generate-code`, `workspace add --docs`.
 - Index-only, no provider: everything else (`search`, `dead-code`, `doc-drift`, `health`, `risk`, `impacted-tests`, `decision`, `coverage`, `security`, `export`, `mcp`, `reindex`, `doctor`, ...).
 
@@ -51,7 +51,7 @@ Grouped by task. `PATH` and flags are in each command's section.
   set-default`](#repowise-workspace-set-default-alias), [`workspace diagnostics`](#repowise-workspace-diagnostics),
   [`workspace check`](#repowise-workspace-check), [`workspace metrics`](#repowise-workspace-metrics-path), [`workspace
   impacted-tests`](#repowise-workspace-impacted-tests-repopath)
-- **Maintenance:** [`doctor`](#repowise-doctor-path), [`grammars fetch`](#repowise-grammars-fetch-dir), [`whats-new`](#repowise-whats-new),
+- **Maintenance:** [`doctor`](#repowise-doctor-path), [`grammars fetch`](#repowise-grammars-fetch-dir), [`offline bundle`](#repowise-offline-bundle-dir), [`whats-new`](#repowise-whats-new),
   [`telemetry`](#repowise-telemetry), [`plugins`](#repowise-plugins), [`config`](#repowise-config), [`config hints`](#repowise-config-hints-onoff),
   [`login`](#repowise-login), [`logout`](#repowise-logout), [`whoami`](#repowise-whoami),
   [`hosted`](#repowise-hosted), [`bot`](#repowise-bot),
@@ -98,16 +98,17 @@ repowise init . --yes --repos api,web                # workspace dir, two of its
 `init` parses the code, reads git history, runs the analyses (dead code, decisions, communities, execution flows),
 writes the wiki pages and stores everything in `.repowise/`, then wires your editor, MCP server and hooks. In a
 folder of repos it also runs the cross-repo analysis. The finish panel gives the result, one **Next** step (the one
-`repowise next` opens on) and one **Also** line for `repowise serve`.
+`repowise next` opens on) and one **Also** line for `repowise serve`. On a terminal, the question about the Claude Code
+hooks (`--distill-hook`) comes after it.
 
 **Model, content and scope**
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--provider` | `anthropic`, `openai`, `openrouter`, `gemini`, `deepseek`, `kimi`, `ollama`, `litellm`, `codex_cli`, `copilot_cli`, `claude_cli`, `opencode`, `edenai`, `mock`. A terminal prompts for a missing key. | from environment |
-| `--model` | Model (e.g. `claude-sonnet-5-5`). | provider default |
-| `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `mock`. | auto-detect |
-| `--prose` / `--no-prose` | Whether a model writes the overview, architecture, subsystem and onboarding pages. File, symbol, cycle, API and infra pages always come from structure, free. `--no-prose` makes no model calls even with a key. | prose when a key exists |
+| `--provider` | `anthropic`, `openai`, `openrouter`, `gemini`, `deepseek`, `kimi`, `ollama`, `litellm`, `codex_cli`, `copilot_cli`, `claude_cli`, `opencode`, `edenai`, `mock`. A terminal prompts for a missing key. | configured provider, else none |
+| `--model` | Model (e.g. `claude-sonnet-5-6`). | provider default |
+| `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `litellm`, `mock`. | auto-detect |
+| `--prose` / `--no-prose` | Whether a model writes the overview, architecture, subsystem and onboarding pages. File, symbol, API and infra pages always come from structure, free. `--prose` uses the configured provider, or the key it finds. `--no-prose` makes no model calls even with a key. | prose when a provider is chosen or configured |
 | `--index-only` | Deprecated hidden alias of `--no-prose`. | |
 | `--docs` | Deprecated hidden alias: `llm` = `--prose`, `deterministic` = `--no-prose`. | |
 | `--mode` | `standard`, or `fast` for very large repos (graph and essential git only, no model docs). Upgrade later with `update --full`. | `standard` |
@@ -141,9 +142,9 @@ folder of repos it also runs the cross-repo analysis. The finish panel gives the
 | `--codex` / `--no-codex` | Project-local Codex MCP and hooks. Required for non-interactive runs. | off; the plan screen offers it when Codex is installed |
 | `--distill-hook` / `--no-distill-hook` | Claude Code hooks that compact what the agent sees: noisy commands run through `repowise distill`, and whole-file reads, many-file greps and re-reads come back shorter. See [DISTILL.md](../agent/DISTILL.md). `--no-distill-hook` also turns the repo off in config. | on |
 | `--hook` / `--no-hook` | Post-commit `repowise update` hook. Undo with `repowise hook uninstall`. | on |
-| `--editor-setup` / `--no-editor-setup` | Editor wiring: the Claude Code and Claude Desktop MCP entry and hooks, plus `.mcp.json`, `.claude/CLAUDE.md`, `.vscode/mcp.json`, `.vscode/extensions.json`. `--no-editor-setup` writes only `.repowise/` (CI, scratch checkouts). `REPOWISE_SKIP_EDITOR_SETUP=1` does the same and wins. | on |
+| `--editor-setup` / `--no-editor-setup` | Editor wiring: the Claude Code and Claude Desktop MCP entry and hooks, plus `.mcp.json`, `.claude/CLAUDE.md`, `.vscode/mcp.json`, `.vscode/extensions.json`. `--no-editor-setup` writes only `.repowise/` (CI, scratch checkouts). `REPOWISE_SKIP_EDITOR_SETUP=1` does the same and wins. A run with no terminal writes the user-level entry and hooks only with `--yes`. | on |
 | `--save-key` / `--no-save-key` | Save the run's key to `.repowise/.env` (git-ignored, owner-only), so the MCP server, `serve` and `update` can call the model later. Off with `REPOWISE_NO_SAVE_KEY=1`. It adds a `.gitignore` line, so pair `--no-editor-setup` with `--no-save-key` to leave the repo untouched. | on |
-| `--yes` / `-y` | No plan screen, all defaults: accepts the cost prompt, writes Claude Code and VS Code config, installs the post-commit and distill hooks (each printing its undo). Model docs only with a configured provider (a signed-in Claude Code, Codex or OpenCode needs `--provider`). With `--no-prose` it replaces model-written docs unasked. | off |
+| `--yes` / `-y` | No plan screen, all defaults: accepts the cost prompt, writes Claude Code and VS Code config, installs the post-commit and distill hooks (each printing its undo). Model docs only with `--provider`, `--model`, `--prose` or a configured provider. A key or login it only finds is named, not used. With `--no-prose` it replaces model-written docs unasked. | off |
 | `--all` | Folder of repos: index all (as do `--yes` and piped stdin). | picker |
 | `--repos` | Folder of repos: only these (`api,web`), by alias, directory name or relative path. The first is a new workspace's primary. | picker |
 | `--no-workspace` | Index only PATH from a workspace root. | auto-detect |
@@ -158,18 +159,34 @@ folder of repos it also runs the cross-repo analysis. The finish panel gives the
 **Plan screen.** A terminal run without `--provider`, `--no-prose`, `--mode fast`, `--resume` or `--yes` shows the scan, ETA, plan and an
 opt-in model line. Keys:
 
+- On a finished index, the plan screen and the run header say "Already indexed" and name `repowise update`. Going on indexes it again. `--force` and `--resume` leave the line out. A workspace says it when every picked repo is a finished member.
 - Enter: free run (docs from code). `m`: pick a model. `s`: skip the global MCP entry. `q`: quit.
 - `e`: edit plan (advanced options, agent checklist, post-commit hook, `.git/info/exclude` for machine-specific files).
 - `r`: folder of repos: pick repos and primary.
 
 Piped stdin takes the defaults.
 
+**A found key is not a choice.** A run that cannot ask (`--yes`, no terminal, `--progress json`, `--resume`) uses a model
+only with `--provider`, `--model` or `--prose`, or when a provider is configured: in the repo's `config.yaml`, as the
+global default, or in `REPOWISE_PROVIDER`. An API key it only finds gets one line with the command that uses it.
+`update --full` follows the same rule with `--yes` or no terminal.
+
+**Written pages stay.** Documentation a model already wrote is left as it is by every run that ends up without a model:
+a key that is only found, no provider, a declined cost. `--no-prose` asks before it replaces them, in a workspace once for all its repos. A run that cannot
+ask stops there and changes nothing: pass `--yes` or `--force` to confirm. It does not ask in a new linked worktree, which gets its own copy of the
+base checkout's index: the base keeps its pages.
+
+**In a workspace** both are decided per repo. A repo whose `config.yaml` names a provider is written with it. One beside
+it with no provider keeps the pages a model already wrote, or gets documentation built from code. `--provider`, `--model`
+and the choice on the first screen count for every repo. With `--prose` each repo uses its own provider, or else the key
+it finds.
+
 **Page volume.** File pages cost no tokens. Over **2,000** documentable files the `e` step offers the top 2,000 by
 importance. Over **4,500** file pages every run caps at 4,500 and says so. `--max-file-pages` sets `max_file_pages` in
 `config.yaml`, which `update --full` and `generate` honour.
 
 **Cost gate.** Confirms the estimate before spending (Yes up to $25, No above). With no terminal it declines, keeps
-the index and renders the structural wiki.
+the index and renders the structural wiki, unless a model already wrote one.
 
 **Exit codes.**
 
@@ -183,7 +200,8 @@ the index and renders the structural wiki.
 - Each line has `v` (schema, `1`) and `event` (`stage`, `phase`, `warning`, and a last `summary`).
 - `summary.status` is `ready`, `degraded`, `interrupted` or `failed` (exit `0`, `2`, `130`, other). It also carries
   `restart_required` and `restart_hosts`, `spend`, `warnings`, `files_written`, `next` and `long_running` (run those in
-  the background), `first_prompt`, `mcp_tools` per wired agent, `connect` (installed agents init did not wire),
+  the background). `files_written` holds the repo's editor files and git hooks, and client config in the home folder with
+  its full path. Also `first_prompt`, `mcp_tools` per wired agent, `connect` (installed agents init did not wire),
   `onboarding` (the step the finish panel leads with), and `steps`, the hand-off in order (`restart`, `run`, `ask`).
 
 </details>
@@ -231,18 +249,23 @@ repowise update --full                 # leave nothing stale (fast index: upgrad
 
 - It refreshes the graph, git metadata, health, dead code and, when the graph changes shape, the knowledge graph.
 - A failed best-effort step (git metadata, decisions, dead code, ...) still exits 0. It is listed in the completion panel and the JSON `done` event's `degraded` array, and the next update retries it.
+- When the embedder fails, the pages and the sync are stored and the run exits 1. The next update embeds what is missing, also when no file changed. A page whose text the embedder refuses is named in a warning, stays in full-text search, and is sent again only when its text or the embedder changes, or by `repowise reindex`.
+- When the embedder cannot be set up (its key or its package is missing), the update still refreshes the index and exits 0. The stored vectors stay as they are and one line says so. Full-text search finds the new text at once; a semantic search that can reach the embedder ranks those pages by their old text until the next update with a working embedder embeds them. When the config names another embedding model that is out of reach, the pages of a model-written wiki wait for it too. An index-only update whose `REPOWISE_EMBEDDER` names another model than the stored vectors' leaves them alone as well, and names `repowise reindex` to switch.
+- When the commit the index was built at is no longer in the git history (a rebase, a force push, a shallow or new clone), the update rebuilds the index from the current files and says so. It makes no model or embedding call and never fetches. Pages written by a model are kept: the ones whose code changed are marked stale, and the next update catches up. Decisions, coverage and triage stay. `--dry-run` only says that it would rebuild. A `--since` ref that git does not have still stops the run.
+- In a workspace, a repo that fails to update does not stop the others. It is named with the reason, the run exits `2`, and the JSON `done` event has `ok: false` and `outcome: "members_failed"`.
 - After a single repo, `update` runs [`repowise sources sync`](#repowise-sources-sync) for its configured plugin sources. A failing source prints one line and the update still exits 0.
 - With `--defer-docs`, `status` reports `stale_pages`. Run `update --index-only` to render the template pages, and `update --full` for the model-written ones.
 - A workspace repo without `.repowise/` gets first-time indexing (index-only, free).
 
-**Session decisions.** Docs-mode updates (and `init`) can mine local agent transcripts for decisions. This is local
-only and **off by default**: turn it on with `repowise decision source set session --on` ([CONFIG.md](CONFIG.md)).
+**Session decisions.** Docs-mode updates (and `init`) can mine local agent transcripts for decisions. This is
+**off by default**: turn it on with `repowise decision source set session --on` ([CONFIG.md](CONFIG.md)). The files are read
+on your machine, and the model you configured gets short quotes from them ([details](../layers/DECISIONS.md)).
 
 **`--full` on a full index.** Brings the new commits in with no cascade cap, has the model rewrite every stale page it
 wrote (one cost preview, skipped by `--yes`), renders any structural page still stale, then reports what is left.
 `--dry-run` prints the plan and the priced rewrite.
 
-**`--full` on a fast index.** Upgrades incrementally: backfills git to full history from a resumable checkpoint, builds
+**`--full` on a fast index.** Indexes the commits since the last sync, then upgrades incrementally: backfills git to full history from a resumable checkpoint, builds
 missing docs, rebuilds search, embeds pages and recomputes health. A failure leaves the index truthful and retryable. No
 key is needed: without a model the docs come from code.
 
@@ -266,7 +289,7 @@ repowise generate --page module_page:src/api --cascade none   # one page, nothin
 | `--unwritten` | Pages still on a stub ("finish writing the wiki"). | on, non-interactive |
 | `--all` | Every page. Rewrites written prose. | off |
 | `--stale` | Pages whose code changed since written. | off |
-| `--path <glob>` | Pages under a prefix or glob. Repeatable. | |
+| `--path <glob>` | Pages under a prefix or glob, matched like `.gitignore`: `*` stays within one directory (`src/*.py` skips `src/a/b.py`), `**` crosses directories, a name without a slash also matches deeper down (`/src` pins it to the root). Repeatable. | |
 | `--page <id>` | One page id. Repeatable. Structural ids error. | |
 | `--cascade none\|dependents\|full` | What happens to pages that summarize the rewritten ones: `none` marks them stale, `dependents` also regenerates the overview and layer pages, `full` regenerates all. Priced in the estimate. | `dependents` |
 | `--provider` / `--model` / `--reasoning` | LLM overrides. | |
@@ -278,6 +301,9 @@ repowise generate --page module_page:src/api --cascade none   # one page, nothin
 - Selection flags combine as a union. With none on a terminal, a chooser shows written, unwritten and stale pages, then confirms cost.
 - It writes only model pages (concept tree, overview, architecture diagram, onboarding). Structural pages refresh on `repowise update`.
 - The first `generate` on a keyless or `--no-prose` index also reads decisions from PRs, git history and comments, priced on its own line.
+- Once there is something to write and the cost is accepted, one tiny model call checks the key, as `init` does. A refused key stops the run before any page is touched.
+- When every page fails, the run exits 1, records no model and `status` keeps saying "Built from code".
+- It writes from the files as they are and reuses the stored graph. Commits made since the last sync stay for the next `repowise update`.
 - Over `embedder: mock` it picks a real embedder from the environment and re-embeds the whole wiki (no LLM).
 
 ---
@@ -302,6 +328,7 @@ repowise restyle tutorial
 | `--yes` / `-y` | Skip the confirmation. | off |
 
 - Needs a provider and a wiki.
+- Commits made since the last sync stay for the next `repowise update`, as with `generate`.
 - On an `--index-only` (template) repo it upgrades every page after a spend warning. For part of the wiki, use [`repowise generate`](#repowise-generate-path).
 - Styles change voice and density, not headings, so search and cross-links keep working. See [WIKI.md](../layers/WIKI.md#styles).
 
@@ -340,7 +367,9 @@ repowise serve --port 8080 --ui-port 8081
 
 The UI needs Node >= 20, else the server runs API-only. The UI comes from a local build in a checkout
 (`packages/web/.next/standalone/`, rebuilt when sources are newer), else a cached download in `~/.repowise/web/`, else
-a fresh download of `repowise-web.tar.gz` from the matching GitHub release.
+a fresh copy of `repowise-web.tar.gz`. `REPOWISE_WEB_BUNDLE` names where that copy comes from (the tarball, a folder holding
+it, or its URL on an internal mirror). Unset, it is the matching GitHub release. With `REPOWISE_OFFLINE` set, only a local
+tarball or folder is used.
 
 ---
 
@@ -382,7 +411,7 @@ repowise search "rate limit" --all              # workspace, fan-out
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--mode` | `fulltext`, `semantic`, `symbol`, `auto`, `concept`, `path`, `hybrid`. `auto` routes an identifier to symbol, a path to files, prose to concept and mixed text to `hybrid`. | `auto` |
+| `--mode` | `fulltext`, `semantic`, `symbol`, `auto`, `concept`, `path`, `hybrid`. `auto` routes an identifier to symbol, a path to files, prose to concept and mixed text to `hybrid`. A plain word with no symbol hits is answered from concept search. | `auto` |
 | `--limit` | Max results. | `5` |
 | `--all` | Every workspace repo, merged. | off |
 
@@ -509,6 +538,7 @@ repowise status --workspace --format json
 
 - **Workspace:** a **Docs** column and per-repo **Docs status** with skip reasons (e.g. `cost gate declined`) and the fix command.
 - **Single repo:** a **Next** block (JSON `next_actions`), whether an agent has called the index yet, a **Running system** line, and an **Update lock** row (JSON `stuck_update_lock`) when an update has held the lock for over 30 minutes.
+- **Pages:** the same number `init` and `doctor` give. Document sections (headings of Markdown files and extracted documents) serve search only and are named on their own line (JSON `document_sections`).
 - **JSON `evidence_freshness`:** for `coverage` and `runtime`, whether evidence is `present`, the commit it measured, its age and `freshness` (`current`, `stale` or `unknown`). `doctor` reads the same block.
 
 ---
@@ -530,11 +560,14 @@ repowise next --horizon quarter --all
 | `--prompt setup` | Print the one prompt that hands every setup step to your agent. From a workspace root it covers each indexed member with steps left (`--repo` for one). | |
 | `--dismiss setup` | Stop offering the setup pass here. The steps stay in this list. | |
 | `--undismiss setup` | Offer the setup pass again. | |
+| `--dismiss decisions` | Stop agents offering to seed decisions here: drops that line from `CLAUDE.md` / `AGENTS.md` at once. `repowise decision discover` still works. | |
+| `--undismiss decisions` | Offer it again while no decision is in force. | |
 | `--format` | `table` or `json` (the whole stored view, plus `onboarding`). Hidden alias `--json`. | `table` |
 
 - Same stored actions as the web overview and MCP `get_overview` (`next_actions`).
+- Within a group, the work on the file bug fixes land in hardest leads (bug fixes, changes, importers and health score), then the Fix first lead, then value and confidence per unit of effort.
 - While a setup step is left, the list opens with **Finish setup first**: connect your agent (or restart it and ask about the repo), then the docs step (`repowise update --full` or `repowise generate --dry-run`).
-- Setup rows follow one ladder on every surface: 1 the map (sync), 2 your agent, 3 written answers (docs with a model), 4 coverage, 5 the running system (runtime evidence, error trackers, plugin sources), 6 team (hosted), 7 depth (settings, always-load, distill, decisions). The setup count (`setup.open`) counts rungs 1-5 with a step left.
+- Setup rows follow one ladder on every surface: 1 the map (sync), 2 your agent, 3 written answers (docs with a model), 4 coverage, 5 the running system (runtime evidence, error trackers, plugin sources), 6 team (hosted), 7 depth (settings, always-load, distill, decisions). The setup count (`setup.open`) counts rungs 1-5 with a step left. A keyless index is set up. The model rows (`docs_model_ready`, `provider_missing`, `provider_none`) and the onboarding `write_docs` stage stand on the depth rung, so they never hold the count open or lead the list. Rung 3 keeps `build_docs`: an index with no pages yet builds them from code, with no key.
 - Groups: **Now**, **Worth planning**, **Improve what Repowise can see**. Each row gives impact, facts, done-when and a command. Depth rows fold into one line that `--all` expands.
 - **Improve what Repowise can see** asks for a coverage report or runtime evidence when none is stored or it went stale. Its command is `repowise coverage setup` or `repowise evidence setup`.
 - On the running-system rung, a row per first-party plugin the repo gives a reason for (Sentry or OpenTelemetry, Postgres, GitHub or GitLab issues) names the evidence and the first step left. JSON carries the catalog id as `plugin`.
@@ -546,7 +579,12 @@ repowise next --horizon quarter --all
 ### `repowise mark ID STATUS`
 
 Records an answer to one repo report item. `ID` is the item's `fl_` id from
-`repowise report --format json`. `STATUS` is `done`, `ack`, `false-positive` or `snooze`.
+`repowise report --format json`, or a remediation unit's `ru_` id. `STATUS` is
+`done`, `ack`, `false-positive` or `snooze`. An `fl_` id is scoped to its repository
+(its remote, else its name), so two repositories never share one. Each item also
+carries `key`, its unscoped id, which `mark` accepts and under which an item's own
+answer is kept, so an id from an older report (schema 1) still finds its item and
+answers survive a remote being added or renamed.
 
 ```bash
 repowise mark fl_3a91c0d2e4f1 done
@@ -604,7 +642,7 @@ repowise dead-code --safe-only --min-confidence 0.8 --repo backend
 |------|--------------|---------|
 | `--min-confidence` | Minimum confidence. | `0.4` |
 | `--safe-only` | Only safe-to-delete findings. | off |
-| `--kind` | `unreachable_file`, `unused_export`, `unused_internal`, `zombie_package`. | all |
+| `--kind` | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method`, `zombie_package`. | all |
 | `--format` | `table`, `json`, `md`. | `table` |
 | `--include-internals` / `--no-include-internals` | Private/underscore symbols. | off |
 | `--include-zombie-packages` / `--no-include-zombie-packages` | Unused declared packages. | on |
@@ -719,7 +757,7 @@ repowise security scan --history --since v1.0.0 --to HEAD
 | `--all-patterns` | Also code smells (`eval`, `os.system`, weak hashes, …), besides leaked secrets. | off |
 | `--format` | `table` or `json`. Deprecated alias `--output` wins. | `table` |
 
-Findings land in the index (shown by the local server's security view). The command prints counts.
+Findings land in the index (shown by the local server's security view). The command prints counts. A revision git does not have, or a folder outside git, exits 2 and scans nothing.
 
 #### `repowise security check [REVSPEC]`
 
@@ -757,7 +795,7 @@ an expiry. Commit the file with the change.
 
 ```bash
 repowise security dismiss c4e2a810 --reason false_positive --note "Input is a constant table."
-repowise security dismiss --paths "examples/**" --kinds sql_fstring --reason accepted_risk --note "Samples." --expires 180d
+repowise security dismiss --paths "examples/**" --kinds fstring_sql --reason accepted_risk --note "Samples." --expires 180d
 ```
 
 | Flag | What it does | Default |
@@ -850,6 +888,7 @@ risk and test-quality smells. Guide: [`docs/layers/CODE_HEALTH.md`](../layers/CO
 | `--verbose`, `-v` | Pipeline debug logs. | off |
 
 - By default it reads what `init` / `update` stored and writes nothing. `repowise status` shows `Health: 7.4 (avg) · 6.2 (hotspots) · 2.1 (worst: <path>)`.
+- History markers (change entropy, co-change scatter, code age volatility, prior defects, many authors, hidden coupling and the rest read from git) are never rows in the findings list: the table counts them in its total and names them on one `History context` line (with `--file` or `--module`, by row), and JSON lists them under `history_context`, beside `findings`. MCP `get_health` and the web findings list hold them the same way.
 - With no runtime evidence stored, the report ends with a line pointing at `repowise evidence setup`. With evidence that ranks no function, a `Measured (ranks no function, status <status>)` block says why and what to run (JSON `measured_costs`: `{status, note, command}`).
 - Languages in preview for a layer get a dim line with the measured precision (refactoring, performance and dead code on Java, C#, C, C++, and dead code on Kotlin and Swift).
 
@@ -902,7 +941,7 @@ repowise decision add                   # interactive
 repowise decision add --title T --decision D  # no prompts, lands as background
 repowise decision add --agent SLUG --decision D --rationale R --affects PATH  # an agent's own record
 repowise decision candidates            # the background records; these govern nothing
-repowise decision discover              # a prompt for your agent: check the background records on the busiest files
+repowise decision discover              # a prompt for your agent: check the background records with the best evidence
 repowise decision discover --agreements # a prompt that moves working agreements into CLAUDE.md
 repowise decision confirm ID...         # put in force
 repowise decision reaffirm ID...        # renew an accepted decision after re-reading it
@@ -1199,7 +1238,7 @@ repowise evidence tests                  # groups of tests that make the suite s
 | `--checkout-root` | The checkout the run used. | the repository root |
 | `--dirty` / `--clean` | Whether the tree had uncommitted changes when measured. | the file's `dirty`, else the working tree when the commit is HEAD |
 | `--environment` | Where it ran, one word of up to 32 characters. | the OS and whether this is a CI job (`linux-ci`, `macos-local`, `windows-local`); `production` for a production file |
-| `--input-format` | Force a reader: `repowise-evidence-v1`, `speedscope`, `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `errors-export`, `sentry-issues`, `sentry-event`, `otlp-json`, or a format a plugin registers. | detected from the content |
+| `--input-format` | Force a reader: `repowise-evidence-v1`, `speedscope`, `pprof`, `cpuprofile`, `pstats`, `pytest-benchmark`, `google-benchmark`, `go-test-json`, `jest-json`, `go-bench`, `hyperfine`, `vitest-bench`, `criterion`, `benchmarkdotnet`, `junit`, `pg-stat-statements`, `micrometer-prometheus`, `jfr`, `collapsed`, `errors-export`, `sentry-issues`, `sentry-event`, `otlp-json`, or a format a plugin registers. | detected from the content |
 | `--value-kind` | `cpu` or `wall`, the clock a profile sampled. Required when the file does not say (collapsed stacks, py-spy). | the profile's own |
 | `--allow-partial` | Store the run even when over half its entries do not map. Flagged partial. | off |
 | `--measured-at` | When the run was measured: ISO 8601 with its UTC offset, or `now`. | the time the file records, else unknown |
@@ -1433,11 +1472,12 @@ repowise packages check pypi:requests@2.31.0
 
 ### `repowise changes`
 
-List, show and export merged changes read from git at each index and update.
+List, show and export merged changes read from git at each index and update, and say what changed in a window.
 
 ```bash
 repowise changes list --needs-attention
 repowise changes show pr-123 --format in-toto
+repowise changes brief --window 30d --depth technical
 ```
 
 A change is one first-parent commit, identified by its Perforce changelist (from a git-p4 or p4-fusion mirror), PR or
@@ -1453,6 +1493,9 @@ MR number, Gerrit `Change-Id`, or sha, in that order.
 | `--needs-attention` | `list` | Changes whose kept checklist flags an item. Changes never opened or exported have no checklist and are skipped. | off |
 | `--limit` / `--offset` | `list` | Page size / skip. | `30` / `0` |
 | `--since` / `--until` | `export` | Merged on or after / before (UTC, `--until` exclusive). | |
+| `--window` | `brief` | `7d` or `30d` back from the newest change. | `7d` |
+| `--since` | `brief` | Changes merged since this time (UTC); overrides `--window`. | |
+| `--depth` | `brief` | `plain` or `technical`: who the model's prose is for. | `plain` |
 | `--format` | all | `table` or `json`. `show` adds `in-toto` (Statement v1). `export` is `json` (JSON Lines) or `csv`. | `table`; `export`: `json` |
 | `--evidence` / `--no-evidence` | `show` | Print the checklist. | on |
 | `--refresh` | `show`, `export` | Rebuild checklists. | off |
@@ -1518,11 +1561,15 @@ verdict (`pass`, `warn` or `fail`).
 
 ```bash
 repowise ci-summary DIR --gate NAME=EXIT_CODE... [--comment-file FILE] [--previous FILE] [--comment-key KEY]
+                      [--gitlab-note] [--azure-thread] [--bitbucket-comment]
 ```
 
 - Each gate run with `--format github` or `--format markdown` while `REPOWISE_GATE_SUMMARY_DIR` names `DIR` leaves its result there. Each `--gate NAME=EXIT_CODE` reconciles one with its exit code. A gate that left nothing reads as could not evaluate.
 - `--comment-file` writes a pull-request comment that lists each gate's findings. `--previous` (the comment it replaces) adds how many were resolved since. `--comment-key` keeps one comment per working directory.
 - `--gitlab-note` posts that comment as one merge-request note, edited in place by later pipelines. It needs `REPOWISE_GITLAB_TOKEN`, `CI_API_V4_URL`, `CI_PROJECT_ID` and `CI_MERGE_REQUEST_IID`, and outside a merge request pipeline it posts nothing and says so on stderr.
+- `--azure-thread` posts that comment as one Azure Repos pull-request thread, edited in place by later runs. It needs `REPOWISE_AZURE_TOKEN` or `SYSTEM_ACCESSTOKEN`, and reads the pull request from `SYSTEM_COLLECTIONURI`, `SYSTEM_TEAMPROJECT`, `BUILD_REPOSITORY_ID` and `SYSTEM_PULLREQUEST_PULLREQUESTID`. Outside an Azure Repos pull-request build it posts nothing and says so on stderr.
+- `--bitbucket-comment` posts that comment as one Bitbucket pull-request comment, edited in place by later builds. It needs `REPOWISE_BITBUCKET_TOKEN` (and `REPOWISE_BITBUCKET_USER` for an account token). On Bitbucket Cloud it reads `BITBUCKET_PR_ID` and `BITBUCKET_REPO_FULL_NAME`. On Data Center it reads the pull request's address from `REPOWISE_BITBUCKET_PR_URL`, else Jenkins' `CHANGE_URL`. Without a pull request it posts nothing and says so on stderr.
+- Posting never changes the exit code or the printed verdict. A refused token or an unreachable host is reported on stderr.
 
 ---
 
@@ -1545,9 +1592,19 @@ repowise events --since 7d --kind bus_factor_drop
 | `--format` | `table`, `json` or `jsonl`. | `table` |
 
 **Kinds**: `ownership_shift`, `owner_inactive`, `bus_factor_drop` (critical components), `new_hotspot` (off by default),
-`contract_added`, `contract_broken` (workspace only), `decision_stale`, `dead_code_growth`, `test_reach_drop`.
+`contract_added`, `contract_broken` (workspace only), `decision_stale`, `dead_code_growth`, `test_reach_drop`,
+`security_finding_introduced`, `health_regression`, `new_error_group`.
 
-- Each `init` and `update` snapshots every component. What moved since the previous run becomes an event. An analyzer upgrade starts a fresh baseline.
+| Kind | Fires when | Evidence |
+|------|------------|----------|
+| `security_finding_introduced` | A high-severity security finding appears in the working tree. | Finding kind, severity, file and line, never the matched text. |
+| `health_regression` | A production file drops a band into Needs work or At risk (`events.health_regression_band` sets the mildest band that fires), or gains a high or critical finding that the default fix queue keeps. History-only markers never fire. | File, bands and scores, or the finding's id, marker and function. |
+| `new_error_group` | `evidence add` stores a production error group the workload never had before (the alert rule). | Function, route, counts, workload and environment, never the message, users or request. |
+
+- Each `init` and `update` snapshots every component and the repository's high findings. What moved since the previous run becomes an event. An analyzer or scanner upgrade starts a fresh baseline.
+- A finding in a file that git reports as renamed between the two runs is not a new one, and the file's score is compared with the one at its old path.
+- Test, generated and vendored code never fires `health_regression`. Security findings there are already rated low unless they are a real provider key.
+- `repowise check` and the CI gates record no events: they run without an index or a database, and the CI run reports their verdict.
 - Stored as CloudEvents JSON lines in `.repowise/events.jsonl`. The web UI shows them on the Commits page. `GET /api/repos/{id}/events` adds `snapshot_runs`, `empty_reason` (`baseline_only`, `nothing_moved`, `no_match`) and `empty_note`.
 
 **Config**: `events:` in `.repowise/config.yaml`.
@@ -1627,7 +1684,7 @@ what was resolved since the first look.
 | `--format` | `html` (written to `.repowise/reports/repo-report.html` and opened), `md` (the top section, reads on its own), or `json` (for agents). Markdown and JSON carry no prompt. | `html` |
 | `--out` | Output file. | stdout for `md` and `json` |
 | `--since-last` | What was fixed, changed or found new since the report was written. | off |
-| `--prompt` | Print the whole-report agent prompt: the open items with their ids and the `repowise mark` commands. | off |
+| `--prompt` | Print the whole-report agent prompt: the open items each section shows, with their ids, places and one-line text, how many more are open, and the `repowise mark` commands. Standing conditions (bus factor) stay out. | off |
 | `--llm` | Write a new report at HEAD whose prose one model call writes. Prints the cost first and asks. | off |
 | `--yes`, `-y` | With `--llm`, skip the cost question. | off |
 
@@ -1636,7 +1693,7 @@ repowise report --format json && repowise mark fl_3a91c0d2e4f1 done --json
 ```
 
 - JSON items (`sections[].items[]`) carry `id`, `section`, `rule`, `status` (`open`, `done`, `acknowledged`, `false_positive`, `snoozed`), `status_reason`, `status_until`, `change` (`new`, `changed`, `resolved` or null), `locations`, `effort` and `confidence`. `baseline.resolved[]` lists items the index no longer finds.
-- Sections, in order: Security, Performance, Code health, Tests and coverage, Dead code, Docs, Decisions, Repo hygiene, Ownership. Each shows 12 items (Decisions 5), then a count of the rest. "Do these first" picks at most one open item per section.
+- Sections, in order: Security, Performance, Code health, Tests and coverage, Dead code, Docs, Decisions, Repo hygiene, Ownership. Each shows 12 items (Decisions 5), then a count of the rest. "Do these first" follows Do next's order (`repowise next`), at most one open item per section and per file. Code health lists the files bug fixes keep landing in, then Fix first, then the lowest-scoring files, and a row that names a function shows that function's CCN and lines.
 - A secret shows its place only, never its value. Links point into the app while `repowise serve` runs.
 - `init` writes it once (`report.first_look.enabled`). With a provider and prose on, one model call writes its prose (`report.first_look.llm`, `report.first_look.model`), priced in the plan. Model text is checked against the facts.
 
@@ -1644,7 +1701,7 @@ repowise report --format json && repowise mark fl_3a91c0d2e4f1 done --json
 
 ### `repowise report estate [PATH]`
 
-One document for a whole workspace, read from what `repowise update --workspace` stored. Nothing is extracted again.
+The written Workspace report: one document for a whole workspace, read from what `repowise update --workspace` stored. Nothing is extracted again.
 
 ```bash
 repowise report estate --format html --out estate.html
@@ -1666,8 +1723,8 @@ repowise report estate --format html --out estate.html
 A section reads `unresolved` when its evidence is insufficient.
 
 Outside a workspace it exits 1. A member with no index, an index from an older repowise, or an unreadable index is
-listed as such. The local server returns the same document at `GET /api/workspace/estate`, and the web UI shows it on
-the workspace **Estate report** page.
+listed as such. The local server returns the same document at `GET /api/workspace/estate`. The web UI's **Workspace
+report** page is a shorter one, to read at a glance and pass on: health, the last seven days and what to do next.
 
 ---
 
@@ -1719,7 +1776,7 @@ repowise saved --missed
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--by` | `operation`, `surface`, `agent`, `model`, `day`. | `operation` |
-| `--since` | ISO date, that day included. | |
+| `--since` | Include events at or after this ISO date or timestamp. Dates start at local midnight. A timestamp without an offset uses local time. | |
 | `--model` | Prices `--missed` estimates only. | latest agent session model, else `claude-sonnet-4-6` |
 | `--missed` | Distillable-looking commands that were not rewritten. | off |
 | `--missed-days` | `--missed` window. | `7.0` |
@@ -1863,7 +1920,7 @@ repowise workspace scan --yes
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--yes` / `-y` | Add all without prompting. | off |
-| `--exclude` | Skip paths matching this glob, relative to the workspace root (e.g. `'test-repos/*'`). Repeatable. | |
+| `--exclude` | Skip paths matching this glob, matched like `.gitignore`: `*` stays within one directory, `**` crosses directories, and a slash at the start or in the middle (e.g. `'/legacy'`, `'test-repos/*'`) ties the pattern to the workspace root. A trailing slash only means "directory": `legacy` and `legacy/` both match at any depth. **Changed:** before, `--exclude legacy` skipped only the top-level `legacy`; it now also skips nested repos of that name such as `svc/legacy`. Write `/legacy` to keep the old, top-level-only scope. Repeatable. | |
 | `--verbose`, `-v` | Debug logs. | off |
 
 ### `repowise workspace update`
@@ -1894,6 +1951,8 @@ repowise workspace diagnostics --repo api --format json
 |------|--------------|---------|
 | `--repo` | One repo alias. | all |
 | `--format` | `table` or `json` (`--json` deprecated alias). | `table` |
+
+An alias the workspace does not have exits 1.
 
 ### `repowise workspace check`
 
@@ -1940,6 +1999,8 @@ repowise workspace impacted-tests backend:app/routers/users.py --target-repo fro
 | `--min-confidence` | Min contract link confidence, 0.0-1.0. | `0.0` |
 | `--target-repo` | Consumer aliases. Repeatable. | all |
 | `--format` | `table`, `json`, or `list` (`repo:test-file` lines). `--json` deprecated alias. | `table` |
+
+An alias the workspace does not have, in a changed file or `--target-repo`, exits 1.
 
 Each consumer call site is measured, inferred, none or unresolved. See [Cross-repo test impact](../scale/WORKSPACES.md#cross-repo-test-impact).
 
@@ -2077,7 +2138,7 @@ repowise mcp --tools "+get_dependency_path,-get_dead_code"
 |------|--------------|---------|
 | `--transport` | `stdio` (editors), `streamable-http` (HTTP clients), or `sse` (legacy). | `stdio` |
 | `--port` | HTTP/SSE port. | `7338` |
-| `--host` | HTTP/SSE bind. `0.0.0.0` without `REPOWISE_API_KEY` warns that every tool is unauthenticated and network-accessible. | `REPOWISE_HOST`, else `127.0.0.1` |
+| `--host` | HTTP/SSE bind. `0.0.0.0` without `REPOWISE_API_KEY` warns, and requests from other machines are refused with `403`. | `REPOWISE_HOST`, else `127.0.0.1` |
 | `--tools` | A profile (`core`, `lean`, `standard`, `all`) optionally followed by `+name`/`-name`. `+`/`-` alone adjust the client's default, and a comma list is an allowlist. Overrides config. | `mcp.tools`, else `standard` on Claude Code and `core` on other clients |
 | `--all` | Every tool, including opt-in and workspace. | off |
 | `--no-workspace` | Nested repo ignores the enclosing workspace's default. | auto-detect |
@@ -2129,7 +2190,7 @@ repowise agents add --hosted --target=auto --yes --format json
 | `print-config --scope` | `project` or `user` snippet. | `project` |
 | `print-config --format` | `table`: bare paste-ready snippet. `json`: with target, scope, repo, docs URL. | `table` |
 
-- `add` ends as `init` does: `Restart <agents>` for each agent whose config changed, then the first question to ask (JSON `restart_hosts`, `first_prompt`).
+- `add` ends as `init` does: `Restart <agents>` for each agent whose config changed, then the first question to ask, the one a single-repo `init` asks (JSON `restart_hosts`, `first_prompt`).
 - `refresh` only repoints wired agents (after an upgrade or a repo move) and never adds, so `repowise doctor --repair` calls it.
 - `print-config` prints the MCP entry and writes nothing, for hosts like Cline, Zed and Gemini CLI.
 
@@ -2162,14 +2223,14 @@ repowise reindex --embedder gemini --batch-size 50
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `mock`, `auto`. | `auto` |
+| `--embedder` | `gemini`, `openai`, `openrouter`, `ollama`, `fastembed`, `edenai`, `litellm`, `mock`, `auto`. | `auto` |
 | `--batch-size` | Batch size. | `32` |
 
 ### `repowise doctor [PATH]`
 
 Check the install, the index and every agent's wiring: the git repo and `.repowise/`, settings, the database and its
 sync with the vector and full-text stores, providers, the post-commit and agent hooks, the Claude Code MCP server
-(started once unless `--quick`) and each agent's MCP entry. A `fail` exits 1. A `warn` does not.
+(started once unless `--quick`, and again when `--repair` moved its entry) and each agent's MCP entry. A `fail` exits 1. A `warn` does not. After `--repair`, doctor checks again, shows the rows that changed or still fail, and exits by that result.
 
 ```bash
 repowise doctor --workspace --repair
@@ -2177,7 +2238,7 @@ repowise doctor --workspace --repair
 
 | Flag | What it does | Default |
 |------|--------------|---------|
-| `--repair` | Reset `config.yaml` values repowise cannot use, rebuild full-text search, re-embed missing pages, sync workspace drift, drop dead workspace entries. | off |
+| `--repair` | Reset `config.yaml` values repowise cannot use, bring an index behind HEAD up to date, rebuild full-text search, re-embed missing pages, sync workspace drift, drop dead workspace entries. | off |
 | `--workspace` / `-w`, `--no-workspace` | Workspace table (dir exists, git repo, state and config drift) then per-repo checks / single repo. | auto-detect |
 | `--format` | `table` or `json`. | `table` |
 | `--quick` | Skip the slow checks: starting the MCP server (`mcp-responds`) and reconciling the vector and full-text stores (`vector-store-sync`, `fts-index-sync`, `coordinator-drift`). Not with `--repair`. | off |
@@ -2185,7 +2246,8 @@ repowise doctor --workspace --repair
 - **`--format json`** prints `{"ok": bool, "checks": [...]}`. Each check has a stable `id` (such as `post-commit-hook`), a `name`, a `level` (`ok`, `warn` or `fail`), `ok`, a `detail` and a `fix` (the command that resolves it, or `null`). Match on `id`. With `--workspace`, `name` starts with the repo's alias.
 - **Settings** (`settings`, or one `setting-<key>` row per finding): an unusable value fails with the fix (`repowise config reset <key>` or `repowise config set <key> <value>`), an unknown key warns with the closest real one, and a retired key is safe to remove (`--repair` removes it). `--repair` never touches the environment, `decisions.*` or the provider selection.
 - **Index data** (`index-data`) warns when the index is incomplete or the next update would redo stored work, with one fix: `repowise init`, `repowise update`, or `repowise update --index-only`.
-- **Index freshness** (`index-freshness`) warns with `repowise update` when HEAD has moved on. **Update lock** (`update-lock`) appears when an update has held the lock for over 30 minutes.
+- **Index freshness** (`index-freshness`) warns with `repowise update` when HEAD has moved on or the indexed commit left the history. `--repair` runs `repowise update --index-only` for it, before it compares the search stores, and exits 1 if that update does not finish or another run holds the index and it stays behind. It calls no model and no paid embedder: with a paid embedder the pages wait for the next `repowise update`. **Update lock** (`update-lock`) appears when an update has held the lock for over 30 minutes.
+- **Stale pages** (`stale-pages`) warns with the count and the command that rewrites them. An update leaves some pages stale by design, so this is never a failure.
 - **Evidence** (`coverage-evidence`, `runtime-evidence`) reports what is stored and whether it is `current` or `stale`. It never warns, and its fix is `repowise coverage setup` or `repowise evidence setup`.
 - **Plugins** (`plugin-<id>`) gives one row per first-party plugin the repo gives a reason for or has installed, with its state and next command. Only an installed plugin that did not load warns.
 - **Vector store** fails when `.repowise/vectors` won't open, and for an index whose vectors are only in an old `.repowise/lancedb` folder (fix `repowise reindex`). `--repair` removes that folder once it is replaced. It never re-embeds with a paid embedder.
@@ -2198,11 +2260,27 @@ repowise doctor --workspace --repair
 
 ### `repowise grammars fetch DIR`
 
-Download the grammars that otherwise download on first use (COBOL, Apex) into `DIR`, printing each with its cache
-state. Exits 1 if any fails. Copy `DIR` to the offline machine and set `REPOWISE_GRAMMAR_DIR` to it.
+Download the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars into `DIR`, printing each with its cache state. Exits 1
+if any fails. Copy `DIR` to the offline machine and set `REPOWISE_GRAMMAR_DIR` to it. Only a platform with no
+`repowise-grammars` wheel needs this: everywhere else the wheel ships these grammars.
 
 ```bash
 repowise grammars fetch ./grammars
+```
+
+### `repowise offline bundle DIR`
+
+Stage everything an air-gapped machine needs into `DIR`: the grammars that download on first use, the fastembed
+model (when the `local-embed` extra is installed, or with `--embed-model NAME`), and the web UI for this version (with
+its version in `web/VERSION`).
+`--wheels` adds a wheelhouse from `pip download` (`--extras`, `--platform`, `--python-version`), which reads
+`PIP_INDEX_URL`. Run it on a machine with the target's operating system, architecture and Python version, since
+pip reads dependency markers for the machine it runs on. `manylinux_2_N` also takes wheels built for older glibc versions. It
+writes `MANIFEST` with a sha256 per file and prints the variables to set on the target. Exits 1 if
+any part fails.
+
+```bash
+repowise offline bundle ./bundle --wheels --extras local-embed --platform manylinux_2_34_x86_64 --python-version 3.12
 ```
 
 ### `repowise whats-new`
@@ -2252,7 +2330,7 @@ repowise plugins new <seam> [--name NAME] [--dir PATH] [--format json]   # write
 | `--format` | `table` or `json`. | `table` |
 
 - `check` prints a status for each registration and, for a failure, the rule that broke and how to fix it. It exits 1 if a check fails or a plugin fails to load. See the [plugin reference](PLUGINS_REFERENCE.md#check-the-contracts).
-- `new` writes an installable plugin package for `issue-source`, `evidence-source` or `authorizer` into `--dir` (default `./repowise-<name>`, empty or absent): a `pyproject.toml` with the entry point, a stub that passes `check`, a contract test, a README and an `AGENTS.md` with the steps to finish it. An unknown seam is refused with the supported list.
+- `new` writes an installable plugin package for `authorizer`, `event-sink`, `evidence-source`, `issue-source`, `mcp-tool` or `report-section` into `--dir` (default `./repowise-<name>`, empty or absent): a `pyproject.toml` with the entry point, a stub that passes `check`, a contract test, a README and an `AGENTS.md` with the steps to finish it. An unknown seam is refused with the supported list.
 
 #### `repowise plugins add <id>`
 
@@ -2472,7 +2550,7 @@ repowise uninstall --all --dry-run --format json
 | Group | What it covers |
 |------|-------------|
 | `agents` | Every wired agent, both scopes, via each target's uninstall |
-| `repo-files` | Managed blocks in `.claude/CLAUDE.md`, `AGENTS.md` |
+| `repo-files` | Managed blocks in `.claude/CLAUDE.md`, `AGENTS.md`; the auto-sync and security git hooks |
 | `index` | The repo's `.repowise/` |
 | `global` | `~/.repowise/`: login, caches, telemetry preference |
 
@@ -2485,6 +2563,7 @@ repowise uninstall --all --dry-run --format json
 
 - **No `--yes`:** a partial uninstall has no safe default. With no terminal and no scope it prints the inventory, removes nothing and exits non-zero.
 - **Never pre-selected:** the index (costly to rebuild) and `~/.repowise/` (shared by every repo). **Never touched:** the package (pip, uv, pipx) and the Claude Code plugin (`/plugin uninstall`). It prints each command.
+- **Background jobs:** before it removes the index it stops this repo's own background scan and change summaries. If one does not stop in 20 seconds, the index stays and the row says so.
 - One agent only: [`repowise agents remove --target=<id>`](../agent/INTEGRATIONS.md).
 
 **Exit codes** (each refusal prints its reason on the row):

@@ -27,9 +27,11 @@ import pytest
 from repowise.core.ingestion.models import FileInfo
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.workspace.extractors.base import ScanContext
+from repowise.core.workspace.extractors.http import HttpExtractor
 from repowise.core.workspace.extractors.http.index_clients import extract_consumers
 from repowise.core.workspace.extractors.http.js_clients import JsClientsDialect
 from repowise.core.workspace.extractors.http.wrappers import confirm_wrappers
+from repowise.core.workspace.links_between import build_links_index, links_between
 from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_INDEX, ContractOrigin
 from repowise.core.workspace.repo_index import IndexedSymbol
 
@@ -379,6 +381,104 @@ class TestUnresolvedPathsAreCounted:
         assert unresolved == 2
 
 
+class TestWrappersReadWithTheirBase:
+    """The index and the text readers settle one call the same way, so it makes one row."""
+
+    async def _calls(self, tmp_path, caller: str, bases: bool = False) -> tuple[list[tuple], int]:
+        texts = {
+            "src/config.ts": "export const API = '/api/v1';\n",
+            "src/orders.ts": "import { API } from './config';\n" + caller,
+        }
+        for path, text in texts.items():
+            (tmp_path / path).parent.mkdir(exist_ok=True)
+            (tmp_path / path).write_text(text, encoding="utf-8")
+        symbols = {p: _ingestion_symbols(p, t) for p, t in texts.items()}
+        index = await make_repo_index(tmp_path, symbols, alias="web")
+        stats: dict[str, int] = {}
+        try:
+            got = HttpExtractor().extract(
+                tmp_path,
+                "web",
+                files=[(p, ".ts", t) for p, t in texts.items()],
+                repo_index=index,
+                stats=stats,
+            )
+        finally:
+            await index.close()
+        calls = [c for c in got if c.role == "consumer"]
+        rows = sorted(
+            (c.line, c.contract_id, *([c.meta.get("base_token")] if bases else [])) for c in calls
+        )
+        return rows, stats.get("http_consumer_unresolved", 0)
+
+    async def test_an_imported_base_makes_one_row_per_call(self, tmp_path):
+        rows, _ = await self._calls(
+            tmp_path,
+            "const send = async (url: string, method = 'GET') => fetch(url, { method });\n"
+            "export function list() {\n  return fetch(`${API}/orders`);\n}\n"
+            "export function drop(id: string) {\n  return send(`${API}/orders/${id}`, 'DELETE');\n}\n",
+        )
+        assert rows == [
+            (4, "http::GET::/api/v1/orders"),
+            (7, "http::DELETE::/api/v1/orders/{param}"),
+        ]
+
+    async def test_a_method_chosen_between_two_makes_no_get(self, tmp_path):
+        rows, _ = await self._calls(
+            tmp_path,
+            "export function pin(on: boolean) {\n"
+            "  return fetch(`${API}/pin`, { method: on ? 'POST' : 'DELETE' });\n}\n",
+        )
+        assert rows == [(3, "http::DELETE::/api/v1/pin"), (3, "http::POST::/api/v1/pin")]
+
+    async def test_a_base_the_file_computes_is_not_taken_for_another_host(self, tmp_path):
+        rows, _ = await self._calls(
+            tmp_path,
+            "const BASE = API.replace(/\\/v1$/, '');\n"
+            "async function request(path: string, options: RequestInit = {}) {\n"
+            "  return fetch(`${BASE}${path}`, options);\n}\n"
+            "export function all() {\n  return request('/orders');\n}\n",
+            bases=True,
+        )
+        assert rows == [(7, "http::GET::/orders", None)]
+
+    async def test_a_relative_url_beside_an_imported_base_is_kept(self, tmp_path):
+        rows, _ = await self._calls(
+            tmp_path,
+            "export const all = () => fetch(`${API}/orders`);\n"
+            "export const mine = () => fetch('api/mine', { method: `POST` });\n",
+        )
+        assert rows == [(2, "http::GET::/api/v1/orders"), (3, "http::POST::/api/mine")]
+
+    async def test_a_wrapper_that_hands_its_options_on_keeps_its_imported_base(self, tmp_path):
+        rows, _ = await self._calls(
+            tmp_path,
+            "async function apiFetch(path: string, options: RequestInit = {}) {\n"
+            "  const init = buildInit(options);\n  return fetch(`${API}${path}`, init);\n}\n"
+            "apiFetch('/orders');\napiFetch('/orders', { method: 'DELETE' });\n",
+        )
+        assert rows == [(6, "http::GET::/api/v1/orders"), (7, "http::DELETE::/api/v1/orders")]
+
+    async def test_a_file_the_index_pass_fails_on_keeps_its_text_rows(self, tmp_path, monkeypatch):
+        from repowise.core.workspace.extractors.http import index_clients
+
+        monkeypatch.setattr(index_clients, "extract_consumers", lambda *_: 1 / 0)
+        rows, _ = await self._calls(tmp_path, "export const all = () => fetch(`${API}/orders`);\n")
+        assert rows == [(2, "http::GET::/api/v1/orders")]
+
+    async def test_a_call_whose_method_is_built_elsewhere_is_counted(self, tmp_path):
+        rows, unresolved = await self._calls(
+            tmp_path,
+            "async function request<T>(path: string, options: RequestInit = {}): Promise<T> {\n"
+            "  const response = await fetch(`${API}${path}`, { ...options });\n"
+            "  return response.json();\n}\n"
+            "export function add(body: object) {\n  return request<Order>('/orders', json(body));\n}\n"
+            "export function all() {\n  return request<Order>('/orders');\n}\n",
+        )
+        assert rows == [(10, "http::GET::/api/v1/orders")]
+        assert unresolved == 1
+
+
 class TestFallbackRemainsReachable:
     """A repo with no usable index keeps the regex path.
 
@@ -391,8 +491,6 @@ class TestFallbackRemainsReachable:
     PLAIN = 'export async function go() {\n  return fetch("/legacy/ping");\n}\n'
 
     def _extract(self, tmp_path, *, index):
-        from repowise.core.workspace.extractors.http import HttpExtractor
-
         return HttpExtractor().extract(
             tmp_path,
             "frontend",
@@ -420,6 +518,37 @@ class TestFallbackRemainsReachable:
         finally:
             await index.close()
         assert "http::GET::/legacy/ping" in _ids(got)
+
+    async def test_a_dropped_repeat_leaves_the_link_without_a_line(self, tmp_path):
+        """The index reads ``apiGet`` at line 10; the ``axios.get`` of the same
+        route at line 50 is then dropped, so line 10 is not known to be the one."""
+        rows = [""] * 60
+        rows[0:3] = ["export async function apiGet(path: string) {", "  return fetch(path);", "}"]
+        rows[8:11] = ["export function list() {", '  return apiGet("/orders");', "}"]
+        rows[48:51] = ["export function again() {", '  return axios.get("/orders");', "}"]
+        path, source = "src/orders.ts", "\n".join(rows)
+        index = await make_repo_index(tmp_path, {path: _ingestion_symbols(path, source)}, alias="web")
+        try:
+            got = HttpExtractor().extract(
+                tmp_path, "web", None, files=[(path, ".ts", source)], repo_index=index
+            )
+        finally:
+            await index.close()
+        (stored,) = [c.to_dict() for c in got if c.contract_id == "http::GET::/orders"]
+        assert (stored["line"], stored["meta"][EXTRACTION_LAYER_KEY]) == (10, LAYER_INDEX)
+
+        nodes = [{"id": r, "repo": r, "service_path": None, "name": r} for r in ("web", "api")]
+        link = {
+            "contract_id": "http::GET::/orders",
+            "contract_type": "http",
+            "provider_repo": "api",
+            "provider_file": "api.go",
+            "consumer_repo": "web",
+            "consumer_file": path,
+        }
+        store = {"contracts": [stored], "contract_links": [link]}
+        (row,) = links_between(build_links_index({"nodes": nodes}, store), a="web", b="api")["links"]
+        assert row["consumer_line"] is None
 
     def test_a_language_with_no_sink_patterns_confirms_nothing(self):
         symbols = _symbols("src/main.go", "package main\n")

@@ -30,6 +30,15 @@ _COLORS = {
 #: Ended with nothing wrong: stored, nothing due yet, or another sync of it running.
 _FINE = frozenset({"stored", "not_due", "busy"})
 
+#: The reason a ``--source`` run that did not store exits with, by its state.
+#: A state a source reports outside these is ``source_not_stored``.
+_SOURCE_REASONS = {
+    "not_configured": "source_not_configured",
+    "refused": "source_refused",
+    "unavailable": "source_unavailable",
+    "failed": "source_failed",
+}
+
 
 @click.group(name="sources")
 def sources_group() -> None:
@@ -48,16 +57,14 @@ async def _sync(
     (``--source``), a source whose settings are set runs even where it does not
     apply, so its own refusal says why.
     """
-    from repowise.cli.helpers import get_db_url_for_repo, reconcile_schema_best_effort
-    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.cli.helpers import open_index
+    from repowise.core.persistence import get_session
     from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.source_sync import busy, not_configured, source_lock
 
-    url = get_db_url_for_repo(repo_path)
-    await reconcile_schema_best_effort(url)
-    engine = create_engine(url)
-    try:
-        factory = create_session_factory(engine)
+    async with open_index(repo_path) as factory:
+        if factory is None:
+            return None
         async with get_session(factory) as session:
             if await get_repository_by_path(session, str(repo_path)) is None:
                 return None
@@ -74,8 +81,6 @@ async def _sync(
                 _log.warning("source %s not synced: %s", p.ledger_id, type(exc).__name__)
                 results.append(_failed(p, exc))
         return results
-    finally:
-        await engine.dispose()
 
 
 async def _sync_one(repo_path: Path, p: Any, factory: Any) -> dict[str, Any]:
@@ -298,8 +303,11 @@ def sources_sync_command(only: str | None, path: str | None, fmt: str) -> None:
         emit_json({"repo": str(repo_path), "sources": results, "next": pointer})
     elif line := pointer_line(pointer):
         console.print(line)
-    if only is not None and any(r["state"] not in _FINE for r in results):
-        raise click.exceptions.Exit(1)
+    failed = next((r for r in results if r["state"] not in _FINE), None)
+    if only is not None and failed is not None:
+        from repowise.cli.errors import failed_exit
+
+        raise failed_exit(_SOURCE_REASONS.get(failed["state"], "source_not_stored"))
 
 
 def _configured_at(repo_path: Path, *, before: bool) -> list[Any]:
@@ -366,7 +374,7 @@ def _refresh_agent_files(repo_path: Path, results: list[dict[str, Any]], notices
     appear with the first synced run instead of at the update after it. Never
     raises: the runs are stored, and a stale agent file costs only that line."""
     try:
-        from repowise.cli.commands.evidence_cmd import _refresh_agent_files as refresh
+        from repowise.cli.editor_setup import refresh_agent_files as refresh
 
         # ``runs`` is the evidence seam's tally (an issue sync counts links), read
         # from the result so the source seam stays the runner's import alone.

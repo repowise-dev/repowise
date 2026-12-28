@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 
 import pytest
 from click.testing import CliRunner
@@ -20,6 +21,7 @@ from repowise.cli.commands.update_cmd.reporting import JsonProgressEmitter
 from repowise.cli.helpers import save_state
 from repowise.cli.main import cli
 from repowise.core.ingestion.git_indexer import GIT_HISTORY_VERSION, GIT_HISTORY_VERSION_KEY
+from tests.unit._cli_runner import split_runner
 
 from ._real_call_guard import guard_real_calls
 
@@ -117,23 +119,11 @@ class TestJsonProgressEmitter:
         ]
 
 
-def _split_output_runner() -> CliRunner:
-    """CliRunner with stdout and stderr separated, across click versions.
-
-    click < 8.2 mixes the streams unless ``mix_stderr=False``; click 8.2
-    removed the parameter and separates them by default.
-    """
-    try:
-        return CliRunner(mix_stderr=False)  # type: ignore[call-arg]
-    except TypeError:
-        return CliRunner()
-
-
 class TestUpdateProgressJsonCli:
     """CliRunner smoke tests against the cheap no-provider/no-LLM early-exit paths."""
 
     def test_no_prior_sync_emits_start_then_error(self):
-        runner = _split_output_runner()
+        runner = split_runner()
         with tempfile.TemporaryDirectory() as td:
             os.makedirs(os.path.join(td, ".repowise"))
             result = runner.invoke(cli, ["update", td, "--progress", "json"])
@@ -161,13 +151,13 @@ class TestUpdateProgressJsonCli:
             if state is not None:
                 with open(os.path.join(td, ".repowise", "state.json"), "w") as fh:
                     fh.write(state)
-            result = _split_output_runner().invoke(cli, ["update", td])
+            result = split_runner().invoke(cli, ["update", td])
 
         assert result.exit_code != 0
         assert recorded["failure_reason"] == reason
 
     def test_up_to_date_emits_start_stage_done(self):
-        runner = _split_output_runner()
+        runner = split_runner()
         with tempfile.TemporaryDirectory() as td:
             os.makedirs(os.path.join(td, ".repowise"))
             state_path = os.path.join(td, ".repowise", "state.json")
@@ -196,7 +186,7 @@ class TestUpdateProgressJsonCli:
 
     def test_rich_mode_is_unaffected_default(self):
         """Default --progress rich must not emit any JSON lines."""
-        runner = _split_output_runner()
+        runner = split_runner()
         with tempfile.TemporaryDirectory() as td:
             os.makedirs(os.path.join(td, ".repowise"))
             result = runner.invoke(cli, ["update", td])
@@ -290,7 +280,7 @@ class TestRunUpdateSequence:
     def test_no_changed_files_path_order(self, monkeypatch):
         """The --since early return persists state, then stamps, then finishes."""
         calls = _spy_calls(monkeypatch)
-        runner = _split_output_runner()
+        runner = split_runner()
         with tempfile.TemporaryDirectory() as td:
             os.makedirs(os.path.join(td, ".repowise"))
             with open(os.path.join(td, ".repowise", "state.json"), "w") as f:
@@ -319,8 +309,20 @@ class TestRunUpdateSequence:
         _git(repo, "commit", "-m", "add c")
         head = _git(repo, "rev-parse", "HEAD")
 
+        from repowise.cli.commands.update_cmd import command
+
+        state_file = repo / ".repowise" / "state.json"
+        persisted: dict = {}
+
+        def _slow_contracts(_repo, _walked) -> None:
+            persisted.update(json.loads(state_file.read_text(encoding="utf-8")))
+            os.utime(state_file, (1_000_000_000, 1_000_000_000))
+            persisted["mtime"] = state_file.stat().st_mtime_ns
+            time.sleep(0.3)
+
+        monkeypatch.setattr(command, "refresh_repo_contracts", _slow_contracts)
         calls = _spy_calls(monkeypatch)
-        result = _split_output_runner().invoke(
+        result = split_runner().invoke(
             cli, ["update", str(repo), "--index-only", "--no-workspace", "--progress", "json"]
         )
 
@@ -341,16 +343,39 @@ class TestRunUpdateSequence:
         assert calls == [
             "save_state",
             "finish_outcome",
+            "save_state",
             "consume_update_pending",
             "record_update_outcome",
         ]
         state = json.loads((repo / ".repowise" / "state.json").read_text(encoding="utf-8"))
         assert state["last_sync_commit"] == head
+        # The steps after the persist are named, and ``run`` covers them.
+        rows = state["phase_timings"]
+        assert {"read_snapshots", "routes", "contracts", "editor_files"} <= rows.keys()
+        assert rows["contracts"] >= 0.25
+        assert rows["run"] >= persisted["phase_timings"]["run"] + 0.25
+        # A file edited during those steps still counts as not indexed.
+        assert state_file.stat().st_mtime_ns == persisted["mtime"]
+
+    def test_timings_that_cannot_be_stored_do_not_fail_the_update(self, monkeypatch, tmp_path):
+        from repowise.cli.commands.update_cmd import command
+        from repowise.core.pipeline.phase_timing import PhaseTimings
+
+        repo = _indexed_repo(tmp_path)
+        state_file = repo / ".repowise" / "state.json"
+        before = state_file.read_bytes()
+
+        def _full_disk(*_args, **_kwargs) -> None:
+            raise OSError("no space left on device")
+
+        monkeypatch.setattr(command, "save_state", _full_disk)
+        command._record_timings(repo, PhaseTimings())
+        assert state_file.read_bytes() == before
 
     def test_already_up_to_date_early_return(self, monkeypatch, tmp_path):
         repo = _indexed_repo(tmp_path)
         calls = _spy_calls(monkeypatch)
-        result = _split_output_runner().invoke(
+        result = split_runner().invoke(
             cli, ["update", str(repo), "--index-only", "--no-workspace", "--progress", "json"]
         )
 

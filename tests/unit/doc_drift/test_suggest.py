@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.analysis.doc_drift import DocDriftAnalyzer
+from repowise.core.analysis.doc_drift.extractor import extract
 from repowise.core.analysis.doc_drift.models import DocReference, DriftKind, DriftVerdict
 from repowise.core.analysis.doc_drift.resolver import RepoIndex, resolve
 from repowise.core.analysis.doc_drift.suggest import (
@@ -343,6 +344,15 @@ def test_path_suggestion_replaces_the_target_inside_what_was_written():
     new_line, columns = apply_suggestion(line, ref, "src/new/")
     assert new_line == "See [x](./src/new/#top) now"
     assert columns == ((11, 21),)
+
+
+def test_definition_suggestion_preserves_matching_label_and_title():
+    line = '[guide.md]: <guide.md> "guide.md"'
+    [ref] = extract(line, "README.md")
+    assert apply_suggestion(line, ref, "new.md") == (
+        '[guide.md]: <new.md> "guide.md"',
+        ((14, 22),),
+    )
 
 
 def test_anchor_suggestion_replaces_the_whole_reference():

@@ -26,6 +26,7 @@ from repowise.core.update_lock import (
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "wiki.db").touch()  # a job runs only for an index that is there
     return tmp_path
 
 

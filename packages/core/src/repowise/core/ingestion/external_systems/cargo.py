@@ -1,6 +1,7 @@
 """Parse Rust ``Cargo.toml`` manifests.
 
-Captures ``[dependencies]``, ``[dev-dependencies]``, ``[build-dependencies]``.
+Captures ``[dependencies]``, ``[dev-dependencies]``, ``[build-dependencies]``,
+both at the top level and under every ``[target.<cfg or triple>]`` table.
 Workspace members and path/git dependencies are skipped — those are
 first-party containers, not external systems.
 """
@@ -8,6 +9,8 @@ first-party containers, not external systems.
 from __future__ import annotations
 
 from pathlib import Path
+
+from repowise.core.config_text import load_toml
 
 try:
     import tomllib  # type: ignore[import-not-found]
@@ -32,8 +35,8 @@ _SECTIONS: tuple[tuple[str, bool], ...] = (
 
 def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
     try:
-        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+        data = load_toml(manifest_path.read_text(encoding="utf-8"), manifest_path)
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return []
     if not isinstance(data, dict):
         return []
@@ -42,8 +45,16 @@ def parse(manifest_path: Path, repo_root: Path) -> list[ExternalSystemRecord]:
     records: list[ExternalSystemRecord] = []
     seen: set[str] = set()
 
-    for section, is_dev in _SECTIONS:
-        block = data.get(section)
+    # Platform-specific tables (``[target.'cfg(windows)'.dependencies]``) hold the
+    # same three sections. Sections stay the outer loop so a runtime declaration
+    # wins over a dev one wherever it sits.
+    targets = data.get("target")
+    tables = [data]
+    if isinstance(targets, dict):
+        tables.extend(t for t in targets.values() if isinstance(t, dict))
+
+    blocks = ((table.get(section), is_dev) for section, is_dev in _SECTIONS for table in tables)
+    for block, is_dev in blocks:
         if not isinstance(block, dict):
             continue
         for raw_name, spec in block.items():

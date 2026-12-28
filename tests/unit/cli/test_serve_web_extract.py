@@ -87,7 +87,10 @@ def test_escaping_member_is_rejected(
 def test_download_web_reports_failure_on_tampered_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    archive = _make_tar(tmp_path / "web.tar.gz", [("../evil.txt", None, b"pwned")])
+    archive = _make_tar(
+        tmp_path / "web.tar.gz",
+        [("server.js", None, b"new UI"), ("../evil.txt", None, b"pwned")],
+    )
     payload = archive.read_bytes()
 
     class _Resp:
@@ -107,11 +110,14 @@ def test_download_web_reports_failure_on_tampered_archive(
 
     monkeypatch.setattr(httpx, "stream", lambda *_a, **_k: _Resp())
     dest = _dest(tmp_path)
+    (dest / "server.js").write_text("old UI")
+    (dest / ".version").write_text("0.0.1")
     monkeypatch.setattr(_web_assets, "_WEB_CACHE_DIR", dest)
     monkeypatch.setattr(_web_assets, "_MARKER_FILE", dest / ".version")
 
     assert serve_cmd._download_web("0.0.0") is False
-    assert not (dest / ".version").exists()
+    assert (dest / "server.js").read_text() == "old UI"
+    assert (dest / ".version").read_text() == "0.0.1"
     assert not (tmp_path / "cache" / "evil.txt").exists()
 
 

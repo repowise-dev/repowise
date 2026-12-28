@@ -31,6 +31,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from repowise.core.platform.offline import is_offline
+
 #: Production ingest endpoint (same as the CLI's PLATFORM_BASE_URL + path).
 #: Intentionally not configurable from the shipped package.
 _INGEST_URL = "https://api.repowise.dev/telemetry/events"
@@ -88,8 +90,8 @@ def _env_truthy(name: str) -> bool:
 
 def network_disabled() -> bool:
     """True when ``REPOWISE_OFFLINE``, ``DO_NOT_TRACK`` or ``REPOWISE_TELEMETRY_DISABLED`` is set."""
-    return any(
-        _env_truthy(n) for n in ("REPOWISE_OFFLINE", "DO_NOT_TRACK", "REPOWISE_TELEMETRY_DISABLED")
+    return is_offline() or any(
+        _env_truthy(n) for n in ("DO_NOT_TRACK", "REPOWISE_TELEMETRY_DISABLED")
     )
 
 
@@ -100,7 +102,7 @@ def update_check_disabled() -> bool:
     :func:`network_disabled` on purpose: turning telemetry off with
     ``REPOWISE_TELEMETRY_DISABLED`` should not also hide upgrade notices.
     """
-    return any(_env_truthy(n) for n in ("REPOWISE_OFFLINE", "DO_NOT_TRACK"))
+    return is_offline() or _env_truthy("DO_NOT_TRACK")
 
 
 def debug_mode() -> bool:

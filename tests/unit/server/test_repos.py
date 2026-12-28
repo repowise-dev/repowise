@@ -8,7 +8,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
+from repowise.core.persistence import crud
 from tests.unit.server.conftest import create_test_repo
 
 
@@ -172,6 +175,64 @@ async def test_delete_repo_success(client: AsyncClient) -> None:
 async def test_delete_repo_not_found(client: AsyncClient) -> None:
     resp = await client.delete("/api/repos/nonexistent")
     assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_failed_repo_delete_preserves_search_index(client, app, session, tmp_path):
+    repo = await create_test_repo(client, tmp_path)
+    repo_id = repo["id"]
+    page_id = "module_page:worker"
+    await crud.upsert_page(
+        session,
+        page_id=page_id,
+        repository_id=repo_id,
+        page_type="module_page",
+        title="Worker",
+        content="transaction marker",
+        summary="Worker docs",
+        target_path="worker",
+        source_hash="hash",
+        model_name="model",
+        provider_name="provider",
+    )
+    await session.execute(
+        text(
+            "CREATE TRIGGER reject_repo_delete BEFORE DELETE ON repositories "
+            "BEGIN SELECT RAISE(ABORT, 'repository delete rejected'); END"
+        )
+    )
+    await session.commit()
+
+    fts = app.state.fts
+    await fts.for_repository(repo_id).index_many(
+        [(page_id, "Worker", "transaction marker", "Docs", "worker", "hash")]
+    )
+    vector_store = app.state.vector_store
+    await vector_store.upsert_vectors([(page_id, [1.0], {})])
+    app.state.workspace_vector_stores = {repo_id: vector_store}
+    before = (
+        [hit.page_id for hit in await fts.search("transaction")],
+        await vector_store.list_page_ids(),
+    )
+    assert before == ([page_id], {page_id})
+
+    with pytest.raises(IntegrityError, match="repository delete rejected"):
+        await client.delete(f"/api/repos/{repo_id}")
+
+    assert (await client.get(f"/api/repos/{repo_id}")).status_code == 200
+    assert (await crud.get_page(session, repo_id, page_id)) is not None
+    after = (
+        [hit.page_id for hit in await fts.search("transaction")],
+        await vector_store.list_page_ids(),
+    )
+    assert after == before
+
+    await session.execute(text("DROP TRIGGER reject_repo_delete"))
+    await session.commit()
+    assert (await client.delete(f"/api/repos/{repo_id}")).status_code == 200
+    assert (await client.get(f"/api/repos/{repo_id}")).status_code == 404
+    assert await fts.search("transaction") == []
+    assert await vector_store.list_page_ids() == set()
 
 
 @pytest.mark.asyncio

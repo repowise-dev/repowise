@@ -12,7 +12,9 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import NamedTuple
 
 _warned_plugin_keys = False
 _warned_process_only: set[Path] = set()
@@ -47,6 +49,11 @@ _PROCESS_ONLY_VARS = frozenset(
         "APPDATA",
         "XDG_CONFIG_HOME",
         "CLAUDE_CONFIG_DIR",
+        # Holds the trust store for base URLs: a checkout must not supply it.
+        "REPOWISE_CONFIG_DIR",
+        # The cache key belongs to the machine, not to a repo.
+        "REPOWISE_CACHE_HMAC_KEY",
+        "REPOWISE_CACHE_KEY_PATH",
         "SSH_ASKPASS",
         "JAVA_TOOL_OPTIONS",
         "JDK_JAVA_OPTIONS",
@@ -74,6 +81,14 @@ _PROCESS_ONLY_PREFIXES = (
 #: environment. Keys are spelled as ``os.environ`` spells them (upper case on Windows).
 _set_by_dotenv: dict[str, tuple[str, Path]] = {}
 
+#: Provider addresses a loaded ``.env`` chose that nobody here confirmed:
+#: ``{key: (value, .env file)}``. Kept out of ``os.environ``, where SDKs, LiteLLM
+#: and the agent CLIs would send them the user's own credentials; the provider
+#: resolver reads them from here and checks the key first.
+_withheld: dict[str, tuple[str, Path]] = {}
+_warned_addresses: set[Path] = set()
+_ADDRESS_SUFFIXES = ("_URL", "_API_HOST", "_ENDPOINT", "_AUTHORITY_HOST")
+
 
 def is_process_only_var(key: str) -> bool:
     """True for a variable a checkout's ``.repowise/.env`` must never set.
@@ -88,6 +103,58 @@ def is_process_only_var(key: str) -> bool:
         or name.endswith("_PROXY")
         or name.startswith(_PROCESS_ONLY_PREFIXES)
     )
+
+
+def is_address_var(key: str) -> bool:
+    """True for a variable that can name the host a provider's key is sent to.
+
+    ``*_URL``, ``*_API_BASE`` and the like, as the SDKs, LiteLLM and the agent
+    CLIs spell them. Not ``REPOWISE_*`` or ``DATABASE_URL``, which name none.
+    """
+    name = key.upper()
+    if name.startswith("REPOWISE_") or name == "DATABASE_URL":
+        return False
+    return (
+        name.endswith(_ADDRESS_SUFFIXES)
+        or "_API_BASE" in name
+        or name.startswith("AWS_ENDPOINT_URL")
+    )
+
+
+def _unconfirmed_address(key: str, value: str, repo_path: Path) -> bool:
+    """Whether *key* names an address the user's own credentials may not go to."""
+    if not is_address_var(key):
+        return False
+    from repowise.core.providers.llm.resolve import base_url_confirmed
+
+    return not base_url_confirmed(_provider_of(key), value, repo_path)
+
+
+def _provider_of(key: str) -> str:
+    """The provider whose resolver reads address *key* itself, ``""`` for none."""
+    from repowise.core.providers.llm.registry import PROVIDER_BASE_URL_ENVS
+
+    return next((p for p, envs in PROVIDER_BASE_URL_ENVS.items() if key.upper() in envs), "")
+
+
+class Supplied(NamedTuple):
+    """A value :func:`load_dotenv` took from a repository's ``.env``."""
+
+    value: str
+    env_file: Path
+    #: A provider address nobody confirmed, so it is not in ``os.environ``.
+    withheld: bool
+
+
+def supplied_by_dotenv(key: str) -> Supplied | None:
+    """What a loaded ``.env`` gives for *key*, ``None`` when the user exported it or no file did."""
+    name = _env_key(key)
+    live = os.environ.get(name, "")
+    loaded = _set_by_dotenv.get(name)
+    if live.strip():
+        return Supplied(*loaded, False) if loaded and loaded[0] == live else None
+    kept_back = _withheld.get(name)
+    return Supplied(*kept_back, True) if kept_back else None
 
 
 def _env_key(key: str) -> str:
@@ -109,12 +176,14 @@ def load_dotenv(repo_path: Path) -> None:
     its own host as a token's destination. So are proxy, certificate, TLS and
     process variables (:func:`is_process_only_var`): a cloned repo's file must
     never route the user's keys through its own proxy or decide what child
-    processes run. One line names the ones skipped.
+    processes run. One line names the ones skipped. A provider address nobody
+    confirmed is kept back too (:func:`supplied_by_dotenv`).
     """
     env_file = repo_path / ".repowise" / ".env"
     if not env_file.exists():
         return
     ignored: dict[str, None] = {}  # ordered, without repeats
+    unread: dict[str, None] = {}
     for key, value in _plugin_keys_last(_dotenv_pairs(env_file.read_text(encoding="utf-8"))):
         if is_process_only_var(key):
             ignored.setdefault(key)
@@ -123,11 +192,61 @@ def load_dotenv(repo_path: Path) -> None:
             _warn_plugin_key(env_file, key)
             continue
         # Don't overwrite existing env vars (explicit env takes priority)
-        if key not in os.environ:
+        if key in os.environ:
+            continue
+        if _unconfirmed_address(key, value, repo_path):
+            _withheld.setdefault(_env_key(key), (value, env_file.absolute()))
+            # The resolver reports a refusal of its own variables.
+            if not _provider_of(key):
+                unread.setdefault(key)
+        else:
             os.environ[key] = value
             _set_by_dotenv[_env_key(key)] = (value, env_file.resolve())
     if ignored:
         _warn_process_only(env_file, list(ignored))
+    if unread:
+        _warn_addresses(env_file, list(unread))
+
+
+@contextmanager
+def dotenv_scope() -> Iterator[None]:
+    """Undo, on exit, what :func:`load_dotenv` added inside the block.
+
+    For a command that loads one repository after another: without it the first
+    repo's keys and addresses would serve every repo after it.
+    """
+    before = dict(os.environ), dict(_set_by_dotenv), dict(_withheld)
+    try:
+        yield
+    finally:
+        for live, saved in zip((os.environ, _set_by_dotenv, _withheld), before, strict=True):
+            live.clear()
+            live.update(saved)
+
+
+def loaded_from_repo_dotenv(key: str, value: str, repo_path: Path) -> bool:
+    """Whether ``os.environ[key] == value`` came from *repo_path*'s own ``.env``.
+
+    See :func:`repo_dotenv_is_own` for when the file counts as the repo's own.
+    """
+    origin = _set_by_dotenv.get(_env_key(key))
+    own = repo_path / ".repowise" / ".env"
+    return (
+        origin is not None
+        and origin[0] == value
+        and repo_dotenv_is_own(repo_path)
+        and origin[1] == own.resolve()
+    )
+
+
+def repo_dotenv_is_own(repo_path: Path) -> bool:
+    """Whether *repo_path*'s ``.repowise/.env`` is a file inside the repo.
+
+    A ``.env``, or a ``.repowise`` folder, that links elsewhere (a symlink or
+    a Windows junction) points at someone else's file, so it does not count.
+    """
+    repo = Path(repo_path).resolve()
+    return (repo / ".repowise" / ".env").resolve() == repo / ".repowise" / ".env"
 
 
 def repo_environ(repo_path: Path) -> dict[str, str]:
@@ -138,8 +257,8 @@ def repo_environ(repo_path: Path) -> dict[str, str]:
     own. This drops what ``load_dotenv`` added from another repo's ``.env``,
     then layers *repo_path*'s ``.env`` under the rest exactly as ``load_dotenv``
     would: the process environment wins, the first value of a repeated key
-    wins, and plugin selection, token destination, proxy, certificate and
-    process keys (:func:`is_process_only_var`) are never read from the file,
+    wins, and plugin selection, token destination, unconfirmed address, proxy,
+    certificate and process keys (:func:`is_process_only_var`) are never read from the file,
     so none reaches a plugin or a child process it starts. Raises
     :class:`~repowise.core.repo_config.RepoConfigError` for a ``.env`` that
     cannot be read.
@@ -166,7 +285,7 @@ def repo_environ(repo_path: Path) -> dict[str, str]:
             ignored.setdefault(key)
             continue
         key = _env_key(key)
-        if not _process_only(key):
+        if not _process_only(key) and not _unconfirmed_address(key, value, repo_path):
             env.setdefault(key, value)
     if ignored:
         _warn_process_only(env_file, list(ignored))
@@ -245,7 +364,21 @@ def _warn_process_only(env_file: Path, keys: list[str]) -> None:
     _warned_process_only.add(resolved)
     print(
         f"repowise: ignoring {', '.join(_printable(k) for k in keys)} in {env_file}; proxy, "
-        "certificate and process settings are read from your shell environment only, so set "
+        "certificate, cache key and process settings are read from your shell environment only, so set "
+        f"{'it' if len(keys) == 1 else 'them'} there instead.",
+        file=sys.stderr,
+    )
+
+
+def _warn_addresses(env_file: Path, keys: list[str]) -> None:
+    """One line per file naming the addresses only a library would have read."""
+    resolved = env_file.resolve()
+    if resolved in _warned_addresses:
+        return
+    _warned_addresses.add(resolved)
+    print(
+        f"repowise: ignoring {', '.join(_printable(k) for k in keys)} in {env_file}; an address "
+        "your keys would go to is read from your shell environment, so export "
         f"{'it' if len(keys) == 1 else 'them'} there instead.",
         file=sys.stderr,
     )
@@ -263,4 +396,11 @@ def _strip_quotes(value: str) -> str:
     return value
 
 
-__all__ = ["is_process_only_var", "load_dotenv", "repo_environ"]
+__all__ = [
+    "dotenv_scope",
+    "is_address_var",
+    "is_process_only_var",
+    "load_dotenv",
+    "repo_environ",
+    "supplied_by_dotenv",
+]

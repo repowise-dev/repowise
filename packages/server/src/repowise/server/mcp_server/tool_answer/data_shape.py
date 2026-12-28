@@ -207,6 +207,9 @@ def _run_grep(
             [
                 "git",
                 "--no-pager",
+                # A path with a non-ASCII byte prints quoted, a name no file has.
+                "-c",
+                "core.quotepath=off",
                 "grep",
                 # --no-color: this output is parsed, so a user's
                 # ``color.ui=always`` git config must not wrap paths in ANSI
@@ -224,7 +227,8 @@ def _run_grep(
             ],
             cwd=str(repo_root),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             stdin=subprocess.DEVNULL,
             timeout=_DATA_SHAPE_GREP_TIMEOUT_S,
         )
@@ -246,7 +250,7 @@ def _grep_identifier_files(repo_root: Path, identifier: str, spec: object = None
         proc = _run_grep(repo_root, ["--no-index"], identifier)
     if proc is None or proc.returncode not in (0, 1):
         return []
-    paths = [ln.strip().replace("\\", "/") for ln in proc.stdout.splitlines() if ln.strip()]
+    paths = [ln.strip().replace("\\", "/") for ln in proc.stdout.split("\n") if ln.strip()]
     if spec is not None:
         paths = [p for p in paths if not is_excluded(p, spec)]
     return paths

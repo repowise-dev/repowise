@@ -6,7 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from repowise.core.ingestion.external_calls import EXTERNAL_CALL_SITES_VERSION, ExternalCallSite
+from repowise.core.ingestion.external_calls import (
+    CALL_KINDS,
+    EXTERNAL_CALL_SITES_VERSION,
+    ExternalCallSite,
+)
 from repowise.core.persistence.crud import (
     external_call_sites_complete,
     external_call_sites_version,
@@ -155,3 +159,29 @@ async def test_an_incomplete_build_is_stored_unstamped(async_session) -> None:
     )
     assert await _paths(async_session, repo.id) == [("a.py", 1)]
     assert await external_call_sites_version(async_session, repo.id) is None
+
+
+async def test_a_row_keeps_its_kind_and_reads_back_by_kind(async_session) -> None:
+    from dataclasses import replace
+
+    repo = await insert_repo(async_session)
+    path = "src/A.java"
+    thread = replace(
+        _site(path, 4, "java.lang.Thread", "<init>"), ecosystem="maven", package="java.lang",
+        external_node="", local_name="Thread", binding="implicit", kind="new",
+    )  # fmt: skip
+    declared = replace(thread, symbol_path="", kind="type")
+    imported = replace(thread, line=1, symbol_path="", binding="explicit", kind="import")
+    sites = {path: [imported, declared, thread], "a.py": [_site("a.py", 2)]}
+    await replace_external_call_sites(
+        async_session, repo.id, sites, scope=None, live_paths=set(sites)
+    )
+    stored = await list_external_call_sites(async_session, repo.id, file_paths=[path])
+    assert [(s.line, s.kind, s.symbol_path) for s in stored] == [
+        (1, "import", ""),
+        (4, "type", ""),
+        (4, "new", "<init>"),
+    ]
+    calls = await list_external_call_sites(async_session, repo.id, kinds=CALL_KINDS)
+    # A Python call reads as a call; the import and type rows do not.
+    assert [(s.file_path, s.kind) for s in calls] == [("a.py", "call"), (path, "new")]

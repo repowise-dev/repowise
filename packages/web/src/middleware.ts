@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { asReaderHost, callerBearer } from './lib/api/caller-credential';
 
 export async function middleware(request: NextRequest) {
   const apiUrl = process.env.REPOWISE_API_URL || "http://localhost:7337";
@@ -30,12 +31,20 @@ async function homeRedirect(request: NextRequest): Promise<NextResponse> {
     process.env.REPOWISE_API_URL || process.env.NEXT_PUBLIC_REPOWISE_API_URL || "http://localhost:7337"
   ).replace(/\/+$/, "");
   const key = process.env.REPOWISE_API_KEY;
+  // The reader's own bearer first, as in the page's server client.
+  const credential = callerBearer(request.headers) ?? (key ? `Bearer ${key}` : null);
   const read = async <T,>(path: string): Promise<T | null> => {
-    const res = await fetch(`${base}${path}`, {
-      cache: "no-store",
-      signal: AbortSignal.timeout(HOME_LOOKUP_MS),
-      ...(key ? { headers: { Authorization: `Bearer ${key}` } } : {}),
-    });
+    // The reader's Host goes along, as on the /api rewrite, so a keyless API
+    // refuses a rebound name here too rather than redirect it to a repo id.
+    const init = asReaderHost(
+      {
+        cache: "no-store",
+        signal: AbortSignal.timeout(HOME_LOOKUP_MS),
+        ...(credential ? { headers: { Authorization: credential } } : {}),
+      },
+      request.headers.get("host") ?? request.nextUrl.host,
+    );
+    const res = await fetch(`${base}${path}`, init);
     return res.ok ? ((await res.json()) as T) : null;
   };
   const to = (pathname: string) => {

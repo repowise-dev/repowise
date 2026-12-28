@@ -154,14 +154,14 @@ describe("ByChangeView", () => {
   it("shows the empty state when no change is indexed", async () => {
     listChanges.mockResolvedValue(page([]));
     await show();
-    expect(screen.getByText("No changes indexed yet")).toBeTruthy();
+    expect(screen.getByText("No changes in this index")).toBeTruthy();
   });
 
   it("shows an error, never the empty state, when the list cannot be read", async () => {
     listChanges.mockRejectedValue(new Error("502"));
     await show({ attention: "1" });
     expect(screen.getByRole("alert").textContent).toContain("Could not load changes");
-    expect(screen.queryByText("No changes indexed yet")).toBeNull();
+    expect(screen.queryByText("No changes in this index")).toBeNull();
     expect(screen.queryByText("No built checklist flags anything for attention.")).toBeNull();
   });
 

@@ -8,7 +8,7 @@ jobs run when, what each one checks, and how to reproduce a failure locally.
 
 | Job | Pull request | Push to `main` and nightly |
 |-----|--------------|----------------------------|
-| Python 3.12 tests (shard 1/3, shard 2/3, shard 3/3) | when Python-relevant files change | yes |
+| Python 3.12 tests (shard 1/5 to shard 5/5) | when Python-relevant files change | yes |
 | Python 3.11 tests, Python 3.13 tests (shard 1/2, shard 2/2 each) | no | yes |
 | Python tests (summary) | always | always |
 | tree-sitter floor, Footprint, Windows smoke test, Python lint (ruff), Documentation drift | when Python-relevant files change | yes |
@@ -17,10 +17,16 @@ jobs run when, what each one checks, and how to reproduce a failure locally.
 | Repowise gates | always | no |
 | Repowise coverage | when Python-relevant files change | no |
 | MCP response gate | when the MCP tools or retrieval change | no |
-| Integration tests | no | yes |
+| Integration tests | when Python-relevant files change | yes |
 | Structurizr DSL parses | when the C4 emitter changes | when the C4 emitter changes (push only) |
-| Test selection, Test selection compared (recorded only) | when Python-relevant files change | yes |
+| Test selection, Test selection compared (recorded only) | when Python-relevant files change | no |
 | Repowise index (main) | no | push to `main` only |
+
+Pushes to `main` run one at a time. The running one always finishes, and only
+the newest push waits behind it: a push that lands meanwhile replaces the one
+waiting, whose run shows as cancelled. A burst of merges therefore costs a few
+full runs instead of one each, and a failure on `main` can come from any commit
+since the last run that finished. The nightly run is never replaced.
 
 ## The check to require
 
@@ -35,7 +41,7 @@ version.
 
 ## Shards
 
-On a pull request, the Python 3.12 unit tests run in three shards with coverage.
+On a pull request, the Python 3.12 unit tests run in five shards with coverage.
 Pushes and the nightly run add Python 3.11 and 3.13 in two shards each, without
 coverage or test reports.
 `--shard K/N` (defined in `tests/conftest.py`) keeps whole test files together,
@@ -46,7 +52,7 @@ same way. `tests/providers/` runs in the first shard. Reproduce a shard locally
 with:
 
 ```bash
-uv run pytest tests/unit/ --shard 1/3 -n auto --dist loadfile
+uv run pytest tests/unit/ --shard 1/5 -n auto --dist loadfile
 ```
 
 When one shard runs much longer than the others, refresh the weights from the
@@ -79,13 +85,12 @@ A skipped job reports as skipped, which a branch rule counts as passing.
 ## Impacted-test shadow
 
 CI records which tests `repowise impacted-tests` would have picked for each
-pull request, push to `main` and nightly run, beside the full run, without
-skipping any.
+pull request, beside the full run, without skipping any.
 
 - `Repowise index (main)` builds the Repowise index on each push to `main`
   (`repowise update --index-only` on the previous one) and saves it twice.
   Right after the build it saves `repowise-index-<sha>-early`, which carries
-  the per-test map it restored. It then waits for the three Python 3.12
+  the per-test map it restored. It then waits for the five Python 3.12
   shards (not 3.11 or 3.13), combines their `.coverage` data, adds the
   per-test coverage map with `repowise coverage add` and saves
   `repowise-index-<sha>-full`, also published as the run's
@@ -103,10 +108,9 @@ skipping any.
   (`--cov-context=test`, on the C tracer, since sysmon drops contexts). Pull
   requests and the nightly run keep sysmon without contexts, so their wall
   time does not change.
-- `Test selection (recorded only)` starts once the tests have run. It waits up
-  to 25 minutes for the base's `repowise-index-full` artifact, stopping early
-  once the base's index job has ended, and uses it. Otherwise it restores the
-  base's cached index (its early one), else the full artifact of the nearest
+- `Test selection (recorded only)` runs beside the tests and never waits. It
+  uses the base's `repowise-index-full` artifact when that is published.
+  Otherwise it restores the base's cached index (its early one), else the full artifact of the nearest
   first-parent ancestor of the base (up to 10 back), else the newest cached
   index. It then runs
   `repowise impacted-tests <base>...HEAD --format json --runner pytest --prioritize`.
@@ -161,8 +165,15 @@ checkout with `uv run repowise impacted-tests origin/main...HEAD`.
   MCP server, `serve` or a Claude Code hook loads a module its entry forbids
   (scipy, numpy and the LLM SDKs among them). A budget rises only
   by editing that file in the pull request that needs it.
-- The Apex and COBOL grammars, which download on first use, are staged once per
-  job with retries and cached on `uv.lock`.
+- The test install builds `repowise-grammars` from source, with no libraries,
+  so the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars download on first use.
+  They are staged once per job with retries and cached on `uv.lock`.
+
+## Zero egress test
+
+`tests/integration/test_offline_zero_egress.py` runs `init`, `update`, a `serve`
+startup and an MCP tool call under a socket guard that fails on any
+non-loopback connect or DNS lookup. CI runs it on Linux and Windows.
 
 ## Test selection rules
 
@@ -170,6 +181,18 @@ This section is for contributors to `repowise impacted-tests`. The user guide is
 [Selecting the tests a change needs](../start/CI.md#selecting-the-tests-a-change-needs),
 and the numbered full-run list in the `repowise.core.analysis.test_selection`
 module docstring is the source of truth.
+
+**What runs everything.** Selection fails closed, so anything it cannot vouch
+for runs the whole suite, and the reasons say why. The common causes:
+
+- an empty change
+- a build, CI, Docker or tool config file, root-level config, a dependency
+  lockfile or manifest no narrower scope covers, `.repowise/config.yaml`, or a
+  path `tests.full_run_on` matches
+- a non-code file in a test tree, or a test helper no test imports
+- a changed or deleted file with no known test, or only a filename guess
+- a missing or unreadable index, an index too far behind the change's base, or
+  a per-test map at its row cap
 
 **Further full-run causes.** A file new in the change that no changed file
 names and no existing code sits beside. A route through a test helper no test
@@ -179,6 +202,30 @@ of the repository (`pytest_plugins`, `-p name`). An installed plugin or a
 pytest builtin such as `pytester` does not count. A deleted file no known test
 used. A query or data file no code names. A manifest named by over 200
 non-test files outside its scope.
+
+**What a changed file selects.**
+
+| Changed file | Selects |
+|--------------|---------|
+| nested `package.json`, lockfile or `go.mod` | tests under its directory and those reaching code there |
+| root lockfile, manifest or runner config, `tsconfig`, a jest or vitest config | its whole ecosystem |
+| production package `__init__.py` | tests reaching any module under it |
+| code file new in the change | tests reaching the files that name it and the existing code in its directory |
+| doc, template, query, stylesheet, image or data file | tests reaching code that names it, else its package's tests |
+| `conftest.py`, test package `__init__.py`, imported test helper | tests under or importing it |
+| `docs/` or root README, CHANGELOG, LICENSE, CONTRIBUTING no code names | nothing |
+
+Tests the graph cannot see into join every subset with a reason: tests not
+indexed, tests that list and read source files, tests that run the project in
+a child process, and Java or Kotlin `@SpringBootTest`. JSON counts tests
+reached only through distant imports as `selected.import_closure`, tests a
+conftest adds as `selected.broadcast`, and gives `selected.basis` (what drove
+each pick) and `selected.why` (the `--explain` answer).
+
+**Not seen by the graph.** A test globbing docs or templates in another package,
+on the JVM and .NET a same-package test linked only by an unresolved call, or a
+test reaching the change through a string-loaded plugin, a child process in a
+shared helper, or another language. Those belong in `tests.always_run`.
 
 **Naming rules.**
 
@@ -266,6 +313,8 @@ build or test config, or `.repowise/config.yaml`.
 - Risky files without an index, or new files, use the top quartile of
   recency-weighted bug-fix weight among files with bug-fix history, and the
   report names the basis when rows differ.
+- Path-scoped gates use the whole change's small-change tolerance, so a small
+  slice of a big change is still judged. The headline names the failing gate.
 - Path-scoped gates: the summary lists failing gates first, and GitHub gets an
   `::error::` per failing gate and a `::notice::` per informational gate below
   threshold. Changed files the report does not measure count apart as

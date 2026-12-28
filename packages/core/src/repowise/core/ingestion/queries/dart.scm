@@ -37,6 +37,19 @@
   (formal_parameter_list) @symbol.params
 ) @symbol.def
 
+; Capture the last identifier before the parameters once per constructor.
+(constructor_signature
+  (identifier) @symbol.name . (formal_parameter_list)
+) @symbol.def
+
+(factory_constructor_signature
+  (identifier) @symbol.name . (formal_parameter_list)
+) @symbol.def
+
+(constant_constructor_signature
+  (identifier) @symbol.name . (formal_parameter_list)
+) @symbol.def
+
 (getter_signature
   (identifier) @symbol.name
 ) @symbol.def

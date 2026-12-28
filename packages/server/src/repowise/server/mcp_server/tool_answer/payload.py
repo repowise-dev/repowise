@@ -68,6 +68,7 @@ from repowise.server.mcp_server.tool_answer.symbols import (
     build_homonym_union_bodies,
     union_defers_to_synthesis,
 )
+from repowise.server.mcp_server.tool_answer.withheld import withheld_range
 
 # --- Serve-time size cuts ----------------------------------------------------
 
@@ -213,6 +214,21 @@ def _no_answer_payload(note: str, *, repository, t0: float) -> dict:
 
 # --- Answer-by-union ---------------------------------------------------------
 
+# A whole question the list of definitions answers: where one name is defined, or
+# which definitions of it exist. Not what they do, nor where something else is:
+# the union can serve ``run`` for "run.caller", so a dotted name does not count.
+_KIND = r"(?:class|constant|function|method|symbol|type)(?:s|es)?"
+_ONE_NAME = rf"(?:the )?(?:{_KIND} )?[`'\"]?[\w$]+(?:\(\))?[`'\"]?(?: {_KIND})?"
+_ASKS_DEFINITIONS_RE = re.compile(
+    rf"(?:{_ONE_NAME}"
+    rf"|where(?:'s| is| are| can i find) {_ONE_NAME}(?: (?:defined|declared|implemented|located))?"
+    r"|(?:which|what(?: are)?|how many|list|show)(?: (?:me|all|the|every))* (?:definition|implementation)s?"
+    rf" of {_ONE_NAME}(?: (?:exist|are there))?"
+    rf"|(?:which|what) (?:file|module|class|package)(?:s|es)? (?:define|declare)s? {_ONE_NAME}"
+    r")(?: in (?:this|the) (?:repo|repository|codebase|project))?\s*[.?]?",
+    re.IGNORECASE,
+)
+
 
 def _union_answer_payload(
     question: str,
@@ -252,9 +268,12 @@ def _union_answer_payload(
     cited = sorted({b["path"] for b in union_bodies})
     # Returns before synthesis, so no confidence gate sees it. The withheld
     # dependency test cannot fire here (the question names the SERVED symbol),
-    # and the bodies ARE the answer, so truncation alone caps the grade.
+    # so a cut body and a question about something else are what cap the grade.
     union_truncated = any(b.get("truncated") for b in union_bodies)
-    _union_confidence = "medium" if union_truncated else "high"
+    # "Pick the one for your context" answers a question about the definitions.
+    # For any other question the caller still has to work it out from them.
+    asks_for_them = _ASKS_DEFINITIONS_RE.fullmatch(" ".join(question.split())) is not None
+    _union_confidence = "high" if asks_for_them and not union_truncated else "medium"
     note = (
         f"{total} definition(s) of {', '.join(names)} exist (exact-name "
         f"index scan; this is the complete set of DEFINITIONS). "
@@ -262,17 +281,17 @@ def _union_answer_payload(
         "source"
     )
     note += (
-        "; use them directly, no verification Read."
+        ("; use them directly, no verification Read." if asks_for_them else ".")
         if not union_truncated
         else ". At least one body was truncated: see "
              "symbol_bodies[].withheld_symbols for what was not served, "
-             "and call get_symbol with the continuation before relying "
-             "on behaviour you cannot see."
+             "and read its continuation range before relying on behaviour "
+             "you cannot see."
     )
     if more_defs:
         note += (
-            f" {len(more_defs)} more are in more_definitions; call "
-            "get_symbol with the listed id, do NOT Read."
+            f" {len(more_defs)} more are in more_definitions; follow each "
+            "entry's hint."
         )
     note += (
         " If the question was about something other than these definitions, "
@@ -908,8 +927,8 @@ async def _graded_payload(
         payload["note"] = (
             "Answer may not cover every relevant site: a cited symbol's body "
             "was truncated and the answer makes an unqualified causal claim. "
-            "Other functions may also participate; call get_symbol for the "
-            "full body or verify against "
+            "Other functions may also participate; read the body's continuation "
+            "range or verify against "
             f"{fallback_targets[0] if fallback_targets else 'the cited source'}."
         )
         if fallback_targets:
@@ -936,9 +955,7 @@ async def _graded_payload(
             "medium because on a symbol lookup the part you cannot see is part of "
             "the answer."
         )
-        payload["next_action_hint"] = (
-            f"call get_symbol id='{cut['continuation']}' for the rest of {cut['name']}"
-        )
+        payload["next_action_hint"] = f"read {cut['continuation']} for the rest of {cut['name']}"
     elif grade.lead_off_top:
         payload["note"] = (
             f"The answer names {grade.lead_off_top} first and not the top retrieval hit "
@@ -976,15 +993,22 @@ async def _attach_withheld_note(
     """Write the note and next action for a withheld symbol the answer depends on.
 
     An enclosing-symbol continuation (see :func:`_is_enclosing_continuation`)
-    is pointed at by its ``continuation``, itself a valid get_symbol id
-    ("path.py:174-221"), rather than reported as not served.
+    is pointed at by its ``continuation`` range ("path.py:174-221"), rather
+    than reported as not served. A withheld symbol is pointed at by the range
+    that holds it (:func:`withheld_range`).
     """
     _implicated = set(withheld_implicated)
     _continuing = [b for b in symbol_bodies if _is_enclosing_continuation(b, _implicated)]
     _continuing_names = {b["name"] for b in _continuing}
     _absent = [n for n in withheld_implicated if n not in _continuing_names]
-    # Only advertise an id get_symbol can answer: the regex scanner can name a
-    # non-symbol, and this id becomes the next action. Names are still reported.
+    # Only advertise a symbol that resolves: the regex scanner can name a
+    # non-symbol, and its range becomes the next action. Names are still reported.
+    _holder = {
+        s["symbol_id"]: b
+        for b in reversed(symbol_bodies)
+        for s in (b.get("withheld_symbols") or [])
+        if s.get("name") in set(_absent)
+    }
     _hint_id = await _first_resolvable_id(
         [
             s["symbol_id"]
@@ -996,15 +1020,17 @@ async def _attach_withheld_note(
         repository,
         exclude_spec,
     )
+    _hint_at = withheld_range(_holder[_hint_id], _hint_id) if _hint_id else None
+    # A located symbol is a range to read; one outside the cut keeps its lookup.
+    _step = (f"read {_hint_at}" if _hint_at else f"call get_symbol id='{_hint_id}'") if _hint_id else None
     _parts = []
     if _absent:
         _parts.append(
             "Part of the code this answer depends on was not served: "
             f"{', '.join(_absent)}."
             + (
-                " Continue in this tool with "
-                f"get_symbol id='{_hint_id}' before relying on the mechanism."
-                if _hint_id
+                f" {_step[0].upper()}{_step[1:]} before relying on the mechanism."
+                if _step
                 else ""
             )
         )
@@ -1018,11 +1044,10 @@ async def _attach_withheld_note(
         )
     payload["note"] = " ".join(_parts)
     payload["next_action_hint"] = (
-        f"call get_symbol id='{_hint_id}' for the withheld body"
-        if _hint_id
+        f"{_step} for the withheld body"
+        if _step
         else (
-            f"call get_symbol id='{_continuing[0]['continuation']}' for the rest "
-            f"of {_continuing[0]['name']}"
+            f"read {_continuing[0]['continuation']} for the rest of {_continuing[0]['name']}"
             if _continuing
             else "request the withheld body before citing"
         )

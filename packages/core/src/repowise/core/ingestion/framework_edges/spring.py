@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ...symbol_spans import symbol_at
+from ...test_paths import is_test_path
 from ..framework_routes import spring_routes
 from ..resolvers import ResolverContext
 from ..symbol_identity import module_symbol_id
@@ -435,10 +436,12 @@ def _add_resource_edges(
             language="properties",
             path=source,
             is_reachability_root=True,
+            is_test=is_test_path(source),
         )
     count = 0
     for fqn in fqns:
-        for target in jvm_index.files_for_fqn(fqn):
+        # A nested class (``Outer$Factory``) lives in its outer class's file.
+        for target in jvm_index.files_for_fqn(fqn.partition("$")[0]):
             if target in path_set and _add_edge_if_new(graph, source, target):
                 count += 1
     return count

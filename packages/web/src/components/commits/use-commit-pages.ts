@@ -49,7 +49,10 @@ export function useCommitPages(
     {
       revalidateOnFocus: false,
       revalidateFirstPage: false,
-      keepPreviousData: true,
+      // Untouched, the server's first page for the new filters is the answer.
+      // Keeping the previous key's data there showed the old filters' rows
+      // (an empty month under "Show all time") with nothing left to fetch.
+      keepPreviousData: !pristine,
       fallbackData: pristine ? [initial] : undefined,
       revalidateOnMount: !pristine,
       revalidateIfStale: !pristine,

@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -23,9 +24,10 @@ _vector_store: Any = None
 _decision_store: Any = None
 _fts: Any = None
 _repo_path: str | None = None
-# Id of the row the served checkout's own store holds for it, when that store
-# holds exactly one (set by publish_served_repo_id). Only that row's live reads follow
-# ``_repo_path`` when its stored local_path differs; see _meta.served_root.
+# Id of the served checkout's row: the only one its own store holds, or the one
+# stored at its path in a configured database (set by publish_served_repo_id).
+# Only that row's live reads follow ``_repo_path`` when its stored local_path
+# differs; see _meta.served_root.
 _served_repo_id: str | None = None
 # When set, the server skips workspace auto-detection even if the path is
 # inside a workspace root. This backs the CLI's `--no-workspace` escape hatch.
@@ -104,6 +106,11 @@ _request_answer_provider: ContextVar[Any] = ContextVar(
 _request_on_usage: ContextVar[Callable[[dict[str, Any]], Any] | None] = ContextVar(
     "repowise_mcp_request_on_usage", default=None
 )
+# The served repository's own contracts, set by a host that stores them itself.
+# ``None`` reads ``.repowise/contracts.json`` of the served checkout.
+_request_contracts: ContextVar[Mapping[str, Any] | None] = ContextVar(
+    "repowise_mcp_request_contracts", default=None
+)
 
 
 def request_context() -> Any:
@@ -120,6 +127,7 @@ def serving(
     on_usage: Callable[[dict[str, Any]], Any] | None = None,
     finding_status: Mapping[str, Mapping[str, str]] | None = None,
     decision_authority: DecisionAuthority | None = None,
+    contracts: Mapping[str, Any] | None = None,
 ) -> Iterator[Any]:
     """Serve every tool call inside the block from *ctx*, a ``RepoContext``.
 
@@ -139,7 +147,12 @@ def serving(
     the calls read decision authority, pins and status from it instead of the
     store's own log, so a nested block serving another repository passes its
     own; its statuses reach the reads through the same overlay as
-    ``finding_status``. For each, ``None`` keeps whatever an enclosing
+    ``finding_status``. ``contracts`` is the served repository's own contracts,
+    parsed, in the shape of ``.repowise/contracts.json`` (``repo_provenance``
+    too, which says the rows were read with an index): get_execution_flows
+    reads its requests and messages from them instead of that file. A nested
+    block serving another repository passes its own here too, ``{}`` for none.
+    For each, ``None`` keeps whatever an enclosing
     ``serving`` block set.
     """
     token = _request_context.set(ctx)
@@ -148,6 +161,9 @@ def serving(
     )
     provider_token = _request_answer_provider.set(
         _request_answer_provider.get() if answer_provider is None else answer_provider
+    )
+    contracts_token = _request_contracts.set(
+        _request_contracts.get() if contracts is None else contracts
     )
     usage_token = _request_on_usage.set(_request_on_usage.get() if on_usage is None else on_usage)
     try:
@@ -163,6 +179,7 @@ def serving(
             yield ctx
     finally:
         _request_on_usage.reset(usage_token)
+        _request_contracts.reset(contracts_token)
         _request_answer_provider.reset(provider_token)
         _request_telemetry.reset(telemetry_token)
         _request_context.reset(token)
@@ -176,6 +193,11 @@ def answer_provider() -> Any:
 def usage_hook() -> Callable[[dict[str, Any]], Any] | None:
     """The host's synthesis usage callback for this request, or ``None``."""
     return _request_on_usage.get()
+
+
+def served_contracts() -> Mapping[str, Any] | None:
+    """The served repository's contracts as the host passed them, or ``None``."""
+    return _request_contracts.get()
 
 
 def telemetry_allowed() -> bool:
@@ -219,13 +241,43 @@ def init_tool_state(
         _repo_path = repo_path
 
 
+def visible_enricher() -> Any:
+    """The cross-repo data this call may use: all of it, or ``None``.
+
+    Its rows join repositories, so a caller who may not read every member gets
+    none of them. Ceiling: links between two members the caller may read go too;
+    filtering row by row is the upgrade path.
+    """
+    if _cross_repo_enricher is None or caller_visibility() is not None:
+        return None
+    return _cross_repo_enricher
+
+
+def caller_visibility() -> str | None:
+    """``None`` for a caller who may read every repository served here, else a
+    key naming what it may read, for a cache shared between callers."""
+    from repowise.server.auth import current_principal
+    from repowise.server.mcp_server._workspace_routing import allowed_aliases
+
+    principal = current_principal.get()
+    if principal is None:
+        return None
+    allowed = allowed_aliases()
+    if allowed is None:
+        return None if principal.repo_scope is None else "scoped"
+    if allowed.issuperset(_registry.get_all_aliases()):
+        return None
+    return "scoped:" + ",".join(sorted(allowed))
+
+
 async def publish_served_repo_id(session_factory: Any) -> None:
     """Set :data:`_served_repo_id` for the checkout at :data:`_repo_path`.
 
     The one row a repo-local store holds, else ``None``. Same rule as the CLI's
     moved-repo lookup: identity is inferred only from the served checkout's own
-    store, and only when it holds one repository. Every caller that serves a
-    checkout calls this, so live reads resolve its root the same way.
+    store, and only when it holds one repository. A configured database can hold
+    several, so there it is the row stored at exactly this path. Every caller
+    that serves a checkout calls this, so live reads resolve its root the same way.
     """
     global _served_repo_id
     from sqlalchemy import select
@@ -235,11 +287,15 @@ async def publish_served_repo_id(session_factory: Any) -> None:
     from repowise.core.persistence.models import Repository
 
     _served_repo_id = None
-    if not _repo_path or get_configured_db_url() is not None:
+    if not _repo_path:
         return
+    query = select(Repository.id).limit(2)
+    if get_configured_db_url() is not None:
+        paths = {_repo_path, str(Path(_repo_path).resolve())}
+        query = query.where(Repository.local_path.in_(paths))
     try:
         async with session_factory() as session:
-            rows = (await session.scalars(select(Repository.id).limit(2))).all()
+            rows = (await session.scalars(query)).all()
     except SQLAlchemyError:  # an optional identity never fails a read
         return
     _served_repo_id = rows[0] if len(rows) == 1 else None

@@ -1,8 +1,9 @@
 """Build output named by ``package.json`` and the sources it was compiled from.
 
-Only the unambiguous ``X.js``/``X.d.ts`` from ``src/X.ts`` shape is mapped, under
-the conventional build dirs rather than tsconfig ``outDir`` (that needs a JSONC
-``extends`` walk). A committed build is the file itself and is never remapped.
+``dist/X.js``/``dist/X.d.ts`` is mapped to ``src/X.ts``, and ``dist/src/X.js`` (a
+build whose ``rootDir`` is the package, so ``src`` stays in the path) to the same
+file, under the conventional build dirs rather than tsconfig ``outDir`` (that needs a
+JSONC ``extends`` walk). A committed build is the file itself and is never remapped.
 """
 
 from __future__ import annotations
@@ -150,8 +151,14 @@ def _built_source(
     built = _built_output(pkg_dir, target)
     if built is None:
         return None
-    base = _normalize_repo_rel(f"{pkg_dir}/src/{built[1].group(1)}")
-    hit = next((base + ext for ext in _BUILD_SOURCE_EXTENSIONS if base + ext in path_set), None)
+    rest = built[1].group(1)
+    bases = [f"src/{rest}"]
+    if rest.startswith("src/"):
+        # ``lib/src/X.ts`` beside its output is the source before ``src/X.ts`` is.
+        bases += [built[1].string[: built[1].end(1)], rest]
+    stems = [_normalize_repo_rel(f"{pkg_dir}/{base}") for base in bases]
+    sources = (stem + ext for stem in stems for ext in _BUILD_SOURCE_EXTENSIONS)
+    hit = next((source for source in sources if source in path_set), None)
     return hit if hit is not None and built[0] not in checked_in else None
 
 

@@ -28,10 +28,9 @@
 
 import dynamic from "next/dynamic";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
+import { useCallback, useMemo, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
-import { HeartPulse, RotateCw } from "lucide-react";
+import { RotateCw } from "lucide-react";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { ReleaseNotice } from "@repowise-dev/ui/shared/release-notice";
 import { ViewTabs } from "@repowise-dev/ui/shared/view-tabs";
@@ -48,6 +47,7 @@ import {
 import { formatDateTime } from "@repowise-dev/ui/lib/format";
 import type { CodeHealthOverlay } from "@repowise-dev/ui/health";
 import type { DeadCodeSummary } from "@repowise-dev/types/dead-code";
+import { nothingJudged } from "@repowise-dev/ui/dead-code/dead-code-lede";
 import {
   HEALTH_COUNTS,
   HEALTH_SCOPES,
@@ -55,9 +55,6 @@ import {
   type HealthScope,
 } from "@repowise-dev/types/health";
 import { TriageTab } from "@/components/code-health/triage-tab";
-import { NewMark } from "@/components/layout/new-mark";
-import { useIsNewTab } from "@/lib/hooks/use-new-surfaces";
-import { visitNewSurface } from "@/lib/release-moment";
 import { HotspotsSection } from "@/components/code-health/hotspots-section";
 import { TrendSection } from "@/components/code-health/trend-tab";
 import { getDeadCodeSummary } from "@/lib/api/dead-code";
@@ -76,6 +73,7 @@ import {
   resolveCodeHealthTab,
   type CodeHealthTabId,
 } from "./tabs";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 // The tabs render one at a time behind `?tab=` and the Map is the default, so
 // the others are split out: landing here downloads the Map chunk only.
@@ -273,12 +271,8 @@ export function CodeHealthView() {
     { revalidateOnFocus: false },
   );
   const badges: Partial<Record<CodeHealthTabId, number>> = {};
-  if (deadCode) badges["dead-code"] = deadCode.total_findings;
-
-  // A tab the latest release highlighted carries "New" until it is opened.
-  const base = `/repos/${repoId}/code-health`;
-  const isNewTab = useIsNewTab();
-  useEffect(() => visitNewSurface(`${base}?tab=${activeTab}`), [base, activeTab]);
+  // No count over code no pass judged: a 0 badge would read as an all-clear.
+  if (deadCode && !nothingJudged(deadCode)) badges["dead-code"] = deadCode.total_findings;
 
   const setTab = useCallback(
     (next: string) => {
@@ -338,7 +332,7 @@ export function CodeHealthView() {
   return (
     <PageShell
       title={t("title")}
-      icon={<HeartPulse />}
+      icon={<VIEW_ICONS.codeHealth />}
       // What the page is for; the lede below says what the score is built from.
       description={t("description")}
       // "wide" rather than the style's usual 1280 — a deliberate divergence. At
@@ -386,18 +380,14 @@ export function CodeHealthView() {
           release's version so a reader who dismissed an earlier one sees it. */}
       <ReleaseNotice
         id="health-scoring"
-        version="0.64.0"
-        title={
-          <Link href={`/repos/${repoId}/production`} className="hover:underline">
-            {t("performanceNoticeLead")}
-          </Link>
-        }
+        version="0.65.0"
+        title={t("coChangeNoticeTitle")}
         detail={t("coChangeNoticeBody")}
         detailLabel={t("coChangeNoticeMore")}
         hideLabel={t("coChangeNoticeLess")}
         dismissLabel={tc("dismiss")}
       >
-        {t("coChangeNoticeTitle")}
+        {t("coChangeNoticeLine")}
       </ReleaseNotice>
 
       {meta ? (
@@ -418,7 +408,6 @@ export function CodeHealthView() {
             label: t(TAB_DEFS[id].labelKey),
             icon: <Icon className="h-3.5 w-3.5" />,
             ...(badges[id] !== undefined ? { badge: badges[id] } : {}),
-            ...(isNewTab(`${base}?tab=${id}`) ? { mark: <NewMark /> } : {}),
           };
         })}
         value={activeTab}

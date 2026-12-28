@@ -6,6 +6,8 @@
  * below and their Python twins disagree.
  */
 
+import type { SetupAgentFact } from "./generated/http";
+
 export type ActionRule =
   | "live_secret"
   | "fresh_regressions"
@@ -160,7 +162,7 @@ export interface ActionRuleReport {
 
 export interface ActionsResponse {
   status: "available";
-  /** Newest indexed commit; "this week" counts back from here, not from today. */
+  /** Newest indexed commit; the 7 and 90 days count back from here, not from today. */
   anchor: string | null;
   week_start: string | null;
   context: {
@@ -200,6 +202,11 @@ export interface ActionsSetup {
   dismissed: boolean;
   /** Steps reached zero once; the pass is never offered again for this repo. */
   completed: boolean;
+  /** Setup ladder rungs done now, and those with a step left. Absent from an older server. */
+  rungs_done?: number[];
+  rungs_open?: number[];
+  /** Whether an agent has called this index, is only configured for it, or neither. */
+  agent?: SetupAgentFact | null;
   agent_calls: number | null;
   claude_code_calls: number;
   first_call_at: string | null;
@@ -228,10 +235,13 @@ export interface WorkspaceRepoActions {
   reason: string;
   /** The strongest work per horizon (act now and plan tiers), with totals. */
   horizons: Partial<Record<ActionHorizonKey, ActionHorizon>>;
+  /** The primary owner of each listed action's file, by path. Absent from an older server. */
+  owners?: Record<string, string>;
 }
 
 export interface WorkspaceCrossRepoAction {
-  kind: "breaking_contract";
+  /** `changed_contract`: a change that may not break its consumers. */
+  kind: "breaking_contract" | "changed_contract" | "missing_route";
   title: string;
   impact: string;
   count: number;

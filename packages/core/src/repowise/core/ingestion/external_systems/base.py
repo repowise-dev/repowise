@@ -42,6 +42,9 @@ class ManifestParser(Protocol):
     and never raise on malformed input — return an empty list instead and
     let the caller log a warning. Ingestion must not crash because one
     repo ships a broken pyproject.toml.
+
+    A parser that takes versions from files that are not manifests may also
+    name them in ``version_inputs``, so an edit to one refreshes the packages.
     """
 
     #: Filenames this parser handles, e.g., ("package.json",).

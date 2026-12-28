@@ -574,6 +574,35 @@ class TestOpening:
         assert "It is imported by 4 files (4 of them tests)." in page
         assert "Of the others" not in page
 
+    def test_a_user_that_does_not_import_the_file_is_listed_but_not_called_an_importer(
+        self, generator
+    ):
+        ctx = _context(
+            dependents=["pkg/cli/main.py", "pkg/mod/peer.py"],
+            dependents_not_importing=frozenset({"pkg/mod/peer.py"}),
+            dependencies=["pkg/a.py", "pkg/b.py"],
+            dependencies_not_imported=frozenset({"pkg/b.py"}),
+        )
+        page = render(generator, ctx)
+
+        assert "It is imported by `pkg/cli/main.py`." in page
+        assert "It imports `pkg/a.py`." in page
+        assert "`pkg/mod/peer.py`" in page.split("## Used by")[1].split("## Depends on")[0]
+        assert "`pkg/b.py`" in page.split("## Depends on")[1]
+
+    def test_only_importing_tests_are_counted_in_the_sentence(self, generator):
+        tests = [f"tests/test_{n}.py" for n in ("a", "b", "c", "d")]
+        page = render(
+            generator,
+            _context(
+                dependents=[*tests, "tests/helper_user.py"],
+                dependents_not_importing=frozenset({"tests/helper_user.py"}),
+            ),
+        )
+
+        assert "It is imported by 4 files (4 of them tests)." in page
+        assert "- `tests/helper_user.py`" in page
+
     def test_an_entry_point_says_so(self, generator):
         page = render(generator, _context(is_entry_point=True))
 

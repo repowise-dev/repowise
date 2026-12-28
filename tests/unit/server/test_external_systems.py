@@ -868,3 +868,15 @@ async def test_advisories_say_whether_a_document_was_imported(
     assert (row["id"], row["tier"], row["severity"]) == ("GHSA-x", "unknown", "high")
     other = await client.get(f"/api/repos/{repo['id']}/external-systems/pypi:flask/advisories")
     assert other.json() == {"imported": True, "advisories": []}
+
+    # A plain SBOM names the package and checks nothing.
+    async with get_session(app.state.session_factory) as session:
+        await replace_package_advisories(
+            session,
+            repo["id"],
+            [PackageAdvisories("pypi", "fastapi", ("0.1.0",))],
+            format="syft",
+            sha256=None,
+            source="sbom.json",
+        )
+    assert (await client.get(url)).json() == {"imported": False, "advisories": []}

@@ -25,6 +25,8 @@ from ...changelist import without_changelist_number
 from ...code_origin import path_origin
 from ...ingestion.git_indexer.fix_rule import is_typed_fix_commit
 from ...ingestion.git_indexer.records import _rename_sides
+from ...ingestion.traverser import is_candidate_source_path
+from ...owned_paths import MANAGED_FILES
 from ...support_paths import DOC_EXTENSIONS
 from ..changed_lines import untracked_diffs
 
@@ -313,6 +315,15 @@ def dirty_worktree(repo_path: str) -> tuple[str, ...] | None:
     return generated if _holds_changes(repo_path, (":(exclude).repowise", *ours)) else None
 
 
+def _untracked_counts(path: str) -> bool:
+    """Whether an untracked *path* is a change: source, or a managed file.
+
+    A managed file (``.vscode/mcp.json``) is not source, but the user's own
+    entry in it is their change. The callers leave repowise-only ones out.
+    """
+    return is_candidate_source_path(path) or path in MANAGED_FILES
+
+
 def _holds_changes(repo_path: str, pathspecs: tuple[str, ...]) -> bool:
     """Whether *pathspecs* hold a change the uncommitted-change score would read.
 
@@ -321,11 +332,14 @@ def _holds_changes(repo_path: str, pathspecs: tuple[str, ...]) -> bool:
     ``git diff HEAD`` (what the score reads) shows as no change at all. Status
     stays the cheap first look; a tracked entry is confirmed against ``HEAD``.
     """
-    status = _git(["status", "--porcelain", "--", *pathspecs], repo_path, check=False)
-    if not status.strip():
+    # --untracked-files=all: a wholly untracked directory is one "?? dir/" line by default, which the path filter would reject even when it holds source files.
+    # -z: otherwise a name with a space comes back in quotes.
+    status = _git(["status", "--porcelain", "-z", "--untracked-files=all", "--", *pathspecs], repo_path, check=False)
+    if not status:
         return False
-    if any(line.startswith("??") for line in status.splitlines()):
-        return True
+    for entry in status.split("\0"):
+        if entry.startswith("??") and _untracked_counts(entry[3:]):
+            return True
     # Exit 1 is a real difference; any other failure (no HEAD yet) leaves
     # status's word standing.
     return run_git(["diff", "HEAD", "--quiet", "--", *pathspecs], repo_path).returncode != 0
@@ -353,6 +367,7 @@ def extract_worktree_features(
     root = _git(["rev-parse", "--show-toplevel"], repo_path, check=False).strip() or repo_path
     numstat = _git(["diff", "--numstat", "HEAD"], root, check=False)
     untracked = untracked_diffs(root, exclude_patterns)
+    untracked = {p: d for p, d in untracked.items() if _untracked_counts(p)}
     rows = [f"{len(diff.new_lines)}\t0\t{path}" for path, diff in untracked.items()]
     if rows:
         numstat = numstat.rstrip("\n") + "\n" + "\n".join(rows)

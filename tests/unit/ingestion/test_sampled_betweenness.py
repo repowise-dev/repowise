@@ -166,7 +166,8 @@ class TestProgressBudget:
         monkeypatch.setattr(bw, "ProcessPoolExecutor", _Stalled)
         g = _graph(100, 0.03, seed=12)
         ours = sb.sampled_betweenness_centrality(g, k=40, seed=42, max_workers=2, timeout=0.2)
-        assert started.is_set()
+        # The budget can run out before the pool's thread gets this far.
+        assert started.wait(30)
         assert ours == _sequential(g, k=40)
 
 

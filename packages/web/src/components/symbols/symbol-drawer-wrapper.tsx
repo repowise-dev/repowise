@@ -38,7 +38,7 @@ export function SymbolDrawerWrapper({ symbol, repoId, onClose }: Props) {
   const filePath = symbol?.file_path ?? null;
 
   const { metrics } = useGraphMetrics(repoId, nodeId);
-  const { data: callData, isLoading: callsLoading } = useCallersCallees(repoId, nodeId);
+  const { data: callData, error: callsError, isLoading: callsLoading } = useCallersCallees(repoId, nodeId);
 
   const { data: git } = useSWR(
     filePath ? `git-meta:${repoId}:${filePath}` : null,
@@ -106,6 +106,7 @@ export function SymbolDrawerWrapper({ symbol, repoId, onClose }: Props) {
         file_path: symbol.file_path,
         start_line: symbol.start_line,
         parent_name: symbol.parent_name,
+        is_entry_point: symbol.is_entry_point ?? null,
         file_is_hotspot: symbol.file_is_hotspot ?? null,
       },
       signature: symbol.signature,
@@ -130,7 +131,6 @@ export function SymbolDrawerWrapper({ symbol, repoId, onClose }: Props) {
         betweenness_percentile: metrics?.betweenness_percentile ?? null,
         betweenness_scored: metrics?.betweenness_scored ?? true,
         community_label: metrics?.community_label ?? null,
-        entry_point_score: metrics?.entry_point_score ?? null,
       },
       git: git
         ? {
@@ -164,6 +164,8 @@ export function SymbolDrawerWrapper({ symbol, repoId, onClose }: Props) {
       data={data}
       onClose={onClose}
       metricsLoading={callsLoading}
+      callsFailed={Boolean(callsError) && !callData}
+      pageHref={symbol ? symbolEntityPath(`/repos/${repoId}`, symbol.symbol_id) : undefined}
       symbolHref={(symId) => symbolEntityPath(`/repos/${repoId}`, symId)}
       fileHref={(p) => fileEntityPath(`/repos/${repoId}`, p)}
       {...(filePath

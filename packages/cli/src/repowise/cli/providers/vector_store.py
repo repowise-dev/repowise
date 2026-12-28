@@ -45,6 +45,74 @@ async def recover_pending_decision_vectors(repo_path: Path, store: Any = None) -
         await recover_decision_vector_undo(session, repository_id, store)
 
 
+async def prune_orphaned_vectors(repo_path: Path) -> int:
+    """Delete vector ids that have no live page or decision row for this repository.
+
+    Counterpart to ``FullTextSearch.prune_orphans`` for the vector store, run
+    under the update lock so residue from interrupted deletes or older versions
+    heals on ``repowise update`` without waiting for ``doctor --repair``.
+
+    Preserves canonical and retained rekeyed decision vectors, of any repository
+    in the database, and missing vectors. Refuses to run while a decision rekey
+    undo journal is pending, and never embeds anything.
+    """
+    from sqlalchemy import select
+
+    from repowise.cli.commands.doctor_cmd._checks.stores import (
+        _decision_vector_ids,
+        _other_repository_decision_vector_ids,
+    )
+    from repowise.cli.helpers import repo_index_session
+    from repowise.core.persistence.database import has_db_store
+    from repowise.core.persistence.models import Page
+    from repowise.core.persistence.vector_store.numpy_store import (
+        NumpyVectorStore,
+        has_pending_decision_rekey,
+        vectors_dir,
+    )
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    root = Path(repo_path)
+    store_dir = vectors_dir(root)
+    if not has_db_store(root) or not store_holds_vectors(store_dir):
+        return 0
+    if has_pending_decision_rekey(store_dir):
+        return 0
+
+    store = NumpyVectorStore(store_dir, embedder=MockEmbedder())
+    try:
+        await store.open()
+        vs_ids = await store.list_page_ids()
+        if not vs_ids:
+            return 0
+
+        async with repo_index_session(root) as opened:
+            if opened is None:
+                return 0
+            session, repository_id = opened
+            live_pages = set(
+                (
+                    await session.scalars(
+                        select(Page.id).where(
+                            Page.repository_id == repository_id,
+                            Page.freshness_status != "tombstone",
+                        )
+                    )
+                ).all()
+            )
+            decision_ids = await _decision_vector_ids(session, repository_id)
+            decision_ids |= await _other_repository_decision_vector_ids(session, repository_id)
+
+        orphans = sorted(vs_ids - live_pages - decision_ids)
+        if not orphans or store.decision_rekey_pending():
+            return 0
+        # Pure delete commit: never invokes the embedder and preserves dim/embedder metadata.
+        await store.delete_many(orphans)
+        return len(orphans)
+    finally:
+        await store.close()
+
+
 def store_holds_vectors(store_dir: Path) -> bool:
     """Whether the store at *store_dir* holds vectors. A LanceDB one from before 0.63 does not."""
     from repowise.core.persistence.vector_store.numpy_store import read_vector_manifest
@@ -55,6 +123,34 @@ def store_holds_vectors(store_dir: Path) -> bool:
 
 #: Stores whose "run repowise reindex" notice this process already printed.
 _LEGACY_NOTICE_SHOWN: set[Path] = set()
+_KEPT_NOTICE_SHOWN: set[Path] = set()
+
+
+def say_vectors_kept(store_dir: Path, *, other_model: bool = False) -> None:
+    """Say, once per process, that this run leaves a real embedder's vectors as they are.
+
+    *other_model*: the run has an embedder, but not the one that wrote them.
+
+    On stderr: it fires below whichever command asked for a store, and that
+    command's stdout may be a JSON document.
+    """
+    from repowise.cli.helpers import err_console
+
+    if store_dir in _KEPT_NOTICE_SHOWN:
+        return
+    _KEPT_NOTICE_SHOWN.add(store_dir)
+    if other_model:
+        err_console.print(
+            "[yellow]Search vectors left unchanged:[/yellow] another embedding model wrote them, and "
+            "two models cannot be ranked together. Go back to that model, or run "
+            "[cyan]repowise reindex[/cyan] to embed every page with this one."
+        )
+        return
+    err_console.print(
+        "[yellow]Search vectors left unchanged:[/yellow] this run has no working embedder. Set its "
+        "API key, or name one with [cyan]repowise config set embedder <name>[/cyan]. The "
+        "next [cyan]repowise update[/cyan] then embeds the pages that changed."
+    )
 
 
 def legacy_store_notice(store_dir: Path) -> str | None:
@@ -130,25 +226,27 @@ def embed_failure_message(embedder: str | None, embed_failed_pages: int) -> str 
     if not embed_failed_pages or not embedder or embedder == "mock":
         return None
     return (
-        f"Embedding failed for {embed_failed_pages} page(s), so semantic search is "
-        "unavailable (full-text search still works). Fix the cause in the warning "
-        "above, then run: repowise reindex."
+        f"Embedding failed for {embed_failed_pages} page(s), so semantic search misses "
+        "them (full-text search still works). Fix the cause in the warning above, "
+        "then run: repowise update."
     )
 
 
 def truncated_embed_warning(count: int) -> str | None:
-    """One-line warning when embedding inputs exceeded ``EMBED_TEXT_MAX_CHARS``."""
+    """One-line warning when embedding inputs exceeded the per-input cap."""
     if count <= 0:
         return None
-    from repowise.core.persistence.vector_store import EMBED_TEXT_MAX_CHARS
+    from repowise.core.persistence.vector_store import embed_text_max_chars
+
+    cap = embed_text_max_chars()
 
     if count == 1:
         return (
-            f"1 page was longer than the {EMBED_TEXT_MAX_CHARS:,}-character "
+            f"1 page was longer than the {cap:,}-character "
             "embedding input and was embedded from its start. Run with -v to list it."
         )
     return (
-        f"{count:,} pages were longer than the {EMBED_TEXT_MAX_CHARS:,}-character "
+        f"{count:,} pages were longer than the {cap:,}-character "
         "embedding input and were embedded from their start. Run with -v to list them."
     )
 
@@ -221,24 +319,8 @@ def build_vector_store(repo_path: Path, embedder: Any, *, summaries: bool = Fals
             err_console.print(f"[yellow]{notice}[/yellow]", markup=True, highlight=False)
         return None
     if _mock_would_clobber(store_dir, embedder):
-        # Say it once, here, rather than in each caller: skipping silently is
-        # how someone ends up wondering why search went quiet. Worded as
-        # "not updating" rather than "skipped" because the generation phase
-        # substitutes a throwaway in-memory store for a None one, so this run
-        # does still embed; it just does not persist anywhere.
-        #
-        # stderr, not stdout: this fires two modules below whichever command
-        # asked for a store, so a command-level "divert notices in --format
-        # json" cannot reach it, and on stdout it would land inside the JSON
-        # document. Same defect that corrupted ``search --format json`` from
-        # ``build_embedder``; fixed at the source for the same reason.
-        from repowise.cli.helpers import err_console
-
-        err_console.print(
-            "[yellow]Search index left unchanged:[/yellow] this run has no real embedder, "
-            "and the\nexisting index was built with one. Kept it rather than overwrite it. "
-            "Set an\nembedder key and run [cyan]repowise reindex[/cyan] to refresh it."
-        )
+        # Said here, not in each caller: silence is how search goes quiet unnoticed.
+        say_vectors_kept(store_dir)
         return None
     if not summaries and not store_holds_vectors(store_dir) and not is_semantic_embedder(embedder):
         # The marker records what a keyless run's store used to tell later

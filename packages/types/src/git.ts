@@ -41,7 +41,10 @@ export interface SignificantCommit {
 
 export interface CoChangePartner {
   file_path: string;
+  /** Shared commits weighted by recency: a ranking figure, not a count. */
   co_change_count: number;
+  /** How many commits touched both files. Absent on older indexes. */
+  frequency?: number;
 }
 
 export interface GitMetadata {

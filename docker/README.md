@@ -20,14 +20,40 @@ Run the full repowise stack (API + Web UI) in a single container.
 docker build -t repowise -f docker/Dockerfile .
 
 # Run with a mounted .repowise directory
-docker run -p 7337:7337 -p 3000:3000 \
+docker run -p 127.0.0.1:7337:7337 -p 127.0.0.1:3000:3000 \
   -v /path/to/your-repo/.repowise:/data \
+  -e REPOWISE_API_KEY=choose-a-long-random-key \
   -e GEMINI_API_KEY=your-key \
   -e REPOWISE_EMBEDDER=gemini \
   repowise
 ```
 
-Open http://localhost:3000 for the Web UI, http://localhost:7337 for the API.
+Open http://localhost:3000 for the Web UI and paste the same key under
+Settings, Connection. The API is at http://localhost:7337 and takes the key as
+`Authorization: Bearer <key>`.
+
+The container needs `REPOWISE_API_KEY`. A request through a published port
+comes from outside the container, and without a key the server answers only
+requests made inside it, so the web UI then listens inside the container only.
+The `127.0.0.1:` prefix keeps the ports on this machine. Publish them wider only
+on a network you trust: anyone who can reach port 3000 sees the pages the UI
+renders with the key.
+
+## Air-gapped deployments
+
+The image carries the web UI and the grammars that would otherwise download on
+first use (from the `repowise-grammars` wheel), so a running container fetches
+none of them. Build with `--build-arg OFFLINE=1` to also set `REPOWISE_OFFLINE=1`,
+which blocks telemetry, update checks, plan status, agent sign-in checks and
+decision sync. That build fails if a grammar does not load:
+
+```bash
+docker build --build-arg OFFLINE=1 -t repowise-offline -f docker/Dockerfile .
+```
+
+On the default image, `docker run -e REPOWISE_OFFLINE=1` sets the same switch.
+LLM and embedding calls go to the provider you configure, so point them at one
+inside your network.
 
 ## Docker Compose
 
@@ -50,6 +76,8 @@ docker compose up
 | `GEMINI_API_KEY` | — | Gemini API key (for chat + embeddings) |
 | `PORT_BACKEND` | `7337` | API server port |
 | `PORT_FRONTEND` | `3000` | Web UI port |
+| `REPOWISE_GRAMMAR_DIR` | unset | Folder of grammars to use in place of the image's own |
+| `REPOWISE_OFFLINE` | `0` (`1` with `--build-arg OFFLINE=1`) | Block telemetry, update checks and other calls repowise makes on its own |
 
 ## MCP server image
 

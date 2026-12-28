@@ -238,6 +238,10 @@ def test_example_entries_rank_after_the_systems_own():
         "src/cli.py",
         "samples/app/App.java",
     ]
+    # ``com/example`` is a package name, not a sample.
+    app = "src/main/java/com/example/demo/DemoApplication.java"
+    paths = ["benchmarks/main.py", app, "samples/app/src/main/java/com/example/Main.java"]
+    assert rank_entry_point_paths(paths)[0] == app
 
 
 def test_a_header_is_never_an_execution_start():
@@ -256,13 +260,25 @@ def test_cargo_binary_paths_follow_cargo_layout():
 
 
 def test_go_program_start_reads_the_package_clause():
-    main = "// Copyright\n//go:build linux\n\npackage main\n\nfunc main() {\n}\n"
+    main = "// Copyright\n//go:build linux\n\npackage main\n\nfunc main() {\n\trun()\n}\n"
     assert declared_program_start("go", "cmd/d/d.go", main, whole=True, named=False)
     lib = "package ipnserver\n\nfunc Serve() {}\n"
     assert declared_program_start("go", "server.go", lib, whole=True, named=True) is False
     helper = "package main\n\nvar x = 1\n"
     assert declared_program_start("go", "cmd/d/flags.go", helper, whole=True, named=False) is False
     assert declared_program_start("go", "cmd/d/flags.go", helper, whole=False, named=False) is None
+
+
+def test_an_empty_go_main_starts_nothing():
+    # litestream's VFS: built as a SQLite extension, its code runs from exports.
+    ext = 'package main\n\nimport "C"\n\nfunc main() {}\n\n//export Register\nfunc Register() {}\n'
+    assert declared_program_start("go", "cmd/vfs/main.go", ext, whole=True, named=True) is False
+    split = "package main\n\nfunc main() {\n}\n"
+    assert declared_program_start("go", "cmd/vfs/main.go", split, whole=False, named=True) is False
+    noted = "package main\n\nfunc main() { /* c-shared needs one */ }\n"
+    assert declared_program_start("go", "cmd/vfs/main.go", noted, whole=True, named=True) is False
+    commented = "package main\n\nfunc main() {\n\t// required\n\trun() // go\n}\n"
+    assert declared_program_start("go", "cmd/d/main.go", commented, whole=True, named=True)
 
 
 def test_python_program_start():
@@ -327,7 +343,11 @@ def test_execution_reach_counts_repository_files_only():
     g = nx.DiGraph()
     g.add_nodes_from(["main.go", "a.go", "b.go"], node_type="file")
     g.add_node("fmt", node_type="external")
-    g.add_edges_from([("main.go", "a.go"), ("a.go", "b.go"), ("a.go", "fmt")])
+    # The builder adds a stdlib import's node with no type at all.
+    g.add_node("external:os")
+    g.add_edges_from(
+        [("main.go", "a.go"), ("a.go", "b.go"), ("a.go", "fmt"), ("main.go", "external:os")]
+    )
 
     class _Builder:
         def file_subgraph(self):

@@ -29,6 +29,8 @@ from repowise.core.analysis.dead_code.serving import (
     ServedFinding,
     coverage_line,
     is_safe,
+    judged_split,
+    not_judged_line,
     safe_only_note,
     serve_findings,
     split_production,
@@ -36,8 +38,8 @@ from repowise.core.analysis.dead_code.serving import (
 from repowise.core.analysis.finding_registry import preview_lines
 
 #: The floor ``init`` and ``update`` store findings at: they run the analyzer
-#: with its default config, which keeps nothing below this and runs all four
-#: detectors. A request inside that config is answered from the store.
+#: with its default config, which keeps nothing below this and runs every
+#: detector. A request inside that config is answered from the store.
 _STORED_FLOOR = RISK_CAP_CONFIDENCE
 
 #: Finding kind to the config switch that detects it.
@@ -45,6 +47,7 @@ _KIND_SWITCH = {
     "unreachable_file": "detect_unreachable_files",
     "unused_export": "detect_unused_exports",
     "unused_internal": "detect_unused_internals",
+    "unused_method": "detect_unused_methods",
     "zombie_package": "detect_zombie_packages",
 }
 
@@ -117,9 +120,9 @@ async def _finding_origins(repo_path: Path, findings: list) -> dict[str, str]:
             return {}
 
 
-async def _production_languages(repo_path: Path) -> list[str]:
-    """The indexed languages of production files, most files first; empty with
-    no readable index.
+async def _production_languages(repo_path: Path) -> dict[str, int]:
+    """The indexed languages of production files with their file counts, most
+    files first; empty with no readable index.
 
     Deliberate shortcut: a live run reads the indexed languages, so it prints no
     coverage line over a repository never indexed, and names the indexed
@@ -132,23 +135,29 @@ async def _production_languages(repo_path: Path) -> list[str]:
 
     async with repo_index_session(repo_path) as opened:
         if opened is None:
-            return []
+            return {}
         session, repo_id = opened
         try:
             return await production_languages(session, repo_id)
         except (SQLAlchemyError, OSError):
-            return []
+            return {}
 
 
-def _coverage(repo_path: Path, config: dict) -> str | None:
-    """The coverage line for this run. The CLI lists every finding, so its list
-    always reads as exhaustive; the line names the three default passes, so a
-    run with one of them off prints none."""
-    switches = ("detect_unreachable_files", "detect_unused_exports", "detect_zombie_packages")
+def _coverage(languages: dict[str, int], config: dict) -> str | None:
+    """The coverage line for this run over the production *languages*. The CLI
+    lists every finding, so its list always reads as exhaustive; the line names
+    the default passes, so a run with one of them off names only the
+    languages no pass judges."""
+    switches = (
+        "detect_unreachable_files",
+        "detect_unused_exports",
+        "detect_zombie_packages",
+        "detect_unused_methods",
+    )
     if not all(config[switch] for switch in switches):
-        return None
+        return not_judged_line(languages)
     return coverage_line(
-        run_async(_production_languages(repo_path)),
+        languages,
         private_listed=bool(config["detect_unused_internals"]),
         private_opt_in="--include-internals",
     )
@@ -235,6 +244,7 @@ def _analyze_live(repo_path: Path, config: dict, notices: Any) -> DeadCodeReport
         repo_root=repo_path,
         unindexed_source_files=graph_builder.traversal_stats.unindexed_source_files(),
         dotnet_index=getattr(graph_builder, "dotnet_index", None),
+        build_units=getattr(graph_builder, "build_units", None),
     )
     return analyzer.analyze(config)
 
@@ -283,7 +293,7 @@ def _cut_cross_repo(
 )
 @click.option(
     "--kind",
-    type=click.Choice(["unreachable_file", "unused_export", "unused_internal", "zombie_package"]),
+    type=click.Choice(list(_KIND_SWITCH)),
     help="Filter by finding kind.",
 )
 @click.option(
@@ -384,13 +394,11 @@ def dead_code_command(
         "detect_zombie_packages": include_zombie_packages,
         "detect_unreachable_files": not no_unreachable,
         "detect_unused_exports": not no_unused_exports,
+        "detect_unused_methods": True,
     }
     if kind:
         # --kind overrides the individual detection flags to focus on one type
-        config["detect_unreachable_files"] = kind == "unreachable_file"
-        config["detect_unused_exports"] = kind == "unused_export"
-        config["detect_unused_internals"] = kind == "unused_internal"
-        config["detect_zombie_packages"] = kind == "zombie_package"
+        config.update({switch: kind == name for name, switch in _KIND_SWITCH.items()})
 
     reason = _live_reason(min_confidence)
     report = None if reason else run_async(_read_stored(repo_path, config, notices))
@@ -416,7 +424,11 @@ def dead_code_command(
             notices.print(f"[dim]{note}[/dim]")
         findings = safe
 
-    coverage = _coverage(repo_path, config)
+    languages = run_async(_production_languages(repo_path))
+    coverage = _coverage(languages, config)
+    # Production code in no judged language: an empty list is no clean bill.
+    judged, not_judged = judged_split(languages)
+    unjudged = not findings and not judged and bool(not_judged)
     if coverage and fmt == "json":
         notices.print(f"[dim]{coverage}[/dim]")
 
@@ -442,8 +454,10 @@ def dead_code_command(
 
     if fmt == "md":
         click.echo("# Dead Code Report\n")
-        click.echo(f"**Total findings:** {len(findings)}")
-        click.echo(f"**Cleanup-candidate lines:** {report.deletable_lines}\n")
+        click.echo(f"**Total findings:** {'not judged' if unjudged else len(findings)}")
+        if not unjudged:
+            click.echo(f"**Cleanup-candidate lines:** {report.deletable_lines}")
+        click.echo()
         for f in findings:
             safe = " (cleanup-ready)" if f.safe_to_delete else ""
             name = f"`{f.symbol_name}`" if f.symbol_name else f"`{f.file_path}`"
@@ -459,7 +473,7 @@ def dead_code_command(
         return
 
     # Table format (default)
-    table = Table(title=f"Dead Code ({len(findings)} findings)")
+    table = Table(title="Dead Code (not judged)" if unjudged else f"Dead Code ({len(findings)} findings)")
     table.add_column("Kind", style="cyan")
     table.add_column("File / Symbol")
     table.add_column("Confidence", justify="right")
@@ -495,10 +509,11 @@ def dead_code_command(
         for tier in ("high", "medium", "low")
         if (count := report.confidence_summary.get(tier, 0))
     )
-    console.print(
-        f"\nCleanup-candidate lines: [bold]{report.deletable_lines:,}[/bold]"
-        + (f" · findings by confidence: {tiers}" if tiers else "")
-    )
+    if not unjudged:
+        console.print(
+            f"\nCleanup-candidate lines: [bold]{report.deletable_lines:,}[/bold]"
+            + (f" · findings by confidence: {tiers}" if tiers else "")
+        )
     if report.hidden_below_threshold:
         console.print(
             f"[dim]{report.hidden_below_threshold} finding(s) hidden below "

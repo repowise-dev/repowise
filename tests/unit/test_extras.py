@@ -280,7 +280,7 @@ def test_only_litellm_ships_as_an_extra(monkeypatch: pytest.MonkeyPatch) -> None
 def test_the_providers_lazy_import_names_the_fix(monkeypatch: pytest.MonkeyPatch) -> None:
     import builtins
 
-    from repowise.core.providers.llm import litellm as module
+    from repowise.core.providers._litellm import import_litellm
 
     real_import = builtins.__import__
 
@@ -292,7 +292,7 @@ def test_the_providers_lazy_import_names_the_fix(monkeypatch: pytest.MonkeyPatch
     plan = _missing(monkeypatch)
     monkeypatch.setattr(builtins, "__import__", no_litellm)
     with pytest.raises(MissingExtraError, match="Install it with") as caught:
-        module._import_litellm()
+        import_litellm()
     assert caught.value.command == plan.command
 
 

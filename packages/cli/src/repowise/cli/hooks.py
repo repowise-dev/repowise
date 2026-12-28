@@ -38,6 +38,7 @@ _HOOK_MARKER_END = "# repowise-hook-end"
 #: hook every other read (doctor, setup, uninstall inventory) anchors on.
 SYNC_HOOK_NAMES = ("post-commit", "post-merge", "post-rewrite")
 _SIBLING_HOOK_NAMES = SYNC_HOOK_NAMES[1:]
+SECURITY_HOOK_NAME = "pre-commit"
 
 # Fingerprints of pre-marker legacy hook bodies. When ``install`` is called
 # over the top of a file containing these, we strip the legacy block rather
@@ -99,10 +100,20 @@ _HOOK_SCRIPT = """\
 # Auto-syncs repowise wiki after each commit (background, non-blocking).
 # Installed by: repowise hook install
 (
-  ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+  NL='
+'
+  INFO=$(git rev-parse --show-toplevel HEAD 2>/dev/null) || :
+  ROOT="${INFO%%$NL*}"
+  [ -n "$ROOT" ] || exit 0
   [ -f "$ROOT/.repowise/state.json" ] || exit 0
-  HEAD=$(git rev-parse HEAD 2>/dev/null) || HEAD=""
-  TS=$(date +%s 2>/dev/null) || TS=""
+  HEAD="${INFO#*$NL}"
+  case "$HEAD" in
+    "$ROOT"|HEAD) HEAD="" ;;
+  esac
+  NOW=$(date '+%s%n%a %b %e %H:%M:%S %Z %Y' 2>/dev/null) || NOW=""
+  TS="${NOW%%$NL*}"
+  AT="${NOW#*$NL}"
+  [ "$AT" != "$NOW" ] || AT=""
   if [ -n "$TS" ]; then
     printf '{"target_commit":"%s","queued_at":%s}\\n' "$HEAD" "$TS" \\
       > "$ROOT/.repowise/.update.queued" 2>/dev/null || true
@@ -110,7 +121,7 @@ _HOOK_SCRIPT = """\
   LOG="$ROOT/.repowise/.update.log"
   {
     printf '\\n--- %s hook fired at %s for HEAD %s ---\\n' \\
-      "$(basename "$0" 2>/dev/null)" "$(date 2>/dev/null)" "$HEAD"
+      "$(basename "$0" 2>/dev/null)" "$AT" "$HEAD"
   } >> "$LOG" 2>/dev/null || true
   # Coalesce a burst of commits into one update (#5353). The directory is the
   # guard, and it is taken inside the backgrounded subshell so the trap that
@@ -423,7 +434,14 @@ def install(repo_path: Path) -> str:
     pending = husky_pending_reason(hooks_dir)
     script = _hook_script()
 
-    state = _write_sync_block(hooks_dir / "post-commit", script)
+    try:
+        state = _write_sync_block(hooks_dir / "post-commit", script)
+    except UnicodeDecodeError:
+        return "not installed: the existing post-commit hook could not be read"
+    except OSError:
+        # The read and the write both raise OSError; only the read can raise
+        # UnicodeDecodeError. Name both causes instead of blaming the read.
+        return "not installed: the existing post-commit hook could not be read or updated"
     if state.startswith("not installed"):
         return state
     notes = [pending] if pending else []
@@ -572,9 +590,12 @@ def install_security(repo_path: Path) -> str:
     if _git_root(repo_path) is None or (hooks_dir := _hooks_dir(repo_path)) is None:
         return "not a git repository"
     hooks_dir.mkdir(parents=True, exist_ok=True)
-    hook_path = hooks_dir / "pre-commit"
+    hook_path = hooks_dir / SECURITY_HOOK_NAME
     pending = husky_pending_reason(hooks_dir)
-    content = hook_path.read_text(encoding="utf-8") if hook_path.exists() else None
+    try:
+        content = hook_path.read_text(encoding="utf-8") if hook_path.exists() else None
+    except (OSError, UnicodeDecodeError):
+        return "not installed: the existing pre-commit hook could not be read"
     if content is not None and not _is_shell_hook(content):
         return "not installed: the existing pre-commit hook is not a shell script"
     content, state = _with_security_block(content)
@@ -624,7 +645,7 @@ def uninstall(repo_path: Path) -> str:
 
 def uninstall_security(repo_path: Path) -> str:
     """Remove the repowise security block from the pre-commit hook, as :func:`uninstall`."""
-    return _remove_block(repo_path, "pre-commit", _SECURITY_MARKER, _SECURITY_MARKER_END)
+    return _remove_block(repo_path, SECURITY_HOOK_NAME, _SECURITY_MARKER, _SECURITY_MARKER_END)
 
 
 def _remove_block(repo_path: Path, hook_name: str, start: str, end: str) -> str:
@@ -675,6 +696,14 @@ def status(repo_path: Path) -> str:
     return f"{state} ({' and '.join(missing)} not set up; run 'repowise hook install')"
 
 
+def sync_hook_files(repo_path: Path) -> list[Path]:
+    """The git hook files that carry the repowise sync block."""
+    hooks_dir = _hooks_dir(repo_path)
+    if hooks_dir is None:
+        return []
+    return [hooks_dir / name for name in SYNC_HOOK_NAMES if _has_sync_block(hooks_dir / name)]
+
+
 def _has_sync_block(hook_path: Path) -> bool:
     try:
         return _HOOK_MARKER in hook_path.read_text(encoding="utf-8")
@@ -684,7 +713,7 @@ def _has_sync_block(hook_path: Path) -> bool:
 
 def security_status(repo_path: Path) -> str:
     """Check if the repowise security pre-commit block is installed."""
-    return _block_status(repo_path, "pre-commit", _SECURITY_MARKER)
+    return _block_status(repo_path, SECURITY_HOOK_NAME, _SECURITY_MARKER)
 
 
 _SHADOWED_INSTALL_COMMANDS = {

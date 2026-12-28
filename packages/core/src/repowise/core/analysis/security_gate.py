@@ -96,8 +96,15 @@ _BINARY_SNIFF = 8000
 #: is absent on purpose: it needs parsed symbols and never gates.
 _RULE_TEXT: dict[str, str] = {
     "eval_call": "A call to eval.",
-    "exec_call": "A call to exec (outside Python, child_process exec or execSync).",
+    "exec_call": (
+        "Code or a shell command run from a string: Python's exec, child_process exec or "
+        "execSync, and a Java or C# process given a built command."
+    ),
     "pickle_loads": "pickle.loads, which runs code from the data it loads.",
+    "unsafe_deserialization": (
+        "A reader that rebuilds any type its stream names (Java ObjectInputStream, .NET "
+        "BinaryFormatter and its kin), with no filter on the types."
+    ),
     "subprocess_shell_true": "A subprocess call with shell=True.",
     "os_system": "os.system, which runs its argument through a shell.",
     "hardcoded_password": "A quoted literal assigned to a password-named variable.",
@@ -112,8 +119,11 @@ _RULE_TEXT: dict[str, str] = {
     "git_url_credentials": "A password or token embedded in a git remote URL.",
     "private_key_pem": "A PEM private key with its body.",
     "fstring_sql": "An f-string query that interpolates a value where a bound parameter belongs.",
-    "concat_sql": "SQL built by string concatenation.",
-    "tls_verify_false": "TLS certificate verification turned off (verify=False on an HTTP client).",
+    "concat_sql": "SQL text built from a value that belongs in a bound parameter.",
+    "tls_verify_false": (
+        "TLS certificate verification turned off (verify=False on a Python HTTP client, or a "
+        "Java or C# check that accepts every certificate or host name)."
+    ),
     "weak_hash": (
         "MD5 or SHA-1 used in code: a call, a type, or the algorithm named to a hashing "
         "call. A call passing usedforsecurity=False is exempt."

@@ -23,6 +23,9 @@ telling bots from people, and matching webhooks.
   <img src="https://img.shields.io/badge/Jenkins-D24939?style=flat-square&logo=jenkins&logoColor=white" alt="Jenkins" />
 </p>
 
+A folder with no git history, such as an SVN export, can be indexed too. Everything
+works except the parts that read history.
+
 ## Support
 
 | Host | Remote recognised | CI detected | PR / MR numbers from history | Webhook auto-sync | Gate summary on the PR / MR | [Issue links](#issue-links) |
@@ -31,13 +34,14 @@ telling bots from people, and matching webhooks.
 | GitHub Enterprise | With a [host override](#self-managed-hosts) | GitHub Actions | Yes | `/api/webhooks/github` | Comment ([Action](CI.md#github-actions)) | Yes |
 | GitLab.com | Yes | GitLab CI | Yes | `/api/webhooks/gitlab` | Note ([template](CI.md#gitlab)) | Yes |
 | Self-managed GitLab | Yes when a host label is `gitlab` (`gitlab.corp.com`), else with an override | GitLab CI | Yes | `/api/webhooks/gitlab` | Note ([template](CI.md#gitlab)) | Yes |
-| Azure DevOps (`dev.azure.com`, `ssh.dev.azure.com`, `*.visualstudio.com`) | Yes, all three URL forms as one repo | Azure Pipelines | Yes | No | No | No |
-| Bitbucket Cloud | Yes | Bitbucket Pipelines | Yes | No | No | No |
-| Bitbucket Data Center | With an override | Jenkins or another [listed CI](#ci-systems) | Yes | No | No | No |
+| Azure DevOps (`dev.azure.com`, `ssh.dev.azure.com`, `*.visualstudio.com`) | Yes, all three URL forms as one repo | Azure Pipelines | Yes | No | Thread ([Azure DevOps](CI.md#azure-devops)) | No |
+| Bitbucket Cloud | Yes | Bitbucket Pipelines | Yes | No | Comment ([Bitbucket](CI.md#bitbucket)) | No |
+| Bitbucket Data Center | With an override | Jenkins or another [listed CI](#ci-systems) | Yes | No | Comment ([Bitbucket](CI.md#bitbucket)) | No |
 | Gitea / Forgejo | As a generic host | Any [listed CI](#ci-systems) | Yes | `/api/webhooks/gitea` | No | No |
 | Other git hosts (cgit, plain ssh) | As a generic host | Any [listed CI](#ci-systems) | Yes | No | No | No |
 
-Azure DevOps Server needs an override too. Bot accounts and noreply addresses
+Azure DevOps Server needs an override too. Posting the gate summary needs no
+override on either server, since it reads the server's address from the CI. Bot accounts and noreply addresses
 from every host are recognised on every repository, since history can predate
 a move between hosts. Remote URLs shown in the dashboard and returned by the
 server have their credentials removed.

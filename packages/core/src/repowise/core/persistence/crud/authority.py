@@ -419,10 +419,17 @@ async def count_decisions_by_lane(
 
     ``candidates`` plus the four currencies (``active``, ``needs_review``,
     ``uncheckable``, ``history``) partition the repository, so the five sum to
-    ``total`` and no record is counted twice. ``governing`` is the roll-up of
-    the two currencies that still bind, reported alongside rather than as a
-    peer lane: a tab row of overlapping datasets is a tab row a reader cannot
-    add up.
+    ``total`` and no record is counted twice. Two roll-ups are reported
+    alongside rather than as peer lanes, since a tab row of overlapping
+    datasets is a tab row a reader cannot add up: ``governing`` is the two
+    currencies that still bind at a path, and ``in_force`` is every accepted
+    record outside history (``active`` + ``needs_review`` + ``uncheckable``).
+
+    ``in_force`` is the one count of decisions in force: the MCP server
+    banner, ``get_why``'s dashboard and seed hint, ``decision status`` and the
+    web lede all quote it, so one store never reads as several different
+    totals. ``accepted_decision_ids(governing_only=True)`` is the same set by
+    id, for a surface that needs the records (the generated agent file).
 
     Loads the id, scope and staleness of every record rather than grouping in
     SQL: two of the currencies are derived from the record's scope and
@@ -459,6 +466,7 @@ async def count_decisions_by_lane(
         "uncheckable": 0,
         "history": 0,
         "governing": 0,
+        "in_force": 0,
         "total": len(rows),
     }
     for did, *cols in rows:
@@ -470,6 +478,8 @@ async def count_decisions_by_lane(
         counts["history" if currency in HISTORY_CURRENCIES else currency] += 1
         if is_governing(currency):
             counts["governing"] += 1
+        if currency not in HISTORY_CURRENCIES:
+            counts["in_force"] += 1
     return counts
 
 
@@ -1031,8 +1041,9 @@ async def merge_candidate(
 ) -> DecisionAcceptance:
     """Fold *candidate* into an existing decision instead of accepting it twice.
 
-    The target must already be a decision: merging into a candidate would create
-    authority out of two things that have none. The candidate's evidence stays
+    The target must be a decision in force: merging into a candidate would create
+    authority out of two things that have none, and merging into a withdrawn
+    one would restore it. The candidate's evidence stays
     on its own row and its id becomes an alias of the target.
     """
     target = await session.get(DecisionRecord, into_id)
@@ -1040,10 +1051,19 @@ async def merge_candidate(
         raise ValueError(f"Unknown merge target {into_id!r}.")
     if target.id == candidate.id:
         raise ValueError("A candidate cannot be merged into itself.")
-    if not await is_accepted(session, target.id):
+    target_acceptance = await latest_acceptance(session, target.id)
+    if target_acceptance is None:
         raise ValueError(
             f"Merge target {into_id[:8]} is a candidate, not a decision. Accept it first "
             f"with `repowise decision confirm {into_id[:8]}`, or merge the other way."
+        )
+    if not is_governing(target_acceptance.currency):
+        # Folding in writes an acceptance onto the target, which would put a
+        # retired decision back in force without anyone accepting it again.
+        raise ValueError(
+            f"Merge target {into_id[:8]} is {target_acceptance.currency}, not in force. "
+            "Merge into the decision in force instead, or accept this one again "
+            f"with `repowise decision confirm {into_id[:8]}`."
         )
     if await is_accepted(session, candidate.id):
         raise ValueError(
@@ -1314,6 +1334,7 @@ async def deprecate_decision(
     *,
     reason: str = "",
     accepter: str = "",
+    artifact: str = "",
     kind: str = "person",
     accepter_session: str = "",
     force: bool = False,
@@ -1322,7 +1343,8 @@ async def deprecate_decision(
 
     On a decision this withdraws authority and logs it as ``deprecated``, so
     the log tells a retirement from a dismissal. A candidate has no authority
-    to withdraw: its status moves and its review row is signed.
+    to withdraw: its status moves and its review row is signed. *artifact*
+    signs for a tracked file instead of a person, as it does on an acceptance.
     """
     if await is_accepted(session, record.id):
         # Sets the status to ``deprecated`` and moves the links.
@@ -1331,7 +1353,8 @@ async def deprecate_decision(
             record,
             action="deprecated",
             currency="dismissed",
-            accepter=accepter or "unrecorded",
+            accepter=accepter or ("" if artifact else "unrecorded"),
+            artifact=artifact,
             kind=kind,
             accepter_session=accepter_session,
             note=reason,
@@ -1340,11 +1363,57 @@ async def deprecate_decision(
         return
     meta = await _review_meta(session, record)
     meta.dismissed_reason = reason
-    _sign_review(meta, accepter, kind, accepter_session)
+    _sign_review(meta, accepter or artifact, kind, accepter_session)
     record.status = "deprecated"
     record.updated_at = _now_utc()
     await session.flush()
     await sync_links_from_record(session, record)
+
+
+async def deprecation_notes(
+    session: AsyncSession, decision_ids: Iterable[str]
+) -> dict[str, tuple[str, str]]:
+    """``(reason, signer kind)`` of the deprecation each id last had.
+
+    A decision's is its latest ``deprecated`` log row, a candidate's its review
+    row; the log wins when both exist, since only a decision has one. The
+    latest row counts even when its reason is empty: a later deprecation
+    without a reason still replaces the earlier one's.
+    """
+    ids = list(dict.fromkeys(decision_ids))
+    if not ids:
+        return {}
+    meta = await session.execute(
+        select(
+            DecisionCandidateMeta.decision_id,
+            DecisionCandidateMeta.dismissed_reason,
+            DecisionCandidateMeta.dismissed_by_kind,
+        ).where(DecisionCandidateMeta.decision_id.in_(ids))
+    )
+    notes = {did: (reason or "", kind or "") for did, reason, kind in meta.all()}
+    a = acceptances()
+    logged = await session.execute(
+        select(a.decision_id, a.note, a.accepter_kind)
+        .where(a.decision_id.in_(ids), a.action == "deprecated")
+        .order_by(a.seq)
+    )
+    # Ascending, so each id ends on its latest deprecation.
+    notes.update({did: (note, kind) for did, note, kind in logged.all()})
+    return notes
+
+
+async def recent_authority(
+    session: AsyncSession, decision_id: str, limit: int = 2
+) -> list[DecisionAcceptance]:
+    """*decision_id*'s latest authority rows, newest first; marks are skipped."""
+    a = acceptances()
+    result = await session.execute(
+        select(a)
+        .where(a.decision_id == decision_id, _authority_row(a))
+        .order_by(a.seq.desc())
+        .limit(limit)
+    )
+    return list(result.scalars().all())
 
 
 async def list_candidates(

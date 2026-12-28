@@ -240,6 +240,23 @@ class TestScalaSamePackage:
         assert added == 0
 
 
+class TestSamePackageComments:
+    def test_a_type_named_only_in_a_comment_is_no_reference(self, tmp_path: Path) -> None:
+        graph, index, texts = _setup(
+            tmp_path,
+            {
+                "src/com/foo/Order.java": (
+                    "package com.foo;\n/** See {@link Invoice}. */\n"
+                    'class Order { String url = "http://x"; Money total; } // Invoice\n'
+                ),
+                "src/com/foo/Invoice.java": "package com.foo;\nclass Invoice {}\n",
+                "src/com/foo/Money.java": "package com.foo;\nclass Money {}\n",
+            },
+        )
+        assert resolve_jvm_same_package_refs(graph, index, texts) == 1
+        assert graph.has_edge("src/com/foo/Order.java", "src/com/foo/Money.java")
+
+
 class TestSamePackageBuildUnits:
     """The build-unit rule from issue #6198: a package split across modules
     is one scope to the package index, but the build tool's dependency
@@ -251,8 +268,7 @@ class TestSamePackageBuildUnits:
     FILES: ClassVar[dict[str, str]] = {
         COMMON: (
             "package com.example\n"
-            "/** Base class for screens such as [HomeScreen]. */\n"
-            "open class BaseScreen\n"
+            "open class BaseScreen { val first = \"HomeScreen\" }\n"
         ),
         APP: (
             "package com.example\n"
@@ -281,7 +297,7 @@ class TestSamePackageBuildUnits:
 
     def test_dependency_direction_drops_reverse_edge(self, tmp_path: Path) -> None:
         # app depends on common: app -> common stays, common -> app (the
-        # KDoc mention) is dropped.
+        # name in a string) is dropped.
         graph, index, texts = _setup(tmp_path, self.FILES)
         added = resolve_jvm_same_package_refs(
             graph, index, texts, build_units=self._units(("gradle::common",))
@@ -418,3 +434,54 @@ class TestSamePackageBuildUnits:
         graph, index, texts = _setup(tmp_path, self.FILES)
         added = resolve_jvm_same_package_refs(graph, index, texts, build_units=units)
         assert added == 2
+
+
+class TestTypeDeclaredInTwoSourceRoots:
+    """One compilation holds one type of a name, so a twin is in another root."""
+
+    _DOCS = "docs/src/main"
+
+    def _twins(self, tmp_path: Path, extra: dict[str, str] | None = None):
+        files = {
+            f"{self._DOCS}/java/a/Repo.java": "package a;\npublic class Repo {}\n",
+            f"{self._DOCS}/kotlin/a/Repo.kt": "package a\nclass Repo\n",
+            f"{self._DOCS}/java/a/Tests.java": "package a;\nclass Tests {\n  Repo repo;\n}\n",
+            f"{self._DOCS}/kotlin/a/Tests.kt": "package a\nclass Tests(val repo: Repo)\n",
+            **(extra or {}),
+        }
+        graph, index, texts = _setup(tmp_path, files)
+        resolve_jvm_same_package_refs(graph, index, texts)
+        return graph
+
+    def test_each_file_means_the_twin_in_its_own_source_root(self, tmp_path: Path) -> None:
+        graph = self._twins(tmp_path)
+        assert graph.has_edge(f"{self._DOCS}/java/a/Tests.java", f"{self._DOCS}/java/a/Repo.java")
+        assert graph.has_edge(f"{self._DOCS}/kotlin/a/Tests.kt", f"{self._DOCS}/kotlin/a/Repo.kt")
+        assert not graph.has_edge(f"{self._DOCS}/java/a/Tests.java", f"{self._DOCS}/kotlin/a/Repo.kt")
+
+    def test_a_file_in_neither_root_of_its_module_links_to_neither(self, tmp_path: Path) -> None:
+        user = "docs/src/test/java/a/UseTest.java"
+        graph = self._twins(tmp_path, {user: "package a;\nclass UseTest {\n  Repo repo;\n}\n"})
+        assert not any(graph.has_edge(user, t) for t in graph.nodes if str(t).endswith(("Repo.java", "Repo.kt")))
+
+    def test_a_file_in_another_module_means_its_own_modules_twin(self, tmp_path: Path) -> None:
+        files = {
+            "app/src/main/java/a/Repo.java": "package a;\npublic class Repo {}\n",
+            "lib/src/main/java/a/Repo.java": "package a;\npublic class Repo {}\n",
+            "app/src/test/java/a/RepoTest.java": "package a;\nclass RepoTest {\n  Repo repo;\n}\n",
+        }
+        graph, index, texts = _setup(tmp_path, files)
+        resolve_jvm_same_package_refs(graph, index, texts)
+        assert graph.has_edge("app/src/test/java/a/RepoTest.java", "app/src/main/java/a/Repo.java")
+        assert not graph.has_edge("app/src/test/java/a/RepoTest.java", "lib/src/main/java/a/Repo.java")
+
+    def test_the_root_module_means_its_own_twin(self, tmp_path: Path) -> None:
+        files = {
+            "src/main/java/a/Repo.java": "package a;\npublic class Repo {}\n",
+            "lib/src/main/java/a/Repo.java": "package a;\npublic class Repo {}\n",
+            "src/test/java/a/RepoTest.java": "package a;\nclass RepoTest {\n  Repo repo;\n}\n",
+        }
+        graph, index, texts = _setup(tmp_path, files)
+        resolve_jvm_same_package_refs(graph, index, texts)
+        assert graph.has_edge("src/test/java/a/RepoTest.java", "src/main/java/a/Repo.java")
+        assert not graph.has_edge("src/test/java/a/RepoTest.java", "lib/src/main/java/a/Repo.java")

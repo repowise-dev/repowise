@@ -155,9 +155,9 @@ def test_serialize_reads_columns_and_details() -> None:
 def test_next_actions_end_somewhere() -> None:
     row = _row()
     steps = json.loads(row["details_json"])["steps"]
-    tools = [action["tool"] for action in next_actions(row, steps)]
-    assert tools == ["get_symbol", "get_risk", "get_health"]
-    assert next_actions(row, steps)[0]["arguments"] == {"symbol_id": "a.py:3-9"}
+    actions = next_actions(row, steps)
+    assert actions[0]["read"] == "a.py:3-9"
+    assert [action["tool"] for action in actions[1:]] == ["get_risk", "get_health"]
     assert [a["tool"] for a in next_actions(_row(evidence_total=0), [])] == ["get_risk"]
 
 
@@ -176,6 +176,9 @@ def test_summary_and_directive() -> None:
     assert payload["status"] == "available"
     assert payload["analyzed_commit"] == "c" * 40
     clear = directive_from_summary(_summary(None))
+    # Everything triaged since the index: nothing is open, in tests or not.
+    triaged = directive_from_summary(_summary(None), served_total=0)
+    assert (triaged["reason"], triaged["opportunities_total"]) == ("no_open_opportunities", 0)
     assert clear["status"] == "clear" and clear["opportunities_total"] == 3
     lead = {"opportunity_id": "refop1_a", "file_path": "a.py", "lead_biomarker": "god_class"}
     available = directive_from_summary(_summary({**lead, "addresses_primary_problem": True}))

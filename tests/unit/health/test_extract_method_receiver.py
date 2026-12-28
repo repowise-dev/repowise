@@ -566,3 +566,41 @@ def test_java_bare_field_writes_are_not_passed_as_params() -> None:
             assert "seen" not in s.params
             assert s.uses_receiver is True
 
+
+# Issue 7305: a try-with-resources binding is a local the ``try`` declares,
+# not a field written without ``this``, so a span reading it must take it.
+_JAVA_TRY = """
+class Importer {
+  Optional<JarEntry> load(boolean flag, Path jar, Project prj) {
+    try (JarFile jf = new JarFile(jar.toFile()); InputStream in = jf.getInputStream(null)) {
+      Optional<JarEntry> pom = Optional.empty();
+      if (flag) {
+        prj.setName(jar.toString());
+      }
+      if (jf.getManifest() != null) {
+        pom = jf.stream().findFirst();
+        prj.touch(in);
+      }
+      if (pom.isPresent()) {
+        prj.mark();
+      }
+      return pom;
+    }
+  }
+}
+"""
+
+
+def test_java_try_with_resources_bindings_are_declared():
+    (fn,) = _functions("java", "java", _JAVA_TRY)
+    defs = fn.def_use.definitions
+    resources = [(d.var, d.line, d.declares) for d in defs if d.var in {"jf", "in"}]
+    assert resources == [("jf", 4, True), ("in", 4, True)]
+
+
+def test_java_span_reading_a_try_with_resources_variable_takes_it_as_a_param():
+    (fn,) = _functions("java", "java", _JAVA_TRY)
+    extractions = find_extractions(fn, get_language_map("java"), _receiver("java", fn))
+    spans = {(x.start_line, x.end_line): x for x in extractions}
+    assert spans[(5, 12)].params == ("flag", "in", "jar", "jf", "prj")
+    assert spans[(5, 12)].returns == ("pom",)

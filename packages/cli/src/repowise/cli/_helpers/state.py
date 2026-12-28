@@ -87,7 +87,13 @@ def stamp_offered_slots(state: dict[str, Any], *, enabled: bool = True) -> None:
     )
 
 
-def save_state(repo_path: Path, state: dict[str, Any], *, full_index: bool = False) -> None:
+def save_state(
+    repo_path: Path,
+    state: dict[str, Any],
+    *,
+    full_index: bool = False,
+    read_every_file: bool | None = None,
+) -> None:
     """Write *state* to ``.repowise/state.json``.
 
     Every persist stamps the store-format markers (``store_format_version`` and
@@ -101,12 +107,20 @@ def save_state(repo_path: Path, state: dict[str, Any], *, full_index: bool = Fal
     an actual re-index clears it.
 
     A write that changes ``last_sync_commit`` moves the repository row's
-    ``head_commit`` to the same commit, so the two stamps never disagree.
+    ``head_commit`` to the same commit. So does every ``full_index`` write:
+    that persist stamped the row with the HEAD it found, which a commit made
+    during the run had moved. The move is best effort: it is skipped on a
+    running event loop, and a database error is logged, not raised.
+
+    ``read_every_file`` (default: ``full_index``) says this run read every file
+    with the installed document extractors, so their set is recorded. A full
+    persist that reuses the stored graph passes False and keeps the old record,
+    leaving an extractor change to the next ``update``.
     """
     from repowise.core.workspace.update import read_state_commit, restamp_changed_sync_commit
 
     ensure_repowise_dir(repo_path)
-    previous = read_state_commit(Path(repo_path))
+    previous = None if full_index else read_state_commit(Path(repo_path))
     try:
         from repowise.cli import __version__ as _pkg_version
         from repowise.core.index_scope import clean_legacy_degraded_state
@@ -116,6 +130,10 @@ def save_state(repo_path: Path, state: dict[str, Any], *, full_index: bool = Fal
         _stamp_store_version(state, package_version=_pkg_version, full_index=full_index)
     except Exception:  # never let stamping block a persist
         pass
+    if full_index if read_every_file is None else read_every_file:
+        from repowise.core.ingestion.extractor_claims import stamp_extractor_claims
+
+        stamp_extractor_claims(state)
     from repowise.core.fsutils import atomic_write_text
 
     # Atomic so a crash mid-write can never leave a truncated state.json —

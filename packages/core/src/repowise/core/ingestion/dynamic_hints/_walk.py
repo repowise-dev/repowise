@@ -24,14 +24,19 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from repowise.core.fs_walk import POLICY_BLOCKED_DIRS, PRUNED_DIRS_DERIVED
+from repowise.core.fs_walk import iter_files as _shared_iter_files
 from repowise.core.fs_walk import iter_glob as _shared_iter_glob
 from repowise.core.ingestion.traverser import is_output_dir
 
 PRUNED_DIRS: frozenset[str] = PRUNED_DIRS_DERIVED | POLICY_BLOCKED_DIRS
 
-__all__ = ["PRUNED_DIRS", "is_output_dir", "iter_glob"]
+__all__ = ["PRUNED_DIRS", "is_output_dir", "iter_files", "iter_glob"]
 
 
 def iter_glob(root: Path, pattern: str) -> Iterator[Path]:
     """Historical dynamic-hints walk: shared iter_glob + derived-dirs pruning."""
     return _shared_iter_glob(root, pattern, prune_dirs=PRUNED_DIRS, prune=is_output_dir)
+
+
+def iter_files(root: Path) -> Iterator[Path]:
+    return _shared_iter_files(root, prune_dirs=PRUNED_DIRS, prune=is_output_dir)

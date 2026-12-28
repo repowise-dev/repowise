@@ -11,7 +11,13 @@ def _graph() -> dict:
         "generated_at": "t",
         "repo_provenance": {"backend": {"commit": "abc"}},
         "nodes": [
-            {"id": "backend", "repo": "backend", "service_path": None, "name": "backend", "group": "core"},
+            {
+                "id": "backend",
+                "repo": "backend",
+                "service_path": None,
+                "name": "backend",
+                "group": "core",
+            },
             # Written before the orphan / isolated flags existed.
             {"id": "frontend", "repo": "frontend", "name": "frontend"},
         ],
@@ -60,6 +66,19 @@ def test_structural_edge_carries_a_count_not_its_refs() -> None:
     assert (http["weight"], http["strategy"], http["structural"]) == (3, "exact_path", True)
 
 
+def test_a_grpc_edge_says_whether_it_names_whole_services() -> None:
+    def whole(*refs: str, cut: int = 0) -> bool:
+        edge = {"id": "a->b:grpc", "source": "a", "target": "b", "kind": "grpc"}
+        edge |= {"contract_refs": [*refs], "weight": len(refs) + cut}
+        return lean_system_graph({"edges": [edge]})["edges"][0]["whole_services"]
+
+    assert whole("grpc::shop.Cart/*", "grpc::shop.Cart/*")
+    assert not whole("grpc::shop.Cart/*", "grpc::shop.Cart/Get")
+    assert not whole()
+    # A ref dropped at the cap may be a method.
+    assert not whole("grpc::shop.Cart/*", cut=1)
+
+
 def test_co_change_edge_keeps_its_file_pairs() -> None:
     co = lean_system_graph(_graph())["edges"][1]
     assert co["contract_refs"] == ["a.py~b.ts", "c.py~d.ts"]
@@ -84,7 +103,13 @@ def test_old_artifact_edges_read_with_defaults() -> None:
     graph = {
         "nodes": [],
         "edges": [
-            {"id": "a->b:package", "source": "a", "target": "b", "kind": "package", "contract_refs": None},
+            {
+                "id": "a->b:package",
+                "source": "a",
+                "target": "b",
+                "kind": "package",
+                "contract_refs": None,
+            },
         ],
     }
     (edge,) = lean_system_graph(graph)["edges"]

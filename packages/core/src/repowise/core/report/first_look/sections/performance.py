@@ -11,7 +11,12 @@ from __future__ import annotations
 from repowise.core.analysis.actions.model import fingerprint, shared_priority
 from repowise.core.analysis.health.biomarker_labels import biomarker_label
 from repowise.core.analysis.health.rows import detail_map
-from repowise.core.analysis.health.worth import execution_role, measured, perf_facets
+from repowise.core.analysis.health.worth import (
+    execution_role,
+    first_call_site,
+    measured,
+    perf_facets,
+)
 
 from ..context import FirstLookContext
 from ..model import (
@@ -43,6 +48,8 @@ async def collect(ctx: FirstLookContext) -> Collected:
     _, production_total = await list_performance_opportunities(
         ctx.session, ctx.repository_id, contexts=frozenset({"production"}), limit=1
     )
+    # The Fix first item that stands for each cause, for its place in Do next.
+    fixes = {f.source.opportunity_id: f.id for f in ctx.facts.fix_first if f.kind == "perf_fix"}
     items = []
     for row in rows:
         details = detail_map(row)
@@ -51,8 +58,15 @@ async def collect(ctx: FirstLookContext) -> Collected:
             continue
         facets = perf_facets(row)
         steps = (details.get("plan") or {}).get("steps") or []
-        line = next((s.get("line") for s in steps if s.get("line")), None)
         symbol = short_symbol(row.intervention_symbol)
+        # Where it happens: the first call a loop repeats, in its own file and
+        # function (the cause's symbol is often a callee elsewhere).
+        site = first_call_site(row)
+        where = (
+            Location(site["file_path"], site["line"], short_symbol(site.get("symbol")))
+            if site
+            else Location(path, None, symbol)
+        )
         bucket = effort((details.get("plan") or {}).get("effort_bucket"))
         level = confidence(facets.get("actionability_confidence") or row.evidence_confidence)
         runtime = measured(facets)
@@ -68,17 +82,18 @@ async def collect(ctx: FirstLookContext) -> Collected:
                     "call_sites": row.affected_call_sites_total,
                     "steps": len(steps),
                 },
-                locations=(Location(path, line, symbol),),
+                locations=(where,),
                 locations_total=1,
                 confidence=level,
                 basis="measured" if runtime else "inferred",
                 severity="plan",
                 effort=bucket,
-                link=file_link(path, line),
+                link=file_link(where.path, where.line),
                 prompt=PromptRef("perf_opportunity", row.opportunity_id),
                 fingerprint=fingerprint(row.biomarker_type, level, runtime, bucket, len(steps)),
                 origin=ctx.origin(path),
                 priority=shared_priority(row.queue_value, "medium", level, bucket),
+                place=ctx.fix_place(fixes.get(row.opportunity_id, "")),
                 members=(Member("performance", row.opportunity_id),),
             )
         )

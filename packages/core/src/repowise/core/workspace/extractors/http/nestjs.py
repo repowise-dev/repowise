@@ -13,6 +13,11 @@ A controller takes the nearest root above it; one under no root (an Nx
 library) takes the setting every app in the repo shares, and is refused when
 they differ.
 
+A prefix, version or path named by a constant is read through the file's own
+constants and those it imports (:mod:`.js_constants`). A route whose place the
+source does not settle (a prefix from the environment) is not guessed: it is
+left out and counted through :meth:`..base.ScanContext.note_unresolved`.
+
 Ceilings: an ``exclude`` list this cannot read (an imported array) excludes
 nothing, so those few routes read as prefixed; ``RouterModule`` paths are not
 read.
@@ -23,13 +28,14 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ..base import line_at
-from ..calls import Call, call_sites, decorated_member, file_strings
+from ..calls import Call, call_sites, decorated_member
 from ..langs import JS_TS
 from ..strings import Arg, select_argument
 from .dialect import build_provider_contract
+from .js_constants import ImportingStrings
 from .mounts import compose_prefix, declare_mount, declared_mount, declared_names
 from .paths import normalize_http_path
 
@@ -225,6 +231,81 @@ def _route_versions(
     return default if owner.version is False else owner.version
 
 
+@dataclass(frozen=True)
+class _Declared:
+    """What one file's decorators declare."""
+
+    controllers: list[_Controller]  # in file order
+    routes: list[_Route]
+    versions: dict[int, list[str] | None]  # member offset -> its `@Version`
+
+    def owner(self, route: _Route) -> _Controller | None:
+        return next((c for c in reversed(self.controllers) if c.offset < route.offset), None)
+
+
+def _read_file(ctx: ScanContext) -> _Declared:
+    """The controllers, routes and versions *ctx*'s decorators declare."""
+    strings = ImportingStrings(ctx)
+    declared = _Declared([], [], {})
+    for shape, args, m, _ in call_sites(ctx, (_CONTROLLER, _ROUTE, _VERSION), strings, empty=True):
+        member = decorated_member(ctx.content, m.start())
+        if member is None:
+            continue
+        name, at = member.group("name"), member.start("name")
+        if shape is _ROUTE:
+            handler = None if member.group("cls") else name
+            verb = _VERBS[m.group("verb")]
+            declared.routes.append(_Route(m.start(), verb, _paths(args, strings), handler, at))
+        elif shape is _VERSION:
+            declared.versions[at] = _versions(select_argument(args, _FIRST), strings)
+        elif member.group("cls"):
+            given = select_argument(args[:1], Arg(keys=("version",)))
+            version = _versions(given, strings) if given else False
+            declared.controllers.append(
+                _Controller(m.start(), name, _paths(args, strings), at, version)
+            )
+    declared.controllers.sort(key=lambda c: c.offset)
+    return declared
+
+
+@dataclass(frozen=True)
+class _App:
+    """Where one app serves its routes: its global prefix and URI versioning."""
+
+    prefix: dict[str, Any] | None
+    versioning: dict[str, Any] | None
+
+    @classmethod
+    def read(cls, settings: tuple[str | None, str | None]) -> _App:
+        prefix, versioning = (json.loads(s) if s is not None else None for s in settings)
+        return cls(prefix, versioning)
+
+    def serves(
+        self, route: _Route, owner: _Controller, decorated: dict[int, list[str] | None]
+    ) -> list[str] | None:
+        """The full paths *route* is served at, or None when one cannot be read."""
+        if owner.paths is None or route.paths is None:
+            return None
+        segments = [""]
+        if self.versioning is not None:
+            versions = _route_versions(route, owner, decorated, self.versioning["default"])
+            if versions is None:
+                return None
+            segments = [self.versioning["prefix"] + v if v else "" for v in versions] or [""]
+        out: list[str] = []
+        for base in owner.paths:
+            for sub in route.paths:
+                path = compose_prefix(base, sub)
+                head = self._head(path, route.verb)
+                out += [compose_prefix(compose_prefix(head, seg), path) for seg in segments]
+        return out
+
+    def _head(self, path: str, verb: str) -> str:
+        if self.prefix is None or _excluded(path, verb, self.prefix["exclude"]):
+            return ""
+        return self.prefix["prefix"]
+
+
 class NestDialect:
     name = "nestjs"
     extensions = JS_TS
@@ -235,7 +316,9 @@ class NestDialect:
         root = _app_root(ctx.rel_path)
         if _FACTORY in ctx.content:
             out[_APP_MOUNT + root] = ""
-        for shape, args, _m, strings in call_sites(ctx, (_GLOBAL_PREFIX, _VERSIONING), empty=True):
+        for shape, args, _m, strings in call_sites(
+            ctx, (_GLOBAL_PREFIX, _VERSIONING), ImportingStrings(ctx), empty=True
+        ):
             if shape is _GLOBAL_PREFIX:
                 out.update(declare_mount(_PREFIX_MOUNT + root, _global_prefix(args, strings)))
             elif (setting := _versioning(args, strings)) != "":
@@ -243,80 +326,31 @@ class NestDialect:
         return out
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
-        content = ctx.content
-        if "@Controller" not in content or _NEST_COMMON[0] not in content:
+        if "@Controller" not in ctx.content or _NEST_COMMON[0] not in ctx.content:
             return []
+        declared = _read_file(ctx)
         settings = _app_settings(ctx.mounts, ctx.rel_path)
-        strings = file_strings(ctx)
-        if settings is None or strings is None:
-            return []  # the app declares where it serves, and this cannot read it
-        prefix = json.loads(settings[0]) if settings[0] is not None else None
-        versioning = json.loads(settings[1]) if settings[1] is not None else None
-
-        controllers: list[_Controller] = []
-        routes: list[_Route] = []
-        decorated: dict[int, list[str] | None] = {}  # member offset -> its `@Version`
-        for shape, args, m, _ in call_sites(
-            ctx, (_CONTROLLER, _ROUTE, _VERSION), strings, empty=True
-        ):
-            member = decorated_member(content, m.start())
-            if member is None:
-                continue
-            if shape is _ROUTE:
-                routes.append(
-                    _Route(
-                        m.start(),
-                        _VERBS[m.group("verb")],
-                        _paths(args, strings),
-                        None if member.group("cls") else member.group("name"),
-                        member.start("name"),
-                    )
-                )
-            elif shape is _VERSION:
-                decorated[member.start("name")] = _versions(select_argument(args, _FIRST), strings)
-            elif member.group("cls"):
-                version = select_argument(args[:1], Arg(keys=("version",)))
-                controllers.append(
-                    _Controller(
-                        m.start(),
-                        member.group("name"),
-                        _paths(args, strings),
-                        member.start("name"),
-                        _versions(version, strings) if version else False,
-                    )
-                )
-        controllers.sort(key=lambda c: c.offset)
-
+        app = _App.read(settings) if settings is not None else None
         out: list[Contract] = []
-        for route in routes:
-            owner = next((c for c in reversed(controllers) if c.offset < route.offset), None)
-            # No controller above, or a path this cannot read.
-            if owner is None or owner.paths is None or route.paths is None:
+        for route in declared.routes:
+            owner = declared.owner(route)
+            if owner is None:
                 continue
-            segments = [""]
-            if versioning is not None:
-                versions = _route_versions(route, owner, decorated, versioning["default"])
-                if versions is None:
-                    continue
-                segments = [versioning["prefix"] + v if v else "" for v in versions] or [""]
-            line = line_at(content, route.offset)
+            paths = app.serves(route, owner, declared.versions) if app is not None else None
+            if paths is None:
+                ctx.note_unresolved(route.offset)
+                continue
+            line = line_at(ctx.content, route.offset)
             handler = f"{owner.name}.{route.handler}" if route.handler else None
-            for base in owner.paths:
-                for sub in route.paths:
-                    path = compose_prefix(base, sub)
-                    head = ""
-                    if prefix is not None and not _excluded(path, route.verb, prefix["exclude"]):
-                        head = prefix["prefix"]
-                    for segment in segments:
-                        full = compose_prefix(compose_prefix(head, segment), path)
-                        c = build_provider_contract(
-                            ctx,
-                            method=route.verb,
-                            path_raw=full if full.startswith("/") else "/" + full,
-                            framework=self.name,
-                            line=line,
-                            handler=handler,
-                        )
-                        if c is not None:
-                            out.append(c)
+            for path in paths:
+                c = build_provider_contract(
+                    ctx,
+                    method=route.verb,
+                    path_raw=path if path.startswith("/") else "/" + path,
+                    framework=self.name,
+                    line=line,
+                    handler=handler,
+                )
+                if c is not None:
+                    out.append(c)
         return out

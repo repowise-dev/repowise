@@ -45,6 +45,19 @@ from tests.unit.dead_code._helpers import _build_graph, _old_date
         # A generic name inside a served directory inherits the tag.
         ("public/analytics.js", {"asset"}),
         ("static/legacy.js", {"asset"}),
+        ("src/Web/wwwroot/js/cart.js", {"asset"}),
+        ("docs/_static/cart.mjs", {"asset"}),
+        ("shop/WebContent/js/cart.mjs", {"asset"}),
+        ("main/staticresources/checkout/cart.js", {"asset"}),
+        # Copied as they are into a jar or war, then loaded by name.
+        ("ui/src/main/resources/theme/login/js/auth.js", {"asset"}),
+        ("src/main/webapp/js/cart.mjs", {"asset"}),
+        ("shared/src/wasmJsMain/resources/loader.js", {"asset"}),
+        # ...but a build reads the imports of TypeScript kept there, and a
+        # feature folder named "resources" is ordinary source.
+        ("src/main/webapp/app/cart.ts", set()),
+        ("src/pages/resources/list.js", set()),
+        ("src/main/java/app/resources/Cart.java", set()),
         # ...but an ordinary worker module is not a web asset. A bare "worker"
         # token would cap every queue and thread-pool module in the repo.
         ("src/queue_worker.py", set()),

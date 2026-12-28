@@ -34,7 +34,7 @@ async def _label_counts(repo_path: Path) -> dict[str, int] | None:
     from repowise.core.attribution import commit_label
     from repowise.core.persistence.models import GitCommit
 
-    async with repo_index_session(repo_path) as opened:
+    async with repo_index_session(repo_path, required=True) as opened:
         if opened is None:
             return None
         session, repo_id = opened
@@ -373,7 +373,7 @@ def attribution_backfill(path: str | None, agents: str, fmt: str) -> None:
 async def _purge(repo_path: Path) -> bool:
     from repowise.core.persistence.crud import clear_attribution
 
-    async with repo_index_session(repo_path) as opened:
+    async with repo_index_session(repo_path, required=True) as opened:
         if opened is None:
             return False
         session, repo_id = opened

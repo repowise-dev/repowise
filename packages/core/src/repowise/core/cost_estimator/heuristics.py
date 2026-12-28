@@ -24,7 +24,6 @@ _TOKEN_HEURISTICS: dict[str, tuple[int, int]] = {
     "api_contract": (8_000, 3_000),
     "symbol_spotlight": (8_000, 2_500),
     "file_page": (25_000, 5_000),
-    "scc_page": (12_000, 4_000),
     "module_page": (45_000, 6_000),
     "repo_overview": (30_000, 5_000),
     "infra_page": (4_000, 2_000),
@@ -36,6 +35,8 @@ _TOKEN_HEURISTICS: dict[str, tuple[int, int]] = {
     # The one first-look report call: capped sections of facts, about 30 short
     # paragraphs back, plus low-effort thinking counted as output.
     "first_look": (8_000, 3_500),
+    # One change summary: title, message, file list, facts and a capped diff.
+    "change_summary": (2_500, 400),
 }
 
 

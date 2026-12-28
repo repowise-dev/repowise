@@ -17,7 +17,7 @@
         "confidence": "medium",
         "measured": false,
         "role": "request",
-        "prerequisite": "No test reaches `usage_statistics`; add a characterization test before the edit."
+        "prerequisite": "Check whether a test runs `usage_statistics`; if none does, add a characterization test before the edit."
       }
     },
     {
@@ -99,6 +99,15 @@
         {"id": "fl_000000000001", "section": "security", "rule": "hardcoded_password", "locations": [{"path": "scripts/admin.py", "line": 27, "symbol": null}]},
         {"id": "fl_000000000002", "section": "dead_code", "rule": "safe_to_delete", "locations": [{"path": "src/email_types.py", "line": null, "symbol": "EmailQueueItem"}]},
         {"id": "fl_000000000003", "section": "decisions", "rule": "stale_decision", "locations": []}
+      ]
+    },
+    {
+      "name": "cut_with_text",
+      "repo_name": "acme/api",
+      "total": 9,
+      "items": [
+        {"id": "fl_000000000001", "section": "security", "rule": "hardcoded_password", "locations": [{"path": "scripts/admin.py", "line": 27, "symbol": null}], "text": "Check whether the hard-coded password (value redacted) is a private credential."},
+        {"id": "fl_000000000002", "section": "dead_code", "rule": "safe_to_delete", "locations": [{"path": "src/email_types.py", "line": null, "symbol": "EmailQueueItem"}], "text": "Delete `EmailQueueItem`: nothing reads it."}
       ]
     }
   ]

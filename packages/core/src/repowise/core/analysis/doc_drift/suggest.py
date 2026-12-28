@@ -28,6 +28,7 @@ from typing import Literal
 
 from ..git_cli import run_git
 from .constants import SuggestionBasis
+from .extractor import definition_destination
 from .models import DocReference, DriftKind
 from .renderer import github_slug
 from .resolver import RepoIndex, Resolution, anchor_host, readings
@@ -103,7 +104,8 @@ def apply_suggestion(
     """*line* with *suggestion* in place, and each replaced span; ``None`` when it cannot be placed.
 
     Every standalone occurrence of the reference on the line is replaced, so the
-    line never keeps a stale copy. A path or link suggestion replaces the target
+    line never keeps a stale copy. For a link definition only the destination
+    changes, preserving its label and title. A path or link suggestion replaces the target
     inside what was written, so a ``./`` prefix or a ``#fragment`` stays; other
     kinds replace the reference whole. Spans are 1-based and end-exclusive, in
     UTF-16 code units.
@@ -116,7 +118,12 @@ def apply_suggestion(
         offset, old = raw.find(ref.target), ref.target
         if offset < 0:
             return None
-    starts = [at + offset for at in _occurrences(line, raw)]
+    if ref.kind in (DriftKind.LINK, DriftKind.ANCHOR) and definition_destination(line) == (
+        raw, ref.column
+    ):
+        starts = [ref.column + offset]
+    else:
+        starts = [at + offset for at in _occurrences(line, raw)]
     if ref.column + offset not in starts:
         return None
     new_line = line
@@ -222,7 +229,7 @@ def _package_split(res: Resolution, idx: RepoIndex, dir_tails: _DirTails) -> Sug
 def _similar_heading(res: Resolution, idx: RepoIndex) -> Suggestion:
     ref = res.ref
     fragment = ref.target.partition("#")[2]
-    anchors = idx.doc_anchors(anchor_host(ref) or ref.doc_path)
+    anchors = idx.doc_anchors(anchor_host(idx, ref) or ref.doc_path)
     match = unique_close_match(github_slug(fragment), anchors)
     if not match:
         return NO_SUGGESTION
@@ -251,14 +258,16 @@ def git_run(
     stdin: bytes | None = None,
     timeout: float = _GIT_TIMEOUT_SECONDS,
     pathspec_magic: bool = False,
+    env: Mapping[str, str] | None = None,
 ) -> tuple[int, bytes] | None:
     """``(exit code, stdout)`` of one short git call, or ``None`` when it did not finish.
 
     Never fetches: in a blobless CI clone, rename detection would otherwise
     pull blobs over the network. Pathspecs are literal unless *pathspec_magic*,
     for a caller whose pathspecs are its own constants, not repository paths.
+    *env* stands in for the environment of this process.
     """
-    env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+    env = {**(os.environ if env is None else env), "GIT_NO_LAZY_FETCH": "1"}
     if pathspec_magic:
         env.pop("GIT_LITERAL_PATHSPECS", None)
     else:
@@ -274,6 +283,36 @@ def git_run(
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     return proc.returncode, proc.stdout
+
+
+def git_ignored(root: Path, paths: Sequence[str]) -> frozenset[str]:
+    """Which of *paths* the repository's own ``.gitignore`` files leave out of the tree.
+
+    Only rules committed with the repository count, not a user's global ignore
+    file or ``.git/info/exclude``, so CI and a laptop give one answer.
+    """
+    return _git_ignored(root, [path for path in paths if _pathspec_safe(path)])
+
+
+def _git_ignored(root: Path, wanted: list[str]) -> frozenset[str]:
+    if not wanted:
+        return frozenset()
+    stdin = "".join(f"{path}\0" for path in wanted).encode("utf-8", "surrogateescape")
+    # Not a pathspec command: git refuses it under ``GIT_LITERAL_PATHSPECS``.
+    ran = git_run(root, "check-ignore", "-v", "-z", "--stdin", stdin=stdin, pathspec_magic=True)
+    if ran is not None and ran[0] == 128 and len(wanted) > 1 and (root / ".git").exists():
+        # One path git refuses (say, below a symlink) fails the whole call: find it by halves.
+        half = len(wanted) // 2
+        return _git_ignored(root, wanted[:half]) | _git_ignored(root, wanted[half:])
+    if ran is None or ran[0] != 0:  # 1: nothing is ignored
+        return frozenset()
+    fields = ran[1].decode("utf-8", errors="surrogateescape").split("\0")
+    # Four fields a match: the file holding the rule, its line, the rule, the path.
+    return frozenset(
+        path
+        for source, rule, path in zip(fields[0::4], fields[2::4], fields[3::4], strict=False)
+        if not rule.startswith("!") and not os.path.isabs(source) and source.endswith(".gitignore")
+    )
 
 
 def _git_out(root: Path, *args: str) -> str:

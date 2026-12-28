@@ -6,17 +6,14 @@ import type { ModuleGroup } from "./use-module-filter";
 import type { CommunitySummaryItem } from "@repowise-dev/types/graph";
 
 /**
- * How zoomed out the graph is. Exactly one axis, in exactly one control.
+ * How the file graph is drawn. Exactly one axis, in exactly one control.
  *
- * This used to be steered from two places at once — the page's tab strip
- * (`Communities | Explore | …`) and a floating pill cluster on the canvas
- * (`Communities | Modules | Full`). "Communities" appeared in both, and
- * "Explore" was a container name meaning "the graph, but not communities",
- * which is not a thing a reader thinks about. Tabs are datasets now; this is
- * the scope, and it follows the `MapLensSwitcher` precedent on Code Health:
- * labelled, in the section header, not floating over the diagram.
+ * Tabs are datasets; this is the scope, and it follows the `MapLensSwitcher`
+ * precedent on Code Health: labelled, in the section header, not floating over
+ * the diagram. There is no scope for communities alone: Files draws every
+ * community as a named cluster of its files, and the narrowing select opens one.
  */
-export type GraphScope = "communities" | "files" | "tree";
+export type GraphScope = "files" | "tree";
 
 export interface GraphScopeSwitcherCopy {
   label: string;
@@ -26,10 +23,6 @@ export interface GraphScopeSwitcherCopy {
 export const GRAPH_SCOPE_SWITCHER_COPY: GraphScopeSwitcherCopy = {
   label: "Graph scope",
   scopes: {
-    communities: {
-      label: "Communities",
-      hint: "One circle per detected community",
-    },
     // Not "Full". It draws the most-connected slice of the repo, and the
     // caption under the tabs says exactly how big that slice is.
     files: {
@@ -37,7 +30,7 @@ export const GRAPH_SCOPE_SWITCHER_COPY: GraphScopeSwitcherCopy = {
       hint: "Individual files and how they depend on each other",
     },
     // The same file graph, read as an outline rather than as a canvas. It is
-    // the same axis as the two above — how the file graph is presented — so it
+    // the same axis as Files (how the file graph is presented), so it
     // lives in the same control, not in a tab of its own.
     tree: {
       label: "Tree",
@@ -46,7 +39,7 @@ export const GRAPH_SCOPE_SWITCHER_COPY: GraphScopeSwitcherCopy = {
   },
 };
 
-const SCOPES: GraphScope[] = ["communities", "files", "tree"];
+const SCOPES: GraphScope[] = ["files", "tree"];
 
 export function GraphScopeSwitcher({
   scope,
@@ -190,10 +183,6 @@ export const GRAPH_NARROWING_SELECT_COPY: GraphNarrowingSelectCopy = {
  * the repo am I looking at?" — so they get one control and are mutually
  * exclusive. Two selects side by side would let a reader ask for a community
  * *and* a module and get an intersection nobody meant.
- *
- * Deliberately absent from the Communities scope. The constellation is the
- * whole repo at one circle per group; narrowing it to one group is the
- * drill-down, not a filter.
  */
 export function GraphNarrowingSelect({
   modules,
@@ -218,7 +207,12 @@ export function GraphNarrowingSelect({
 }) {
   const c = { ...GRAPH_NARROWING_SELECT_COPY, ...copy };
   const hasCommunities = (communities?.length ?? 0) > 0;
-  if (modules.length < 2 && !hasCommunities && activeCommunity === null && !activeModule) return null;
+  const nothingElse = !hasCommunities && activeCommunity === null && !activeModule;
+  // Fewer than two modules and nothing else to offer: either the graph has not
+  // landed yet or there is nothing to narrow. Both keep the control in place,
+  // disabled, at the width it will have. It used to appear (or vanish) with
+  // the graph and move the map after it had painted.
+  const pending = modules.length < 2 && nothingElse;
 
   const prominent = modules.slice(0, PROMINENT_MODULES);
   const rest = modules.slice(PROMINENT_MODULES);
@@ -265,7 +259,8 @@ export function GraphNarrowingSelect({
           else if (v.startsWith("m:")) onChange({ module: v.slice(2), community: null });
           else onChange({ module: null, community: null });
         }}
-        className="max-w-[15rem] rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-2 py-1 text-xs text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        disabled={pending}
+        className="w-[15rem] max-w-full rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-2 py-1 text-xs text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
       >
         <option value="">{c.allFiles}</option>
         {staleModule && <option value={`m:${staleModule}`}>{staleModule} · 0</option>}

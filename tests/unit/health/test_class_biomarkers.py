@@ -273,7 +273,26 @@ def test_split_partial_types_reads_partial_class_edges():
         "A.cs": frozenset({"A"}),
         "A.Jobs.cs": frozenset({"A"}),
     }
-    assert build_split_partial_types(None) == {}
+    assert build_split_partial_types(None) is None
+    assert build_split_partial_types(nx.DiGraph()) is None  # no .NET index: not known
+
+
+def test_split_partial_types_reads_the_names_a_shared_edge_drops():
+    import networkx as nx
+
+    from repowise.core.analysis.health.refactoring.graph_signals import (
+        build_split_partial_types,
+    )
+
+    g = nx.DiGraph()
+    # Both files hold parts of A and B, and both directions already had an edge.
+    g.add_edge("A.cs", "B.cs", edge_type="imports", imported_names=["X"])
+    g.add_edge("B.cs", "A.cs", edge_type="imports", imported_names=["A"], hint_source="partial_class")
+    g.graph["split_partial_types"] = {"A.cs": ["A", "B"], "B.cs": ["A", "B"]}
+    assert build_split_partial_types(g) == {
+        "A.cs": frozenset({"A", "B"}),
+        "B.cs": frozenset({"A", "B"}),
+    }
 
 
 def test_god_class_critical_severity():

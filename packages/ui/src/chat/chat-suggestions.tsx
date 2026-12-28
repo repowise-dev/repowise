@@ -7,9 +7,9 @@ import type { ChatSuggestion } from "@repowise-dev/types/chat";
 export interface ChatSuggestionsProps {
   suggestions: readonly ChatSuggestion[];
   onSelect: (suggestion: ChatSuggestion) => void;
-  /** `chips` for the compact dock and for follow-ups beneath an answer;
-   *  `rows` for the empty state, where the list is the page's subject. */
-  layout: "chips" | "rows";
+  /** `chips` for follow-ups beneath an answer; `rows` for the empty page, where
+   *  the list is its subject; `plain` for the dock, whose panel is its frame. */
+  layout: "chips" | "rows" | "plain";
   /** Micro-label above a `rows` list. Chips carry no heading. */
   label?: string;
   /** Group name for a screen reader. Defaults to `label` where one shows. */
@@ -31,6 +31,24 @@ export function ChatSuggestions({
   className,
 }: ChatSuggestionsProps) {
   if (suggestions.length === 0) return null;
+
+  if (layout === "plain") {
+    return (
+      <div className={className} {...(ariaLabel ? { role: "group", "aria-label": ariaLabel } : {})}>
+        {suggestions.map((suggestion) => (
+          <button
+            key={suggestion.text}
+            type="button"
+            data-chat-suggestion={suggestion.source}
+            onClick={() => onSelect(suggestion)}
+            className="block min-h-10 w-full px-3.5 py-2 text-left text-[15px] leading-6 text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-focus-ring)] motion-reduce:transition-none"
+          >
+            {suggestion.text}
+          </button>
+        ))}
+      </div>
+    );
+  }
 
   if (layout === "chips") {
     return (

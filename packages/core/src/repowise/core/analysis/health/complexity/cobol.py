@@ -28,18 +28,17 @@ the last, so a masked ``EXEC`` block counts every line it spans.
 The same pass records each jump that leaves structured flow as a
 ``cobol_unstructured_flow`` hit on ``FileComplexity.perf_hits``: every
 ``ALTER``, every ``GO TO ... DEPENDING ON``, a ``GO TO`` with no target (the
-one an ``ALTER`` rewrites), and any other ``GO TO`` unless it jumps forward to
-an exit of its own range. An exit is a header named ``EXIT`` or ``...-EXIT``.
-A range is a ``PERFORM X THRU Y`` in the same procedure division (or a
-performed section, which ends at its last paragraph); a procedure from ``X``
-through ``Y`` stays silent on a ``GO TO`` to a later exit up to ``Y``, and a
-procedure in no range seen in the file stays silent on a ``GO TO`` to any
-later exit. A name qualified ``OF``/``IN`` a section resolves in that section;
-an unqualified name used in several sections resolves to the one in the
-referring procedure's section, else the first after it, else the first.
-Ceiling: the second case trusts the name, since its performer (the program
-that copies a copybook, or nothing at all) is out of sight; nested ranges are
-not told apart, so a jump to an enclosing range's exit stays silent.
+one an ``ALTER`` rewrites), and any other ``GO TO`` from a performed procedure
+to a header outside its range. A range is a ``PERFORM X THRU Y`` (or
+``PERFORM X``) in the same procedure division; a performed section ends at its
+last paragraph. A procedure in no range seen in the file has no range to
+leave, so its plain ``GO TO`` stays silent, as does a jump forward or back to
+any header from ``X`` through ``Y``. A name qualified ``OF``/``IN`` a section
+resolves in that section; an unqualified name used in several sections
+resolves to the one in the referring procedure's section, else the first after
+it, else the first. Ceiling: a procedure performed only from another program
+(a copybook's) is out of sight and stays silent; overlapping ranges are not
+told apart, so a jump anywhere in their union stays silent.
 """
 
 from __future__ import annotations
@@ -168,12 +167,16 @@ class _Ranges:
             self.where.setdefault(name, []).append(i)
         # Header index -> the furthest end of a range it sits in.
         self.bound: dict[int, int] = {}
+        # Header index -> the first and last header of the ranges it sits in.
+        self.span: dict[int, tuple[int, int]] = {}
         for perform in _performs(division):
             span = self._span(perform)
             if span is not None:
                 start, end = span
                 for i in range(start, end + 1):
                     self.bound[i] = max(self.bound.get(i, end), end)
+                    low, high = self.span.get(i, span)
+                    self.span[i] = (min(low, start), max(high, end))
 
     def _collect_headers(self, division: Node) -> None:
         section = ""
@@ -193,10 +196,11 @@ class _Ranges:
         if not labels:
             return None
         start = self.find(*labels[0], at=bisect_right(self.starts, perform.start_byte) - 1)
-        end = None if start is None else self.find(*labels[-1], at=start)
-        if start is None or end is None or end < start:
+        if start is None:
             return None
-        return start, self._last(end)
+        end = self.find(*labels[-1], at=start)
+        # A THRU end out of sight still leaves X performed: X alone is its range.
+        return start, self._last(start if end is None or end < start else end)
 
     def at(self, header: Node) -> int:
         """The header's index; -1 for a program's leading statements."""
@@ -224,9 +228,21 @@ class _Ranges:
             j += 1
         return j - 1
 
+    def leaves_range(self, header: Node, target: tuple[str, str]) -> bool:
+        """Whether ``GO TO target`` from a performed *header* lands outside its range."""
+        at = self.at(header)
+        span = self.span.get(at)
+        if span is None:
+            return False
+        to = self.find(*target, at=at)
+        return to is None or not span[0] <= to <= span[1]
+
     def exits_to(self, header: Node, target: tuple[str, str]) -> bool:
         """Whether ``GO TO target`` from *header* jumps forward to an exit of its range."""
-        at = self.at(header)
+        return self.exits_at(self.at(header), target)
+
+    def exits_at(self, at: int, target: tuple[str, str]) -> bool:
+        """:meth:`exits_to` from the header at index *at*."""
         to = self.find(*target, at=at)
         return (
             to is not None
@@ -247,7 +263,7 @@ def _jumps(name: str, header: Node, body: list[Node], ranges: _Ranges) -> list[P
             if (
                 len(labels) == 1
                 and "DEPENDING" not in text.upper()
-                and ranges.exits_to(header, labels[0])
+                and not ranges.leaves_range(header, labels[0])
             ):
                 continue
         hits.append(
