@@ -77,9 +77,8 @@ def run_partial_analysis(
 
     *stored_git_meta* is the persisted per-file git metadata. ``git_meta_map`` holds this run's freshly
     indexed rows, which on an incremental update means the changed files and
-    nothing else; every other file would otherwise be scored against an empty
-    dict and land on the ``commit_count_90d == 0`` rung of the confidence
-    ladder at 0.7. It is supplied whole to dead-code
+    nothing else; every other file's finding would otherwise lose its owner and
+    its commit dates. It is supplied whole to dead-code
     and to performance ranking, but deliberately not merged into health's
     general ``git_meta_map``: widening that aggregate would silently move
     nonperformance scores (the same reason idle-decay rows stay out of it).
@@ -317,20 +316,19 @@ def run_partial_analysis(
         #
         # When the stored read succeeded, this run's git knowledge is the same
         # knowledge a full index had — the stored rows ARE what the last full
-        # index wrote, with this run's fresher ones on top — so every file is
-        # scored at least as well here as it was there and the report speaks
-        # for the whole repository. That includes files with no git row at
-        # all: a full index had no row for them either and scored them the
-        # same way, so holding them back would protect nothing while leaving
+        # index wrote, with this run's fresher ones on top — so every finding
+        # carries the same facts here as there and the report speaks for the
+        # whole repository. That includes files with no git row at all: a
+        # full index had no row for them either, so holding them back would
+        # protect nothing while leaving
         # exactly the stale verdicts this is meant to fix. Coverage is not the
         # test, and cannot be: ``git_metadata`` legitimately covers only the
         # files ``index_repo`` produced.
         #
         # When the read FAILED, this run knows strictly less than the index it
-        # would be overwriting: every file outside the change set would be
-        # scored with no git row, which the analyzer holds below the
-        # deletion-ready threshold, so a verdict a full index scored at 1.0
-        # would be written back as an unscored 0.5. So it speaks only for the
+        # would be overwriting: every finding outside the change set would be
+        # written back without its owner and its commit dates. So it speaks
+        # only for the
         # files it re-indexed this run, which is the behavior this path had
         # before it was widened.
         dead_code_report.authoritative_paths = (

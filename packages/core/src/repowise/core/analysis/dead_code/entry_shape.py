@@ -14,12 +14,11 @@ never imported in the first place:
   also exports its input type), belongs to the same set.
 
 Each caps the finding to the review tier, except a program: a file whose
-first line is a shebang, that runs under a ``__main__`` guard or that writes
+first line is a shebang, that runs under a ``__main__`` guard, that declares a
+C# ``Main`` or that writes
 the ``python <its path>`` command running it is an entry point, so
 :func:`drop_program_entries` removes it, as it does a developer-tooling file
-that runs statements or exports nothing. The cap also stops "no commits in
-90 days" lifting such a file to the high tier, since an
-untouched loaded file is not an unused one. Shape is not proof of use, so the
+that runs statements or exports nothing. Shape is not proof of use, so the
 file stays listed as a candidate for a person to check.
 """
 
@@ -52,6 +51,10 @@ _DEFAULT_EXPORT_RE = re.compile(
     r"^[ \t]*export[ \t]+default\b[ \t]*(?:async[ \t]+)?"
     r"(?:(?:abstract[ \t]+)?class|function\*?)?[ \t]*([A-Za-z_$][\w$]*)?",
     re.MULTILINE,
+)
+# Where a C# program starts, whatever its class or file is named.
+_CSHARP_MAIN_RE = re.compile(
+    rb"\bstatic\s+(?:async\s+)?(?:void|int|(?:[\w.]+\.)?Task(?:\s*<\s*int\s*>)?)\s+Main\s*\("
 )
 _LOOPS_AND_BLOCKS = (ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith)
 
@@ -93,10 +96,12 @@ def _parse_python(path: str, blob: bytes) -> ast.Module | None:
 
 
 def _program_reason(path: str, blob: bytes) -> str | None:
-    """Why *blob* says it is a program: a shebang, a Python main guard or usage line."""
+    """Why *blob* says it is a program: a shebang, a C# ``Main``, a Python main guard or usage line."""
     # ``#![`` opens a Rust inner attribute (``#![doc = ...]``), not a shebang.
     if blob.startswith(b"#!") and not blob.startswith(b"#!["):
         return "Starts with a shebang, so it is run directly rather than imported"
+    if path.endswith(".cs") and _CSHARP_MAIN_RE.search(blob):
+        return "Declares a static `Main`, so it is started rather than referenced"
     tree = _parse_python(path, blob) if b"__main__" in blob else None
     if tree is not None and any(
         isinstance(stmt, ast.If) and _is_main_guard(stmt.test) for stmt in tree.body
@@ -128,9 +133,9 @@ def _names_path(written: bytes, path: str) -> bool:
 
 
 def is_program(path: str, blob: bytes) -> bool:
-    """Whether *blob* says it is a program: a shebang, a main guard or a usage line.
+    """Whether *blob* says it is a program (:func:`_program_reason`).
 
-    Either is the author stating the file is started by a command. Statements
+    Each reason is the author stating the file is started by a command. Statements
     at module level are weaker (an imported module can run code on load), so
     they only cap a finding, through :func:`_script_reason`.
     """
@@ -292,6 +297,6 @@ def _entry_reason(
         names = ", ".join(sorted(min(fits, key=sorted))[:3])
         return (
             f"Exports what a convention-loaded set in its directory exports ({names}) "
-            "and more, so it belongs to that set; its age is not evidence it is unused"
+            "and more, so it belongs to that set"
         )
     return None

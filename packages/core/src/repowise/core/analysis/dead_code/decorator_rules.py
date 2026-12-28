@@ -130,7 +130,8 @@ def _as_written(_path: str, text: str) -> str:
 
 #: How a mark is written, and what blanks a file's comments and strings first, for the languages
 #: whose symbol nodes do not carry every mark: the parser keeps none of a TypeScript class, and a
-#: Java field is no symbol. Python and C# nodes carry them all. Text no masker reads for certain
+#: Java field is no symbol. Python nodes carry them all; C# nodes do too, but a class the parser
+#: could not finish has no node. Text no masker reads for certain
 #: stays as written, which only finds more.
 _WRITTEN_MARKS: Mapping[str, tuple[re.Pattern[str], Callable[[str, str], str]]] = {
     **dict.fromkeys(("arkts", "javascript", "typescript"), (_AT_MARK, _js_code)),
@@ -147,7 +148,10 @@ _WRITTEN_MARKS: Mapping[str, tuple[re.Pattern[str], Callable[[str, str], str]]] 
             _as_written,
         ),
     ),
-    "pascal": (re.compile(r"^[ \t]*\[([A-Za-z_][^\]]{0,500})\]", re.MULTILINE), _as_written),
+    **dict.fromkeys(
+        ("csharp", "pascal"),
+        (re.compile(r"^[ \t]*\[([A-Za-z_][^\]]{0,500})\]", re.MULTILINE), _as_written),
+    ),
     "rust": (re.compile(r"#!?\[([^\]]*)"), _c_like_code),
     "vbnet": (re.compile(r"^[ \t]*<([A-Za-z_][^>]{0,500})>", re.MULTILINE), _as_written),
 }

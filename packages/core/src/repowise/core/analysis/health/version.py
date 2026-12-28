@@ -41,7 +41,10 @@ from __future__ import annotations
 #
 # v50 (0.66): code origin reads an ``examples``, ``samples`` or ``demos`` folder
 # at any depth, and a component's ``demo`` folder, as examples, and a Rust
-# ``*_tests.rs`` file as test.
+# ``*_tests.rs`` file as test. A dead-code finding is no longer scored by the
+# date of its last commit, but by what speaks against it: its name or path
+# written elsewhere, an unread mark, a folder where nothing is reached, a
+# language whose resolution is weak.
 #
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file, and before v51 on ``engine.py``.
