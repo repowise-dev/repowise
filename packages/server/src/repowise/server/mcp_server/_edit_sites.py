@@ -39,6 +39,7 @@ from repowise.core.ingestion.resolution_basis import GUESS_PHRASE, is_guess
 from repowise.core.ingestion.symbol_identity import file_of_symbol, id_segment_name
 from repowise.core.persistence.batches import chunked
 from repowise.core.persistence.models import GraphEdge, GraphNode, Repository, WikiSymbol
+from repowise.core.private_paths import is_private_path
 from repowise.core.pyparse import parse_python
 from repowise.core.support_paths import DOC_EXTENSIONS, classification_token
 from repowise.server._test_flags import FileTestFlags, file_test_flags
@@ -2186,6 +2187,7 @@ async def _edit_set(
     # Committed since the index or edited since: either way the graph's lines
     # predate the file, so it is read like an uncommitted edit.
     unseen = sorted(set(unseen) | set(filter_path_list(committed, spec)))
+    unseen = [f for f in unseen if not is_private_path(f)]
     dirty = frozenset(unseen)
 
     language = await _node_language(session, repo_id, node)

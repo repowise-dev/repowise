@@ -37,6 +37,7 @@ _NOT_GRAPH_SOURCES = {
     "pipeline/progress.py",
     "platform/__init__.py",
     "platform/offline.py",
+    "private_paths.py",
     "registry/plugins.py",
     "repo_formatters.py",
     "upgrade/version.py",
