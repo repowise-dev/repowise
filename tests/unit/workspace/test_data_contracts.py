@@ -794,6 +794,16 @@ class TestOrmProviders:
         assert "data::blog_posts" in ids
         assert "data::old_stuff" in ids
 
+    def test_activerecord_class_named_through_its_module(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "app/models/billing/invoice.rb",
+            "class Billing::Invoice < ::ApplicationRecord\n"
+            "end\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "app")
+        assert {c.contract_id for c in contracts} == {"data::invoices"}
+
     def test_eloquent_table_property(self, tmp_path: Path) -> None:
         _write(
             tmp_path,

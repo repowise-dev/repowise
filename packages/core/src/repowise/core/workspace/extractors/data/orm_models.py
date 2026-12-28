@@ -226,7 +226,8 @@ class ActiveRecordDialect:
 
     _TABLE_NAME_RE = re.compile(r"self\.table_name\s*=\s*['\"](\w+)['\"]")
     _MODEL_CLASS_RE = re.compile(
-        r"^\s*class\s+(\w+)\s*<\s*(?:ApplicationRecord|ActiveRecord::Base)\b", re.MULTILINE
+        r"^\s*class\s+(?:\w+::)*(\w+)\s*<\s*(?:::)?(?:ApplicationRecord|ActiveRecord::Base)\b",
+        re.MULTILINE,
     )
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
