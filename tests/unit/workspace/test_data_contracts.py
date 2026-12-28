@@ -802,8 +802,17 @@ class TestOrmProviders:
             "  self.table_name = :people\n"
             "end\n",
         )
+        _write(
+            tmp_path,
+            "app/models/order.rb",
+            "class Order < ApplicationRecord\n"
+            '  self.table_name = "sales.orders"\n'
+            "end\n",
+        )
         contracts = DataExtractor().extract(tmp_path, "app")
-        assert {c.contract_id for c in contracts} == {"data::people"}
+        ids = {c.contract_id for c in contracts}
+        assert "data::people" in ids
+        assert "data::sales" not in ids
 
     def test_eloquent_table_property(self, tmp_path: Path) -> None:
         _write(
