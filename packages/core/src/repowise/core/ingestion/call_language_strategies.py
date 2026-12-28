@@ -1063,7 +1063,9 @@ class LanguageStrategiesMixin:
         found = self._redirect_to_definition(linked) if linked is not None else hit
         if found is None or self._c_left_to_an_include(file_path, found.callee_id):
             return None
-        return found
+        # ``#ifdef _WIN32 / #define snprintf sprintf_s``: elsewhere it is the library's.
+        library = self._symbols_by_id[found.callee_id].name in get_builtin_calls("c")
+        return None if library and self._c_conditional_macro(found.callee_id) else found
 
     def _left_to_a_build(self, file_path: str, hits: tuple[ResolvedCall, ...]) -> Undecided | None:
         """The bodies behind the one C++ declaration in *hits*, where only a build says which."""

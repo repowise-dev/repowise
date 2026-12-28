@@ -255,3 +255,18 @@ def test_the_arm_that_is_read_without_a_flag_has_the_body(
         "#else\nint a::probe(int at) { return 1; }\n#endif\n",
     })  # fmt: skip
     assert links == ({f"main.cpp::main -> disk.cpp::{body}"} if body else set())
+
+
+# -- What only some builds define ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("around", "linked"),
+    [("#ifdef _WIN32\n{}#endif\n", False), ("{}", True), ("#ifndef snprintf\n{}#endif\n", True)],
+)
+def test_a_library_function_that_one_platform_renames(tmp_path: Path, around: str, linked: bool) -> None:
+    links = _links(tmp_path, {
+        "compat.h": "#pragma once\n" + around.format("#define snprintf print_safely\n"),
+        "main.cpp": '#include "compat.h"\nvoid show(char* to) { snprintf(to, 1, "x"); }\n',
+    })  # fmt: skip
+    assert links == ({"main.cpp::show -> compat.h::snprintf"} if linked else set())
