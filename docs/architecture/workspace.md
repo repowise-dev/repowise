@@ -763,7 +763,7 @@ One consumer row per file and table:
 Which declarations define a table:
 
 - A `CREATE TABLE` in a `.sql` file or in an Alembic, EF Core, Knex or Laravel migration counts, in any service of the repo. One in a test does not, and neither does an `ALTER TABLE`. A table that a test creates links to no reader in another repo.
-- EF Core migrations are replayed in order, so a table a later one drops or renames is not declared under its old name. An EF Core entity goes by the table its `[Table]` attribute or `ToTable` call names with a literal or `nameof`, in any file, and by its `DbSet` property when neither does.
+- EF Core migrations are replayed in order, so a table a later one drops or renames is not declared under its old name. An EF Core entity goes by the table its `[Table]` attribute or `ToTable` call names with a literal or `nameof`, in any file, and by its `DbSet` property when neither does. A name without a schema takes the one its context passes to `HasDefaultSchema` as a string.
 - `.sql` files are read up to 8 MiB, including schema dumps with data rows. DDL is parsed without building data-statement syntax trees. Larger files are skipped, with their path, size and reason in the traversal debug log. This limit is independent of the main index's file-size setting.
 - A repository's `sql_dialect` is honored. Without a setting, backtick-quoted DDL is read as MySQL. If the SQL parser cannot parse a `CREATE TABLE` (a ClickHouse engine, T-SQL storage options, some MySQL indexes), the table is still named from its literal declaration header, without validating the body.
 
