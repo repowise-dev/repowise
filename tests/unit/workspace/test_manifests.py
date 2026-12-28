@@ -379,7 +379,7 @@ class TestPythonNames:
     def test_every_requirements_path_spelling_installs_the_sibling(self, tmp_path: Path) -> None:
         lib, api = tmp_path / "lib", tmp_path / "api"
         _text(lib / "pyproject.toml", '[project]\nname = "lib"\n')
-        _text(api / "requirements.txt", "--editable=../lib\n../lib[dev]\n")
+        _text(api / "requirements.txt", "--editable=../lib\n\n# the extras too\n../lib[dev]\n")
         assert _deps({"lib": lib, "api": api}) == [("api", "lib", "requirements.txt", "pip_path", "")]
 
     @pytest.mark.parametrize(
