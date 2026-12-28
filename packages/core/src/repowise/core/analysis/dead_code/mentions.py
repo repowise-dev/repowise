@@ -143,13 +143,15 @@ def split_words(blob: bytes, is_js: bool) -> Words:
     )
 
 
+_SPELLED_RE = re.compile(r"[A-Za-z0-9_$.\-]+")
+
+
 def any_casing(name: str) -> bytes:
     """What every spelling of *name* shares: ``UserAvatar``, ``user_avatar`` and
     ``user-avatar`` are one. Empty for a name :func:`words` cannot find."""
-    encoded = name.encode("ascii", "ignore")
-    if len(encoded) != len(name) or len(encoded) < MIN_ANSWERABLE_NAME_LEN:
+    if len(name) < MIN_ANSWERABLE_NAME_LEN or not _SPELLED_RE.fullmatch(name):
         return b""
-    return encoded.lower().translate(None, b"_-.")
+    return name.encode("ascii").lower().translate(None, b"_-.")
 
 
 def _distinct_words(blob: bytes) -> set[bytes]:
@@ -233,22 +235,28 @@ def _targets_named_by(
     return {target for spelling in spellings for target in wanted.get(spelling, ())}
 
 
+def _lone_keys(path: str) -> set[str]:
+    """The names that may mean *path* without its folder: its file name, and that
+    without its suffix when it still looks like a file (``user.avatar``)."""
+    base = path.rpartition("/")[2]
+    return {name for name in (base, base.rpartition(".")[0]) if "." in name.strip(".")}
+
+
 class _Targets:
     """The *targets* a path-shaped token can name.
 
-    *files* counts how many files have each file name; with it, a file name no
-    other file has names its target alone (:meth:`named_alone_by`).
+    *files* counts how many files have each of the :func:`_lone_keys`; with it, a
+    key no other file has names its target alone (:meth:`named_alone_by`).
     """
 
     def __init__(self, targets: Iterable[str], files: Mapping[str, int] | None = None) -> None:
         targets = list(targets)
-        self._alone: dict[str, str] = {}
-        for target in targets if files else ():
-            base = target.rpartition("/")[2]
-            if files[base] == 1:
-                # Without its suffix too, when that still looks like a file (``user.avatar``).
-                names = (base, base.rpartition(".")[0])
-                self._alone.update((name, target) for name in names if "." in name.strip("."))
+        self._alone = {
+            key: target
+            for target in (targets if files else ())
+            for key in _lone_keys(target)
+            if files[key] == 1
+        }
         self._wanted: dict[str, set[str]] = {}
         for target in targets:
             for key in _path_keys(target):
@@ -396,7 +404,11 @@ class Mentions:
         self._expected = (set(), set(), set())
         for asked, new in zip(self._asked, (wanted, targets, spelled), strict=True):
             asked |= new
-        files = Counter(path.rpartition("/")[2] for path in self.source_map) if targets else None
+        files = (
+            Counter(key for path in self.source_map for key in _lone_keys(path))
+            if targets
+            else None
+        )
         self._walk(wanted, _Targets(targets, files), _Spellings(spelled))
 
     def _walk(self, wanted: set[bytes], targets: _Targets, spellings: _Spellings) -> None:

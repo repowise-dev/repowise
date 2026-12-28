@@ -78,9 +78,9 @@ Caps to `0.40`, which takes a file off the default list:
 | Doubt | Raised when |
 |-------|-------------|
 | `NAMED_BY_PATH` | another file, prose too, writes its path, a relative path that resolves to it, or its file name when no other file has that name |
-| `FILE_NAMED` | another file that is not prose writes its stem or its top-level module name, in any casing (`UserAvatar`, `user_avatar`, `user-avatar`) |
+| `FILE_NAMED` | another file that is not prose writes its stem or its top-level module name, in any casing (`UserAvatar`, `user_avatar`, `user-avatar`), or its stem cannot be searched for (under three characters, not ASCII, a space). Prose is markdown and AsciiDoc, not MDX (`constants.is_prose`) |
 | `TYPE_NAMED` | another file writes the name of a type it declares |
-| `FOLDER_UNREACHED` | it is one of two or more files of its language in its folder and none is reached (not Go, where the folder is one package) |
+| `FOLDER_UNREACHED` | it is one of two or more files of its language in its folder and none is reached. A file that is only never judged (`__init__.py`, a `.d.ts`, a tool config) counts as reached only when something imports it or it is an entry point. Not Go, where the folder is one package |
 | `UNCOMPILED` | its language needs a build (C#, Java, Kotlin, Scala, Go, Rust, Dart) and the unit it lies in is of another ecosystem, so that unit may read it as data (`finding_helpers.doubt_uncompiled`; every kind of finding in the file) |
 | `UNKNOWN_MARK` | something in it carries an attribute, annotation or decorator not known to be inert ([unknown marks](#rule-lists-the-user-page-summarises)) |
 | `WEAK_LANGUAGE` | its language is in `_WEAK_RESOLVER_LANGUAGES`: every tag whose `import_support` is not `full`, plus PHP, Ruby and Swift |
@@ -151,7 +151,9 @@ non-code files; also applied when the search could not run), and the name
 appearing in a source file that was skipped during indexing. Caps to `0.60`: a
 path risk factor, a dynamic marker in the directory, marks that could not be
 read, a name only its own file writes again, in a comment or an export list
-(`export { X }`, `module.exports = { X }`, `__all__`; `PUBLISHED_BESIDE`).
+(`export { X }`, `module.exports = { X }`, `__all__`; `PUBLISHED_BESIDE`), but not
+under another name (`export { X as Y }`), nor in braces on a line of a `.js`, `.jsx`
+or `.tsx` file whose comment may be JSX text (`<a>http://{X}</a>`).
 Deletion-ready only at `>= 0.7` with no risk factor.
 
 ### Language rescues

@@ -383,7 +383,7 @@ class DeadCodeAnalyzer:
         cache_dir = Path(self._repo_root) / ".repowise" if self._repo_root is not None else None
         with token_cache(cache_dir):
             findings = self._run_passes(cfg, dynamic_patterns, whitelist, on_step)
-            findings = self._settle(findings)
+            findings = self._settle(findings, whitelist)
             # After the settling, which reads names for the other kinds: this pass
             # searches them itself, member by member.
             if cfg.get("detect_unused_methods", True):
@@ -442,7 +442,9 @@ class DeadCodeAnalyzer:
                 tokens.update(map(searchable_token, declared))
             self.mentions.expect(tokens, [path] if finding.kind is DeadCodeKind.UNUSED_EXPORT else [])
 
-    def _settle(self, findings: list[DeadCodeFindingData]) -> list[DeadCodeFindingData]:
+    def _settle(
+        self, findings: list[DeadCodeFindingData], whitelist: set[str]
+    ) -> list[DeadCodeFindingData]:
         """Drop, demote and clamp the pass findings on evidence the graph does not carry."""
         # First: an Apex name written in any case, a C# type another file in
         # its scope names, and a C/C++ name written outside its declaration are
@@ -498,7 +500,9 @@ class DeadCodeAnalyzer:
 
         # After the last drop: a file proven used vouches for its folder and is in no doubt.
         doubt_files(findings, Doubt.NAMED_BY_PATH, named_by_path(findings, self.mentions))
-        doubt_files(findings, Doubt.FOLDER_UNREACHED, unreached_folders(findings, self.graph))
+        exempt = ReachabilityRescues(repo_root=self._repo_root, whitelist=whitelist)
+        folders = unreached_folders(findings, self.graph, exempt)
+        doubt_files(findings, Doubt.FOLDER_UNREACHED, folders)
         doubt_uncompiled(findings, self._build_units)
         findings = doubt_marked(
             findings,

@@ -55,7 +55,7 @@ _DEFAULT_EXPORT_RE = re.compile(
 # Where a C# program starts, whatever its class or file is named.
 _CSHARP_MAIN_RE = re.compile(
     r"\bstatic\s+(?:async\s+)?(?:void|int|(?:[\w.]+\.)?Task(?:\s*<\s*int\s*>)?)\s+Main"
-    r"\s*\(\s*(?:\)|(?:params\s+)?[Ss]tring\b)"
+    r"\s*\(\s*(?:\)|(?:params\s+)?(?:(?:global::)?System\.)?[Ss]tring\b)"
 )
 _LOOPS_AND_BLOCKS = (ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith)
 

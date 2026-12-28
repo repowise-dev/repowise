@@ -61,15 +61,15 @@ The base depends on the kind of finding, and a whole file never has more than
 `0.6`. Whatever speaks against a finding then lowers it, and adds an evidence
 line saying why:
 
-- **It needs a look (`0.4`)** when its name or path is written in another file,
-  when nothing in its folder is reached, when it carries a mark something may
-  look for, or when it is in a language whose references we do not resolve well
-  enough (PHP, Ruby, Swift and those without full import support). An unused
-  export also needs a look when its whole file does for its path, folder or marks.
+- **It needs a look (`0.4`)** when its name or path is written in another file
+  or its name cannot be searched for (`db`, `my tool`), when nothing in its folder
+  is reached, when it carries a mark something may look for, or when it is in a
+  language whose references we do not resolve well enough (PHP, Ruby, Swift and
+  those without full import support). An unused export also needs a look when its whole file does for its path, folder or marks.
 - **It stays listed at `0.6`** when a runtime loader is nearby or its path looks
   like config, a script or a served asset, or when only its own file writes its
-  name again, in a comment or an export list. A string there is a real doubt:
-  it may register the name or look it up.
+  name again, in a comment or an export list that keeps the name. A string there
+  is a real doubt: it may register the name or look it up.
 
 How long ago a file was changed does not count, in either direction. The exact numbers are in
 [unreachable files](../architecture/dead-code.md#unreachable-files) and

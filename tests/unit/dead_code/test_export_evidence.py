@@ -15,6 +15,7 @@ import pytest
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
 from repowise.core.analysis.dead_code.risk_factors import (
     DOUBT_CONFIDENCE,
+    RISK_CAP_CONFIDENCE,
     SAFE_CONFIDENCE_THRESHOLD,
     Doubt,
 )
@@ -93,7 +94,7 @@ def test_preprocessed_languages_are_never_deletion_ready(language):
         {"edge_type": "type_use", "imported_names": ["used_one"]},
         kind="struct",
     )
-    assert finding.confidence <= UNPROVEN_EXPORT_CONFIDENCE
+    assert finding.confidence == RISK_CAP_CONFIDENCE
     assert not finding.safe_to_delete
 
 

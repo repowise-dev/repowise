@@ -9,15 +9,15 @@ from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from ....ingestion.languages.registry import REGISTRY
-from ....support_paths import DOC_EXTENSIONS
 from ..constants import (
     _DEAD_CODE_EXEMPT_LANGUAGES,
     _NAMESPACE_IMPORT_LANGUAGES,
     _WEAK_RESOLVER_LANGUAGES,
     _is_fixture_path,
+    is_prose,
 )
 from ..cpp_reachability import is_cpp_source_path
-from ..file_reachability import is_file_reachable
+from ..file_reachability import ReachabilityRescues, is_file_reachable, is_only_exempt
 from ..finding_helpers import _LINES_UNKNOWN, _is_synthetic_node
 from ..mentions import any_casing, searchable_token
 from ..models import DeadCodeFindingData, DeadCodeKind
@@ -40,8 +40,6 @@ _NAMED_DECLARATION_KINDS: frozenset[str] = frozenset({"module"})
 
 #: Languages where the folder is the unit of use, so an unreached one is one unused package.
 _FOLDER_IS_UNIT: frozenset[str] = frozenset({"go"})
-
-_PROSE_SUFFIXES = tuple(DOC_EXTENSIONS | {".markdown", ".asciidoc"})
 
 
 class UnreachableFilePass:
@@ -130,9 +128,7 @@ class UnreachableFilePass:
         # Two are enough: one of them is not the file itself. A common stem has
         # thousands of files and as many writers.
         first = {
-            spelling: list(
-                islice((w for w in writers if not w.lower().endswith(_PROSE_SUFFIXES)), 2)
-            )
+            spelling: list(islice((w for w in writers if not is_prose(w)), 2))
             for spelling, writers in spellers.items()
         }
         found = {
@@ -229,14 +225,19 @@ class UnreachableFilePass:
                 f"Its name '{mention[1]}' is written in {mention[0]}, "
                 "which may use it without an import",
             )
+        elif self.ctx.mentions.source_map and not any_casing(PurePosixPath(path).stem):
+            finding.doubt(Doubt.FILE_NAMED, "Its name could not be searched for")
 
 
-def unreached_folders(findings: Iterable[DeadCodeFindingData], graph: Any) -> dict[str, str]:
+def unreached_folders(
+    findings: Iterable[DeadCodeFindingData], graph: Any, rescues: ReachabilityRescues
+) -> dict[str, str]:
     """``{path: line}`` for each unreachable file in a folder where nothing is reached.
 
     One unreached file among used ones was left behind; a whole unreached folder
-    says as much about what the graph can see. It takes two files of one language,
-    and tests do not count.
+    says as much about what the graph can see. It takes two files of one language.
+    A test does not count as reached, nor does a file that is only never judged
+    (``__init__.py``, a tool config).
     """
     unreached = {f.file_path for f in findings if f.kind is DeadCodeKind.UNREACHABLE_FILE}
     folders: dict[tuple[str, str], list[str]] = defaultdict(list)
@@ -248,7 +249,9 @@ def unreached_folders(findings: Iterable[DeadCodeFindingData], graph: Any) -> di
     for node, data in graph.nodes(data=True) if wanted else ():
         if data.get("node_type") == "symbol" or data.get("is_test") or node in unreached:
             continue
-        wanted.discard((_folder(str(node)), data.get("language") or ""))
+        key = (_folder(str(node)), data.get("language") or "")
+        if key in wanted and not is_only_exempt(str(node), graph, rescues):
+            wanted.discard(key)
     return {
         path: f"No {key[1]} file in its folder is reached, so something may load the folder"
         for key in wanted

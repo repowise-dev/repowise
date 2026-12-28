@@ -746,10 +746,7 @@ In-degree = 0 doesn't always mean dead code. Repowise applies several filters:
 - **Non-code files** (JSON, YAML, Markdown): No import semantics at all.
 - **Framework patterns** (`*Handler`, `*Plugin`, `*Middleware`): Loaded dynamically, not via imports.
 
-After filtering, Repowise scores confidence using git metadata:
-- **No commits in 90 days + older than 180 days**: confidence = 1.0 (almost certainly dead)
-- **No commits in 90 days**: confidence = 0.7 (probably dead)
-- **Recent commits but no importers**: confidence = 0.4 (suspicious but maybe actively used via dynamic loading)
+After filtering, an unreachable file starts at a confidence of 0.6, the most a whole file can have. Anything that speaks against it (its name or path written in another file, a folder where nothing is reached, a mark something may look for, a language we resolve weakly) lowers it to 0.4: it needs a look and leaves the default list. The date of the last commit is shown as a fact and does not move the score.
 
 ---
 

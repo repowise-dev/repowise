@@ -267,18 +267,38 @@ _SLASH_COMMENT_LANGUAGES = frozenset(
 )
 
 
+#: Files that may hold JSX, whose text the masker reads as code: it takes
+#: ``<a>http://{name}</a>`` for a comment.
+_JSX_SUFFIXES = frozenset({".js", ".jsx", ".tsx"})
+_BRACED = re.compile(r"\{.*\}")
+
+
+def _keep_braced(text: str, masked: str) -> str:
+    """*masked* with what each line of *text* holds in braces put back, a comment's too."""
+    parts: list[str] = []
+    at = 0
+    for match in _BRACED.finditer(text):
+        parts += masked[at : match.start()], match.group()
+        at = match.end()
+    return "".join(parts) + masked[at:]
+
+
 def _own_code(path: str, blob: bytes, *, strings: bool = True) -> bytes:
     """*blob*'s code with comments, string bodies (if *strings*) and export lists blanked.
 
-    Lines are kept, so a match still reports its real line number. A language whose
-    comments are not read comes back as it is.
+    Without *strings* it answers "is the name only commented on or exported here", so
+    what may be a use stays: braces that may be JSX, and a name exported under another
+    one, which nobody searched for. Lines are kept, so a match still reports its real
+    line number. A language whose comments are not read comes back as it is.
     """
     suffix = PurePosixPath(path).suffix
     text = blob.decode("utf-8", "replace")
     if can_mask(suffix):
-        text = mask_source(text, suffix, strings=strings)
+        masked = mask_source(text, suffix, strings=strings)
+        jsx = not strings and suffix.lower() in _JSX_SUFFIXES
+        text = _keep_braced(text, masked) if jsx else masked
         for clause in (_PY_ALL_RE,) if suffix.lower() == ".py" else _EXPORT_CLAUSES:
-            text = clause.sub(_blank, text)
+            text = clause.sub(_blank if strings else _blank_unless_renamed, text)
     elif _language(path) in _SLASH_COMMENT_LANGUAGES:
         text = mask_comments_and_strings(
             text, strings=strings, hash_comments=False, **mask_dialect(path)
@@ -308,7 +328,12 @@ def _blank(match: re.Match[str]) -> str:
     return _NOT_NEWLINE.sub(" ", match.group())
 
 
+def _blank_unless_renamed(match: re.Match[str]) -> str:
+    return _RENAMED_OR_NOT_NEWLINE.sub(lambda m: m[1] or " ", match.group())
+
+
 _NOT_NEWLINE = re.compile(r"[^\n]")
+_RENAMED_OR_NOT_NEWLINE = re.compile(r"([\w$]+\s+as\b)|[^\n]")
 
 
 def _is_own_type_sibling(occurrence: str, declaring: str) -> bool:

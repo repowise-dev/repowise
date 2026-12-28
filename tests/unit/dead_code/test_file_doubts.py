@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer
+from repowise.core.analysis.dead_code.c_name_uses import _pasted_affixes
 from repowise.core.analysis.dead_code.decorator_rules import written_marks
 from repowise.core.analysis.dead_code.mentions import Mentions, any_casing
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeReport
@@ -78,6 +79,33 @@ def test_a_used_file_vouches_for_its_folder(tmp_path):
         assert found[path, None].confidence == WEAK_DOUBT_CONFIDENCE
 
 
+@pytest.mark.parametrize(
+    ("suffix", "text", "beside", "language"),
+    [
+        ("py", "def lonely_{}(): ...\n", ("__init__.py",), "python"),
+        ("ts", "export const lonely_{} = 1;\n", ("env.d.ts", "a.config.ts"), "typescript"),
+    ],
+)
+def test_a_file_that_is_only_never_judged_does_not_vouch_for_its_folder(
+    tmp_path, suffix, text, beside, language
+):
+    files = {f"jobs/{name}.{suffix}": text.format(name) for name in ("first", "second")}
+    found = _analyze(tmp_path, {**_APP, **files, **{f"jobs/{name}": "" for name in beside}})
+    rows = [f for (path, _), f in found.items() if path in files]
+    assert len(rows) == 4
+    for row in rows:
+        assert row.confidence == RISK_CAP_CONFIDENCE
+        assert _says(row, f"No {language} file in its folder is reached")
+
+
+@pytest.mark.parametrize("used", ["import jobs\njobs\n", "from jobs import third\nthird\n"])
+def test_a_package_something_imports_vouches_for_its_folder(tmp_path, used):
+    files = {f"jobs/{name}.py": f"def lonely_{name}(): ...\n" for name in ("first", "second")}
+    others = {"jobs/__init__.py": "", "jobs/third.py": "x = 1\n", "app/main.py": used}
+    found = _analyze(tmp_path, {**files, **others})
+    assert not _says(found["jobs/first.py", None], _FOLDER_LINE)
+
+
 def test_a_go_folder_is_one_package(tmp_path):
     found = _analyze(
         tmp_path,
@@ -124,10 +152,42 @@ def test_prose_uses_no_name_but_names_a_path(tmp_path):
     assert _says(path["app/lonely.py", "solitary"], "Its file may be in use. Its path is written")
 
 
+@pytest.mark.parametrize(
+    ("writer", "text", "is_prose"),
+    [
+        ("NOTES.mdown", "The lonely module is old.\n", True),
+        ("docs/a.adoc", "The lonely module is old.\n", True),
+        ("docs/a.mdx", "# Doc\n\n<Lonely/>\n", False),
+    ],
+)
+def test_prose_is_markdown_and_asciidoc_alone(tmp_path, writer, text, is_prose):
+    file = _analyze(tmp_path, {**_LONE, writer: text})["app/lonely.py", None]
+    assert _says(file, f"Its name 'lonely' is written in {writer}") is not is_prose
+    assert file.confidence == (WEAK_DOUBT_CONFIDENCE if is_prose else RISK_CAP_CONFIDENCE)
+
+
+@pytest.mark.parametrize("name", ["ox", "größe", "my tool"])
+def test_a_file_name_the_search_cannot_find_is_in_doubt(tmp_path, name):
+    found = _analyze(tmp_path, {**_APP, f"app/{name}.py": "def solitary(): ...\n"})
+    file = found[f"app/{name}.py", None]
+    assert file.confidence == RISK_CAP_CONFIDENCE
+    assert _says(file, "Its name could not be searched for")
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_file_name_two_files_share_without_its_suffix_names_neither(order):
+    first, second = ["a/user.avatar.ts", "b/user.avatar.js"][::order]
+    writer = {"c.json": b'"x/user.avatar"'}
+    # Also when nobody asks about the second.
+    for asked in ({first}, {first, second}):
+        assert Mentions({first: b"", second: b"", **writer}).namers(asked, loose=True) == {}
+    assert Mentions({first: b"", **writer}).namers({first}, loose=True) == {first: ["c.json"]}
+
+
 def test_every_spelling_of_a_name_is_one():
     spelled = {any_casing(s) for s in ("UserAvatar", "userAvatar", "user_avatar", "user-avatar")}
     assert spelled == {b"useravatar"}
-    assert any_casing("café") == any_casing("ab") == b""
+    assert any_casing("café") == any_casing("ab") == any_casing("my tool") == b""
 
 
 def test_names_paths_and_spellings_share_one_walk(monkeypatch):
@@ -181,6 +241,14 @@ def test_an_astro_file_carries_the_marks_of_its_front_matter():
     assert written_marks("src/Card.astro", "astro", lambda: text) == [(2, "@Register")]
 
 
+def test_a_script_block_or_front_matter_left_open_is_read_once():
+    """Each took minutes when every start was tried again from every place."""
+    open_block = "<script>@Register\n" + "<script>\n" * 60_000
+    assert written_marks("a/Card.vue", "vue", lambda: open_block)[0] == (1, "@Register")
+    open_front = "---" + "\n" * 20_000 + "@Register"
+    assert written_marks("a/Card.astro", "astro", lambda: open_front) == []
+
+
 # -- languages -------------------------------------------------------------------
 
 
@@ -225,6 +293,8 @@ def test_swift_init_deinit_and_typealias_are_never_judged_alone(tmp_path):
     [
         ("public static void Main(string[] args)", True),
         ("static async Task<int> Main()", True),
+        ("static void Main(System.String[] args)", True),
+        ("static int Main(params global::System.String[] args)", True),
         ("public void Main()", False),
         ("static void MainLoop()", False),
         ("static void Main(int count)", False),
@@ -249,6 +319,13 @@ def test_a_name_a_c_macro_builds_is_in_doubt(tmp_path):
     assert _says(found["api.c", "demo_api_print"], "The macro ADD in api.c may build its name")
     assert _says(found["api.c", "CreateErrorLogger"], "The macro LEVEL in api.c")
     assert not _says(found["api.c", "unrelated_call"], "macro")
+
+
+def test_a_long_word_in_a_macro_body_is_read_once():
+    """It took ten seconds when the word was tried again from each of its letters."""
+    body = b"a" * 100_000
+    source = b"#define LONG(x) " + body + b" + x /* ## */\n#define ADD(x) made_by_ ## x\n"
+    assert _pasted_affixes(source) == {(b"made_by_", b""): b"ADD"}
 
 
 def test_a_function_a_file_scope_macro_calls_by_its_prefix_is_in_doubt(tmp_path):
@@ -370,6 +447,21 @@ def test_a_string_in_its_own_file_may_look_the_name_up(tmp_path, rel, text):
         else {"src/main.ts": 'import { run } from "./core";\nconsole.log(run);\n'}
     )
     found = _core(tmp_path, rel, text, user)[rel, "lonely_one"]
+    assert not _says(found, _BESIDE)
+    assert found.confidence == RISK_CAP_CONFIDENCE
+
+
+@pytest.mark.parametrize(
+    ("rel", "text"),
+    [
+        ("src/core.ts", "function lonely_one() {}\nexport { lonely_one as Shown };\n"),
+        ("src/core.tsx", "export const lonely_one = 1;\nconst a = <a>http://{lonely_one}</a>;\n"),
+        ("src/core.jsx", "export const lonely_one = 1;\nconst a = <a>/* {lonely_one} */</a>;\n"),
+    ],
+)
+def test_a_renamed_export_and_a_name_in_jsx_text_stay_in_doubt(tmp_path, rel, text):
+    user = {"src/main.ts": 'import { run } from "./core";\nconsole.log(run);\n'}
+    found = _core(tmp_path, rel, "export const run = 1;\n" + text, user)[rel, "lonely_one"]
     assert not _says(found, _BESIDE)
     assert found.confidence == RISK_CAP_CONFIDENCE
 

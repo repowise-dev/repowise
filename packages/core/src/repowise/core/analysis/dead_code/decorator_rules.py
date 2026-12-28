@@ -115,7 +115,7 @@ def _c_like_code(path: str, text: str) -> str:
 def _script_code(path: str, text: str) -> str:
     """The script blocks alone: a template's ``@click`` and a style's ``@media`` are no marks."""
     if path.endswith(".astro"):
-        text = _FRONTMATTER.sub(r"<script>\1</script>", text)
+        text = _FRONTMATTER.sub(r"\1<script>\2</script>", text)
     return "".join(
         # ``split`` puts what the group caught, the blocks, at the odd places.
         mask_source(part, ".ts", strings=True) if at % 2 else "\n" * part.count("\n")
@@ -124,8 +124,9 @@ def _script_code(path: str, text: str) -> str:
 
 
 #: The script an Astro file opens with, between two ``---`` lines.
-_FRONTMATTER = re.compile(r"\A(?=\s*---)[\s-]*(\n.*?\n)---", re.DOTALL)
-_SCRIPT_BLOCK = re.compile(r"<script\b[^>]*>(.*?)</script\s*>", re.DOTALL | re.IGNORECASE)
+_FRONTMATTER = re.compile(r"\A(\s*+)---[ \t\r]*+(\n.*?\n)---", re.DOTALL)
+#: A block nothing closes runs to the end of the file, as in a browser.
+_SCRIPT_BLOCK = re.compile(r"<script\b[^>]*>(.*?)(?:</script\s*>|\Z)", re.DOTALL | re.IGNORECASE)
 
 
 def _as_written(_path: str, text: str) -> str:

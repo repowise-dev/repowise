@@ -2345,14 +2345,6 @@ def _run_partial_analyses(run: UpdateRun) -> None:
     )
 
 
-def _is_prose(path: str) -> bool:
-    from repowise.core.ingestion.languages.registry import REGISTRY
-
-    suffix = Path(path).suffix.lower()
-    # .mdx imports mark components reachable; .rst is read for symbol names.
-    return suffix != ".mdx" and REGISTRY.from_extension(suffix) in ("markdown", "asciidoc")
-
-
 def _prose_paths_moved(run: UpdateRun) -> bool:
     """Whether the changed prose names other files by path than it did at the last index."""
     from repowise.core.analysis.change_health.sources import read_blobs
@@ -2387,11 +2379,13 @@ def _dead_code_unchanged(run: UpdateRun) -> bool:
     re-score, and no page render in this run consumes the report. (The knowledge
     graph takes the report but does not read it.)
     """
+    from repowise.core.analysis.dead_code.constants import is_prose
+
     config = run.config
     if rework_pending(run) or config.changed:
         return False
     changed = [path for fd in run.file_diffs for path in (fd.path, fd.old_path) if path]
-    if not all(map(_is_prose, changed)):
+    if not all(map(is_prose, changed)):
         return False
     # A page can show a C# method being called, or embed its file.
     if changed and any(path.endswith(".cs") for path in run.source_map):
@@ -2403,7 +2397,7 @@ def _dead_code_unchanged(run: UpdateRun) -> bool:
     if run.index_only and resolve_docs_mode(run.state) != "deterministic":
         return True
     rendered = run.affected.regenerate if run.affected is not None else []
-    return all(map(_is_prose, rendered)) and not run.stale_deterministic_ids
+    return all(map(is_prose, rendered)) and not run.stale_deterministic_ids
 
 
 def _kg_shape_unchanged(run: UpdateRun, prior_fingerprint: str | None) -> bool:

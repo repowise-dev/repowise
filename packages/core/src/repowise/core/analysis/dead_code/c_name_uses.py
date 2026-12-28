@@ -70,7 +70,8 @@ _ENUMERATOR = re.compile(r"^\s*([A-Za-z_]\w*)\s*(?:=|$)")
 _DEFINE = re.compile(
     rb"^[ \t]*#[ \t]*define[ \t]+(\w+)(?:\(([^)]*)\))?((?:\\\r?\n|[^\n])*)", re.MULTILINE
 )
-_PASTED = re.compile(rb"\w+(?:(?:\s|\\)*##(?:\s|\\)*\w+)+")
+#: A run starts at a word's first letter only: a long word is read once, not from each letter.
+_PASTED = re.compile(rb"(?<!\w)\w++(?:[\s\\]*+##[\s\\]*+\w++)+")
 _WORD = re.compile(rb"\w+")
 #: A macro invoked at the start of a line, up to its first nested parenthesis.
 _FILE_SCOPE_MACRO = re.compile(rb"^([A-Z][A-Z0-9_]{2,})[ \t]*\(([^()]*)", re.MULTILINE)
