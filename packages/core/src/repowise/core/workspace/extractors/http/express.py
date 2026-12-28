@@ -73,9 +73,9 @@ if TYPE_CHECKING:
 
 # app.use('/prefix', router): a router mounted in this file or imported into it.
 # The router is a name, a member (`users.router`), a Koa-style `x.routes()` or
-# an inline `require('./x')`.
+# an inline `require('./x')`. Hono mounts with `app.route('/prefix', router)`.
 _APP_USE_RE = re.compile(
-    r"""\.use\s*\(\s*['"]([^'"]+)['"]\s*,\s*"""
+    r"""\.(?:use|route)\s*\(\s*['"]([^'"]+)['"]\s*,\s*"""
     r"""(require\s*\(\s*['"][^'"]+['"]\s*\)|[\w$.]+?)"""
     r"""(?:\.routes\s*\(\s*\)|(?![\w$.]|\s*\())"""
 )
