@@ -63,7 +63,8 @@ _JEST_OUTPUT_RE = re.compile(
 _JEST_PASS_SUITE_RE = re.compile(r"^\s*(PASS|√|✓)\s")
 # With its count, so "Test timed out" in an error message is not a summary.
 _JEST_SUMMARY_RE = re.compile(
-    r"^\s*(?:(?:Test Suites|Tests|Test Files|Snapshots|Time|Duration)(?::\s*|\s{2,})(?:\d|no tests)|Ran all\b|Jest: )"
+    r"^\s*(?:(?:Test Suites|Tests|Test Files|Snapshots|Time|Duration)(?::\s*|\s{2,})(?:\d|no tests)|Ran all\b"
+    r"|Jest: .*(?:threshold|Coverage data)\b)"
 )
 # The first line of one failure: jest's bullet, vitest's rule or FAIL line.
 _JEST_FAILURE_START_RE = re.compile(r"^\s*(?:●|⎯|FAIL\s)")
