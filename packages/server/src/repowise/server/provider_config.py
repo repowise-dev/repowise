@@ -130,15 +130,6 @@ def _load_config() -> dict[str, Any]:
     return json.loads(json.dumps(dict(read_global_config())))
 
 
-def _redact_key(text: str) -> str:
-    """Redact API key material from *text* for logging/error responses."""
-    import re
-
-    # Matches common key prefixes: sk-..., sk-ant-..., sk-proj-..., etc.
-    # Keep first 3 chars to indicate presence, redact rest.
-    return re.sub(r"(sk-[A-Za-z0-9\-_]{4,})", "sk-***", text)
-
-
 # ---------------------------------------------------------------------------
 # Resolution
 # ---------------------------------------------------------------------------
