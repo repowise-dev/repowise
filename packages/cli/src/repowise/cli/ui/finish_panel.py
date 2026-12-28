@@ -219,7 +219,7 @@ def _dead_value(s: StoodOut) -> str:
     else:
         value = "no unreachable files"
     if n := s.dead_need_a_look:
-        value += f", {n:,} more {'needs' if n == 1 else 'need'} a look"
+        value += f", {n:,} more {'file needs' if n == 1 else 'files need'} a look"
     if s.dead_safe:
         value += f", {_n(s.dead_safe, 'finding')} safe to delete"
     return value

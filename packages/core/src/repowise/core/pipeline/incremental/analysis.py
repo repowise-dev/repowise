@@ -342,11 +342,6 @@ def run_partial_analysis(
                 f"{len(dead_code_report.authoritative_paths)} re-indexed files; "
                 "the rest keep their previous verdict[/yellow]"
             )
-        if dead_code_report.total_findings:
-            log(
-                f"Dead code findings: [yellow]{dead_code_report.total_findings}[/yellow]"
-                " repo-wide, every kind"
-            )
     except Exception as exc:
         log(f"[yellow]Dead code analysis skipped: {exc}[/yellow]")
     finally:

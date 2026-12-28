@@ -116,6 +116,15 @@ export function nothingJudged(summary: DeadCodeSummary): boolean {
   );
 }
 
+/**
+ * The count a tab shows beside "Dead code". None when no pass judged the code or
+ * nothing is listed while findings need a look: a 0 would read as an all-clear.
+ */
+export function deadCodeBadge(summary: DeadCodeSummary): number | undefined {
+  if (nothingJudged(summary)) return undefined;
+  return summary.total_findings || (summary.need_a_look ? undefined : 0);
+}
+
 export interface DeadCodeLedeProps {
   summary: DeadCodeSummary;
   /** Rendered under the prose. The tab's one action. */

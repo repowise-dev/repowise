@@ -515,6 +515,13 @@ export function DeadCodeView({
             />
           ) : tableLoading && tableFindings.length === 0 ? (
             <Skeleton className="h-40 w-full rounded-lg" />
+          ) : noneListed ? (
+            // Findings are stored, so an empty list is no all-clear.
+            <EmptyState
+              title={fetched.length > 0 ? "Every listed finding is resolved or set aside" : lede.noneListed}
+              description={`${lede.needALook(needALook)}${lede.separator}${lede.needALookHint}`}
+              action={{ label: lede.showNeedALook, onClick: () => setWithNeedALook(true) }}
+            />
           ) : statusFilter === "open" && openCount === 0 && fetched.length > 0 && !truncated ? (
             // Every row in the payload was actioned on this page. The section
             // stays mounted so Undo can put a row straight back.
@@ -522,13 +529,6 @@ export function DeadCodeView({
               tone="positive"
               title="Every finding is resolved or set aside"
               description="Switch the status above to review or reopen one."
-            />
-          ) : noneListed ? (
-            // Findings are stored, so an empty list is no all-clear.
-            <EmptyState
-              title={lede.noneListed}
-              description={`${lede.needALook(needALook)}${lede.separator}${lede.needALookHint}`}
-              action={{ label: lede.showNeedALook, onClick: () => setWithNeedALook(true) }}
             />
           ) : (
             <>
@@ -555,7 +555,7 @@ export function DeadCodeView({
               />
             </>
           )}
-          {statusFilter === "open" && needALook > 0 && !noneListed && !tableError && (
+          {statusFilter === "open" && needALook > 0 && openCount > 0 && !tableError && (
             <NeedALookLine
               count={needALook}
               shown={withNeedALook}

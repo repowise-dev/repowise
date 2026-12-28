@@ -534,6 +534,25 @@ describe("DeadCodeView findings that need a look", () => {
     expect((await screen.findAllByText("calledByName")).length).toBeGreaterThan(0);
   });
 
+  it("keeps the way to them after every listed finding is resolved", async () => {
+    const adapter = makeAdapter({
+      getSummary: vi.fn(async () => ({ ...SUMMARY, need_a_look: 1 })),
+      listFindings: fetches([FINDINGS[0]!]),
+      patchFinding: vi.fn(async (_id, patch) => ({ ...FINDINGS[0]!, status: patch.status })),
+    });
+    renderView(<DeadCodeView adapter={adapter} />);
+
+    fireEvent.click(await findRowButton(`Resolve ${FINDINGS[0]!.file_path}`));
+    fireEvent.click(await screen.findByRole("button", { name: "Resolve" }));
+
+    expect(
+      await screen.findByText("Every listed finding is resolved or set aside"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/^1 more needs a look\. /)).toBeVisible();
+    fireEvent.click(await screen.findByRole("button", { name: "Show them" }));
+    expect((await screen.findAllByText("calledByName")).length).toBeGreaterThan(0);
+  });
+
   it("does not put a reopened doubtful finding on the default list", async () => {
     const adapter = makeAdapter({
       getSummary: vi.fn(async () => ({ ...SUMMARY, need_a_look: 1 })),

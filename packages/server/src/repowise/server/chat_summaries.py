@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from repowise.core.analysis.dead_code.serving import need_a_look_text, not_judged_text
+from repowise.core.analysis.dead_code.serving import left_out, need_a_look_text, not_judged_text
 
 
 def _overview_summary(result: dict[str, Any]) -> str:
@@ -89,7 +89,7 @@ def _dead_code_summary(result: dict[str, Any]) -> str:
     total = summary.get("total_findings", 0)
     lines = summary.get("deletable_lines", 0)
     line = f"{total} findings ({high_count} high-confidence), {lines} deletable lines"
-    if more := need_a_look_text(summary.get("need_a_look", 0), "ask for the low tier"):
+    if more := need_a_look_text(left_out(summary), "ask for the low tier"):
         line += f"; {more}"
     if not_judged := not_judged_text(summary.get("not_judged") or {}, units=False):
         line += f"; not judged for {not_judged}"

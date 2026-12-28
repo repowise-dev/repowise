@@ -189,8 +189,8 @@ class TestCompletionPanels:
         graph = SimpleNamespace(number_of_nodes=lambda: 10, number_of_edges=lambda: 20)
         dcr = SimpleNamespace(
             findings=[
-                SimpleNamespace(kind=SimpleNamespace(value="unreachable_file")),
-                SimpleNamespace(kind=SimpleNamespace(value="unused_export")),
+                SimpleNamespace(kind="unreachable_file", file_path="a.py", confidence=0.9),
+                SimpleNamespace(kind="unused_export", file_path="b.py", confidence=0.9),
             ]
         )
         reporting.show_index_only_completion(
@@ -297,10 +297,10 @@ class TestDeadCodeCountsAreScopedToTheUpdate:
         )
 
     def test_only_the_changed_files_are_counted(self):
-        assert reporting._dead_code_counts(self._report(), ["changed.py"]) == (1, 1)
+        assert reporting._dead_code_counts(self._report(), ["changed.py"]) == (1, 1, 1)
 
     def test_no_scope_still_counts_everything(self):
-        assert reporting._dead_code_counts(self._report(), None) == (2, 2)
+        assert reporting._dead_code_counts(self._report(), None) == (2, 2, 1)
 
     def test_docs_and_examples_stay_out_of_the_unreachable_count(self):
         from types import SimpleNamespace
@@ -315,20 +315,22 @@ class TestDeadCodeCountsAreScopedToTheUpdate:
                 for path in ("examples/demo/run.py", "src/old.py")
             ]
         )
-        assert reporting._dead_code_counts(report, None) == (1, 0)
+        assert reporting._dead_code_counts(report, None) == (1, 0, 0)
 
     def test_a_missing_report_counts_as_nothing(self):
-        assert reporting._dead_code_counts(None, ["changed.py"]) == (0, 0)
+        assert reporting._dead_code_counts(None, ["changed.py"]) == (0, 0, 0)
 
-    def test_the_panel_line_names_its_scope_beside_the_repo_wide_total(self):
-        # The run log prints the repo-wide total; the scoped line must not contradict it.
+    def test_the_panel_line_names_its_scope_and_what_needs_a_look(self):
+        # No repo-wide total: the report holds resolved findings too.
         assert reporting._dead_code_line(self._report(), ["changed.py"]) == (
-            "1 unreachable · 1 unused exports in changed files · 5 findings repo-wide"
+            "1 unreachable · 1 unused exports · 1 more needs a look, in changed files"
         )
         assert reporting._dead_code_line(self._report(), ["other.py"]) == (
-            "0 unreachable · 0 unused exports in changed files · 5 findings repo-wide"
+            "0 unreachable · 0 unused exports, in changed files"
         )
         assert reporting._dead_code_line(None, ["changed.py"]) == (
-            "0 unreachable · 0 unused exports in changed files"
+            "0 unreachable · 0 unused exports, in changed files"
         )
-        assert reporting._dead_code_line(self._report(), None) == "2 unreachable · 2 unused exports"
+        assert reporting._dead_code_line(self._report(), None) == (
+            "2 unreachable · 2 unused exports · 1 more needs a look"
+        )

@@ -455,3 +455,16 @@ async def test_what_needs_a_look_is_counted_and_listed_on_request(setup_mcp, ses
         shown = await get_dead_code(**asked)
         assert shown["tiers"]["low"]["count"] == 3, asked
         assert "more need a look" not in shown["headline"]
+
+
+async def test_a_call_for_everything_is_not_told_to_ask_for_it(setup_mcp, session):
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import DeadCodeFinding
+    from repowise.server.mcp_server import get_dead_code
+
+    await session.execute(update(DeadCodeFinding).values(confidence=0.4))
+    await session.commit()
+    for asked in ({"min_confidence": 0.4}, {"tier": "low"}):
+        result = await get_dead_code(directory="tests", **asked)
+        assert "need a look" not in result["impact"]["recommendation"], asked

@@ -30,6 +30,8 @@ from repowise.core.analysis.dead_code.risk_factors import (
 )
 from repowise.core.analysis.dead_code.symbol_rules import _SFC_LANGUAGES, _non_importable_kinds
 from repowise.core.analysis.finding_registry import (
+    excluded_types,
+    is_served,
     language_label,
     split_gated,
     verification_label,
@@ -268,6 +270,13 @@ def merge_summary_counts(parts: list[dict[str, Any]]) -> dict[str, Any]:
         for kind, count in part["by_kind"].items():
             merged["by_kind"][kind] = merged["by_kind"].get(kind, 0) + count
     return merged
+
+
+def left_out(summary: Mapping[str, Any]) -> int:
+    """``need_a_look`` of a :func:`build_summary` block, 0 when the call already
+    asked for everything stored: there is no more to point at."""
+    floor = (summary.get("filters") or {}).get("min_confidence", LIST_FLOOR)
+    return 0 if floor <= EVERYTHING_STORED else summary.get("need_a_look", 0)
 
 
 def safe_only_note(total: int, safe: int) -> str | None:
@@ -583,6 +592,16 @@ def headline_unreachable(
         if field(f, "kind") == "unreachable_file"
         and finding_origin(f, origins) == PRODUCTION_ORIGIN
     )
+
+
+def headline_counts(findings: Iterable[Any], origins: Mapping[str, str | None]) -> dict[str, Any]:
+    """:func:`summary_counts` over findings an analysis holds in memory: the
+    served ones in production code, as the stored summary counts them."""
+    excluded = excluded_types()
+    served = [
+        f for f in findings if is_served("dead_code", field(f, "kind"), field(f, "file_path"), excluded)
+    ]
+    return summary_counts(split_production(served, origins)[0])
 
 
 def dead_code_finding_id(f: Any, repository: str) -> str:

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.dead_code.risk_factors import LIST_FLOOR
 from repowise.core.analysis.dead_code.serving import (
+    EVERYTHING_STORED,
     TIER_FLOORS,
     FindingFilters,
     ServedFinding,
@@ -56,11 +57,14 @@ async def list_dead_code(
     repo_id: str,
     request: Request,
     kind: str | None = Query(None, description="Filter by finding kind"),
-    min_confidence: float = Query(
-        LIST_FLOOR,
+    min_confidence: float | None = Query(
+        None,
         ge=0.0,
         le=1.0,
-        description="The default is the list; 0.4 adds the findings that need a look.",
+        description=(
+            f"Open findings start at {LIST_FLOOR}, the list; {EVERYTHING_STORED} adds those that "
+            "need a look. Another status returns every finding with it."
+        ),
     ),
     tier: Literal["high", "medium", "low"] | None = Query(
         None, description="One tier only; low is the findings that need a look."
@@ -82,6 +86,8 @@ async def list_dead_code(
     )
     if tier == "low":
         min_confidence = TIER_FLOORS["low"]
+    elif min_confidence is None:
+        min_confidence = LIST_FLOOR if status == "open" else EVERYTHING_STORED
     filters = FindingFilters(
         kind=None, safe_only=safe_only, min_confidence=min_confidence, directory=None, owner=None
     )

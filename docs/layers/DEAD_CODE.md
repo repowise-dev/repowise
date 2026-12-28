@@ -147,7 +147,8 @@ never as zero findings.
 ### Empty results
 
 An empty list means no finding was sure enough to list, not that the
-repository has no dead code. Every surface says how many more need a look. An index whose dead-code pass failed also reads as empty.
+repository has no dead code. The CLI, the dashboard, the reports and `get_dead_code`
+say how many more need a look. An index whose dead-code pass failed also reads as empty.
 Pass `--min-confidence 0.0` to compute live.
 
 ### False positives and dynamic code

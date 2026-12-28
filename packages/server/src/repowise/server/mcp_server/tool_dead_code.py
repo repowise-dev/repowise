@@ -22,6 +22,7 @@ from repowise.core.analysis.dead_code.serving import (
     dead_code_finding_id,
     excluded_kinds,
     judged_split,
+    left_out,
     merge_summary_counts,
     need_a_look_text,
     not_judged_text,
@@ -127,7 +128,7 @@ async def _get_dead_code_all_repos(
         "workspace": True,
         "summary": summary,
         "tiers": tiers,
-        "impact": compute_impact(tiers, summary.get("need_a_look", 0)),
+        "impact": compute_impact(tiers, left_out(summary)),
     }
     apply_limit_note(result_ws)
     result_ws["_meta"] = _build_meta()
@@ -335,7 +336,7 @@ async def get_dead_code(
         result["by_directory"] = rollup_by_directory(serialized)
     elif group_by == "owner":
         result["by_owner"] = rollup_by_owner(serialized)
-    result["impact"] = compute_impact(tiers, counts["need_a_look"])
+    result["impact"] = compute_impact(tiers, left_out(summary))
 
     _maybe_limit_note(result)
 
@@ -464,12 +465,7 @@ def _headline(
         line += f", {held} withheld ({', '.join(sorted(withheld))}; see summary.withheld_types)"
     if outside := sum((summary.get("outside_production") or {}).values()):
         line += f", {outside} outside production code (see summary.outside_production)"
-    filters = summary.get("filters") or {}
-    if filters.get("min_confidence", LIST_FLOOR) > EVERYTHING_STORED and (
-        more := need_a_look_text(
-            summary.get("need_a_look", 0), f"min_confidence={EVERYTHING_STORED}"
-        )
-    ):
+    if more := need_a_look_text(left_out(summary), f"min_confidence={EVERYTHING_STORED}"):
         line += f"; {more}"
     if not_judged := not_judged_text(summary.get("not_judged") or {}, units=False):
         line += f"; not judged for {not_judged}"
