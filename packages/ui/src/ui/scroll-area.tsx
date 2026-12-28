@@ -19,9 +19,14 @@ const ScrollArea = React.forwardRef<
     className={cn("relative overflow-hidden", className)}
     {...props}
   >
+    {/* Radix wraps the content in an inline `display: table` div that grows
+        to its widest child, so `truncate` inside never applied and a long
+        line widened the whole area past its container (clipped, with no
+        ellipsis). As a block it holds the viewport's width. Only the vertical
+        scrollbar is rendered, so nothing relied on the horizontal growth. */}
     <ScrollAreaPrimitive.Viewport
       ref={viewportRef}
-      className={cn("h-full w-full rounded-[inherit]", viewportClassName)}
+      className={cn("h-full w-full rounded-[inherit] [&>div]:block!", viewportClassName)}
     >
       {children}
     </ScrollAreaPrimitive.Viewport>

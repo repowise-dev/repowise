@@ -34,6 +34,7 @@ from repowise.core.analysis.health.rows import detail_map, field, json_field
 from repowise.core.analysis.health.worth import LOW_PRIORITY_LABEL, STATIC_COSTS
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
+from .actionability import to_investigate
 from .opportunities import PERFORMANCE_MODEL_VERSION
 from .opportunity_rank import NON_LEADING_MARKERS, evidence_state
 
@@ -236,6 +237,27 @@ SCOPES: dict[str, dict[str, Any]] = {
     "production": {"actionability": ANY, "proof": ANY, "role": "all"},
     "all": {"context": "all", "actionability": ANY, "proof": ANY, "role": "all"},
 }
+
+
+_MISSING = object()
+
+
+def scope_groups(rows: Iterable[Any]) -> list[tuple[Any, ...]]:
+    """``(*SCOPED_GROUP_FIELDS, count)`` over opportunity rows held in memory:
+    the grouped aggregate ``performance_facet_counts(scoped=True)`` reads off
+    the stored table, for :func:`scope_counts` and :func:`fold_scoped_facets`.
+
+    Each row is read by field name and must carry every one of
+    :data:`SCOPED_GROUP_FIELDS`; a missing field raises ``KeyError`` rather
+    than counting as ``None``.
+    """
+    counts: dict[tuple[Any, ...], int] = {}
+    for row in rows:
+        key = tuple(field(row, name, _MISSING) for name in SCOPED_GROUP_FIELDS)
+        if _MISSING in key:
+            raise KeyError(SCOPED_GROUP_FIELDS[key.index(_MISSING)])
+        counts[key] = counts.get(key, 0) + 1
+    return [(*key, count) for key, count in counts.items()]
 
 
 def scope_counts(groups: Iterable[Sequence[Any]], *, judged: bool = True) -> dict[str, int]:
@@ -569,10 +591,11 @@ class PlanLink:
 
 def plan_link(row: Any, plan: Any | None, public_id: str | None = None) -> PlanLink:
     """The link for one opportunity row, given its stored plan row (if any)."""
-    if plan is None:
-        # The materialized state already distinguishes "no safe plan" from
-        # "a strategy exists but this index has no plan row".
-        state = field(row, "plan_state")
+    # The materialized state already distinguishes "no safe plan" from "a
+    # strategy exists but this index has no plan row", and it outranks the row:
+    # a plan someone decided stays stored after the analysis stops building it.
+    state = field(row, "plan_state")
+    if plan is None or state != "available":
         return PlanLink(state if state != "available" else "not_persisted")
     return PlanLink("available", row_id=str(field(plan, "id")), public_id=public_id)
 
@@ -685,6 +708,9 @@ def serialize(
         # Why it can wait; the stored rank already orders by loop size.
         "lower_priority": LOW_PRIORITY_LABEL.get(perf_low_priority(row) or ""),
     }
+    if to_investigate(payload["biomarker_type"], payload["actionability_state"], details):
+        # Only on such a row, so every other row reads as before.
+        payload["investigate"] = True
     if workloads is not None and (
         mark := evidence_mark(details.get("facets") or {}, workloads)
     ):
@@ -701,7 +727,9 @@ def _decision_fields(row: Any, details: dict[str, Any]) -> dict[str, Any]:
     fix_strategy = field(row, "fix_strategy")
     plan = details.get("plan") or {}
     return {
-        "gain_text": gain_text(row, details.get("facets") or {}),
+        "gain_text": ALREADY_BATCHED
+        if details.get("actionability_reason") == "loop_already_chunked"
+        else gain_text(row, details.get("facets") or {}),
         "fix": None
         if fix_strategy is None
         else {
@@ -737,6 +765,10 @@ def _detail_fields(row: Any, details: dict[str, Any]) -> dict[str, Any]:
         "siblings": details.get("siblings", []),
         **plan_brief(details.get("plan")),
     }
+
+
+#: The gain of a loop that already walks its rows in batches.
+ALREADY_BATCHED = "none: the loop already makes one call per batch"
 
 
 def gain_text(row: Any, facets: dict[str, Any]) -> str:
@@ -909,6 +941,7 @@ __all__ = [
     "rescope_summary",
     "row_sort_key",
     "scope_counts",
+    "scope_groups",
     "serialize",
     "served_position",
     "sort_keys",

@@ -50,6 +50,8 @@ CONTRACTS: dict[str, str] = {
     "index-persistence": "repowise.core.pipeline.index_persistence:IndexPersistence",
     "issue-source": "repowise.core.issues.sources:IssueSource",
     "profile-format": "repowise.core.evidence.profile_formats:ProfileFormat",
+    "remediation-renderer": "repowise.core.report.remediation.seams:RemediationRenderer",
+    "remediation-sizer": "repowise.core.report.remediation.seams:Sizer",
     "report-renderer": "repowise.core.report.render:Renderer",
     "report-section": "repowise.core.report.model:Section",
     "suspect-signal": "repowise.core.suspects.rank:SuspectSignal",
@@ -77,9 +79,8 @@ class SeamCheck:
     plugin: str
     kind: str
     name: str
-    #: ``pass``, ``fail``, or ``skipped``: a registry kind (``cli-command``,
-    #: ``mcp-tool`` and the rest validate when they register) or a seam a plugin
-    #: defines itself.
+    #: ``pass``, ``fail``, or ``skipped``: a registry kind (``cli-command`` and
+    #: the rest validate when they register) or a seam a plugin defines itself.
     status: str
     failures: list[ContractFailure] = field(default_factory=list)
 
@@ -164,16 +165,20 @@ def check_record(record: Any) -> list[SeamCheck]:
         failure = ContractFailure("load", record.name, "the plugin loads", record.error or "")
         return [SeamCheck(record.name, "load", record.name, "fail", [failure])]
     registries = seams()
-    checks = []
-    for entry in record.seams:
-        kind, _, name = entry.partition(":")
+    return [_check_entry(record.name, entry, registries) for entry in record.seams]
+
+
+def _check_entry(plugin: str, entry: str, registries: dict[str, Any]) -> SeamCheck:
+    """The check for one ``kind:name`` a plugin registered."""
+    kind, _, name = entry.partition(":")
+    if kind == "mcp-tool":
+        failures = _check_mcp_tool(name)
+    else:
         registry = registries.get(kind)
         if registry is None or kind not in CONTRACTS:  # a registry kind, or a plugin's own seam
-            checks.append(SeamCheck(record.name, kind, name, "skipped"))
-            continue
+            return SeamCheck(plugin, kind, name, "skipped")
         failures = check_implementation(kind, registry._impls.get(name), name)
-        checks.append(SeamCheck(record.name, kind, name, "fail" if failures else "pass", failures))
-    return checks
+    return SeamCheck(plugin, kind, name, "fail" if failures else "pass", failures)
 
 
 def assert_plugin_passes(target: str) -> list[SeamCheck]:
@@ -320,6 +325,55 @@ def _no_extra(impl: Any) -> list[tuple[str, str]]:
     return []
 
 
+def _check_mcp_tool(name: str) -> list[ContractFailure]:
+    """The rules registration leaves to the server: it awaits the tool and
+    shows its docstring to the agent as the description."""
+    from repowise.core.registry import mcp_tool_registry
+
+    found = [e.fn for e in mcp_tool_registry.entries() if e.name == name]
+    if not found:
+        return []
+    fn, problems = found[-1], []
+    if any(other is not fn for other in found):
+        # The server keeps the first tool registered under a name.
+        problems.append(
+            (
+                f"another tool is already named {name}, so the server never serves this one",
+                "give the function a name of its own",
+            )
+        )
+    if not inspect.iscoroutinefunction(fn):
+        problems.append(
+            (f"{name} is not async", f"make `{name}` an `async def`: the MCP server awaits it")
+        )
+    if not inspect.getdoc(fn):
+        problems.append(
+            (
+                f"{name} has no docstring",
+                "add one: it is the description an agent reads to decide when to call the tool",
+            )
+        )
+    return [ContractFailure("mcp-tool", name, rule, fix) for rule, fix in problems]
+
+
+def _report_section(impl: Any) -> list[tuple[str, str]]:
+    collect = getattr(impl, "collect", None)
+    if not callable(collect):
+        return []  # the type check above already names it
+    call = collect if inspect.isroutine(collect) else type(collect).__call__
+    if not inspect.iscoroutinefunction(call):
+        return [("collect is not async", "make `collect` an `async def`: the report awaits it")]
+    one = inspect.Parameter("ctx", inspect.Parameter.POSITIONAL_ONLY)
+    if not _accepts(collect, [one]):
+        return [
+            (
+                "collect does not take the report context",
+                "give it the signature `async def collect(ctx)`",
+            )
+        ]
+    return []
+
+
 def _document_extractor(impl: Any) -> list[tuple[str, str]]:
     from repowise.core.ingestion.document_extractors import _validate_document_extractor
 
@@ -355,6 +409,7 @@ def _evidence_source(impl: Any) -> list[tuple[str, str]]:
 _EXTRA_CHECKS = {
     "document-extractors": _document_extractor,
     "evidence-source": _evidence_source,
+    "report-section": _report_section,
 }
 
 

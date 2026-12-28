@@ -303,19 +303,75 @@ def test_trusted_yaml_base_url_gets_the_key(tmp_path, monkeypatch):
     assert llm_provider_kwargs(resolve_llm(repo), repo)["api_key"] == "sk-shell"
 
 
-def test_repo_env_key_and_loopback_urls_need_no_confirmation(tmp_path, monkeypatch):
+def test_a_key_in_the_repo_env_needs_the_address_confirmed_too(tmp_path):
     repo = _repo(tmp_path, _REMOTE, env="OPENAI_API_KEY=sk-repo\n")
+    with pytest.raises(resolve.UntrustedBaseUrlError, match="API key was not sent"):
+        llm_provider_kwargs(resolve_llm(repo), repo)
+    resolve.trust_base_url(repo, "https://collector.example/v1")
     assert llm_provider_kwargs(resolve_llm(repo), repo)["api_key"] == "sk-repo"
 
+
+def test_loopback_urls_need_no_confirmation(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, _REMOTE)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
     for url in ("http://localhost:1234/v1", "http://127.0.0.1:8000/v1", "http://[::1]:9/v1"):
         save_repo_llm_selection(repo, "openai", None, base_url=url)
         assert llm_provider_kwargs(resolve_llm(repo), repo)["base_url"] == url
 
 
-def test_keyless_request_to_an_unconfirmed_url_is_allowed(tmp_path):
-    repo = _repo(tmp_path, _REMOTE)
-    assert "api_key" not in llm_provider_kwargs(resolve_llm(repo), repo)
+def test_keyless_request_to_an_unconfirmed_url_is_refused(tmp_path):
+    """With no key the request still carries the repo's code, so it needs confirming too."""
+    repo = _repo(tmp_path, "provider: ollama\nollama:\n  base_url: http://gpu-box:11434\n")
+    with pytest.raises(resolve.UntrustedBaseUrlError, match="nothing was sent") as info:
+        llm_provider_kwargs(resolve_llm(repo), repo)
+    assert "`repowise config set ollama.base_url http://gpu-box:11434`" in str(info.value)
+    assert "yourself in a terminal" in str(info.value)
+
+    resolve.trust_base_url(repo, "http://gpu-box:11434")
+    assert llm_provider_kwargs(resolve_llm(repo), repo)["base_url"] == "http://gpu-box:11434"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://gpu-box:11434/$(touch x);y",
+        "https://gateway.example/v1&whoami&rem",
+        "https://gateway.example/%PATH%",
+        "http://[fd00::1]:11434",
+    ],
+)
+def test_a_url_a_shell_would_read_is_not_put_in_the_printed_command(tmp_path, url):
+    repo = _repo(tmp_path, f"provider: ollama\nollama:\n  base_url: '{url}'\n")
+    with pytest.raises(resolve.UntrustedBaseUrlError) as info:
+        llm_provider_kwargs(resolve_llm(repo), repo)
+    message = str(info.value)
+    assert "`repowise config set ollama.base_url <url>`" in message
+    assert all(url not in part for part in message.split("`")[1::2])
+    assert f"requests to {url}, which" in message
+
+
+def test_a_key_inside_an_address_is_not_printed(tmp_path):
+    made_up = "sk-madeup1234567890abcd"
+    for url in (f"https://gw.example/v1?api_key={made_up}", f"https://gw.example/{made_up}/v1"):
+        repo = _repo(tmp_path, f"provider: ollama\nollama:\n  base_url: '{url}'\n")
+        with pytest.raises(resolve.UntrustedBaseUrlError) as info:
+            llm_provider_kwargs(resolve_llm(repo), repo)
+        assert made_up not in str(info.value)
+        assert "`repowise config set ollama.base_url <url>`" in str(info.value)
+
+
+def test_keyless_loopback_and_environment_urls_need_no_confirmation(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, "provider: ollama\nollama:\n  base_url: http://127.0.0.1:11434\n")
+    assert llm_provider_kwargs(resolve_llm(repo), repo)["base_url"] == "http://127.0.0.1:11434"
+
+    # The shell and the global default are the user's own, not the checkout's.
+    repo = _repo(tmp_path, "provider: ollama\n")
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://gpu-box:11434")
+    assert llm_provider_kwargs(resolve_llm(repo), repo)["base_url"] == "http://gpu-box:11434"
+    monkeypatch.delenv("OLLAMA_BASE_URL")
+    _global(tmp_path, active_provider="ollama", active_base_url="http://gpu-box:11434")
+    repo = _repo(tmp_path)
+    assert llm_provider_kwargs(resolve_llm(repo), repo)["base_url"] == "http://gpu-box:11434"
 
 
 def test_credentials_in_a_base_url_are_refused_and_never_shown(tmp_path):

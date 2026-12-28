@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
+from repowise.core.ingestion.declared_versions import DeclaredVersion
 from repowise.core.ingestion.languages.registry import REGISTRY
 
 # Languages that are no code: config, markup, data and ``unknown``. Every
@@ -12,11 +13,36 @@ from repowise.core.ingestion.languages.registry import REGISTRY
 _NON_CODE_LANGUAGES = REGISTRY.config_languages()
 
 
-def _language_of(path: str) -> str:
+def path_language(path: str) -> str:
     """The registry's language tag for *path*, by special file name, else by extension."""
     name = path.rpartition("/")[2]
     ext = name[name.rfind(".") :].lower() if "." in name else ""
     return REGISTRY.from_filename(name) or REGISTRY.from_extension(ext)
+
+
+@dataclass(frozen=True)
+class UnitFacts:
+    """The runtime and framework versions a unit's build files declare, each with its file and line.
+
+    ``runtimes`` holds one entry per runtime the unit targets: one Java
+    level, one ``requires-python``, one ``engines.node``, or one per .NET
+    target framework (``net48;net8.0`` gives a ``dotnet-framework`` and a
+    ``dotnet`` entry). ``frameworks`` holds ``spring-boot`` and
+    ``spring-framework``. ``sdk`` is the ``global.json`` SDK pin above a
+    .NET project, and ``project_style`` is ``sdk`` or ``legacy`` for one.
+    Every value is as declared; nothing is inferred from a default.
+    """
+
+    runtimes: tuple[DeclaredVersion, ...] = ()
+    frameworks: tuple[DeclaredVersion, ...] = ()
+    sdk: DeclaredVersion | None = None
+    project_style: str = ""
+
+    def __bool__(self) -> bool:
+        return bool(self.runtimes or self.frameworks or self.sdk or self.project_style)
+
+
+NO_FACTS = UnitFacts()
 
 
 @dataclass(frozen=True)
@@ -26,14 +52,15 @@ class BuildUnit:
     ``id`` is ecosystem-prefixed and stable across runs: ``dotnet:<manifest>``,
     ``cargo:<crate>``, ``npm:<package>``, ``gradle:<project path>``,
     ``go:<module path>``, ``maven:<groupId>:<artifactId>``,
-    ``python:<PEP 503 name>``, ``dart:<package name>``, ``php:<composer name>`` /
+    ``python:<PEP 503 name>``, ``ruby:<gem name>``, ``dart:<package name>``, ``php:<composer name>`` /
     ``php:<dir>`` when unnamed, ``pascal:<project name>`` (``pascal:<manifest>``
     when several projects share the name), ``elixir:<app name>``,
-    ``manifest:<root>`` (``manifest:.`` at the repo root).
+    ``scala:<project name>``, ``manifest:<root>`` (``manifest:.`` at the repo root).
     ``root`` and ``manifest`` are repo-relative POSIX paths, ``root`` is ``""``
     at the repo root. ``deps`` are the ids of the in-repo units this one
     depends on, sorted; third-party dependencies are not units. ``source``
-    names the reader that produced the unit.
+    names the reader that produced the unit. ``facts`` are the runtime and
+    framework versions its build files declare (:class:`UnitFacts`).
     """
 
     id: str
@@ -43,6 +70,7 @@ class BuildUnit:
     manifest: str
     source: str
     deps: tuple[str, ...] = ()
+    facts: UnitFacts = NO_FACTS
 
 
 def build_file_languages(unit: BuildUnit) -> frozenset[str]:
@@ -136,14 +164,29 @@ class BuildUnitIndex:
             ids = self._root_owners(path)
         return tuple(self.units[uid] for uid in ids if uid in self.units)
 
+    def units_owning_dir(self, directory: str, language: str) -> tuple[BuildUnit, ...]:
+        """The units owning *directory*'s *language* code, sorted by id.
+
+        Those at the deepest root holding it (*directory* itself included),
+        by the rule an unlisted file goes by: a unit declared in a build file
+        owns only the languages its build compiles. A Go ``main`` package, or
+        every file of one language in one directory, has one answer here.
+        """
+        parts = directory.split("/") if directory else []
+        ids = self._deepest_owners(parts, directory, language)
+        return tuple(self.units[uid] for uid in ids)
+
     def dependents(self, unit_id: str) -> tuple[BuildUnit, ...]:
         """The units that list *unit_id* in their ``deps``, sorted by id."""
         return tuple(self.units[uid] for uid in self._dependents.get(unit_id, ()))
 
     def _root_owners(self, path: str) -> tuple[str, ...]:
         """Ids of the units that may own *path* at the deepest root above it holding any."""
-        parts = path.split("/")[:-1]
-        language = _language_of(path) if self._scoped else ""
+        language = path_language(path) if self._scoped else ""
+        return self._deepest_owners(path.split("/")[:-1], path, language)
+
+    def _deepest_owners(self, parts: list[str], path: str, language: str) -> tuple[str, ...]:
+        """Ids of the units at the deepest root among *parts*' prefixes that may own *path*."""
         for depth in range(len(parts), -1, -1):
             ids = self._by_root.get("/".join(parts[:depth]), ())
             ids = tuple(uid for uid in ids if self._may_own(uid, path, language))

@@ -17,7 +17,8 @@ class VSCodeSetup:
     Writes the workspace MCP server config (.vscode/mcp.json), recommends the
     repowise extension (.vscode/extensions.json) and upserts the managed block
     in .github/copilot-instructions.md. All are repo-shared files, so the MCP
-    entry uses the bare ``repowise`` command like the committed ``.mcp.json``.
+    entry follows the committed ``.mcp.json``: the bare ``repowise`` command
+    whenever it launches.
     """
 
     #: Read from the descriptor rather than restated, so the ids have one home.
@@ -75,6 +76,10 @@ def _write_mcp(console_obj: Any, repo_path: Path, written: list[Path]) -> None:
     try:
         mcp = vscode_target.write_mcp_config(repo_path)
         _record_file_write(console_obj, mcp, "VS Code MCP configured", written)
+        if mcp.action in (FileAction.CREATED, FileAction.UPDATED):
+            warning = vscode_target.venv_warning(repo_path)
+            if warning:
+                console_obj.print(f"  [{WARN}]{warning}[/]")
     except RemoteServerEntryError:
         console_obj.print(f"  [{WARN}].vscode/mcp.json left unchanged: {RENAME_HINT}.[/]")
     except ValueError:

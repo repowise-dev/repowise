@@ -56,7 +56,11 @@ def _statements() -> str:
     )
 
 
-def test_each_statement_names_its_function_or_says_why_not() -> None:
+def test_each_statement_names_its_function_or_says_why_not(monkeypatch) -> None:
+    from repowise.core.evidence import format_v1
+
+    # A cap shorter than the statement: the join still reads the whole text.
+    monkeypatch.setattr(format_v1, "STATEMENT_TEXT_MAX", 200)
     doc = parse_evidence(_statements())
     joined = join_entries(doc, {}, {}, frozenset(), SITES)
     by_fp = {r["statement_fp"]: r for r in joined.rows}
@@ -72,6 +76,16 @@ def test_each_statement_names_its_function_or_says_why_not() -> None:
     assert (by_fp["2" * 16]["symbol_id"], by_fp["2" * 16]["issuer"]) == (None, "database_schedule")
     # Plain SQL text: neither client call issued it.
     assert (by_fp["3" * 16]["symbol_id"], by_fp["3" * 16]["issuer"]) == (None, None)
+    # The one site that sends it, and whether a call can carry many items.
+    assert (by_fp["1" * 16]["site_line"], by_fp["1" * 16]["batched"]) == (1, False)
+    assert (by_fp["2" * 16]["site_line"], by_fp["2" * 16]["batched"]) == (None, False)
+    # Two sites of one function could send it: which line is unknown.
+    twice = [*SITES, StatementSite(
+        "src/app.py", 5, "postgrest", "rpc", "search_repos", "call", "literal",
+        symbol_id="src/app.py::build",
+    )]  # fmt: skip
+    again = {r["statement_fp"]: r for r in join_entries(doc, {}, {}, frozenset(), twice).rows}
+    assert (again["1" * 16]["issuer"], again["1" * 16]["site_line"]) == ("function", None)
     assert joined.matched == 4 and not joined.skipped
     assert joined.unlinked == {"database_schedule": 1, "no_statement_site": 2}
     assert "shape_text" not in by_fp["1" * 16]
@@ -150,10 +164,65 @@ def test_evidence_add_stores_the_issuing_function_and_what_the_join_found(indexe
         finally:
             await engine.dispose()
 
-    stored = {r.statement_fp: (r.symbol_id, r.issuer) for r in asyncio.run(rows())}
-    assert stored == {
-        "1" * 16: ("src/app.py::build", "function"),
-        "2" * 16: (None, "database_schedule"),
-        "3" * 16: (None, None),
-        "4" * 16: (None, None),
+    stored = {
+        r.statement_fp: (r.symbol_id, r.issuer, r.site_line, r.batched) for r in asyncio.run(rows())
     }
+    assert stored == {
+        "1" * 16: ("src/app.py::build", "function", 1, False),
+        "2" * 16: (None, "database_schedule", None, False),
+        "3" * 16: (None, None, None, False),
+        "4" * 16: (None, None, None, False),
+    }
+
+
+def test_statements_added_again_after_the_sites_are_read_again_join_afresh(indexed) -> None:
+    first = _ingest(indexed, _statements().encode(), workload="prod db", workload_class=None)
+    assert first["restamped"] is False
+    again = _ingest(indexed, _statements().encode(), workload="prod db", workload_class=None)
+    assert again["restamped"] is True
+
+    async def reread_sites() -> None:
+        engine = create_engine(f"sqlite+aiosqlite:///{indexed / '.repowise' / 'wiki.db'}")
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                await replace_statement_sites(session, "r1", SITES, "fp2")
+        finally:
+            await engine.dispose()
+
+    # Same commit, sites read by another version (``repowise update``): new rows, not a restamp.
+    asyncio.run(reread_sites())
+    third = _ingest(indexed, _statements().encode(), workload="prod db", workload_class=None)
+    assert third["restamped"] is False
+
+
+def test_a_statement_a_relationships_load_alone_sends_is_kept_for_the_relationship() -> None:
+    from repowise.core.evidence.statement_join import SiteRelationship
+
+    key = "src/models.py::Project::versions"
+    load = StatementSite(
+        "src/models.py", 9, "sql", "table", "versions", "select", "lazy",
+        columns=Columns(frozenset({"id", "project_id"}), frozenset(), False),
+        relationship=SiteRelationship(
+            key, key_filter=Columns(frozenset({"project_id"})), loads=frozenset({"id", "project_id"})
+        ),
+    )  # fmt: skip
+    doc = parse_evidence(
+        json.dumps(
+            {
+                "format": EVIDENCE_FORMAT,
+                "kind": "statement_stats",
+                "statements": [
+                    {
+                        "statement_fp": "5" * 16,
+                        "query": "SELECT versions.id, versions.project_id FROM versions "
+                        "WHERE $1::INTEGER = versions.project_id",
+                        "calls": 900,
+                    }
+                ],
+            }
+        )
+    )
+    joined = join_entries(doc, {}, {}, frozenset(), [*SITES, load])
+    (row,) = joined.rows
+    assert (row["symbol_id"], row["issuer"], row["site_line"]) == (key, "relationship", None)
+    assert joined.unlinked == {"relationship": 1}

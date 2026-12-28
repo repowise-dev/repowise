@@ -28,7 +28,14 @@ from tests.unit.server.conftest import create_test_repo
 _NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 
-def _page(repo_id: str, path: str, provider: str, page_type: str = "file_page") -> Page:
+def _page(
+    repo_id: str,
+    path: str,
+    provider: str,
+    page_type: str = "file_page",
+    freshness: str = "fresh",
+    confidence: float = 0.9,
+) -> Page:
     return Page(
         id=f"{page_type}:{path}",
         repository_id=repo_id,
@@ -41,8 +48,8 @@ def _page(repo_id: str, path: str, provider: str, page_type: str = "file_page") 
         model_name="mock",
         provider_name=provider,
         generation_level=4,
-        confidence=0.9,
-        freshness_status="fresh",
+        confidence=confidence,
+        freshness_status=freshness,
         metadata_json="{}",
         created_at=_NOW,
         updated_at=_NOW,
@@ -125,3 +132,37 @@ async def test_stubbed_pages_are_not_prose(client: AsyncClient, app) -> None:
 
     assert stats["doc_page_count"] == 2
     assert stats["doc_prose_page_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_every_page_count_leaves_tombstones_out(client: AsyncClient, app) -> None:
+    """Overview, the stats route and the dashboard count the pages the Docs tree
+    lists. A tombstone kept for a deleted file is not one of them, so it adds
+    to no page count and dilutes no share of fresh pages."""
+    repo = await create_test_repo(client)
+
+    async with get_session(app.state.session_factory) as session:
+        session.add(_page(repo["id"], "a.py", "anthropic"))
+        session.add(_page(repo["id"], "b.py", "template"))
+        session.add(_page(repo["id"], "c.py", "template", freshness="stale"))
+        session.add(
+            _page(repo["id"], "gone.py", "anthropic", freshness="tombstone", confidence=0.1)
+        )
+
+    base = f"/api/repos/{repo['id']}"
+    stats = (await client.get(f"{base}/overview-summary")).json()["stats"]
+    route = (await client.get(f"{base}/stats")).json()
+    row = next(
+        r for r in (await client.get("/api/repos/summary")).json()["repos"] if r["id"] == repo["id"]
+    )
+
+    assert stats["doc_page_count"] == row["doc_page_count"] == 3
+    assert stats["doc_prose_page_count"] == 1
+    assert row["doc_fresh_page_count"] == 2
+    assert stats["freshness_score"] == route["freshness_score"] == pytest.approx(200 / 3)
+    assert stats["doc_coverage_pct"] == route["doc_coverage_pct"] == pytest.approx(90.0)
+
+    from repowise.cli.commands.doctor_cmd._checks.core import _page_count
+
+    async with get_session(app.state.session_factory) as session:
+        assert await _page_count(session, repo["id"]) == 3

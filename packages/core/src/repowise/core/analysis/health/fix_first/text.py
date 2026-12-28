@@ -10,6 +10,7 @@ sentence, never a percentile.
 from __future__ import annotations
 
 import posixpath
+import re
 
 from ..perf.actionability import BOUNDARY_NOUN
 from ..refactoring.render import brief
@@ -97,7 +98,7 @@ PERF_SHAPE: dict[str, tuple[str, str, str]] = {
     "measured_hotspot": (
         "Speed up {name}",
         "a measured run spends a large share of its own time in {name}",
-        "self time a measured run spent here",
+        "self time a measured run spent here, with the libraries it calls",
     ),
 }
 
@@ -133,12 +134,12 @@ def loop_size(magnitude: str | None) -> str:
     return humanize(magnitude) if magnitude else "unknown"
 
 
-def imports_it(dependents: int, *, function: bool = False) -> str:
-    """``1 file imports it`` / ``7 files import it``; for a function or class,
-    which no file imports on its own, ``its file is imported by 7 files``."""
+def uses_it(dependents: int, *, function: bool = False) -> str:
+    """``1 file uses it`` / ``7 files use it``; for a function or class,
+    whose own users are not counted here, ``its file is used by 7 files``."""
     if function:
-        return f"its file is imported by {plural(dependents, 'file')}"
-    return f"{plural(dependents, 'file')} import{'s' if dependents == 1 else ''} it"
+        return f"its file is used by {plural(dependents, 'file')}"
+    return f"{plural(dependents, 'file')} use{'s' if dependents == 1 else ''} it"
 
 
 def plural(n: int, noun: str) -> str:
@@ -153,6 +154,41 @@ def held_back(n: int) -> str:
 def short_symbol(symbol: str | None) -> str | None:
     """``path/to/x.py::Cls.method`` reads as ``Cls.method``."""
     return symbol.rsplit("::", 1)[-1] if symbol else None
+
+
+#: The names the complexity walk gives a function with none of its own:
+#: ``<anonymous>`` and ``<anonymous@118>`` (``complexity.ast_utils``).
+_ANONYMOUS = re.compile(r"<anonymous(?:@(\d+))?>")
+
+
+def subject(symbol: str | None, path: str, line: int | None = None) -> str:
+    """The function a reader is pointed at: its short name, an unnamed one by
+    where it starts (``the function at SlotEntry.ts:169``), else the file."""
+    short = short_symbol(symbol)
+    if not short:
+        return basename(path)
+    anonymous = _ANONYMOUS.fullmatch(short.rsplit(".", 1)[-1])
+    if anonymous is None:
+        return short
+    if anonymous.group(1):
+        return f"{UNNAMED[0]}{basename(path)}:{anonymous.group(1)}"
+    # A bare ``<anonymous>`` carries no start line: a finding's own line may sit
+    # inside the function (a condition, a loop), so it is only "near".
+    if line:
+        return f"{UNNAMED[1]}{basename(path)}:{line}"
+    return f"{UNNAMED[2]}{basename(path)}"
+
+
+#: How :func:`subject` opens for an unnamed function, so a sentence that
+#: starts with one can capitalise it (a real name keeps its own case).
+UNNAMED = ("the function at ", "the function near ", "a function in ")
+
+
+def sentence(subject_first: str) -> str:
+    """*subject_first* with an unnamed function's article capitalised."""
+    if subject_first.startswith(UNNAMED):
+        return subject_first[:1].upper() + subject_first[1:]
+    return subject_first
 
 
 def basename(path: str) -> str:
@@ -255,11 +291,11 @@ def exposure(
     *,
     function: bool = False,
 ) -> str:
-    """``; 7 files import it, changed 15 times in 90 days, tests run 40% of
+    """``; 7 files use it, changed 15 times in 90 days, tests run 40% of
     its lines``, or nothing. Coverage only when a report measured the file."""
     parts = []
     if dependents:
-        parts.append(imports_it(dependents, function=function))
+        parts.append(uses_it(dependents, function=function))
     if commits:
         parts.append(f"changed {plural(commits, 'time')} in 90 days")
     if coverage is not None:
@@ -282,10 +318,19 @@ def scope_name(symbol: str | None, path: str) -> str | None:
     return short
 
 
+def blamed_commits(commits: int) -> str:
+    """``at least 14 commits``: how many commits changed a function, by blame.
+
+    Blame sees only commits that still own a line, so a rewrite hides the ones
+    before it and the count is a lower bound.
+    """
+    return f"at least {plural(commits, 'commit')}" if commits else plural(0, "commit")
+
+
 def own_changes(commits: int) -> str:
-    """``function changed in 14 commits``: blame's count, the same one
+    """``function changed in at least 14 commits``, the same count
     :func:`history_fact` quotes for a hotspot."""
-    return f"function changed in {plural(commits, 'commit')}"
+    return f"function changed in {blamed_commits(commits)}"
 
 
 def changes(commits: int, people: int | None) -> str:
@@ -355,7 +400,7 @@ def history_fact(marker: str, details: dict, function: str | None = None) -> str
         return f"{fixes} bug fix{'' if fixes == 1 else 'es'} touched it in the last {months} months"
     if marker == "function_hotspot" and d.get("modification_count"):
         who = function or "one function"
-        return f"{who} changed in {int(_num(d, 'modification_count'))} commits"
+        return f"{who} changed in {blamed_commits(int(_num(d, 'modification_count')))}"
     if marker == "code_age_volatility":
         return "old code that still changes often"
     if marker == "stale_governance":
@@ -393,6 +438,7 @@ __all__ = [
     "TEST_VIA",
     "TITLE_MAX",
     "basename",
+    "blamed_commits",
     "changes",
     "clip",
     "exposure",
@@ -400,7 +446,6 @@ __all__ = [
     "health_gain",
     "history_fact",
     "humanize",
-    "imports_it",
     "loop_size",
     "marker_label",
     "measured",
@@ -412,4 +457,5 @@ __all__ = [
     "signature",
     "size_brief",
     "size_line",
+    "uses_it",
 ]

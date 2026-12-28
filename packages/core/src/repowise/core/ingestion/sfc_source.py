@@ -33,8 +33,9 @@ copy of the walker: grammar-backed for Svelte and Vue, byte-scanned for
 Razor and Astro, which have no usable tree-sitter grammar (see their locators).
 
 Binding forms are deliberately skipped rather than kept: Svelte's
-``{#each items as item}`` and ``{#await}`` heads, and Vue's ``v-for="item in
-items"`` and ``v-slot``/``#default``. They *parse* as JS — ``item in items`` is
+``{#each items as item}`` heads and the ``then value`` / ``catch error`` clause
+of an ``{#await}`` head, and Vue's ``v-for="item in items"`` and
+``v-slot``/``#default``. They *parse* as JS — ``item in items`` is
 the ``in`` operator — but mean something else, and a parse that succeeds with
 the wrong meaning is worse than a skip. The names they bind are declarations,
 not reads, so keeping them would mint phantom identifier references.
@@ -61,9 +62,25 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-# ``svelte_raw_text`` parents whose body is a plain JS expression. ``each_start``
-# and ``await_start`` are excluded — see the module docstring.
-_JS_EXPRESSION_PARENTS = frozenset({"expression", "if_start", "key_start", "html_tag"})
+# ``svelte_raw_text`` parents whose body is a plain JS expression, once
+# ``await_start`` loses its binding clause. ``each_start`` is excluded — see the
+# module docstring.
+_JS_EXPRESSION_PARENTS = frozenset(
+    {"expression", "if_start", "key_start", "html_tag", "await_start"}
+)
+
+# What the search for an ``{#await}`` head's ``then`` / ``catch`` must step over
+# (strings, comments, regexes), count (brackets) or find. A ``/`` opens a regex
+# only where an operand can start; elsewhere it divides. Svelte itself refuses a
+# clause with no whitespace before its pattern (``then{ x }``).
+_AWAIT_HEAD_TOKEN = re.compile(
+    rb"""'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`"""
+    rb"""|//[^\n]*|/\*.*?\*/"""
+    rb"""|(?<=[(,=:?&|!])\s*/(?![/*])(?:\\.|[^/\\\n])+/"""
+    rb"""|(?P<open>[(\[{])|(?P<close>[)\]}])"""
+    rb"""|(?<=[\s)\]}])(?P<clause>then|catch)(?=\s|$)""",
+    re.DOTALL,
+)
 
 # First characters that mark a raw text as Svelte block syntax rather than a JS
 # expression. The grammar normally routes these to their own node types, but a
@@ -216,23 +233,38 @@ def _svelte_visit(node: Node, state: dict) -> None:
         _record_script_bodies(node, state)
     elif node_type == "svelte_raw_text":
         parent = node.parent
-        if (
-            parent is not None
-            and parent.type in _JS_EXPRESSION_PARENTS
-            and _should_keep(node.text or b"")
-        ):
+        body = node.text or b""
+        if parent is not None and parent.type == "await_start":
+            body = _svelte_awaited_expression(body)
+        if parent is not None and parent.type in _JS_EXPRESSION_PARENTS and _should_keep(body):
             # The enclosing node's first and last bytes are its ``{`` and
             # ``}``. Rewriting both to ``;`` fences the expression into its
             # own statement without shifting a single offset.
             _keep(
                 state,
                 node.start_byte,
-                node.end_byte,
+                node.start_byte + len(body),
                 parent.start_byte,
                 parent.end_byte - 1,
             )
     elif node_type in _TAG_PARENTS:
         _record_tags(node, state, _svelte_component_name)
+
+
+def _svelte_awaited_expression(head: bytes) -> bytes:
+    """An ``{#await}`` head without its ``then value`` or ``catch error`` clause."""
+    depth = 0
+    for token in _AWAIT_HEAD_TOKEN.finditer(head):
+        if token["open"]:
+            depth += 1
+        elif token["close"]:
+            depth -= 1
+        elif token["clause"] and depth == 0:
+            expression = head[: token.start()]
+            # After an operator it is a name being read: ``ok ? load() : then``.
+            if not expression.rstrip().endswith((b"?", b":", b"&", b"|", b"=", b">", b",", b".")):
+                return expression
+    return head
 
 
 def _svelte_component_name(name: str) -> str | None:
@@ -563,9 +595,94 @@ def _razor_byte_scan(source: bytes, state: dict) -> None:
 
 
 _MARKUP_TAG = re.compile(rb"<(?:!--|([\w.]+))")
+_ATTR_PATTERN = re.compile(rb"""([@\w.:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+_EVENT_ATTR_RE = re.compile(
+    rb"^(?:@on\w+|on(?:click|dblclick|change|input|submit|focus|blur|keydown|keyup|keypress|mousedown|mouseup|mouseover|mouseout)|click|change|select|submit|callback|\w+(?:click|change|changed|select|selected|submit|callback|handler))$",
+    re.IGNORECASE,
+)
+_CSHARP_KEYWORDS = frozenset(
+    {"await", "async", "true", "false", "null", "new", "this", "base", "var"}
+)
 
 
-def _byte_scan_tags(source: bytes, hidden: list[tuple[int, int]], state: dict) -> None:
+def _extract_event_targets(val: bytes) -> list[str]:
+    val = val.strip()
+    if val.startswith(b"@"):
+        val = val[1:].strip()
+    while val.startswith(b"(") and val.endswith(b")"):
+        val = val[1:-1].strip()
+        if val.startswith(b"@"):
+            val = val[1:].strip()
+    targets: list[str] = []
+    if b"=>" in val:
+        for m in re.finditer(rb"\b([A-Za-z_]\w*)\s*\(", val):
+            name = m.group(1).decode("utf-8")
+            if name not in _CSHARP_KEYWORDS:
+                targets.append(name)
+    else:
+        candidate = val.rsplit(b".", 1)[-1].strip()
+        if re.match(rb"^[A-Za-z_]\w*$", candidate):
+            name = candidate.decode("utf-8")
+            if name not in _CSHARP_KEYWORDS:
+                targets.append(name)
+    return targets
+
+
+def _find_tag_end(source: bytes, pos: int) -> int:
+    tag_end = pos
+    size = len(source)
+    while tag_end < size:
+        b = source[tag_end : tag_end + 1]
+        if b in (b'"', b"'"):
+            tag_end = source.find(b, tag_end + 1)
+            if tag_end < 0:
+                return size
+            tag_end += 1
+            continue
+        if b == b"<":
+            return pos
+        if b == b">":
+            return tag_end + 1
+        tag_end += 1
+    return size
+
+
+def _scan_tag_event_handlers(
+    source: bytes,
+    tag_start: int,
+    tag_end: int,
+    line: int,
+    line_pos: int,
+    tags: list[tuple[str, int]],
+) -> tuple[int, int]:
+    tag_content = source[tag_start:tag_end]
+    for match in _ATTR_PATTERN.finditer(tag_content):
+        attr_name = match.group(1)
+        if not _EVENT_ATTR_RE.match(attr_name):
+            continue
+        raw_val = match.group(2) if match.group(2) is not None else match.group(3)
+        if not raw_val:
+            continue
+        value = raw_val.lstrip()
+        if not (attr_name.startswith(b"@") or value.startswith(b"@")):
+            continue
+        if value.startswith(b"@@"):
+            continue
+        attr_offset = tag_start + match.start()
+        line += source.count(b"\n", line_pos, attr_offset)
+        line_pos = attr_offset
+        for target in _extract_event_targets(raw_val):
+            tags.append((target, line))
+    return line, line_pos
+
+
+def _byte_scan_tags(
+    source: bytes,
+    hidden: list[tuple[int, int]],
+    state: dict,
+    *,
+    scan_event_handlers: bool = True,
+) -> None:
     """Record ``(name, line)`` for each Razor component tag outside the disjoint ``hidden`` ranges.
 
     HTML comments are skipped too.
@@ -584,13 +701,20 @@ def _byte_scan_tags(source: bytes, hidden: list[tuple[int, int]], state: dict) -
             close = source.find(_HTML_COMMENT_CLOSE, pos)
             pos = len(source) if close < 0 else close + len(_HTML_COMMENT_CLOSE)
             continue
-        # A namespace-qualified tag (``<Shared.Grid />``) instantiates the last
-        # dotted segment.
+
+        tag_end = _find_tag_end(source, pos)
         name = _razor_component_name(tag.group(1).decode("utf-8").rsplit(".", 1)[-1])
         if name:
             line += source.count(b"\n", line_pos, tag.start())
             line_pos = tag.start()
             state["tags"].append((name, line))
+
+        if scan_event_handlers:
+            line, line_pos = _scan_tag_event_handlers(
+                source, tag.start(), tag_end, line, line_pos, state["tags"]
+            )
+
+        pos = tag_end
 
 
 def _razor_component_name(name: str) -> str | None:
@@ -989,6 +1113,10 @@ def prepare_source(language: str, source: bytes, *, path: str | None = None) -> 
         if not source:
             return source
         return _blank(source, scan(language, source))
+    if language == "arkts" and source:
+        from .lang_helpers.arkts_source import prepare_arkts_source
+
+        return prepare_arkts_source(source)
     if language == "pascal" and source:
         from .parser_helpers import prepare_pascal_source
 
@@ -1001,6 +1129,14 @@ def prepare_source(language: str, source: bytes, *, path: str | None = None) -> 
         from .parser_helpers import prepare_apex_source
 
         return prepare_apex_source(source)
+    if language == "kotlin" and source:
+        from .lang_helpers.source_prep import prepare_kotlin_source
+
+        return prepare_kotlin_source(source)
+    if language == "swift" and source:
+        from .lang_helpers.source_prep import prepare_swift_source
+
+        return prepare_swift_source(source)
     if language == "cobol" and source:
         from .cobol import prepare_cobol_source
 
@@ -1010,11 +1146,15 @@ def prepare_source(language: str, source: bytes, *, path: str | None = None) -> 
 
         return prepare_cpp_source(source)
     if language == "c" and source:
-        from .lang_helpers.preproc_arms import blank_unbalanced_preproc_arms
+        from .lang_helpers.source_prep import prepare_c_source
 
-        return blank_unbalanced_preproc_arms(source)
+        return prepare_c_source(source)
     if language == "csharp" and source:
         from .lang_helpers.preproc_arms import blank_csharp_preproc_arms
 
         return blank_csharp_preproc_arms(source)
+    if language == "gdscript" and source:
+        from .lang_helpers.source_prep import prepare_gdscript_source
+
+        return prepare_gdscript_source(source)
     return source

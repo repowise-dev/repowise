@@ -25,6 +25,7 @@ from repowise.core.analysis.health.scoring import (
     SCORE_FLOOR,
     SCORE_MAX,
     history_cap,
+    hotspot_rows,
 )
 from repowise.server.mcp_server.tool_health.loading import HealthData
 from repowise.server.mcp_server.tool_health.request import HealthRequest
@@ -91,11 +92,12 @@ def what_if_block(data: HealthData, req: HealthRequest) -> dict[str, Any]:
 def _weights(data: HealthData) -> _Weights:
     """Over ``pop.all_metrics``, the rows ``kpis`` averages, tests included."""
     scored = [m for m in data.pop.all_metrics if m.score is not None]
-    hotspots = frozenset(data.hotspot_paths)
+    # The hotspots ``hotspot_health`` averages, so a predicted gain moves it.
+    hot = hotspot_rows(scored, set(data.hotspot_paths))
     return _Weights(
         average=sum(max(m.nloc, 1) for m in scored),
-        hotspot=sum(max(m.nloc, 1) for m in scored if m.file_path in hotspots),
-        hotspots=hotspots,
+        hotspot=sum(max(m.nloc, 1) for m in hot),
+        hotspots=frozenset(m.file_path for m in hot),
     )
 
 

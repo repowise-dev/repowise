@@ -15,8 +15,7 @@ from repowise.core.analysis.change_risk import (
 )
 from repowise.core.analysis.change_risk.features import revspec_head
 from repowise.core.analysis.change_risk.service import scored_revspec
-from repowise.core.registry import mcp_tool_registry as mcp
-from repowise.server.mcp_server import _state
+from repowise.server.mcp_server import _argument_shapes, _state
 
 # Patchable names are read off the package at call time so patches reach them.
 from repowise.server.mcp_server import tool_change_risk as _pkg
@@ -42,8 +41,10 @@ from .branches import (
     _scan_answer,
     _start_overlap_scan,
 )
+from .callers import attach_callers
 from .changed import _changed_in_scope, _push_change
 from .cross_repo import _cross_repo_block
+from .git_failure import REVSPEC_FORMS, diagnose
 from .health import (
     _attach_health_references,
     _delta_with_index,
@@ -88,27 +89,25 @@ async def _score_change(
 
 
 async def _score_guarded(
-    revspec: str | None, score: Any, *args: Any, **kwargs: Any
+    revspec: str | None, score: Any, repo_path: Any, *args: Any, **kwargs: Any
 ) -> tuple[Any, dict | None]:
-    """Run a git-reading *score* off the loop: ``(result, None)``, or ``(None, error reply)``."""
+    """Run a git-reading ``score(repo_path, ...)`` off the loop: ``(result, None)`` or ``(None, reply)``.
+
+    The reply is an error, except for a repository with no commits yet scored
+    without a revspec, which is a state with nothing to compare.
+    """
     from repowise.server.mcp_server._savings.interaction import error_reply
 
     try:
-        result = await asyncio.to_thread(score, *args, **kwargs)
+        result = await asyncio.to_thread(score, repo_path, *args, **kwargs)
     except ValueError as exc:
         return None, error_reply("invalid_args", {"error": str(exc)})
     except subprocess.CalledProcessError as exc:
-        stderr = exc.stderr or ""
-        detail = stderr.partition("\nUse '--' to separate paths from revisions")[0]
-        detail = detail.strip() or str(exc)
-        # A revspec that does not resolve is the caller's to fix; any other git
-        # failure (not a repository, dubious ownership, a corrupt or shallow
-        # clone) is git unable to read this repository.
-        bad_rev = any(marker in stderr for marker in _BAD_REVISION)
-        reason = "invalid_args" if bad_rev else "git_unavailable"
-        return None, error_reply(
-            reason, {"error": f"Could not read change {revspec or 'HEAD'!r}: {detail}"}
-        )
+        stderr = exc.stderr if isinstance(exc.stderr, str) else ""
+        # A revspec that does not resolve is the caller's to fix, as is a
+        # repository with nothing committed; git refusing or missing the
+        # repository is not. The reply says which, and what to pass instead.
+        return None, await asyncio.to_thread(diagnose, str(repo_path), revspec, stderr, str(exc))
     except subprocess.TimeoutExpired:
         return None, error_reply(
             "timeout", {"error": f"git timed out reading change {revspec or 'HEAD'!r}."}
@@ -123,11 +122,6 @@ async def _score_guarded(
             {"error": "git was not found on PATH; change risk reads the repository history."},
         )
     return result, None
-
-
-#: git's stderr for a revision that does not resolve. English only: under a
-#: localized git a bad revspec is filed as ``git_unavailable``, never ``other``.
-_BAD_REVISION = ("unknown revision", "bad revision", "invalid revision", "bad object")
 
 
 @contextlib.contextmanager
@@ -389,7 +383,7 @@ async def _named_revspec(
             None,
             error_reply(
                 "invalid_args",
-                {"error": str(exc), "remedy": "Pass a commit sha, a ref, or a base..head range."},
+                {"error": str(exc), "remedy": REVSPEC_FORMS},
             ),
             None,
         )
@@ -397,12 +391,6 @@ async def _named_revspec(
     return resolved, None, note
 
 
-@mcp.tool(
-    surface_order=60,
-    artifact_type="change_risk",
-    presentation="change_risk",
-    evidence_basis="measured",
-)
 @ends_call_tasks
 async def get_change_risk(
     revspec: str | None = None,
@@ -416,28 +404,11 @@ async def get_change_risk(
     *,
     per_commit: bool = False,
 ) -> dict:
-    """Review a commit, ``base..head`` range, or uncommitted work.
-
-    Leads with ``directive`` (verdict in ``status``) and ``health_delta``
-    (what this change newly made worse). ``risk_percentile`` and
-    ``diff_shape`` measure diff size, not danger. ``impacted_tests`` names
-    the tests to run.
-
-    Args:
-        revspec: commit or ``base..head``. Omit for uncommitted work, or
-            ``HEAD`` when the tree is clean.
-        per_commit: with a range, one compact row per commit (up to 30).
-        include: ``"findings"`` (with changed symbols), ``"diagnostics"``,
-            ``"scales"``, ``"tests"`` (why each runs).
-        finding_id: expand one ``health_delta`` finding.
-        extensions: file suffixes to count, e.g. ``[".py"]``.
-        exclude_patterns, include_paths: gitignore-style paths to omit, keep
-        (include_paths also takes one comma-separated string).
-        baseline: commits sampled for the percentile; 0 disables it.
-        repo: usually omitted.
-    """
+    """Answer ``get_change_risk``. Agents read the signature and text in ``_declared.tool_change_risk``."""
     if repo == "all":
         return _unsupported_repo_all("get_change_risk")
+    if (unknown := _argument_shapes.unknown_arguments_reply("get_change_risk")) is not None:
+        return unknown
     ctx = await _pkg._resolve_repo_context(repo)
     if not _state.git_available():
         from repowise.server.mcp_server._savings.interaction import error_reply
@@ -545,6 +516,13 @@ async def get_change_risk(
         subject,
         expand="findings" in include_set,
         diagnostics="diagnostics" in include_set,
+    )
+    await attach_callers(
+        ctx,
+        payload["health_delta"],
+        delta.changed_symbols,
+        subject,
+        working_tree=result.working_tree,
     )
     if in_repo_task is not None:
         with _timed(timings, "in_repo_contracts"):

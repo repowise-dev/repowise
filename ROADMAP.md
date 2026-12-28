@@ -36,7 +36,7 @@ Languages land on a five-rung ladder rather than a yes/no list, because "do you
 support X" has five different useful answers. Each rung is defined, with what it
 buys you, in
 [docs/layers/LANGUAGE_SUPPORT.md](docs/layers/LANGUAGE_SUPPORT.md). Today that
-ladder covers **43 languages, 29 of them parsed to a full AST**.
+ladder covers **45 languages, 31 of them parsed to a full AST**.
 
 ### New languages
 
@@ -175,15 +175,6 @@ The half of the roadmap that has nothing to do with procurement.
 
 ## What we are not building
 
-- **An LLM-based PR reviewer.** The [PR bot](README.md#the-pr-bot) makes zero
-  model calls per review, and that is the product rather than a limitation:
-  nothing to hallucinate, nothing to prompt-inject, and pushing the same diff
-  twice produces the same review twice. CodeRabbit and Greptile do the other
-  thing, and do it well. If you want intent-reading review, run one of those
-  alongside this.
-- **Runtime or APM data.** Everything here is derived from source and git
-  history. A performance finding we report is a static one, and we label it as
-  static.
 - **Any language behind a paywall.** Stated above, repeated here because it is
   the question we get asked most.
 - **Dates.** See the top of this page.

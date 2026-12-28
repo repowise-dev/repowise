@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
+from repowise.core.rust_test_code import attr_is_test
+
 from . import rust_unwrap
 from .languages import LanguageNodeMap
 from .models import ErrorHandlingHit
@@ -21,16 +23,21 @@ from .models import ErrorHandlingHit
 if TYPE_CHECKING:
     from tree_sitter import Node
 
-# A bare ``test`` cfg predicate token: preceded by ``(`` / ``,`` / start and
-# followed by ``)`` / ``,`` / end, so ``feature = "test"`` (a string) does not match.
-_RUST_TEST_CFG_TOKEN = re.compile(r"(?:^|[(,])test(?:[),]|$)")
-
 # Block-like body node types of a catch/except clause.
 _EH_BLOCK_KINDS = frozenset({"block", "statement_block", "compound_statement"})
 # Statement node types that count as "no real handling" inside a catch body.
 _EH_TRIVIAL_STMT = frozenset(
     {"comment", "pass_statement", "line_comment", "block_comment", "multiline_comment"}
 )
+# Statements that raise (``LanguageNodeMap.raise_kinds`` has none for Kotlin and
+# Dart), and the blocks one can follow a ``try`` in. Naming the
+# blocks keeps Kotlin's ``try { .. } catch (..) {} ?: throw ..`` out: there the
+# ``throw`` is an operand, which an empty handler does not reach.
+_EH_RAISE_KINDS = frozenset({"raise_statement", "throw_statement", "throw_expression"})
+_EH_SEQUENCE_KINDS = _EH_BLOCK_KINDS | {"module", "program"}
+_EH_FINALLY_KINDS = frozenset({"finally_clause", "finally_block"})
+# How a ``finally`` that leaves early is spelled, across grammars.
+_EH_LEAVES = ("return_", "break_", "continue_", "goto_", "jump_", "yield_", "labeled_")
 # Rust: each of these is a latent panic-on-error.
 _RUST_UNWRAP_METHODS = frozenset({"unwrap", "expect", "unwrap_unchecked"})
 #: Shared with the dataflow pass's error exits (``dataflow.raises``).
@@ -100,6 +107,15 @@ _PY_LOGGER_RE = re.compile(r"(?:^|_)log(?:ger|ging)?$", re.IGNORECASE)
 _PY_LOG_METHODS = frozenset(
     {"info", "warning", "warn", "error", "exception", "critical", "fatal", "log"}
 )
+# A comment that is a tool pragma or a to-do, not a reason for dropping the error.
+_EH_NOT_A_REASON_RE = re.compile(
+    r"^(?:type:|pylint:|ts-|(?:noqa|nosec|pragma|eslint|istanbul|nosonar|nolint|rubocop"
+    r"|todo|fixme|xxx|hack)\b)",
+    re.IGNORECASE,
+)
+# Ceiling: a reason is told apart from a label ("ignore", "expected") by its
+# length alone. Upgrade path: a lexicon of intent words if labels slip through.
+_EH_REASON_MIN_WORDS = 3
 
 
 def _eh_text(node: Node) -> str:
@@ -210,6 +226,32 @@ def _eh_ruby_modifier_visit(node: Node, hits: list[ErrorHandlingHit]) -> None:
         hits.append(ErrorHandlingHit("swallowed_catch", node.start_point[0] + 1))
 
 
+def _eh_handler_comments(clause: Node, language: str, block: Node | None) -> list[str]:
+    """Comments on a handler's catch line and inside its body."""
+    if language == "dart":
+        block = clause.next_named_sibling
+    elif language == "ruby":
+        block = clause.child_by_field_name("body")
+    elif language == "swift":
+        block = next((c for c in clause.children if c.type == "statements"), None)
+    nodes = list(clause.children) + (list(block.children) if block is not None else [])
+    return [_eh_text(c) for c in nodes if c.type in _EH_TRIVIAL_STMT and c.type != "pass_statement"]
+
+
+def _eh_is_reason(comment: str) -> bool:
+    """A comment that says why the error is dropped (``# If the method is
+    somehow not hashable``), not a pragma, a to-do or a one-word label."""
+    text = comment.strip().lstrip("#/*-! ").rstrip("*/ ").strip()
+    return not _EH_NOT_A_REASON_RE.match(text) and (
+        len(re.findall(r"\w+", text)) >= _EH_REASON_MIN_WORDS
+    )
+
+
+def _eh_swallow_explained(clause: Node, language: str, block: Node | None) -> bool:
+    """An empty handler whose comment states why dropping the error is safe."""
+    return any(_eh_is_reason(c) for c in _eh_handler_comments(clause, language, block))
+
+
 def _eh_handler_is_empty(node: Node, language: str, block: Node | None) -> bool:
     lookup = _EH_EMPTY_HANDLER.get(language)
     if lookup is not None:
@@ -221,7 +263,51 @@ def _eh_body_ends_in_raise(block: Node | None, language: str) -> bool:
     """The handler's last real statement is a ``raise``: it cleans up or
     translates, then propagates, so nothing is swallowed however broad it is."""
     real = _eh_real_stmts(block, language) if block is not None else []
-    return bool(real) and real[-1].type == "raise_statement"
+    return bool(real) and _eh_is_raise(real[-1])
+
+
+def _eh_is_raise(stmt: Node) -> bool:
+    if stmt.type == "expression_statement" and _eh_named(stmt):
+        stmt = _eh_named(stmt)[0]  # PHP and Dart wrap ``throw`` in one
+    return stmt.type in _EH_RAISE_KINDS
+
+
+def _eh_may_leave(node: Node, lmap: LanguageNodeMap) -> bool:
+    """*node* holds a ``return``, ``break`` or the like at any depth, outside
+    the functions defined in it."""
+    # A Kotlin lambda is not skipped: its ``return`` can leave the caller.
+    nested = (lmap.function_kinds | lmap.lambda_kinds) - {"lambda_literal"}
+    stack = _eh_named(node)
+    while stack:
+        cur = stack.pop()
+        if cur.type in nested:
+            continue
+        if cur.type.startswith(_EH_LEAVES):
+            return True
+        # Kotlin's grammar reads its loop keywords as plain identifiers.
+        if cur.type == "identifier" and cur.text in (b"break", b"continue"):
+            return True
+        stack += _eh_named(cur)
+    return False
+
+
+def _eh_falls_into_raise(clause: Node, language: str, lmap: LanguageNodeMap) -> bool:
+    """The statement straight after the ``try`` raises, so an empty handler
+    ends in that error. Only the next statement of the same block counts, and
+    not when a ``finally`` may leave before it."""
+    if language == "csharp":
+        # Its ``#if`` lines are blanked before the parse, so a throw that may be
+        # compiled out looks like any other.
+        return False
+    stmt = clause.parent
+    if stmt is None or stmt.parent is None or stmt.parent.type not in _EH_SEQUENCE_KINDS:
+        return False
+    after = stmt.next_named_sibling
+    while after is not None and _eh_is_trivial_stmt(after, language):
+        after = after.next_named_sibling
+    if after is None or not _eh_is_raise(after):
+        return False
+    return not any(c.type in _EH_FINALLY_KINDS and _eh_may_leave(c, lmap) for c in stmt.children)
 
 
 def _eh_except_catch_all_name(clause: Node) -> tuple[bool, str | None]:
@@ -351,7 +437,9 @@ def _eh_documented_fallback(clause: Node, block: Node | None) -> bool:
 def _eh_called_function(stmt: Node) -> Node | None:
     """The callee of a statement that is a bare call, else ``None``."""
     call = _eh_named(stmt)[0] if stmt.type == "expression_statement" and _eh_named(stmt) else None
-    return call.child_by_field_name("function") if call is not None and call.type == "call" else None
+    return (
+        call.child_by_field_name("function") if call is not None and call.type == "call" else None
+    )
 
 
 def _eh_is_log_call(stmt: Node) -> bool:
@@ -375,31 +463,27 @@ def _eh_logs(block: Node | None) -> bool:
     return any(_eh_is_log_call(s) for s in real)
 
 
+def _eh_is_bare_exit(stmt: Node) -> bool:
+    """``return`` / ``return None`` / ``continue`` / ``break``: leaving the
+    handler with nothing in hand."""
+    if stmt.type in ("continue_statement", "break_statement"):
+        return True
+    if stmt.type != "return_statement":
+        return False
+    value = _eh_named(stmt)
+    return not value or value[0].type == "none"
+
+
+def _eh_supplies_fallback(block: Node | None) -> bool:
+    """The handler does work in place of the failed call (``tb = <fallback>``,
+    ``return default``): the error is handled, only broadly."""
+    real = _eh_real_stmts(block, "python") if block is not None else []
+    return any(not (_eh_is_log_call(s) or _eh_is_bare_exit(s)) for s in real)
+
+
 def _eh_broad_is_handled(clause: Node, block: Node | None) -> bool:
     """``except Exception`` that logs the failure or returns a documented fallback."""
     return _eh_logs(block) or _eh_documented_fallback(clause, block)
-
-
-def _eh_rust_attr_is_test(attr_text: str) -> bool:
-    """True when a Rust attribute marks test-only code.
-
-    Recognizes test-runner attributes (``#[test]``, ``#[tokio::test]``,
-    ``#[rstest]`` …) whose name path ends in ``test``, and ``cfg`` test gates
-    (``#[cfg(test)]``, ``#[cfg(all(test, feature = "x"))]``). Deliberately does
-    NOT match ``#[cfg(not(test))]`` — that gates non-test builds, where an
-    ``.unwrap()`` is still a real smell.
-    """
-    t = attr_text.replace(" ", "")
-    if t.startswith("#[") and t.endswith("]"):
-        t = t[2:-1]
-    name = t.split("(", 1)[0]
-    if name == "cfg":
-        args = t[len("cfg") :]
-        if "not(test)" in args:
-            return False
-        return bool(_RUST_TEST_CFG_TOKEN.search(args))
-    # ``test`` / ``tokio::test`` / ``async_std::test`` / ``rstest`` …
-    return name.endswith("test")
 
 
 def _eh_rust_in_test(node: Node) -> bool:
@@ -419,7 +503,7 @@ def _eh_rust_in_test(node: Node) -> bool:
                 "line_comment",
                 "block_comment",
             ):
-                if sib.type == "attribute_item" and _eh_rust_attr_is_test(_eh_text(sib)):
+                if sib.type == "attribute_item" and attr_is_test(_eh_text(sib)):
                     return True
                 sib = sib.prev_sibling
         cur = cur.parent
@@ -457,9 +541,7 @@ def _eh_rust_append(node: Node, hits: list[ErrorHandlingHit]) -> None:
         return
     else:
         kind = "unsafe_unwrap"
-    hits.append(
-        ErrorHandlingHit(kind, rust_unwrap.anchor_line(node), rust_unwrap.idiom(node))
-    )
+    hits.append(ErrorHandlingHit(kind, rust_unwrap.anchor_line(node), rust_unwrap.idiom(node)))
 
 
 def _eh_go_cond_is_err_check(cond_text: str) -> bool:
@@ -631,26 +713,40 @@ def _eh_broad_except_hit(
     )
     if suppress or (kind == "broad_except" and _eh_broad_is_handled(node, block)):
         return None
-    return ErrorHandlingHit(kind, node.start_point[0] + 1)
+    # A deliberate broad catch stays listed but is no "handle the error" work.
+    idiom = None
+    if kind == "broad_except":
+        if _eh_supplies_fallback(block):
+            idiom = "fallback"
+        elif _eh_swallow_explained(node, "python", block):
+            idiom = "explained"
+    return ErrorHandlingHit(kind, node.start_point[0] + 1, idiom)
 
 
-def _eh_swallow_expected(node: Node, language: str) -> bool:
+def _eh_swallow_expected(node: Node, language: str, block: Node | None) -> bool:
     """An empty handler that is the intended landing spot: a Java/Apex test's
-    expected throw, or a caught cancellation or other expected outcome."""
+    expected throw, a caught cancellation or other expected outcome, or one
+    whose comment says why the error is dropped."""
+    if _eh_swallow_explained(node, language, block):
+        return True
     if language in ("java", "apex"):
         return _eh_java_try_ends_in_fail(node, language)
     return _eh_catches_only_expected(node, language)
 
 
-def _eh_catch_visit(node: Node, language: str, hits: list[ErrorHandlingHit]) -> None:
+def _eh_catch_visit(
+    node: Node, language: str, lmap: LanguageNodeMap, hits: list[ErrorHandlingHit]
+) -> None:
     """Append the swallowed-catch and bare/broad-except hits of one catch clause."""
     noqa_codes = _eh_noqa_codes(node) if language == "python" else None
     block = _eh_find_body_block(node)
-    swallowed_unsuppressed = _eh_swallow_allowed(noqa_codes)
+    empty = _eh_handler_is_empty(node, language, block)
+    if empty and _eh_falls_into_raise(node, language, lmap):
+        return
     if (
-        _eh_handler_is_empty(node, language, block)
-        and swallowed_unsuppressed
-        and not _eh_swallow_expected(node, language)
+        empty
+        and _eh_swallow_allowed(noqa_codes)
+        and not _eh_swallow_expected(node, language, block)
     ):
         hits.append(ErrorHandlingHit("swallowed_catch", node.start_point[0] + 1))
     if (
@@ -681,7 +777,7 @@ def _eh_visit(
     # ``is_named``: tree-sitter-ruby also emits an anonymous ``rescue`` keyword
     # token whose type equals the clause's, which would be visited twice.
     if catch_kinds and node.type in catch_kinds and node.is_named:
-        _eh_catch_visit(node, language, hits)
+        _eh_catch_visit(node, language, lmap, hits)
     elif language == "ruby" and node.type == "rescue_modifier":
         _eh_ruby_modifier_visit(node, hits)
     elif language == "scala" and node.type == "catch_clause":

@@ -37,6 +37,16 @@ def _performance_only_config(config: dict | None, performance_only: set[str]) ->
     return out
 
 
+def _aged_rows(
+    paths: Iterable[str],
+    stored_git_meta: dict[str, dict],
+    git_decay_map: dict[str, dict] | None,
+) -> dict[str, dict]:
+    """The stored git rows of *paths* under this run's time-dependent fields."""
+    aged = git_decay_map or {}
+    return {path: {**stored_git_meta.get(path, {}), **aged.get(path, {})} for path in paths}
+
+
 def run_partial_analysis(
     repo_path: Any,
     graph_builder: Any,
@@ -46,8 +56,10 @@ def run_partial_analysis(
     *,
     source_map: dict[str, bytes] | None = None,
     stored_git_meta: dict[str, dict] | None = None,
+    git_decay_map: dict[str, dict] | None = None,
     stored_performance_callers: set[str] | None = None,
     repo_function_mod_p80: int | None = None,
+    stored_file_signals: dict[str, Any] | None = None,
     coverage_map: dict[str, dict] | None = None,
     log: LogFn | None = None,
     timings: PhaseTimings | None = None,
@@ -65,9 +77,8 @@ def run_partial_analysis(
 
     *stored_git_meta* is the persisted per-file git metadata. ``git_meta_map`` holds this run's freshly
     indexed rows, which on an incremental update means the changed files and
-    nothing else; every other file would otherwise be scored against an empty
-    dict and land on the ``commit_count_90d == 0`` rung of the confidence
-    ladder at 0.7 / ``safe_to_delete=True``. It is supplied whole to dead-code
+    nothing else; every other file's finding would otherwise lose its owner and
+    its commit dates. It is supplied whole to dead-code
     and to performance ranking, but deliberately not merged into health's
     general ``git_meta_map``: widening that aggregate would silently move
     nonperformance scores (the same reason idle-decay rows stay out of it).
@@ -83,9 +94,18 @@ def run_partial_analysis(
     repo instead of this run's changed-files subset (issue #1484). ``None``
     makes the analyzer fall back to deriving it from the walked files.
 
-    ``None`` means the store could not be read, which is different from an
+    *stored_file_signals* is what the index says of each file's test and clones
+    (:mod:`~repowise.core.analysis.health.neighbours`). An unchanged file whose
+    answer this run's changes moved gets the markers reading it again, with
+    *git_decay_map*, this run's time-dependent fields of the idle files, over
+    *stored_git_meta* as its history. ``None`` keeps every stored answer.
+
+    ``None`` git metadata means the store could not be read, which is different from an
     empty mapping and narrows what the resulting report is allowed to
     overwrite. See ``load_stored_git_meta``.
+
+    *git_decay_map* holds this run's time-dependent fields of the idle files. They
+    are stored after this pass, so dead code reads them over *stored_git_meta*.
 
     ``timings`` records the two analyses as ``analysis.health`` and
     ``analysis.dead_code``. Their costs move independently with the edit, so
@@ -114,6 +134,7 @@ def run_partial_analysis(
             from repowise.core.analysis.execution_graph import ExecutionGraphIndex
             from repowise.core.analysis.health import HealthAnalyzer
             from repowise.core.analysis.health.config import HealthConfig
+            from repowise.core.analysis.health.neighbours import StoredSignals
             from repowise.core.analysis.health.scope import scores_language
 
             _health_changed = {
@@ -150,12 +171,23 @@ def run_partial_analysis(
                 coverage_map=coverage_map,
             )
             if _health_scope:
-                _hcfg = HealthConfig.load(repo_path)
-                _analyzer_config = (
-                    _hcfg.to_analyzer_config([pf.file_info.path for pf in parsed_files])
-                    if _hcfg.has_overrides()
-                    else None
+                _analyzer_config = HealthConfig.analyzer_config(
+                    repo_path, [pf.file_info.path for pf in parsed_files]
                 )
+                _stored = None
+                # Without the stored git rows no file would read as a hotspot.
+                if stored_file_signals is not None and stored_git_meta is not None:
+                    _idle = {
+                        path: signals
+                        for path, signals in stored_file_signals.items()
+                        if path not in _health_changed
+                    }
+                    _stored = StoredSignals(
+                        files=_idle,
+                        git_meta=_aged_rows(_idle, stored_git_meta, git_decay_map),
+                        co_change_known=bool(git_decay_map),
+                        config=_analyzer_config,
+                    )
                 _analyzer_config = _performance_only_config(
                     _analyzer_config, (_performance_changed | _sink_files) - _health_changed
                 )
@@ -171,6 +203,7 @@ def run_partial_analysis(
                         if pf.file_info.path in _health_changed
                         and scores_language(pf.file_info.language)
                     },
+                    stored=_stored,
                 )
                 # The closure exists only to refresh interprocedural performance.
                 # Preserve the historical changed-file scope for every other
@@ -249,7 +282,11 @@ def run_partial_analysis(
         # This run's freshly indexed rows win over the stored ones for the
         # files they cover; the stored rows carry every other file, which is
         # what init's analyzer had and this path did not.
-        _dead_code_git_meta = {**(stored_git_meta or {}), **git_meta_map}
+        _dead_code_git_meta = dict(stored_git_meta or {})
+        for _path, _row in (git_decay_map or {}).items():
+            if _path in _dead_code_git_meta:
+                _dead_code_git_meta[_path] = {**_dead_code_git_meta[_path], **_row}
+        _dead_code_git_meta.update(git_meta_map)
         # Files the walk dropped (size, no language spec, generated). This
         # report is persisted repo-wide (see below), so without them an update
         # would re-derive the verdicts init had clamped and write them back
@@ -266,6 +303,7 @@ def run_partial_analysis(
                 _traversal_stats.unindexed_source_files() if _traversal_stats is not None else []
             ),
             dotnet_index=getattr(graph_builder, "dotnet_index", None),
+            build_units=getattr(graph_builder, "build_units", None),
         )
         # Repo-wide, and persisted repo-wide. The detectors were always
         # repo-wide — the update path just discarded everything outside the
@@ -278,20 +316,19 @@ def run_partial_analysis(
         #
         # When the stored read succeeded, this run's git knowledge is the same
         # knowledge a full index had — the stored rows ARE what the last full
-        # index wrote, with this run's fresher ones on top — so every file is
-        # scored at least as well here as it was there and the report speaks
-        # for the whole repository. That includes files with no git row at
-        # all: a full index had no row for them either and scored them the
-        # same way, so holding them back would protect nothing while leaving
+        # index wrote, with this run's fresher ones on top — so every finding
+        # carries the same facts here as there and the report speaks for the
+        # whole repository. That includes files with no git row at all: a
+        # full index had no row for them either, so holding them back would
+        # protect nothing while leaving
         # exactly the stale verdicts this is meant to fix. Coverage is not the
         # test, and cannot be: ``git_metadata`` legitimately covers only the
         # files ``index_repo`` produced.
         #
         # When the read FAILED, this run knows strictly less than the index it
-        # would be overwriting: every file outside the change set would be
-        # scored with no git row, which the analyzer holds below the
-        # deletion-ready threshold, so a verdict a full index scored at 1.0
-        # would be written back as an unscored 0.5. So it speaks only for the
+        # would be overwriting: every finding outside the change set would be
+        # written back without its owner and its commit dates. So it speaks
+        # only for the
         # files it re-indexed this run, which is the behavior this path had
         # before it was widened.
         dead_code_report.authoritative_paths = (
@@ -302,11 +339,6 @@ def run_partial_analysis(
                 "[yellow]Dead-code findings limited to "
                 f"{len(dead_code_report.authoritative_paths)} re-indexed files; "
                 "the rest keep their previous verdict[/yellow]"
-            )
-        if dead_code_report.total_findings:
-            log(
-                f"Dead code findings: [yellow]{dead_code_report.total_findings}[/yellow]"
-                " repo-wide, every kind"
             )
     except Exception as exc:
         log(f"[yellow]Dead code analysis skipped: {exc}[/yellow]")

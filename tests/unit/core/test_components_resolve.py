@@ -8,14 +8,14 @@ import pytest
 
 from repowise.core.components.catalog import Component
 from repowise.core.components.resolve import (
+    OUTSIDE_UNITS,
+    derive_from_build_units,
     derive_from_directories,
     derive_from_modules,
-    derive_from_services,
     repo_wide_when_flat,
     resolve_components,
 )
 from repowise.core.components.rollup import rollup_component
-from repowise.core.components.store import services_from_system_graph
 
 FILES = [
     "README.md",
@@ -65,6 +65,24 @@ def test_a_flat_or_layout_only_repo_is_one_repo_wide_component(files):
     assert (comp.name, comp.source) == ("Cart-Service", "repo")
     assert resolved.files[comp.name] == sorted(p for p in files if not p.startswith("."))
     assert resolved.unassigned == sorted(p for p in files if p.startswith("."))
+
+
+def test_a_repo_wide_component_answers_to_the_name_its_folder_gave_it():
+    files = ["main.go", "util.go"]
+    (comp,) = repo_wide_when_flat([], files, "shop.api", "my_app")
+    assert (comp.name, comp.former) == ("shop.api", ("my-app",))
+    (same,) = repo_wide_when_flat([], files, "cart", "cart")
+    assert same.former == ()
+    units = [("", ""), ("web", "web")]
+    comps = derive_from_build_units(units, ["web/a.ts", "b.ts"], "shop.api", {}, "my_app")
+    assert next(c for c in comps if c.root == ".").former == ("my-app",)
+
+
+def test_the_repo_s_own_component_gives_way_to_any_service_with_its_name():
+    services = {"docker/shop": "shop", "web": "web"}  # a Dockerfile folder is no unit
+    files = ["web/a.ts", "web/c.ts", "b.ts", "docker/shop/run.sh"]
+    comps = derive_from_build_units([("", ""), ("web", "web")], files, "shop", services)
+    assert sorted(c.name for c in comps) == ["shop", "shop-root", "web"]
 
 
 def test_a_module_page_matching_no_file_does_not_divide_the_repo():
@@ -192,21 +210,6 @@ def test_derived_names_depend_only_on_the_set_of_roots():
     assert {r: grown[r] for r in roots} == names
 
 
-def test_services_come_from_the_repo_s_own_system_graph_nodes():
-    graph = {
-        "nodes": [
-            {"repo": "shop", "service_path": "services/cart", "name": "cart"},
-            {"repo": "shop", "service_path": None, "name": "shop"},
-            {"repo": "other", "service_path": "svc", "name": "svc"},
-        ]
-    }
-    services = services_from_system_graph(graph, "shop")
-    assert services == [("cart", "services/cart")]
-    (comp,) = derive_from_services(services)
-    assert (comp.name, comp.source, comp.root) == ("cart", "service", "services/cart")
-    assert services_from_system_graph(None, "shop") == []
-
-
 def test_declared_paths_claim_first_and_derived_keep_the_rest():
     declared = [
         Component(name="routing", paths=("**/routes.py",)),
@@ -279,6 +282,7 @@ def test_rollup_folds_existing_per_file_facts():
         git_rows=git_rows,
         health_rows=health_rows,
         dead_rows=dead_rows,
+        dead_need_a_look=["c.py", "c.py", "elsewhere.py"],
         dead_code_ran=True,
     )
 
@@ -307,6 +311,7 @@ def test_rollup_folds_existing_per_file_facts():
     }
     dead = facts["dead_code"]
     assert (dead["findings"], dead["files_with_findings"], dead["lines"]) == (2, 1, 25)
+    assert dead["need_a_look"] == 2  # so a component with nothing listed is no all-clear
     assert dead["share_of_nloc"] == 0.05  # 25 / 500 production NLOC
     assert all("basis" in figure for figure in facts.values() if isinstance(figure, dict))
     assert "Ann" not in json.dumps(facts) and "ann@" not in json.dumps(facts)
@@ -358,6 +363,7 @@ def test_dead_code_that_never_ran_is_unavailable_not_zero():
         dead_rows=[], dead_code_ran=True,
     )
     assert (ran["dead_code"]["findings"], ran["dead_code"]["basis"]) == (0, "inferred")
+    assert "need_a_look" not in ran["dead_code"]
 
 
 def test_gated_languages_are_left_out_of_health_and_dead_code(monkeypatch):
@@ -395,3 +401,142 @@ def test_only_gated_files_make_health_and_dead_code_unavailable(monkeypatch):
     )
     assert facts["health"]["basis"] == "unavailable" and facts["health"]["gated_files"] == 2
     assert facts["dead_code"]["basis"] == "unavailable" and facts["dead_code"]["gated_files"] == 2
+
+
+def test_files_no_pass_judges_are_left_out_of_dead_code_not_counted_as_zero():
+    # COBOL is the registry's dead-code-exempt language.
+    only = rollup_component(
+        ["A.cbl", "B.cbl"], test_files=set(), git_rows={}, health_rows={},
+        dead_rows=[], dead_code_ran=True,
+    )["dead_code"]
+    assert only["basis"] == "unavailable" and only["not_judged_files"] == 2
+    assert "does not judge" in only["reason"]
+    mixed = rollup_component(
+        ["A.cbl", "b.py"], test_files=set(), git_rows={}, health_rows={"b.py": {"nloc": 10}},
+        dead_rows=[("b.py", 5)], dead_code_ran=True,
+    )["dead_code"]
+    assert (mixed["findings"], mixed["not_judged_files"], mixed["basis"]) == (1, 1, "inferred")
+    assert mixed["method"].endswith("; 1 file(s) in languages it does not judge excluded")
+
+
+def test_cobol_beside_job_control_only_is_not_judged():
+    facts = rollup_component(
+        ["A.cbl", "RUN.jcl"], test_files=set(), git_rows={}, health_rows={},
+        dead_rows=[], dead_code_ran=True,
+    )["dead_code"]
+    assert facts["basis"] == "unavailable" and facts["not_judged_files"] == 1
+
+
+# -- build units ---------------------------------------------------------------
+
+DOTNET_FILES = [
+    "src/Libraries/Nop.Core/BaseEntity.cs",
+    "src/Libraries/Nop.Core/Caching/CacheKey.cs",
+    "src/Presentation/Nop.Web/Controllers/HomeController.cs",
+    "src/Presentation/Nop.Web/Areas/Admin/Controllers/ProductController.cs",
+    "src/Presentation/Nop.Web/Areas/Admin/Models/ProductModel.cs",
+    "build/pack.ps1",
+    ".github/workflows/ci.yml",
+]
+DOTNET_UNITS = [
+    ("Nop.Core", "src/Libraries/Nop.Core"),
+    ("Nop.Web", "src/Presentation/Nop.Web"),
+]
+
+
+def test_build_units_group_layer_folders_into_their_project():
+    derived = derive_from_build_units(DOTNET_UNITS, DOTNET_FILES, "nopCommerce")
+    resolved = resolve_components([], derived, DOTNET_FILES)
+    assert {c.name: c.source for c in resolved.components} == {
+        "Nop.Core": "build-unit",
+        "Nop.Web": "build-unit",
+        OUTSIDE_UNITS: "build-unit",
+    }
+    assert len(resolved.files["Nop.Web"]) == 3  # Admin, Models and Controllers are one project
+    # Files outside every unit are counted in their own component, dot-directories stay out.
+    assert resolved.files[OUTSIDE_UNITS] == ["build/pack.ps1"]
+    assert resolved.unassigned == [".github/workflows/ci.yml"]
+
+
+def test_a_root_unit_takes_what_no_deeper_unit_holds():
+    files = ["build.gradle", "core/src/A.java", "loan/src/B.java", "tools/gen.java"]
+    units = [(":", ""), ("core", "core"), ("loan", "loan")]
+    derived = derive_from_build_units(units, files, "fineract")
+    resolved = resolve_components([], derived, files)
+    assert OUTSIDE_UNITS not in resolved.files
+    assert resolved.files["fineract"] == ["build.gradle", "tools/gen.java"]
+    assert resolved.files["core"] == ["core/src/A.java"]
+
+
+def test_a_one_letter_unit_beats_the_repo_root_unit():
+    files = ["a/x.py", "a/z.py", "y.py"]
+    resolved = resolve_components([], derive_from_build_units([("", ""), ("a", "a")], files, "r"), files)
+    assert resolved.files == {"r": ["y.py"], "a": ["a/x.py", "a/z.py"]}
+
+
+def test_a_root_unit_alone_divides_nothing():
+    # A tooling package.json at the root of a Python codebase.
+    files = ["package.json", "svc/a.py", "lib/b.py"]
+    assert derive_from_build_units([("tools", "")], files, "r") == []
+
+
+def test_top_level_type_folders_are_left_to_the_other_derivations():
+    files = ["cbl/A.cbl", "cpy/B.cpy", "jcl/C.jcl", "docs/x.md"]
+    assert derive_from_build_units([], files, "r") == []
+
+
+def test_units_holding_under_half_the_code_fall_back():
+    files = ["docs/package.json", "docs/site.js", "svc/a.py", "svc/b.py", "lib/c.py"]
+    assert derive_from_build_units([("docs", "docs")], files, "r") == []
+    assert derive_from_build_units([], files, "r") == []
+
+
+def test_folders_of_type_folders_are_units():
+    files = [
+        "app/cbl/COSGN00C.cbl",
+        "app/cpy/COCOM01Y.cpy",
+        "app/jcl/ACCTFILE.jcl",
+        "app/app-vsam-mq/cbl/COACCT01.cbl",
+        "app/app-vsam-mq/csd/CRDDEMOM.csd",
+        "samples/jcl/SORT.jcl",
+        "scripts/run.sh",
+    ]
+    derived = derive_from_build_units([], files, "carddemo")
+    resolved = resolve_components([], derived, files)
+    assert resolved.files["app"] == ["app/cbl/COSGN00C.cbl", "app/cpy/COCOM01Y.cpy", "app/jcl/ACCTFILE.jcl"]
+    assert resolved.files["app-vsam-mq"] == [
+        "app/app-vsam-mq/cbl/COACCT01.cbl",
+        "app/app-vsam-mq/csd/CRDDEMOM.csd",
+    ]
+    # One type folder does not make a unit.
+    assert resolved.files[OUTSIDE_UNITS] == ["samples/jcl/SORT.jcl", "scripts/run.sh"]
+
+
+def test_type_folders_inside_a_build_unit_add_nothing():
+    files = ["web/package.json", "web/static/js/a.js", "web/static/css/a.css"]
+    derived = derive_from_build_units([("web", "web")], files, "r")
+    assert [c.name for c in resolve_components([], derived, files).components] == ["web"]
+
+
+def test_unit_names_stay_unique_and_keep_dots():
+    units = [("Shared.Core", "a/Shared.Core"), ("Shared.Core", "b/Shared.Core"), (OUTSIDE_UNITS, "c")]
+    files = ["a/Shared.Core/x.cs", "b/Shared.Core/y.cs", "c/z.cs"]
+    names = sorted(c.name for c in derive_from_build_units(units, files, "r"))
+    assert len(set(n.lower() for n in names)) == len(names) == 4  # with outside-build-units
+    assert "Shared.Core" in names
+
+
+def test_a_declared_twin_of_a_repo_wide_unit_does_not_claim_first():
+    derived = derive_from_build_units(DOTNET_UNITS, DOTNET_FILES, "nopCommerce")
+    declared = [Component(name=OUTSIDE_UNITS, owner="platform")]
+    resolved = resolve_components(declared, derived, DOTNET_FILES)
+    assert resolved.files[OUTSIDE_UNITS] == ["build/pack.ps1"]
+    assert len(resolved.files["Nop.Web"]) == 3
+    assert resolved.get(OUTSIDE_UNITS).owner == "platform"
+
+
+def test_a_new_file_outside_every_unit_still_has_a_component():
+    files = ["svc/a.py"]
+    derived = derive_from_build_units([("svc", "svc")], files, "r")
+    later = resolve_components([], derived, ["svc/a.py", "tools/new.py"])
+    assert later.files[OUTSIDE_UNITS] == ["tools/new.py"]

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -20,8 +20,11 @@ from repowise.core.analysis.decisions.landing import is_commit_ref
 from repowise.core.analysis.decisions.lifecycle import HISTORY_CURRENCIES
 from repowise.core.git_sha import SHA_PREFIX_PATTERN
 
+from ...utc import as_utc
 from ..models import DecisionAcceptance, DecisionRecord, _now_utc
 from .authority import decision_currencies, pinned_decision_ids
+from .decision_private import servable_rows
+from .host_authority import acceptances
 
 __all__ = ["RECENT_DAYS", "RecentDecision", "recent_decisions"]
 
@@ -53,11 +56,6 @@ class RecentDecision:
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
-
-
-def _utc(at: datetime) -> datetime:
-    """*at* with its zone: SQLite hands back the stored UTC time without one."""
-    return at.replace(tzinfo=UTC) if at.tzinfo is None else at
 
 
 def _commit_and_branch(row: DecisionAcceptance) -> tuple[str, str]:
@@ -98,15 +96,16 @@ async def recent_decisions(
     list, never the count.
     """
     since = (now or _now_utc()) - timedelta(days=days)
+    a = acceptances()
     rows = (
         await session.execute(
-            select(DecisionAcceptance)
+            select(a)
             .where(
-                DecisionAcceptance.repository_id == repository_id,
-                DecisionAcceptance.action == "accepted",
-                DecisionAcceptance.created_at >= since,
+                a.repository_id == repository_id,
+                a.action == "accepted",
+                a.created_at >= since,
             )
-            .order_by(DecisionAcceptance.created_at.desc(), DecisionAcceptance.seq.desc())
+            .order_by(a.created_at.desc(), a.seq.desc())
         )
     ).scalars()
     newest: dict[str, tuple[DecisionAcceptance, str]] = {}
@@ -121,7 +120,9 @@ async def recent_decisions(
         r.id: r
         for r in (
             await session.execute(
-                select(DecisionRecord).where(DecisionRecord.id.in_(list(newest)))
+                select(DecisionRecord).where(
+                    DecisionRecord.id.in_(list(newest)), await servable_rows(session)
+                )
             )
         ).scalars()
     }
@@ -138,7 +139,7 @@ async def recent_decisions(
             RecentDecision(
                 id=did,
                 title=record.title,
-                at=_utc(row.created_at).isoformat(),
+                at=as_utc(row.created_at).isoformat(),
                 signer=row.accepter or row.artifact,
                 signer_kind=kind,
                 signer_session=row.accepter_session or "",

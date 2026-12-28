@@ -20,6 +20,7 @@ from repowise.core.analysis.security_gate import (
     custom_patterns,
     evaluate,
     fingerprint_of,
+    ignored_kinds,
     render_gitlab,
     render_markdown,
     render_sarif,
@@ -196,7 +197,10 @@ def test_suppressed_findings_never_fail_and_are_counted_in_json(repo):
     doc = gate.to_dict()
     assert doc["suppressed_count"] == 1
     (row,) = doc["suppressed"]
-    assert set(row) == {"file_path", "line_number", "kind", "severity", "fingerprint", "commit"}
+    assert set(row) == {
+        "file_path", "line_number", "kind", "severity", "fingerprint", "commit", "source", "reason",
+    }  # fmt: skip
+    assert row["source"] == "marker"
     assert KEY not in json.dumps(doc)
 
 
@@ -460,3 +464,60 @@ def test_a_sink_in_a_data_folders_code_is_low_in_the_gate(repo):
         ("backend/data/problems/p0/python.py", "os_system", "low"),
         ("run.py", "os_system", "high"),
     }
+
+
+# ---------------------------------------------------------------------------
+# security.ignore_kinds
+# ---------------------------------------------------------------------------
+
+
+def _ignore(*kinds: str) -> frozenset[str]:
+    found, errors = ignored_kinds({"security": {"ignore_kinds": list(kinds)}})
+    assert errors == ()
+    return found
+
+
+def test_ignore_kinds_reads_known_kinds_and_rejects_unknown_ones():
+    assert ignored_kinds({}) == (frozenset(), ())
+    assert _ignore("template_literal_sql", "eval_call") == {"template_literal_sql", "eval_call"}
+    (error,) = ignored_kinds({"security": {"ignore_kinds": ["template_sql"]}})[1]
+    assert "unknown kind template_sql" in error and "template_literal_sql" in error
+    (error,) = ignored_kinds({"security": {"ignore_kinds": "eval_call"}})[1]
+    assert "must be a list" in error
+
+
+def test_ignore_kinds_is_a_known_key_of_the_security_block():
+    config = {"security": {"ignore_kinds": ["eval_call"]}}
+    assert custom_patterns(config) == ((), ())
+
+
+def test_a_turned_off_kind_never_fails_and_is_listed_with_its_reason(repo):
+    _write(repo, "cfg.py", f"AWS = '{KEY}'\nimport os\nos.system(c)\n")
+    _commit(repo, "add")
+    changed, label = changed_lines(str(repo), "main...HEAD")
+    scan = scan_change(str(repo), changed, label, ignore_kinds=_ignore("os_system"))
+    assert [f["kind"] for f in scan.findings] == ["aws_access_key"]
+    (off,) = scan.suppressed
+    assert (off["kind"], off["source"], off["reason"]) == (
+        "os_system", "ignore_kinds", "turned off in config",
+    )  # fmt: skip
+    gate = evaluate([], fail_on="low", suppressed=scan.suppressed)
+    assert gate.passed and gate.to_dict()["suppressed"][0]["source"] == "ignore_kinds"
+    text = render_markdown(gate, label=label, files_scanned=1, commits_scanned=1)
+    assert "1 finding of a kind turned off in config" in text
+    assert "turned off in config" in text.split("<details>")[1]
+    log = render_sarif([], tool_version="0", extras=SarifExtras(suppressed=gate.suppressed))
+    (result,) = log["runs"][0]["results"]
+    assert result["suppressions"] == [{"kind": "external"}]
+
+
+def test_a_turned_off_secret_kind_is_suppressed_in_the_history_too(repo):
+    _write(repo, "cfg.py", f"AWS = '{KEY}'\n")
+    _commit(repo, "leak")
+    _write(repo, "cfg.py", "x = 2\n")
+    _commit(repo, "remove")
+    changed, label = changed_lines(str(repo), "main...HEAD")
+    scan = scan_change(str(repo), changed, label, ignore_kinds=_ignore("aws_access_key"))
+    assert scan.findings == []
+    (off,) = scan.suppressed
+    assert off["commit"] and off["source"] == "ignore_kinds"

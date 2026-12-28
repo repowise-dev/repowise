@@ -14,7 +14,11 @@ from repowise.core.analysis.dead_code.constants import (
     never_flag_match,
     never_flag_path,
 )
-from repowise.core.analysis.dead_code.file_reachability import is_file_reachable
+from repowise.core.analysis.dead_code.file_reachability import (
+    ReachabilityRescues,
+    is_file_reachable,
+)
+from repowise.core.analysis.dead_code.passes.unreachable_files import UnreachableFilePass
 
 
 def _unreachable(path: str) -> bool:
@@ -86,6 +90,26 @@ def test_python_startup_hooks_are_never_flagged(path):
 @pytest.mark.parametrize(
     "path",
     [
+        "cleanup.rake",
+        "lib/tasks/cleanup.rake",
+        "show.json.jbuilder",
+        "app/views/api/show.json.jbuilder",
+        "Capfile",
+        "config/Capfile",
+        "Guardfile",
+        "config/Guardfile",
+        "Vagrantfile",
+        "config/Vagrantfile",
+    ],
+)
+def test_ruby_tool_convention_files_are_never_flagged(path):
+    assert never_flag_match(path)
+    assert not _unreachable(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
         "src/config.ts",  # no tool name before ``.config``
         "src/settings.config.py",  # not a JS-family config
         "src/myconfig.js",
@@ -97,6 +121,9 @@ def test_python_startup_hooks_are_never_flagged(path):
         "src/sitecustomize_helpers.py",
         "src/lib/pages/format.ts",  # a pages dir outside src/pages routes nothing
         "src/components/Header.astro",
+        "lib/Capfile.rb",
+        "lib/Guardfile.rb",
+        "lib/Vagrantfile.rb",
     ],
 )
 def test_near_misses_stay_flaggable(path):
@@ -122,10 +149,51 @@ def test_vendored_and_generated_files_are_never_flagged(path):
         "src/pkg/external/client.py",
         "x-pack/plugin/inference/src/main/java/org/x/external/Sender.java",
         "src/libraries/System.Runtime/src/System/DateTime.cs",
+        "Gemfile.rb",
+        "lib/Gemfile.rb",
     ],
 )
 def test_origin_near_misses_stay_flaggable(path):
     assert not never_flag_path(path)
+
+
+@pytest.mark.parametrize("path", ["Gemfile", "apps/api/Gemfile"])
+def test_package_manifests_are_not_unreachable(path):
+    from repowise.core.analysis.dead_code import DeadCodeAnalyzer
+
+    graph = nx.DiGraph()
+    graph.add_node(path, node_type="file", language="ruby")
+    assert not never_flag_path(path)
+    assert not is_file_reachable(path, graph)
+    assert not UnreachableFilePass(DeadCodeAnalyzer(graph, {})).candidates(set())
+
+
+def test_reachable_gemfile_still_reports_unused_symbols(tmp_path):
+    from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
+    from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+
+    source = b"def unused_helper\n  1\nend\n"
+    (tmp_path / "Gemfile").write_bytes(source)
+    file_info = next(FileTraverser(tmp_path).traverse())
+    parsed = ASTParser().parse_file(file_info, source)
+    builder = GraphBuilder(repo_path=tmp_path)
+    builder.add_file(parsed)
+    builder.set_source_map({"Gemfile": source})
+    graph = builder.build()
+    report = DeadCodeAnalyzer(
+        graph,
+        {},
+        parsed_files={"Gemfile": parsed},
+        source_map={"Gemfile": source},
+        repo_root=tmp_path,
+    ).analyze({"min_confidence": 0.0})
+
+    assert not any(f.kind is DeadCodeKind.UNREACHABLE_FILE for f in report.findings)
+    assert any(
+        f.kind is DeadCodeKind.UNUSED_EXPORT and f.symbol_name == "unused_helper"
+        for f in report.findings
+    )
+    assert not is_file_reachable("Gemfile", graph, ReachabilityRescues())
 
 
 @pytest.mark.parametrize(
@@ -141,6 +209,8 @@ def test_origin_near_misses_stay_flaggable(path):
         "src/types.d.mts",
         "src/types.d.cts",
         "packages/x/dist/index.d.ts",
+        "pkg/__init__.pyi",
+        "pkg/_native.pyi",
     ],
 )
 def test_migrations_and_declarations_are_never_flagged(path):
@@ -150,7 +220,7 @@ def test_migrations_and_declarations_are_never_flagged(path):
 
 @pytest.mark.parametrize(
     "path",
-    ["src/migration/index.ts", "modules/migration/comment.go", "src/types.mts"],
+    ["src/migration/index.ts", "modules/migration/comment.go", "src/types.mts", "pkg/stub.py"],
 )
 def test_migration_and_declaration_near_misses_stay_flaggable(path):
     assert not never_flag_path(path)
@@ -172,6 +242,8 @@ def test_migration_and_declaration_near_misses_stay_flaggable(path):
         "Package@swift-6.0.swift",
         "Package@swift-5.10.swift",
         "build/out.js",
+        "buildSrc/src/main/java/io/aeron/build/GitShaService.java",
+        "tools/gradle/buildSrc/src/main/kotlin/Conventions.kt",
     ],
 )
 def test_build_files_are_never_flagged(path):
@@ -184,6 +256,8 @@ def test_build_files_are_never_flagged(path):
     [
         "src/build.rs",  # a ``mod build;`` module
         "src/build/x.ts",
+        "src/main/java/io/aeron/build/Version.java",
+        "mybuildSrc/Tool.java",
         "packages/next/src/build/index.ts",
         "src/main/kotlin/io/ktor/Settings.kt",
         "lib/webpack.js",

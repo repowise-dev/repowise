@@ -73,3 +73,13 @@ def test_an_unnamed_better_rank_never_hides_a_named_rerun() -> None:
     )
     assert found.ranked == Ranked("api", "entry_point", 4)
     assert found.verify.startswith("repowise perf measure")
+
+
+def test_a_measured_change_with_tests_runs_them_as_the_check() -> None:
+    ranked = [("a.py::serve", Ranked("python -m app", "entry_point", 1))]
+    [found] = measured_changes(
+        ["a.py::serve"], ranked, {}, {"a.py::serve": ["tests/test_a.py::test_x"]}
+    )
+    assert '--check "pytest tests/test_a.py::test_x" -- python -m app' in found.verify
+    [plain] = measured_changes(["a.py::serve"], ranked, {})
+    assert "--check" not in plain.verify

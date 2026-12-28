@@ -15,6 +15,7 @@ from repowise.core.analysis.doc_drift.live import (
     collect_live_inputs,
     run_live,
 )
+from repowise.core.analysis.doc_drift.suggest import git_ignored
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
 
@@ -109,3 +110,44 @@ def test_gitlinks_become_opaque_directories(repo):
     assert inputs.opaque_dirs == frozenset({"src/vendored"})
     report = run_live(repo)
     assert "src/vendored/lib.py" not in {f.target for f in report.findings}
+
+
+def test_a_path_the_repository_ignores_is_uncheckable(tmp_path, monkeypatch):
+    """A build output is never in the tree, so its absence proves nothing."""
+    # A user's own ignore file must not change the answer.
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "ignore").write_text("gone.py\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.excludesFile")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", str(home / "ignore"))
+    root = tmp_path / "repo"
+    (root / "src").mkdir(parents=True)
+    (root / "docs").mkdir()
+    (root / "src/app.py").write_text("", encoding="utf-8")
+    (root / ".gitignore").write_text("gen_*.py\n!gen_keep.py\ndocs/api/\n", encoding="utf-8")
+    (root / "docs/a.md").write_text(
+        "Build `src/gen_a.py`, edit `src/gen_keep.py`, read [api](api/index.md), `src/gone.py`.\n",
+        encoding="utf-8",
+    )
+    _git(root, "init", "-q")
+    _git(root, "add", ".")
+    _git(root, "commit", "-qm", "init")
+
+    report = run_live(root)
+
+    assert {f.target for f in report.findings} == {"src/gen_keep.py", "src/gone.py"}
+    assert report.verdict_summary["uncheckable"] == 2
+
+
+def test_repowise_reports_are_not_the_repositorys_prose(repo):
+    path = repo / ".repowise/reports/repo-report.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("Deleted `src/gone.py`.\n", encoding="utf-8")
+    assert ".repowise/reports/repo-report.md" not in collect_live_inputs(repo).source_map
+
+
+def test_one_path_git_refuses_does_not_lose_the_other_ignored_ones(repo):
+    (repo / ".gitignore").write_text("gen/\n", encoding="utf-8")
+    paths = ["src/a.py", "gen/a.py", ":(bad)x", "gen/b.py"]
+    assert git_ignored(repo, paths) == {"gen/a.py", "gen/b.py"}

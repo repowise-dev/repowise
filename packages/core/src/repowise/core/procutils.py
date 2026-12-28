@@ -1,4 +1,4 @@
-"""Cross-platform process liveness and identity helpers (stdlib only).
+"""Cross-platform process liveness and identity helpers, and a file lock (stdlib only).
 
 Used by two consumers:
 
@@ -25,11 +25,13 @@ Design constraints, in order:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -260,7 +262,10 @@ def pid_alive(pid: int) -> bool | None:
             return None
     try:
         os.kill(pid, 0)
-        return True
+        # An exited process its parent has not collected still takes the signal.
+        # Linux only: elsewhere the state costs a ``ps`` on every probe.
+        fields = _linux_stat_fields(pid) if sys.platform.startswith("linux") else None
+        return not (fields and fields[0] in ("Z", "X"))
     except ProcessLookupError:
         return False
     except PermissionError:
@@ -375,7 +380,7 @@ def ancestor_chain(pid: int | None = None, max_depth: int = 12) -> list[ProcInfo
 
 
 def available_memory_bytes() -> int | None:
-    """Best-effort available physical memory without an optional dependency."""
+    """Memory this process may still take, best effort: free on the machine, within its limits."""
     if os.name == "nt":
         try:
             import ctypes
@@ -399,9 +404,112 @@ def available_memory_bytes() -> int | None:
                 return int(status.available_physical)
         except (AttributeError, OSError, TypeError, ValueError):
             return None
+    known = [n for n in (_proc_mem_available(), _container_memory_left()) if n is not None]
+    if known:
+        return min(known)
     try:
-        pages = os.sysconf("SC_AVPHYS_PAGES")
-        page_size = os.sysconf("SC_PAGE_SIZE")
-        return int(pages) * int(page_size)
+        return os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
     except (AttributeError, OSError, TypeError, ValueError):
         return None
+
+
+def _proc_mem_available(meminfo: Path = Path("/proc/meminfo")) -> int | None:
+    """Linux's own estimate, which counts the page cache it can drop; the free pages do not."""
+    try:
+        for line in meminfo.read_text(encoding="ascii").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+# Mount folder, then limit, usage and the statistic for file cache not recently
+# used, of a memory control group: v2, then v1.
+_MEMORY_GROUPS = (
+    ("", "memory.max", "memory.current", "inactive_file"),
+    ("memory", "memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file"),
+)
+
+
+def _container_memory_left(
+    root: Path = Path("/sys/fs/cgroup"), membership: Path = Path("/proc/self/cgroup")
+) -> int | None:
+    """What this process may still take under its memory limits; None without one.
+
+    A limit on any group above the process's own holds too, so the smallest
+    remainder counts. Groups a container cannot see are not looked for.
+    """
+    paths = {"": "", "memory": ""}
+    with contextlib.suppress(OSError, ValueError):
+        for line in membership.read_text(encoding="utf-8").splitlines():
+            _, controllers, path = line.split(":", 2)
+            if not controllers or "memory" in controllers.split(","):
+                paths["memory" if controllers else ""] = path.strip("/")
+    left = []
+    for mount, *names in _MEMORY_GROUPS:
+        own = Path(paths[mount])
+        if ".." in own.parts:  # outside this container's view
+            own = Path()
+        for group in (own, *own.parents):
+            left.append(_group_memory_left(root / mount / group, *names))
+    return min((n for n in left if n is not None), default=None)
+
+
+def _group_memory_left(group: Path, limit: str, usage: str, cache_key: str) -> int | None:
+    """The limit of one group less its use, dropping cache first; None without a limit."""
+    # Cache before usage: what is read into the cache in between counts as used.
+    cache = 0
+    with contextlib.suppress(OSError, ValueError):
+        for line in (group / "memory.stat").read_text(encoding="ascii").splitlines():
+            key, _, value = line.partition(" ")
+            if key == cache_key:
+                cache = int(value)
+    try:
+        allowed = int((group / limit).read_text(encoding="ascii"))  # "max" is no limit
+        if allowed >= 1 << 60:  # v1 spells "no limit" as a huge number
+            return None
+        used = int((group / usage).read_text(encoding="ascii"))
+    except (OSError, ValueError):
+        return None
+    return max(0, allowed - max(0, used - cache))
+
+
+def try_lock_file(fh: Any) -> bool:
+    """Take an exclusive lock on the open file *fh* without waiting.
+
+    The operating system's lock (``msvcrt.locking`` / ``flock``), so the kernel
+    drops it when its owner exits: a crashed holder never leaves a lock behind.
+    Two handles on one file conflict also inside one process.
+    """
+    if os.name == "nt":
+        import msvcrt
+
+        fh.seek(0)
+        try:
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def unlock_file(fh: Any) -> None:
+    """Release a lock :func:`try_lock_file` took on *fh*."""
+    if os.name == "nt":
+        import msvcrt
+
+        fh.seek(0)
+        with contextlib.suppress(OSError):
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    with contextlib.suppress(OSError):
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)

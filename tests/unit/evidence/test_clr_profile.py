@@ -365,3 +365,176 @@ def test_sibling_types_on_one_line_are_not_nested_in_each_other() -> None:
         "App!N.B.Run()": (path, "B::Run", False),
         "App!N.C+D.Up()": (path, "D::Up", False),
     }
+
+
+# dotnet-trace's thread-time export of a server: one evented profile per
+# thread under the process and thread pseudo-frames, each stack ending in
+# CPU_TIME (managed code running) or UNMANAGED_CODE_TIME (native: a blocked
+# wait or native work).
+_CORE = "System.Private.CoreLib.il!System."
+_THREADS = (
+    # A request in repo code, then in a library it calls.
+    ("Calc!Shop.Billing.Cart.Total(int32)", "Calc!Shop.Billing.Cart+Line.Price()", "CPU_TIME", 10),
+    ("Calc!Shop.Billing.Cart.Total(int32)",
+     f"{_CORE}Collections.Generic.List`1[System.__Canon].Add(!0)", "CPU_TIME", 4),
+    # A thread-pool worker parked for work: idle.
+    (f"{_CORE}Threading.PortableThreadPool+WorkerThread.WorkerThreadStart()",
+     f"{_CORE}Threading.LowLevelLifoSemaphore.WaitForSignal(int32)", "UNMANAGED_CODE_TIME", 80),
+    # Repo code blocked on a task: a wait, charged to nobody.
+    ("Calc!Shop.Billing.Cart.Count(class System.String)",
+     f"{_CORE}Threading.Tasks.Task.SpinThenBlockingWait(int32,value class System.Threading.CancellationToken)",
+     "UNMANAGED_CODE_TIME", 6),
+    # No repo frame, but waiting on a task's result: work in flight, never idle.
+    (f"{_CORE}Threading.Tasks.Task.Wait()", f"{_CORE}Threading.Tasks.Task.InternalWait(int32)",
+     "UNMANAGED_CODE_TIME", 5),
+    # A runtime thread's own wait loop, nothing managed below it: idle, as is
+    # the finalizer between finalizations.
+    (f"{_CORE}Threading.Thread.StartCallback()", "System.Net.Sockets!System.Net.Sockets.SocketAsyncEngine.EventLoop()",
+     "?!?", "UNMANAGED_CODE_TIME", 3),
+    (f"{_CORE}GC.RunFinalizers()", "CPU_TIME", 7),
+    # The finalizer running a finalizer: work.
+    (f"{_CORE}GC.RunFinalizers()", f"{_CORE}Runtime.InteropServices.SafeHandle.Finalize()", "CPU_TIME", 2),
+)  # fmt: skip
+
+
+def _server_export() -> bytes:
+    import json
+
+    root = ["Process64 Calc (1) Args: ", "Threads"]
+    names: list[str] = []
+    profiles = []
+    for t, (*stack, ms) in enumerate(_THREADS):
+        thread = f"Thread ({t})"
+        frames = [*root, thread, *stack]
+        ids = []
+        for name in frames:
+            if name not in names:
+                names.append(name)
+            ids.append(names.index(name))
+        events = [{"type": "O", "frame": i, "at": 0.0} for i in ids]
+        events += [{"type": "C", "frame": i, "at": float(ms)} for i in reversed(ids)]
+        profiles.append({"type": "evented", "name": thread, "unit": "milliseconds",
+                         "startValue": 0, "endValue": ms, "events": events})
+    return json.dumps({
+        "$schema": "https://www.speedscope.app/file-format-schema.json",
+        "exporter": "Microsoft.Diagnostics.Tracing.TraceEvent@3.1.23.0",
+        "shared": {"frames": [{"name": n} for n in names]},
+        "profiles": profiles,
+    }).encode()
+
+
+def test_dotnet_trace_thread_time_leaves_idle_threads_out_and_splits_waits_and_libraries() -> None:
+    run = profile_formats.get("speedscope").read(_server_export())
+    # EventPipe samples every thread once a millisecond: n ms, n samples.
+    assert sum(s.samples for s in run.stacks) == 117
+    symbols = _symbols()
+    placed = place_clr_frames(run.frames, root=ROOT, symbols_by_file=symbols)
+    conv = convert_profile(replace(run, frames=placed), root=ROOT, symbols_by_file=symbols)
+    # The parked worker is out of the total, so it dilutes no share.
+    assert (conv.idle, conv.total) == (90, 27)
+    # Price's own time; CoreLib below Total and the finalizer's work are
+    # libraries; the blocking task waits, under repo code or not, are waits.
+    assert (conv.repo_self, conv.libraries, conv.waits) == (10, 6, 11)
+    summary = conv.summary()
+    assert (summary["idle_share"], summary["managed_share"], summary["samples"]) == (0.7692, 0.5926, 27)
+    by_name = {s["function"]: s for s in conv.document["symbols"]}
+    price = by_name["src.Cart.Line.Price"]
+    # The CPU_TIME leaf is how Price ran, not a callee of it.
+    assert price["self"] == 10 and [i["kind"] for i in price["inside"]] == ["own"]
+    assert {i["kind"] for i in by_name["src.Cart.Cart.Total"]["inside"]} == {"repo", "library"}
+
+
+def test_a_thread_in_lock_contention_or_in_the_checkouts_own_assembly_is_never_idle() -> None:
+    from repowise.core.evidence.profile_convert import _Tally
+
+    lock = _frame(f"{_CORE}Threading.Monitor.ReliableEnter(class System.Object,bool&)")
+    wait = _frame(f"{_CORE}Threading.Monitor.Wait(class System.Object,int32)")
+    closure = _frame("Calc!Shop.Billing.Cart+<>c__DisplayClass9_0.<Unknown>b__0()")
+    leaf = ProfileFrame("", 0, "unknown", function="UNMANAGED_CODE_TIME")
+    frames = (lock, wait, closure, leaf, _frame("Calc!Shop.Billing.Cart.Total(int32)"))
+    symbols = _symbols()
+    placed = place_clr_frames(frames, root=ROOT, symbols_by_file=symbols)
+    tally = _Tally(placed, resolve_frames(placed, root=ROOT, symbols_by_file=symbols), {})
+    # A request blocked on a framework lock, with no repo frame: a wait.
+    assert not tally._idle_stack((0, 3))
+    # Parked in a monitor under a closure of the app's own assembly that did not join.
+    assert not tally._idle_stack((2, 1, 3))
+    # The same monitor wait with nothing of the app's on it: idle.
+    assert tally._idle_stack((1, 3))
+
+
+def test_dotnet_trace_intervals_count_one_sample_per_millisecond_of_the_threads_time() -> None:
+    run = _run()
+    total_ms = sum(s.weight for s in run.stacks)
+    # Intervals shorter than a millisecond between samples count none on their own.
+    assert abs(sum(s.samples for s in run.stacks) - total_ms) <= 1
+
+
+def test_a_wait_running_its_own_managed_spin_is_not_idle_and_other_formats_keep_cpu_time_frames() -> None:
+    from repowise.core.evidence.profile_convert import _Tally
+
+    spin = _frame(f"{_CORE}Threading.SemaphoreSlim.Wait(int32)")
+    cpu = ProfileFrame("", 0, "unknown", function="CPU_TIME")
+    frames = (spin, cpu)
+    tally = _Tally(frames, resolve_frames(frames, root=ROOT, symbols_by_file={}), {})
+    # Executing the managed part of the wait: work, not a thread parked.
+    assert not tally._idle_stack((0, 1))
+    # A profile with no .NET frame: a frame named CPU_TIME is that frame, not a time leaf.
+    other = (ProfileFrame("/x/app.py", 1, "python", function="run"), cpu)
+    plain = _Tally(other, resolve_frames(other, root=ROOT, symbols_by_file={}), {})
+    assert plain._time_leaf == [False, False]
+
+
+def _large_server_export(repeat: int) -> bytes:
+    """:func:`_server_export`'s threads, each stack opened and closed *repeat*
+    times in 0.7 ms intervals, dotnet-trace's own key order first."""
+    import json
+
+    root = ["Process64 Calc (1) Args: ", "Threads"]
+    names: list[str] = []
+    profiles = []
+    for t, (*stack, _ms) in enumerate(_THREADS):
+        ids = []
+        for name in [*root, f"Thread ({t})", *stack]:
+            if name not in names:
+                names.append(name)
+            ids.append(names.index(name))
+        events = []
+        for r in range(repeat):
+            at = round(r * 0.7, 4)
+            events += [{"type": "O", "frame": i, "at": at} for i in ids]
+            events += [{"type": "C", "frame": i, "at": round(at + 0.7, 4)} for i in reversed(ids)]
+        profiles.append({"type": "evented", "name": f"Thread ({t})", "unit": "milliseconds",
+                         "startValue": 0, "endValue": repeat * 0.7, "events": events})
+    return json.dumps({
+        "exporter": "Microsoft.Diagnostics.Tracing.TraceEvent@3.1.23.0",
+        "name": "trace.speedscope",
+        "$schema": "https://www.speedscope.app/file-format-schema.json",
+        "shared": {"frames": [{"name": n} for n in names]},
+        "profiles": profiles,
+    }).encode()
+
+
+def test_a_large_dotnet_trace_export_splits_the_same_streamed_or_read_whole(monkeypatch) -> None:
+    from repowise.core.evidence.profile_formats import speedscope
+
+    data = _large_server_export(repeat=8_600)
+    # Past the size the reader streams from, as a busy server's export is.
+    assert len(data) >= speedscope.STREAM_FROM_BYTES
+    symbols = _symbols()
+
+    def converted():
+        run = profile_formats.get("speedscope").read(data)
+        placed = place_clr_frames(run.frames, root=ROOT, symbols_by_file=symbols)
+        conv = convert_profile(replace(run, frames=placed), root=ROOT, symbols_by_file=symbols)
+        return conv.summary(), conv.document
+
+    streamed = converted()
+    monkeypatch.setattr(speedscope, "STREAM_FROM_BYTES", len(data) + 1)
+    whole = converted()
+    assert streamed == whole
+    summary = streamed[0]
+    # The parked worker, the event loop and the finalizer's wait are idle on
+    # the streamed path too, and every thread counts one sample a millisecond.
+    assert summary["idle_share"] == 0.375 and summary["managed_share"] is not None
+    assert abs(summary["samples"] - summary["total"]) <= len(_THREADS)

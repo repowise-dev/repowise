@@ -12,16 +12,17 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from sqlalchemy import or_, select
+from sqlalchemy import not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.decisions.lifecycle import (
     AGREEMENT_KIND,
     AGREEMENT_SCOPE,
     ARCHITECTURAL_KIND,
+    DECISION_CURRENCIES,
     STORED_CURRENCIES,
 )
 from repowise.core.analysis.decisions.manifest import (
@@ -40,6 +41,7 @@ from .crud.authority import (
     record_acceptance,
     resolve_decision_id,
 )
+from .crud.decision_private import servable_rows
 from .crud.decisions import _rederive_headline, list_decision_evidence
 from .decision_graph import set_record_scope
 from .decision_id_migration import repair_superseded_aliases
@@ -58,9 +60,14 @@ def _stored_currency(value: str) -> str:
     """Map a manifest currency onto one an acceptance row may hold.
 
     ``uncheckable`` is derived from the code rather than declared, so a file
-    carrying it is read as the ``active`` it was derived from.
+    carrying it is read as the ``active`` it was derived from. A value outside
+    the vocabulary is returned as written, matching no stored row: import skips
+    the entry (see :func:`_missing_field`) rather than read a typo of
+    ``dismissed`` as ``active``.
     """
-    return value if value in STORED_CURRENCIES else "active"
+    if value in STORED_CURRENCIES:
+        return value
+    return "active" if value in DECISION_CURRENCIES else value
 
 
 def _scope_files(scope: list[str]) -> list[str]:
@@ -122,7 +129,8 @@ async def export_manifest(
     Returns the number exported and whether the file's bytes changed. Dismissed
     decisions are exported too: a withdrawn constraint is part of the record a
     reviewer needs, and dropping it would make the file re-import as though the
-    withdrawal never happened.
+    withdrawal never happened. One mined from a private file is left out: the
+    file is committed.
     """
     # Read before writing: the version gate and the empty-overwrite guard both
     # live on what is already committed, and a blind write is how a rebuilt
@@ -142,6 +150,7 @@ async def export_manifest(
                 select(DecisionRecord).where(
                     DecisionRecord.repository_id == repository_id,
                     DecisionRecord.id.in_(accepted),
+                    await servable_rows(session),
                 )
             )
         )
@@ -435,13 +444,15 @@ async def _superseded_wording(
 
 
 def _missing_field(entry: ManifestDecision) -> str | None:
-    """Why the file's entry is too incomplete to import, ``None`` when it is not."""
+    """Why the file's entry is too incomplete or malformed to import, ``None`` when it is not."""
     if not entry.id or not entry.title:
         return "missing id or title"
     if not entry.reason.strip():
         return "no reason recorded"
     if not [s for s in _entry_scope(entry) if s.strip()]:
         return "no scope recorded"
+    if entry.currency not in DECISION_CURRENCIES:
+        return f"unknown currency {entry.currency!r}: one of {', '.join(STORED_CURRENCIES)}"
     return None
 
 
@@ -585,6 +596,12 @@ async def import_manifest(
             outcome.accepted.append(entry.id)
             if dry_run:
                 continue
+            # A candidate the store found on its own: the file's wording is what
+            # is accepted, not the candidate's, so it is applied first. A file
+            # entry with no decision text keeps the candidate's, never a blank.
+            await _apply_entry(
+                session, replace(entry, decision=entry.decision or record.decision), record
+            )
 
         await _accept_from_file(session, record, entry, artifact)
     return outcome
@@ -656,6 +673,18 @@ async def _store_moved_past(session: AsyncSession, entry: ManifestDecision) -> b
     return False
 
 
+async def _not_exported(session: AsyncSession, repository_id: str) -> set[str]:
+    """The decisions :func:`export_manifest` leaves out as mined from a private file."""
+    return set(
+        await session.scalars(
+            select(DecisionRecord.id).where(
+                DecisionRecord.repository_id == repository_id,
+                not_(await servable_rows(session)),
+            )
+        )
+    )
+
+
 async def refresh_manifest(
     session: AsyncSession, repository_id: str, repo_path: Path | str
 ) -> tuple[str, int]:
@@ -695,8 +724,11 @@ async def refresh_manifest(
         if entry is None or not await _store_moved_past(session, entry):
             return "held", 0
     committed = _committed_ids(repo_path)
-    if committed and committed - {e.id for e in entries}:
-        return "held", 0
+    if committed:
+        dropped = committed - {e.id for e in entries}
+        # Export leaves these out itself, so nobody removed them.
+        if dropped - await _not_exported(session, repository_id):
+            return "held", 0
     try:
         count, changed = await export_manifest(
             session, repository_id, repo_path, expected_raw=raw

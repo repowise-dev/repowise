@@ -30,7 +30,7 @@ const s = (n: number) => (n === 1 ? "" : "s");
 const DEFAULT_COPY: PeriodHealthCopy = {
   unit: (r) => `commit${s(r.better)} made health better`,
   good: (r) =>
-    `Nothing made health worse. ${formatNumber(r.better)} commit${s(r.better)} made it better, resolving ${formatNumber(r.findingsBetter)} finding${s(r.findingsBetter)}.`,
+    `Nothing made health worse. ${formatNumber(r.better)} commit${s(r.better)} made it better, resolving or improving ${formatNumber(r.findingsBetter)} finding${s(r.findingsBetter)}.`,
   mixed: (r) =>
     `${formatNumber(r.worse)} made it worse, ${formatNumber(r.both)} of them while also making something better. ${formatNumber(r.neutral)} had no health impact.`,
   quiet: (r) =>

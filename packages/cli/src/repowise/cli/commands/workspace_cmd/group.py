@@ -5,11 +5,19 @@ from __future__ import annotations
 from pathlib import Path
 
 import click
+from rich.markup import escape
 from rich.table import Table
 
 from repowise.cli._setup import configure_cli_logging
 from repowise.cli.commands.status_cmd import _format_relative_time, _query_repo_counts
-from repowise.cli.helpers import console, resolve_repo_path
+from repowise.cli.errors import reasoned_error
+from repowise.cli.helpers import (
+    console,
+    get_head_commit,
+    release_update_locks,
+    resolve_repo_path,
+    try_acquire_update_locks,
+)
 
 from ._index import _resolve_docs_flag, _run_index_for_repo
 from ._shared import _require_workspace
@@ -29,11 +37,23 @@ def workspace_group() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _print_with_left_out(table: Table, ws_config) -> None:
+    """Print *table* with a row and a line for each member that is not worked on here."""
+    for member in ws_config.left_out:
+        path = escape(member.entry.path)
+        row = (escape(member.entry.alias), path, "-", "-", "-", "[yellow]skipped[/yellow]")
+        table.add_row(*row)
+    console.print(table)
+    for member in ws_config.left_out:
+        console.print(member.line, style="yellow", markup=False, soft_wrap=True)
+
+
 @workspace_group.command("list")
 @click.argument("path", required=False, default=None)
 def workspace_list(path: str | None) -> None:
     """Show all repos in the workspace with their status."""
-    from repowise.cli.helpers import get_repowise_dir
+    from repowise.cli.commands.update_cmd.workspace import index_left_ahead
+    from repowise.cli.helpers import get_repowise_dir, load_state
     from repowise.core.workspace import check_repo_staleness
     from repowise.core.workspace.update import sync_workspace_state_from_disk
 
@@ -76,6 +96,7 @@ def workspace_list(path: str | None) -> None:
 
         # Staleness check
         is_stale, _head, behind = check_repo_staleness(abs_path, entry.last_commit_at_index)
+        is_stale = is_stale or index_left_ahead(load_state(abs_path))
 
         if is_stale and behind > 0:
             status = f"[yellow]{behind} new commit(s)[/yellow]"
@@ -95,9 +116,9 @@ def workspace_list(path: str | None) -> None:
             status,
         )
 
-    console.print(table)
+    _print_with_left_out(table, ws_config)
 
-    total_repos = len(ws_config.repos)
+    total_repos = len(ws_config.listed)
     summary = f"\n  {indexed_count}/{total_repos} repos indexed."
     if ws_config.default_repo:
         summary += f" Default: {ws_config.default_repo}"
@@ -107,6 +128,56 @@ def workspace_list(path: str | None) -> None:
 # ---------------------------------------------------------------------------
 # workspace add
 # ---------------------------------------------------------------------------
+
+
+def _lock_for_add(repo_path: Path, ws_root: Path, alias: str, path: str):
+    """Take the workspace lock and the added repo's lock, or refuse the add.
+
+    One lock domain (#5341): adding indexes a repo, the same work a
+    concurrent `repowise update` or workspace pass would do on it, so the
+    add holds both locks for the whole add (config save, index, cross-repo
+    hooks). A held lock fails fast with a retryable message instead of
+    racing the other writer on the same index. A deferred add would strand
+    the request, since no later pass runs it. The workspace being added to
+    is guarded explicitly: the added repo may live outside it, where a
+    walk-up would find none.
+    """
+    locks = try_acquire_update_locks(repo_path, get_head_commit(repo_path), workspace_root=ws_root)
+    if locks.blocking_owner is not None:
+        owner = locks.blocking_owner
+        scope = "workspace" if locks.blocking_scope == "workspace" else "repo"
+        raise reasoned_error(
+            f"Cannot add '{alias}': another update is already running "
+            f"(pid {owner.get('pid')}, holding the {scope} lock).",
+            reason="update_running",
+            next_step=f"wait for it to finish, then run repowise workspace add {path} again",
+        )
+    return locks
+
+
+def _require_free_alias(ws_root: Path, ws_config, alias: str, repo_path: Path, path: str) -> None:
+    """Refuse an alias the workspace lists; one that waits for its index gets that command."""
+    left_out = ws_config.get_left_out(alias)
+    if left_out is not None and (ws_root / left_out.entry.path).resolve() == repo_path:
+        raise reasoned_error(
+            f"This workspace already lists '{alias}', which has no index yet.",
+            reason="alias_exists",
+            next_step=f"repowise init {path}",
+        )
+    if left_out is not None or ws_config.get_repo(alias) is not None:
+        raise reasoned_error(
+            f"This workspace already has a repo with the alias '{alias}'.",
+            reason="alias_exists",
+            next_step=f"repowise workspace add {path} --alias <another-name>",
+        )
+
+
+def _index_later(ws_root: Path, repo_path: Path, alias: str, path: str) -> str:
+    """The command that indexes a repo added with --no-index: an update does not
+    start an index outside the workspace folder."""
+    if repo_path.is_relative_to(ws_root):
+        return f"repowise update --repo {alias}"
+    return f"repowise init {path}"
 
 
 @workspace_group.command("add")
@@ -175,29 +246,31 @@ def workspace_add(
     """
     configure_cli_logging(verbose=verbose)
 
-    from repowise.core.workspace.config import RepoEntry
+    from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 
     repo_path = Path(path).resolve()
     ws_root, ws_config = _require_workspace(Path.cwd())
 
     # Validate path exists
     if not repo_path.exists():
-        raise click.ClickException(f"Path does not exist: {repo_path}")
+        raise reasoned_error(
+            f"{repo_path} does not exist. Pass the path of a git repository to add.",
+            reason="invalid_path",
+        )
 
     # Validate it is a git repo
     if not (repo_path / ".git").exists():
-        raise click.ClickException(f"Not a git repository (no .git found): {repo_path}")
+        raise reasoned_error(
+            f"{repo_path} is not a git repository (no .git in it). "
+            "Pass the folder that holds the repo's .git.",
+            reason="not_a_git_repository",
+        )
 
     # Default alias to directory name
     if alias is None:
         alias = repo_path.name.lower()
 
-    # Validate alias is not already in workspace
-    if ws_config.get_repo(alias) is not None:
-        raise click.ClickException(
-            f"Alias '{alias}' already exists in this workspace. "
-            "Use --alias to specify a different name."
-        )
+    _require_free_alias(ws_root, ws_config, alias, repo_path, path)
 
     # Build a relative path from ws_root
     try:
@@ -208,43 +281,73 @@ def workspace_add(
 
     entry = RepoEntry(path=rel_path, alias=alias)
 
+    locks = _lock_for_add(repo_path, ws_root, alias, path)
+
     try:
-        ws_config.add_repo(entry)
-    except ValueError as exc:
-        raise click.ClickException(str(exc)) from exc
+        # Re-read under the lock: the config loaded above may predate another
+        # add or a member's sync that saved while this one waited to start.
+        ws_config = WorkspaceConfig.load(ws_root)
+        try:
+            ws_config.add_repo(entry)
+        except ValueError as exc:
+            # Only a duplicate alias, which the check above has normally caught.
+            raise reasoned_error(str(exc), reason="alias_exists") from exc
 
-    ws_config.save(ws_root)
-    console.print(f"[green]✓[/green] Added repo '{alias}' ({rel_path}) to workspace.")
+        ws_config.save(ws_root)
+        console.print(f"[green]✓[/green] Added repo '{alias}' ({rel_path}) to workspace.")
 
-    if not run_index:
-        console.print(
-            "[yellow]Skipping index[/yellow] (--no-index). "
-            f"Run [bold]repowise update --repo {alias}[/bold] to index later."
+        if not run_index:
+            console.print(
+                "[yellow]Skipping index[/yellow] (--no-index). "
+                f"Run [bold]{escape(_index_later(ws_root, repo_path, alias, path))}[/bold] "
+                "to index later."
+            )
+            return
+
+        # Resolve whether docs should run.
+        docs_mode, docs_skip_reason = _resolve_docs_flag(
+            run_docs=run_docs, provider_name=provider_name
         )
-        return
 
-    # Resolve whether docs should run.
-    docs_mode, docs_skip_reason = _resolve_docs_flag(
-        run_docs=run_docs, provider_name=provider_name
-    )
-
-    _run_index_for_repo(
-        repo_path,
-        alias,
-        ws_root,
-        ws_config,
-        docs_mode=docs_mode,
-        provider_name=provider_name,
-        model=model,
-        concurrency=concurrency,
-        docs_skip_reason=docs_skip_reason,
-        save_key=save_key,
-    )
+        _run_index_for_repo(
+            repo_path,
+            alias,
+            ws_root,
+            ws_config,
+            docs_mode=docs_mode,
+            provider_name=provider_name,
+            model=model,
+            concurrency=concurrency,
+            docs_skip_reason=docs_skip_reason,
+            save_key=save_key,
+        )
+    finally:
+        release_update_locks(repo_path, locks.workspace_root)
 
 
 # ---------------------------------------------------------------------------
 # workspace remove
 # ---------------------------------------------------------------------------
+
+
+def _require_alias(ws_config, alias: str) -> None:
+    """Refuse an alias the workspace does not list, naming the ones it does."""
+    if ws_config.get_repo(alias) is not None:
+        return
+    left_out = ws_config.get_left_out(alias)
+    if left_out is not None:
+        raise reasoned_error(left_out.line, reason="no_index")
+    aliases = ws_config.repo_aliases()
+    if not aliases:
+        raise reasoned_error(
+            "This workspace has no repos yet.",
+            reason="unknown_alias",
+            next_step="repowise workspace add <path>",
+        )
+    raise reasoned_error(
+        f"No repo in this workspace has the alias '{alias}'. Its aliases: {', '.join(aliases)}.",
+        reason="unknown_alias",
+    )
 
 
 @workspace_group.command("remove")
@@ -257,16 +360,19 @@ def workspace_remove(alias: str) -> None:
     """
     ws_root, ws_config = _require_workspace(Path.cwd())
 
-    entry = ws_config.get_repo(alias)
-    if entry is None:
-        available = ", ".join(ws_config.repo_aliases()) or "(none)"
-        raise click.ClickException(f"No repo with alias '{alias}' found. Available: {available}")
+    if ws_config.get_left_out(alias) is None:
+        _require_alias(ws_config, alias)
 
     is_default = alias == ws_config.default_repo
 
     removed = ws_config.remove_repo(alias)
     if removed is None:
-        raise click.ClickException(f"Failed to remove repo '{alias}'.")
+        # Gone between the check above and the write, e.g. the file was edited.
+        raise reasoned_error(
+            f"No repo in this workspace has the alias '{alias}' any more.",
+            reason="unknown_alias",
+            next_step="repowise workspace list",
+        )
 
     ws_config.save(ws_root)
     console.print(f"[green]✓[/green] Removed repo '{alias}' from workspace.")
@@ -303,8 +409,11 @@ def workspace_remove(alias: str) -> None:
     multiple=True,
     metavar="GLOB",
     help=(
-        "Skip discovered repos whose path matches this glob, relative to the "
-        "workspace root (e.g. 'test-repos/*'). Repeatable."
+        "Skip discovered repos whose path matches this glob, matched like "
+        ".gitignore (e.g. 'test-repos/*'). A slashless name such as 'legacy' "
+        "now matches at any depth (older versions skipped only the top-level "
+        "one), and 'legacy/' does too; write '/legacy' for the top-level one "
+        "only. Repeatable."
     ),
 )
 @click.option(
@@ -329,24 +438,28 @@ def workspace_scan(
     console.print(f"Scanning [cyan]{ws_root}[/cyan] for git repositories…")
     scan_result = scan_for_repos(ws_root)
 
-    existing_aliases = set(ws_config.repo_aliases())
-    existing_paths = {(ws_root / e.path).resolve().as_posix() for e in ws_config.repos}
+    existing = {(ws_root / e.path).resolve().as_posix(): e.alias for e in ws_config.listed}
 
     new_repos = [
         r
         for r in scan_result.repos
-        if r.path.as_posix() not in existing_paths and r.alias not in existing_aliases
+        if r.path.as_posix() not in existing and r.alias not in existing.values()
     ]
 
     if exclude_globs:
-        from fnmatch import fnmatchcase
+        # The one engine for user-written globs (#5779): gitignore semantics,
+        # as in health rules and exclude patterns. Backslashes are separators.
+        from repowise.core.analysis.health.config import compile_glob
+
+        matchers = [compile_glob(g.replace("\\", "/")) for g in exclude_globs]
 
         def _excluded(repo_path: Path) -> bool:
             try:
                 rel = repo_path.relative_to(ws_root).as_posix()
             except ValueError:
                 rel = repo_path.as_posix()
-            return any(fnmatchcase(rel, g) for g in exclude_globs)
+            # A repo is a directory: a trailing-slash pattern names it too.
+            return any(m.match_file(rel) or m.match_file(f"{rel}/") for m in matchers)
 
         before = len(new_repos)
         new_repos = [r for r in new_repos if not _excluded(r.path)]
@@ -422,15 +535,12 @@ def workspace_set_default(alias: str) -> None:
     """Change the default (primary) repo in the workspace."""
     ws_root, ws_config = _require_workspace(Path.cwd())
 
-    entry = ws_config.get_repo(alias)
-    if entry is None:
-        available = ", ".join(ws_config.repo_aliases()) or "(none)"
-        raise click.ClickException(f"No repo with alias '{alias}' found. Available: {available}")
+    _require_alias(ws_config, alias)
 
     previous_default = ws_config.default_repo
 
     # Update is_primary flags on all entries
-    for repo_entry in ws_config.repos:
+    for repo_entry in ws_config.listed:
         repo_entry.is_primary = repo_entry.alias == alias
 
     ws_config.default_repo = alias

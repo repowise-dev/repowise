@@ -13,12 +13,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core import git_refs
 from repowise.core.analysis.change_candidates import (
     ChangeCandidate,
     UnknownChangeError,
     change_identity,
     change_request_ref,
     change_revspec,
+    deleted_files,
     is_change_request,
     list_change_candidates,
     resolve_change_files,
@@ -40,6 +42,8 @@ from repowise.server.schemas.blast_radius import (
     ChangeHealthCheckRequest,
     ChangeHealthCheckResponse,
     ChangeReview,
+    ChangeReviewRequest,
+    ChangeReviewResponse,
 )
 
 if TYPE_CHECKING:
@@ -76,6 +80,11 @@ _REVIEWS = IndexStampCache(16)
 #: Warm-up tasks in flight by (repository, change), held so they are not
 #: collected mid-run and so a page refreshed while one runs starts no second.
 _WARMING: dict[tuple[str, str, int], asyncio.Task[None]] = {}
+#: Checkout folders git has confirmed are inside a work tree. A folder that is
+#: copied without its ``.git`` (or never had one) is not a checkout, though it
+#: exists. Only a yes is kept: ``git_refs.toplevel`` also answers ``""`` when
+#: the git call fails, so a no is asked again on the next request.
+_WORK_TREES: set[str] = set()
 
 _T = TypeVar("_T")
 
@@ -118,18 +127,38 @@ async def _shared(
     return result
 
 
+async def _deleted(checkout: str | None, *change_id: str) -> frozenset[str]:
+    """The paths the change removes, so no deleted test is one to run.
+
+    Uncommitted work when no change is named.
+    """
+    if checkout is None:
+        return frozenset()
+    try:
+        return await asyncio.to_thread(deleted_files, checkout, *change_id)
+    except Exception:  # an indexed commit this clone does not hold: the analysis stands without it
+        log.debug("deleted files not read", exc_info=True)
+        return frozenset()
+
+
 async def _analyze_cached(
-    session: AsyncSession, repo_id: str, files: list[str], depth: int
+    session: AsyncSession,
+    repo_id: str,
+    files: list[str],
+    depth: int,
+    checkout: str | None,
+    change_id: str,
 ) -> dict[str, Any]:
+    deleted = await _deleted(checkout, change_id)
     # Futures belong to one event loop, so the loop is part of the key.
     key = await _ANALYSES.key(
-        session, repo_id, tuple(files), depth, id(asyncio.get_running_loop())
+        session, repo_id, tuple(files), deleted, depth, id(asyncio.get_running_loop())
     )
     return await _shared(
         _ANALYSES,
         key,
         lambda: PRBlastRadiusAnalyzer(session=session, repo_id=repo_id).analyze_files(
-            changed_files=files, max_depth=depth, with_graph=True
+            changed_files=files, max_depth=depth, with_graph=True, deleted=deleted
         ),
     )
 
@@ -181,7 +210,14 @@ async def _warm_default(factory: Any, repo_id: str, checkout: str | None, change
                 _review_cached(key, factory, repo_id, checkout, change_id)
             )
             try:
-                await _analyze_cached(session, repo_id, files[:MAX_CHANGED_FILES], DEFAULT_DEPTH)
+                await _analyze_cached(
+                    session,
+                    repo_id,
+                    files[:MAX_CHANGED_FILES],
+                    DEFAULT_DEPTH,
+                    checkout,
+                    change_id,
+                )
             finally:
                 await reviewing  # never raises: a failed review is an answer
     except Exception:  # best-effort warm-up: any failure here is the real request's to report
@@ -215,6 +251,7 @@ async def analyze_blast_radius(
         changed_files=body.changed_files,
         max_depth=body.max_depth,
         with_graph=body.with_graph,
+        deleted=await _deleted(await _checkout(session, repo_id)) if body.with_graph else (),
     )
     return BlastRadiusResponse(**result)
 
@@ -224,7 +261,14 @@ async def _checkout(session: AsyncSession, repo_id: str) -> str | None:
     repo = await crud.get_repository(session, repo_id)
     if repo is None:
         raise HTTPException(status_code=404, detail="Repository not found")
-    return repo.local_path if repo.local_path and os.path.isdir(repo.local_path) else None
+    path = repo.local_path
+    if not path or not os.path.isdir(path):
+        return None
+    if path not in _WORK_TREES:
+        if not await asyncio.to_thread(git_refs.toplevel, path):
+            return None
+        _WORK_TREES.add(path)
+    return path
 
 
 @router.get("/{repo_id}/blast-radius/changes", response_model=ChangeCandidatesResponse)
@@ -232,15 +276,20 @@ async def list_blast_radius_changes(
     repo_id: str,
     request: Request,
     session: AsyncSession = Depends(get_db_session),
+    warm: bool = True,
 ) -> ChangeCandidatesResponse:
     """Changes to pick for a blast radius: uncommitted work, branches ahead of
     the default branch, and recent indexed commits. Without a checkout on this
-    server, only the commits."""
+    server, only the commits.
+
+    The default change is reviewed ahead of the page's request for it;
+    ``warm=false`` (a page opening another change) skips that, since one test
+    selection runs at a time per repository and the page's own would wait."""
     checkout = await _checkout(session, repo_id)
     candidates = await list_change_candidates(session, repo_id, checkout)
     # Tasks belong to one event loop, so the loop is part of the key.
     warm_key = (repo_id, candidates.default_id or "", id(asyncio.get_running_loop()))
-    if candidates.default_id and warm_key not in _WARMING:
+    if warm and candidates.default_id and warm_key not in _WARMING:
         # The page analyzes the default change next; start it now in its own session.
         task = asyncio.create_task(
             _warm_default(
@@ -265,18 +314,40 @@ async def _review(
     the change names.
     """
     from repowise.core.analysis.change_risk import change_risk_payload, score_live_change
-    from repowise.server.mcp_server._test_selection import scored_change_tests
+    from repowise.server.mcp_server._test_selection import (
+        committed_change_tests,
+        scored_change_tests,
+    )
 
     if checkout is None:
         return None, "This server has no checkout to read the change from."
+    selecting: asyncio.Future[dict[str, Any]] | None = None
     try:
         revspec = await asyncio.to_thread(change_revspec, checkout, change_id)
+        if revspec is not None:
+            # A commit's tests need nothing from its score, so both run at once.
+            selecting = asyncio.ensure_future(
+                committed_change_tests(checkout, factory, revspec, repo=repo_id)
+            )
         scored = await asyncio.to_thread(score_live_change, checkout, revspec)
     except Exception as exc:  # git could not read the change; the blast radius still stands
+        if selecting is not None:
+            selecting.cancel()
         log.debug("change score failed", exc_info=True)
         return None, f"The change could not be scored: {exc}"
+    except BaseException:
+        if selecting is not None:
+            selecting.cancel()
+        raise
+    if revspec is None and not scored.working_tree:
+        # The score fell back to HEAD, which is not the change being read.
+        return None, "No uncommitted change the score reads."
     try:
-        tests = await scored_change_tests(checkout, factory, revspec, scored, repo=repo_id)
+        tests = (
+            await selecting
+            if selecting is not None
+            else await scored_change_tests(checkout, factory, revspec, scored, repo=repo_id)
+        )
         commands = await _test_commands(factory, repo_id, tests)
         review = ChangeReview(
             revspec=revspec, risk=change_risk_payload(scored), tests=tests, test_commands=commands
@@ -317,6 +388,27 @@ def _change_request(checkout: str, change_id: str) -> ChangeCandidate:
     return resolve_change_request(checkout, change_id)
 
 
+async def _resolve_change(
+    session: AsyncSession, repo_id: str, change_id: str
+) -> tuple[str | None, ChangeCandidate | None, str, list[str]]:
+    """``(checkout, merge or pull request, pinned id, changed paths)`` for *change_id*; 404 when unknown.
+
+    A merge or pull request is pinned to its two commits here, once.
+    """
+    checkout = await _checkout(session, repo_id)
+    change = None
+    try:
+        if is_change_request(change_id):
+            if checkout is None:
+                raise UnknownChangeError("this server has no checkout to read the change from")
+            change = await asyncio.to_thread(_change_request, checkout, change_id)
+            change_id = change.id
+        files = await resolve_change_files(session, repo_id, checkout, change_id)
+    except UnknownChangeError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return checkout, change, change_id, files
+
+
 async def _change_analysis(
     session: AsyncSession,
     request: Request,
@@ -331,18 +423,7 @@ async def _change_analysis(
 
     A merge or pull request (``mr:<n>``, ``pr:<n>``) is read once and pinned,
     so its files and its review describe the same two commits."""
-    checkout = await _checkout(session, repo_id)
-    change = None
-    change_id = body.change_id
-    try:
-        if is_change_request(change_id):
-            if checkout is None:
-                raise UnknownChangeError("this server has no checkout to read the change from")
-            change = await asyncio.to_thread(_change_request, checkout, change_id)
-            change_id = change.id
-        files = await resolve_change_files(session, repo_id, checkout, change_id)
-    except UnknownChangeError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    checkout, change, change_id, files = await _resolve_change(session, repo_id, body.change_id)
     analyzed = files[:MAX_CHANGED_FILES]
     scored: ChangeReview | None = None
     unavailable: str | None = None
@@ -356,7 +437,9 @@ async def _change_analysis(
             )
         )
     try:
-        result = await _analyze_cached(session, repo_id, analyzed, body.max_depth)
+        result = await _analyze_cached(
+            session, repo_id, analyzed, body.max_depth, checkout, change_id
+        )
     except BaseException:
         if reviewing is not None:
             reviewing.cancel()
@@ -399,10 +482,36 @@ async def analyze_change_blast_radius(
     (``via`` on each with ``with_graph``), the per-file signals for the changed
     files and that page, and on a first page read without ``with_graph`` its
     score and tests (``review``)."""
-    # The review rides on the first page; a later page or the map's edges reuse the one shown.
+    # The review rides on the first page unless the page reads it on its own;
+    # a later page or the map's edges reuse the one shown.
     return await _change_analysis(
-        session, request, repo_id, body, review=body.offset == 0 and not body.with_graph
+        session,
+        request,
+        repo_id,
+        body,
+        review=body.review and body.offset == 0 and not body.with_graph,
     )
+
+
+@router.post("/{repo_id}/blast-radius/change/review", response_model=ChangeReviewResponse)
+@read_route
+async def review_change(
+    repo_id: str,
+    body: ChangeReviewRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_db_session),
+) -> ChangeReviewResponse:
+    """One listed change's score and tests (``review``), the block a first change
+    page carries, read on its own so the page can show the blast radius first.
+
+    Kept and shared with that page and the listing's warm-up, so the same change
+    is reviewed once per index state and commits."""
+    checkout, _, change_id, _ = await _resolve_change(session, repo_id, body.change_id)
+    key = await _review_key(session, repo_id, checkout, change_id)
+    review, unavailable = await _review_cached(
+        key, resolve_request_session_factory(request), repo_id, checkout, change_id
+    )
+    return ChangeReviewResponse(change_id=change_id, review=review, review_unavailable=unavailable)
 
 
 def _module_of(path: str, module: str | None) -> str:

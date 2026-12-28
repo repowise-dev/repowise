@@ -8,12 +8,14 @@ Every call degrades to an empty value instead of raising.
 
 from __future__ import annotations
 
+import os
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from .analysis.change_risk.features import _git, split_revspec
+from .analysis.git_cli import run_git
 from .forges import parse_remote
 
 __all__ = [
@@ -27,12 +29,14 @@ __all__ = [
     "changed_files",
     "commit_exists",
     "commit_file_sets",
+    "committed_deletions",
     "common_dir",
     "current_branch",
     "default_base",
     "default_branch",
     "files_by_ref",
     "find_path_removal",
+    "held_by_commit",
     "is_ancestor",
     "is_shallow",
     "list_branches",
@@ -53,12 +57,17 @@ _GIT_FAILURES = (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSErr
 _FALLBACK_BASES = ("main", "master")
 
 
-def _read(repo_path: str, args: list[str]) -> str:
-    """One git call, stripped stdout, ``""`` when git cannot answer."""
+def _read_raw(repo_path: str, args: list[str]) -> str:
+    """One git call without stripping whitespace, ``""`` when git cannot answer."""
     try:
-        return _git(args, cwd=repo_path, check=False).strip()
+        return _git(args, cwd=repo_path, check=False)
     except _GIT_FAILURES:
         return ""
+
+
+def _read(repo_path: str, args: list[str]) -> str:
+    """One git call, stripped stdout, ``""`` when git cannot answer."""
+    return _read_raw(repo_path, args).strip()
 
 
 @dataclass(frozen=True)
@@ -118,6 +127,18 @@ def remote_name(repo_path: str) -> str:
     return name[: -len(".git")] if name.endswith(".git") else name
 
 
+def project_name(repo_path: str | os.PathLike[str]) -> str:
+    """The name ``code_origin`` tells the repository's own release banner by: the
+    ``origin`` remote's, which holds in a worktree, else the checkout folder's."""
+    return remote_name(str(repo_path)) or Path(repo_path).name
+
+
+def remote_owner(repo_path: str) -> str:
+    """The account or group the ``origin`` remote belongs to, ``""`` when no forge parses it."""
+    ref = parse_remote(_read(repo_path, ["config", "--get", "remote.origin.url"]))
+    return ref.namespace[0] if ref is not None and ref.namespace else ""
+
+
 def tracked_paths(repo_path: str) -> frozenset[str]:
     """Every path git tracks, repo-relative POSIX, or empty when git cannot answer."""
     return frozenset(p for p in _read(repo_path, ["ls-files", "-z"]).split("\0") if p)
@@ -145,6 +166,62 @@ def tracked_paths_at(repo_path: str, rev: str) -> frozenset[str]:
     """Every path git tracked at *rev*, repo-relative POSIX, or empty when git cannot answer."""
     listing = _read(repo_path, ["ls-tree", "-r", "-z", "--name-only", f"{rev}^{{tree}}"])
     return frozenset(p for p in listing.split("\0") if p)
+
+
+def held_by_commit(repo_path: str, rev: str, paths: Collection[str]) -> frozenset[str] | None:
+    """Those of *paths* that *rev*'s tree holds, a submodule's files with the submodule.
+
+    ``None`` when git could not list the whole tree: a listing cut short would
+    read as files the commit does not have.
+    """
+    try:
+        listing = _git(["ls-tree", "-r", "-z", f"{rev}^{{tree}}"], cwd=repo_path)
+    except _GIT_FAILURES:
+        return None
+    entries = [line.partition("\t") for line in listing.split("\0") if line]
+    files = {path for _, _, path in entries}
+    submodules = {path for meta, _, path in entries if meta.startswith("160000 ")}
+    return frozenset(
+        path
+        for path in paths
+        if path in files
+        or (submodules and any(str(p) in submodules for p in PurePosixPath(path).parents))
+    )
+
+
+def committed_deletions(
+    repo_path: str, paths: Collection[str], base: str | None = None
+) -> tuple[frozenset[str], bool]:
+    """Those of *paths* a commit removed: once committed, and not in ``HEAD``'s tree.
+
+    Read from commits alone, so neither the working tree nor the git index can
+    make a file look deleted. *base* is a commit whose tree is asked first; what
+    it does not hold is looked up in the history of ``HEAD``. Empty when ``HEAD``
+    has no readable tree, and a path no commit ever held is never returned.
+
+    The second value is ``False`` when git failed on the way: a path left out
+    may then still be a deletion.
+    """
+    kept = held_by_commit(repo_path, "HEAD", paths)
+    if kept is None:
+        return frozenset(), False
+    gone = frozenset(paths) - kept
+    found = (held_by_commit(repo_path, base, gone) if base else None) or frozenset()
+    if gone - found:
+        # ``--relative``: the trees above are listed from *repo_path* down.
+        log = ["log", "--no-renames", "--diff-filter=D", "--name-only", "--relative"]
+        try:
+            # A partial clone must not download its history for this answer.
+            proc = run_git(
+                [*log, "--format=", "-z", "HEAD"],
+                repo_path,
+                env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+            )
+        except _GIT_FAILURES:
+            return found, False
+        found |= gone.intersection(proc.stdout.split("\0"))
+        return found, proc.returncode == 0
+    return found, True
 
 
 def change_base(repo_path: str, revspec: str) -> str:
@@ -303,8 +380,8 @@ def refs_merged_into(repo_path: str, rev: str) -> set[str]:
 def changed_files(repo_path: str, base: str, head: str) -> list[str]:
     """Paths ``head`` changed since it forked from ``base``, sorted and deduped."""
     # Three dots: what head did, not what base did in the meantime.
-    out = _read(repo_path, ["diff", "--name-only", f"{base}...{head}"])
-    return sorted({line.strip() for line in out.splitlines() if line.strip()})
+    out = _read_raw(repo_path, ["diff", "--name-only", "-z", f"{base}...{head}"])
+    return sorted({p for p in out.split("\0") if p})
 
 
 def _short_ref(name: str) -> str:
@@ -313,6 +390,30 @@ def _short_ref(name: str) -> str:
         if name.startswith(prefix):
             return name[len(prefix) :]
     return name
+
+
+def _parse_files_by_ref(out: str) -> dict[str, frozenset[str]]:
+    """Parse ``git log -z --source --format=format:%S --name-only`` output.
+
+    Each commit starts with ``<ref>`` (never containing a newline or NUL).
+    When the commit touched files, Git appends ``\\n<path1>\\0...\\0`` followed
+    by the commit separator ``\\0``; an empty commit ends right at ``\\0``.
+    """
+    by_ref: dict[str, set[str]] = {}
+    current: set[str] | None = None
+    for token in out.split("\0"):
+        if not token:
+            current = None
+            continue
+        if current is not None:
+            current.add(token)
+            continue
+        ref, sep, first_path = token.partition("\n")
+        paths = by_ref.setdefault(_short_ref(ref.strip()), set())
+        if sep and first_path:
+            paths.add(first_path)
+            current = paths
+    return {name: frozenset(paths) for name, paths in by_ref.items()}
 
 
 def files_by_ref(repo_path: str, base: str, refs: Sequence[str]) -> dict[str, frozenset[str]]:
@@ -324,18 +425,11 @@ def files_by_ref(repo_path: str, base: str, refs: Sequence[str]) -> dict[str, fr
     """
     if not refs:
         return {}
-    out = _read(
+    out = _read_raw(
         repo_path,
-        ["log", "--source", "--format=%x00%S", "--name-only", *refs, f"^{base}"],
+        ["log", "-z", "--source", "--format=format:%S", "--name-only", *refs, f"^{base}"],
     )
-    by_ref: dict[str, set[str]] = {}
-    for block in out.split("\x00")[1:]:
-        lines = block.splitlines()
-        if not lines:
-            continue
-        paths = by_ref.setdefault(_short_ref(lines[0].strip()), set())
-        paths.update(line.strip() for line in lines[1:] if line.strip())
-    return {name: frozenset(paths) for name, paths in by_ref.items()}
+    return _parse_files_by_ref(out)
 
 
 def commit_file_sets(repo_path: str, revspec: str | None) -> list[frozenset[str]]:
@@ -352,7 +446,7 @@ def commit_file_sets(repo_path: str, revspec: str | None) -> list[frozenset[str]
     out = _read(repo_path, ["log", "--reverse", "--format=%x00%H", "--name-only", f"{base}..{head}"])
     sets: list[frozenset[str]] = []
     for block in out.split("\x00"):
-        paths = {line.strip() for line in block.splitlines()[1:] if line.strip()}
+        paths = {line.strip() for line in block.split("\n")[1:] if line.strip()}
         if paths:
             sets.append(frozenset(paths))
     return sets
@@ -459,12 +553,12 @@ def find_path_removal(repo_path: str, path: str) -> PathRemoval | None:
     """
     if not path or path.startswith("/") or ".." in PurePosixPath(path).parts:
         return None
-    sha = _read(repo_path, ["log", "-1", "--diff-filter=D", "--format=%H", "--", path])
+    sha = _read(repo_path, ["log", "-1", "--diff-filter=D", "--format=%H", "--", f":(literal){path}"])
     if not sha:
         return None
 
     renames = _read(repo_path, ["show", "-M", "--diff-filter=R", "--name-status", "--format=", sha])
-    for line in renames.splitlines():
+    for line in renames.split("\n"):
         parts = line.split("\t")
         if len(parts) == 3 and parts[0].startswith("R") and parts[1] == path:
             return PathRemoval(commit=sha, moved_to=[parts[2]])
@@ -472,7 +566,7 @@ def find_path_removal(repo_path: str, path: str) -> PathRemoval | None:
     stem_dir = f"{PurePosixPath(path).with_suffix('').as_posix()}/"
     added = _read(repo_path, ["show", "--diff-filter=A", "--name-only", "--format=", sha])
     split_into = sorted(
-        {line.strip() for line in added.splitlines() if line.strip().startswith(stem_dir)}
+        {line.strip() for line in added.split("\n") if line.strip().startswith(stem_dir)}
     )
     return PathRemoval(commit=sha, moved_to=split_into)
 

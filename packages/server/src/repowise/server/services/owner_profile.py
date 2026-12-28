@@ -18,7 +18,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis import owners as _fold
-from repowise.core.analysis.finding_registry import excluded_types
 from repowise.core.analysis.health.rows import json_field
 from repowise.core.analysis.knowledge_matrix import build_knowledge_matrix
 from repowise.core.analysis.owners import (
@@ -31,9 +30,8 @@ from repowise.core.analysis.owners import (
 from repowise.core.analysis.owners_summary import build_owner_summary
 from repowise.core.author_identity import IdentityResolver
 from repowise.core.persistence.crud import code_file_rows
-from repowise.core.persistence.crud.analysis.shown import ungated
+from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
 from repowise.core.persistence.models import (
-    DeadCodeFinding,
     GitCommit,
     GitMetadata,
     HealthFileMetric,
@@ -85,21 +83,10 @@ async def _git_rows(session: AsyncSession, repo_id: str) -> list[dict[str, Any]]
     return rows
 
 
-async def _load_owner_data(session: AsyncSession, repo_id: str) -> OwnerData:
+async def _load_owner_data(session: AsyncSession, repo_id: str, cut: dict | None) -> OwnerData:
     git_rows = await _git_rows(session, repo_id)
-    dead_rows = (
-        await session.execute(
-            select(
-                DeadCodeFinding.primary_owner,
-                DeadCodeFinding.file_path,
-                DeadCodeFinding.lines,
-            ).where(
-                DeadCodeFinding.repository_id == repo_id,
-                DeadCodeFinding.kind.not_in(excluded_types()),
-                ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
-            )
-        )
-    ).all()
+    # The findings the Dead code page counts, so a person's dead lines add up to it.
+    dead_rows, _outside = await shown_production_findings(session, repo_id, **(cut or {}))
     commit_rows = (
         await session.execute(
             select(
@@ -120,35 +107,51 @@ async def _load_owner_data(session: AsyncSession, repo_id: str) -> OwnerData:
     return OwnerData(git_rows, resolve, accs, module_totals)
 
 
-async def owner_data(session: AsyncSession, repo_id: str) -> OwnerData:
-    """The owner fold for *repo_id*, built once per index state."""
+def _cut_variant(cut: dict | None) -> tuple | None:
+    """What tells two cuts apart: workspace links move without a new index here."""
+    if not cut or cut["lookup"] is None:
+        return None
+    return cut["alias"], getattr(cut["lookup"], "revision", cut["lookup"])
+
+
+async def owner_data(session: AsyncSession, repo_id: str, cut: dict | None = None) -> OwnerData:
+    """The owner fold for *repo_id*, built once per index state and cut; *cut* is the
+    dead-code cross-repo cut's inputs (``deps.cross_repo_cut_inputs``)."""
     return await per_index(
-        session, repo_id, "owners.data", lambda: _load_owner_data(session, repo_id)
+        session,
+        repo_id,
+        "owners.data",
+        lambda: _load_owner_data(session, repo_id, cut),
+        variant=_cut_variant(cut),
     )
 
 
 async def aggregate_owners(
-    session: AsyncSession, repo_id: str
+    session: AsyncSession, repo_id: str, cut: dict | None = None
 ) -> tuple[dict[str, OwnerAccumulator], dict[str, int]]:
     """Per-owner accumulators and files per module for *repo_id*."""
-    data = await owner_data(session, repo_id)
+    data = await owner_data(session, repo_id, cut)
     return data.accs, data.module_totals
 
 
-async def owner_summary(session: AsyncSession, repo_id: str) -> dict[str, Any]:
+async def owner_summary(
+    session: AsyncSession, repo_id: str, cut: dict | None = None
+) -> dict[str, Any]:
     """The repository's knowledge-risk summary, built once per index state."""
     # Read first: ``per_index`` holds a lock that is not reentrant.
-    data = await owner_data(session, repo_id)
+    data = await owner_data(session, repo_id, cut)
 
     async def build() -> dict[str, Any]:
         return build_owner_summary(data.git_rows, data.resolve, data.accs)
 
-    return await per_index(session, repo_id, "owners.summary", build)
+    return await per_index(session, repo_id, "owners.summary", build, variant=_cut_variant(cut))
 
 
-async def knowledge_matrix(session: AsyncSession, repo_id: str) -> dict[str, Any]:
+async def knowledge_matrix(
+    session: AsyncSession, repo_id: str, cut: dict | None = None
+) -> dict[str, Any]:
     """Every file's knowledge row, built once per index state."""
-    data = await owner_data(session, repo_id)
+    data = await owner_data(session, repo_id, cut)
 
     async def build() -> dict[str, Any]:
         result = await session.execute(
@@ -159,7 +162,9 @@ async def knowledge_matrix(session: AsyncSession, repo_id: str) -> dict[str, Any
         health = {path: (score, nloc) for path, score, nloc in result}
         return build_knowledge_matrix(data.git_rows, data.resolve, data.accs, health)
 
-    return await per_index(session, repo_id, "owners.knowledge_matrix", build)
+    return await per_index(
+        session, repo_id, "owners.knowledge_matrix", build, variant=_cut_variant(cut)
+    )
 
 
 __all__ = [

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, cast
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, cast
 
 from repowise.core.ingestion.languages.registry import REGISTRY
 
@@ -13,6 +14,48 @@ if TYPE_CHECKING:
 
 #: How much of the file a sniffer sees.
 SNIFF_BYTES = 4096
+MAX_SNIFF_BYTES = 64 * 1024
+#: A recorded time before this is no wall-clock time (a zero, a clock counting from boot).
+_EARLIEST = datetime(2000, 1, 1, tzinfo=UTC)
+#: How far past now a recorded time may lie (another machine's clock skew); later is no run's.
+_SKEW = timedelta(days=1)
+
+
+def _plausible(at: datetime) -> datetime | None:
+    return at if _EARLIEST <= at <= datetime.now(UTC) + _SKEW else None
+
+
+def wall_time(value: Any, *, naive_is_utc: bool = False) -> datetime | None:
+    """*value*, an ISO 8601 time a tool wrote into its file, in UTC; None unless it names an instant.
+
+    A time without its UTC offset names none (pytest before 8 and Ant write
+    local time, jest-junit and Gradle UTC, all without one), so it is None
+    unless *naive_is_utc* says this tool always writes UTC.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        at = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        if not naive_is_utc:
+            return None
+        at = at.replace(tzinfo=UTC)
+    try:
+        return _plausible(at.astimezone(UTC))
+    except OverflowError:  # 9999-12-31T23:59:59-01:00 lies past datetime.max in UTC
+        return None
+
+
+def epoch_time(nanoseconds: int) -> datetime | None:
+    """Unix-epoch *nanoseconds* as a UTC time; None for a zero or a clock that is not the wall's."""
+    seconds, nanos = divmod(nanoseconds, 1_000_000_000)
+    try:
+        at = datetime.fromtimestamp(seconds, UTC).replace(microsecond=nanos // 1000)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return _plausible(at)
 
 
 @dataclass(frozen=True)
@@ -25,6 +68,10 @@ class Stack:
     weight: float
     #: Samples taken on this stack; None when the format records durations only.
     samples: int | None
+    #: Sampled while another profile of the same run was busy (merged V8
+    #: profiles, :func:`~repowise.core.evidence.profile_convert.merge_runs`): a
+    #: wait on this stack is on work the run holds elsewhere.
+    handed: bool = False
 
 
 @dataclass(frozen=True)
@@ -43,30 +90,45 @@ class ProfileRun:
     skipped: dict[str, int] = field(default_factory=dict)
     #: Tests that failed in a profiled test suite, when the profile says.
     tests_failed: int | None = None
+    #: The command line that ran, when the profile says (pyinstrument's own speedscope file).
+    command: str | None = None
     ordering_only: bool = False
+    #: When the run started, when the file records it as a wall-clock time (pprof ``time_nanos``).
+    measured_at: datetime | None = None
+    #: How many processes the file sampled, when it names them (py-spy's speedscope
+    #: ``Process <pid> Thread <tid>``); None when it does not say.
+    processes: int | None = None
+    #: Each sample's stack, start and weight, in microseconds on the runtime's
+    #: monotonic clock: V8 profiles only, whose processes and worker threads on
+    #: one machine share that clock. Empty for other formats and after a merge.
+    timeline: tuple[tuple[tuple[int, ...], float, float], ...] = ()
 
 
 class StackTally:
     """Weights per distinct stack, merged as a reader walks its samples."""
 
     def __init__(self) -> None:
-        self._weights: dict[tuple[int, ...], float] = {}
-        self._samples: Counter[tuple[int, ...]] = Counter()
+        # Keyed by the frames and :attr:`Stack.handed`.
+        self._weights: dict[tuple[tuple[int, ...], bool], float] = {}
+        self._samples: Counter[tuple[tuple[int, ...], bool]] = Counter()
         #: Stacks some weight reached without a sample count (an evented profile).
-        self._uncounted: set[tuple[int, ...]] = set()
+        self._uncounted: set[tuple[tuple[int, ...], bool]] = set()
 
-    def add(self, frames: tuple[int, ...], weight: float, samples: int | None = 1) -> None:
-        self._weights[frames] = self._weights.get(frames, 0.0) + weight
+    def add(
+        self, frames: tuple[int, ...], weight: float, samples: int | None = 1, *, handed: bool = False
+    ) -> None:
+        key = (frames, handed)
+        self._weights[key] = self._weights.get(key, 0.0) + weight
         if samples is None:
-            self._uncounted.add(frames)
+            self._uncounted.add(key)
         else:
-            self._samples[frames] += samples
+            self._samples[key] += samples
 
     def stacks(self) -> tuple[Stack, ...]:
         """The merged stacks; a stack's sample count is None once any of its weight had none."""
         return tuple(
-            Stack(frames, weight, None if frames in self._uncounted else self._samples[frames])
-            for frames, weight in self._weights.items()
+            Stack(key[0], weight, None if key in self._uncounted else self._samples[key], key[1])
+            for key, weight in self._weights.items()
         )
 
 
@@ -104,4 +166,12 @@ def frame_language(path: str, function: str = "") -> FrameLanguage:
     return cast("FrameLanguage", tag)
 
 
-__all__ = ["SNIFF_BYTES", "ProfileRun", "Stack", "StackTally", "frame_language"]
+__all__ = [
+    "SNIFF_BYTES",
+    "ProfileRun",
+    "Stack",
+    "StackTally",
+    "epoch_time",
+    "frame_language",
+    "wall_time",
+]

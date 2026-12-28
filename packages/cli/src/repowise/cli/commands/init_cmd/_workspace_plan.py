@@ -115,6 +115,24 @@ class _Screen:
     editor_options: Any
     selection: Any = None
     sync: bool = True
+    #: Off with --force and --resume, which ask for more than an update.
+    say_indexed: bool = True
+
+
+def workspace_indexed(root: Path, repos: list[Any]) -> bool:
+    """Whether a plain ``update`` at *root* covers *repos*, each with a finished index."""
+    from repowise.core.workspace.config import WorkspaceConfig
+
+    from ._prepare import already_indexed
+
+    try:
+        config = WorkspaceConfig.load(root)
+        members = {(root / entry.path).resolve() for entry in config.repos}
+        return bool(repos) and all(
+            r.path.resolve() in members and already_indexed(r.path) for r in repos
+        )
+    except Exception:  # no workspace yet, or a file the run itself will report on
+        return False
 
 
 def _primary_path(screen: _Screen) -> Any:
@@ -123,7 +141,7 @@ def _primary_path(screen: _Screen) -> Any:
 
 def _refresh(screen: _Screen, answers: WorkspaceAnswers) -> None:
     """Re-plan for the current pick: prices, agents and the outside line follow it."""
-    from repowise.cli.editor_setup import planned_agents
+    from repowise.cli.editor_setup import planned_agents, unplanned_agents
     from repowise.cli.providers import template_run_embedder
     from repowise.cli.providers.embedders import embedder_was_requested
 
@@ -152,7 +170,12 @@ def _refresh(screen: _Screen, answers: WorkspaceAnswers) -> None:
         free_embedder=template_run_embedder(resolved, requested),
         model_embedder=resolved,
         agents=planned_agents(primary, screen.editor_options) if plan.editor_setup else (),
+        also_installed=(
+            unplanned_agents(primary, screen.editor_options) if plan.editor_setup else ()
+        ),
         sync=screen.sync,
+        already_indexed=screen.say_indexed
+        and workspace_indexed(state.root, [r.repo for r in state.picked]),
         outside=outside_lines(primary) if plan.editor_setup else (),
     )
 
@@ -231,6 +254,7 @@ def run_workspace_plan_screen(
     editor_setup: bool,
     save_key: bool,
     hook: bool | None,
+    say_indexed: bool = True,
 ) -> WorkspacePlan | None:
     """Show the workspace plan, act on keys until Enter, and return what it settled.
 
@@ -264,6 +288,7 @@ def run_workspace_plan_screen(
         prefer=agent_providers_set_up(repos[0].path),
         editor_options=editor_options,
         sync=hook if hook is not None else True,
+        say_indexed=say_indexed,
     )
     try:
         # The questions behind m, e and r end the same way as the key read.

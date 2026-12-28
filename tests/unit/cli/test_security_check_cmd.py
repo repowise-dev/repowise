@@ -8,9 +8,9 @@ import pytest
 from click.testing import CliRunner
 
 from repowise.cli.commands.security_cmd import security_command
+from tests.unit._cli_runner import split_runner
 from tests.unit.analysis.test_security_gate_extras import KEY, _git, _write, init_repo
 from tests.unit.analysis.test_security_gate_extras import _commit as _commit_all
-from tests.unit.cli.test_format_json_rollout import _split_runner
 
 
 def _commit(repo, name: str, text: str) -> None:
@@ -48,6 +48,10 @@ def test_a_secret_deleted_inside_the_change_exits_one(repo):
     assert finding["kind"] == "aws_access_key" and finding["commit"]
     assert doc["gate"]["passed"] is False and doc["commits_scanned"] == 2
     assert KEY not in result.output
+    from repowise.cli.exit_codes import IntendedExit
+
+    # A gate that ran and failed is a verdict, not an error.
+    assert isinstance(result.exception, IntendedExit) and result.exception.status == "check_failed"
 
 
 def test_fail_on_decides_what_fails(repo):
@@ -169,7 +173,7 @@ def test_gitlab_leaves_baselined_findings_out(repo, tmp_path):
 
 
 def test_gitlab_prints_an_empty_list_when_it_cannot_evaluate(tmp_path):
-    result = _split_runner().invoke(
+    result = split_runner().invoke(
         security_command, ["check", "--path", str(tmp_path), "--format", "gitlab"]
     )
     assert result.exit_code == 2
@@ -177,7 +181,7 @@ def test_gitlab_prints_an_empty_list_when_it_cannot_evaluate(tmp_path):
 
 
 def _staged(repo, *args: str):
-    return _split_runner().invoke(
+    return split_runner().invoke(
         security_command, ["check", "--staged", "--path", str(repo), *args]
     )
 
@@ -205,7 +209,7 @@ def test_staged_passes_once_the_line_carries_the_marker(repo):
 
 
 def test_staged_with_a_revspec_is_a_usage_error(repo):
-    result = _split_runner().invoke(
+    result = split_runner().invoke(
         security_command,
         ["check", "main...HEAD", "--staged", "--path", str(repo), "--format", "json"],
     )
@@ -244,9 +248,26 @@ def test_a_custom_pattern_from_config_gates_the_change(repo):
     assert finding["kind"] == "custom:internal_token" and token not in result.output
 
 
+def test_an_unknown_ignored_kind_exits_two_naming_the_valid_kinds(repo):
+    _config(repo, "security:\n  ignore_kinds: [template_sql]\n")
+    result = _check(repo, "--format", "json")
+    assert result.exit_code == 2
+    doc = json.loads(result.stdout)
+    assert doc["error"] == "config_invalid"
+    assert "template_sql" in doc["message"] and "template_literal_sql" in doc["message"]
+
+
+def test_an_ignored_kind_from_config_passes_and_is_listed(repo):
+    _config(repo, "security:\n  ignore_kinds: [os_system]\n")
+    _commit(repo, "run.py", "import os\nos.system(c)\n")
+    result = _check(repo)
+    assert result.exit_code == 0, result.output
+    assert "turned off in config" in result.output and "run.py:2" in result.output
+
+
 def test_gitlab_counts_suppressed_findings_on_stderr_only(repo):
     _commit(repo, "cfg.py", f"AWS = '{KEY}'  # repowise-security-ignore\n")
-    result = _split_runner().invoke(
+    result = split_runner().invoke(
         security_command, ["check", "main...HEAD", "--path", str(repo), "--format", "gitlab"]
     )
     assert result.exit_code == 0

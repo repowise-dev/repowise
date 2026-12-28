@@ -123,7 +123,13 @@ def use():
 """
 
 
-def _readers(change: ModuleChange, graph: dict, sources: dict, **kw):
+def _readers(
+    change: ModuleChange,
+    graph: dict,
+    sources: dict,
+    is_test=lambda p: p.startswith("tests/test_"),
+    **kw,
+):
     async def importers(module: str):
         return [Importer(p, frozenset(n)) for p, n in graph.get(module, ())]
 
@@ -134,7 +140,7 @@ def _readers(change: ModuleChange, graph: dict, sources: dict, **kw):
             importers,
             sources.get,
             new_text=kw.pop("new_text", OLD),
-            is_test=lambda p: p.startswith("tests/test_"),
+            is_test=is_test,
             is_support=lambda p: p.startswith("tests/") and not p.startswith("tests/test_"),
             **kw,
         )
@@ -166,6 +172,15 @@ def test_names_flow_through_importers_and_module_level_derived_names() -> None:
     assert out.modules == {"app/settings.py", "app/user.py", "app/api.py"}
     # Test files importing a changed or derived name; test_names takes only NAMES.
     assert out.tests == {"tests/test_settings.py"}
+
+
+def test_a_helper_that_is_a_test_itself_joins_and_passes_the_names_on() -> None:
+    graph = {
+        "app/settings.py": [("tests/base.py", {"LIMIT"})],
+        "tests/base.py": [("tests/test_cart.py", {"BaseTests"})],
+    }
+    out = _readers(LIMIT_ONLY, graph, {}, is_test=lambda p: p.startswith("tests/"))
+    assert out.tests == {"tests/base.py", "tests/test_cart.py"}
 
 
 def test_a_test_importing_only_unchanged_names_is_no_reader() -> None:

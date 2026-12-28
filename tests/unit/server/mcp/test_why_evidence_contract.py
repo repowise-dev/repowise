@@ -368,6 +368,28 @@ def test_accreted_evidence_preserves_each_source_role() -> None:
     assert "line" not in fuzzy and "range" not in fuzzy
 
 
+def test_duplicate_commit_references_keep_the_more_authoritative_source() -> None:
+    record = _record("d", title="Keep cache entries bounded", source="session")
+    record._why_evidence_rows = [
+        SimpleNamespace(id="history", source="git_archaeology", evidence_commit=_A),
+        SimpleNamespace(id="other", source="git_archaeology", evidence_commit=_B),
+        SimpleNamespace(id="pull-request", source="pr", evidence_commit=_A),
+    ]
+
+    result = annotate_response_evidence(
+        {"decisions": [{"id": record.id, "source": record.source}]},
+        "Repo-A",
+        [record],
+    )
+    refs = result["decisions"][0]["evidence_refs"]
+
+    assert len(refs) == 2
+    assert {ref["commit"]: ref["source"] for ref in refs} == {
+        _A: "pr",
+        _B: "git_archaeology",
+    }
+
+
 def test_orphan_semantic_decision_does_not_invent_evidence_identity() -> None:
     result = annotate_response_evidence(
         {"decisions": [{"id": "semantic-only", "snippet": "nearest decision"}]},
@@ -594,11 +616,8 @@ async def test_no_decision_and_unsupported_modes_remain_compatible(
 
     unsupported = await get_why(repo="all")
     assert unsupported == {
-        "error": (
-            "repo='all' is not supported for get_why (health dashboard). "
-            "Specify a repo alias instead. Available: [] "
-            "To search all repositories, pass a query."
-        )
+        "error": "get_why (health dashboard) reads one repo at a time, not repo='all'.",
+        "remedy": "Omit repo: this server serves one repository.",
     }
 
 

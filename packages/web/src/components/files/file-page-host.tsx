@@ -3,8 +3,11 @@
 import type { ReactNode } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { FilePage, type FilePageTab, type FileTabDef } from "@repowise-dev/ui/files";
+import { fileBrowserPath } from "./file-browser-path";
 
 interface FilePageHostProps {
+  /** Repository Markdown opens on Documentation, so Overview has to stay in the URL. */
+  repositoryMarkdown?: boolean;
   header: ReactNode;
   tabs: FileTabDef[];
   panels: Partial<Record<FilePageTab, ReactNode>>;
@@ -20,6 +23,7 @@ interface FilePageHostProps {
  *  deep links without re-running the aggregate for the tabs that do not need
  *  it. Everything it renders arrived as server markup. */
 export function FilePageHost({
+  repositoryMarkdown = false,
   header,
   tabs,
   panels,
@@ -35,7 +39,7 @@ export function FilePageHost({
 
   const onTabChange = (tab: FilePageTab) => {
     const sp = new URLSearchParams(searchParams.toString());
-    if (tab === "overview") sp.delete("tab");
+    if (tab === "overview" && !repositoryMarkdown) sp.delete("tab");
     else sp.set("tab", tab);
     const qs = sp.toString();
     const url = qs ? `${pathname}?${qs}` : pathname;
@@ -51,7 +55,7 @@ export function FilePageHost({
       router.replace(url, { scroll: false });
       return;
     }
-    window.history.replaceState(null, "", url);
+    window.history.replaceState(null, "", fileBrowserPath(url));
   };
 
   return (

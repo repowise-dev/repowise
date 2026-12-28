@@ -21,6 +21,18 @@ from ._common import _phase_done
 logger = structlog.get_logger(__name__)
 
 
+_TRANSIENT_KEYS = ("blame_index", "history_blame_index")
+
+
+def transient_git_signals(git_meta_map: dict[str, dict]) -> dict[str, dict]:
+    """What :func:`drop_transient_git_signals` is about to drop, by path. Empty for a
+    file this run indexed and could not blame."""
+    return {
+        path: {key: meta[key] for key in _TRANSIENT_KEYS if key in meta}
+        for path, meta in git_meta_map.items()
+    }
+
+
 def drop_transient_git_signals(git_metadata_list: list[dict]) -> None:
     """Strip in-memory-only signals from git metadata dicts.
 
@@ -36,8 +48,8 @@ def drop_transient_git_signals(git_metadata_list: list[dict]) -> None:
     from the same dict objects see them cleaned too.
     """
     for meta in git_metadata_list:
-        meta.pop("blame_index", None)
-        meta.pop("history_blame_index", None)
+        for key in _TRANSIENT_KEYS:
+            meta.pop(key, None)
 
 
 def label_co_change_structure(graph_builder: Any, git_meta_map: dict[str, dict]) -> int:
@@ -67,9 +79,13 @@ async def _run_git_indexing(
     follow_renames: bool,
     tier: GitIndexTier = GitIndexTier.FULL,
     exclude_patterns: list[str] | None = None,
+    issue_links: tuple[Any, ...] = (),
     progress: ProgressCallback | None,
 ) -> tuple[Any | None, list[dict], dict[str, dict]]:
     """Run git history indexing.
+
+    *issue_links* are the ``FetchedIssueLinks`` a host fetched before the
+    index existed; their bug and incident links count as fixes in this walk.
 
     Returns (git_summary, git_metadata_list, git_meta_map).
     """
@@ -80,7 +96,7 @@ async def _run_git_indexing(
         progress.on_phase_start("git", None)
     try:
         from repowise.core.ingestion.git_indexer import GitIndexer
-        from repowise.core.issues.sync import stored_tracker_fixes
+        from repowise.core.issues.sync import fetched_tracker_fixes, stored_tracker_fixes
 
         git_indexer = GitIndexer(
             repo_path,
@@ -91,8 +107,9 @@ async def _run_git_indexing(
             # The indexing pass proper, and the one that knows the repo's
             # excludes, so this is where a git episode may be recorded.
             record_episodes=True,
-            # Linked bug issues a re-index of an existing store already holds.
-            tracker_fixes=await stored_tracker_fixes(repo_path),
+            # Linked bug issues a re-index of an existing store already holds,
+            # and those the host fetched for this run.
+            tracker_fixes=fetched_tracker_fixes(issue_links, await stored_tracker_fixes(repo_path)),
         )
 
         started = False

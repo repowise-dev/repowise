@@ -13,15 +13,19 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Any
 
 from sqlalchemy import Row, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.analysis.external_systems.links import IMPORT_TARGET_LANGUAGES
 from repowise.core.exclusion import node_is_excluded, spec_key
 from repowise.core.ids import is_external
 from repowise.core.ingestion.models import DOCUMENTATION_EDGE_TYPES, NON_CODE_EDGE_TYPES
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE, is_guess, supports_claim
 from repowise.core.persistence import crud
 from repowise.core.persistence.index_cache import IndexStampCache
 from repowise.core.persistence.models import GraphEdge, GraphNode
@@ -41,6 +45,7 @@ from repowise.server.schemas import (
     PopulationBreakdown,
     UnclusteredFiles,
 )
+from repowise.server.services.file_edges import load_file_edges
 from repowise.server.services.node_signals import (
     EMPTY_SIGNALS,
     collect_node_signals,
@@ -75,6 +80,7 @@ _EDGE_COLUMNS = (
     GraphEdge.imported_names_json,
     GraphEdge.edge_type,
     GraphEdge.confidence,
+    GraphEdge.resolution_origin,
 )
 
 
@@ -106,6 +112,12 @@ class Population:
         """True for a node no population counts: external, or excluded by the rules."""
         return is_external(node_id) or node_is_excluded(node_id, self.exclude_spec)
 
+    def hides_node(self, node: Any) -> bool:
+        """:meth:`hides`, plus an import target the index never read (a directory
+        an import names, an unparsed path): not a file, as ``crud.count_files``
+        does not count it, so the community totals match the Overview's."""
+        return node.language in IMPORT_TARGET_LANGUAGES or self.hides(node.node_id)
+
 
 PRODUCTION_ONLY = Population()
 
@@ -122,13 +134,14 @@ def bucket_by_community(
 ) -> tuple[dict[int, list[GraphNode]], Counter[int]]:
     """Visible members per community, and how many each community hides.
 
-    A node *population* hides outright (external, excluded) is not counted.
+    A node *population* hides outright (external, import target, excluded) is
+    not counted.
     """
     visible_ids = {n.node_id for n in visible}
     buckets: dict[int, list[GraphNode]] = {}
     hidden: Counter[int] = Counter()
     for n in all_nodes:
-        if population.hides(n.node_id):
+        if population.hides_node(n):
             continue
         cid = n.community_id if n.community_id is not None else 0
         if n.node_id in visible_ids:
@@ -143,12 +156,12 @@ def split_population(
 ) -> tuple[list[GraphNode], Counter[str]]:
     """Return the nodes *population* keeps, and a count of every kind seen.
 
-    External and excluded nodes are dropped and not counted.
+    External, import-target and excluded nodes are dropped and not counted.
     """
     kept: list[GraphNode] = []
     counts: Counter[str] = Counter()
     for n in nodes:
-        if population.hides(n.node_id):
+        if population.hides_node(n):
             continue
         kind = file_population(n.node_id, is_test=bool(n.is_test))
         counts[kind] += 1
@@ -228,8 +241,10 @@ class CodeGraph:
     """The repository's code graph after the exclude rules: read-only, shared.
 
     ``graph`` holds every surviving node and one arc per surviving code edge
-    pair (``edge_type`` is the last row's). ``edges`` keeps every row, parallel
-    edge types included, as :data:`_EDGE_COLUMNS` rows.
+    pair, with the ``edge_type`` of its last row that is no guess; ``guess`` is true
+    when every row is one. ``edges`` keeps every row, parallel edge types
+    included, as :data:`_EDGE_COLUMNS` rows. A link that cannot carry a claim
+    (``supports_claim``) is in neither.
     """
 
     graph: Any
@@ -267,8 +282,6 @@ async def load_code_graph(session: AsyncSession, repo_id: str, exclude_spec: Any
 
 
 async def _build_code_graph(session: AsyncSession, repo_id: str, exclude_spec: Any) -> CodeGraph:
-    import networkx as nx
-
     from repowise.server.mcp_server._helpers import filter_graph_nodes
 
     node_rows = (
@@ -284,20 +297,76 @@ async def _build_code_graph(session: AsyncSession, repo_id: str, exclude_spec: A
             )
         )
     ).all()
-    if excluded:
-        edge_rows = [
-            e
-            for e in edge_rows
-            if e.source_node_id not in excluded and e.target_node_id not in excluded
-        ]
+    edge_rows = [
+        e
+        for e in edge_rows
+        if e.source_node_id not in excluded
+        and e.target_node_id not in excluded
+        and supports_claim(e.resolution_origin, e.source_node_id)
+    ]
+
+    return CodeGraph(link_graph(nodes, edge_rows), nodes, edge_rows)
+
+
+def link_graph(nodes: Iterable[str], edge_rows: Iterable[Any]) -> Any:
+    """One arc per linked pair of *edge_rows*; see :class:`CodeGraph` for its attributes."""
+    import networkx as nx
 
     graph = nx.DiGraph()
     # Every indexed node, not just edge endpoints: a file whose only edges were
     # temporal is still indexed and must not read as "not found".
     graph.add_nodes_from(nodes)
     for e in edge_rows:
-        graph.add_edge(e.source_node_id, e.target_node_id, edge_type=e.edge_type)
-    return CodeGraph(graph, nodes, edge_rows)
+        source, target = e.source_node_id, e.target_node_id
+        guess = is_guess(e.resolution_origin, source)
+        if guess and graph.has_edge(source, target) and not graph[source][target]["guess"]:
+            continue
+        graph.add_edge(source, target, edge_type=e.edge_type, guess=guess)
+    return graph
+
+
+@dataclass(frozen=True)
+class DependencyPath:
+    """A path through the code graph, and the positions of its guessed hops."""
+
+    nodes: list[str]
+    guessed_hops: list[int]
+
+    @property
+    def explanation(self) -> str:
+        nodes = self.nodes
+        text = f"Shortest path from {nodes[0]} to {nodes[-1]} has {len(nodes) - 1} hops"
+        return f"{text}. {self.guess_note}" if self.guessed_hops else text
+
+    @property
+    def guess_note(self) -> str:
+        """The guessed links in words, empty when there are none."""
+        if not self.guessed_hops:
+            return ""
+        links = ", ".join(f"{self.nodes[i]} -> {self.nodes[i + 1]}" for i in self.guessed_hops)
+        return f"Guessed, {GUESS_PHRASE}: {links}"
+
+
+def shortest_dependency_path(graph: Any, source: str, target: str) -> DependencyPath:
+    """The shortest path of a :class:`CodeGraph` graph, with its guessed hops named.
+
+    A path without a guess wins only when it is as short: a longer way around is
+    often a detour through a base class that hides a direct call. Raises
+    ``networkx.NetworkXNoPath``.
+    """
+    import networkx as nx
+
+    path = nx.shortest_path(graph, source, target)
+    guessed = [i for i, (u, v) in enumerate(pairwise(path)) if graph[u][v]["guess"]]
+    if guessed:
+        known = nx.subgraph_view(graph, filter_edge=lambda u, v: not graph[u][v]["guess"])
+        try:
+            other = nx.shortest_path(known, source, target)
+        except nx.NetworkXNoPath:
+            other = []
+        if len(other) == len(path):
+            return DependencyPath(other, [])
+    return DependencyPath(path, guessed)
 
 
 async def build_architecture_graph(
@@ -379,15 +448,12 @@ async def build_architecture_graph(
     kept_communities = {a.community_id for a in arch_nodes}
 
     # Collapse cross-community edges; a doc link or co-change across is not coupling.
-    # Only visible nodes are mapped, so an edge with an excluded end is skipped.
-    edge_result = await session.execute(
-        select(GraphEdge.source_node_id, GraphEdge.target_node_id).where(
-            GraphEdge.repository_id == repo_id,
-            GraphEdge.edge_type.notin_(NON_CODE_EDGE_TYPES),
-        )
-    )
+    # Only visible file nodes are mapped, so an edge with an excluded end is
+    # skipped, and only file-to-file edges can count: read just those.
     edge_counts: dict[tuple[int, int], int] = {}
-    for source, target in edge_result.all():
+    for _id, source, target, _names, edge_type, _conf in await load_file_edges(session, repo_id):
+        if edge_type in NON_CODE_EDGE_TYPES:
+            continue
         src_c = node_to_community.get(source)
         tgt_c = node_to_community.get(target)
         if src_c is None or tgt_c is None or src_c == tgt_c:
@@ -451,7 +517,7 @@ async def neighbour_edge_counts(
         node = outside.get(target)
         if node is None or node.node_type != "file" or node.community_id == community_id:
             continue
-        if population.hides(node.node_id):
+        if population.hides_node(node):
             continue
         if not population.keeps(file_population(node.node_id, is_test=bool(node.is_test))):
             continue
@@ -548,9 +614,7 @@ async def build_community_slice(
             )
         )
         by_id = {n.node_id: n for n in stub_result.scalars()}
-        kept, _ = split_population(
-            [by_id[n] for n in candidate_ids if n in by_id], population
-        )
+        kept, _ = split_population([by_id[n] for n in candidate_ids if n in by_id], population)
         boundary_nodes = kept[:SLICE_BOUNDARY_CAP]
     resolved_boundary = {n.node_id for n in boundary_nodes}
 
@@ -559,9 +623,7 @@ async def build_community_slice(
     # Sorted, so the payload does not depend on the order the rows were read in.
     links = [
         edge_response(e)
-        for e in sorted(
-            kept_edges, key=lambda e: (e.source_node_id, e.target_node_id, e.edge_type)
-        )
+        for e in sorted(kept_edges, key=lambda e: (e.source_node_id, e.target_node_id, e.edge_type))
         if e.source_node_id in visible_ids and e.target_node_id in visible_ids
     ]
 

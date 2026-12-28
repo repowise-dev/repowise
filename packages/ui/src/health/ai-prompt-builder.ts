@@ -112,6 +112,7 @@ export {
   FINISH_SETUP,
   type SetupPromptRow,
 } from "./ai-prompts/setup-prompt";
+export { buildPluginAiPrompt, type PluginPromptRow } from "./ai-prompts/plugin-prompt";
 export {
   buildPerformanceAreaPrompt,
   type BuildPerformanceAreaPromptOptions,

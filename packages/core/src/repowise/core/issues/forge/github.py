@@ -64,9 +64,12 @@ def fetch_links(
     api_url: str,
     bug_labels: Iterable[str],
     transport: Any = None,
+    deadline: float | None = None,
 ) -> Iterator[IssueLink]:
     """Every link GitHub can name for *commits*, each (commit, issue) once."""
-    client = ForgeHttp(LABEL, {"Authorization": f"bearer {token}"}, transport=transport)
+    client = ForgeHttp(
+        LABEL, {"Authorization": f"bearer {token}"}, transport=transport, deadline=deadline
+    )
     api = _Api(client, api_url, remote.namespace[0], remote.repo)
     try:
         yield from _links(api, commits, f"{remote.namespace[0]}/{remote.repo}", bug_labels)
@@ -190,6 +193,7 @@ class _Api:
                 f"GitHub found no repository {self.owner}/{self.name}: check the remote and "
                 "that the token can read it."
             )
+        _refuse_hidden(errors, repo, f"{self.owner}/{self.name}")
         return repo
 
 
@@ -200,8 +204,10 @@ def _raise_for(
 
     A NOT_FOUND or FORBIDDEN below ``repository`` (a pull request number that
     is an issue, a closing issue in a private repository) leaves that object
-    null and the rest stands. Any other error means the answer may be partial,
-    and a fetch that completes on a partial answer would drop stored links.
+    null and the rest stands, unless :func:`_refuse_hidden` reads the
+    FORBIDDEN as a token that cannot see this repository's issues or pull
+    requests. Any other error means the answer may be partial, and a fetch
+    that completes on a partial answer would drop stored links.
     """
     for error in errors:
         kind = error.get("type")
@@ -220,6 +226,78 @@ def _raise_for(
         raise SourceUnavailable(
             f"GitHub answered with an error ({kind or 'untyped'}); sync again later."
         )
+
+
+#: The fine-grained permission (GitHub App or token) each queried object needs:
+#: by alias letter for the object itself, by name for a connection below it.
+_NEEDS = {
+    "c": "Contents: read",
+    "p": "Pull requests: read",
+    # ``issueOrPullRequest`` may name a pull request: no one permission to blame.
+    "i": "Issues: read and Pull requests: read",
+    "associatedPullRequests": "Pull requests: read",
+    "closingIssuesReferences": "Issues: read",
+}
+_CONNECTIONS = ("associatedPullRequests", "closingIssuesReferences")
+
+
+def _refuse_hidden(errors: list[dict[str, Any]], repo: dict[str, Any], full_name: str) -> None:
+    """Refuse when the answer shows the token cannot read this repository's issues or pull requests.
+
+    A token that reads the code but lacks Issues or Pull requests read gets
+    FORBIDDEN, or a null connection, wherever it asks for them, and the
+    answer is otherwise empty. Read as "no links", a complete fetch would
+    drop every stored link. A FORBIDDEN on an alias or a whole connection is
+    this repository's. One on a single node can be an issue or pull request
+    in another, private repository, so it is skipped while the same answer
+    reads other nodes of that connection in this repository. Ceiling: a batch whose only
+    closing issues all sit in other private repositories is refused too,
+    since a token without Issues read looks the same; refusing keeps the
+    stored links, where reading it as empty would drop them.
+    """
+    found = [v for v in repo.values() if isinstance(v, dict)]
+    hidden: set[str] = set()
+    for path in _forbidden_paths(errors):
+        fields = [p for p in path[2:] if isinstance(p, str)]
+        if "nodes" in fields:
+            hidden.add(fields[0])
+        else:
+            _refuse(full_name, _NEEDS.get(fields[-1] if fields else str(path[1])[:1]))
+    for connection in _CONNECTIONS:
+        if any(connection in v and v[connection] is None for v in found):
+            _refuse(full_name, _NEEDS[connection])
+        if connection in hidden and not any(_own_nodes(v, connection, full_name) for v in found):
+            _refuse(full_name, _NEEDS[connection])
+
+
+def _forbidden_paths(errors: list[dict[str, Any]]) -> list[list[Any]]:
+    """The path of each FORBIDDEN below ``repository``."""
+    paths = [e.get("path") or [] for e in errors if e.get("type") == "FORBIDDEN"]
+    return [path for path in paths if len(path) > 1]
+
+
+def _own_nodes(found: dict[str, Any], connection: str, full_name: str) -> list[Any]:
+    """The nodes of *connection* the token read in this repository.
+
+    An issue says its repository, so one read elsewhere proves nothing about
+    this one. A pull request node carries no repository in these queries;
+    one read is taken as this repository's.
+    """
+    nodes = [n for n in ((found.get(connection) or {}).get("nodes") or ()) if n]
+    return [
+        n
+        for n in nodes
+        if str((n.get("repository") or {}).get("nameWithOwner") or full_name).lower()
+        == full_name.lower()
+    ]
+
+
+def _refuse(full_name: str, permission: str | None) -> None:
+    raise SourceRefused(
+        f"GitHub hid {full_name}'s issues or pull requests (FORBIDDEN): the token reads the "
+        f"repository but needs {permission or 'Issues: read and Pull requests: read'}. A GitHub "
+        "App or fine-grained token needs Issues: read and Pull requests: read."
+    )
 
 
 def _pull_of(sha: str, commit: dict[str, Any] | None) -> int | None:

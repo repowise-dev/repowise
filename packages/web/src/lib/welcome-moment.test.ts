@@ -57,6 +57,9 @@ describe("decideWelcome", () => {
       decideWelcome({ search: "?tour=1", fileCount: 0, seen: true, newBrowser: false, sessionTaken: true }),
     ).toBe("tour");
     expect(decideWelcome({ ...NEW_USER, newBrowser: false, search: "?tour=0" })).toBe("none");
+    expect(
+      decideWelcome({ search: "?tour=agent", fileCount: 3, seen: true, newBrowser: false, sessionTaken: true }),
+    ).toBe("tour");
   });
 });
 

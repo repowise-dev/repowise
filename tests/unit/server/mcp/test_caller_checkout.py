@@ -145,6 +145,8 @@ def test_freshness_states_both_commits(checkouts, call) -> None:
     assert str(checkouts.repo) in fact and checkouts.wt_head[:12] in fact
     assert "differs in" in fact and "repowise update" not in fact
     assert changed["index_behind"] is True
+    # Marked as another checkout's answer, so telemetry does not count it as lag.
+    assert changed["checkout_borrowed"] is True
 
     untouched = _meta.freshness_from_repo(row, targets=["pkg/b.py"], root=str(checkouts.repo))
     assert "stale_warning" not in untouched
@@ -222,7 +224,7 @@ def test_own_index_contexts_are_kept_then_retired(tmp_path, monkeypatch) -> None
     monkeypatch.setattr(_checkout, "_RETIRE_AFTER_S", 3600.0)
 
     async def scenario() -> None:
-        roots = [tmp_path / f"w{i}" for i in range(3)]
+        roots = [tmp_path / f"w{i}" for i in range(_checkout._OWN_MAX + 1)]
         for root in roots:
             ctx = await _checkout.own_index_context("default", root)
             assert ctx.path == root and ctx.alias == "default"

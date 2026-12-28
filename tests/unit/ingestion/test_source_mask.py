@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from repowise.core.ingestion.source_mask import mask_source
+from repowise.core.ingestion.source_mask import can_mask, mask_source
 
 
 def test_an_apostrophe_in_jsx_text_does_not_mask_the_next_line() -> None:
@@ -60,5 +60,59 @@ def test_template_literals_still_span_lines() -> None:
     assert mask_source(text, ".ts", strings=True) == "const t = ` \n    `;\n"
 
 
+def test_an_object_literal_inside_an_interpolation_does_not_end_it() -> None:
+    text = "const t = `${{a: 1}.a + fetch(url)}`;\n"
+    assert mask_source(text, ".js", strings=True) == text
+
+
+def test_nested_templates_resume_the_outer_template_after_their_own_brace() -> None:
+    text = "const t = `a${`b${x}c`}d`;\n"
+    assert mask_source(text, ".ts", strings=True) == "const t = ` ${` ${x} `} `;\n"
+
+
 def test_a_regex_literal_is_still_masked() -> None:
     assert mask_source("const r = /ab/;\n", ".ts", strings=True) == "const r = /   ;\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # A backslash keeps the quote from closing a raw string too: one string.
+        ('x = r"a\\"b"\ny = "c"\n', 'x = r"    "\ny = " "\n'),
+        ("x = rb'a\\'b'\ny = 'c'\n", "x = rb'    '\ny = ' '\n"),
+        # An escaped backslash still lets the next quote close it.
+        ('x = r"a\\\\"\ny = "c"\n', 'x = r"   "\ny = " "\n'),
+    ],
+)
+def test_a_python_raw_string_ends_where_python_ends_it(text: str, expected: str) -> None:
+    assert mask_source(text, ".py", strings=True) == expected
+
+
+def test_a_slash_in_a_character_class_does_not_end_a_regex_literal() -> None:
+    text = "s.replace(/[\\\\/]+$/, '');\nf(`${B}/a/b`);\n"
+    assert mask_source(text, ".js") == "s.replace(/        , '');\nf(`${B}/a/b`);\n"
+
+
+def test_a_regex_literal_keeps_an_escaped_line_end() -> None:
+    assert mask_source("r = /a\\\nb/;\n", ".js") == "r = /  \n  ;\n"
+
+
+@pytest.mark.parametrize("suffix", [".mts", ".cts", ".cjs"])
+def test_js_module_suffixes_mask_comments_and_strings_like_js(suffix: str) -> None:
+    text = (
+        "export function load(path) {\n"
+        "  // 1) add the prefix\n"
+        "  return fetch(`/api${path}`);\n"
+        "}\n"
+        'const note = "fetch()";\n'
+    )
+    comments = mask_source(text, suffix)
+    strings = mask_source(text, suffix, strings=True)
+
+    assert can_mask(suffix)
+    assert comments == mask_source(text, ".js")
+    assert comments == mask_source(text, ".ts")
+    assert "  // 1) add the prefix\n" not in comments
+    assert "return fetch(`/api${path}`);" in comments
+    assert strings == mask_source(text, ".js", strings=True)
+    assert "fetch()" not in strings

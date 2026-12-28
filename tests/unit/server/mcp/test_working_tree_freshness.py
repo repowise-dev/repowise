@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 
 from click.testing import CliRunner
@@ -203,7 +204,8 @@ def _assert_clear(responses: dict[tuple[str, str], dict], *, reverted: bool = Fa
             # live answer for a deleted symbol, not a served fact.
             if response.get("error") or response.get("results") == []:
                 continue
-            body = _body(response)
+            # So does the sentence that says a name was not found.
+            body = re.sub(r"Not found in the index [^`]*`\w+`\.", "", _body(response))
             assert not any(t in body for t in gone), (case, tool, body[:1500])
 
 
@@ -295,7 +297,7 @@ def test_git_failure_is_not_evaluated(tmp_path: Path, monkeypatch) -> None:
     def _boom(*_a, **_k):
         raise subprocess.TimeoutExpired("git", 2)
 
-    monkeypatch.setattr(subprocess, "run", _boom)
+    monkeypatch.setattr("repowise.core.git_timeout.run_git_bounded", _boom)
     out = _meta.freshness_from_repo(row, targets=["pricing.py"])
     assert "working_tree_dirty" not in out
     assert "stale_warning" not in out
@@ -352,3 +354,14 @@ def test_a_reverted_working_tree_edit_is_stale_until_head_moves(tmp_path: Path) 
     assert "differs in the working tree" in _meta.freshness_from_repo(row, targets=["pricing.py"])[
         "stale_warning"
     ]
+
+
+def test_a_line_ending_only_change_is_not_a_working_tree_edit(tmp_path: Path, monkeypatch) -> None:
+    """status lists a file autocrlf normalises back to HEAD; it is not an edit."""
+    monkeypatch.setattr(_state, "git_available", lambda: True)
+    _meta._dirty_paths_cache.clear()
+    repo = _make_repo(tmp_path)
+    _git(repo, "config", "core.autocrlf", "true")
+    (repo / "pricing.py").write_bytes(b"def base_price():\r\n    return 41\n")
+    (repo / "growth.py").write_text(_EDITS["growth.py"])
+    assert _meta._working_tree_dirty_paths(str(repo)) == frozenset({"growth.py"})

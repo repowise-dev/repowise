@@ -21,7 +21,7 @@ function). Informational: nothing here moves the change-risk score.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -38,6 +38,8 @@ class Ranked(NamedTuple):
     workload_name: str | None
     workload_class: str | None
     rank: int
+    #: The command line stored with the run, which the rerun runs.
+    workload_command: str | None = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +67,7 @@ def measured_changes(
     changed: Iterable[str],
     ranked: Iterable[tuple[str, Ranked]],
     benchmarks: Mapping[str, str],
+    tests: Mapping[str, Sequence[str]] | None = None,
 ) -> list[MeasuredChange]:
     """The *changed* function ids a measurement speaks for, ranked ones first
     (best rank), then benchmarked ones, each by id.
@@ -74,9 +77,12 @@ def measured_changes(
     workloads is kept, since only a name gives a rerun), any
     class: only :data:`~.hotness.LEAD_CLASSES` count. *benchmarks* maps a
     function to the command rerunning the stored benchmarks that measure it
-    (:func:`.function_tests.benchmark_command`).
+    (:func:`.function_tests.benchmark_command`). *tests* maps a function to
+    its tests (:func:`.function_tests.row_tests`), which a workload rerun runs
+    as its behaviour check.
     """
     wanted = set(changed)
+    tests = tests or {}
     best: dict[str, Ranked] = {}
     for symbol_id, row in ranked:
         if symbol_id not in wanted or row.workload_class not in LEAD_CLASSES:
@@ -91,6 +97,8 @@ def measured_changes(
             benchmarks.get(symbol_id),
             row.workload_name if row else None,
             row.workload_class if row else None,
+            tests.get(symbol_id),
+            row.workload_command if row else None,
         )
         if verify is not None and basis is not None:
             out.append(MeasuredChange(symbol_id, verify, basis, row))
@@ -130,7 +138,11 @@ def measured_block(found: list[MeasuredChange]) -> dict[str, Any] | None:
 
 def measured_line(row: Mapping[str, Any]) -> str:
     """One function of the block as a line: ``fn (what measured it): verify``."""
-    return f"{row['fn']} ({row['measured']}): {row['verify']}"
+    head, *rest = str(row["verify"]).splitlines()
+    first = f"{row['fn']} ({row['measured']}): {head}"
+    if not rest:
+        return first
+    return "\n".join([first, *(f"    {line}" for line in rest)])
 
 
 __all__ = [

@@ -169,6 +169,30 @@ def test_two_names_for_one_symbol_store_one_row() -> None:
     assert joined.skipped == {"duplicate": 1}
 
 
+def test_overloads_named_alike_keep_a_row_each() -> None:
+    # A JVM profile names every overload ``T.value``: the start line tells them apart.
+    doc = parse_evidence(
+        _profile(
+            [
+                {"path": "src/app.py", "function": "parse", "line": 70, "total": 5},
+                {"path": "src/app.py", "function": "parse", "line": 80, "total": 3},
+                {"path": "src/app.py", "function": "build", "total": 2},
+                {"path": "src/app.py", "function": "build", "line": 10, "total": 2},
+            ]
+        )
+    )
+    joined = join_entries(doc, _SYMBOLS, {}, frozenset())
+    assert [(r["symbol_id"], r["total_value"]) for r in joined.rows] == [
+        ("src/app.py::parse#1", 5.0),
+        ("src/app.py::parse#2", 3.0),
+        ("src/app.py::build", 2.0),
+    ]
+    # One function named with and without its line is still one row, and its
+    # file matched, so the sample of unmatched files leaves it out.
+    assert joined.skipped == {"duplicate": 1}
+    assert joined.unmatched_sample == []
+
+
 def test_a_profile_keeps_its_costliest_symbols_under_the_cap() -> None:
     rows = [
         {"symbol_id": f"a::{i}", "total_value": float(i % 4), "self_value": None}
@@ -212,6 +236,18 @@ def test_the_run_key_covers_the_provenance() -> None:
     assert run_key("{ }", base, "profile") != key
 
 
+def test_the_run_key_covers_how_the_run_was_joined(monkeypatch) -> None:
+    from repowise.core.evidence import ingest
+
+    base = RunProvenance("api", "production", "a" * 40, "/repo", False)
+    key = run_key("{}", base, "statement_stats", join_stamp="sites=a")
+    # Statement sites stored by another read: the same file joins afresh.
+    assert run_key("{}", base, "statement_stats", join_stamp="sites=b") != key
+    assert run_key("{}", base, "statement_stats", join_stamp="sites=a") == key
+    monkeypatch.setattr(ingest, "JOIN_VERSION", ingest.JOIN_VERSION + 1)
+    assert run_key("{}", base, "statement_stats", join_stamp="sites=a") != key
+
+
 def test_a_failed_test_count_is_part_of_the_run_and_its_key() -> None:
     base = RunProvenance("python tests", "unit_test", "a" * 40, "/repo", False)
     red = RunProvenance("python tests", "unit_test", "a" * 40, "/repo", False, tests_failed=2)
@@ -220,6 +256,14 @@ def test_a_failed_test_count_is_part_of_the_run_and_its_key() -> None:
     # Every count is its own run, and a run that reports none differs from one that reports 0.
     keys = {run_key("{}", p, "profile") for p in (base, red, redder, zero)}
     assert len(keys) == 4
+
+
+def test_a_stored_command_is_part_of_the_run_and_its_key() -> None:
+    base = RunProvenance("format", "entry_point", "a" * 40, "/repo", False)
+    told = RunProvenance("format", "entry_point", "a" * 40, "/repo", False, workload_command="black src")
+    other = RunProvenance("format", "entry_point", "a" * 40, "/repo", False, workload_command="black .")
+    # Each command is its own run; a run with none keeps its key (test_v1_golden).
+    assert len({run_key("{}", p, "profile") for p in (base, told, other)}) == 3
 
 
 def test_go_receiver_and_jvm_package_names_resolve_to_indexed_symbols() -> None:

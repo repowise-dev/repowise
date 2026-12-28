@@ -7,7 +7,6 @@ findings is a difference in the code rather than in how it was analysed.
 
 from __future__ import annotations
 
-import contextlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -93,12 +92,15 @@ class AnalysisCaches:
 
     def save(self) -> None:
         # Ignored by its own .gitignore, so a working-tree comparison never
-        # counts the cache as an untracked change of the next one.
-        with contextlib.suppress(OSError):
-            self.directory.mkdir(parents=True, exist_ok=True)
+        # counts the cache as an untracked change of the next one. No parents:
+        # an index deleted during the comparison must stay deleted.
+        try:
+            self.directory.mkdir(exist_ok=True)
             ignore = self.directory / ".gitignore"
             if not ignore.exists():
                 ignore.write_text("*\n", encoding="utf-8")
+        except OSError:
+            return
         self.parse.save()
         self.walk.save()
 
@@ -115,6 +117,9 @@ class RevisionAnalysis:
     symbols: dict[str, list[Symbol]] = field(default_factory=dict)
     #: Per-file scores and deductions, by path.
     metrics: dict[str, HealthFileMetricData] = field(default_factory=dict)
+    #: The files the pass parsed, so a later read (clone pairs against the
+    #: index) reuses exactly the bytes that were scored.
+    parsed_files: list[ParsedFile] = field(default_factory=list)
     #: Where clones came from: "index" (partners outside *sources* counted),
     #: "analyzed_files" (only among *sources*), None when duplication was off.
     clone_source: str | None = None
@@ -184,6 +189,7 @@ class RevisionHealthAnalyzer:
         result.analyzed = set(usable)
         result.dependents = analyzer.file_dependents()
         result.symbols = {pf.file_info.path: pf.symbols for pf in parsed}
+        result.parsed_files = parsed
         result.metrics = {m.file_path: m for m in report.metrics}
         result.clone_source = analyzer.clone_source
         result.clone_coverage = analyzer.clone_coverage

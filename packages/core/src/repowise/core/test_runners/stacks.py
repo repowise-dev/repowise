@@ -38,10 +38,13 @@ from functools import cache, partial
 from pathlib import Path
 from typing import Any
 
+from repowise.core.config_text import load_json
+
 from ..build_units.model import BuildUnitIndex
 from ..code_origin import code_origin, path_origin
 from ..fs_walk import INDEX_BLOCKED_DIRS, walk_repo
 from ..ingestion.languages.registry import REGISTRY
+from ..ingestion.resolvers.dotnet.msbuild import global_json_sdk
 from ..ingestion.resolvers.pnpm_workspace import PNPM_WORKSPACE_FILENAME
 from ..ingestion.workspace_members import parse_toml_or_none
 from ..pytest_roots import PYTEST_CONFIG_NAMES, read_pytest_roots
@@ -73,8 +76,8 @@ class CommandEdit:
 class Stack:
     """How one unit runs its tests with coverage.
 
-    ``language`` is ``python``, ``node``, ``go``, ``java``, ``rust``,
-    ``dotnet``, ``ruby``, ``php`` or ``unknown``. ``test`` is empty when
+    ``language`` is ``python``, ``node``, ``go``, ``java``, ``rust``, ``c``,
+    ``cpp``, ``dotnet``, ``ruby``, ``php`` or ``unknown``. ``test`` is empty when
     repowise cannot tell the command; ``notes`` then say why. ``reports`` are
     space-separated globs relative to ``root``.
     """
@@ -94,6 +97,9 @@ class Stack:
     notes: tuple[str, ...] = ()
     #: Commands to run once, from ``root``, before ``test`` works on a workstation.
     requires: tuple[str, ...] = ()
+    #: The command that installs the unit's dependencies, which its programs need
+    #: whatever its test runner; empty when Repowise does not know it. Node only for now.
+    install: str = ""
     #: ``""`` when ``test`` runs in any shell; ``github-actions`` when it needs its CI step.
     shell: str = ""
     #: The command a workstation runs instead, when ``test`` needs its CI step.
@@ -423,7 +429,7 @@ def _python_tool(
 ) -> tuple[str, tuple[str, ...], str, tuple[str, ...]]:
     """The unit's Python tool, its CI setup, its plain test command, and its workstation installs."""
     pyproject = files.get("pyproject.toml", "")
-    toml = parse_toml_or_none(pyproject) or {}
+    toml = parse_toml_or_none(pyproject, "pyproject.toml") or {}
     version = (
         ("  with:", "    python-version-file: .python-version")
         if ".python-version" in root else ("  with:", '    python-version: "3.12"   # adjust to your version')
@@ -487,7 +493,7 @@ def _installs_xdist(paths: list[str], files: dict[str, str]) -> bool:
     and PDM's dev dependencies. Ceiling: a Hatch environment's dependencies
     are not read, so a Hatch unit never gets the flag.
     """
-    toml = parse_toml_or_none(files.get("pyproject.toml", "")) or {}
+    toml = parse_toml_or_none(files.get("pyproject.toml", ""), "pyproject.toml") or {}
     project = toml.get("project") or {}
     extras = project.get("optional-dependencies") or {}
     groups = toml.get("dependency-groups") or {}
@@ -782,7 +788,7 @@ def _edit_node(
 def _node_package(files: dict[str, str]) -> tuple[dict, dict, dict]:
     """``package.json`` as a dict, its scripts, and its dependencies of both kinds."""
     try:
-        package = json.loads(files.get("package.json") or "{}")
+        package = load_json(files.get("package.json") or "{}", "package.json")
     except ValueError:
         package = {}
     package = package if isinstance(package, dict) else {}
@@ -1075,8 +1081,8 @@ def _node(root: set[str], files: dict[str, str]) -> Stack | None:
         notes=_node_notes(test, workspace, str(scripts.get("test") or ""), base,
                           reporter=bool(reporter), hooks=_hooks_note(pm, hooks)),
         # The install comes first: the runner and the coverage provider live in node_modules.
-        requires=(install, *_run_lines(prepare)) if test else (), pattern=_NODE, editor=editor,
-        suite=_suite(scripts, deps),
+        requires=(install, *_run_lines(prepare)) if test else (), install=install,
+        pattern=_NODE, editor=editor, suite=_suite(scripts, deps),
         **_node_junit(runner, _mocha_junit(pm, test) if _runs_mocha(scripts) else ""),
     )
 
@@ -1129,7 +1135,7 @@ _NEXTEST_NOTE = (
 
 def _nextest_junit(text: str) -> tuple[str, str] | None:
     """The (profile, junit_path) configured in nextest.toml, or None."""
-    data = parse_toml_or_none(text)
+    data = parse_toml_or_none(text, _NEXTEST_CONFIG)
     if not isinstance(data, dict):
         return None
     profiles = data.get("profile")
@@ -1314,12 +1320,8 @@ def _dotnet_sdk(files: dict[str, str]) -> str | None:
     projects read are a lower bound only, so they are not named. Reading every
     project the chosen solution builds would be the upgrade.
     """
-    try:
-        # A file saved with a BOM is still the pin the SDK reads.
-        pinned = json.loads((files.get(_DOTNET_SDK_PIN) or "{}").lstrip("\ufeff")).get("sdk", {}).get("version")
-    except (ValueError, AttributeError):
-        pinned = None
-    if isinstance(pinned, str) and pinned:
+    pinned = global_json_sdk(files.get(_DOTNET_SDK_PIN) or "")
+    if pinned:
         return (f"`{_DOTNET_SDK_PIN}` pins the .NET SDK to {pinned}: `dotnet --list-sdks` must list it, or a "
                 "later one its `rollForward` allows, before `dotnet test` runs.")
     return None
@@ -1355,6 +1357,35 @@ def _dotnet(root: set[str], paths: list[str], files: dict[str, str]) -> Stack:
 
 
 _DELPHI_PROJECTS = (".dproj", ".dpr")
+
+
+#: Build files that mark a C or C++ unit: autotools, CMake, Meson. Every
+#: CMake subdirectory carries one, so each is its own unit (like Delphi's
+#: ``.groupproj``), not a package root: the language registry keeps these as
+#: build config, never package manifests.
+_C_BUILD_FILES = ("configure.ac", "CMakeLists.txt", "meson.build")
+#: Extensions only C++ uses (``.h`` is shared with C): a unit with one is a C++ unit.
+_CPP_ONLY_EXTS = tuple(sorted(REGISTRY.extensions_for(("cpp",)) - {".h"}))
+
+
+def _c(names: set[str], paths: list[str], files: dict[str, str]) -> Stack:
+    """A C or C++ unit: no test command is guessed, the build is the project's own.
+
+    The language follows the sources (``.cpp`` and friends are C++; ``.c``
+    and ``.h`` alone are C); a root with only a build file reads as C. The
+    notes say to build first, then profile a binary: a C or C++ test run
+    has no single command repowise knows.
+    """
+    language = "cpp" if any(p.endswith(_CPP_ONLY_EXTS) for p in paths) else "c"
+    return Stack(
+        language,
+        notes=(
+            "Build it first (autotools: `./configure && make`; CMake: `cmake -S . -B build "
+            "&& cmake --build build`; Meson: `meson setup build && meson compile -C build`), "
+            "then profile a binary with `repowise perf profile -- <binary>`.",
+            "Repowise does not know how this project runs its tests.",
+        ),
+    )
 
 
 def _delphi(root: set[str], paths: list[str], files: dict[str, str]) -> Stack:
@@ -1443,7 +1474,7 @@ def _edit_phpunit(line: str, m: re.Match) -> CommandEdit:
 
 def _php(files: dict[str, str]) -> Stack:
     try:
-        composer = json.loads(files.get("composer.json") or "{}")
+        composer = load_json(files.get("composer.json") or "{}", "composer.json")
     except ValueError:
         composer = {}
     composer = composer if isinstance(composer, dict) else {}
@@ -1484,12 +1515,13 @@ _LANGUAGE_STACKS = {
     "typescript": "node",
 }
 #: Most specific first; node last, as a root ``package.json`` is often tooling.
-_ORDER = ("python", "go", "rust", "jvm", "dotnet", "delphi", "ruby", "php", "node")
+_ORDER = ("python", "go", "rust", "c", "jvm", "dotnet", "delphi", "ruby", "php", "node")
 #: A builder returns None for a unit with nothing to test (a package with no test script).
 _BUILDERS: dict[str, Callable[[set[str], list[str], dict[str, str]], Stack | None]] = {
     "python": _python,
     "go": lambda names, paths, files: _go(paths, files),
     "rust": lambda names, paths, files: _rust(names, files),
+    "c": _c,
     "jvm": lambda names, paths, files: (
         _maven(names, files) if "pom.xml" in names else _gradle(names, files)
     ),
@@ -1503,6 +1535,8 @@ _BUILDERS: dict[str, Callable[[set[str], list[str], dict[str, str]], Stack | Non
 _REQUIREMENTS = re.compile(r"requirements[^/]*\.txt", re.IGNORECASE)
 #: pip's own spelling, which alone lets the repository root keep its pytest guess without a suite.
 _PIP_REQUIREMENTS = re.compile(r"requirements[\w.-]*\.txt")
+#: A ``setup.py`` that builds a distribution names its builder.
+_SETUPTOOLS = re.compile(r"\b(?:setuptools|distutils)\b")
 _SOLUTIONS = (".sln", ".slnx")
 #: How many .csproj files detection reads at a .NET root.
 _DOTNET_PROJECTS = 20
@@ -1651,6 +1685,7 @@ def _units(
     for stack, groups, projects in (
         ("dotnet", _SOLUTIONS, ".csproj"),
         ("delphi", ".groupproj", _DELPHI_PROJECTS),
+        ("c", _C_BUILD_FILES, ()),
     ):
         for root in _grouped_roots(paths, groups, projects, repo_root):
             roots.setdefault(root, set()).add(stack)
@@ -1752,6 +1787,12 @@ def _runs_python(root: str, found: _Units, paths: list[str], files: Mapping[str,
     # The repository root keeps its guess when pip's own spelling names its requirements.
     if not root and any(_PIP_REQUIREMENTS.fullmatch(n) for n in names):
         return True
+    setup = files.get(_join(root, "setup.py"))
+    if root and "__init__.py" in names and setup is not None and not _SETUPTOOLS.search(setup):
+        # A ``setup.py`` beside an ``__init__.py`` below the root that imports no
+        # setuptools is a module named setup (CTFd's ``CTFd/constants/setup.py``),
+        # not a project to install; an old flat layout keeps both at the root.
+        names -= {"setup.py"}
     return _has_pytest_suite(names, rel, {r: t for p, t in files.items() if (r := _under(root, p)) is not None})
 
 

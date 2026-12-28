@@ -31,6 +31,7 @@ def project(payload: dict, question: str) -> dict:
 
     ==================  ===========================================
     kept                answer, confidence, grounding,
+                        measured (whole), covering_tests, unused_key,
                         citations, quotes,
                         fallback_targets, candidate_files,
                         best_guesses (without their
@@ -83,8 +84,18 @@ def project(payload: dict, question: str) -> dict:
         ]
     # ``note`` and ``next_action_hint`` say what to do next, and ``grounding``
     # is a trust axis in its own right ("extracted" is content-grounded, so it
-    # can be cited without a verifying read).
-    for key in ("grounding", "next_action_hint", "note", "omission_marker"):
+    # can be cited without a verifying read). ``measured`` holds a speed
+    # answer's rows, which the answer names ("rows in `measured`"), and
+    # ``covering_tests`` the tests a question asked for.
+    for key in (
+        "grounding",
+        "next_action_hint",
+        "note",
+        "omission_marker",
+        "measured",
+        "covering_tests",
+        "unused_key",
+    ):
         if payload.get(key):
             out[key] = payload[key]
     # ``note`` names the blocks it wants read — "symbol_bodies carries the full
@@ -134,9 +145,11 @@ def ask_command(
 ) -> None:
     """Answer a question about this codebase, with citations.
 
-    The same synthesis the get_answer MCP tool performs: hybrid retrieval
-    followed by an LLM answer over what it found, so this command costs an
-    LLM call where the other read-only commands do not.
+    The same answer the get_answer MCP tool gives: hybrid retrieval, then a
+    written answer over what it found. The writing costs one LLM call and needs
+    a model set up for repowise (`repowise config set provider`). Without one
+    the ranked evidence is printed and no model writes an answer. An API key that is only
+    found in the environment is named, not used.
     """
     fmt = _ta.resolve_format_for(fmt, full)
     repo_path, workspace_root = _ta.resolve_indexed_target(
@@ -187,6 +200,10 @@ def _render(projected: dict) -> None:
     else:
         console.print("[yellow]No answer synthesised for that question.[/yellow]")
 
+    if projected.get("covering_tests"):
+        click.echo(f"\n{_ta.as_cli_prose(projected['covering_tests'])}")
+    _render_measured(projected.get("measured"))
+
     confidence = projected.get("confidence") or "?"
     colour = {"high": "green", "medium": "yellow"}.get(confidence, "red")
     grounding = projected.get("grounding")
@@ -199,6 +216,8 @@ def _render(projected: dict) -> None:
         # before citing one") and the degraded-retrieval reason live only
         # here, so a table path that skips it drops the caveat on the answer.
         console.print(f"[dim]{_ta.as_cli_prose(str(projected['note']))}[/dim]")
+    if projected.get("unused_key"):
+        click.echo(projected["unused_key"])
     if projected.get("dropped_blocks"):
         console.print(
             f"[dim]Not shown: {', '.join(projected['dropped_blocks'])}. "
@@ -269,3 +288,70 @@ def _render_other_repo_lines(projected: dict) -> None:
     for r in rows:
         where = escape(f"{r.get('repo', '')}: {r.get('path', '')}:{r.get('line', '')}")
         console.print(f"  [cyan]{where}[/cyan]  {escape(str(r.get('text', '')))}")
+
+
+def _render_measured(block: dict | None) -> None:
+    """A speed answer's measured rows and the run they came from, with its verify line."""
+    if not block:
+        return
+    from repowise.cli.helpers import console
+
+    console.print("\n[bold]Measured[/bold]")
+    for line in [*_measured_row_lines(block), *_measured_run_lines(block)]:
+        console.print(line)
+
+
+def _measured_row_lines(block: dict) -> list[str]:
+    """Each row: the function, its share (of its own group's time: the run, the statements,
+    the route), its run beside other runs' rows, and its next step or verdict."""
+    from rich.markup import escape
+
+    lines: list[str] = []
+    for i, row in enumerate(block.get("rows") or [], 1):
+        share = row.get("share")
+        cost = f" [dim]{share:.0%}[/dim]" if isinstance(share, (int, float)) else ""
+        run = f" [dim]run {escape(str(row['run_id']))}[/dim]" if row.get("run_id") else ""
+        lines.append(f"  {i}. [cyan]{escape(str(row.get('symbol_id', '')))}[/cyan]{cost}{run}")
+        step = row.get("next") or row.get("verdict")
+        if step:
+            lines.append(f"     {escape(str(step))}")
+    return lines
+
+
+def _measured_run_lines(block: dict) -> list[str]:
+    """The runs behind the rows, or, with no rows, why and what fixes it."""
+    from rich.markup import escape
+
+    lines = [line for run in block.get("runs") or [] for line in _run_lines(run)]
+    if not block.get("rows") and (block.get("note") or not block.get("command")):
+        lines.append(f"  {escape(str(block.get('note') or block.get('status') or ''))}")
+    if block.get("command"):
+        lines.append(f"  run: [cyan]{escape(str(block['command']))}[/cyan]")
+    if block.get("more"):
+        lines.append("  [dim]More rows: repowise health[/dim]")
+    return lines
+
+
+def _run_lines(run: dict) -> list[str]:
+    """One run: its workload and age, its note, a newer run that ranks nothing (so these
+    rows read as an older run's), what changed since, and the line that verifies a fix."""
+    from rich.markup import escape
+
+    age = run.get("age_days")
+    old = f" ({age} days old)" if isinstance(age, int) and age > 0 else ""
+    tag = f" {run['run_id']}" if run.get("run_id") else ""
+    lines = [f"  run [bold]{escape(str(run.get('workload', '')))}[/bold][dim]{escape(tag + old)}[/dim]"]
+    if run.get("note"):
+        lines.append(f"     note: {escape(str(run['note']))}")
+    newer = run.get("newer_run")
+    if isinstance(newer, dict):
+        why = newer.get("note") or newer.get("reason") or ""
+        lines.append(f"     a newer run ({escape(str(newer.get('measured_on') or newer.get('commit') or ''))}) ranks nothing: {escape(str(why))}")
+    if run.get("changed_since"):
+        # The functions it measured whose code changed since: their shares may be stale.
+        lines.append(f"     {len(run['changed_since'])} measured function(s) changed since this run")
+    if run.get("verify"):
+        head, *rest = str(run["verify"]).splitlines()
+        lines.append(f"     verify: {escape(head)}")
+        lines.extend(f"             {escape(line)}" for line in rest)
+    return lines

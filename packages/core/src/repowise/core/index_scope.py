@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from repowise.core.docs_mode import docs_mode_state_fields
+
 INDEX_SCOPE_VERSION = 1
 
 #: The one command that takes an Index only repo to full git history and
@@ -44,6 +46,13 @@ def upgrade_command(scope: Mapping[str, Any] | None) -> str | None:
     if provenance == "none" or (provenance == "unknown" and scope.get("run_mode") == "fast"):
         return FAST_TO_FULL_COMMAND
     return None
+
+
+def model_free(scope: Mapping[str, Any] | None) -> bool:
+    """No model wrote *scope*'s documentation: Index only, or pages built from code."""
+    return upgrade_command(scope) is not None or (
+        isinstance(scope, Mapping) and scope.get("content_provenance") == "template"
+    )
 
 
 def model_command(scope: Mapping[str, Any] | None) -> str:
@@ -88,11 +97,9 @@ def answers_upgrade_line(
     to :data:`NO_FREE_ROUTE`. The server resolves its provider at start, hence
     the restart.
     """
-    fast = upgrade_command(scope)
-    if fast is None and not (
-        isinstance(scope, Mapping) and scope.get("content_provenance") == "template"
-    ):
+    if not model_free(scope):
         return None
+    fast = upgrade_command(scope)
     command = fast or MODEL_COMMAND
     if route is not None:
         return (
@@ -122,6 +129,7 @@ def answers_key_line(route: FreeRoute | None = None) -> str:
 def upgrade_line(scope: Mapping[str, Any] | None, route: FreeRoute | None = None) -> str:
     """The line for any keyless index: the docs upgrade, else what answers need."""
     return answers_upgrade_line(scope, route) or answers_key_line(route)
+
 
 # repo dir -> (identity of the files it was built from, scope). Every MCP
 # response embeds this, so without a cache each one re-reads state.json and
@@ -379,6 +387,7 @@ def _free_text_last(entry: str) -> bool:
     """Sort key putting bare analysis ids (``health``) ahead of free-text run warnings."""
     return _ANALYSIS_ID_RE.fullmatch(entry) is None
 
+
 #: Set to ``full`` to serve the canonical scope everywhere, as builds before
 #: the compact projection did. The compatibility window for a reader that
 #: parses the whole object and cannot yet ask for it by name.
@@ -567,6 +576,24 @@ def stamp_index_scope(
             scope[key] = value
     state["index_scope"] = scope
     return scope
+
+
+def withdraw_model_claim(
+    state: dict[str, Any], config: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """Record in *state* that no model wrote any page: the wiki is still built from code."""
+    state.pop("provider", None)
+    state.pop("model", None)
+    # A finished upgrade would outrank the pending one recorded below.
+    state.pop("full_upgrade", None)
+    state.update(docs_mode_state_fields("deterministic"))
+    return stamp_index_scope(
+        state,
+        config,
+        content_provenance="template",
+        provider={"name": None, "model": None, "model_cost_possible": False},
+        upgrade={"status": "pending", "retryable": True, "next_stage": "generation"},
+    )
 
 
 def file_page_scope(

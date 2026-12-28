@@ -110,6 +110,20 @@ def test_summary_view_keeps_what_a_row_is_acted_on_by() -> None:
     assert detail["fix"] == summary["fix"]
 
 
+def test_a_batched_loop_offers_no_gain_per_iteration() -> None:
+    row = {
+        "opportunity_id": "perf1",
+        "biomarker_type": "io_in_loop",
+        "boundary_kind": "db",
+        "details": {
+            "facets": {"amplification": "per_iteration", "loop_magnitude": "grows_with_data"},
+            "actionability_reason": "loop_already_chunked",
+        },
+    }
+    detail = serialize(row, plan_link({"plan_state": "no_safe_plan"}, None))
+    assert detail["gain_text"] == "none: the loop already makes one call per batch"
+
+
 def test_intervention_file_prefers_the_symbol() -> None:
     def opp(symbol: str | None, evidence: list[dict[str, Any]]) -> Any:
         return SimpleNamespace(intervention_symbol=symbol, evidence=evidence)
@@ -461,6 +475,25 @@ async def test_scope_counts_equal_what_each_scope_lists(store) -> None:
         )
         assert counts[name] == total, name
     assert counts["now"] <= counts["production"] <= counts["all"]
+
+
+async def test_scope_groups_over_rows_are_the_stored_aggregate(store) -> None:
+    """Rows held in memory group as the store's scoped aggregate does, and a
+    row missing a grouped field is refused rather than counted as ``None``."""
+    from collections import Counter
+
+    from repowise.core.analysis.health.perf.serving import SCOPED_GROUP_FIELDS, scope_groups
+    from repowise.core.persistence.crud.analysis.performance import performance_facet_counts
+
+    session, repository_id = store
+    grouped = await performance_facet_counts(session, repository_id, scoped=True)
+    for rows in _both_shapes(repository_id):
+        open_rows = [r for r in rows if field(r, "status") == "open"]
+        assert Counter(scope_groups(open_rows)) == Counter(grouped)
+    row = _as_mapping(_seed_rows(repository_id)[0])
+    del row[SCOPED_GROUP_FIELDS[-1]]
+    with pytest.raises(KeyError):
+        scope_groups([row])
 
 
 def test_area_facet_ranks_areas_and_splits_their_states() -> None:

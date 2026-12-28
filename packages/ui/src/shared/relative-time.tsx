@@ -45,12 +45,14 @@ export function RelativeTime({ date, template = "{time}", words, fallback }: Rel
   if (d == null || Number.isNaN(d.getTime())) return fallback ?? null;
   if (hydrated && fallback !== undefined && d.getTime() > Date.now()) return fallback;
 
+  // `date` itself, so a date-only day keeps rendering as that UTC day.
+  const at = date ?? d;
   const [before = "", after = ""] = template.split("{time}");
   return (
     <>
       {before}
       <time dateTime={d.toISOString()} title={formatDateTime(d)}>
-        {hydrated ? formatRelativeTime(d, words) : formatDate(d)}
+        {hydrated ? formatRelativeTime(at, words) : formatDate(at)}
       </time>
       {after}
     </>

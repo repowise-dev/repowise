@@ -1,20 +1,15 @@
 """The one shared file-reachability predicate.
 
-Two passes ask "can anything reach this file?": the dead-code analyzer, to
-report ``unreachable_file``, and the overview assembler, to drop an execution
-flow whose entry point is that file. They used to answer it separately — the
-assembler hand-copied the barrel filename set and carried a list of languages
-where the analyzer was known to be kinder, because the analyzer's version was
-a method reading state built during analysis.
+The dead-code analyzer asks it before it reports ``unreachable_file``.
 
 What is asserted here:
 
 - co-change and self-import edges are not importers (the analyzer counted
-  both through a raw ``in_degree``; the assembler already excluded them);
+  both through a raw ``in_degree``);
 - an absent package map means "not checked" and answers reachable, which is
   the one place the predicate is deliberately forgiving;
-- a supplied package map gets the real per-language answer;
-- both callers reach the same verdict on the same graph.
+- a supplied package map gets the real per-language answer, after the
+  never-flag globs.
 """
 
 from __future__ import annotations
@@ -173,6 +168,14 @@ def test_a_supplied_package_map_gets_the_real_answer(path):
     assert is_file_reachable(path, g, _rescued(g)) is False
 
 
+@pytest.mark.parametrize("path", ["cmd/app/main.go", "internal/api/service.pb.go"])
+def test_a_never_flag_path_wins_over_the_package_map(path):
+    """The map alone calls a generated file in a package of its own unreachable.
+    The globs say it is reached from outside the graph, and they are asked first."""
+    g = _graph({path: {}})
+    assert is_file_reachable(path, g, _rescued(g)) is True
+
+
 @pytest.mark.parametrize(
     ("path", "package_granular"),
     [
@@ -222,21 +225,23 @@ def test_analyzer_flags_a_file_whose_only_in_edge_is_co_change():
     read a raw ``in_degree``, so a doc committed alongside a file counted as
     that file's importer and silenced the finding."""
     from repowise.core.analysis.dead_code import DeadCodeAnalyzer
+    from repowise.core.analysis.dead_code.passes.unreachable_files import UnreachableFilePass
 
     g = _graph(
         {"src/orphan.py": {}, "docs/notes.md": {"language": "markdown"}},
         [("docs/notes.md", "src/orphan.py", "co_changes")],
     )
-    findings = DeadCodeAnalyzer(g)._detect_unreachable_files(set())
-    assert "src/orphan.py" in {f.file_path for f in findings}
+    candidates = UnreachableFilePass(DeadCodeAnalyzer(g)).candidates(set())
+    assert "src/orphan.py" in {path for path, _ in candidates}
 
 
 def test_analyzer_flags_a_file_that_only_imports_itself():
     from repowise.core.analysis.dead_code import DeadCodeAnalyzer
+    from repowise.core.analysis.dead_code.passes.unreachable_files import UnreachableFilePass
 
     g = _graph({"src/orphan.py": {}}, [("src/orphan.py", "src/orphan.py", "imports")])
-    findings = DeadCodeAnalyzer(g)._detect_unreachable_files(set())
-    assert "src/orphan.py" in {f.file_path for f in findings}
+    candidates = UnreachableFilePass(DeadCodeAnalyzer(g)).candidates(set())
+    assert "src/orphan.py" in {path for path, _ in candidates}
 
 
 def test_the_predicate_is_the_only_thing_deciding_reachability():
@@ -255,9 +260,8 @@ def test_the_predicate_is_the_only_thing_deciding_reachability():
     test file leaves it. Either way this fails.
 
     What that set means, precisely: the analyzer's remaining skips are
-    candidacy rules, "is this a file we would ever report", and the assembler
-    deliberately wants none of them applied to an execution flow. The split is
-    now clean both ways: nothing reachability-shaped is checked twice.
+    candidacy rules, "is this a file we would ever report". The split is
+    clean both ways: nothing reachability-shaped is checked twice.
     ``is_entry_point``, ``is_never_flag``, the never-flag globs, the whitelist
     and the ``__init__.py`` barrel are asked once, by the predicate. The globs
     in particular are a reachability rule rather than a candidacy one — ``*.sh``
@@ -269,6 +273,7 @@ def test_the_predicate_is_the_only_thing_deciding_reachability():
     ``_is_synthetic_node`` and ``_is_fixture_path`` are not represented.
     """
     from repowise.core.analysis.dead_code import DeadCodeAnalyzer
+    from repowise.core.analysis.dead_code.passes.unreachable_files import UnreachableFilePass
 
     g = _graph(
         {
@@ -291,8 +296,8 @@ def test_the_predicate_is_the_only_thing_deciding_reachability():
     whitelist = {"src/orphan.py"}
     rescues = analyzer._reachability_rescues(whitelist)
     flagged = {
-        f.file_path
-        for f in analyzer._detect_unreachable_files(whitelist)
+        path
+        for path, _ in UnreachableFilePass(analyzer).candidates(whitelist)
     }
     unreachable = {n for n in g.nodes() if not is_file_reachable(str(n), g, rescues)}
 

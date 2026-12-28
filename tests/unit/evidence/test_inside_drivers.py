@@ -446,3 +446,177 @@ def test_a_pathless_frame_counts_as_a_library_in_the_split_only_when_it_is_the_j
     assert (conv.libraries, conv.repo_self) == (3, 2)
     inside = {i["name"]: i["kind"] for i in _entries(conv)["pkg.app.App.run"]["inside"]}
     assert inside == {"java/util/HashMap.get": "library", "com/acme/Helper.work": "library"}
+
+
+# -- a nested def the index holds no symbol for (pyinstrument: co_name only) ---------
+
+_JOBS = "pkg/jobs.py"
+_JOBS_WIN = _JOBS.replace("/", "\\")
+_JOBS_SOURCE = (
+    ["def load_report():"]  # 1
+    + ["    x = 1"] * 2
+    + ["    async def _do():", "        return await fetch()"]  # 4-5
+    + ["    return run_async(_do())"]  # 6
+    + [""] * 3
+    + ["def fetch():", "    pass"]  # 10-11
+    + [""] * 3
+    + ["def run_async(coro):", "    async def _run():", "        return await coro"]  # 15-17
+    + ["    return asyncio.run(_run())"]  # 18
+    + [""]
+    + ["def deco(fn):", "    @wraps(fn)", "    def wrapper():", "        return fn()"]  # 20-23
+    + ["    return wrapper"]  # 24
+    + ["", "def main():", "    fetch()"]  # 26-27
+)
+_JOBS_SYMBOLS = {
+    _JOBS: [
+        _sym(_JOBS, "pkg.jobs.load_report", 1, 6, "function"),
+        _sym(_JOBS, "pkg.jobs.fetch", 10, 11, "function"),
+        _sym(_JOBS, "pkg.jobs.run_async", 15, 18, "function"),
+        _sym(_JOBS, "pkg.jobs.deco", 20, 24, "function"),
+        _sym(_JOBS, "pkg.jobs.main", 26, 27, "function"),
+    ]
+}
+NESTED = {
+    "$schema": "https://www.speedscope.app/file-format-schema.json",
+    "exporter": "pyinstrument@5.0.0",
+    "shared": {
+        "frames": [
+            {"name": "load_report", "file": _f(_JOBS_WIN), "line": 1},  # 0
+            {"name": "run_async", "file": _f(_JOBS_WIN), "line": 15},  # 1
+            {"name": "run", "file": "C:\\Python\\Lib\\asyncio\\runners.py", "line": 44},  # 2
+            {"name": "_run", "file": _f(_JOBS_WIN), "line": 16},  # 3
+            {"name": "_do", "file": _f(_JOBS_WIN), "line": 4},  # 4
+            {"name": "fetch", "file": _f(_JOBS_WIN), "line": 10},  # 5
+            {"name": "main", "file": _f(_JOBS_WIN), "line": 26},  # 6
+            {"name": "wrapper", "file": _f(_JOBS_WIN), "line": 21},  # 7
+        ]
+    },
+    "profiles": [
+        {
+            "type": "sampled",
+            "unit": "seconds",
+            "samples": [
+                [0, 1, 2, 3, 4, 5],  # load_report runs _do through run_async
+                [0, 1, 2, 3, 4],  # _do's own code
+                [6, 7, 5],  # a decorator's wrapper, its decorator long returned
+            ],
+            "weights": [4, 1, 5],
+        }
+    ],
+}
+
+
+def _nested(**kw):
+    return _entries(
+        _convert(
+            "speedscope",
+            _bytes(NESTED),
+            symbols=_JOBS_SYMBOLS,
+            read_lines=lambda _p: _JOBS_SOURCE,
+            **kw,
+        )
+    )
+
+
+def test_a_nested_def_drives_as_the_function_it_is_written_in() -> None:
+    got = _nested()
+    fetch = got["pkg.jobs.fetch"]
+    # Under run_async, fetch's caller is load_report, not the anonymous _do; under
+    # main the wrapper keeps its own name: deco is not on that stack.
+    assert fetch["drivers"] == [
+        {"function": "wrapper", "share": round(5 / 9, 4)},
+        {"function": "pkg.jobs.load_report", "path": "pkg/jobs.py", "line": 1, "share": round(4 / 9, 4)},
+    ]
+    # Rows stay as they were: _do has no row and charges no self time.
+    assert set(got) == {"pkg.jobs.load_report", "pkg.jobs.run_async", "pkg.jobs.fetch", "pkg.jobs.main"}
+    assert got["pkg.jobs.run_async"]["drivers"] == [
+        {"function": "pkg.jobs.load_report", "path": "pkg/jobs.py", "line": 1, "share": 1.0}
+    ]
+
+
+def test_a_nested_def_is_counted_under_its_own_reason() -> None:
+    conv = _convert(
+        "speedscope",
+        _bytes(NESTED),
+        symbols=_JOBS_SYMBOLS,
+        read_lines=lambda _p: _JOBS_SOURCE,
+    )
+    # _do, run_async's _run and the wrapper: each a def nested in an indexed function.
+    assert conv.document["skipped"]["nested_def"] == 3
+    assert "second_signal_mismatch" not in conv.document["skipped"]
+    assert conv.self_unattributed == {"nested_def": 1}
+
+
+def test_without_the_source_a_nested_def_stays_unjoined() -> None:
+    conv = _convert("speedscope", _bytes(NESTED), symbols=_JOBS_SYMBOLS)
+    assert conv.document["skipped"]["second_signal_mismatch"] == 3
+    fetch = _entries(conv)["pkg.jobs.fetch"]
+    assert {d["function"] for d in fetch["drivers"]} == {"_do", "wrapper"}
+
+
+def test_a_nested_def_changes_only_the_drivers_below_it() -> None:
+    with_source, without = _nested(), _entries(
+        _convert("speedscope", _bytes(NESTED), symbols=_JOBS_SYMBOLS)
+    )
+    assert with_source.keys() == without.keys()
+    for name, row in with_source.items():
+        changed = {k for k in row.keys() | without[name].keys() if row.get(k) != without[name].get(k)}
+        assert changed == ({"drivers"} if name == "pkg.jobs.fetch" else set()), name
+
+
+def test_a_frame_folded_into_the_function_is_not_the_function_running() -> None:
+    # A closure load_report returned runs later from main: load_report itself
+    # has returned, so the _do under it keeps its own name.
+    doc = json.loads(_bytes(NESTED))
+    frames = doc["shared"]["frames"]
+    frames.append({"name": "load_report.<locals>.<lambda>", "file": _f(_JOBS_WIN), "line": 2})  # 8
+    doc["profiles"][0]["samples"] = [[6, 8, 4, 5]]
+    doc["profiles"][0]["weights"] = [3]
+    got = _entries(
+        _convert("speedscope", _bytes(doc), symbols=_JOBS_SYMBOLS, read_lines=lambda _p: _JOBS_SOURCE)
+    )
+    assert got["pkg.jobs.fetch"]["drivers"] == [{"function": "_do", "share": 1.0}]
+
+
+def _with_lambda(samples: list[list[int]], weights: list[int]) -> dict[str, dict]:
+    doc = json.loads(_bytes(NESTED))
+    doc["shared"]["frames"].append(
+        {"name": "load_report.<locals>.<lambda>", "file": _f(_JOBS_WIN), "line": 2}  # 8
+    )
+    doc["profiles"][0]["samples"] = samples
+    doc["profiles"][0]["weights"] = weights
+    return _entries(
+        _convert("speedscope", _bytes(doc), symbols=_JOBS_SYMBOLS, read_lines=lambda _p: _JOBS_SOURCE)
+    )
+
+
+def test_time_a_closure_runs_after_its_function_returned_says_so() -> None:
+    # The lambda load_report returned runs from main (3 of 4); once inside
+    # load_report itself (1 of 4), which is load_report's own run.
+    got = _with_lambda([[6, 8, 5], [0, 8, 5]], [3, 1])
+
+    (item,) = got["pkg.jobs.load_report"]["inside"]
+    # A Python frame gives no start line, and a lambda has no name of its own.
+    assert item == {"name": "pkg.jobs.fetch", "kind": "repo", "share": 1.0, "closure": {"share": 0.75}}
+
+
+def test_a_closure_running_inside_its_function_is_that_functions_time() -> None:
+    got = _with_lambda([[0, 8, 5]], [1])
+
+    assert got["pkg.jobs.load_report"]["inside"] == [{"name": "pkg.jobs.fetch", "kind": "repo", "share": 1.0}]
+
+
+def test_a_goroutine_closure_names_its_start_line_and_no_compiler_name() -> None:
+    functions = {
+        1: ("example.com/svc/store.Find.func1", GO_FILE, 9),
+        2: ("strings.Index", f"{GOROOT}\\strings\\strings.go", 90),
+    }
+    locations = {1: [(1, 10)], 2: [(2, 95)]}
+    # The goroutine Find started runs on its own stack: Find is not on it.
+    run = profile_formats.get("pprof").read(_pprof([([2, 1], [4, 40])], locations, functions))
+    got = _entries(convert_profile(run, root=GO_ROOT, symbols_by_file=GO_SYMBOLS))
+
+    assert got["store.Find"]["inside"] == [
+        {"name": "strings.Index", "kind": "library", "share": 1.0,
+         "closure": {"line": 9, "share": 1.0}}
+    ]

@@ -15,15 +15,19 @@ from repowise.core.analysis.decisions.lifecycle import (
     AGREEMENT_KIND,
     ARCHITECTURAL_KIND,
     HISTORY_CURRENCIES,
+    RETIRED_STATUSES,
     is_governing,
 )
+from repowise.core.analysis.decisions.provenance import holds_private_text
 from repowise.core.analysis.decisions.review_queue import ReviewSignals, review_queue_order
 from repowise.core.persistence import crud, decision_graph
 from repowise.core.persistence.crud.decision_digest import recent_decisions
 from repowise.core.persistence.crud.decision_health import decision_hotspot_files
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.crud.issue_links import decision_issues
 from repowise.core.persistence.models import DecisionEvidence, DecisionRecord
 from repowise.core.sessions.deliveries import decision_deliveries
+from repowise.server.auth import LOCAL_PRINCIPAL, Principal
 from repowise.server.deps import get_db_session, verify_api_key
 from repowise.server.routers._local_git import local_repo_path
 from repowise.server.schemas import (
@@ -58,6 +62,11 @@ router = APIRouter(
     tags=["decisions"],
     dependencies=[Depends(verify_api_key)],
 )
+
+
+def _accepter(principal: Principal | None) -> str:
+    # Authentication kind describes a credential, not whether its holder is an agent.
+    return principal.id if principal is not None and principal != LOCAL_PRINCIPAL else "web"
 
 
 def _attach_signature(item: DecisionRecordResponse, signature) -> None:
@@ -116,7 +125,9 @@ async def _with_pinned(
     missing = pinned - {d.id for d in decisions}
     if not missing:
         return decisions
-    q = select(DecisionRecord).where(DecisionRecord.id.in_(sorted(missing)))
+    q = select(DecisionRecord).where(
+        DecisionRecord.id.in_(sorted(missing)), await servable_rows(session)
+    )
     if source:
         q = q.where(DecisionRecord.source == source)
     return [*decisions, *(await session.execute(q)).scalars()]
@@ -205,7 +216,10 @@ async def _attach_evidence(session: AsyncSession, items: list[DecisionRecordResp
     rows = (
         await session.execute(
             select(DecisionEvidence)
-            .where(DecisionEvidence.decision_id.in_([item.id for item in items]))
+            .where(
+                DecisionEvidence.decision_id.in_([item.id for item in items]),
+                await servable_rows(session, DecisionEvidence),
+            )
             .order_by(
                 DecisionEvidence.source_rank.desc(),
                 DecisionEvidence.confidence.desc(),
@@ -351,7 +365,9 @@ async def _recent_page(
         r.id: r
         for r in (
             await session.execute(
-                select(DecisionRecord).where(DecisionRecord.id.in_([r.id for r in recent]))
+                select(DecisionRecord).where(
+                    DecisionRecord.id.in_([r.id for r in recent]), await servable_rows(session)
+                )
             )
         ).scalars()
     }
@@ -452,7 +468,6 @@ async def decision_lane_counts(
     _recent, recent_count = await recent_decisions(session, repo_id)
     return DecisionLaneCountsResponse(
         **counts,
-        in_force=counts["active"] + counts["needs_review"] + counts["uncheckable"],
         pinned=len(await crud.pinned_decision_ids(session, repo_id)),
         recent=recent_count,
     )
@@ -525,6 +540,13 @@ async def get_decision_graph(
 
     nodes = [DecisionGraphNode.from_orm(d) for d in all_decisions]
 
+    served = set(
+        await session.scalars(
+            select(DecisionRecord.id).where(
+                DecisionRecord.repository_id == repo_id, await servable_rows(session)
+            )
+        )
+    )
     raw_edges = await decision_graph.list_all_decision_edges(session, repo_id)
     decision_edges = [
         DecisionGraphEdge(
@@ -535,6 +557,7 @@ async def get_decision_graph(
             evidence=e.evidence,
         )
         for e in raw_edges
+        if e.src_decision_id in served and e.dst_decision_id in served
     ]
 
     raw_links = await decision_graph.list_decision_node_links(session, repo_id)
@@ -545,6 +568,7 @@ async def get_decision_graph(
             link_type=lnk.link_type,
         )
         for lnk in raw_links
+        if lnk.decision_id in served
     ]
 
     return DecisionGraphResponse(nodes=nodes, decision_edges=decision_edges, code_edges=code_edges)
@@ -705,9 +729,17 @@ async def _live_decision_id(session: AsyncSession, decision_id: str) -> str:
     return await crud.resolve_decision_id(session, decision_id) or decision_id
 
 
-async def _decision_in_repo(session: AsyncSession, repo_id: str, decision_id: str):
-    """The record *decision_id* names today, or a 404 unless it is in *repo_id*."""
-    rec = await crud.get_decision(session, await _live_decision_id(session, decision_id))
+async def _decision_in_repo(
+    session: AsyncSession, repo_id: str, decision_id: str, *, unserved: bool = False
+):
+    """The record *decision_id* names today, or a 404 unless it is in *repo_id*.
+
+    *unserved* also returns one mined from a private file, whose text must not be sent.
+    """
+    live_id = await _live_decision_id(session, decision_id)
+    rec = await crud.get_decision(session, live_id)
+    if rec is None and unserved:
+        rec = await session.get(DecisionRecord, live_id)
     if rec is None or rec.repository_id != repo_id:
         raise HTTPException(status_code=404, detail="Decision not found")
     return rec
@@ -750,7 +782,13 @@ async def list_decision_evidence(
     """
     rec = await _decision_in_repo(session, repo_id, decision_id)
     rows = await crud.list_decision_evidence(session, rec.id)
-    return {"evidence": [DecisionEvidenceResponse.from_orm(r) for r in rows]}
+    return {
+        "evidence": [
+            DecisionEvidenceResponse.from_orm(r)
+            for r in rows
+            if not holds_private_text(r.source, r.evidence_file)
+        ]
+    }
 
 
 @router.get(
@@ -793,6 +831,7 @@ async def create_decision(
     repo_id: str,
     body: DecisionCreate,
     session: AsyncSession = Depends(get_db_session),
+    principal: Principal = Depends(verify_api_key),
 ) -> DecisionRecordResponse:
     """Create a decision record, accepting it when it names a scope.
 
@@ -855,7 +894,7 @@ async def create_decision(
     if scoped:
         # A refused acceptance (e.g. no rationale) keeps the record as a candidate.
         with contextlib.suppress(crud.AcceptanceRefusedError):
-            await crud.accept_decision(session, rec, accepter="web", kind="person")
+            await crud.accept_decision(session, rec, accepter=_accepter(principal), kind="person")
     item = await _one_with_signature(session, repo_id, rec)
     if item.currency is None:
         item.blockers = crud.record_blockers(rec)
@@ -868,6 +907,7 @@ async def _transition_status(
     decision_id: str,
     status: str,
     superseded_by: str | None,
+    accepter: str,
     reason: str = "",
 ):
     """Move a decision to *status* as a person on the web, or 400/404.
@@ -891,7 +931,7 @@ async def _transition_status(
             decision_id,
             status,
             superseded_by=superseded_by,
-            accepter="web",
+            accepter=accepter,
             kind="person",
             reason=reason,
             # A person on the page: retiring a pinned decision is theirs to do.
@@ -912,6 +952,27 @@ async def _transition_status(
     return rec
 
 
+async def _retire_unserved(
+    session: AsyncSession, repo_id: str, rec, body: DecisionStatusUpdate, accepter: str
+) -> DecisionRecordResponse:
+    """Retire a decision mined from a private file, the one change it takes.
+
+    The response carries none of its text.
+    """
+    if body.status not in RETIRED_STATUSES:
+        raise HTTPException(status_code=404, detail="Decision not found")
+    rec = await _transition_status(
+        session, repo_id, rec.id, body.status, body.superseded_by, accepter, body.reason or ""
+    )
+    item = await _one_with_signature(session, repo_id, rec)
+    return item.model_copy(
+        update={
+            **dict.fromkeys(("title", "context", "decision", "rationale"), ""),
+            **{k: [] for k in ("alternatives", "consequences", "tags")},
+        }
+    )
+
+
 @router.patch(
     "/api/repos/{repo_id}/decisions/{decision_id}",
     response_model=DecisionRecordResponse,
@@ -921,6 +982,7 @@ async def patch_decision(
     decision_id: str,
     body: DecisionStatusUpdate,
     session: AsyncSession = Depends(get_db_session),
+    principal: Principal = Depends(verify_api_key),
 ) -> DecisionRecordResponse:
     """Update a decision record.
 
@@ -930,8 +992,11 @@ async def patch_decision(
     ``affected_files`` without ``affected_modules`` re-derives the modules
     from those files so the two halves of the scope cannot disagree.
     """
-    rec = await _decision_in_repo(session, repo_id, decision_id)
+    rec = await _decision_in_repo(session, repo_id, decision_id, unserved=True)
     decision_id = rec.id
+
+    if holds_private_text(rec.source, rec.evidence_file):
+        return await _retire_unserved(session, repo_id, rec, body, _accepter(principal))
 
     if body.status is not None:
         rec = await _transition_status(
@@ -940,6 +1005,7 @@ async def patch_decision(
             decision_id,
             body.status,
             body.superseded_by,
+            _accepter(principal),
             body.reason or "",
         )
     elif body.superseded_by is not None:
@@ -970,6 +1036,7 @@ async def reaffirm_decision(
     repo_id: str,
     decision_id: str,
     session: AsyncSession = Depends(get_db_session),
+    principal: Principal = Depends(verify_api_key),
 ) -> DecisionRecordResponse:
     """Re-accept a governing decision after review, as a person on the web.
 
@@ -980,14 +1047,15 @@ async def reaffirm_decision(
     """
     rec = await _decision_in_repo(session, repo_id, decision_id)
     try:
-        await crud.reaffirm_decision(session, rec, accepter="web", kind="person")
+        await crud.reaffirm_decision(session, rec, accepter=_accepter(principal), kind="person")
     except crud.AcceptanceRefusedError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return await _one_with_signature(session, repo_id, rec)
 
 
 async def _set_pin(
-    session: AsyncSession, repo_id: str, decision_id: str, pinned: bool, body: DecisionPinUpdate | None
+    session: AsyncSession, repo_id: str, decision_id: str, pinned: bool,
+    body: DecisionPinUpdate | None, accepter: str,
 ) -> DecisionRecordResponse:
     rec = await _decision_in_repo(session, repo_id, decision_id)
     try:
@@ -995,7 +1063,7 @@ async def _set_pin(
             session,
             rec,
             pinned,
-            accepter="web",
+            accepter=accepter,
             kind="person",
             reason=(body.reason or "") if body else "",
         )
@@ -1013,13 +1081,14 @@ async def pin_decision(
     decision_id: str,
     body: DecisionPinUpdate | None = None,
     session: AsyncSession = Depends(get_db_session),
+    principal: Principal = Depends(verify_api_key),
 ) -> DecisionRecordResponse:
     """Pin a decision in force, as a person on the web: it is law until unpinned.
 
     An agent that tries to replace or retire a pinned decision is refused and
     told to ask. 400 for a record not in force, or one already pinned.
     """
-    return await _set_pin(session, repo_id, decision_id, True, body)
+    return await _set_pin(session, repo_id, decision_id, True, body, _accepter(principal))
 
 
 @router.post(
@@ -1031,6 +1100,7 @@ async def unpin_decision(
     decision_id: str,
     body: DecisionPinUpdate | None = None,
     session: AsyncSession = Depends(get_db_session),
+    principal: Principal = Depends(verify_api_key),
 ) -> DecisionRecordResponse:
     """Unpin a decision, as a person on the web. It stays in force. 400 if not pinned."""
-    return await _set_pin(session, repo_id, decision_id, False, body)
+    return await _set_pin(session, repo_id, decision_id, False, body, _accepter(principal))

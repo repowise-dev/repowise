@@ -86,7 +86,6 @@ def _full_data(**kw) -> EditorFileData:
     base = {
         "repo_name": "demo",
         "indexed_at": "2026-10-19",
-        "indexed_commit": "a1b2c3d",
         "architecture_summary": "A demo service.",
         "key_modules": [KeyModule(name="src/api", purpose="HTTP layer", owner=None)],
         "entry_points": ["src/main.py"],
@@ -131,9 +130,9 @@ _HEADINGS = {
 
 _KEYLESS_SCOPE = {"content_provenance": "template", "search": {"semantic": "unavailable"}}
 
-#: AGENTS.md: its readers load tool schemas up front.
+#: AGENTS.md and the shared block.
 _STEER = (
-    "For any question about this codebase, call a Repowise tool first "
+    "For any question about this codebase, call a Repowise MCP tool first "
     "(get_answer for how/where/why questions, search_codebase for an identifier, "
     "get_context for callers or a file)."
 )
@@ -173,7 +172,7 @@ def test_every_block_leads_with_the_call_first_line(gen, sections):
     steer = _STEER_DEFERRED if isinstance(gen, ClaudeMdGenerator) else _STEER
     rendered = gen.render(_full_data(sections=sections))
     assert rendered.count(steer) == 1
-    body = rendered.split("Last indexed:", 1)[1].split("\n", 1)[1]
+    body = rendered.split("## Codebase Intelligence for", 1)[1].split("\n", 1)[1]
     assert body.lstrip("\n").startswith(steer)
 
 
@@ -263,18 +262,16 @@ def test_zero_accepted_decisions_and_no_health_drop_their_sections(gen):
     assert "\n\n\n" not in rendered
 
 
-def test_no_git_renders_without_commit_or_hotspots(gen):
-    rendered = gen.render(_full_data(indexed_commit="", hotspots=[], sections=ALL_SECTIONS))
-    assert "Last indexed: 2026-10-19.\n" in rendered
+def test_no_git_renders_without_hotspots(gen):
+    rendered = gen.render(_full_data(hotspots=[], sections=ALL_SECTIONS))
     assert "### Files that need care" not in rendered
 
 
-def test_the_doctor_stamp_survives(gen):
-    import re
-
+def test_the_header_names_no_date_or_commit(gen):
+    """The file is often tracked in git: either would change it on every sync."""
     rendered = gen.render(_full_data())
-    # `repowise doctor` reads the commit back out of this line.
-    assert re.search(r"Last indexed:.*?\(commit\s+([0-9a-fA-F]{7,})\)", rendered)
+    assert "Last indexed" not in rendered
+    assert "2026-10-19" not in rendered
 
 
 def test_no_trailing_whitespace_in_any_section_mix(gen):
@@ -386,6 +383,9 @@ def test_agents_md_tool_table_lists_only_the_listed_tools():
 _BLOCK_BUDGET_CHARS = 1_320
 #: Each pinned decision is one line a person chose to pay for.
 _PIN_LINE_BUDGET_CHARS = 160
+#: The seed offer, about 50 tokens, read only while no decision is in force.
+_SEED_LINE_BUDGET_CHARS = 220
+_SEED = "No decisions are in force yet."
 
 _KEYLESS = {
     "content_provenance": "template",
@@ -406,7 +406,9 @@ def test_the_default_block_fits_its_budget(gen, scope, in_force):
             index_scope=scope,
         )
     )
-    assert len(rendered) <= _BLOCK_BUDGET_CHARS, rendered
+    # The seed offer has its own allowance, so it cannot hide growth elsewhere.
+    rest = "\n".join(line for line in rendered.splitlines() if _SEED not in line)
+    assert len(rest) <= _BLOCK_BUDGET_CHARS, rendered
 
 
 def test_pinned_decisions_add_one_capped_line_each(gen):
@@ -457,6 +459,36 @@ def test_without_the_moment_lines_the_pointer_stands_alone(gen):
     assert f"- {_POINTER}\n" in rendered
 
 
+@pytest.mark.parametrize("sections", [None, ALL_SECTIONS], ids=["default", "all"])
+def test_with_none_in_force_the_agent_offers_the_discovery_pass_once(gen, sections):
+    kw = {"sections": sections} if sections else {}
+    rendered = gen.render(_full_data(decisions=[], decisions_in_force=False, **kw))
+    lines = [line for line in rendered.splitlines() if _SEED in line]
+    assert len(lines) == 1
+    # An offer the user answers, after setup: never a standing task.
+    assert "offer the user once" in lines[0]
+    assert "After setup is finished, between tasks" in lines[0]
+    assert "`repowise decision discover`" in lines[0]
+    # A no is remembered, so the next session does not ask again.
+    assert "`repowise next --dismiss decisions`" in lines[0]
+    assert len(lines[0]) <= _SEED_LINE_BUDGET_CHARS
+
+
+def test_the_seed_offer_goes_once_a_decision_is_in_force(gen):
+    assert _SEED not in gen.render(_full_data(decisions=[]))
+    assert _SEED not in gen.render(_full_data())
+    # Pinned decisions are in force, whatever the flag says.
+    assert _SEED not in gen.render(_full_data(decisions_in_force=False))
+
+
+def test_the_seed_offer_needs_full_mode_and_the_decisions_section(gen):
+    none = {"decisions": [], "decisions_in_force": False}
+    assert _SEED not in gen.render(_full_data(record_decisions=False, **none))
+    assert _SEED not in gen.render(_full_data(seed_declined=True, **none))
+    no_section = DEFAULT_SECTIONS - {"decisions"}
+    assert _SEED not in gen.render(_full_data(sections=no_section, **none))
+
+
 def test_read_only_drops_the_record_a_decision_line(gen):
     for sections in (None, ALL_SECTIONS):
         kw = {"sections": sections} if sections else {}
@@ -475,3 +507,56 @@ def test_how_to_work_points_at_settings_in_one_line(gen, sections):
     assert len(lines) == 1
     assert "`repowise config list`" in lines[0]
     assert "explain <key>`" in lines[0]
+
+
+# ---------------------------------------------------------------------------
+# Speed-work line: only where get_answer leads a speed question with stored evidence
+# ---------------------------------------------------------------------------
+
+_SPEED = (
+    "runtime evidence is stored here. Ask `get_answer` what is slow and it leads with what "
+    "that evidence measured."
+)
+
+
+@pytest.mark.parametrize("sections", [None, frozenset({"how_to_work_full"})], ids=["lean", "full"])
+def test_stored_evidence_adds_one_speed_line(gen, sections):
+    kw = {"sections": sections} if sections else {}
+    bare = gen.render(_full_data(decisions=[], **kw))
+    measured = gen.render(_full_data(decisions=[], measured_evidence=True, **kw))
+    assert _SPEED not in bare
+    added = [line for line in measured.splitlines() if line not in bare.splitlines()]
+    assert len(added) == 1 and _SPEED in added[0], added
+    assert len(added[0]) <= _PIN_LINE_BUDGET_CHARS
+
+
+def test_the_speed_line_needs_get_answer_listed():
+    rendered = AgentsMdGenerator().render(
+        _full_data(decisions=[], measured_evidence=True, mcp_tools=["get_context", "get_why"])
+    )
+    assert _SPEED not in rendered
+
+
+# ---------------------------------------------------------------------------
+# Production-errors line: only where an error run is stored
+# ---------------------------------------------------------------------------
+
+_ERRORS = '`get_context(targets=["<file>"], include=["errors"])` lists the stored production error groups'
+
+
+@pytest.mark.parametrize("sections", [None, frozenset({"how_to_work_full"})], ids=["lean", "full"])
+def test_a_stored_error_run_adds_one_errors_line(gen, sections):
+    kw = {"sections": sections} if sections else {}
+    bare = gen.render(_full_data(decisions=[], **kw))
+    stored = gen.render(_full_data(decisions=[], error_evidence=True, **kw))
+    assert _ERRORS not in bare
+    added = [line for line in stored.splitlines() if line not in bare.splitlines()]
+    assert len(added) == 1 and _ERRORS in added[0], added
+    assert len(added[0]) <= _PIN_LINE_BUDGET_CHARS
+
+
+def test_the_errors_line_needs_get_context_listed():
+    rendered = AgentsMdGenerator().render(
+        _full_data(decisions=[], error_evidence=True, mcp_tools=["get_answer", "get_why"])
+    )
+    assert _ERRORS not in rendered

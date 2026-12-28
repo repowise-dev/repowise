@@ -1,37 +1,13 @@
 """One answer to "can anything reach this file?".
 
-Two passes ask that question and used to answer it separately. The dead-code
-analyzer asks so it can report a file nobody imports as ``unreachable_file``;
-the repo-overview assembler asks so it can drop an execution flow whose entry
-point is that same file. Execution-flow scoring treats zero inbound calls as
-its *strongest positive* signal — a symbol nothing calls looks like a front
-door — so the identical fact promoted a file to Primary Execution Flow #1 and
-listed it as dead code, on one index, from one piece of evidence.
-
-The assembler could not call the analyzer's version: it is a method reading
-six attributes built during analysis. So it hand-copied the barrel filename
-set and carried a list of the languages where the analyzer was known to be
-kinder, standing in for per-language helpers it could not reach. This module
-is that predicate with its state passed in, so both callers get one answer.
+The dead-code analyzer asks it to report a file nobody imports as
+``unreachable_file``. The state it needs is passed in
+(:class:`ReachabilityRescues`), so another pass can ask the same question and
+get the same answer instead of keeping a copy of the rules.
 
 Leaf in its own imports: the three per-language reachability helpers,
 :mod:`constants` for the never-flag globs, and :mod:`repowise.core.ids`.
-Nothing else from either subsystem. It does not reach the analyzer, and in
-particular it holds none of the analysis-time state that made the analyzer's
-version uncallable, which is the coupling that mattered — ``constants`` is a
-sibling of the analyzer, not the analyzer, and its only non-stdlib import is
-the language registry.
-
-It is not a free import, though, and the difference is worth stating rather
-than implying. ``dead_code/__init__`` eagerly re-exports ``DeadCodeAnalyzer``,
-so importing this module from generation executes that package init and loads
-the analyzer with it: 12 extra modules, and under 10 ms, which is inside the
-run-to-run spread of the roughly 550 ms assembler import it sits on top of.
-Ceiling, accepted at that price. The
-upgrade path if it ever stops being worth it is to move this module and the
-three per-language helpers up to :mod:`repowise.core.analysis`, which none of
-them has a reason to sit below; making the package init lazy would also work
-but costs mypy the types of everything the package re-exports.
+It does not reach the analyzer.
 """
 
 from __future__ import annotations
@@ -39,14 +15,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from repowise.core.entry_candidacy import is_reachability_root
-from repowise.core.ids import SYMBOL_SEP, file_path_of, is_external
+from repowise.core.ids import ASSET_NODE_TYPE, SYMBOL_SEP, file_path_of, is_external
 
 from ...ingestion.barrels import BARREL_FILENAMES
-from ...ingestion.cohesion import records_no_use
+from ...ingestion.cohesion import is_written_import, records_no_use
 from ...ingestion.models import NON_CODE_EDGE_TYPES
 from .constants import never_flag_path
 from .cpp_reachability import build_cpp_package_files, is_cpp_file_reachable, is_cpp_path
@@ -107,16 +83,13 @@ class ReachabilityRescues:
     files in a live package carry no file-level in-edge at all; a caller
     without the map would call an entire language unreachable. ``None`` means
     "not checked", and the predicate resolves an unchecked package-granular
-    file to reachable — the forgiving direction, since a missed drop leaves
-    one wrong flow on a page while an over-eager drop silently empties the
-    section. Both production callers now supply the map, so that default is a
-    safety net for a caller that cannot, not a stance either of them takes.
+    file to reachable, the forgiving direction. The analyzer supplies the map,
+    so that default is a safety net for a caller that cannot.
 
     ``whitelist`` is the path-exact exemption list from ``analyze()``'s config
     argument. It is here so the analyzer's unreachable-files pass has *no*
     reachability limb left of its own; no CLI path populates it today, so it is
-    empty in every shipped run. The assembler has no config to read and passes
-    none, which makes it narrower by exactly the paths an API caller listed.
+    empty in every shipped run.
 
     ``bundler_alias_targets`` is a narrow allowlist — a handful of shim paths
     per repo — and defaults to empty. A caller that omits it is stricter than
@@ -147,6 +120,11 @@ class ReachabilityRescues:
     #: Apex files a root or a live file reaches (see :mod:`apex_reachability`).
     #: ``None`` is "not checked" and resolves an Apex file to reachable.
     apex_live_files: AbstractSet[str] | None = None
+    #: Files declaring a type the repository's own meta-annotation registers
+    #: (``@UseCase`` carrying ``@Service``), read from source by the analyzer.
+    meta_registered_files: AbstractSet[str] = frozenset()
+    #: Checkout used to distinguish licensed libraries from first-party C/C++ code.
+    repo_root: Path | None = None
 
 
 #: Prefix of an :class:`repowise.core.ids.ExternalId`, matched textually rather
@@ -190,7 +168,7 @@ def _is_structural_edge(neighbor: str, path: str, edge_data: Mapping[str, Any], 
         return False
     if neighbor == path:
         return False
-    if graph.nodes.get(neighbor, {}).get("node_type", "file") != "file":
+    if graph.nodes.get(neighbor, {}).get("node_type", "file") not in ("file", ASSET_NODE_TYPE):
         return False
     # A symbol id is ``<file path>::<symbol>``, so only an id carrying the
     # separator can be another spelling of this file. Guarding the call keeps
@@ -206,7 +184,7 @@ def _is_structural_edge(neighbor: str, path: str, edge_data: Mapping[str, Any], 
 
 
 def file_dependency_neighbors(
-    graph: Any, path: str, *, incoming: bool, uses_only: bool = False
+    graph: Any, path: str, *, incoming: bool, uses_only: bool = False, imports_only: bool = False
 ) -> list[str]:
     """Structural file neighbours of *path* in the requested direction.
 
@@ -217,6 +195,9 @@ def file_dependency_neighbors(
     somewhere in the repository to go. ``uses_only`` also drops edges that
     record no use (a Go package sibling, the reverse of a header pair):
     reachability needs them, a count of the files that use *path* does not.
+    ``imports_only`` keeps the uses the source writes as an import, for text
+    that says so: a type used from the same package or a name a framework
+    registers is a use, not an import.
     """
     if path not in graph:
         return []
@@ -228,6 +209,10 @@ def file_dependency_neighbors(
         if is_external(neighbor) or graph.nodes.get(neighbor, {}).get("language") == "external":
             continue
         if uses_only and records_no_use(edge_data, source, target):
+            continue
+        if imports_only and not is_written_import(
+            edge_data.get("edge_type", "imports"), edge_data.get("hint_source")
+        ):
             continue
         if _is_structural_edge(neighbor, path, edge_data, graph):
             neighbors.append(neighbor)
@@ -255,6 +240,39 @@ def has_dependency_importer(graph: Any, path: str) -> bool:
     )
 
 
+def _is_exempt(path: str, node_data: Mapping[str, Any], rescues: ReachabilityRescues) -> bool:
+    """Whether *path* is never judged for what it is, which does not say that anything uses it."""
+    return (
+        # Workspace-driven never-flag, set by language warmups that read the build
+        # manifest (Gradle non-``main`` source sets, Cargo ``[[example]]`` targets).
+        bool(node_data.get("is_never_flag"))
+        # Convention globs: shell scripts invoked by name, framework file-system
+        # routes, migration scripts. Reached from outside the import graph the same
+        # way an entry point is, so this belongs to the question, not to the
+        # analyzer that used to own the matcher.
+        or never_flag_path(path, rescues.repo_root)
+        or path in rescues.whitelist
+        # BARREL_FILENAMES entries are strictly lowercase matching standard file-system
+        # conventions (e.g. index.ts, __init__.py, mod.rs).
+        or PurePosixPath(path).name in BARREL_FILENAMES
+    )
+
+
+def _is_root(node_data: Mapping[str, Any]) -> bool:
+    """Whether a file is an entry point, framework-instantiated or a published API contract."""
+    return is_reachability_root(node_data) or bool(node_data.get("is_api_contract"))
+
+
+def is_only_exempt(path: str, graph: Any, rescues: ReachabilityRescues) -> bool:
+    """Whether :func:`is_file_reachable` answers for *path* without any sign that it is used."""
+    data = graph.nodes[path]
+    return (
+        not _is_root(data)
+        and not has_dependency_importer(graph, path)
+        and _is_exempt(path, data, rescues)
+    )
+
+
 def is_file_reachable(
     path: str,
     graph: Any,
@@ -263,8 +281,7 @@ def is_file_reachable(
     """Whether anything in the repository can reach *path*.
 
     ``False`` means "no importer and no rescue applies" — the condition the
-    dead-code analyzer reports as ``unreachable_file`` and the overview
-    assembler reads as "this cannot be an execution flow entry point".
+    dead-code analyzer reports as ``unreachable_file``.
 
     *path* must be a file node id; a caller holding a symbol id resolves it
     first. An id that is not in the graph answers ``True``, because an
@@ -279,25 +296,9 @@ def is_file_reachable(
     # Conventional entry points, framework-instantiated files and published
     # API contracts are reached from outside the graph. Nothing imports
     # ``main.py`` either.
-    if is_reachability_root(node_data):
+    if _is_root(node_data) or _is_exempt(path, node_data, rescues):
         return True
-    if node_data.get("is_api_contract", False):
-        return True
-    # Workspace-driven never-flag, set by language warmups that read the build
-    # manifest (Gradle non-``main`` source sets, Cargo ``[[example]]`` targets).
-    if node_data.get("is_never_flag", False):
-        return True
-    # Convention globs: shell scripts invoked by name, framework file-system
-    # routes, migration scripts. Reached from outside the import graph the same
-    # way an entry point is, so this belongs to the question, not to the
-    # analyzer that used to own the matcher.
-    if never_flag_path(path):
-        return True
-    if path in rescues.whitelist:
-        return True
-    # BARREL_FILENAMES entries are strictly lowercase matching standard file-system conventions
-    # (e.g. index.ts, __init__.py, mod.rs).
-    if PurePosixPath(path).name in BARREL_FILENAMES:
+    if path in rescues.meta_registered_files:
         return True
     # Bundler ``resolve.alias`` targets are reached through the aliased package
     # name; only the config names them by path.

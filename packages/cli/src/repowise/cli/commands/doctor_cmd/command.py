@@ -8,6 +8,7 @@ from pathlib import Path
 
 import click
 
+from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import (
     console,
     err_console,
@@ -45,16 +46,45 @@ def _doctor_repo(repo_path: Path, path: str | None, *, repair: bool, fmt: str, q
         }
         click.echo(json.dumps(payload, indent=2))
     else:
-        line = suggested_line(len(suggested), path)
+        from repowise.core.setup_state import suggestions_unlocked
+
+        line = suggested_line(len(suggested), path) if suggestions_unlocked(repo_path) else None
         if line:
             console.print(f"[dim]{line}[/dim]")
+        console.print(_next_line(repo_path, checks))
     if not all_ok:
-        raise SystemExit(1)
+        raise IntendedExit(1, "check_failed")
+
+
+def _next_line(repo_path: Path, checks: list[DoctorCheck]) -> str:
+    """Where doctor hands over: ``repowise next``, with the setup steps the last read left.
+
+    An index that cannot be read comes first: ``next`` reads it too.
+    """
+    from rich.markup import escape
+
+    database = next((c for c in checks if c.id == "database" and not c.ok), None)
+    if database is not None and database.fix:
+        return f"[bold]Next:[/bold] {escape(database.fix)}"
+    from repowise.core.analysis.actions.rules._text import plural
+    from repowise.core.setup_state import read_setup_state
+
+    left = read_setup_state(repo_path).get("open")
+    what = "what is worth doing"
+    if isinstance(left, int) and left:
+        what = f"the {plural(left, 'setup step')} left"
+    return f"[dim]Next: [bold]repowise next[/bold] lists {what}.[/dim]"
 
 
 @click.command("doctor")
 @click.argument("path", required=False, default=None)
-@click.option("--repair", is_flag=True, default=False, help="Attempt to fix detected mismatches.")
+@click.option(
+    "--repair",
+    is_flag=True,
+    default=False,
+    help="Fix what doctor can: an index behind HEAD (code index only, no paid calls), store "
+    "drift, unusable settings, agent wiring.",
+)
 @click.option(
     "--workspace",
     "-w",
@@ -91,7 +121,17 @@ def doctor_command(
     fmt: str,
     quick: bool,
 ) -> None:
-    """Run health checks on the wiki setup.
+    """Check the install, the index and every agent's wiring.
+
+    Prints the CLI version and whether `repowise` is on PATH, then one row per
+    check: the git repo and .repowise/, settings, the database and its sync
+    with the vector and full-text stores, providers, the post-commit and agent
+    hooks, the Claude Code MCP server (started once, unless --quick, and again
+    when --repair moved its entry), and each
+    agent's MCP entry, including whether its command can be found. A failed
+    check exits 1; a warning does not. --repair fixes what it can,
+    checks again, and exits 1 when a check still fails or the update of an index
+    behind HEAD did not finish.
 
     Auto-detects workspace mode when invoked from a workspace root. In
     workspace mode, runs the full check battery against each indexed repo
@@ -168,7 +208,7 @@ def doctor_command(
             }
             click.echo(json.dumps(payload, indent=2))
             if not all_ok:
-                raise SystemExit(1)
+                raise IntendedExit(1, "check_failed")
             return
 
         console.print()
@@ -188,4 +228,4 @@ def doctor_command(
             console.print("[bold yellow]All indexed repos healthy; some repos unindexed.[/bold yellow]")
         else:
             console.print("[bold yellow]Some checks failed across the workspace.[/bold yellow]")
-            raise SystemExit(1)
+            raise IntendedExit(1, "check_failed")

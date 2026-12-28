@@ -132,11 +132,29 @@
   )
 ) @symbol.def
 
+; Deeper qualifiers, up to four: ``void a::b::c::Client::send() { }``. The
+; one-level destructor and operator have their own patterns further down. A
+; definition with five or more qualifiers has no symbol.
+(function_definition
+  declarator: (function_declarator
+    declarator: [
+      (qualified_identifier name: (qualified_identifier
+        name: [(operator_name) (destructor_name)] @symbol.name))
+      (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+        name: [(identifier) (operator_name) (destructor_name)] @symbol.name)))
+      (qualified_identifier name: (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+        name: [(identifier) (operator_name) (destructor_name)] @symbol.name))))
+    ]
+    parameters: (parameter_list) @symbol.params
+  )
+) @symbol.def
+
 ; A definition returning a pointer or a reference wraps the function_declarator:
-; ``Node *make(...)``, ``char **argv(...)``, ``Foo& Foo::operator=(...)``, and a
-; function returning a function pointer, ``int (*handler(int k))(int)``.
-; Queries cannot recurse, so each wrapper depth is listed (up to two pointer
-; levels; ``T ***f()`` is not matched); the name shapes are
+; ``Node *make(...)``, ``char **argv(...)``, ``Node *&slot(...)``,
+; ``Foo& Foo::operator=(...)``, and a function returning a function pointer,
+; ``int (*handler(int k))(int)``.
+; Queries cannot recurse, so each wrapper depth is listed (up to two levels;
+; ``T ***f()`` is not matched); the name shapes are
 ; the ones the unwrapped patterns above accept. ``reference_declarator`` does
 ; not name its declarator field, so its child is matched unnamed.
 (function_definition
@@ -149,6 +167,11 @@
           (qualified_identifier name: (identifier) @symbol.name)
           (qualified_identifier name: (qualified_identifier name: (identifier) @symbol.name))
           (qualified_identifier name: (operator_name) @symbol.name)
+          (qualified_identifier name: (qualified_identifier name: (operator_name) @symbol.name))
+          (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+            name: [(identifier) (operator_name)] @symbol.name)))
+          (qualified_identifier name: (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+            name: [(identifier) (operator_name)] @symbol.name))))
           (operator_name) @symbol.name
         ]
         parameters: (parameter_list) @symbol.params))
@@ -161,6 +184,28 @@
             (qualified_identifier name: (identifier) @symbol.name)
             (qualified_identifier name: (qualified_identifier name: (identifier) @symbol.name))
             (qualified_identifier name: (operator_name) @symbol.name)
+            (qualified_identifier name: (qualified_identifier name: (operator_name) @symbol.name))
+            (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+              name: [(identifier) (operator_name)] @symbol.name)))
+            (qualified_identifier name: (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+              name: [(identifier) (operator_name)] @symbol.name))))
+            (operator_name) @symbol.name
+          ]
+          parameters: (parameter_list) @symbol.params)))
+    (pointer_declarator
+      declarator: (reference_declarator
+        (function_declarator
+          declarator: [
+            (identifier) @symbol.name
+            (field_identifier) @symbol.name
+            (qualified_identifier name: (identifier) @symbol.name)
+            (qualified_identifier name: (qualified_identifier name: (identifier) @symbol.name))
+            (qualified_identifier name: (operator_name) @symbol.name)
+            (qualified_identifier name: (qualified_identifier name: (operator_name) @symbol.name))
+            (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+              name: [(identifier) (operator_name)] @symbol.name)))
+            (qualified_identifier name: (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+              name: [(identifier) (operator_name)] @symbol.name))))
             (operator_name) @symbol.name
           ]
           parameters: (parameter_list) @symbol.params)))
@@ -172,6 +217,11 @@
           (qualified_identifier name: (identifier) @symbol.name)
           (qualified_identifier name: (qualified_identifier name: (identifier) @symbol.name))
           (qualified_identifier name: (operator_name) @symbol.name)
+          (qualified_identifier name: (qualified_identifier name: (operator_name) @symbol.name))
+          (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+            name: [(identifier) (operator_name)] @symbol.name)))
+          (qualified_identifier name: (qualified_identifier name: (qualified_identifier name: (qualified_identifier
+            name: [(identifier) (operator_name)] @symbol.name))))
           (operator_name) @symbol.name
         ]
         parameters: (parameter_list) @symbol.params))
@@ -280,6 +330,11 @@
         declarator: (function_declarator
           declarator: (identifier) @symbol.name
           parameters: (parameter_list) @symbol.params)))
+    (pointer_declarator
+      declarator: (reference_declarator
+        (function_declarator
+          declarator: (identifier) @symbol.name
+          parameters: (parameter_list) @symbol.params)))
     (reference_declarator
       (function_declarator
         declarator: (identifier) @symbol.name
@@ -314,6 +369,24 @@
       declarator: (field_identifier) @symbol.name
       parameters: (parameter_list) @symbol.params
     ) @symbol.def
+  )
+)
+
+; ... returning two of them: ``char** argv();``, ``Node*& slot();``
+(field_declaration
+  declarator: (pointer_declarator
+    declarator: [
+      (pointer_declarator
+        declarator: (function_declarator
+          declarator: (field_identifier) @symbol.name
+          parameters: (parameter_list) @symbol.params
+        ) @symbol.def)
+      (reference_declarator
+        (function_declarator
+          declarator: (field_identifier) @symbol.name
+          parameters: (parameter_list) @symbol.params
+        ) @symbol.def)
+    ]
   )
 )
 
@@ -398,11 +471,24 @@
 ; Calls
 ; ---------------------------------------------------------------------------
 
-; Simple function call: foo(args)
+; Simple function call: foo(args), foo<T>(args)
 (call_expression
-  function: (identifier) @call.target
+  function: [
+    (identifier) @call.target
+    (template_function name: (identifier) @call.target)
+  ]
   arguments: (argument_list) @call.arguments
 ) @call.site
+
+; A loop macro with a block, ``list_for_each(p, head) { .. }``: a function with no
+; type is not C or C++ inside a body, so the grammar's definition is a call.
+(compound_statement
+  (function_definition
+    !type
+    declarator: (function_declarator
+      declarator: (identifier) @call.target
+      parameters: (parameter_list) @call.arguments)
+  ) @call.site)
 
 ; Method call: obj.method(args) or obj->method(args), and the two ``this``
 ; spellings. ``this->m()`` keeps ``this`` as the receiver, which the resolver
@@ -421,7 +507,10 @@
         argument: (this)
         field: (field_identifier) @call.receiver)
     ]
-    field: (field_identifier) @call.target
+    field: [
+      (field_identifier) @call.target
+      (template_method name: (field_identifier) @call.target)
+    ]
   )
   arguments: (argument_list) @call.arguments
 ) @call.site
@@ -429,7 +518,10 @@
 ; Scoped call: ClassName::method(args) or namespace::function(args)
 (call_expression
   function: (qualified_identifier
-    name: (identifier) @call.target
+    name: [
+      (identifier) @call.target
+      (template_function name: (identifier) @call.target)
+    ]
   )
   arguments: (argument_list) @call.arguments
 ) @call.site
@@ -442,7 +534,10 @@
 (call_expression
   function: (qualified_identifier
     scope: (_) @call.scope
-    name: (identifier) @call.target
+    name: [
+      (identifier) @call.target
+      (template_function name: (identifier) @call.target)
+    ]
   )
   arguments: (argument_list) @call.arguments
 ) @call.site
@@ -460,7 +555,10 @@
   function: (qualified_identifier
     name: (qualified_identifier
       scope: (namespace_identifier) @call.scope
-      name: (identifier) @call.target
+      name: [
+        (identifier) @call.target
+        (template_function name: (identifier) @call.target)
+      ]
     )
   )
   arguments: (argument_list) @call.arguments
@@ -501,6 +599,7 @@
       scope: (_) @call.scope
       name: (type_identifier) @call.target)
   ]
+  .
   declarator: (init_declarator
     declarator: (identifier)
     value: [(argument_list) (initializer_list)] @call.arguments

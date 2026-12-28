@@ -72,6 +72,8 @@ class FileSignals:
     lines_added_90d: int | None
     lines_deleted_90d: int | None
     commit_count_90d: int | None
+    # The Hotspots list's own verdict, so no reader needs a second threshold.
+    is_hotspot: bool | None
     age_days: int | None
     # People — who owns it recently vs over its whole life.
     primary_owner_name: str | None
@@ -189,6 +191,7 @@ def file_signals(
         lines_added_90d=g.lines_added_90d if g else None,
         lines_deleted_90d=g.lines_deleted_90d if g else None,
         commit_count_90d=g.commit_count_90d if g else None,
+        is_hotspot=getattr(g, "is_hotspot", None) if g else None,
         age_days=g.age_days if g else None,
         primary_owner_name=g.primary_owner_name if g else None,
         primary_owner_commit_pct=g.primary_owner_commit_pct if g else None,

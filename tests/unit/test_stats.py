@@ -8,7 +8,12 @@ from typing import Any
 
 import pytest
 
-from repowise.core.stats import bootstrap_median_ratio, percentile, wilson_interval
+from repowise.core.stats import (
+    bootstrap_median_ratio,
+    bootstrap_paired_median_ratio,
+    percentile,
+    wilson_interval,
+)
 from tests.unit._timing import assert_linear_growth
 
 # -- percentile parity ---------------------------------------------------------
@@ -198,3 +203,25 @@ def test_bootstrap_grows_linearly_with_the_samples() -> None:
     assert_linear_growth(
         lambda pair: bootstrap_median_ratio(*pair, resamples=2000), sides(50), sides(200)
     )
+
+
+def test_paired_bootstrap_takes_the_median_of_per_pair_ratios() -> None:
+    # Each pair runs on a different machine state; the ratio within a pair is 0.9.
+    base = [1.0, 2.0, 4.0, 8.0, 16.0]
+    head = [v * 0.9 for v in base]
+    got = bootstrap_paired_median_ratio(head, base)
+    assert got.estimate == pytest.approx(0.9)
+    assert got.low == pytest.approx(0.9) and got.high == pytest.approx(0.9)
+    assert got.method.startswith("bootstrap_paired_median_ratio")
+    assert bootstrap_paired_median_ratio(head, base, seed=3) == bootstrap_paired_median_ratio(
+        head, base, seed=3
+    )
+
+
+def test_paired_bootstrap_rejects_unpaired_or_bad_input() -> None:
+    with pytest.raises(ValueError):
+        bootstrap_paired_median_ratio([1.0, 2.0], [1.0])
+    with pytest.raises(ValueError):
+        bootstrap_paired_median_ratio([], [])
+    with pytest.raises(ValueError):
+        bootstrap_paired_median_ratio([1.0], [0.0])

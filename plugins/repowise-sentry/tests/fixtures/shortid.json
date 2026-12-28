@@ -1,0 +1,37 @@
+{
+  "organizationSlug": "acme",
+  "projectSlug": "my-api",
+  "groupId": "6081234567",
+  "shortId": "MY-API-26",
+  "group": {
+    "id": "6081234567",
+    "shortId": "MY-API-26",
+    "title": "Inventory::restock",
+    "culprit": "",
+    "level": "fatal",
+    "status": "unresolved",
+    "substatus": "new",
+    "statusDetails": {},
+    "isUnhandled": true,
+    "issueCategory": "error",
+    "issueType": "error",
+    "type": "error",
+    "platform": "native",
+    "firstSeen": "2026-12-08T06:37:22Z",
+    "lastSeen": "2026-12-08T06:56:19Z",
+    "count": "12",
+    "userCount": 6,
+    "project": {
+      "id": "1803",
+      "slug": "my-api",
+      "name": "my-api"
+    },
+    "metadata": {
+      "type": "SIGSEGV / SEGV_MAPERR / 0x0",
+      "value": "Fatal Error: SIGSEGV / SEGV_MAPERR / 0x0",
+      "filename": "items.cpp",
+      "function": "Inventory::restock"
+    },
+    "permalink": "https://acme.sentry.io/issues/6081234567/"
+  }
+}

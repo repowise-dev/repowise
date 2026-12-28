@@ -81,6 +81,8 @@ def test_commands_name_a_package_only_for_tasks_the_root_lacks(tmp_path):
     for name, scripts in (("same", {"test": "x"}), ("app", {"build": "b", "test": "x"})):
         (tmp_path / name).mkdir()
         (tmp_path / name / "package.json").write_text(json.dumps({"scripts": scripts}))
+    # Its "test (python)" is still the root's test task.
+    (tmp_path / "same" / "pyproject.toml").write_text("[tool.pytest.ini_options]\n")
 
     commands = _build_commands(tmp_path, ["", "same", "app"])
 

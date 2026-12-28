@@ -56,6 +56,7 @@ from typing import TYPE_CHECKING
 
 from ..complexity.nloc import is_string_stmt
 from .assigned import DefiniteAssignment
+from .cfg import unlabelled
 from .loop_cut import carried, escapes
 from .raises import exception_flow_refusal
 from .reaching import observed_definitions
@@ -291,7 +292,7 @@ def _dominant_arm(
     total = sum(per)
     if not total:
         return None
-    top = code[max(range(len(code)), key=per.__getitem__)]
+    top = unlabelled(code[max(range(len(code)), key=per.__getitem__)], lmap)
     if top.type not in kinds:
         return None
     arms = [_unwrap_container(a, lmap.block_kinds) for a in _arms(top, lmap)]

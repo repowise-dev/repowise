@@ -119,6 +119,26 @@ def test_other_xml_is_not_junit() -> None:
     assert detect_profile_format(b'<?xml version="1.0"?><coverage line-rate="1"/>') is None
 
 
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_utf16_junit_is_detected_and_read(encoding: str) -> None:
+    xml = (
+        '<?xml version="1.0" encoding="UTF-16"?>'
+        '<testsuite><testcase name="adds" time="1"/></testsuite>'
+    )
+    bom = b"\xff\xfe" if encoding == "utf-16-le" else b"\xfe\xff"
+    data = bom + xml.encode(encoding)
+
+    assert detect_profile_format(data) == "junit"
+    (entry,) = _doc(data).entries
+    assert entry["test_id"] == "adds"
+    assert entry["duration_s"] == 1.0
+    assert entry["outcome"] == "passed"
+
+
+def test_utf16_unrelated_xml_is_not_detected_as_junit() -> None:
+    assert detect_profile_format('<?xml version="1.0"?><coverage/>'.encode("utf-16")) is None
+
+
 def test_pytest_cases_keep_their_classname_until_placed() -> None:
     doc = _doc(PYTEST_XUNIT2)
 
@@ -130,7 +150,21 @@ def test_pytest_cases_keep_their_classname_until_placed() -> None:
         ("tests.test_cart::test_errors", "error", 0.003),
     ]
     # Class or module fixtures run inside the first test of each classname.
-    assert [e["first_in_class"] for e in doc.entries] == [True, False, True, False]
+    assert [e["first_in_class"] for e in doc.entries] == [True, False, False, True]
+
+
+def test_skipped_cases_do_not_consume_first_in_class_marker() -> None:
+    data = b'''<testsuite>
+      <testcase classname="CartTest" name="skip" time="0"><skipped/></testcase>
+      <testcase classname="CartTest" name="runs" time="1"/>
+      <testcase classname="CartTest" name="runs_again" time="2"/>
+      <testcase classname="OnlySkipped" name="skip" time="0"><skipped/></testcase>
+    </testsuite>'''
+
+    entries = _doc(data).entries
+    assert [e["outcome"] for e in entries] == ["skipped", "passed", "passed", "skipped"]
+    assert [e["duration_s"] for e in entries] == [0.0, 1.0, 2.0, 0.0]
+    assert [e["first_in_class"] for e in entries] == [False, True, False, False]
 
 
 def test_nextest_cases_keep_their_binary_and_are_never_placed_by_it() -> None:
@@ -148,6 +182,47 @@ def test_nextest_cases_keep_their_binary_and_are_never_placed_by_it() -> None:
     assert [e.get("test_file") for e in placed.entries] == [None, None, None]
 
 
+def test_combined_nextest_reports_stay_unplaced_with_same_stem_decoy() -> None:
+    first = b"""<testsuites name="nextest-run">
+      <testsuite name="cart"><testcase name="adds" classname="cart" time="1"/></testsuite>
+    </testsuites>"""
+    second = b"""<testsuites name="nextest-run">
+      <testsuite name="cart">
+        <testsuite name="nested"><testcase name="removes" classname="cart" time="1"/></testsuite>
+      </testsuite>
+    </testsuites>"""
+
+    single_placed = place_test_entries(_doc(first), ["src/cart.rs"])
+    assert [e.get("test_file") for e in single_placed.entries] == [None]
+
+    combined = junit.combine([first, second])
+    assert [e.get("test_file") for e in place_test_entries(_doc(combined), ["src/cart.rs"]).entries] == [
+        None,
+        None,
+    ]
+    # Re-combining preserves the per-suite nextest marker.
+    recombined = junit.combine([junit.combine([first]), second])
+    assert [e.get("test_file") for e in place_test_entries(_doc(recombined), ["src/cart.rs"]).entries] == [
+        None,
+        None,
+    ]
+
+
+def test_combined_mixed_nextest_and_ordinary_junit_keeps_ordinary_placement() -> None:
+    nextest = b"""<testsuites name="nextest-run">
+      <testsuite name="cart"><testcase name="adds" classname="cart" time="1"/></testsuite>
+    </testsuites>"""
+    ordinary = b"""<testsuites>
+      <testsuite name="pytest">
+        <testcase classname="tests.test_cart.TestCart" name="test_adds" time="0.5"/>
+      </testsuite>
+    </testsuites>"""
+
+    combined = junit.combine([nextest, ordinary])
+    placed = place_test_entries(_doc(combined), ["src/cart.rs", "tests/test_cart.py"])
+    assert [e.get("test_file") for e in placed.entries] == [None, "tests/test_cart.py"]
+
+
 def test_a_case_that_names_its_file_gets_a_path_id() -> None:
     (entry,) = _doc(PYTEST_XUNIT1).entries
 
@@ -157,6 +232,27 @@ def test_a_case_that_names_its_file_gets_a_path_id() -> None:
         "path": "tests/test_cart.py", "function": "TestCart::test_adds", "line": None, "exact": True,
     }
     assert entry["classname"] is None
+
+
+def test_root_suite_file_matches_wrapped_suite_and_keeps_specific_overrides() -> None:
+    suite = b'''<testsuite file="test/cart.test.ts">
+      <testcase name="adds" classname="cart suite" time="1"/>
+      <testsuite file="test/nested.test.ts">
+        <testcase name="nested" classname="nested suite" time="2"/>
+        <testcase name="explicit" classname="nested suite" file="test/other.test.ts" time="3"/>
+      </testsuite>
+    </testsuite>'''
+    standalone = _doc(suite).entries
+    wrapped = _doc(b"<testsuites>" + suite + b"</testsuites>").entries
+
+    assert [(e["test_id"], e["test_file"]) for e in standalone] == [
+        ("test/cart.test.ts::adds", "test/cart.test.ts"),
+        ("test/nested.test.ts::nested", "test/nested.test.ts"),
+        ("test/other.test.ts::explicit", "test/other.test.ts"),
+    ]
+    assert [(e["test_id"], e["test_file"]) for e in wrapped] == [
+        (e["test_id"], e["test_file"]) for e in standalone
+    ]
 
 
 def test_a_path_classname_is_the_file() -> None:
@@ -386,3 +482,74 @@ def test_the_report_directory_is_part_of_the_run_key() -> None:
     assert run_key("x", provenance, "profile", "c", "web") == run_key("x", provenance, "profile", "c")
     # A run read from the root keeps the key it always had.
     assert run_key("x", provenance, "test_timing", "c") == run_key("x", provenance, "test_timing", "c", "")
+
+
+# Real reports of one small project: Vitest 3.2 (`--reporter=junit`), Jest 30
+# with jest-junit 16 as `evidence setup` runs it (JEST_JUNIT_CLASSNAME={filepath})
+# and Mocha 11's xunit reporter with relative paths.
+JS_REPORTS = Path(__file__).resolve().parents[2] / "fixtures" / "junit_js"
+
+
+def _lookup(path: str, *names: str) -> dict:
+    from repowise.core.evidence.ingest import IndexedSymbol, symbol_lookup
+
+    return {path: symbol_lookup(IndexedSymbol(f"{path}::{n}", n, n, i + 1) for i, n in enumerate(names))}
+
+
+@pytest.mark.parametrize(
+    ("report", "path", "cases"),
+    [("vitest.xml", "test/cart.test.ts", 5), ("jest.xml", "test/cart.test.js", 3),
+     ("mocha.xml", "test/cart.test.js", 1)],
+)
+def test_js_cases_join_their_test_file_never_a_helper_of_the_same_name(report, path, cases) -> None:
+    doc = _doc((JS_REPORTS / report).read_bytes())
+    # The test file declares a helper named like one of its cases (`parse`).
+    joined = join_entries(doc, _lookup(path, "parse"), {path: "test"}, frozenset())
+
+    assert (joined.matched, dict(joined.unlinked)) == (cases, {})
+    assert {r["symbol_id"] for r in joined.rows} == {f"{path}::__module__"}
+    assert all(r["test_id"].startswith(f"{path}::") for r in joined.rows)
+
+
+def test_a_js_case_of_a_file_the_index_lacks_is_kept_without_it() -> None:
+    joined = join_entries(_doc(VITEST), {}, {}, frozenset())
+
+    assert joined.unlinked == {"unknown_file": 1}
+    assert joined.rows[0]["symbol_id"] is None
+
+
+def test_a_pytest_case_still_joins_its_own_function() -> None:
+    doc = _doc(PYTEST_XUNIT1)
+    path = doc.entries[0]["test_file"]
+    functions = [e["location"]["function"] for e in doc.entries if e["location"]]
+
+    joined = join_entries(doc, _lookup(path, *functions), {path: "test"}, frozenset())
+
+    assert {r["symbol_id"] for r in joined.rows} == {f"{path}::{f}" for f in functions}
+
+
+def test_only_javascript_and_typescript_cases_join_their_file() -> None:
+    report = b"""<testsuite>
+<testcase classname="src/calc_test.cc" name="parse" time="0.1"/>
+<testcase classname="web/Cart.Test.TS" name="adds" time="0.1"/>
+</testsuite>"""
+    lookup = {**_lookup("src/calc_test.cc", "parse"), **_lookup("web/Cart.Test.TS", "adds")}
+
+    joined = join_entries(_doc(report), lookup, {}, frozenset())
+
+    # A C++ case keeps the name lookup; an upper-case TypeScript suffix is still TypeScript.
+    assert [r["symbol_id"] for r in joined.rows] == [
+        "src/calc_test.cc::parse", "web/Cart.Test.TS::__module__",
+    ]
+
+
+def test_a_v1_test_that_names_its_function_keeps_it() -> None:
+    doc = parse_evidence(json.dumps({
+        "format": "repowise-evidence-v1", "kind": "test_timing", "tool": {"name": "junit"},
+        "tests": [{"id": "test/cart.test.js::addsItem", "path": "test/cart.test.js",
+                   "function": "addsItem", "duration_s": 0.1, "outcome": "passed"}],
+    }))
+
+    joined = join_entries(doc, _lookup("test/cart.test.js", "addsItem"), {}, frozenset())
+
+    assert joined.rows[0]["symbol_id"] == "test/cart.test.js::addsItem"

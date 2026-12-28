@@ -347,7 +347,7 @@ def _repo_file_items(repo_path: Path) -> list[Item]:
 
 
 def _hook_item(repo_path: Path) -> Item | None:
-    """The post-commit auto-sync hook, as one row in ``REPO_FILES``.
+    """The auto-sync hooks (post-commit and its siblings), as one row in ``REPO_FILES``.
 
     Grouped with the generated blocks rather than given its own group, per
     repo instructions: the hook only runs ``repowise update``, which is
@@ -375,7 +375,11 @@ def _hook_item(repo_path: Path) -> Item | None:
             size=_size_of(hook_path),
             blocked="the hook file could not be read (binary or non-UTF-8 content)",
         )
-    installed = outcome.startswith("installed")
+    # A post-merge or post-rewrite block left after the post-commit one went
+    # still runs `repowise update`, so it counts as installed here too.
+    installed = outcome.startswith("installed") or any(
+        hooks._has_sync_block(hooks_dir / name) for name in hooks.SYNC_HOOK_NAMES
+    )
     return Item(
         group=Group.REPO_FILES,
         path=hook_path,
@@ -383,6 +387,28 @@ def _hook_item(repo_path: Path) -> Item | None:
         exists=installed,
         size=_size_of(hook_path) if installed else None,
         blocked=hooks.removal_blocked_reason(repo_path, hooks_dir) if installed else None,
+    )
+
+
+def _security_hook_item(repo_path: Path) -> Item | None:
+    """The opt-in pre-commit security block, or ``None`` when it is not installed.
+
+    Left behind, it runs ``repowise security check`` on every commit after the
+    package is gone.
+    """
+    from repowise.cli import hooks
+
+    hooks_dir = hooks._hooks_dir(repo_path)
+    if hooks_dir is None or not hooks.security_status(repo_path).startswith("installed"):
+        return None
+    hook_path = hooks_dir / hooks.SECURITY_HOOK_NAME
+    return Item(
+        group=Group.REPO_FILES,
+        path=hook_path,
+        label="pre-commit security hook",
+        exists=True,
+        size=_size_of(hook_path),
+        blocked=hooks.removal_blocked_reason(repo_path, hooks_dir),
     )
 
 
@@ -525,9 +551,9 @@ def build_plan(repo_path: Path) -> Plan:
     plan = Plan(repo_path=repo_path)
     plan.items.extend(_agent_items(repo_path))
     plan.items.extend(_repo_file_items(repo_path))
-    hook_item = _hook_item(repo_path)
-    if hook_item is not None:
-        plan.items.append(hook_item)
+    for hook_item in (_hook_item(repo_path), _security_hook_item(repo_path)):
+        if hook_item is not None:
+            plan.items.append(hook_item)
     plan.items.append(
         Item(
             group=Group.INDEX,

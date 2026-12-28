@@ -88,6 +88,11 @@ def is_cpp_path(path: str) -> bool:
     return path.endswith(_CPP_ALL_EXTS)
 
 
+def is_cpp_source_path(path: str) -> bool:
+    """Return True if *path* is a C or C++ compilation unit (``.c``, ``.cc``, ``.cpp``...)."""
+    return path.endswith(_CPP_SOURCE_EXTS)
+
+
 def _is_header(path: str) -> bool:
     return path.endswith(_CPP_HEADER_EXTS)
 
@@ -277,7 +282,8 @@ def is_cpp_file_reachable(
         return True
 
     # Build-listed rescue: the file is compiled by a CMake target, MSBuild
-    # .vcxproj, or included by an .rc resource script.
+    # .vcxproj, included by an .rc resource script, or named by an Xcode
+    # project as a Swift bridging header.
     if graph.nodes.get(node, {}).get("build_listed"):
         return True
 

@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.16)
+project(native_app C CXX)
+set(CMAKE_CXX_STANDARD 17)
+# Optimised with debug info and asserts kept (no NDEBUG), as a game or service build ships.
+set(CMAKE_C_FLAGS "-O2 -g")
+set(CMAKE_CXX_FLAGS "-O2 -g")
+find_package(sentry REQUIRED)
+add_library(minijson STATIC third_party/minijson/minijson.cpp)
+target_include_directories(minijson PUBLIC third_party)
+add_executable(native_app src/main.cpp src/faults.cpp src/config.cpp src/stats.cpp src/items.cpp src/legacy.c)
+target_include_directories(native_app PRIVATE src)
+target_compile_definitions(native_app PRIVATE APP_VARIANT=${APP_VARIANT})
+target_link_libraries(native_app PRIVATE sentry::sentry minijson)

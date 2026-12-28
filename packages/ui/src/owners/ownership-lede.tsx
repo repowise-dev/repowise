@@ -64,6 +64,7 @@ function ownershipReads(
       key: "truck",
       label: labels.readTruck,
       value: formatNumber(tf),
+      unit: labels.readTruckUnit(tf),
       why: labels.readTruckWhy,
       href: hrefForTab("offboarding", keys),
     });

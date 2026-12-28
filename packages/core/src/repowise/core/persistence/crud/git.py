@@ -7,8 +7,9 @@ every public name, so existing imports are unaffected.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import ColumnElement, and_, delete, func, or_, select, text, update
 from sqlalchemy.engine import Connection
@@ -34,6 +35,7 @@ from ..models import (
 from ..sql import LIKE_ESCAPE, escape_like
 from ._shared import (
     _BATCH_SIZE,
+    UpsertGate,
     _batch_delete_in,
     _batch_upsert_keyed,
     _row_inserter,
@@ -184,13 +186,15 @@ async def get_short_history_paths(session: AsyncSession, repository_id: str) -> 
     return {row.file_path for row in result.all() if _history_basis(row)}
 
 
-#: The only git fields dead-code confidence is scored from
-#: (``analyzer._make_unreachable_finding`` and its sibling detectors).
+#: The git fields dead-code confidence is scored from
+#: (``analyzer._make_unreachable_finding`` and its sibling detectors), and the
+#: hotspot verdict the untested markers read (``analysis.health.neighbours``).
 _DEAD_CODE_GIT_FIELDS = (
     "commit_count_90d",
     "last_commit_at",
     "age_days",
     "primary_owner_name",
+    "is_hotspot",
 )
 
 
@@ -223,17 +227,16 @@ async def get_dead_code_git_fields(session: AsyncSession, repository_id: str) ->
     The incremental update path re-indexes git metadata for the *changed* files
     only, so the dead-code analyzer otherwise sees an empty dict for every
     unchanged file — which lands each one on the ``commit_count_90d == 0``
-    branch of the confidence ladder (0.7, ``safe_to_delete=True``) however
+    branch of the confidence ladder (0.7) however
     actively the file is committed to. This supplies the stored value instead.
 
-    Deliberately four narrow columns rather than ``get_all_git_metadata``'s
+    Deliberately a few narrow columns rather than ``get_all_git_metadata``'s
     whole ORM rows: this runs on every update over every file in the repo, and
-    hydrating 60k full rows to read four fields is the cost that was just taken
+    hydrating 60k full rows to read these is the cost that was just taken
     out of ``backfill_related_pages``.
 
-    The values are one update-interval stale for idle files, whose time-decayed
-    windows are rewritten later in the same run, after analysis. That is
-    strictly closer to the truth than the empty dict it replaces.
+    For idle files the values are the last run's: this run's are stored after
+    analysis, so the caller lays them over these (``git_decay_map``).
 
     ``last_commit_at`` comes back tz-aware. SQLite drops the offset from
     ``DateTime(timezone=True)``, and the analyzer merges these rows with freshly
@@ -244,21 +247,37 @@ async def get_dead_code_git_fields(session: AsyncSession, repository_id: str) ->
     and every finding kept its previous verdict. Normalizing at the read is what
     keeps that from reaching either site.
     """
-    rows = (
-        await session.execute(
-            select(
-                GitMetadata.file_path,
-                *(getattr(GitMetadata, f) for f in _DEAD_CODE_GIT_FIELDS),
-            ).where(GitMetadata.repository_id == repository_id)
+    rows = await _git_fields(session, repository_id, _DEAD_CODE_GIT_FIELDS)
+    for row in rows.values():
+        row["last_commit_at"] = _as_aware_utc(row["last_commit_at"])
+    return rows
+
+
+async def _git_fields(
+    session: AsyncSession, repository_id: str, fields: tuple[str, ...]
+) -> dict[str, dict[str, Any]]:
+    rows = await session.execute(
+        select(GitMetadata.file_path, *(getattr(GitMetadata, f) for f in fields)).where(
+            GitMetadata.repository_id == repository_id
         )
-    ).all()
-    return {
-        r[0]: {
-            f: _as_aware_utc(v) if f == "last_commit_at" else v
-            for f, v in zip(_DEAD_CODE_GIT_FIELDS, r[1:], strict=True)
-        }
-        for r in rows
-    }
+    )
+    return {path: dict(zip(fields, values, strict=True)) for path, *values in rows}
+
+
+#: What ``git_indexer.enrich.compute_percentiles`` ranks a file by.
+_RANKED_GIT_FIELDS = (
+    "temporal_hotspot_score",
+    "commit_count_90d",
+    "history_only",
+    "change_entropy",
+    "co_change_mass",
+    "prior_defect_count",
+)
+
+
+async def get_ranked_git_fields(session: AsyncSession, repository_id: str) -> dict[str, dict]:
+    """``{file_path: {field: value}}``: what files are ranked by, and the last hotspot flag."""
+    return await _git_fields(session, repository_id, (*_RANKED_GIT_FIELDS, "is_hotspot"))
 
 
 # Repo-wide-walk signals (co-change pairs, Hassan entropy). A pass that did
@@ -279,15 +298,33 @@ _WALK_FIELD_EMPTIES: dict[str, tuple] = {
 }
 
 
-def _update_git_metadata(existing: GitMetadata, meta: dict) -> None:
+#: The columns an upsert may write on a stored row.
+_GIT_METADATA_COLUMNS = tuple(
+    attr.key
+    for attr in GitMetadata.__mapper__.column_attrs
+    if attr.key not in ("id", "repository_id", "file_path", "created_at", "updated_at")
+)
+
+
+def _git_metadata_values(stored: Mapping[str, Any], meta: dict) -> dict[str, Any]:
+    """The fields of *meta* to write over the row that holds *stored*."""
+    values: dict[str, Any] = {}
     for key, val in meta.items():
-        if key in ("id", "repository_id") or not hasattr(existing, key):
+        if key not in stored:
             continue
+        current = stored[key]
         empties = _WALK_FIELD_EMPTIES.get(key)
-        if empties is not None and val in empties:
-            current = getattr(existing, key, None)
-            if current is not None and current not in empties:
-                continue  # keep the previously computed signal
+        if empties is not None and val in empties and current not in (None, *empties):
+            continue  # keep the previously computed signal
+        if isinstance(val, datetime) and _as_aware_utc(current) == _as_aware_utc(val):
+            val = current  # the same instant: SQLite hands it back without its offset
+        values[key] = val
+    return values
+
+
+def _update_git_metadata(existing: GitMetadata, meta: dict) -> None:
+    stored = {key: getattr(existing, key) for key in _GIT_METADATA_COLUMNS}
+    for key, val in _git_metadata_values(stored, meta).items():
         setattr(existing, key, val)
     existing.updated_at = _now_utc()
 
@@ -297,7 +334,20 @@ async def upsert_git_metadata_bulk(
     repository_id: str,
     metadata_list: list[dict],
 ) -> None:
-    """Bulk upsert git metadata rows in batches."""
+    """Bulk upsert git metadata rows in batches.
+
+    A row whose values did not move is not written, and keeps its ``updated_at``.
+    """
+    columns = [getattr(GitMetadata, name) for name in _GIT_METADATA_COLUMNS]
+    rows = await session.execute(
+        select(GitMetadata.file_path, *columns).where(GitMetadata.repository_id == repository_id)
+    )
+    stored = {row[0]: tuple(row[1:]) for row in rows}
+
+    def values(meta: dict) -> dict[str, Any]:
+        current = stored[meta.get("file_path", "")]
+        return _git_metadata_values(dict(zip(_GIT_METADATA_COLUMNS, current, strict=True)), meta)
+
     await _batch_upsert_keyed(
         session,
         GitMetadata,
@@ -308,6 +358,13 @@ async def upsert_git_metadata_bulk(
         update_fn=_update_git_metadata,
         insert_fn=_row_inserter(GitMetadata, repository_id),
         batch_size=_BATCH_SIZE,
+        gate=UpsertGate(
+            key_column=GitMetadata.file_path,
+            columns=_GIT_METADATA_COLUMNS,
+            item_values_fn=values,
+            prefetched=stored,
+            stamp={"updated_at": _now_utc()},
+        ),
     )
 
 
@@ -490,6 +547,7 @@ SET churn_percentile = {prank},
             "high_commits_90d": HOTSPOT_HIGH_COMMITS_90D,
             "min_temporal_score": HOTSPOT_MIN_TEMPORAL_SCORE,
         },
+        execution_options={"repository_id": repository_id},
     )
     await session.flush()
     return row_count
@@ -498,6 +556,17 @@ SET churn_percentile = {prank},
 # ---------------------------------------------------------------------------
 # GitCommit CRUD (per-commit rows + just-in-time change-risk)
 # ---------------------------------------------------------------------------
+
+
+def _commit_prefilter(model: Any, repository_id: str, rows: list[dict]) -> tuple[Any, ...]:
+    """The stored rows an upsert of *rows* can meet.
+
+    An update writes a few new commits into a table of tens of thousands, so
+    only their own rows are read while the list fits one statement.
+    """
+    scope = (model.repository_id == repository_id,)
+    shas = {row.get("sha", "") for row in rows}
+    return (*scope, model.sha.in_(shas)) if len(shas) <= _BATCH_SIZE else scope
 
 
 _update_git_commit = _row_updater("sha")
@@ -513,7 +582,7 @@ async def upsert_git_commits_bulk(
         session,
         GitCommit,
         commit_rows,
-        prefilter=(GitCommit.repository_id == repository_id,),
+        prefilter=_commit_prefilter(GitCommit, repository_id, commit_rows),
         item_key_fn=lambda row: row.get("sha", ""),
         row_key_fn=lambda row: row.sha,
         update_fn=_update_git_commit,
@@ -535,7 +604,7 @@ async def upsert_git_commit_files_bulk(
         session,
         GitCommitFile,
         rows,
-        prefilter=(GitCommitFile.repository_id == repository_id,),
+        prefilter=_commit_prefilter(GitCommitFile, repository_id, rows),
         item_key_fn=lambda row: (row.get("sha", ""), row.get("file_path", "")),
         row_key_fn=lambda row: (row.sha, row.file_path),
         update_fn=_update_git_commit_file,
@@ -1320,14 +1389,13 @@ async def prune_fix_events_for_missing_paths(
     stale = [path for path in result.scalars().all() if path not in tracked_paths]
     if not stale:
         return 0
-    deleted = await session.execute(
-        delete(FixEvent).where(
-            FixEvent.repository_id == repository_id,
-            FixEvent.file_path.in_(stale),
-        )
+    return await _batch_delete_in(
+        session,
+        FixEvent,
+        FixEvent.file_path,
+        stale,
+        prefilter=(FixEvent.repository_id == repository_id,),
     )
-    await session.flush()
-    return int(deleted.rowcount or 0)
 
 
 async def prune_fix_events_for_shas(
@@ -1336,14 +1404,13 @@ async def prune_fix_events_for_shas(
     """Drop the fix events of commits the fix rule no longer names a fix."""
     if not shas:
         return 0
-    deleted = await session.execute(
-        delete(FixEvent).where(
-            FixEvent.repository_id == repository_id,
-            FixEvent.fix_sha.in_(sorted(shas)),
-        )
+    return await _batch_delete_in(
+        session,
+        FixEvent,
+        FixEvent.fix_sha,
+        sorted(shas),
+        prefilter=(FixEvent.repository_id == repository_id,),
     )
-    await session.flush()
-    return int(deleted.rowcount or 0)
 
 
 async def get_fix_event_shas(session: AsyncSession, repository_id: str) -> set[str]:

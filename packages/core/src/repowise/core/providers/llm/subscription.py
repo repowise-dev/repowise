@@ -178,7 +178,7 @@ def subscription_minutes(
     return max(1, math.ceil(math.ceil(model_calls / parallel) * SECONDS_PER_CALL / 60))
 
 
-def detect_free_route(repo_path: str | Path | None) -> FreeRoute | None:
+def detect_free_route(repo_path: str | Path | None, *, cached: bool = False) -> FreeRoute | None:
     """The signed-in agent CLI billed to a plan quota, when no model is set up.
 
     ``None`` when a provider already resolves for *repo_path* (it has a model,
@@ -186,8 +186,13 @@ def detect_free_route(repo_path: str | Path | None) -> FreeRoute | None:
     plan. Probes in picker order and stops at the first plan-billed login, so
     the common machine runs one status command. ``minutes`` is left for the
     caller, which knows how many pages are unwritten.
+
+    *cached* reuses this process's first probe of the CLIs, for readers that
+    run on every request (the setup steps behind ``get_overview`` and the
+    Setup page). The provider check above it stays live, so setting a
+    provider clears the route at once; a sign-in made later shows after a
+    restart.
     """
-    from repowise.core.index_scope import FreeRoute
     from repowise.core.providers.llm.resolve import credentialed_providers, resolve_llm
 
     path = Path(repo_path) if repo_path else None
@@ -198,6 +203,23 @@ def detect_free_route(repo_path: str | Path | None) -> FreeRoute | None:
     ]
     if resolve_llm(path, autodetect=False).provider or keyed:
         return None
+    if not cached:
+        return _plan_billed_cli()
+    if _PROBED_ROUTE not in _route_cache:
+        _route_cache[_PROBED_ROUTE] = _plan_billed_cli()
+    return _route_cache[_PROBED_ROUTE]
+
+
+#: :func:`detect_free_route`'s ``cached`` probe, once per process. The sign-in
+#: belongs to the machine, not the repository, so one entry serves every path.
+_PROBED_ROUTE = "route"
+_route_cache: dict[str, FreeRoute | None] = {}
+
+
+def _plan_billed_cli() -> FreeRoute | None:
+    """The first agent CLI, in picker order, signed in on a paid plan."""
+    from repowise.core.index_scope import FreeRoute
+
     for name in AGENT_PROVIDERS:
         auth = agent_cli_auth(name)
         agent = identity_for_provider(name)
@@ -206,22 +228,44 @@ def detect_free_route(repo_path: str | Path | None) -> FreeRoute | None:
     return None
 
 
+def _keyed_providers(repo_path: str | Path | None) -> list[str]:
+    """Providers a key or local model is set for, in auto-detection order; no agent CLI."""
+    from repowise.core.providers.llm.resolve import credentialed_providers
+
+    return [
+        name
+        for name in credentialed_providers(Path(repo_path) if repo_path else None)
+        if name in PROVIDER_SPECS and not PROVIDER_SPECS[name].agent and name != "mock"
+    ]
+
+
 def keyed_model_source(repo_path: str | Path | None) -> tuple[str, str] | None:
     """``(provider id, source line)`` for the first provider a key or local model is set for.
 
     Agent CLIs are left out: their sign-in is :func:`detect_free_route`'s, and
     it costs a subprocess.
     """
-    from repowise.core.providers.llm.resolve import credentialed_providers
-
-    for name in credentialed_providers(Path(repo_path) if repo_path else None):
-        spec = PROVIDER_SPECS.get(name)
-        if spec is None or spec.agent or name == "mock":
-            continue
+    for name in _keyed_providers(repo_path):
+        spec = PROVIDER_SPECS[name]
         if spec.local:
             return name, f"Uses {spec.label.removesuffix(' (Local)')} on this machine"
         return name, f"Uses your {spec.label} key"
     return None
+
+
+def ready_model_providers(repo_path: str | Path | None, *, cached: bool = False) -> list[str]:
+    """Providers that could write here with nothing left to set up, by id.
+
+    The same sources the setup steps read (:func:`keyed_model_source`, then
+    :func:`detect_free_route`), so the Setup page's "ready on this machine"
+    and ``repowise next`` agree: an agent CLI counts only when it is signed in
+    on a paid plan, never for being keyless or merely installed.
+    """
+    keyed = _keyed_providers(repo_path)
+    if keyed:
+        return keyed
+    route = detect_free_route(repo_path, cached=cached)
+    return [route.provider] if route is not None else []
 
 
 def route_minutes(route: FreeRoute | None, model_calls: int) -> FreeRoute | None:

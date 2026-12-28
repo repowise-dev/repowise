@@ -128,8 +128,7 @@ class KGTourStepSummary:
 @dataclass(frozen=True)
 class EditorFileData:
     repo_name: str
-    indexed_at: str  # date only: "2026-03-28"
-    indexed_commit: str  # short SHA of HEAD at index time, e.g. "a1b2c3d"
+    indexed_at: str  # date only: "2026-03-28"; for the API, never rendered into the file
     architecture_summary: str  # lead sentence of the repo_overview page
     key_modules: list[KeyModule] = field(default_factory=list)
     entry_points: list[str] = field(default_factory=list)
@@ -141,6 +140,14 @@ class EditorFileData:
     decisions_in_force: bool = False
     #: Whether agents are asked to record decisions here (``decisions.mode: full``).
     record_decisions: bool = True
+    #: Whether the person declined the offer to seed decisions, which drops it.
+    seed_declined: bool = False
+    #: Whether stored runtime evidence ranks any function, which is what earns
+    #: the speed-work line pointing at the measured rows.
+    measured_evidence: bool = False
+    #: Whether a production error run is stored, which earns the line pointing
+    #: at ``get_context(include=["errors"])``.
+    error_evidence: bool = False
     build_commands: dict[str, str] = field(default_factory=dict)
     avg_confidence: float = 0.0
     code_health: CodeHealthBlock | None = None
@@ -235,13 +242,13 @@ class EditorFileData:
 
 @dataclass(frozen=True)
 class WorkspaceRepoSummary:
-    """Per-repo summary row within a workspace CLAUDE.md."""
+    """Per-repo summary row within a workspace CLAUDE.md. A count is None when no index gave it."""
 
     alias: str
     is_primary: bool
-    file_count: int
-    symbol_count: int
-    hotspot_count: int
+    file_count: int | None
+    symbol_count: int | None
+    hotspot_count: int | None
     entry_points: list[str] = field(default_factory=list)
 
 

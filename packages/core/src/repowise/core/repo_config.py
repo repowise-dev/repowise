@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -47,7 +48,9 @@ CONFIG_DEPENDENCY_KEYS: dict[str, frozenset[str]] = {
     # the server keeps the checkout current, not what the index holds.
     "state_only": frozenset(
         {
-            # Opt-in contract extraction keeps its own stamp in contracts.json;
+            # Where git keeps blame's commit graph: every row is the same either way.
+            "commit_graph",
+            # Contract extraction keeps its own stamp in contracts.json;
             # wiki.db does not depend on it.
             "contracts",
             "distill",
@@ -97,6 +100,30 @@ class RepoConfigError(ValueError):
 def get_repowise_dir(repo_path: Path | str) -> Path:
     """Return the repo-local ``.repowise`` directory."""
     return Path(repo_path) / ".repowise"
+
+
+def user_config_dir() -> Path:
+    """The user-level ``~/.repowise``: machine-wide config and caches (not created)."""
+    return Path.home() / ".repowise"
+
+
+def is_user_config_dir(path: Path | str) -> bool:
+    """Whether *path* is :func:`user_config_dir`, which is never a repository index."""
+    from repowise.core.git_head import same_path
+
+    return same_path(path, user_config_dir())
+
+
+def has_repo_index(repo_path: Path | str) -> bool:
+    """Whether *repo_path* holds its own ``.repowise/`` index directory.
+
+    The home folder's ``.repowise/`` is :func:`user_config_dir`, so a server
+    started in home, or a walk up that reaches it, finds no index there. A
+    repository rooted at home itself would share that directory, so it has
+    no index of its own.
+    """
+    index_dir = get_repowise_dir(repo_path)
+    return index_dir.is_dir() and not is_user_config_dir(index_dir)
 
 
 def load_repo_config(repo_path: Path | str) -> dict[str, Any]:
@@ -156,23 +183,29 @@ def save_repo_config(repo_path: Path | str, config: dict[str, Any]) -> None:
     for "no provider, no coverage settings, defaults everywhere".
     """
     import os
-    import tempfile
+    import stat
 
     import yaml  # type: ignore[import-untyped]
 
-    from repowise.core.fsutils import replace_with_retry
+    from repowise.core.fsutils import make_temp_file, replace_with_retry
 
     cfg_dir = get_repowise_dir(repo_path)
     cfg_dir.mkdir(parents=True, exist_ok=True)
     target = cfg_dir / CONFIG_FILENAME
     payload = yaml.dump(config, default_flow_style=False, sort_keys=False)
 
-    fd, tmp_name = tempfile.mkstemp(dir=str(cfg_dir), prefix=".config.", suffix=".tmp")
+    try:
+        keep_mode: int | None = stat.S_IMODE(target.stat().st_mode)
+    except OSError:
+        keep_mode = None
+    fd, tmp_name = make_temp_file(cfg_dir, prefix=".config.", suffix=".tmp", mode=0o666)
     try:
         # No explicit newline: the previous writer used the platform default,
         # and config_fingerprint hashes raw bytes, so pinning LF here would
         # move the fingerprint of every existing Windows config on first save.
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            if keep_mode is not None and os.name != "nt":
+                os.chmod(tmp_name, keep_mode)
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
@@ -293,22 +326,15 @@ def config_fingerprint(repo_path: Path | str) -> str:
     return h.hexdigest()
 
 
-def carry_config_fingerprints(repo_path: Path | str, before: tuple[str, dict[str, str]]) -> None:
-    """Move state.json's config fingerprints past a config.yaml write that changes nothing.
+def move_config_fingerprints(
+    state: dict[str, Any], repo_path: Path | str, before: tuple[str, dict[str, str]]
+) -> bool:
+    """Move *state*'s config fingerprints past a config.yaml write that changes nothing.
 
     *before* is ``(config_fingerprint, config_dependency_fingerprints)`` read
     ahead of the write. Only a fingerprint that still matched it moves, so a
-    real config change waiting for the next update is still seen.
+    real config change waiting for the next update is still seen. True when one moved.
     """
-    from repowise.core.fsutils import atomic_write_text
-
-    state_path = get_repowise_dir(repo_path) / "state.json"
-    try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
-    if not isinstance(state, dict):
-        return
     old_fp, old_deps = before
     changed = False
     if state.get("config_fingerprint") == old_fp:
@@ -320,7 +346,19 @@ def carry_config_fingerprints(repo_path: Path | str, before: tuple[str, dict[str
             if stored.get(bucket) == old_deps.get(bucket) and value != old_deps.get(bucket):
                 stored[bucket] = value
                 changed = True
-    if changed:
+    return changed
+
+
+def carry_config_fingerprints(repo_path: Path | str, before: tuple[str, dict[str, str]]) -> None:
+    """:func:`move_config_fingerprints` on the saved state.json."""
+    from repowise.core.fsutils import atomic_write_text
+
+    state_path = get_repowise_dir(repo_path) / "state.json"
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if isinstance(state, dict) and move_config_fingerprints(state, repo_path, before):
         atomic_write_text(state_path, json.dumps(state, indent=2))
 
 
@@ -375,6 +413,13 @@ def config_dependency_fingerprints(
             hashlib.sha256(rules_path.read_bytes()).hexdigest() if rules_path.exists() else None
         ),
     }
+    # They decide the code origin every file is judged by, and an edit to them
+    # touches none of the files they name. Added only when there are some, as above.
+    from repowise.core.code_origin import linguist_marks
+
+    marks = linguist_marks(repo_path)
+    if marks:
+        grouped["health"][".gitattributes"] = marks
 
     return {
         name: hashlib.sha256(
@@ -408,6 +453,23 @@ def changed_config_dependencies(previous: Any, current: dict[str, str]) -> set[s
     return {
         name for name in set(previous) | set(current) if previous.get(name) != current.get(name)
     }
+
+
+def health_scores_outdated(repo_path: Path | str, state: dict[str, Any]) -> bool:
+    """Whether the health bucket moved since the update that wrote *state*.
+
+    Linguist marks in ``.gitattributes`` move it without a config edit. A state
+    without the grouped hashes cannot tell, and a config that does not parse is
+    the update's to report.
+    """
+    stored = state.get("config_dependency_fingerprints")
+    if not isinstance(stored, dict):
+        return False
+    try:
+        current = config_dependency_fingerprints(repo_path)
+    except RepoConfigError:
+        return False
+    return stored.get("health") != current["health"]
 
 
 def _read_flat_scalar(text: str, key: str) -> str | None:
@@ -481,8 +543,10 @@ def save_repo_env_key(
     value: str | None,
     *,
     ensure_gitignored: bool = True,
-) -> None:
+) -> bool:
     """Set (``value``) or remove (``value=None``) ``env_var`` in ``.repowise/.env``.
+
+    Returns whether the file already had a line for ``env_var``.
 
     The reusable filesystem primitive behind both the CLI's key persistence and
     the server's ``set_api_key``, kept here (next to :func:`load_repo_env`) so
@@ -507,22 +571,18 @@ def save_repo_env_key(
     found = False
     if env_file.exists():
         for line in env_file.read_text(encoding="utf-8").splitlines():
-            stripped = line.strip()
-            # Match both `KEY=` and `export KEY=` forms for the target var.
-            bare = (
-                stripped[len("export ") :].lstrip() if stripped.startswith("export ") else stripped
-            )
-            if bare.startswith(f"{env_var}="):
-                found = True
-                if value is not None:
-                    existing_lines.append(f"{env_var}={value}")
-                # value is None: drop the line (removal).
-            else:
+            if not _sets_env_key(line, env_var):
                 existing_lines.append(line)
+                continue
+            # The first line takes the value and a repeat is dropped: the
+            # readers disagree on which of two lines wins. value is None drops it.
+            if value is not None and not found:
+                existing_lines.append(f"{env_var}={value}")
+            found = True
 
     if value is None:
         if not found:
-            return  # nothing to remove, don't create an empty file
+            return False  # nothing to remove, don't create an empty file
     elif not found:
         existing_lines.append(f"{env_var}={value}")
 
@@ -533,6 +593,20 @@ def save_repo_env_key(
         comment="repowise API keys (local)",
         ignore=ensure_gitignored and value is not None,
     )
+    return found
+
+
+def _sets_env_key(line: str, env_var: str) -> bool:
+    """Whether a ``.env`` *line* sets *env_var*, in the ``KEY=`` or ``export KEY=`` form.
+
+    The readers strip ``KEY = value``, and Windows folds names to upper case.
+    """
+    stripped = line.strip()
+    bare = stripped[len("export ") :].lstrip() if stripped.startswith("export ") else stripped
+    if "=" not in bare:
+        return False
+    key = bare.partition("=")[0].strip()
+    return key.upper() == env_var.upper() if os.name == "nt" else key == env_var
 
 
 def write_private_file(
@@ -603,6 +677,101 @@ def ensure_manifest_tracked(repo_path: Path | str) -> bool:
     ]
     atomic_write_text(gitignore, newline.join([*lines, *addition]) + newline, newline="")
     return True
+
+
+#: What a team writes under ``.repowise/`` and commits. The ignore file is not one:
+#: every clone with an index has its own, and a pull would not write over it.
+SHARED_FILES = (
+    "components.yaml",
+    CONFIG_FILENAME,
+    MANIFEST_BASENAME,
+    "health-rules.json",
+    "policies.yaml",
+    "security-dismissals.yaml",
+    "teams.yaml",
+)
+
+_INDEX_IGNORE = "\n".join(
+    [
+        "# Written by repowise: the index stays out of git, the files a team shares do not.",
+        "# Edit it as you like; repowise does not write over a changed file.",
+        "*",
+        *(f"!/{name}" for name in SHARED_FILES),
+        "!/styles/",
+        "!/styles/**",
+        "",
+    ]
+)
+
+#: Every line :func:`write_private_file` has put in a ``.repowise/.gitignore`` of its own.
+_PRIVATE_FILE_LINES = frozenset(
+    {
+        "# repowise API keys (local)",
+        "/.env",
+        "# repowise owner-digest key (local)",
+        "/events.key",
+    }
+)
+
+
+def create_repowise_dir(repo_path: Path | str) -> Path:
+    """Create ``.repowise/`` with the ignore file that keeps the index out of git.
+
+    A repository that already ignores the index gets no file: the exceptions in it
+    would win over the user's own rules. Best effort: an index in a folder that
+    refuses the file still works.
+    """
+    from repowise.core.fsutils import atomic_write_text
+
+    index_dir = get_repowise_dir(repo_path)
+    index_dir.mkdir(parents=True, exist_ok=True)
+    gitignore = index_dir / ".gitignore"
+    try:
+        if gitignore.exists():
+            lines = {line.strip() for line in gitignore.read_text(encoding="utf-8").splitlines()}
+            lines.discard("")
+            if not lines or not lines <= _PRIVATE_FILE_LINES:
+                return index_dir  # current, or the user's own
+        if not is_user_config_dir(index_dir) and not _index_ignored(index_dir.parent):
+            atomic_write_text(gitignore, _INDEX_IGNORE, newline="\n")
+    except (OSError, UnicodeDecodeError):
+        pass
+    return index_dir
+
+
+def remove_unused_repowise_dir(repo_path: Path | str) -> None:
+    """Remove a ``.repowise/`` that holds nothing but the ignore file written with it."""
+    index_dir = get_repowise_dir(repo_path)
+    gitignore = index_dir / ".gitignore"
+    with contextlib.suppress(OSError, UnicodeDecodeError):
+        if [entry.name for entry in index_dir.iterdir()] == [".gitignore"] and (
+            gitignore.read_text(encoding="utf-8") == _INDEX_IGNORE
+        ):
+            gitignore.unlink()
+        index_dir.rmdir()
+
+
+def _index_ignored(repo_path: Path | str) -> bool:
+    """Whether git already leaves the index out, by any rule.
+
+    Asked for a name of no kind, so a rule such as ``*.db``, which leaves only a
+    part of the index out, does not count.
+    """
+    import subprocess
+
+    try:
+        return (
+            subprocess.run(
+                ["git", "check-ignore", "-q", "--no-index", ".repowise/index"],
+                cwd=repo_path,
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=10,
+            ).returncode
+            == 0
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def _ensure_gitignored(repo_path: Path | str, name: str, comment: str) -> None:

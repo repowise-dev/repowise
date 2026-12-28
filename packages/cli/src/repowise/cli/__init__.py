@@ -1,12 +1,13 @@
 """repowise CLI package.
 
 Entry point: ``repowise`` command (defined in repowise.cli.main).
-Codebase intelligence for developers and AI — dependency graphs,
-git signals, dead code detection, architectural decisions, and
-AI-generated documentation.
+Gives you and your coding agent this repo's dependency graph, git
+history and recorded decisions, so your agent reads less and answers
+from evidence. Also dead code, code health and generated documentation.
 """
 
 from repowise.cli._stdio import _ensure_utf8_stdio
+from repowise.core.programs import look_outside_the_working_folder
 
 # Reconfigure stdout/stderr to UTF-8 with ``errors="replace"`` before any
 # Rich Console is constructed downstream. Without this, Windows shells
@@ -16,4 +17,8 @@ from repowise.cli._stdio import _ensure_utf8_stdio
 # is already UTF-8.
 _ensure_utf8_stdio()
 
-__version__ = "0.62.0"
+# Here, since every entry point (CLI, MCP server, web server, hooks) imports this
+# package before it starts any process.
+look_outside_the_working_folder()
+
+__version__ = "0.65.0"

@@ -565,6 +565,12 @@ def test_a_nested_data_manifest_stays_build_config(path) -> None:
     assert full_run_reason(path, project_dirs=_PROJECT) is not None
 
 
+@pytest.mark.parametrize("path", ["pytest.toml", ".pytest.toml", "libs/new/pytest.toml"])
+def test_a_pytest_toml_config_is_build_config(path) -> None:
+    # pytest 9 reads its test roots from these, as from pytest.ini.
+    assert full_run_reason(path, project_dirs=_PROJECT) == BUILD_CONFIG_REASON
+
+
 def test_a_setup_module_is_selected_by_the_tests_reaching_it() -> None:
     path = "src/pkg/core/evidence/setup.py"
     tiers = _tiers(inferred=[_inferred(path, "tests/test_setup.py", "import-graph")])
@@ -1336,6 +1342,53 @@ def test_perl_tests_are_collected_and_their_helpers_are_code() -> None:
     assert not is_runnable_test("t/lib/Helper.pm")
 
 
+@pytest.mark.parametrize("suffix", [".h", ".hh", ".hpp", ".hxx", ".cxx"])
+def test_c_and_cpp_headers_are_code(suffix: str) -> None:
+    assert is_code_file(f"include/shape/area{suffix}")
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "tests/shape_test_helpers.h",
+        "tests/area_test.hpp",
+        "tests/test_area.hxx",
+        "include/shape/test_macros.hh",
+    ],
+)
+def test_a_header_named_like_a_test_is_a_helper(header: str) -> None:
+    """A runner builds the source file including it, never the header."""
+    assert is_test_helper(header)
+    assert not is_runnable_test(header)
+    assert not is_runnable_test(header, is_test=True)
+
+
+def test_a_cxx_source_named_like_a_test_is_still_one() -> None:
+    assert is_runnable_test("tests/area_test.cxx")
+
+
+def test_a_changed_test_header_no_test_includes_runs_everything() -> None:
+    """Selecting the header itself would run no test at all."""
+    path = "include/shape/test_macros.hpp"
+    sel = _select([path], _tiers(inferred=[_inferred(path, path, "changed-test")]))
+    assert sel.run_all
+    assert sel.reasons[0].startswith(f"{path} is a test helper no test imports")
+
+
+def test_a_changed_test_header_selects_the_tests_that_include_it() -> None:
+    path = "tests/shape_test_helpers.h"
+    tiers = _tiers(
+        inferred=[
+            _inferred(path, path, "changed-test"),
+            _inferred(path, "tests/volume_test.cc", "call-graph"),
+        ]
+    )
+    tiers["helper_importers"] = {path: ["tests/volume_test.cc"]}
+    sel = _select([path], tiers, known_tests=["tests/area_test.cc", "tests/volume_test.cc"])
+    assert not sel.run_all, sel.reasons
+    assert sel.test_files == ("tests/volume_test.cc",)
+
+
 # -- changes inside function bodies ----------------------------------------------
 
 
@@ -1431,3 +1484,80 @@ def test_a_module_level_change_runs_the_tests_reading_its_names() -> None:
 def test_function_coverage_still_runs_the_tests_every_subset_runs() -> None:
     selection = _select(["src/a.py"], _function_tiers(), unplaced_tests=["tests/test_z.py"])
     assert set(selection.test_files) == {"tests/test_a.py", "tests/test_z.py"}
+
+
+def test_tcl_dot_test_files_are_collected_and_their_helpers_are_code() -> None:
+    assert is_runnable_test("tests/parser.test", is_test=True)
+    assert is_runnable_test("generic/parser.test", is_test=True)
+    assert not is_runnable_test("tests/parser.test")
+    assert not is_runnable_test("lib/api.test")
+    assert not is_runnable_test("data/input.test")
+    assert not is_runnable_test("data/input.test", is_test=False)
+    assert is_code_file("tests/helpers.tcl") and is_test_helper("tests/helpers.tcl")
+    assert not is_runnable_test("tests/all.tcl")
+    assert not is_runnable_test("tests/helpers.tcl")
+
+
+def test_indexed_tcl_test_outside_test_tree_is_selected() -> None:
+    test = "generic/parser.test"
+    tiers = _tiers(inferred=[_inferred("lib/parser.tcl", test, "import-graph")])
+    sel = _select(["lib/parser.tcl"], tiers, known_tests=[test])
+    assert not sel.run_all
+    assert sel.test_files == (test,)
+
+
+@pytest.mark.parametrize("test", ["generic/parser.test", "tests/parser.test"])
+def test_changed_indexed_tcl_test_selects_itself(test: str) -> None:
+    tiers = _tiers(inferred=[_inferred(test, test, "changed-test")])
+    sel = _select([test], tiers, known_tests=[test])
+    assert not sel.run_all
+    assert sel.test_files == (test,)
+
+
+def test_checkout_tcl_tests_are_detected_from_contents() -> None:
+    from types import SimpleNamespace
+
+    from repowise.core.analysis.test_collection import (
+        Checkout,
+        empty_result,
+        select,
+    )
+
+    texts = {
+        "generic/parser.test": "package require tcltest\n",
+        "tests/test_py.py": "def test_ok(): pass\n",
+        "tests/input.test": "plain data\n",
+        "tests/missing.test": None,
+    }
+    checkout = Checkout(
+        tracked=list(texts),
+        pytest_texts=[],
+        roots=read_pytest_roots(()),
+        read=texts.get,
+        exists=lambda path: path in texts,
+    )
+    tests, unreadable = checkout.tests
+    assert tests == ["generic/parser.test", "tests/test_py.py"]
+    assert unreadable == ["tests/missing.test"]
+
+    change = SimpleNamespace(files={"lib/a.tcl": None}, deleted=set(), label="HEAD")
+    plan = SimpleNamespace(namers={}, scopes={}, project_dirs=set())
+    sel = select(change, empty_result(1), _NONE, checkout, plan)
+    assert sel.run_all
+    assert any("Cannot read tests/missing.test" in r for r in sel.reasons)
+
+
+def test_conftest_import_check_recognizes_indexed_tcl_tests() -> None:
+    from repowise.core.analysis.conftest_routes import _add_import_check, _Scope
+
+    scope = _Scope([], {}, ["tests/a.test", "tests/b.test"], True)
+    chosen: dict[str, str] = {}
+    assert _add_import_check("tests/conftest.py", chosen, scope) == "tests/a.test"
+    assert _add_import_check("tests/conftest.py", chosen, scope) is None
+    assert chosen == {"tests/a.test": "conftest-import-check"}
+
+
+@pytest.mark.parametrize("path", ["src/Button.stories.tsx", "packages/ui/.storybook/preview.ts"])
+def test_storybook_material_does_not_force_a_full_run(path: str) -> None:
+    assert full_run_reason(path) is None
+    assert full_run_reason(path, extra=[path]) == "it matches tests.full_run_on"

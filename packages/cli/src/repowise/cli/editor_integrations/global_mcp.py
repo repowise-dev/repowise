@@ -12,13 +12,11 @@ from __future__ import annotations
 
 import json
 import logging
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import click
-
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.editor_integrations import claude_config
 
 logger = logging.getLogger(__name__)
@@ -181,11 +179,10 @@ def _print_command_move(console_obj: Any, target: GlobalMcpTarget) -> None:
 
 
 def _ask_to_write(console_obj: Any) -> bool:
-    """Prompt, default yes. Ctrl-C or EOF declines, like init's other offers."""
-    try:
-        agreed = click.confirm("  Write it?", default=True)
-    except (click.Abort, EOFError):
-        agreed = False
+    """Prompt, default yes. Ctrl-C declines; end of input takes the default."""
+    from repowise.cli.ui.plan_screen.keys import confirm_or_default
+
+    agreed = confirm_or_default("  Write it?", default=True) is True
     if not agreed:
         console_obj.print(
             "  [dim]Global Claude config left as is. Project files still connect "
@@ -199,7 +196,7 @@ def _write_consent(console_obj: Any, target: GlobalMcpTarget, *, yes: bool) -> b
     """Print what changes; ask only when someone can answer."""
     for line in target.summary_lines():
         console_obj.print(f"  {line}")
-    if yes or not sys.stdin.isatty():
+    if yes:
         return True
     return _ask_to_write(console_obj)
 
@@ -215,14 +212,25 @@ def confirm_global_mcp(
 
     An entry serving another repo is never moved, so it only gets a line
     saying so. Asks (default yes) only when an entry would be added or moved
-    off a missing path and someone can answer. ``--yes`` and a non-terminal
-    stdin keep registering, the documented scripted path, and print what
-    changes. A decline leaves every user-level file alone; project files are
-    written either way.
+    off a missing path. ``--yes`` registers without asking and prints what
+    changes. With no terminal and no ``--yes`` (an agent or CI running init)
+    nothing user-level is written: those files serve every repo and session on
+    the machine, and a run from a scratch checkout would pin them to its
+    throwaway install. A decline leaves every user-level file alone; project
+    files are written either way.
     """
     from repowise.cli.editor_setup import is_editor_setup_disabled
 
     if is_editor_setup_disabled(no_editor_setup):
+        return False
+    # Not ``isatty()``: on Windows it is true for ``< NUL``, how agents start a
+    # command, and the question would take its default with nobody there.
+    if not yes and not stdin_is_console():
+        console_obj.print(
+            "  [dim]No terminal to ask, so the user-level Claude config (MCP entry "
+            "and hooks) is left as is. Re-run init with --yes, or run "
+            f"'{REGISTER_LATER_COMMAND}', to write it.[/dim]"
+        )
         return False
     target = _probe(repo_path)
     if target is None:

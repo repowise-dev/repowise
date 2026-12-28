@@ -16,6 +16,7 @@ import subprocess
 
 import pytest
 
+from repowise.core.ingestion.git_commit_index import load_commit_index
 from repowise.core.ingestion.git_indexer.records import (
     _CHURN_REANCHOR_STRIDE as _STRIDE,
 )
@@ -405,3 +406,59 @@ def test_a_utc_commit_captures_an_offset(tmp_path) -> None:
 
     offsets = GitIndexer(tmp_path).capture_commit_offsets([sha])
     assert offsets == {sha: 0}
+
+
+# ---------------------------------------------------------------------------
+# From the records the commit walks kept
+# ---------------------------------------------------------------------------
+
+
+def _long_history(path):
+    """Renames, a binary file, a merge, and a message that ends like a numstat row."""
+    repo = _init(path)
+    repo.git.config("core.autocrlf", "false")
+
+    def commit(name: str, content: bytes, message: str = "step") -> None:
+        (path / name).write_bytes(content)
+        repo.git.add("-A")
+        repo.git.commit("-q", "-m", message)
+
+    commit("a.py", b"".join(b"x = %d\n" % i for i in range(20)))
+    (path / "a.py").rename(path / "b.py")
+    commit("c.py", b"", "move\n\n7\t9\tnot a row")
+    commit("logo.bin", b"\0\1\2")
+    repo.git.checkout("-q", "-b", "side")
+    commit("side.py", b"s = 1\n")
+    repo.git.checkout("-q", "-")
+    commit("main.py", b"m = 1\nm = 2\n")
+    repo.git.merge("-q", "--no-ff", "side", "-m", "merge side")
+    commit("b.py", b"x = 0\n")
+    repo.git.commit("-q", "--allow-empty", "-m", "notes\n\n7\t9\tnot a row")
+    repo.git.commit("-q", "--allow-empty", "-m", "notes\n\n\u0667\t\u0669\tother digits")
+    return repo
+
+
+@pytest.mark.parametrize("window", [1, 3, 500])
+def test_churn_from_the_kept_records_is_the_walks(tmp_path, window: int) -> None:
+    repo = _long_history(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    load_commit_index(repo, window, {"b.py"}, cache_dir=cache_dir)
+
+    revs: list[str] = []
+    kept = capture_repo_totals(_SpyRepo(repo, revs), cache_dir=cache_dir)
+    assert kept == _fresh(repo)
+    assert _churn(kept) == (23, 19)
+    # All that is walked with every record at hand: the two commits whose message holds such a line.
+    assert (revs == ["-1", "-1"]) == (window == 500)
+
+
+def test_renames_read_another_way_are_walked(tmp_path) -> None:
+    repo = _long_history(tmp_path)
+    repo.git.config("diff.renames", "false")
+    cache_dir = tmp_path / ".repowise"
+    cache_dir.mkdir()
+    load_commit_index(repo, 500, {"b.py"}, cache_dir=cache_dir)
+    totals = capture_repo_totals(repo, cache_dir=cache_dir)
+    assert totals == _fresh(repo)
+    assert _churn(totals) == (43, 39)

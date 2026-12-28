@@ -24,6 +24,7 @@ import { getMcpToolSurface } from "@/lib/api/mcp-tools";
 import type { SetupResponse } from "@/lib/api/setup";
 import { useRepo } from "@/lib/hooks/use-repo";
 import { useSetupData, useSetupView } from "@/components/setup/use-setup";
+import { allRows } from "@/components/setup/setup-rows";
 import { useSetupText } from "@/components/setup/setup-row";
 import { setupHref } from "@/components/settings/settings-groups";
 import type { SetupRow } from "@/components/setup/setup-rows";
@@ -37,6 +38,8 @@ import {
   rememberDismissed,
   type SavingsNudgeId,
 } from "./savings-nudge";
+import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 /** Where the accounting and the benchmark are written down. */
 const METHODOLOGY_HREF =
@@ -95,7 +98,7 @@ export default function CostsPage() {
   );
   const { repo } = useRepo(id);
   const view = useSetupView(id, repo?.name ?? id, setup);
-  const nudge = useSavingsNudge(id, setup, savings.data?.unique_events ?? 0, view?.optional ?? []);
+  const nudge = useSavingsNudge(id, setup, savings.data?.unique_events ?? 0, view ? allRows(view) : []);
 
   const usage = {
     summary: summary.data,
@@ -107,10 +110,11 @@ export default function CostsPage() {
         <SpendFallback failed={Boolean(summary.error)} retry={summary.mutate} />
       ) : undefined,
   };
-  const agentRow = view?.essentials.find((row) => row.id === "agent");
+  const agentRow = view ? allRows(view).find((row) => row.id === "agent") : undefined;
 
   return (
     <PageShell
+      icon={<VIEW_ICONS.usage />}
       title={t("title")}
       description={t("description")}
       actions={
@@ -152,7 +156,7 @@ export default function CostsPage() {
           emptyActions={
             <>
               {agentRow && <AiPromptButton label={AGENT_PROMPT_LABEL} onClick={() => nudge.open(agentRow)} />}
-              <Link href={setupHref(id)} className="text-xs text-[var(--color-accent-primary)] hover:underline">
+              <Link href={setupHref(id)} className={`text-xs ${ACTION_LINK}`}>
                 {t("openSetup")}
               </Link>
             </>
@@ -235,7 +239,7 @@ function SavingsSkeleton() {
   const t = useTranslations("views.costs");
   return (
     <SkeletonRegion label={t("loadingSavings")} className="flex flex-col gap-8">
-      <Skeleton className="h-[220px] w-full rounded-2xl" />
+      <Skeleton className="h-[220px] w-full" />
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
         {[0, 1, 2].map((i) => (
           <div key={i} className="flex flex-col gap-2">

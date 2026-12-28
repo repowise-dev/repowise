@@ -261,7 +261,9 @@ def _flow_edges(graph: nx.DiGraph, idx: _Index, ctx: ResolverContext) -> int:
         if parsed.file_info.language != _FLOW:
             continue
         raw = source_map.get(path)
-        refs = read_flow(raw if raw is not None else source_text(path, parsed, {}).encode())
+        refs = read_flow(
+            raw if raw is not None else source_text(path, parsed, {}).encode(), path
+        )
         flow_sym = idx.symbol_of(path)
         if refs is not None and flow_sym is not None:
             count += _one_flow_edges(graph, idx, path, flow_sym, refs)

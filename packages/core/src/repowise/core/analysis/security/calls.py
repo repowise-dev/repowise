@@ -10,7 +10,7 @@ from repowise.core.pyparse import parse_python
 
 from .credentials import _snippet
 from .masking import source_lines
-from .paths import _is_native_source
+from .paths import _is_compiled_source, _is_jvm_source
 from .patterns import _CALL_PATTERNS
 
 # ``exec`` is not a global in JavaScript; the name belongs to
@@ -44,8 +44,16 @@ _CP_REQUIRE_CALL = re.compile(
 _EXEC_EXPORT = re.compile(r"exec(?:Sync)?")
 
 
-def _child_process_exec_calls(source: str, masked: str) -> list[int]:
-    """Offsets of ``child_process`` exec-family calls, found through the file's own bindings.
+# One literal, whole. ``"a" + b`` is not one, nor is a text the shell fills in
+# itself (``$USER``, a backtick or ``$(...)`` command).
+_CONSTANT_COMMAND = re.compile(
+    r"""(?:\s|/\*(?:[^*]|\*(?!/))*\*/)*(?:'(?:[^'\\\n$`]|\\.)*'|"(?:[^"\\\n$`]|\\.)*"|`(?:[^`\\$]|\\.)*`)\s*[,)]""",
+    re.S,
+)
+
+
+def _child_process_exec_calls(source: str, masked: str) -> list[tuple[int, int]]:
+    """Where each ``child_process`` exec-family call starts and its arguments open, found through the file's own bindings.
 
     Imports are read from raw source because the module name is a string
     literal, which masking blanks; calls are read from masked source, so a
@@ -59,15 +67,15 @@ def _child_process_exec_calls(source: str, masked: str) -> list[int]:
             parts = re.split(r"\s+as\s+|\s*:\s*", item.strip().removeprefix("type "))
             if parts[0] and _EXEC_EXPORT.fullmatch(parts[0]):
                 functions.add(parts[-1].strip())
-    offsets = [m.start() for m in _CP_REQUIRE_CALL.finditer(source) if not masked[m.start()].isspace()]
+    spans = [m.span() for m in _CP_REQUIRE_CALL.finditer(source) if not masked[m.start()].isspace()]
     names = [re.escape(n) for n in namespaces]
     if names:
         receiver = rf"(?<![\w$.])(?:{'|'.join(names)})\s*\.\s*exec(?:Sync)?\s*\("
-        offsets += [m.start() for m in re.finditer(receiver, masked)]
+        spans += [m.span() for m in re.finditer(receiver, masked)]
     if functions:
         bare = rf"(?<![\w$.])(?:{'|'.join(map(re.escape, functions))})\s*\("
-        offsets += [m.start() for m in re.finditer(bare, masked)]
-    return sorted(offsets)
+        spans += [m.span() for m in re.finditer(bare, masked)]
+    return sorted(spans)
 
 
 # ``verify=False`` turns TLS off only when an HTTP client receives it, so the
@@ -269,6 +277,8 @@ _STATEMENT_START = re.compile(r"[;{}]|(?<!:):(?!:)|^[ \t]*#.*$", re.M)
 # Only names, ``::``, template brackets and pointer or reference marks: the
 # return type and qualifiers of a declaration (``static std::vector<T> *``).
 _DECLARATOR_PREFIX = re.compile(r"[A-Za-z_][\w:<>,*&\s]*")
+# ``@Override``, ``@objc``, ``@Cacheable(...)`` before a declaration.
+_ANNOTATION = re.compile(r"@[A-Za-z_][\w.]*(?:\s*\([^()]*\))?")
 _QUALIFIER_TAIL = re.compile(r"(?:[A-Za-z_]\w*\s*::\s*)+$")
 _GO_RECEIVER = re.compile(r"\bfunc\s*\([^()]*\)\s*$")
 _LOOKBEHIND = 200  # a return type or receiver sits well within this
@@ -289,7 +299,7 @@ def _is_native_declaration(before: str) -> bool:
     if _GO_RECEIVER.search(head):
         return True
     # A ``Class::`` right before the name qualifies it; what precedes that decides.
-    head = _QUALIFIER_TAIL.sub("", head.rstrip()).strip()
+    head = _QUALIFIER_TAIL.sub("", _ANNOTATION.sub("", head).rstrip()).strip()
     if not _DECLARATOR_PREFIX.fullmatch(head) or head.count(">") > head.count("<"):
         return False
     return _EXPRESSION_KEYWORDS.isdisjoint(re.findall(r"\w+", head))
@@ -317,6 +327,31 @@ def _is_php_method_call(masked_source: str, match: re.Match[str]) -> bool:
     return dashes % 2 == 1
 
 
+# A JVM file that can reach an engine whose ``eval`` runs source text: JSR-223
+# (``javax.script``), GraalVM's polyglot ``Context``, BeanShell and Jython.
+_JVM_SCRIPT_ENGINE = re.compile(
+    r"\bjavax\.script\b|\bScriptEngine\b|\borg\.graalvm\.polyglot\b|\bbsh\.|\borg\.python\.util\b"
+)
+
+# A wrapper's own ``eval``, told by its receiver (``script.eval(bindings)``,
+# ``GroovyUtil.eval(code)``).
+_JVM_SCRIPT_RECEIVER = re.compile(
+    r"(?i:script|engine|groovy|interpreter)\w{0,20}\s*(?:\(\s*\)\s*)?\.\s*\Z"
+)
+
+# ``fun eval(`` and ``def eval(``: no ``;`` ends the import or statement above.
+_JVM_FUNCTION = re.compile(r"\b(?:fun|def)\b[^\n=(]*\Z")
+
+
+def _runs_jvm_script(before: str, masked_source: str) -> bool:
+    """Whether the JVM ``eval`` after *before* is a script engine's, not another type's own."""
+    has_engine = _JVM_SCRIPT_ENGINE.search(masked_source) is not None
+    if before.rstrip().endswith("."):
+        return has_engine or _JVM_SCRIPT_RECEIVER.search(before) is not None
+    is_declaration = _JVM_FUNCTION.search(before) or _is_native_declaration(before)
+    return has_engine and not is_declaration
+
+
 def _is_lexical_method_or_declaration(
     file_path: str, kind: str, masked_source: str, match: re.Match[str]
 ) -> bool:
@@ -328,11 +363,13 @@ def _is_lexical_method_or_declaration(
         return False
     if lowered.endswith(".php"):
         return _is_php_method_call(masked_source, match)
-    if not _is_native_source(file_path):
+    if not _is_compiled_source(file_path):
         return False
     # A compiled language has no eval of its own: a member call is an
     # expression library's (``coeff.eval(t)``), a declaration is no call.
     before = masked_source[: masked_source.rfind("eval", match.start(), match.end())]
+    if _is_jvm_source(file_path):
+        return not _runs_jvm_script(before, masked_source)
     return before.rstrip().endswith((".", "->")) or _is_native_declaration(before)
 
 
@@ -395,7 +432,8 @@ def _call_findings(file_path: str, source: str, masked: Callable[[], str]) -> li
                 add(kind, severity, match.start())
 
     if not is_python:
-        for offset in _child_process_exec_calls(source, masked_source):
-            add("exec_call", "high", offset)
+        for offset, arguments in _child_process_exec_calls(source, masked_source):
+            is_constant = _CONSTANT_COMMAND.match(source, arguments) is not None
+            add("exec_call", "low" if is_constant else "high", offset)
 
     return findings

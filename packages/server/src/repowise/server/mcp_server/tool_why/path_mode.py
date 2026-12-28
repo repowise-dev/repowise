@@ -4,19 +4,26 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from sqlalchemy import select
 
-from repowise.core.analysis.decisions.lifecycle import is_governing
+from repowise.core.analysis.decisions.lifecycle import (
+    CLOSED_REVIEW_STATES,
+    is_governing,
+    is_retired,
+)
 from repowise.core.analysis.decisions.scope import binds_to_paths
 from repowise.core.analysis.next_call import render_call
 from repowise.core.persistence.crud.authority import decision_currencies, pinned_decision_ids
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.crud.decision_staleness import latest_grant_times
+from repowise.core.persistence.crud.host_authority import current_authority
 from repowise.core.persistence.database import get_session
-from repowise.core.persistence.models import DecisionRecord
+from repowise.core.persistence.models import DecisionCandidateMeta, DecisionRecord
 from repowise.core.precedent.currency import describe_decision_currency
 from repowise.server.mcp_server._budget import OmissionCollector
 from repowise.server.mcp_server._code_rationale import mine_rationale as _mine_rationale
@@ -64,6 +71,7 @@ from repowise.server.mcp_server.tool_why.projection import (
     _governing_decision_entry,
     _path_decision_sort_key,
     bounded,
+    successor,
     trim_background,
 )
 from repowise.server.mcp_server.tool_why.ranking import _collapse_restatements
@@ -94,6 +102,7 @@ async def _why_path(
         res = await session.execute(
             select(DecisionRecord).where(
                 DecisionRecord.repository_id == repository.id,
+                await servable_rows(session),
             )
         )
         all_decisions = res.scalars().all()
@@ -112,6 +121,8 @@ async def _why_path(
         # A record with no acceptance row is a candidate whatever its status.
         # Over every record, since alignment reads records this path did not match.
         currencies = await decision_currencies(session, repository.id, all_decisions)
+        closed = await _closed_candidates(session, matched, currencies)
+        matched = [d for d in matched if d.id not in closed]
 
         # Rank before capping, so the survivors are the ones that govern.
         matched.sort(key=_path_decision_sort_key)
@@ -143,7 +154,9 @@ async def _why_path(
         await annotate_response_evidence_async(
             result_data, ctx.alias, all_decisions, repo_root=ctx.path
         )
-        return _finish_path(result_data, ctx.path, episodes, collector, history=history)
+        return _finish_path(
+            result_data, ctx.path, episodes, collector, history=history, repo=repo
+        )
 
 
 @dataclass(frozen=True)
@@ -214,6 +227,7 @@ def _finish_path(
     collector: OmissionCollector,
     *,
     history: bool,
+    repo: str | None,
 ) -> dict:
     """Cap the lanes, trim a default answer to its constraints, then fit the budget."""
     _cap_supporting_lanes(result_data, collector, label=result_data["path"])
@@ -223,7 +237,7 @@ def _finish_path(
     else:
         _cap_path_decision_lanes(result_data, collector, side_cap=_MAX_BACKGROUND)
         _drop_history_fields(result_data)
-        result_data["more"] = _history_pointer([result_data["path"]])
+        result_data["more"] = _history_pointer([result_data["path"]], repo)
     return _fit_path_response(result_data, repo_root, collector=collector)
 
 
@@ -256,6 +270,11 @@ async def _path_not_found(
             "path": path,
             "error": f"Path not found: '{path}' is neither in the checkout "
             "nor in the indexed git history.",
+            "remedy": "Pass a repo-relative path. "
+            + _follow_up(
+                "search_codebase", {"query": PurePosixPath(path).name, "mode": "path"}, repo
+            )
+            + " finds it.",
         },
     )
     if hint.get("removed_by_commit"):
@@ -324,8 +343,17 @@ def _drop_history_fields(result_data: dict[str, Any]) -> None:
             row["decision"] = bounded(row["decision"])
 
 
-def _history_pointer(paths: list[str]) -> str:
-    call = render_call("get_why", {"targets": paths, "include": ["history"]})
+def _follow_up(tool: str, arguments: dict[str, Any], repo: str | None) -> str:
+    """The next call to make, about the repository this one asked when it named one.
+
+    A file's history is read from one repository, never from ``all``.
+    """
+    named = {"repo": repo} if repo and repo != "all" else {}
+    return render_call(tool, {**arguments, **named})
+
+
+def _history_pointer(paths: list[str], repo: str | None) -> str:
+    call = _follow_up("get_why", {"targets": paths, "include": ["history"]}, repo)
     return f"Origin story, commits, episodes and contributors: {call}"
 
 
@@ -363,6 +391,30 @@ def _origin_for(
     if git_meta is not None:
         return _build_origin_story(path, git_meta, governing)
     return _build_directory_origin(path.rstrip("/"), rows_under, governing)
+
+
+async def _closed_candidates(session: Any, records: list, decided: Collection[str]) -> set[str]:
+    """Ids of the never-accepted *records* whose review is over.
+
+    Retired (dismissed, deprecated, superseded) or reviewed as dismissed,
+    merged or needing a split: what the open review queue (``list_candidates``)
+    leaves out, so a path never serves a closed candidate as an open one.
+    *decided* holds the ids that ever had an acceptance; those keep their own
+    lanes. Under a host's decision log the stored review rows are not the
+    host's, so only the status, which the log projects, is read.
+    """
+    undecided = [d for d in records if d.id not in decided]
+    closed = {d.id for d in undecided if is_retired(d.status)}
+    pending = [d.id for d in undecided if d.id not in closed]
+    if pending and current_authority() is None:
+        res = await session.execute(
+            select(DecisionCandidateMeta.decision_id).where(
+                DecisionCandidateMeta.decision_id.in_(pending),
+                DecisionCandidateMeta.review_state.in_(CLOSED_REVIEW_STATES),
+            )
+        )
+        closed.update(res.scalars().all())
+    return closed
 
 
 def _records_naming_path(all_decisions: list, path: str) -> list:
@@ -433,7 +485,9 @@ async def _stamp_still_true(
     """Ask git whether the top governing record still holds, and say so on it."""
     # Only the top record: the git query is affordable once per call, and the
     # first-ranked record is the one a reader acts on. Candidates never get it.
-    if not governing:
+    # A rule whose code is missing or changed says so in ``rule_changed``; a
+    # line on how little its files moved would read as the opposite.
+    if not governing or "rule_changed" in governing[0]:
         return
     top = next(d for d in matched if d.id == governing[0]["id"])
     # Counted from the latest review, as the stored staleness score is.
@@ -503,7 +557,7 @@ async def _build_target_context(
     all_decisions: list,
     target_git: dict[str, Any],
     targets: list[str],
-    accepted: set[str] | None = None,
+    authority: dict[str, str] | None = None,
     *,
     history: bool = True,
 ) -> dict[str, Any]:
@@ -522,15 +576,20 @@ async def _build_target_context(
 
         root = served_root(repository, ctx.path)
         exclude_spec = _get_exclude_spec(ctx.path)
+        authority = authority or {}
+        named = {t: _records_governing_target(all_decisions, t) for t in targets}
+        closed = await _closed_candidates(
+            session2, [d for rows in named.values() for d in rows], authority
+        )
         target_context: dict[str, Any] = {}
         for t in targets:
             target_context[t] = await _target_card(
                 t,
-                all_decisions,
+                [d for d in named[t] if d.id not in closed],
                 target_git.get(t),
                 all_git_meta_list,
                 root,
-                accepted or set(),
+                authority,
                 _rows_under(t, all_git_meta_list, exclude_spec),
                 history=history,
             )
@@ -551,25 +610,26 @@ def _records_governing_target(all_decisions: list, target: str) -> list:
 
 async def _target_card(
     t: str,
-    all_decisions: list,
+    records: list,
     git_m: Any | None,
     all_git_meta_list: list,
     repo_root: str | None,
-    accepted_ids: set[str],
+    authority: dict[str, str],
     rows_under: list,
     *,
     history: bool = True,
 ) -> dict[str, Any]:
-    """One target's card: its rules, its candidates, its origin, and archaeology."""
+    """One target's card from the *records* naming it, best-first: rules, the rest, origin, archaeology."""
     rows = [
         {
             "id": d.id,
             "title": d.title,
             "status": d.status,
             "source": d.source,
-            "authority": _authority_of(d.id, accepted_ids),
+            "authority": _authority_of(d.id, authority),
+            **successor(d),
         }
-        for d in _records_governing_target(all_decisions, t)
+        for d in records
     ]
     t_governing = [r for r in rows if r["authority"] == "accepted"]
     t_candidates = [r for r in rows if r["authority"] != "accepted"]
@@ -613,7 +673,7 @@ async def _why_targets(targets: list[str], repo: str | None, *, history: bool = 
     if len(targets) == 1:
         return await _why_path(targets[0], repo, history=history)
 
-    ctx, repository, all_decisions, target_git, accepted = await _load_corpus(
+    ctx, repository, all_decisions, target_git, authority = await _load_corpus(
         repo, targets
     )
     collector = OmissionCollector("get_why", repo_root=ctx.path)
@@ -621,10 +681,10 @@ async def _why_targets(targets: list[str], repo: str | None, *, history: bool = 
         "mode": "path",
         "paths": targets,
         "target_context": await _build_target_context(
-            ctx, repository, all_decisions, target_git, targets, accepted, history=history
+            ctx, repository, all_decisions, target_git, targets, authority, history=history
         ),
         "_meta": _build_meta(repository=repository, targets=targets),
-        **({} if history else {"more": _history_pointer(targets)}),
+        **({} if history else {"more": _history_pointer(targets, repo)}),
     }
     await _hydrate_response_decision_evidence(ctx, result_data, all_decisions)
     result_data = await annotate_response_evidence_async(

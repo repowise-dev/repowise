@@ -563,6 +563,7 @@ def _find_roots(cwd: Path) -> tuple[Path, Path] | None:
     cache lives only as long as the hook process, so it cannot go stale.
     """
     from repowise.cli._helpers.paths import borrowed_index_base
+    from repowise.core.repo_config import has_repo_index
 
     current = Path(cwd).resolve()
     try:
@@ -571,7 +572,7 @@ def _find_roots(cwd: Path) -> tuple[Path, Path] | None:
         skip = set()
     for _ in range(20):
         if current not in skip:
-            if (current / ".repowise").is_dir():
+            if has_repo_index(current):
                 return current, current
             base = borrowed_index_base(current)
             if base is not None:

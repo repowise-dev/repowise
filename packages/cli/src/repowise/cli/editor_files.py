@@ -70,3 +70,11 @@ async def write_agents_md(repo_path: Path) -> Path | None:
     if data is None:
         return None
     return AgentsMdGenerator().write(repo_path, data)
+
+
+def file_bytes(path: Path) -> bytes | None:
+    """*path*'s bytes, or ``None`` when it cannot be read: what a writer compares to say "updated"."""
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None

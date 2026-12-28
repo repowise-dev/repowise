@@ -117,6 +117,8 @@ class Completion(NamedTuple):
     #: None for a workspace, whose panel has no findings block.
     stood_out: StoodOut | None
     first_prompt: str
+    #: The step the panel led with (``actions.setup.step_fields``); None for a workspace.
+    onboarding: dict[str, Any] | None = None
 
 
 def show_completion(
@@ -132,6 +134,7 @@ def show_completion(
     verbose: bool = False,
     owl: str = mascot.DONE,
     first_look: FirstLook | None = None,
+    kept_docs: bool = False,
 ) -> Completion:
     """Render the one finish panel and return what it showed; generation checks only under ``-v``.
 
@@ -141,17 +144,21 @@ def show_completion(
     snapshot and *files_written* what editor setup put in the working tree,
     so the panel reports what setup actually did. Its ``first_index`` also
     keeps the ``init_success`` hint off a first index. *first_look* is the
-    first-look report this run wrote.
+    first-look report this run wrote. *kept_docs* is a run that left the pages
+    a model already wrote alone.
     """
     from repowise.core.agent_prompts import first_prompt
     from repowise.core.index_scope import resolve_index_scope
 
     repo_path = Path(repo_path)
-    scope = resolve_index_scope(load_state(repo_path), load_config(repo_path))
+    state = load_state(repo_path)
+    scope = resolve_index_scope(state, load_config(repo_path))
     # A most-committed file is only worth naming when git analysis calls it a hotspot.
     hotspot = _top_hotspot(result) if _hotspots(result) else None
     stood_out = _stood_out(result, repo_path, hotspot)
     documentation, spend = _template_pages(result) if effective_index_only else _model_pages(result)
+    if kept_docs:
+        documentation = f"{pages(state.get('total_pages') or 0)} kept as written"
     facts = FinishFacts(
         scope=scope,
         files=result.file_count,
@@ -165,7 +172,9 @@ def show_completion(
         stood_out=stood_out,
         pr_bot_url=pr_bot_link_once(),
         first_look=first_look,
+        next_step=_next_step(repo_path),
     )
+    # The commands --progress json lists for an agent; the panel shows only facts.next_step.
     steps = build_contextual_next_steps(
         fast_mode=(run_mode == "fast"), setup=setup, unsynced_sources=_unsynced(Path(repo_path))
     )
@@ -173,7 +182,6 @@ def show_completion(
     print_finish_panel(
         console,
         facts,
-        steps=steps,
         setup=setup,
         repo_path=repo_path,
         files_written=files_written,
@@ -192,25 +200,51 @@ def show_completion(
 
     if verbose:
         _show_generation_checks(result)
-    return Completion(steps, stood_out, facts.first_prompt)
+    from repowise.cli.ui.finish_panel import connected_names
+    from repowise.core.analysis.actions.setup import onboarding_step, step_fields
+
+    # The step the panel led with, its own fallback included. At the connect
+    # step an agent this run wired is "ask it", as the panel says, not "connect one".
+    step = facts.next_step or onboarding_step(scope, 0)
+    if step.stage == "connect_agent" and connected_names(setup):
+        step = onboarding_step(scope, 0, connected=connected_names(setup))
+    onboarding = step_fields(step)
+    return Completion(steps, stood_out, facts.first_prompt, onboarding)
+
+
+def _next_step(repo_path: Path) -> Any:
+    """The one step the panel leads with; a closing panel never fails on reading it."""
+    from repowise.core.analysis.actions.setup import onboarding_step_at
+
+    try:
+        return onboarding_step_at(repo_path)
+    except Exception:
+        return None
 
 
 def _unsynced(repo_path: Path) -> tuple[str, ...]:
     """Configured sources that never synced; best effort, a closing panel never fails."""
+    from repowise.cli.ui import repo_environ
     from repowise.core.source_sync import unsynced_sources
 
     try:
-        return unsynced_sources(repo_path)
+        return unsynced_sources(repo_path, repo_environ(repo_path))
     except Exception:
         return ()
 
 
 def _top_hotspot(result: Any) -> tuple[str, int] | None:
-    """The most-committed file and its commit count, for the findings and the first question."""
-    if not result.git_meta_map:
-        return None
-    path, meta = max(result.git_meta_map.items(), key=lambda x: x[1].get("commit_count", 0))
-    return path, int(meta.get("commit_count", 0) or 0)
+    """The most-committed production file git analysis calls a hotspot, and its commit
+    count, for the findings and the first question; None when there is none."""
+    from repowise.core.persistence.crud.history import pick_hotspot
+
+    metrics = getattr(getattr(result, "health_report", None), "metrics", None) or []
+    origins = {m.file_path: m.code_origin for m in metrics}
+    return pick_hotspot(
+        (path, meta.get("commit_count_total"), origins.get(path))
+        for path, meta in (result.git_meta_map or {}).items()
+        if meta.get("is_hotspot")
+    )
 
 
 def _stood_out(result: Any, repo_path: Path, hotspot: tuple[str, int] | None) -> StoodOut:
@@ -260,6 +294,7 @@ def _dead_finding(result: Any) -> dict[str, Any]:
     findings = report.findings
     return {
         "dead_unreachable": headline_unreachable(findings, origins),
+        "dead_need_a_look": headline_unreachable(findings, origins, need_a_look=True),
         "dead_safe": sum(1 for f in findings if is_safe(f)),
     }
 
@@ -360,7 +395,6 @@ def show_workspace_completion(
     total_symbols: int,
     primary_alias: str,
     elapsed: float,
-    index_only: bool,
     provider: Any,
     docs_outcomes: dict[str, tuple[int, str | None]],
     dry_run: bool = False,
@@ -390,7 +424,7 @@ def show_workspace_completion(
         dry_run=dry_run,
         elapsed=format_elapsed(elapsed),
         provider=None
-        if index_only or provider is None
+        if provider is None
         else provider_model(provider.provider_name, provider.model_name),
         cross_repo=cross_repo,
     )

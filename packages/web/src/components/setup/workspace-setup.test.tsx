@@ -50,7 +50,10 @@ describe("workspaceSetupCells", () => {
     const cells = workspaceSetupCells(member({}));
     expect(cells.index).toEqual({ tone: "done", key: "upToDate" });
     expect(cells.agent).toEqual({ tone: "done", key: "connected" });
-    expect(cells.sync).toEqual({ tone: "attention", key: "off" });
+    // Sync off is a quiet state; stale data is the one a member cell marks.
+    expect(cells.sync).toEqual({ tone: "off", key: "off" });
+    expect(workspaceSetupCells(member({ evidence: "stale" })).evidence).toEqual({ tone: "attention", key: "stale" });
+    expect(workspaceSetupCells(member({ coverage: "stale" })).coverage).toEqual({ tone: "attention", key: "stale" });
     expect(cells.coverage).toEqual({ tone: "found", key: "found" });
     const none = workspaceSetupCells(member({ status: "not_indexed", repo_id: null }));
     expect(none.index).toEqual({ tone: "attention", key: "notIndexed" });
@@ -65,7 +68,7 @@ describe("WorkspaceSetup", () => {
     renderPage({
       repos: [
         member({}),
-        member({ alias: "web-checkout", repo_id: "r2", sync: true, coverage: "on", evidence: "none", essentials_done: true, offer: null, open: 0 }),
+        member({ alias: "web-checkout", repo_id: "r2", sync: true, coverage: "on", evidence: "none", essentials_done: true, offer: null, open: 0, rungs_done: [1, 2, 3, 4, 5, 6, 7] }),
         member({ alias: "notifications-svc", repo_id: null, status: "not_indexed", offer: null, open: 0 }),
       ],
       essentials_done: 1,
@@ -73,7 +76,7 @@ describe("WorkspaceSetup", () => {
       offer: "finish_setup",
       prompt: "Finish setting up Repowise across this workspace.",
     });
-    expect(await screen.findByText("1 of 3 repos have every essential done.")).toBeTruthy();
+    expect(await screen.findByText("1 of 3 repos have every setup step done.")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Finish setup across the workspace with your agent" })).toBeTruthy();
     expect(screen.getByText(/Finish setting up Repowise across this workspace/)).toBeTruthy();
     const rows = screen.getAllByRole("row");
@@ -83,17 +86,20 @@ describe("WorkspaceSetup", () => {
     );
     expect(within(rows[3]!).queryByRole("link")).toBeNull();
     expect(within(rows[3]!).getByText("Not indexed")).toBeTruthy();
+    // Each member's count is the one its own Setup shows.
+    expect(within(rows[1]!).getByText("2/5")).toBeTruthy();
+    expect(within(rows[2]!).getByText("5/5")).toBeTruthy();
   });
 
   it("has no prompt once no member has steps left", async () => {
     renderPage({
-      repos: [member({ offer: null, open: 0, essentials_done: true, sync: true })],
+      repos: [member({ offer: null, open: 0, essentials_done: true, sync: true, rungs_done: [1, 2, 3, 4, 5] })],
       essentials_done: 1,
       open: 0,
       offer: null,
       prompt: null,
     });
-    expect(await screen.findByText("1 of 1 repo has every essential done.")).toBeTruthy();
+    expect(await screen.findByText("1 of 1 repo has every setup step done.")).toBeTruthy();
     expect(screen.queryByText("Finish setup across the workspace with your agent")).toBeNull();
   });
 });

@@ -16,10 +16,10 @@ from collections import OrderedDict
 
 from sqlalchemy import delete, select
 
-from repowise.core.persistence.crud.repository import index_synced_at
 from repowise.core.persistence.database import get_session, is_read_only
 from repowise.core.persistence.models import AnswerCache
 from repowise.server.mcp_server._helpers import is_excluded
+from repowise.server.mcp_server._index_state import index_state_key
 from repowise.server.mcp_server._meta import answer_hint as _answer_hint
 from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server.tool_answer.confidence import _answer_is_hedged
@@ -225,20 +225,15 @@ async def _write_answer_cache(
 #: Replies made without a model, kept for this process: the database cache is
 #: written only by synthesis, so a repeated keyless question re-ran retrieval.
 #: Keyed like the database rows, (repo id, question and scope identity).
-_KEYLESS_REPLIES: OrderedDict[tuple[str, str], tuple[tuple, dict]] = OrderedDict()
+_KEYLESS_REPLIES: OrderedDict[tuple[str, str], tuple[str, dict]] = OrderedDict()
 #: Ceiling on held replies; the oldest goes first.
 _KEYLESS_REPLIES_MAX = 64
-
-
-def _index_stamp(repository) -> tuple:
-    """The commit the index is at and when it last synced; either moving drops a kept reply."""
-    return (getattr(repository, "head_commit", None), index_synced_at(repository))
 
 
 def remember_keyless_reply(payload: dict, *, repository, repo_id, qhash: str) -> None:
     """Keep a reply made without a model, stamped with the index it answered from."""
     key = (repo_id, qhash)
-    _KEYLESS_REPLIES[key] = (_index_stamp(repository), copy.deepcopy(payload))
+    _KEYLESS_REPLIES[key] = (index_state_key(repository), copy.deepcopy(payload))
     _KEYLESS_REPLIES.move_to_end(key)
     while len(_KEYLESS_REPLIES) > _KEYLESS_REPLIES_MAX:
         _KEYLESS_REPLIES.popitem(last=False)
@@ -262,7 +257,7 @@ def serve_keyless_reply(*, repository, repo_id, qhash: str, exclude_spec, t0: fl
         return None
     stamp, kept = entry
     paths = [p for p in _cached_payload_paths(kept) if isinstance(p, str) and p]
-    if stamp != _index_stamp(repository) or any(
+    if stamp != index_state_key(repository) or any(
         is_excluded(p, exclude_spec) for p in paths
     ):
         del _KEYLESS_REPLIES[key]

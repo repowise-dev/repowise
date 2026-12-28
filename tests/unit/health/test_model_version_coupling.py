@@ -31,7 +31,7 @@ from pathlib import Path
 from repowise.core.analysis.change_health.identity import (
     IDENTITY_VERSION as CHANGE_FINDING_ID_VERSION,
 )
-from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
+from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
 from repowise.core.analysis.health.finding_identity import FINDING_ID_VERSION
 from repowise.core.analysis.health.perf.causal import PERFORMANCE_MODEL_VERSION
 from repowise.core.analysis.health.refactoring.identity import (
@@ -40,7 +40,7 @@ from repowise.core.analysis.health.refactoring.identity import (
 
 # The stamps as they stand together. Moving any identity kernel means moving the
 # analyzer with it, and updating this tuple in the same commit.
-_STAMPS = (47, 5, 4, 2, 1)
+_STAMPS = (50, 5, 4, 2, 1)
 
 
 def test_the_identity_models_and_the_analyzer_stamp_are_pinned_together() -> None:
@@ -63,7 +63,7 @@ _PACKAGES = _REPO / "packages"
 #: Recompute stamps pinned by the test above, as (constant, path) doc keys.
 _COUPLED = frozenset(
     {
-        ("HEALTH_ANALYZER_VERSION", "core/analysis/health/engine.py"),
+        ("HEALTH_ANALYZER_VERSION", "core/analysis/health/version.py"),
         ("PERFORMANCE_MODEL_VERSION", "core/analysis/health/perf/causal.py"),
         ("REFACTORING_MODEL_VERSION", "core/analysis/health/refactoring/identity.py"),
         ("FINDING_ID_VERSION", "core/analysis/health/finding_identity.py"),
@@ -81,6 +81,7 @@ _RECOMPUTE_ALONE = frozenset(
         ("CONTRACTS_VERSION", "core/workspace/contracts.py"),
         ("ROUTE_TABLE_VERSION", "core/workspace/repo_routes.py"),
         ("STATEMENT_SITES_VERSION", "core/workspace/statement_sites.py"),
+        ("JOIN_VERSION", "core/evidence/ingest.py"),
         ("EXTERNAL_CALL_SITES_VERSION", "core/ingestion/external_calls.py"),
         ("KG_BUILDER_VERSION", "core/analysis/knowledge_graph.py"),
         ("SNAPSHOT_FACTS_VERSION", "core/events/snapshot.py"),

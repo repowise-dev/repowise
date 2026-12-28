@@ -8,7 +8,7 @@ are in the [plugin reference](../reference/PLUGINS_REFERENCE.md). This page
 covers the storage contracts and how core contributors add a seam.
 
 repowise ships with sensible defaults — a local SQLite database, an
-in-process NetworkX graph, an in-memory or LanceDB vector store, a
+in-process NetworkX graph, an in-memory or numpy vector store, a
 hard-coded Click CLI, a fixed set of MCP tools. For a single developer
 on a single machine those defaults are the right answer.
 
@@ -39,7 +39,7 @@ Three storage contracts and three capability registries.
 | `IndexStore` | `SqlIndexStore` | Repositories, pages, decisions, git metadata, dead code, health, coverage — every relational table |
 | `GraphStore` | `InProcessGraphStore` | The code dependency graph: nodes, edges, file-level metrics (pagerank, betweenness, communities) |
 | `JobStore` | `SqlJobStore` | Pipeline checkpoint/resume state, keyed on phase × repository |
-| `VectorStore` | `InMemoryVectorStore`, `LanceDBVectorStore`, `PgVectorStore` | Embedding storage for page text and decision-record snippets |
+| `VectorStore` | `InMemoryVectorStore`, `NumpyVectorStore`, `PgVectorStore` | Embedding storage for page text and decision-record snippets |
 
 `VectorStore` already existed before this release; the other three are
 new. All four follow the same pattern — an async ABC plus one or more

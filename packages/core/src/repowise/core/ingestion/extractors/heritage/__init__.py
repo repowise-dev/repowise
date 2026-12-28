@@ -20,6 +20,7 @@ from collections.abc import Callable
 
 from ...languages.registry import REGISTRY as _LANG_REGISTRY
 from ...models import HeritageRelation
+from ...symbol_identity import MODULE_SYMBOL_NAME
 from ..helpers import node_text
 from .apex import _extract_apex_heritage
 from .cpp import _extract_cpp_heritage
@@ -55,6 +56,7 @@ HERITAGE_EXTRACTORS: dict[str, Callable[..., None]] = {
     "svelte": _extract_ts_js_heritage,
     "vue": _extract_ts_js_heritage,
     "astro": _extract_ts_js_heritage,
+    "arkts": _extract_ts_js_heritage,
     "java": _extract_java_heritage,
     "apex": _extract_apex_heritage,
     "go": _extract_go_heritage,
@@ -102,17 +104,19 @@ def extract_heritage(
     seen: set[tuple[int, str]] = set()
 
     for capture_dict in matches:
-        def_nodes = capture_dict.get("symbol.def", [])
+        # ``heritage.def``: the heading of a file that is a class without a name.
+        unnamed = capture_dict.get("heritage.def", [])
+        def_nodes = capture_dict.get("symbol.def", []) or unnamed
         name_nodes = capture_dict.get("symbol.name", [])
 
-        if not def_nodes or not name_nodes:
+        if not def_nodes or not (name_nodes or unnamed):
             continue
 
         def_node = def_nodes[0]
         if def_node.type not in heritage_types:
             continue
 
-        name = node_text(name_nodes[0], src)
+        name = MODULE_SYMBOL_NAME if unnamed else node_text(name_nodes[0], src)
         if not name:
             continue
 

@@ -83,6 +83,7 @@ from .crud.decisions import (
     _json_list,
     _rederive_headline,
     list_decision_evidence,
+    note_deleted_decisions,
     record_completeness,
 )
 from .decision_graph import sync_links_from_record
@@ -395,6 +396,7 @@ async def apply_dedupe(
         applied.clusters.append(done)
 
     await session.flush()
+    note_deleted_decisions(session, retired)
     if retired and vector_store is not None:
         await vector_store.delete_many(
             [f"{DECISION_VECTOR_PREFIX}{decision_id}" for decision_id in sorted(retired)]

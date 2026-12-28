@@ -65,6 +65,28 @@ class InitOptions:
     folder_coverage_rules: tuple[str, ...] = ()
     #: Hidden ``--source``: which setup instructions started the run.
     source: str | None = None
+    #: Explicit spend consent (``--yes`` before ``--progress json`` implies non-interactive).
+    spend_approved: bool | None = None
+
+    @property
+    def approve_spend(self) -> bool:
+        """Whether the caller explicitly approved paid LLM spend via ``--yes``."""
+        return self.yes if self.spend_approved is None else self.spend_approved
+
+    @property
+    def asked_for_model(self) -> bool:
+        """Whether ``--prose`` (or its old spelling) asked for a model by itself."""
+        return self.prose is True or self.docs_opt == "llm"
+
+
+def keeps_written_docs(prior_docs_mode: str | None, *, asked_for_code: bool) -> bool:
+    """Whether a run that will not write with a model leaves a repo's pages as they are.
+
+    The one decision for every way init ends up without a model: a key nobody
+    chose, no provider, a declined cost, a failed generation. Pages a model
+    wrote stay, unless the person asked for documentation built from code.
+    """
+    return prior_docs_mode == "llm" and not asked_for_code
 
 
 @dataclass
@@ -75,8 +97,6 @@ class InitRun:
     repo_path: Path
     start: float
     is_interactive: bool = False
-    #: This run made ``.repowise/``, so quitting before indexing removes it again.
-    repowise_dir_created: bool = False
     # Whether a model writes the documentation (the plan screen's answer).
     generate_docs: bool = True
     # Advanced-mode answers, None until chosen. Each loses to its flag and
@@ -101,25 +121,36 @@ class InitRun:
     embedder_was_requested: bool = False
     prior_docs_mode: str | None = None
     first_index: bool = False
+    #: A finished index was here before the run, and nobody asked to redo it.
+    already_indexed: bool = False
     provider: Any = None
     # Set when a full run found no provider at all and fell back to the
     # template renderer. Treated exactly like ``--index-only`` from the
     # generation phase onward.
     no_provider: bool = False
+    # The provider whose key was found but not used, as nobody chose a model.
+    unused_provider: str | None = None
+    # This run leaves the documentation a model already wrote as it is.
+    keep_written_docs: bool = False
     total_phases: int = 4
     result: Any = None
-    # Built before indexing (decision mining calls the model) and reused by
-    # generation; None when the run calls no model.
+    # Shared by documentation and decision extraction; None when the run calls no model.
     cost_tracker: Any = None
     # PhaseTimingRecorder shared by every stage.
     recorder: Any = None
     run_warnings: list[str] = field(default_factory=list)
+    # Git baseline before indexing. HEAD can move while documentation is generated.
+    indexed_commit: str | None = None
     # With no git commit: the files as indexing found them, which update diffs
     # against (see ``repowise.core.ingestion.content_baseline``).
     content_snapshot: dict[str, str] | None = None
     # Embedder of the template wiki, None when none was rendered.
     index_only_embedder: str | None = None
     cost_declined: bool = False
+    #: The price was shown and accepted (or was under the question's threshold).
+    spend_accepted: bool = False
+    #: The decisions indexing left for after the price (``DecisionStep``); None without a model.
+    decision_step: Any = None
     # Asked-for work a stage could not do; any entry makes init exit degraded.
     gaps: list[str] = field(default_factory=list)
     effective_index_only: bool = False
@@ -130,13 +161,30 @@ class InitRun:
     #: Agent config bytes before setup wrote anything, to name the hosts to restart.
     agent_configs_before: dict[str, Any] | None = None
     setup_outcome: Any = None
+    #: Editor files, client config in the home folder and git hooks, for the JSON summary.
     files_written: list[Path] = field(default_factory=list)
     next_steps: list[tuple[str, str]] = field(default_factory=list)
     #: The finish panel's findings (StoodOut) and its first question for the agent.
     stood_out: Any = None
     first_prompt: str | None = None
+    #: The onboarding step the finish panel led with, as ``next --format json`` serves it.
+    onboarding: dict[str, Any] | None = None
     #: The repo report this run wrote or kept (``ui.finish_panel.FirstLook``); None when none.
     first_look: Any = None
+
+    @property
+    def decisions_read(self) -> str | None:
+        """Fingerprint of the decision input a model has read, None when it has not."""
+        return self.decision_step.read if self.decision_step is not None else None
+
+    def go_on_without_model(self) -> bool:
+        """Settle what happens to the documentation of a run no model writes; True when it stays."""
+        self.keep_written_docs = keeps_written_docs(
+            self.prior_docs_mode,
+            # Fast mode is index-only too, but it leaves documentation out rather than asks for it.
+            asked_for_code=self.opts.index_only and self.opts.run_mode != "fast",
+        )
+        return self.keep_written_docs
 
 
 def resolve_structural_flags(opts: InitOptions) -> InitOptions:
@@ -182,4 +230,10 @@ def resolve_structural_flags(opts: InitOptions) -> InitOptions:
             "--test-run limits the model run to the top 10 files, and --no-prose "
             "or --mode fast runs no model. Drop --test-run, or use --prose."
         )
-    return replace(opts, index_only=index_only)
+    # --progress json promises line-delimited JSON on stdout, so it implies
+    # non-interactive mode (--yes) on every prompt site. Explicit --yes is
+    # preserved in spend_approved so JSON mode alone does not silently approve
+    # paid LLM spend over the cost gate.
+    spend_approved = opts.yes if opts.spend_approved is None else opts.spend_approved
+    yes = opts.yes or opts.progress == "json"
+    return replace(opts, index_only=index_only, yes=yes, spend_approved=spend_approved)

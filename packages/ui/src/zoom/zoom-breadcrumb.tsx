@@ -18,8 +18,9 @@ export interface ZoomBreadcrumbProps {
 }
 
 export function ZoomBreadcrumb({ chain, onCrumb, label = "Zoom location" }: ZoomBreadcrumbProps) {
-  if (chain.length === 0) return null;
-  const root = chain[0]!;
+  const root = chain[0];
+  // At the root there is nowhere to go back to.
+  if (!root || chain.length < 2) return null;
   const rest = chain.slice(1);
 
   return (

@@ -2,7 +2,7 @@
 
 A small, explicit JSON schema so coverage from a runner with no native
 parser here (any runner or a custom export) can be normalized once to a
-single shape and fed to ``repowise health --coverage``. The other formats in
+single shape and fed to ``repowise coverage add``. The other formats in
 :data:`~.detector.PARSERS` are read directly. Keyed by **repo-relative POSIX
 path**.
 

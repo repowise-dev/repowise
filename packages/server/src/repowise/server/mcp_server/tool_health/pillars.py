@@ -10,7 +10,7 @@ from repowise.core.analysis.health.perf.serving import parse_query
 from repowise.core.analysis.health.refactoring.serving import parse_query as parse_refactoring_query
 from repowise.core.analysis.next_call import ActionCommand
 from repowise.core.evidence.action_row import row_compact, run_verify
-from repowise.core.persistence.crud import measured_costs, unranked_command, unranked_reason
+from repowise.core.persistence.crud import measured_costs, unranked_status
 from repowise.server.mcp_server.tool_health.paging import Pager
 from repowise.server.mcp_server.tool_health.request import HealthRequest
 from repowise.server.services.performance_health import (
@@ -163,11 +163,7 @@ async def _measured_block(session: Any, repository_id: str, req: HealthRequest) 
 
 async def _unranked_block(session: Any, repository_id: str, slower: list[str]) -> dict[str, Any]:
     """Why nothing is ranked, as one ``status`` token and the command that fixes it."""
-    status = await unranked_reason(session, repository_id)
-    block: dict[str, Any] = {"basis": "unknown", "status": status}
-    command = unranked_command(status)
-    if command:
-        block["command"] = command
+    block: dict[str, Any] = {"basis": "unknown", **await unranked_status(session, repository_id)}
     if slower:
         block["slower"] = slower
     return block
@@ -223,6 +219,8 @@ async def _comparisons(session: Any, repository_id: str) -> list[Any]:
 
 
 def _measured_run(run: dict[str, Any]) -> dict[str, Any]:
+    from repowise.core.evidence.payloads import newer_run_brief
+
     out = {f: run[f] for f in _MEASURED_RUN_FIELDS}
     # How its rows check a fix, once per run: the workload rerun, or the next
     # window for production (a row names its own ``verify`` only when a
@@ -240,11 +238,16 @@ def _measured_run(run: dict[str, Any]) -> dict[str, Any]:
     window = run.get("window")
     if window:
         out["window"] = window["claim"]
-    # Only a run listed in place of a newer one that ranks nothing says so.
+    # Only a run listed in place of a newer one that ranks nothing says so,
+    # with when that run was measured and, when known, why it ranks nothing.
     newer = run.get("newer_run")
     if newer:
-        commit = newer["commit"]
-        out["newer_run"] = {"commit": commit[:12] if commit else None, "reason": newer["reason"]}
+        out["newer_run"] = newer_run_brief(newer)
+    # Only a run that repo code barely explains, one whose functions changed
+    # since, or one a function holds through a shared helper, says so.
+    for key in ("note", "changed_since", "covering"):
+        if run.get(key):
+            out[key] = run[key]
     return out
 
 

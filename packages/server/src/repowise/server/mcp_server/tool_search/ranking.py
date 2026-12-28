@@ -2,33 +2,29 @@
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
-import logging
 import re
 from collections.abc import Container, Mapping
 
 from repowise.core.ingestion.models import VALUE_SYMBOL_KINDS
-from repowise.core.test_paths import is_test_related_path
+from repowise.core.support_paths import DOC_EXTENSIONS, classification_token
+from repowise.server._test_flags import FileTestFlags, file_test_flags
 
 # Patchable names are read off the package at call time so patches reach them.
 from repowise.server.mcp_server import tool_search as _pkg
-from repowise.server.mcp_server._helpers import vector_search_timeout_s
 from repowise.server.mcp_server._origin_rank import (
     TEST_QUERY_RE,
     demoted_origins,
+    file_origins,
     is_demoted_row,
     is_test_query,
 )
-from repowise.server.mcp_server._page_paths import FILE_ROW_TYPES
+from repowise.server.mcp_server._page_paths import file_path_of, hit_file_path
 from repowise.server.mcp_server._query_shape import (
     _DECISION_DOWNWEIGHT,
     _MIN_RELEVANCE_SCORE,
     _is_why_shaped,
 )
 from repowise.server.mcp_server._symbol_lookup import spotlight_owners
-
-_log = logging.getLogger("repowise.mcp.search")
 
 
 def _downweight_decisions(output: list[dict], query: str) -> None:
@@ -55,6 +51,18 @@ def _is_test_query(query: str) -> bool:
 _TEST_ORIGIN = frozenset({"test"})
 
 
+async def _file_ranking_data(
+    session, repo_id: str, output: list[dict]
+) -> tuple[FileTestFlags, dict[str, str]]:
+    """Share one batch of file flags between kind filtering and origin ranking."""
+    paths = {p for item in output if (p := hit_file_path(item))}
+    try:
+        flags = await file_test_flags(session, repo_id, paths)
+    except Exception:  # ranking degrades to the path rules, the search still answers
+        flags = FileTestFlags()
+    return flags, await file_origins(session, repo_id, paths, test_flags=flags)
+
+
 def _is_test_page(item: dict, origins: Mapping[str, str] | None = None) -> bool:
     """True when a hit is a whole-file row for test code (``code_origin`` test).
 
@@ -63,7 +71,6 @@ def _is_test_page(item: dict, origins: Mapping[str, str] | None = None) -> bool:
     and ranks every test row naturally. *origins* holds the stored origins.
     """
     return is_demoted_row(item, _TEST_ORIGIN, origins)
-
 
 
 def _downweight_test_pages(
@@ -141,7 +148,9 @@ def _is_minor_symbol(sym) -> bool:
     """A stored value, or a body on one line."""
     if sym.kind in VALUE_SYMBOL_KINDS:
         return True
-    return sym.start_line is not None and sym.end_line is not None and sym.end_line <= sym.start_line
+    return (
+        sym.start_line is not None and sym.end_line is not None and sym.end_line <= sym.start_line
+    )
 
 
 def _norm_decision_title(title: str) -> str:
@@ -175,23 +184,11 @@ async def _non_decision_fallback(ctx, query: str, fetch_limit: int) -> list[dict
     non-why query returns zero implementation pages. Fetch 4x wider, drop
     decisions, and let the caller merge the survivors.
     """
-    results = []
     src = "vector"
-    # Skipped on a keyless index, which then falls through to the FTS branch.
-    if _pkg.store_has_semantic_vectors(ctx.vector_store):
-        try:
-            results = await asyncio.wait_for(
-                ctx.vector_store.search(query, limit=fetch_limit * 4),
-                timeout=vector_search_timeout_s(),
-            )
-        except TimeoutError:
-            _log.warning("Vector re-fetch timed out; falling back to full-text")
-        except Exception:
-            _log.debug("Vector re-fetch failed; falling back to full-text", exc_info=True)
+    results = await _pkg._safe_vector(ctx, query, fetch_limit * 4)
     if not results:
         src = "fts"
-        with contextlib.suppress(Exception):
-            results = await ctx.fts.search(query, limit=fetch_limit * 4)
+        results = await _pkg._safe_fts(ctx, query, fetch_limit * 4)
 
     out = []
     for r in results:
@@ -267,8 +264,7 @@ def _reserve_symbol_tail(output: list[dict], limit: int, kind: str | None) -> li
 # Path-prefix heuristics for the ``kind`` filter. We classify a hit's
 # target_path against these prefixes; if none match, the hit falls into
 # ``other`` and is dropped only when the caller asked for a specific kind.
-# Tests are not in this list: they come from ``repowise.core.test_paths``, the
-# same rules that stamped the file's ``is_test`` flag at ingestion.
+# The file node decides test status. Only unindexed paths need the path rules.
 _CONFIG_PATH_TOKENS = (
     "pyproject.toml",
     "package.json",
@@ -289,52 +285,106 @@ _CONFIG_PATH_TOKENS = (
 )
 
 
-def _classify_hit_kind(target_path: str, page_type: str) -> str:
-    """Bucket a hit into implementation / test / config / doc.
+# Build inputs that happen to be ``.txt``: config, not prose.
+_BUILD_TXT_RE = re.compile(r"(?:^|/)(?:cmakelists|(?:requirements|constraints)[\w.-]*)\.txt$")
 
-    Pages without a file behind them (decision records, repo overviews,
-    onboarding pages — all have empty ``target_path``) are docs: letting
-    them fall through to the path heuristics classified every decision
-    record as "implementation", so ``kind="implementation"`` returned
-    decision pages instead of filtering them out.
 
-    ``test`` is the union of tests and test support here: someone asking for
-    ``kind="implementation"`` does not want a ``conftest.py`` back, and someone
-    asking for ``kind="test"`` does.
+def _classify_hit_kind(
+    target_path: str,
+    page_type: str,
+    flags: FileTestFlags | None = None,
+    *,
+    split_tests: bool = True,
+) -> str:
+    """Bucket a hit into implementation / test / config / doc by its file.
 
-    Config wins over test, which the token list this replaced never had to
-    decide: ``.github/workflows/tests.yml`` is a workflow whatever it is named,
-    and dropping it from ``kind="config"`` would be the more surprising answer.
+    A symbol page is classified by the file it documents. A document section
+    and a prose file (``.md``, ``.rst`` ...) are ``doc``. A page with no file
+    behind it (decision records, overviews, module rollups) is ``other``, which
+    no ``kind`` selects; ``page_type`` still reaches those pages.
+
+    ``test`` is the union of tests and test support: someone asking for
+    ``kind="implementation"`` does not want a ``conftest.py`` back. Config wins
+    over test: ``.github/workflows/tests.yml`` is a workflow whatever it is named.
     """
-    tp = (target_path or "").lower()
-    if page_type in ("module_page", "symbol_spotlight") or tp.endswith(".md"):
+    if page_type == "document_section":
         return "doc"
-    if not tp or page_type not in FILE_ROW_TYPES:
-        return "doc"
-    if any(tok in tp for tok in _CONFIG_PATH_TOKENS):
+    path = file_path_of(page_type, target_path) if page_type else target_path
+    if not path:
+        return "other"
+    if _BUILD_TXT_RE.search(path.lower()):
         return "config"
-    # Original case, not ``tp``: the camel (FooTest.java) and .NET project-dir
-    # (Foo.Tests/) rules are deliberately case-sensitive.
-    if is_test_related_path(target_path):
+    if classification_token(path) in DOC_EXTENSIONS:
+        return "doc"
+    if any(token in path.lower() for token in _CONFIG_PATH_TOKENS):
+        return "config"
+    if split_tests and (flags or FileTestFlags()).is_test_material(path):
         return "test"
     return "implementation"
 
 
-# Every value :func:`_classify_hit_kind` can return; anything else can only ever
-# match nothing, which is why an unknown kind is dropped rather than filtered on.
-_VALID_KINDS = frozenset({"implementation", "test", "config", "doc"})
+_CODE_KINDS = frozenset({"implementation", "test", "config"})
+_VALID_KINDS = _CODE_KINDS | {"doc", "code"}
 
 
-def _filter_by_kind(output: list[dict], kind: str | None) -> list[dict]:
-    """Keep only hits classified as ``kind`` (no-op when ``kind`` is falsy).
+def _hit_kind(item: dict, flags: FileTestFlags | None = None, *, split_tests: bool = True) -> str:
+    path = item.get("target_path") or item.get("path") or item.get("file") or ""
+    return _classify_hit_kind(path, item.get("page_type", ""), flags, split_tests=split_tests)
 
-    Runs on the over-fetched list BEFORE the limit cut so the caller still
-    gets up to ``limit`` results of the requested kind.
-    """
+
+def _filter_by_kind(
+    output: list[dict], kind: str | None, flags: FileTestFlags | None = None
+) -> list[dict]:
+    """Filter the over-fetched pool before the caller applies its result limit."""
     if not kind:
         return output
-    return [
-        item
-        for item in output
-        if _classify_hit_kind(item.get("target_path", ""), item.get("page_type", "")) == kind
-    ]
+    allowed = _CODE_KINDS if kind == "code" else {kind}
+    return [item for item in output if _hit_kind(item, flags) in allowed]
+
+
+_MAX_DOC_HITS = 2
+# Code results a document section may never rank above.
+_PROTECTED_CODE_HITS = 3
+
+
+def _cap_and_order_document_hits(
+    output: list[dict], kind: str | None, limit: int
+) -> tuple[list[dict], list[dict]]:
+    """Keep document sections from pushing the top code results down.
+
+    With code in the pool, a section never ranks above the first three code
+    results and at most two sections are served; past those three, a section
+    keeps its own rank, so a question a document answers still sees it in the
+    default window. Sections over the cap stay in the ranked pool, where
+    ``candidates`` reads them. Returns ``(window, ranked)``.
+    """
+    if kind == "doc" or not any(
+        _hit_kind(item, split_tests=False) in _CODE_KINDS for item in output
+    ):
+        return output, list(output)
+    head = _protected_head(output)
+    taken = {id(item) for item in head}
+    ranked = head + [item for item in output if id(item) not in taken]
+    window: list[dict] = []
+    sections = 0
+    for item in ranked:
+        if item.get("page_type") == "document_section":
+            if sections >= _MAX_DOC_HITS:
+                continue
+            sections += 1
+        window.append(item)
+    return window, ranked
+
+
+def _protected_head(output: list[dict]) -> list[dict]:
+    """The rows down to the third code result, with document sections left out."""
+    head: list[dict] = []
+    code_seen = 0
+    for item in output:
+        if code_seen >= _PROTECTED_CODE_HITS:
+            break
+        if item.get("page_type") == "document_section":
+            continue
+        head.append(item)
+        code_seen += _hit_kind(item, split_tests=False) in _CODE_KINDS
+    return head

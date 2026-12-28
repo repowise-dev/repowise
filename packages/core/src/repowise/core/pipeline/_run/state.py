@@ -21,7 +21,6 @@ class PipelineRun:
     generate_docs: bool
     git_tier: Any
     progress: Any
-    checkpointer: Any
     commit_depth: int
     follow_renames: bool
     skip_tests: bool
@@ -30,6 +29,7 @@ class PipelineRun:
     include_submodules: bool
     include_nested_repos: bool
     derive_environment_facts: bool
+    require_files: bool
     llm_client: Any
     embedder: Any
     vector_store: Any
@@ -42,6 +42,10 @@ class PipelineRun:
     on_page_ready: Any
     resume_controller: Any
     coverage_report_paths: list[Path] | None
+    #: ``FetchedIssueLinks`` the host fetched before the index existed.
+    issue_links: tuple[Any, ...] = ()
+    #: The caller extracts decisions itself, once the user has agreed to the price.
+    defer_decisions: bool = False
 
     # Index phase outputs.
     skip_index: bool = False
@@ -56,13 +60,20 @@ class PipelineRun:
     git_metadata_list: list[dict] = field(default_factory=list)
     git_meta_map: dict[str, dict] = field(default_factory=dict)
     external_systems: list[dict] = field(default_factory=list)
+    #: The health pass's clone scan, started beside the index checkpoint.
+    clone_scan: Any = None
 
     # Analysis phase outputs. The ``gen_`` reports feed generation and the KG:
     # rehydrated on a resumed run, the freshly computed ones otherwise.
     skip_analysis: bool = False
     dead_code_report: Any = None
+    dead_code_failed: bool = False
     health_report: Any = None
     decision_report: Any = None
+    #: Decision extraction is still to be done, by the caller.
+    decisions_deferred: bool = False
+    #: Fingerprint of the decision input a model read before this run was resumed.
+    decisions_read: str | None = None
     doc_drift_report: Any = None
     gen_dead_code_report: Any = None
     gen_decision_report: Any = None
@@ -74,6 +85,23 @@ class PipelineRun:
     authoritative_page_types: set[str] = field(default_factory=set)
     preserved_page_ids: set[str] = field(default_factory=set)
     execution_flow_report: Any = None
+
+    @property
+    def limits_files(self) -> bool:
+        """Whether this ``--test-run`` analyses only its top files."""
+        return self.test_run and self.generate_docs
+
+    @property
+    def walk_excludes(self) -> list[str] | None:
+        """See ``PipelineResult.walk_excludes``."""
+        if (
+            self.skip_tests
+            or self.skip_infra
+            or self.include_submodules
+            or self.include_nested_repos
+        ):
+            return None
+        return list(self.exclude_patterns or ())
 
 
 def hooked_progress(progress: Any) -> HookProgressCallback:

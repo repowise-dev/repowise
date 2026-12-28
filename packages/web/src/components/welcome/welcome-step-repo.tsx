@@ -3,29 +3,15 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { useFormatter, useTranslations } from "next-intl";
-import { seriesColor } from "@repowise-dev/ui/shared/series";
-import type { HealthBand } from "@repowise-dev/types/health";
+import { formatScore, type HealthBand } from "@repowise-dev/types/health";
 import { reviewHref } from "@/lib/changes";
 import type { WelcomeLens } from "@/lib/welcome-moment";
 import {
   MOMENT_CAPTION,
-  MOMENT_CARD,
   MOMENT_FIGURE,
+  MOMENT_HEADING,
   MOMENT_LINK,
-  MOMENT_MICRO,
-  MomentLabel,
 } from "@/components/layout/moment-shell";
-
-/** Series index per lens, as the design colours them. */
-const SERIES_OF: Record<WelcomeLens["key"], number> = {
-  health: 2,
-  deadCode: 3,
-  risk: 4,
-  decisions: 1,
-  docs: 5,
-  tests: 0,
-  testsInferred: 0,
-};
 
 const BAND_DOT: Record<HealthBand, string> = {
   excellent: "var(--color-success)",
@@ -44,8 +30,7 @@ interface CardText {
   open: string;
 }
 
-/** Step 1: one card per lens the index measured. An odd last card spans the
- *  row, so the grid never ends on a gap. */
+/** Step 1: one entry per lens the index measured. */
 export function WelcomeStepRepo({
   repoId,
   lenses,
@@ -60,21 +45,21 @@ export function WelcomeStepRepo({
   if (lenses.length === 0) return null;
   return (
     <section aria-labelledby="welcome-standout">
-      <h3 id="welcome-standout" className={`${MOMENT_MICRO} mb-3`}>
+      <h3 id="welcome-standout" className={`${MOMENT_HEADING} mb-3`}>
         {t("standout")}
       </h3>
-      <ul className="grid grid-cols-1 gap-3 min-[561px]:grid-cols-2 min-[561px]:[&>li:last-child:nth-child(odd)]:col-span-2">
+      <ul className="grid grid-cols-1 gap-x-8 gap-y-5 min-[561px]:grid-cols-2">
         {lenses.map((lens) => {
           const c = text(lens);
           return (
-            <li key={lens.key} className={`${MOMENT_CARD} flex min-w-0 flex-col p-4`}>
-              <MomentLabel color={seriesColor(SERIES_OF[lens.key])}>{c.label}</MomentLabel>
-              <p className="mt-2 flex items-baseline gap-2">
+            <li key={lens.key} className={"flex min-w-0 flex-col border-t border-[var(--color-border-default)] pt-3"}>
+              <p className="text-xs text-[var(--color-text-tertiary)]">{c.label}</p>
+              <p className="mt-1 flex items-baseline gap-2">
                 <span className={MOMENT_FIGURE}>{c.value}</span>
                 {c.unit && <span className="text-xs text-[var(--color-text-secondary)]">{c.unit}</span>}
               </p>
               <p className={`${MOMENT_CAPTION} mt-1 [overflow-wrap:anywhere]`}>{c.caption}</p>
-              <Link href={c.href} onClick={onNavigate} className={`${MOMENT_LINK} mt-auto self-start pt-3`}>
+              <Link href={c.href} onClick={onNavigate} className={`${MOMENT_LINK} mt-auto self-start pt-2`}>
                 {c.open}
               </Link>
             </li>
@@ -98,7 +83,7 @@ function useLensText(repoId: string): (lens: WelcomeLens) => CardText {
       case "health":
         return {
           label: t("health.label"),
-          value: lens.score.toFixed(1),
+          value: formatScore(lens.score),
           unit: lens.band && (
             <span className="inline-flex items-center gap-1.5">
               <span aria-hidden className="size-1.5 rounded-full" style={{ background: BAND_DOT[lens.band] }} />
@@ -107,7 +92,7 @@ function useLensText(repoId: string): (lens: WelcomeLens) => CardText {
           ),
           caption:
             lens.worstPath && lens.worstScore != null
-              ? t.rich("health.caption", { path: lens.worstPath, score: lens.worstScore.toFixed(1), mono })
+              ? t.rich("health.caption", { path: lens.worstPath, score: formatScore(lens.worstScore), mono })
               : t("health.captionNone"),
           href: `${base}/code-health`,
           open: t("health.open"),

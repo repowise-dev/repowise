@@ -10,7 +10,7 @@ declarations between marker pairs, one pair per block::
 
 Everything outside the markers is hand-written prose and is never touched. A
 user-facing setting that no block claims is an error, so a new key cannot ship
-undocumented; internal settings are left out.
+undocumented; internal settings and those installed plugins register are left out.
 
 Render discipline, the same as ``scripts/gen_agent_matrix.py``: registry order,
 LF newlines, no timestamp or version in the output.
@@ -97,7 +97,7 @@ _ENV_AREA_ORDER = (
     "evidence",
     "health",
     "performance",
-    # The built-in forge issue source's token; installed plugins are never loaded here.
+    # The built-in forge issue source's token; installed plugins' settings are left out.
     "plugins",
     "report",
 )
@@ -307,9 +307,10 @@ def render_block(block: Block, settings: Iterable[Setting]) -> list[str]:
 
 
 def user_facing() -> tuple[Setting, ...]:
+    """Built-in settings only: an installed plugin's never reach the docs."""
     from repowise.core.settings import all_settings
 
-    return all_settings(include_internal=False)
+    return all_settings(include_internal=False, include_plugins=False)
 
 
 def _shown(s: Setting) -> bool:

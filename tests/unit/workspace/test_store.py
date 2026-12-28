@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -228,6 +229,24 @@ async def test_an_older_schema_is_rebuilt(tmp_path):
     assert "render" in symbols(path, ["render"])
 
 
+async def test_components_derived_an_older_way_are_read_again(tmp_path, monkeypatch):
+    """No index moved: the derivation alone makes the stored rows old."""
+    from repowise.core.components import catalog
+
+    config, root = await make_workspace(tmp_path)
+    with monkeypatch.context() as older:
+        older.setattr(catalog, "DERIVATION", "older")
+        path = await refresh_workspace_store(config, root)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("UPDATE components SET source='service', name='cart'")
+        conn.commit()
+        # A reader open across the refresh keeps working on either side of it.
+        assert conn.execute("SELECT count(*) FROM components").fetchone()[0] == 2
+        await refresh_workspace_store(config, root)
+        assert conn.execute("SELECT DISTINCT source FROM components").fetchall() == [("repo",)]
+    assert read_member_stats(path, {"api": root / "api", "web": root / "web"})
+
+
 async def test_workspace_update_hooks_refresh_the_store(tmp_path):
     config, root = await make_workspace(tmp_path)
     await run_cross_repo_hooks(config, root, ["api", "web"])
@@ -298,6 +317,26 @@ async def test_member_stats_written_after_the_refresh_are_not_served(tmp_path):
     touch_state(root / "api")
     await refresh_workspace_store(config, root)
     assert read_member_stats(path, wanted)["api"]["symbol_count"] == 3
+
+
+async def test_member_stats_stored_by_an_earlier_version_are_read_again(tmp_path):
+    """A row whose figures an earlier release computed (its stamp carries no
+    version, or another one) is not served, and the next refresh rewrites it
+    although the repo's index has not moved."""
+    config, root = await make_workspace(tmp_path)
+    path = await refresh_workspace_store(config, root)
+    wanted = resolved(config, root)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(
+            "UPDATE repos SET stats_stamp = ? WHERE alias = 'api'",
+            (db_stamp(repo_db_path(wanted["api"])),),
+        )
+
+    assert set(read_member_stats(path, wanted)) == {"web"}
+    await refresh_workspace_store(config, root)
+    assert read_member_stats(path, wanted) == {
+        a: member_stats(repo_db_path(r)) for a, r in wanted.items()
+    }
 
 
 async def test_member_stats_of_an_unindexed_or_absent_store_are_empty(tmp_path):

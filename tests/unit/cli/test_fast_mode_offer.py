@@ -92,29 +92,18 @@ def test_next_steps_headless_run_gets_manual_mcp_row():
     assert "repowise agents add" not in cmds_wired
 
 
-def test_next_steps_non_interactive_surfaces_missing_hooks():
-    """When the run couldn't prompt, the skipped hook offers surface as rows —
-    but only for hooks that are actually missing."""
+def test_next_steps_non_interactive_leaves_the_rewrite_hook_to_repowise_next():
+    """A --yes run skipped the hook offer; the panel still names no hook, since
+    the distill row unlocks in repowise next once Claude Code uses the index."""
     setup = EditorSetupOutcome(
         interactive=False,
         autosync_hook_installed=False,
         rewrite_hook_installed=False,
         claude_code_connected=True,
     )
-    notes = " ".join(build_status_notes(setup))
-    assert "repowise hook rewrite install" in notes
-    # ...and they are notes, not command rows.
+    assert not any("repowise hook" in n for n in build_status_notes(setup))
     cmds = [c for c, _ in build_contextual_next_steps(setup=setup)]
     assert not any(c.startswith("repowise hook") for c in cmds)
-
-    # Already installed → not re-suggested.
-    setup_installed = EditorSetupOutcome(
-        interactive=False,
-        autosync_hook_installed=True,
-        rewrite_hook_installed=True,
-        claude_code_connected=True,
-    )
-    assert not any("repowise hook" in n for n in build_status_notes(setup_installed))
 
 
 def test_next_steps_interactive_run_does_not_nag_about_hooks():
@@ -210,6 +199,6 @@ def test_declining_the_cost_names_generate_for_the_pages_built_from_code(monkeyp
     buf = io.StringIO()
     monkeypatch.setattr(_generate, "console", Console(file=buf, width=200))
     monkeypatch.setattr(_generate, "_render_template_wiki", lambda *_a, **_k: None)
-    run = SimpleNamespace(prior_docs_mode=None, gaps=[], cost_declined=False)
+    run = SimpleNamespace(gaps=[], cost_declined=False, go_on_without_model=lambda: False)
     _generate._after_cost_declined(run)
     assert "Run repowise generate to write it with a model later." in buf.getvalue()

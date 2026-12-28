@@ -30,7 +30,8 @@ from repowise.core.analysis.decisions.rationale_comments import (
 )
 from repowise.core.code_origin import code_origin
 from repowise.core.exclusion import build_exclude_spec, is_excluded
-from repowise.core.git_refs import remote_name
+from repowise.core.git_refs import project_name
+from repowise.core.private_paths import is_private_path, servable_path
 
 _log = logging.getLogger(__name__)
 
@@ -42,6 +43,7 @@ HARVEST_INPUTS: tuple[str, ...] = (
     "analysis/decisions/rationale_comments.py",
     "analysis/decisions/rationale_harvest.py",
     "code_origin.py",
+    "private_paths.py",
     "support_paths.py",
     "test_paths.py",
 )
@@ -66,10 +68,8 @@ def read_repo_text(repo_root: Path, file_path: str) -> str | None:
 
 def _read_under(root: Path, file_path: str) -> str | None:
     """:func:`read_repo_text` for an already resolved *root*."""
-    try:
-        abs_path = (root / file_path).resolve()
-        abs_path.relative_to(root)
-    except (ValueError, OSError):
+    abs_path = servable_path(root, file_path)
+    if abs_path is None:
         return None
     try:
         if abs_path.stat().st_size > _MAX_FILE_LINES * 400:
@@ -116,6 +116,7 @@ def _code_paths(root: Path, blobs: list[tuple[str, str]]) -> list[tuple[str, str
         if "." in path
         and path.rsplit(".", 1)[-1].lower() in CODE_EXTENSIONS
         and not is_excluded(path, spec)
+        and not is_private_path(path)
     ]
 
 
@@ -127,7 +128,7 @@ _NOT_ITS_OWN = frozenset({"vendored", "generated"})
 @lru_cache(maxsize=32)
 def _project(root: Path) -> str:
     """The repository's name, as the health pass reads it for ``code_origin``."""
-    return remote_name(str(root)) or root.name
+    return project_name(root)
 
 
 def _origin(root: Path, path: str, text: str) -> str:

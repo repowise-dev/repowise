@@ -28,9 +28,11 @@ from typing import Any, TypeVar
 
 from sqlalchemy import select
 
+from repowise.core.ingestion.resolution_basis import supports_claim
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.database import MCP_CACHE_DIRNAME
-from repowise.core.persistence.models import GraphNode, Repository
+from repowise.core.persistence.models import Repository
+from repowise.server._test_flags import FileTestFlags, file_test_flags
 from repowise.server.mcp_server._index_state import index_state_key
 
 _T = TypeVar("_T")
@@ -62,7 +64,7 @@ _LOCKS: dict[str, asyncio.Lock] = {}
 # Bump when a persisted projection's build or pickled layout changes: a source
 # checkout keeps one __version__ across commits, so only this number tells them
 # apart there.
-_STORE_SCHEMA = 1
+_STORE_SCHEMA = 2
 _MISS = object()
 # Writes in flight, held so the loop does not drop them before they finish.
 _PENDING_STORES: set[asyncio.Task] = set()
@@ -88,20 +90,28 @@ def file_ext(path: str) -> str:
 
 
 def keep_projected_edge(
-    src_file: str, tgt_file: str, edge_type: str | None, confidence: float | None
+    src_file: str,
+    tgt_file: str,
+    edge_type: str | None,
+    confidence: float | None,
+    origin: str | None,
 ) -> bool:
     """Whether a symbol edge projected onto its two files is a real relation.
 
-    Three guards, all load-bearing:
+    Four guards, all load-bearing:
 
     * a ``calls`` edge below :data:`CALLS_CONF_FLOOR` is heuristic noise;
+    * a call whose *origin* cannot carry a claim (``resolution_basis.supports_claim``)
+      sits at the floor and joins two files that have nothing to do with each other;
     * a self-loop is what the projection manufactures out of every intra-file
       call, and those outnumber the cross-file ones;
     * a cross-extension pair is a graph coincidence rather than dependency flow
       (a Python module and a same-named TypeScript re-export, a test naming both
       ends), and keeping them lets a walk stitch unrelated packages together.
     """
-    if edge_type == "calls" and (confidence or 0.0) < CALLS_CONF_FLOOR:
+    if edge_type == "calls" and (
+        (confidence or 0.0) < CALLS_CONF_FLOOR or not supports_claim(origin, src_file)
+    ):
         return False
     if not src_file or not tgt_file or src_file == tgt_file:
         return False
@@ -135,12 +145,19 @@ def _lock_for(name: str) -> asyncio.Lock:
     return lock
 
 
-def _cached(repo_id: str, key: str, name: str) -> Any | None:
+def _cached(repo_id: str, key: str, name: str, variant: Any = None) -> Any | None:
     entry = _CACHE.get(repo_id)
     if entry is None or entry[0] != key or name not in entry[1]:
         return None
+    if entry[1].get(_variant_of(name)) != variant:
+        return None
     _CACHE.move_to_end(repo_id)
     return entry[1][name]
+
+
+def _variant_of(name: str) -> str:
+    """Where a projection's *variant* sits, beside its value."""
+    return f"{name}:variant"
 
 
 async def per_index(
@@ -150,6 +167,7 @@ async def per_index(
     build: Callable[[], Awaitable[_T]],
     *,
     persist: bool = False,
+    variant: Any = None,
 ) -> _T:
     """``await build()``, reused until this repo's index changes.
 
@@ -159,6 +177,10 @@ async def per_index(
     rows a health or dead-code run rewrites keeps the in-memory copy only,
     since those runs leave the key where it was and a restart is its refresh.
 
+    *variant* is anything else the value depends on, compared by equality. Only
+    the newest variant is kept, and it is not part of a stored copy, so do not
+    combine it with *persist*.
+
     Keyed by :func:`index_state_key`, shared with the server's other per-index
     caches. Callers must treat the result as read-only: it is shared across
     questions.
@@ -167,11 +189,11 @@ async def per_index(
         await session.execute(select(Repository).where(Repository.id == repo_id))
     ).scalar_one_or_none()
     key = index_state_key(repository)
-    hit = _cached(repo_id, key, name)
+    hit = _cached(repo_id, key, name, variant)
     if hit is not None:
         return hit
     async with _lock_for(name):
-        hit = _cached(repo_id, key, name)
+        hit = _cached(repo_id, key, name, variant)
         if hit is not None:
             return hit
         stored_at = _stored_path(repository, repo_id, name) if persist else None
@@ -182,6 +204,8 @@ async def per_index(
             entry = (key, {})
             _CACHE[repo_id] = entry
         entry[1][name] = value
+        if variant is not None or _variant_of(name) in entry[1]:
+            entry[1][_variant_of(name)] = variant
         _CACHE.move_to_end(repo_id)
         while len(_CACHE) > _CACHE_MAX_REPOS:
             _CACHE.popitem(last=False)
@@ -208,9 +232,11 @@ def _stored_path(repository: Any, repo_id: str, name: str) -> Path | None:
     root = served_root(repository) if repository is not None else None
     if not root:
         return None
-    index_dir = Path(root) / ".repowise"
-    if not index_dir.is_dir():
+    from repowise.core.repo_config import has_repo_index
+
+    if not has_repo_index(root):
         return None
+    index_dir = Path(root) / ".repowise"
     safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", repo_id)
     return index_dir / MCP_CACHE_DIRNAME / f"{safe_id}.{name}"
 
@@ -266,17 +292,15 @@ def _store_soon(path: Path, repo_id: str, name: str, key: str, value: Any) -> No
     task.add_done_callback(_PENDING_STORES.discard)
 
 
+async def graph_file_tests(session: Any, repo_id: str) -> FileTestFlags:
+    """Read-only file flags, in path order, shared by scans and graph walks for this index."""
+
+    async def build() -> FileTestFlags:
+        return FileTestFlags(sorted((await file_test_flags(session, repo_id)).items()))
+
+    return await per_index(session, repo_id, "graph_file_tests", build, persist=True)
+
+
 async def graph_file_paths(session: Any, repo_id: str) -> tuple[str, ...]:
     """Every indexed file's path, with or without a wiki page. Read-only."""
-
-    async def build() -> tuple[str, ...]:
-        res = await session.execute(
-            select(GraphNode.node_id).where(
-                GraphNode.repository_id == repo_id,
-                GraphNode.node_type == "file",
-                ~GraphNode.node_id.startswith("external:"),
-            )
-        )
-        return tuple(sorted(p for (p,) in res.all() if p))
-
-    return await per_index(session, repo_id, "graph_file_paths", build, persist=True)
+    return tuple(await graph_file_tests(session, repo_id))

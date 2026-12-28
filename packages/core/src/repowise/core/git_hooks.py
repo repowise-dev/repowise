@@ -112,3 +112,87 @@ def sync_hook_installed(repo_path: Path) -> bool | None:
         return False
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def _default_hooks_dir(repo_path: Path, root: Path) -> Path | None:
+    """Locate git's unconfigured ``.git/hooks`` (resolving linked worktree common dir)."""
+    from .analysis.git_cli import run_git
+
+    candidate: Path | None = None
+    try:
+        result = run_git(["rev-parse", "--git-common-dir"], repo_path, timeout=10)
+        if result.returncode == 0:
+            common = Path(result.stdout.strip())
+            if not common.is_absolute():
+                common = (repo_path / common).resolve()
+            candidate = common / "hooks"
+    except (OSError, ValueError):
+        candidate = None
+    if candidate is not None and candidate.is_dir():
+        return candidate
+    fallback = root / ".git" / "hooks"
+    return fallback if fallback.is_dir() else None
+
+
+def is_git_private_hooks_dir(repo_path: Path, hooks: Path) -> bool:
+    """Whether *hooks* is git's own ``.git/hooks``: not committed, not shared.
+
+    False for a ``core.hooksPath`` directory (husky's ``.husky``, a team's
+    ``.githooks``, a global dotfile directory), where a new hook file is a
+    change other people or other repos see.
+    """
+    root = git_root(repo_path)
+    default = _default_hooks_dir(repo_path, root) if root is not None else None
+    return default is not None and _same_path(default, hooks)
+
+
+def _same_path(left: Path, right: Path) -> bool:
+    try:
+        return left.resolve() == right.resolve()
+    except OSError:
+        return left == right
+
+
+def _contains_marker(path: Path, marker: str) -> bool:
+    if not path.exists():
+        return False
+    try:
+        return marker in path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def shadowed_sync_hook_reason(
+    repo_path: Path,
+    hook_name: str = "post-commit",
+    marker: str = SYNC_HOOK_MARKER,
+    *,
+    install_command: str | None = None,
+) -> str | None:
+    """Explain if the sync hook is stranded in .git/hooks while core.hooksPath points elsewhere.
+
+    When a project sets ``core.hooksPath`` after ``repowise init`` has already
+    written the hook to ``.git/hooks/post-commit``, git stops executing the
+    hook under ``.git/hooks`` and looks only in the configured directory.
+    """
+    root = git_root(repo_path)
+    configured = hooks_dir(repo_path) if root is not None else None
+    if root is None or configured is None:
+        return None
+
+    default_dir = _default_hooks_dir(repo_path, root)
+    if default_dir is None or _same_path(default_dir, configured):
+        return None
+    if _contains_marker(configured / hook_name, marker):
+        return None
+    if not _contains_marker(default_dir / hook_name, marker):
+        return None
+
+    try:
+        display_path = str(configured.relative_to(root))
+    except ValueError:
+        display_path = str(configured)
+    cmd = install_command or (
+        "repowise hook install --security" if hook_name == "pre-commit" else "repowise hook install"
+    )
+    return f"{hook_name} hook is in .git/hooks but core.hooksPath is {display_path}; run '{cmd}'"

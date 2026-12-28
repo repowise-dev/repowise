@@ -74,6 +74,13 @@ describe("getRepositoryChatContext", () => {
     });
   });
 
+  it("does not take the Doc drift view for a page", () => {
+    expect(getRepositoryChatContext("/repos/r1/docs/drift")).toEqual({
+      kind: "documentation",
+      label: "Doc drift",
+    });
+  });
+
   it("grounds architecture chat in the selected node, focus, or module", () => {
     expect(
       getRepositoryChatContext(
@@ -154,6 +161,15 @@ describe("getRepositoryChatContext", () => {
       kind: "refactoring",
       label: "Refactoring Targets",
     });
+  });
+
+  it("reads the Production page as health context", () => {
+    expect(
+      getRepositoryChatContext("/repos/r1/production", params({ opportunity: "perf2_x" })),
+    ).toEqual({ kind: "health", label: "Production" });
+    expect(
+      getRepositoryChatContext("/repos/r1/production", params({ file: "src/api.ts" })),
+    ).toEqual({ kind: "health", label: "Production", target: "src/api.ts", targetKind: "path" });
   });
 
   it("does not throw on malformed encoded route targets", () => {

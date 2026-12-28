@@ -570,19 +570,27 @@ class TestNoiseDemotion:
 class TestClassifyHitKind:
     """The ``kind`` filter's path heuristic."""
 
-    def test_decision_record_is_doc(self):
-        # Regression: decision records carry an empty target_path and used
-        # to fall through the path heuristics into "implementation", so
-        # kind="implementation" returned decision pages instead of code.
+    @pytest.mark.parametrize(
+        ("path", "page_type", "expected"),
+        [
+            ("src/a.py::f", "symbol_spotlight", "implementation"),
+            ("docs/guide.rst", "file", "doc"),
+            ("docs/spec.pdf#intro", "document_section", "doc"),
+            ("src/auth", "module_page", "other"),
+            ("", "decision_record", "other"),
+            ("", "repo_overview", "other"),
+            ("onboarding/how_it_works", "onboarding", "other"),
+            ("CMakeLists.txt", "file", "config"),
+            ("requirements.txt", "file", "config"),
+            ("requirements-dev.txt", "file", "config"),
+            ("LICENSE.txt", "file", "doc"),
+            ("docs/spec.pdf", "file", "implementation"),
+        ],
+    )
+    def test_kind_doc_is_human_documents_only(self, path, page_type, expected):
         from repowise.server.mcp_server.tool_search import _classify_hit_kind
 
-        assert _classify_hit_kind("", "decision_record") == "doc"
-
-    def test_overview_and_onboarding_are_doc(self):
-        from repowise.server.mcp_server.tool_search import _classify_hit_kind
-
-        assert _classify_hit_kind("", "repo_overview") == "doc"
-        assert _classify_hit_kind("onboarding/how_it_works", "onboarding") == "doc"
+        assert _classify_hit_kind(path, page_type) == expected
 
     def test_file_page_paths_classify_by_role(self):
         from repowise.server.mcp_server.tool_search import _classify_hit_kind
@@ -606,10 +614,24 @@ class TestClassifyHitKind:
         assert _classify_hit_kind("src/FooTest.java", "file_page") == "test"
         assert _classify_hit_kind("src/latest/api.py", "file_page") == "implementation"
 
-    def test_module_page_is_doc(self):
-        from repowise.server.mcp_server.tool_search import _classify_hit_kind
+    def test_kind_code_accepts_symbol_and_file_rows_but_excludes_generated_pages(self):
+        from repowise.server.mcp_server.tool_search import _filter_by_kind
+        from repowise.server.mcp_server.tool_search_symbols import _symbol_kind_for_request_kind
 
-        assert _classify_hit_kind("src/auth", "module_page") == "doc"
+        code_hits = [
+            {"file": "src/a.py"},
+            {"page_type": "symbol_spotlight", "target_path": "src/b.py::method"},
+            {"page_type": "file", "target_path": "config.toml"},
+            {"page_type": "file", "target_path": "tests/test_a.py"},
+        ]
+        other_hits = [
+            {"page_type": "module_page", "target_path": "src"},
+            {"page_type": "decision_record", "target_path": ""},
+            {"page_type": "document_section", "target_path": "docs/spec.pdf#intro"},
+        ]
+        assert _filter_by_kind(code_hits + other_hits, "code") == code_hits
+        assert _symbol_kind_for_request_kind("code", is_test=False)
+        assert _symbol_kind_for_request_kind("code", is_test=True)
 
 
 class TestDecisionDemotionAndRescue:
@@ -662,6 +684,25 @@ class TestDecisionDemotionAndRescue:
         types = [r["page_type"] for r in result["results"]]
         assert "file_page" in types, "rescue must inject non-decision pages"
         assert types[0] == "file_page", "rescued file page ranks above demoted decisions"
+
+    @pytest.mark.asyncio
+    async def test_a_failed_rescue_is_named(self, setup_mcp, monkeypatch):
+        import repowise.server.mcp_server as mcp_mod
+        from repowise.server.mcp_server import search_codebase
+
+        def breaks_when_wide(narrow):
+            async def search(query, limit=10):
+                if limit > 20:
+                    raise RuntimeError("store closed")
+                return narrow
+
+            return search
+
+        decision = _mk_result("decision:d1", "Decision", "decision_record", "", 0.8)
+        monkeypatch.setattr(mcp_mod._vector_store, "search", breaks_when_wide([decision]))
+        monkeypatch.setattr(mcp_mod._fts, "search", breaks_when_wide([]))
+        result = await search_codebase("answer cache invalidation schema version", limit=5)
+        assert result["_meta"]["retrieval_degraded"] == ["fts", "vector"]
 
     @pytest.mark.asyncio
     async def test_why_query_skips_rescue_and_demotion(self, setup_mcp):
@@ -1820,9 +1861,9 @@ def test_rank_key_orders_same_named_symbols():
     )
     assert ranked == [
         ("Gadgets", "class", "src/lib/core.py"),
+        ("Gadgets", "method", "src/lib/core.py"),
         ("Gadgets", "class", "tests/test_gadgets.py"),
         ("Gadgets", "class", "docs/snippets/gadgets.py"),
-        ("Gadgets", "method", "src/lib/core.py"),
         ("gadgets", "function", "src/lib/gadgets.py"),
         ("GADGETS", "constant", "src/lib/gadgets.py"),
     ]
@@ -2699,3 +2740,104 @@ def test_a_symbol_in_a_file_the_query_names_is_matched_by_suffix():
     assert _in_named_file("source/common/router/router.cc", ["router/router.cc"])
     assert not _in_named_file("source/common/router/router.h", ["router/router.cc"])
     assert not _in_named_file("src/myrouter.cc", ["router.cc"])
+
+
+class TestPlainWordFallback:
+    """One word that names no symbol is answered from concept search, and says so."""
+
+    @staticmethod
+    def _pages(monkeypatch):
+        import repowise.server.mcp_server as mcp_mod
+
+        async def fake_search(q, limit=10):
+            return [_mk_result("file_page:src/db/models.py", "DB", "file_page", "", 0.9)]
+
+        monkeypatch.setattr(mcp_mod._vector_store, "search", fake_search)
+
+    @pytest.mark.asyncio
+    async def test_a_word_no_symbol_has_returns_pages_and_says_so(self, setup_mcp, monkeypatch):
+        from repowise.server.mcp_server import search_codebase
+
+        self._pages(monkeypatch)
+        res = await search_codebase("replication")
+        assert [r["path"] for r in res["results"]] == ["src/db/models.py"]
+        assert res["mode"] == "concept"
+        assert res["exact_match"] is False
+        assert "No indexed symbol is named 'replication'" in res["note"]
+        assert "concept search" in res["note"]
+        assert "grep_hint" not in res
+        assert res["fallback"] is True
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_mode_falls_back_as_auto_does(self, setup_mcp, monkeypatch):
+        from repowise.server.mcp_server import search_codebase
+
+        self._pages(monkeypatch)
+        res = await search_codebase("replication", mode="autoo")
+        assert res["results"] == (await search_codebase("replication"))["results"] != []
+        assert res["ignored_arguments"][0]["values"] == ["autoo"]
+
+    @pytest.mark.asyncio
+    async def test_a_symbol_outside_the_scope_is_named_beside_the_pages(
+        self, setup_mcp, monkeypatch
+    ):
+        from repowise.server.mcp_server import search_codebase
+
+        await _seed_symbol("Replication")
+        self._pages(monkeypatch)
+        res = await search_codebase("Replication", scope="src/db")
+        assert [r["path"] for r in res["results"]] == ["src/db/models.py"]
+        assert "'Replication' is an indexed symbol, but not under src/db" in res["note"]
+        assert "pages from a concept search" in res["note"]
+
+    @pytest.mark.asyncio
+    async def test_a_filter_is_named_beside_the_missing_symbol(self, setup_mcp, monkeypatch):
+        from repowise.server.mcp_server import search_codebase
+
+        self._pages(monkeypatch)
+        res = await search_codebase("replication", kind="implementation")
+        assert res["results"]
+        assert "No indexed symbol with kind=implementation is named" in res["note"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["getUserByIdx", "foo_bar", "HttpClient", "Cache.evict", "_routing"])
+    async def test_a_name_that_can_only_be_code_stays_not_found(self, setup_mcp, monkeypatch, name):
+        from repowise.server.mcp_server import search_codebase
+
+        self._pages(monkeypatch)
+        res = await search_codebase(name)
+        assert res["results"] == []
+        assert res["exact_match"] is False
+        assert f"No indexed symbol is named '{name}'" in res["note"]
+        assert "fuzzy neighbours" not in res["note"]
+
+    @pytest.mark.asyncio
+    async def test_asking_for_symbols_gets_no_pages(self, setup_mcp, monkeypatch):
+        from repowise.server.mcp_server import search_codebase
+
+        self._pages(monkeypatch)
+        for res in (
+            await search_codebase("replication", mode="symbol"),
+            await search_codebase("replication", symbol_kind="class"),
+        ):
+            assert res["results"] == []
+            assert "fuzzy neighbours" not in res["note"]
+
+    @pytest.mark.asyncio
+    async def test_a_word_with_symbol_hits_keeps_them_alone(self, setup_mcp, monkeypatch):
+        from repowise.server.mcp_server import search_codebase
+
+        self._pages(monkeypatch)
+        res = await search_codebase("service")
+        assert res["mode"] == "symbol"
+        assert {r["type"] for r in res["results"]} == {"symbol"}
+
+    @pytest.mark.asyncio
+    async def test_a_workspace_search_falls_back_too(self, setup_mcp, monkeypatch):
+        from repowise.server.mcp_server import search_codebase
+
+        self._pages(monkeypatch)
+        _federate_one_repo(monkeypatch)
+        res = await search_codebase("replication", repo="all")
+        assert res["mode"] == "concept"
+        assert [r["path"] for r in res["results"]] == ["src/db/models.py"]

@@ -13,7 +13,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from repowise.core.analysis.dead_code.serving import is_safe, serve_findings
+from repowise.core.analysis.dead_code.serving import finding_order, is_safe, tier_of
 from repowise.core.analysis.health.rows import field
 from repowise.server.chat_datasets import SUMS, DatasetField, LoadContext, register_dataset
 from repowise.server.chat_datasets.files import by_path, place, unique_suffixes
@@ -85,20 +85,15 @@ def findings_rows(found: Iterable[Any], files: Iterable[Mapping[str, Any]]) -> l
     return rows
 
 
-def _tier(confidence: float) -> str:
-    from repowise.core.analysis.dead_code.serving import TIER_FLOORS
-
-    return next(t for t, floor in TIER_FLOORS.items() if confidence >= floor)
-
-
 @register_dataset(
     "dead_code",
-    description="One row per open dead-code finding (what get_dead_code reads).",
+    description="One row per finding on the default dead-code list (what get_dead_code lists).",
     fields={
         "kind": DatasetField(
-            "text", "unreachable_file, unused_export, unused_internal or zombie_package"
+            "text",
+            "unreachable_file, unused_export, unused_internal, unused_method or zombie_package",
         ),
-        "tier": DatasetField("text", "confidence tier: high, medium or low"),
+        "tier": DatasetField("text", "confidence tier: high or medium"),
         "confidence": DatasetField("number", "the engine's confidence, 0 to 1", ("avg", "min", "max")),
         "symbol": DatasetField("text", "the unused symbol; null for a whole file or package"),
         "lines": DatasetField("number", "lines the finding covers; null when uncounted", SUMS, unit="lines"),
@@ -111,12 +106,14 @@ def _tier(confidence: float) -> str:
     noun="dead-code findings",
 )
 async def load_dead_code(ctx: LoadContext) -> list[dict[str, Any]]:
-    from repowise.core.persistence.crud.analysis.dead_code import get_dead_code_findings
+    from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
     from repowise.server.mcp_server._helpers import _cross_repo_cut
 
-    found = await get_dead_code_findings(ctx.session, ctx.repository.id)
-    served = serve_findings(found, **_cross_repo_cut(ctx.alias))
-    return dead_code_rows(served, await ctx.rows("files"))
+    # The findings the Dead code page lists, in its order.
+    served, _outside = await shown_production_findings(
+        ctx.session, ctx.repository.id, **_cross_repo_cut(ctx.alias)
+    )
+    return dead_code_rows(sorted(served, key=finding_order), await ctx.rows("files"))
 
 
 def dead_code_rows(found: Iterable[Any], files: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -137,7 +134,7 @@ def dead_code_rows(found: Iterable[Any], files: Iterable[Mapping[str, Any]]) -> 
         rows.append(
             {
                 "kind": field(f, "kind"),
-                "tier": _tier(confidence or 0.0),
+                "tier": tier_of(confidence or 0.0),
                 "confidence": confidence,
                 "symbol": field(f, "symbol_name"),
                 "lines": field(f, "lines"),

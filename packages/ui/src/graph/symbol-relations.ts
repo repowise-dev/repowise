@@ -42,6 +42,7 @@ const RELATION_LABELS: Record<string, Record<SymbolRelationDirection, string>> =
   // tests it is wired into (388 of them for `client` on this repo).
   framework_binds: { in: "Wired into", out: "Wired to" },
   references: { in: "Referenced by", out: "References" },
+  starts_job: { in: "Started as a job by", out: "Starts as a job" },
 };
 
 /** One sentence per group, shown once beneath its heading. Explains why a
@@ -51,6 +52,7 @@ const GROUP_HINTS: Record<SymbolRelationGroup["group"], string> = {
   wiring: "Connected by a framework, so no call site exists in the source.",
   reference:
     "Reached without a function call: a handler named in a dispatch table, or a Rust macro invocation.",
+  job: "Put on a queue. A worker runs it later, so the sender does not wait for it.",
 };
 
 export function relationLabel(

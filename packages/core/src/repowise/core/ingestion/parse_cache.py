@@ -34,6 +34,7 @@ from typing import Any
 import structlog
 
 from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
+from repowise.core.code_digest import code_digest
 
 from . import models
 from .models import FileInfo, ParsedFile
@@ -68,7 +69,8 @@ def _models_schema_fingerprint(h: Any) -> None:
             continue
         if getattr(obj, "__module__", None) != models.__name__:
             continue  # skip re-exports; only fingerprint models.py's own types
-        h.update(f"dc:{name}".encode())
+        # A record with slots cannot be read from the pickle of one without.
+        h.update(f"dc:{name}:{'__slots__' in vars(obj)}".encode())
         for f in dataclasses.fields(obj):
             # ``str(f.type)`` is the annotation text (string under
             # ``from __future__ import annotations``); it changes whenever a
@@ -80,8 +82,8 @@ def _models_schema_fingerprint(h: Any) -> None:
 def parser_fingerprint() -> str:
     """Fingerprint of everything that determines a ParsedFile besides bytes.
 
-    Hashes every ``.scm`` query source (extraction rules), the field shape of
-    every cached dataclass in :mod:`.models` (so a ``ParsedFile`` schema change
+    Hashes every ``.scm`` query source (extraction rules), the lowering of the
+    type engine's facts, the field shape of every cached dataclass in :mod:`.models` (so a ``ParsedFile`` schema change
     self-invalidates), plus ``PARSER_SCHEMA_VERSION`` (Python-side extraction
     logic). Deliberately *not* the package ``__version__``: an unrelated release
     must not churn a user's whole parse cache. The schema version is bumped only
@@ -101,13 +103,30 @@ def parser_fingerprint() -> str:
         _models_schema_fingerprint(h)
     except Exception:
         h.update(b"models-schema:unreadable")
-    queries_dir = Path(__file__).parent / "queries"
     try:
-        for scm in sorted(queries_dir.glob("*.scm")):
-            h.update(scm.name.encode())
-            h.update(scm.read_bytes())
+        from .parser.grammars import parser_dependency_versions
+
+        h.update(f"grammars:{parser_dependency_versions()}".encode())
+    except Exception:
+        h.update(b"grammars:unreadable")
+    here = Path(__file__).parent
+    try:
+        for source in sorted((here / "queries").glob("*.scm")):
+            h.update(source.name.encode())
+            h.update(source.read_bytes())
     except Exception:
         h.update(b"queries:unreadable")
+    # The lowerings, the shapes they fill and their limits change what a parse stores.
+    try:
+        h.update(
+            code_digest(
+                "ingestion/parser/flow",
+                "ingestion/type_engine/facts.py",
+                "ingestion/type_engine/limits.py",
+            ).encode()
+        )
+    except Exception:
+        h.update(b"lowering:unreadable")
     return h.hexdigest()
 
 
@@ -211,6 +230,10 @@ class ParseCache:
             parsed: Any = pickle.loads(blob)  # repowise-security-ignore: pickle_loads
         except Exception as exc:  # corrupt entry -> re-parse this file
             log.debug("parse_cache_entry_corrupt", path=file_info.path, error=str(exc))
+            self.misses += 1
+            return None
+        if parsed.file_info.language != file_info.language:
+            # Read as another language (a ``.h`` by its content): not this parse.
             self.misses += 1
             return None
         self.hits += 1

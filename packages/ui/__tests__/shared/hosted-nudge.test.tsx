@@ -32,6 +32,21 @@ describe("HostedNudge", () => {
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
   });
 
+  it("draws the link in underlined ink on both tones", async () => {
+    render(
+      <>
+        <HostedNudge id="plugins" text="Connected from a card." href="https://repowise.dev/integrations" tone="neutral" />
+        <HostedNudge id="other" text="Another tip." href="https://repowise.dev/integrations" />
+      </>,
+    );
+    const links = await screen.findAllByRole("link", { name: "See how" });
+    expect(links).toHaveLength(2);
+    for (const link of links) {
+      expect(link.className).not.toContain("--color-accent-primary");
+      expect(link).toHaveClass("underline");
+    }
+  });
+
   it("remembers a dismissal across mounts", async () => {
     const { unmount } = renderNudge();
     fireEvent.click(await screen.findByRole("button", { name: /dismiss this repowise\.dev tip/i }));

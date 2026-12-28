@@ -277,6 +277,25 @@ test.describe("routes", () => {
     assert "beforeEach callback" in names
 
 
+def test_assigned_chained_test_suite_callback_preserves_suite_classification():
+    _require_language("javascript")
+    source = b"""
+const x = describe.only.each(rows)("g", () => { it("c", () => 1); });
+"""
+    fcx = walk_file("/tmp/suite.test.js", "javascript", source)
+    names = [fn.name for fn in fcx.functions]
+    assert "describe.only.each callback" not in names
+    assert "x.each callback" not in names
+    assert names == ["it callback"]
+
+
+def test_a_tagged_template_is_not_part_of_the_callback_name():
+    _require_language("javascript")
+    source = b"it.each`x | y\n${n} | ${rows.b}`('case', ({ x }) => x);"
+    names = [fn.name for fn in walk_file("/tmp/a.test.js", "javascript", source).functions]
+    assert names == ["it.each callback"]
+
+
 def test_a_chained_callee_names_its_callback_by_identifier_path():
     """A zod schema's ``superRefine`` callback was named after the whole
     ``z.object({...})`` expression, a name thousands of characters long."""
@@ -301,10 +320,50 @@ makeHandler<Entry[]>(config)((entry) => {{
 }});
 """.encode()
     names = [fn.name for fn in walk_file("/tmp/schema.ts", "typescript", source).functions]
-    assert "z.object.strict.superRefine callback" in names
+    assert "Schema.superRefine callback" in names
     assert "it.each callback" in names
     assert "makeHandler callback" in names
     assert all(len(name) <= 120 and "(" not in name for name in names)
+
+
+def test_commander_chain_callback_uses_binding_or_root_and_final_method():
+    """Long builder chains name their callback with root + final method,
+    preserving plain dotted callees."""
+    _require_language("typescript")
+    options = "\n".join(f'  .option("-o{i}", "option {i}")' for i in range(8))
+    source = f"""
+export const init = new Command()
+  .name("init")
+  .description("initialize")
+  .argument("<components...>")
+{options}
+  .action(async (components, opts) => {{
+    if (opts.o0) {{
+      return components.length;
+    }}
+    return 0;
+  }});
+
+new Command()
+  .name("status")
+  .option("-v", "verbose")
+  .action(async (opts) => {{
+    return opts.v ? 1 : 0;
+  }});
+
+const {{ ok }} = builder
+  .step(1)
+  .run(() => ok);
+
+ipcMain.handle("ping", () => "pong");
+this.on("ready", () => true);
+""".encode()
+    names = [fn.name for fn in walk_file("/tmp/init.ts", "typescript", source).functions]
+    assert "init.action callback" in names
+    assert "Command.action callback" in names
+    assert "builder.run callback" in names
+    assert "ipcMain.handle callback" in names
+    assert "this.on callback" in names
 
 
 def test_rust_flat_match_complexity():
@@ -1114,6 +1173,74 @@ def test_ruby_assertion_blocks():
     assert few is not None and few.assertion_blocks == []
 
 
+def test_ruby_singleton_class_and_define_method():
+    src = b"""class Foo
+  def a; @x; end
+  class << self
+    def build; new; end
+  end
+  define_method(:dyn) do |v|
+    if v then 1 else 2 end
+  end
+end
+"""
+    fc = walk_file("foo.rb", "ruby", src)
+    assert [c.name for c in fc.classes] == ["Foo"]
+    foo = fc.classes[0]
+    assert foo.method_count == 3
+    assert {m.name for m in foo.methods} == {"a", "build", "dyn"}
+    assert foo.max_method_ccn == 2
+    dyn = _find(fc.functions, "dyn")
+    assert dyn is not None
+    assert dyn.ccn == 2
+    assert dyn.nloc == 1
+    assert dyn.param_count == 1
+
+
+def test_ruby_define_method_variants_and_non_self_singleton_class():
+    src = b"""class Foo
+  define_method(:dyn2) { |v| v ? 1 : 2 }
+  define_method("dyn3") do |v|
+    v && v > 0 ? 1 : 2
+  end
+  define_method(:alias_only, :a)
+  define_method(dynamic_name) { 1 }
+end
+class << obj
+  def bar; 1; end
+end
+"""
+    fc = walk_file("variants.rb", "ruby", src)
+    classes = {c.name: c for c in fc.classes}
+    assert set(classes) == {"Foo", "obj"}
+    assert {m.name for m in classes["Foo"].methods} == {"dyn2", "dyn3"}
+    assert {m.name for m in classes["obj"].methods} == {"bar"}
+    dyn2 = _find(fc.functions, "dyn2")
+    dyn3 = _find(fc.functions, "dyn3")
+    assert dyn2 is not None and dyn2.ccn == 2 and dyn2.nloc == 1 and dyn2.param_count == 1
+    assert dyn3 is not None and dyn3.ccn == 3 and dyn3.nloc == 1 and dyn3.param_count == 1
+    assert _find(fc.functions, "alias_only") is None
+
+
+def test_ruby_nested_define_method_stays_separate_unit():
+    src = b"""class Meta
+  def install
+    define_method(:dyn) do |v|
+      if v then 1 else 2 end
+    end
+    @done = true
+  end
+end
+"""
+    fc = walk_file("meta.rb", "ruby", src)
+    install = _find(fc.functions, "install")
+    dyn = _find(fc.functions, "dyn")
+    assert install is not None and install.ccn == 1 and install.nloc == 1
+    assert dyn is not None and dyn.ccn == 2 and dyn.nloc == 1
+    assert fc.classes[0].method_count == 1
+    assert [m.name for m in fc.classes[0].methods] == ["install"]
+
+
 def test_php_nesting_and_ccn():
     results = _walk("php/nested.php", "php")
     deep = _find(results, "deeply_nested")
@@ -1698,3 +1825,20 @@ def test_walk_accepts_a_stand_in_body_without_a_node_type():
     stand_in = _Siblings([])
     assert _is_decision_body(stand_in, lmap) is False  # type: ignore[arg-type]
     assert _walk_function_body(stand_in, lmap)[0] == 1  # type: ignore[arg-type]
+
+
+def test_functions_sharing_one_minified_line_have_no_body_digest():
+    """Bodies are read by line, so each would be the digest of the whole bundle."""
+    minified = "".join(f"function m{i}(a,b){{return a*b-{i}}}" for i in range(80))
+    assert len(minified) > 2_000
+    source = (
+        f"{minified}function last(a){{\n  return a;\n}}\nfunction own(a) {{\n  return a;\n}}\n"
+    ).encode()
+    results = walk_file_complexity("app.js", "javascript", source)
+    if not results:
+        pytest.skip("tree-sitter language pack missing for javascript")
+    assert len(results) == 82
+    assert {fc.name for fc in results if fc.body_digest is not None} == {
+        "last",  # starts on the shared line, and has lines of its own
+        "own",
+    }

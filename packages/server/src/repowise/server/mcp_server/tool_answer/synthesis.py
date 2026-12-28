@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import hashlib
+import inspect
 import json as _json
 import logging
 import math
@@ -25,7 +26,12 @@ from repowise.core.providers.llm.error_hints import describe_provider_error
 from repowise.core.providers.llm.specs import PROVIDER_SPECS
 from repowise.core.reasoning import ReasoningMode, resolve_reasoning
 from repowise.core.repo_config import load_repo_config
-from repowise.server.mcp_server._savings.interaction import note_provider_kind, timed_stage
+from repowise.server.mcp_server import _state
+from repowise.server.mcp_server._savings.interaction import (
+    note_provider_kind,
+    note_synthesis_failure,
+    timed_stage,
+)
 from repowise.server.mcp_server.tool_answer.config import (
     _SYNTHESIS_MAX_TOKENS,
     _SYNTHESIS_MAX_TOKENS_ENV,
@@ -68,13 +74,26 @@ def _normalize_scope(scope: str | None) -> str | None:
     return normalized if normalized and normalized != "." else None
 
 
-def _hash_answer_identity(question: str, normalized_scope: str | None) -> str:
-    """Versioned answer-cache identity for one normalized question and scope."""
+def _hash_answer_identity(
+    question: str, normalized_scope: str | None, identifiers: tuple[str, ...] = ()
+) -> str:
+    """Versioned answer-cache identity for one normalized question, scope and names.
+
+    Without *identifiers* the identity is the one a call without them always had.
+    """
     normalized_question = " ".join(question.lower().strip().split())
     # JSON preserves the distinction between null and every possible scope
     # string (including a literal "<unscoped>") without a sentinel collision.
+    # A reply can quote every repository its first caller could read, so a
+    # caller who may read fewer has an identity of its own.
+    visibility = _state.caller_visibility()
+    parts = ["v2", normalized_question, normalized_scope]
+    if identifiers:
+        # The names rank as a set, so their order is not identity. Case is:
+        # ``FooBar`` ranks as two words, ``foobar`` as one.
+        parts.append(sorted(set(identifiers)))
     identity = _json.dumps(
-        ["v2", normalized_question, normalized_scope],
+        parts if visibility is None else [*parts, visibility],
         ensure_ascii=False,
         separators=(",", ":"),
     )
@@ -140,29 +159,31 @@ def _resolve_provider_for_answer(repo_path: Path | None = None):
     repo, reading its ``config.yaml`` and ``.env`` without a separate config.
     ``REPOWISE_DOC_MODEL`` overrides the model for synthesis only.
 
-    A configured provider whose key is absent must not end resolution:
-    returning None there made get_answer drop silently to retrieval-only mode
-    while another provider's key sat in the environment. It falls through to
-    auto-detection instead.
+    With no usable provider configured, one whose key is set up for repowise is
+    taken (:func:`answers_allowed`), as is any key when ``REPOWISE_DOC_MODEL``
+    names a model for answers. A key that is only found is left alone and named
+    by :func:`_unused_key_note`.
+
+    A host that injected a provider with ``serving(ctx, answer_provider=...)``
+    gets that one, and the repo's config is not read.
     """
+    injected = _state.answer_provider()
+    if injected is not None:
+        return injected
     try:
-        from repowise.core.providers.llm.registry import (
-            PROVIDER_AUTODETECT_ORDER,
-            get_provider,
-            provider_credentials_present,
-        )
+        from repowise.core.providers.llm.registry import get_provider
         from repowise.core.providers.llm.resolve import (
+            answers_allowed,
+            credentialed_providers,
             llm_provider_kwargs,
             provider_ready,
-            repo_getenv,
-            resolve_api_key,
             resolve_llm,
         )
     except Exception:
         _log.warning("Provider registry import failed", exc_info=True)
         return None
 
-    doc_model = (os.environ.get("REPOWISE_DOC_MODEL") or "").strip() or None
+    doc_model = _doc_model()
 
     def _build(provider_name: str | None = None):
         selection = resolve_llm(
@@ -188,28 +209,76 @@ def _resolve_provider_for_answer(repo_path: Path | None = None):
         return provider
     if name:
         _log.warning(
-            "Configured provider %r has no usable key/setup; falling back to "
-            "auto-detection from available API keys.",
+            "Configured provider %r has no usable key/setup; trying the other "
+            "keys set up for repowise.",
             name,
         )
 
-    # Auto-detect from whatever credentials are present. Only the keyed
-    # providers participate: a keyless one is "usable" everywhere, so
-    # auto-detecting it would hijack every repo that never configured it.
-    getenv = repo_getenv(repo_path)
-    for candidate in PROVIDER_AUTODETECT_ORDER:
-        if candidate == name:
-            # Already attempted above with the same credentials.
-            continue
-        if not (
-            provider_credentials_present(candidate, getenv)
-            or resolve_api_key(candidate, repo_path)[0]
-        ):
+    # Only the keyed providers participate: a keyless one is "usable" everywhere,
+    # so auto-detecting it would hijack every repo that never configured it.
+    for candidate in credentialed_providers(repo_path):
+        # The configured one was already attempted above with the same credentials.
+        if candidate == name or not (doc_model or answers_allowed(candidate, repo_path)):
             continue
         provider, _ = _build(candidate)
         if provider is not None:
             return provider
     return None
+
+
+def _doc_model() -> str | None:
+    return (os.environ.get("REPOWISE_DOC_MODEL") or "").strip() or None
+
+
+def _unused_key_note(repo_path: Path | None) -> str | None:
+    """The line naming a key this answer left alone and the command that turns it on."""
+    from repowise.core.providers.llm.resolve import (
+        answers_allowed,
+        credentialed_providers,
+        resolve_llm,
+        unused_key_line,
+    )
+    from repowise.core.settings.views import set_command
+
+    if _doc_model():
+        return None
+    chosen = resolve_llm(repo_path, autodetect=False).provider
+    for name in credentialed_providers(repo_path):
+        if name != chosen and not answers_allowed(name, repo_path):
+            return unused_key_line(
+                name, repo_path, set_command("provider", name, _path_to_name(repo_path))
+            )
+    return None
+
+
+def _path_to_name(repo_path: Path | None) -> str | None:
+    """The ``--path`` a command for this repo needs: none when run at its root.
+
+    A folder below the root may belong to another indexed repo, which would take
+    the setting instead.
+    """
+    if repo_path is None:
+        return None
+    try:
+        if Path.cwd() == Path(repo_path).resolve():
+            return None
+    except OSError:  # the folder the server was started in is gone
+        pass
+    return Path(repo_path).as_posix()
+
+
+def has_small_window(provider) -> bool:
+    """Whether *provider* names a context window, which only a local model does.
+
+    There a longer prompt can overflow the window, and on a CPU reading it
+    takes most of the call. May ask the local server, so call it off the loop.
+    """
+    try:
+        return isinstance(provider.context_window(), int)
+    except Exception:
+        # A runtime-registered provider need not have one. One that has a window
+        # but can't read it keeps the shorter prompt.
+        return "context_window" in dir(provider)
 
 
 def _usable_seconds(value: object) -> float | None:
@@ -364,6 +433,10 @@ async def _record_synthesis_cost(
     that did not normalise ``usage`` — it is *not* a free call, so it warns and
     writes nothing; a zero row would total up as free forever.
 
+    A host that set ``serving(ctx, on_usage=...)`` gets the counts instead of
+    the ledger row: it bills the call itself, so a local row would count it
+    twice. A call with no usage does not reach the hook either.
+
     Never raises: metering a call must not be able to fail an answer that
     already succeeded.
     """
@@ -380,6 +453,29 @@ async def _record_synthesis_cost(
             name,
             model,
         )
+        return
+
+    on_usage = _state.usage_hook()
+    if on_usage is not None:
+        try:
+            billed = on_usage(
+                {
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "cached_tokens": cached_tokens,
+                    "model": model,
+                    "provider": name,
+                }
+            )
+            if inspect.isawaitable(billed):
+                await billed
+        except Exception:
+            _log.warning(
+                "get_answer synthesis usage hook failed (provider=%s, model=%s)",
+                name,
+                model,
+                exc_info=True,
+            )
         return
 
     try:
@@ -584,6 +680,7 @@ async def synthesize(
         text = _text_of(response)
         if text:
             return Synthesis(text, None, getattr(response, "stop_reason", None))
+        note_synthesis_failure("empty")
         return Synthesis("", _empty_completion_note(provider, response, max_tokens))
 
     _log.warning(
@@ -594,4 +691,18 @@ async def synthesize(
         timed_out,
         failure,
     )
+    note_synthesis_failure(_failure_kind(failure, timed_out))
     return Synthesis("", _synthesis_failure_note(failure, provider, timeout_s, timed_out))
+
+
+def _failure_kind(exc: BaseException, timed_out: bool) -> str:
+    """The fixed label telemetry files a failed synthesis call under."""
+    if timed_out:
+        return "timeout"
+    if isinstance(exc, RateLimitError):
+        return "rate_limited"
+    # The hints read a bare ProviderError's status too: an agent CLI reports a
+    # 429 or a refused login that way, not as the subclass.
+    hint = describe_provider_error(exc)
+    kind = hint.kind if hint is not None else None
+    return {"auth": "key_rejected", "rate_limit": "rate_limited"}.get(kind, "error")

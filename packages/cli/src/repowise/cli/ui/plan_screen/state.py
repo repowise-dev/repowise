@@ -13,6 +13,9 @@ from repowise.cli.ui.repo_scanner import (
     source_file_counts,
 )
 
+#: Said before a run that would index a finished index again.
+ALREADY_INDEXED = "Already indexed. [bold]repowise update[/bold] brings it up to date."
+
 
 @dataclass(frozen=True)
 class ModelPrice:
@@ -45,6 +48,7 @@ class PlanState:
 
     repo_name: str
     scan: RepoScanInfo
+    already_indexed: bool = False
     #: ``standard`` or ``fast`` (index only, no documentation).
     run_mode: str = "standard"
     #: The model picked with ``m``; Enter then runs it.
@@ -55,6 +59,8 @@ class PlanState:
     model_embedder: str = "mock"
     #: Display names of the agents the run connects.
     agents: tuple[str, ...] = ()
+    #: ``{"id", "name"}`` for detected agents the run leaves unconnected.
+    also_installed: tuple[dict[str, str], ...] = ()
     editor_setup: bool = True
     sync: bool = True
     #: Old and new target of the global MCP entry; empty when it does not move.

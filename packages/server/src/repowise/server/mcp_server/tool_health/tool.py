@@ -26,8 +26,6 @@ from repowise.core.analysis.health.refactoring.serving import (
 from repowise.core.analysis.health.scope import DEFAULT_SCOPE
 from repowise.core.analysis.health.semantics import health_semantics_contract
 from repowise.core.persistence.database import get_session
-from repowise.core.registry import ToolRecipe
-from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server._budget import OmissionCollector
 from repowise.server.mcp_server._helpers import (
     _get_repo,
@@ -38,7 +36,9 @@ from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._workspace_routing import (
     hint_misses,
     needs_routing,
+    note_unnamed_default,
     one_repo_refusal,
+    repo_arg,
     route_targets,
     single_repo,
 )
@@ -56,6 +56,7 @@ from repowise.server.mcp_server.tool_health.details import (
     _note_inapplicable_controls,
     _selector_conflict,
 )
+from repowise.server.mcp_server.tool_health.errors import attach_errors
 from repowise.server.mcp_server.tool_health.loading import HealthData, load_health_data
 from repowise.server.mcp_server.tool_health.paging import (
     Pager,
@@ -73,70 +74,6 @@ from repowise.server.mcp_server.tool_health.targeted import ModeTotals, build_ta
 __all__ = ["_ONLY_ALIASES", "get_health"]
 
 
-@mcp.tool(
-    surface_order=90,
-    artifact_type="health",
-    presentation="health",
-    evidence_basis="measured",
-    recipes=(
-        ToolRecipe(
-            "health_fix_first",
-            'get_health(only=["fix_first"])',
-            ("get_health",),
-        ),
-        ToolRecipe(
-            "health_fix_item",
-            'get_health(fix_id="fix1_...")',
-            ("get_health",),
-        ),
-        ToolRecipe(
-            "health_file_self_check",
-            'get_health(targets=["path"], include=["refactoring"])',
-            ("get_health",),
-        ),
-        ToolRecipe(
-            "health_module_triage",
-            'get_health(targets=["module:path"], only=["modules","metrics"])',
-            ("get_health",),
-        ),
-        ToolRecipe(
-            "health_trend",
-            'get_health(include=["trend"], only=["trend"])',
-            ("get_health",),
-        ),
-        ToolRecipe(
-            "health_accuracy",
-            'get_health(include=["accuracy"], only=["accuracy"])',
-            ("get_health",),
-        ),
-        ToolRecipe(
-            "health_coverage",
-            'get_health(include=["coverage"], only=["coverage"])',
-            ("get_health",),
-        ),
-        ToolRecipe(
-            "health_performance_refactoring",
-            'get_health(include=["performance","refactoring"], '
-            'only=["performance_opportunities","refactoring_plans"])',
-            ("get_health",),
-        ),
-        ToolRecipe(
-            "health_performance_summary",
-            'get_health(include=["performance"], only=["performance_summary"])',
-            ("get_health",),
-        ),
-        ToolRecipe(
-            "health_performance_opportunity",
-            'get_health(opportunity_id="perf...")',
-            ("get_health",),
-        ),
-        ToolRecipe(
-            "health_performance_evidence",
-            'get_health(opportunity_id="perf...", only=["performance_evidence"], cursor=0)',
-            ("get_health",),
-        ),
-    ),
-)
 async def get_health(
     targets: list[str] | None = None,
     include: list[str] | None = None,
@@ -162,27 +99,7 @@ async def get_health(
     scope: str = DEFAULT_SCOPE,
     counts: str = DEFAULT_COUNTS,
 ) -> dict:
-    """Code-health scores and findings from stored analysis.
-
-    No ``targets``: a dashboard led by ``fix_first``. Never recomputes;
-    ``repowise update`` does. Blocks and values: docs/agent/MCP_TOOLS.md.
-
-    Args:
-        targets: file paths or ``module:<name>``.
-        include: ``biomarkers``|``refactoring``|``trend``|``coverage``|
-            ``accuracy``|``signals``|``churn_complexity``|``doc_drift``|
-            ``semantics``|``recipe``|``what_if``, or a dimension
-            (``performance`` adds measured costs).
-        only: keys to keep. ``biomarkers``/``accuracy``/``refactoring``
-            alias their block; ``performance``/``defect``/``maintainability``
-            do not.
-        limit: rows per ranked list (default 20, 0: none); cursor: offset.
-        fix_id/finding_id/plan_id/opportunity_id: open one item.
-        refactoring_*/performance_*: queue filters.
-        scope: ``production`` drops non-production code.
-        counts: ``code_shape`` drops the git half of the score.
-        repo: usually omitted.
-    """
+    """Answer ``get_health``. Agents read the signature and text in ``_declared.tool_health``."""
     started = perf_counter()
     conflict = _selector_conflict(
         fix_id=fix_id, finding_id=finding_id, plan_id=plan_id, opportunity_id=opportunity_id
@@ -195,7 +112,8 @@ async def get_health(
         routed_repo = single_repo(routes)
         if routed_repo is None:
             return {**one_repo_refusal("get_health", routes), "_meta": _build_meta()}
-        targets, repo = [r.local for r in routes], routed_repo
+        note_unnamed_default(routes)
+        targets, repo = [r.local for r in routes], repo_arg(routed_repo)
     req = HealthRequest(
         targets=targets,
         include=include,
@@ -261,6 +179,7 @@ async def get_health(
         else:
             result, mode_totals = build_dashboard(data, req, pager)
         add_optional_blocks(result, data, req, pager, str(ctx.path))
+        await attach_errors(result, session, repository, req, data.pop, ctx.path)
         result = _finish(result, data, req, pager, mode_totals)
         await _cite_linked_issues(session, repository.id, result)
 

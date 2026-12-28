@@ -7,7 +7,11 @@ from typing import Any
 import pytest
 
 from repowise.core.evidence.format_v1 import EvidenceFormatError
-from repowise.core.evidence.profile_convert import is_child_process_frame, merge_runs
+from repowise.core.evidence.profile_convert import (
+    is_child_process_frame,
+    is_node_sync_spawn,
+    merge_runs,
+)
 from repowise.core.evidence.profile_formats import ProfileRun, Stack
 from repowise.core.frame_resolver import ProfileFrame
 
@@ -59,9 +63,11 @@ def test_runs_that_do_not_add_up_are_refused(other, says) -> None:
         ("/usr/local/go/src/os/exec/exec.go", "os/exec.(*Cmd).Wait", "go", True),
         ("node:internal/child_process", "spawn", "javascript", True),
         ("node:internal/worker", "Worker", "javascript", True),
+        ("node:internal/worker/io", "MessagePort.postMessage", "javascript", True),
         # Threads, not processes.
         ("/usr/lib/python3.12/multiprocessing/dummy/__init__.py", "Pool", "python", False),
         ("/usr/lib/python3.12/threading.py", "Thread.join", "python", False),
+        ("node:internal/worker/js_transferable", "structuredClone", "javascript", False),
         # A dependency's own file of the same name.
         ("/venv/lib/site-packages/pkg/subprocess.py", "run", "python", False),
         ("/r/app.py", "main", "python", False),
@@ -69,3 +75,51 @@ def test_runs_that_do_not_add_up_are_refused(other, says) -> None:
 )
 def test_a_child_process_frame_starts_or_waits_on_another_process(path, function, language, child) -> None:
     assert is_child_process_frame(_frame(path, function, language)) is child
+
+
+@pytest.mark.parametrize(
+    ("commands", "kept"),
+    [(("python app.py", "python app.py"), "python app.py"), (("python app.py", None), None),
+     (("python app.py", "python other.py"), None)],
+)
+def test_a_merged_run_keeps_a_command_every_profile_names(commands, kept) -> None:
+    runs = [
+        ProfileRun(frames=(MAIN,), stacks=(Stack((0,), 1.0, 1),), unit="s", tool_name="pyinstrument",
+                   command=command)
+        for command in commands
+    ]
+    assert merge_runs(runs).command == kept
+
+
+def test_samples_taken_while_another_timed_run_was_busy_are_marked_handed() -> None:
+    idle = _frame("", "(idle)", "unknown")
+    parent = ProfileRun(
+        frames=(idle,), stacks=(Stack((0,), 3.0, 3),), unit="us", tool_name="v8",
+        timeline=(((0,), 0.0, 1.0), ((0,), 1.0, 1.0), ((0,), 2.0, 1.0)),
+    )
+    # Busy from 1 to 2, then waiting itself from 2 to 3.
+    worker = ProfileRun(
+        frames=(WORK, idle), stacks=(Stack((0,), 1.0, 1), Stack((1,), 1.0, 1)), unit="us",
+        tool_name="v8", timeline=(((0,), 1.0, 1.0), ((1,), 2.0, 1.0)),
+    )
+
+    run = merge_runs([parent, worker])
+
+    assert sorted((s.frames, s.weight, s.samples, s.handed) for s in run.stacks) == [
+        ((0,), 1.0, 1, True), ((0,), 3.0, 3, False), ((1,), 1.0, 1, False),
+    ]
+    assert run.timeline == ()
+
+
+@pytest.mark.parametrize(
+    ("path", "function", "spawns"),
+    [
+        ("node:internal/child_process", "spawnSync", True),
+        ("node:child_process", "execFileSync", True),
+        ("node:child_process", "execSync", True),
+        ("node:child_process", "spawn", False),
+        ("/r/app.js", "spawnSync", False),
+    ],
+)
+def test_a_sync_spawn_frame_blocks_on_its_child(path, function, spawns) -> None:
+    assert is_node_sync_spawn(_frame(path, function, "javascript")) is spawns

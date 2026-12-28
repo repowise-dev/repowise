@@ -57,6 +57,17 @@ _MAX_CALLEE_PATH = 100
 _PLAIN_PATH = re.compile(r"[\w$#]+(?:\.[\w$#]+)*")
 
 
+VALID_PATTERN_TYPES = {
+    "long_identifier",
+    "repeat_pattern",
+    "typed_pattern",
+    "identifier_pattern",
+    "paren_pattern",
+    "tuple_pattern",
+    "list_pattern",
+    "array_pattern",
+}
+
 def is_comment(node: Node) -> bool:
     return "comment" in node.type
 
@@ -412,13 +423,12 @@ def _is_bound_value(node: Node, holder: Node) -> bool:
     return value is not None and value.start_byte <= node.start_byte < value.end_byte
 
 
+_TEST_SUITE_CALLBACK_CALLEES = frozenset({"describe", "context", "suite"})
+
+
 def _find_call_callback_callee(node: Node) -> str | None:
     parent = node.parent
-    while parent is not None and parent.type in {
-        "parenthesized_expression",
-        "as_expression",
-        "satisfies_expression",
-    }:
+    while parent is not None and parent.type in _TRANSPARENT_LAMBDA_PARENTS:
         parent = parent.parent
     if parent is None or parent.type != "arguments":
         return None
@@ -430,18 +440,26 @@ def _find_call_callback_callee(node: Node) -> str | None:
         return None
     path = _node_text(callee)
     if not _PLAIN_PATH.fullmatch(path):
-        # A chained callee (``z.object({...}).superRefine``) would carry every
-        # argument in its text; its identifier path names the same call.
-        path = ".".join(_identifier_chain(callee, lower=False))
+        # A chained callee (``new Command().name(...).action``) keeps only
+        # its root (assigned variable if any, else first identifier) and the
+        # final method name, unless it is a test-suite wrapper chain.
+        segments = _identifier_chain(callee, lower=False)
+        if not segments:
+            return None
+        if len(segments) == 1:
+            path = segments[0]
+        elif any(segment in _TEST_SUITE_CALLBACK_CALLEES for segment in segments):
+            path = ".".join(segments)
+        else:
+            bound = _find_assigned_lambda_name(call)
+            root = bound if bound and _PLAIN_PATH.fullmatch(bound) else segments[0]
+            path = f"{root}.{segments[-1]}"
     if len(path) > _MAX_CALLEE_PATH:
         # Start the kept tail at a segment boundary; one identifier longer than
         # the cap has none, so its own tail stands.
         tail = path[-_MAX_CALLEE_PATH:]
         path = tail.partition(".")[2] or tail
     return path or None
-
-
-_TEST_SUITE_CALLBACK_CALLEES = frozenset({"describe", "context", "suite"})
 
 
 def _is_test_suite_callback(node: Node, lmap: LanguageNodeMap) -> bool:
@@ -497,7 +515,22 @@ def _dart_signature_name(sig: Node) -> str:
     return _find_name(sig)
 
 
+def is_extra_function_unit(node: Node, lmap: LanguageNodeMap) -> bool:
+    """True for a non-declaration block/call that acts as a function unit."""
+    return (
+        node.type in lmap.extra_unit_kinds
+        and lmap.extra_unit_name is not None
+        and lmap.extra_unit_name(node) is not None
+    )
+
+
 def _find_function_entry_name(node: Node, lmap: LanguageNodeMap) -> str:
+    if (
+        lmap.extra_unit_name is not None
+        and node.type in lmap.extra_unit_kinds
+        and (name := lmap.extra_unit_name(node)) is not None
+    ):
+        return name
     if node.type not in lmap.lambda_kinds:
         if node.type == "function_body":
             sig = _dart_signature_sibling(node)
@@ -521,6 +554,8 @@ def is_function_node(node: Node, lmap: LanguageNodeMap) -> bool:
     """True for a function definition, False for a scope the grammar misread as
     one, a declaration with no body (abstract, interface, extern) or a value
     binding that shares a function's node type (F# ``let v = ...``)."""
+    if is_extra_function_unit(node, lmap):
+        return True
     return (
         node.type in lmap.function_kinds
         and not is_misread_scope(node, lmap)
@@ -577,6 +612,12 @@ def unit_extent(node: Node) -> Node:
     """
     holder = _binding_holder(node)
     if holder is None or holder.type not in _UNIT_LAMBDA_HOLDERS:
+        if (
+            node.type in ("do_block", "block")
+            and node.parent is not None
+            and node.parent.type == "call"
+        ):
+            return node.parent
         return node
     statement = holder.parent
     if statement is None or holder.type == "pair":
@@ -790,6 +831,50 @@ def _receiver_parameter(params: Node) -> Node | None:
         return first
     return None
 
+def _get_first_child_of_type(node, node_type_name):
+    """First direct child of *node* with this type, or None."""
+    for child in node.children:
+        if child.type == node_type_name:
+            return child
+    return None
+
+
+def _count_patterns(nodes) -> int:
+    """Number of real parameter patterns in *nodes* (skips commas, parens, etc.)."""
+    return sum(1 for child in nodes if child.type in VALID_PATTERN_TYPES)
+
+
+def _count_fsharp_let(function_declaration_node):
+    """Curried `let` function: one parameter per child of argument_patterns.
+
+    Returns None when no argument_patterns node is found, so the caller falls
+    through to the old behavior.
+    """
+    args = _get_first_child_of_type(function_declaration_node, "argument_patterns")
+    if args is None:
+        return None
+    return _count_patterns(args.children)
+
+
+def _count_fsharp_tupled_member(paren_node) -> int:
+    """Member with one bracketed group: one parameter per tuple element."""
+    repeat_node = _get_first_child_of_type(paren_node, "repeat_pattern")
+    if _count_patterns(paren_node.children) == 1 and repeat_node is not None:
+        # comma-separated elements live inside a repeat_pattern
+        return _count_patterns(repeat_node.children)
+    return _count_patterns(paren_node.children)
+
+
+def _count_fsharp_member(member_decl) -> int:
+    """Member method: tupled (one bracketed group) or curried (several patterns)."""
+    params = member_decl.children
+    paren_node = _get_first_child_of_type(member_decl, "paren_pattern")
+
+    if _count_patterns(params) == 1 and paren_node is not None:
+        return _count_fsharp_tupled_member(paren_node)
+
+    return _count_patterns(params)
+
 
 def _count_parameters(fn_node: Node) -> int:
     """Best-effort parameter-list size for *fn_node*.
@@ -798,7 +883,23 @@ def _count_parameters(fn_node: Node) -> int:
     Python's ``*args`` / ``**kwargs``.
     Returns 0 when no parameter list is found (apart from Swift's flat list).
     """
-    params = _parameter_list(fn_node)
+
+    if fn_node.type == "function_or_value_defn":
+        left = _get_first_child_of_type(fn_node, "function_declaration_left")
+        if left is not None:
+            count = _count_fsharp_let(left)
+            if count is not None:
+                return count
+
+    # F# member method (the walker only extracts methods, not properties)
+    elif fn_node.type == "member_defn":
+        member_decl = _get_first_child_of_type(fn_node, "method_or_prop_defn")
+        if member_decl is not None:
+            return _count_fsharp_member(member_decl)
+
+
+    params = _parameter_list(fn_node)   # AST for languages like F# does not have that node "parameter_list"
+
     if params is None and fn_node.type == "method_definition":
         # An Objective-C method has no list node either: each argument is a
         # ``method_parameter`` after a selector keyword, and the keywords
@@ -841,19 +942,25 @@ def param_arity(param: Node) -> int:
     return 1
 
 
+_ARGUMENT_KINDS = frozenset(
+    {"argument_list", "arguments", "type_arguments", "type_argument_list", "template_string"}
+)
+
+
 def _identifier_chain(node: Node, *, lower: bool = True) -> list[str]:
     """Every identifier under *node*, lowercased unless *lower* is false, in
     document order.
 
     Order is load-bearing: the last entry is the name being called, the rest
     the receiver path. Value and type argument lists (including C#'s
-    ``type_argument_list``) are never descended into.
+    ``type_argument_list`` and a tagged call's template) are never descended
+    into.
     """
     names: list[str] = []
     stack: list[Node] = [node]
     while stack:
         cur = stack.pop()
-        if cur.type in ("argument_list", "arguments", "type_arguments", "type_argument_list"):
+        if cur.type in _ARGUMENT_KINDS:
             continue
         if cur.type.endswith(_IDENTIFIER_SUFFIX) and cur.text is not None:
             text = cur.text.decode("utf-8", "replace")

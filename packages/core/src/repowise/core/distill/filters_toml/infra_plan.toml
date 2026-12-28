@@ -17,7 +17,7 @@ description = "terraform/tofu/helm plan output: keep the change headers + summar
 priority = 30
 min_lines = 8
 
-match_command = "^(?:terraform|tofu) plan\\b|^helm (?:diff|upgrade)\\b"
+match_command = "^(?:terraform|tofu) plan\\b|^helm diff\\b|^helm upgrade\\b(?=.*\\s--dry-run(?:=(?:client|server|true))?(?=\\s|$))"
 
 match_content = "Terraform will perform the following actions|^Plan: \\d+ to add|No changes\\. Your infrastructure matches"
 
@@ -30,15 +30,14 @@ match_output = [
 # Allowlist: keep only the rows that carry decisions. Everything unlisted is
 # dropped unless it is an error line, which the engine re-keeps regardless.
 keep_lines_matching = [
-  "^\\s*# \\S+ will be ",            # terraform per-resource action headers
-  "^Plan: \\d+ to add",             # the change summary
+  "^\\s*# .+ (?:will|must be|has moved to) ",  # terraform per-resource action headers
+  "^Plan: \\d+ to ",                # the change summary
   "^Changes to Outputs:",           # output diffs follow this header
   "^(?:Apply|Destroy) complete!",   # apply/destroy result
   "^Note: ",                        # terraform advisory notes
+  "^[│╷╵]",                         # the box around an error or a warning
   "has changed|has been (?:added|removed|changed)",  # helm-diff resource headers
 ]
-
-on_empty = "plan: no changes"
 
 # ---- inline tests ------------------------------------------------------------
 
@@ -91,6 +90,42 @@ expected = """  # aws_instance.web will be created
 Plan: 1 to add, 1 to change, 0 to destroy."""
 
 [[tests.infra_plan]]
+name = "keeps replaced, moved and forgotten resources, and an import count"
+input = """
+Terraform will perform the following actions:
+
+  # aws_db_instance.main must be replaced
+-/+ resource "aws_db_instance" "main" {
+      ~ engine = "mysql" -> "postgres" # forces replacement
+    }
+
+  # aws_instance.web is tainted, so must be replaced
+-/+ resource "aws_instance" "web" {
+      ~ id = "i-0abc" -> (known after apply)
+    }
+
+  # aws_s3_bucket.logs["eu west"] will be destroyed
+  - resource "aws_s3_bucket" "logs" {
+      - id = "logs" -> null
+    }
+
+  # aws_vpc.a has moved to aws_vpc.b
+    resource "aws_vpc" "b" {
+        id = "vpc-0abc"
+    }
+
+  # aws_subnet.a will no longer be managed by Terraform, but will not be destroyed
+
+Plan: 1 to import, 2 to add, 0 to change, 3 to destroy.
+"""
+expected = """  # aws_db_instance.main must be replaced
+  # aws_instance.web is tainted, so must be replaced
+  # aws_s3_bucket.logs["eu west"] will be destroyed
+  # aws_vpc.a has moved to aws_vpc.b
+  # aws_subnet.a will no longer be managed by Terraform, but will not be destroyed
+Plan: 1 to import, 2 to add, 0 to change, 3 to destroy."""
+
+[[tests.infra_plan]]
 name = "error line survives keep-only allowlist"
 input = """
 aws_instance.web: Refreshing state... [id=i-0abc]
@@ -108,4 +143,32 @@ Plan: 0 to add, 0 to change, 0 to destroy.
 """
 expected = """  # aws_instance.web will be created
 Error: Invalid resource type "aws_instances"
+  on main.tf line 12, in resource "aws_instances" "web":
 Plan: 0 to add, 0 to change, 0 to destroy."""
+
+[[tests.infra_plan]]
+name = "a boxed error keeps its location and explanation"
+input = """
+aws_instance.web: Refreshing state... [id=i-0abc]
+aws_subnet.a: Refreshing state... [id=subnet-1]
+aws_subnet.b: Refreshing state... [id=subnet-2]
+aws_subnet.c: Refreshing state... [id=subnet-3]
+aws_subnet.d: Refreshing state... [id=subnet-4]
+aws_vpc.main: Refreshing state... [id=vpc-0abc]
+╷
+│ Error: Unsupported argument
+│
+│   on main.tf line 12, in resource "aws_instance" "web":
+│   12:   amii = "ami-123"
+│
+│ An argument named "amii" is not expected here. Did you mean "ami"?
+╵
+"""
+expected = """╷
+│ Error: Unsupported argument
+│
+│   on main.tf line 12, in resource "aws_instance" "web":
+│   12:   amii = "ami-123"
+│
+│ An argument named "amii" is not expected here. Did you mean "ami"?
+╵"""

@@ -14,7 +14,11 @@ Imported as before via `repowise.core.persistence.vector_store`:
 
 - `VectorStore` — abstract base class.
 - `InMemoryVectorStore` — pure-Python dict, no extra deps (tests / dev).
-- `LanceDBVectorStore` — embedded LanceDB (`repowise-core[search]` extra).
+- `NumpyVectorStore`: the local store in `.repowise/vectors/`, float32
+  segments plus a manifest, exact cosine search with numpy. A
+  `.repowise/lancedb/` store from before 0.63 is not read: with no store of
+  its own beside it, opening raises `VectorStoreUnreadableError`, and
+  `repowise reindex` rebuilds it.
 - `PgVectorStore` — `wiki_pages.embedding` pgvector column (`[pgvector]` extra).
 - `cosine_similarity(a, b)` — shared helper.
 
@@ -35,7 +39,7 @@ Imported as before via `repowise.core.persistence.vector_store`:
 |--------|----------|
 | `_base.py` | `VectorStore` ABC + `cosine_similarity` |
 | `in_memory.py` | `InMemoryVectorStore` |
-| `lancedb_store.py` | `LanceDBVectorStore` |
+| `numpy_store.py` | `NumpyVectorStore`, manifest/keyless helpers, writer lock |
 | `pgvector_store.py` | `PgVectorStore` |
 
 The package `__init__` re-exports every public name so the historical

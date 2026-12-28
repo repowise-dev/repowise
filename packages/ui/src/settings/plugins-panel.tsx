@@ -1,12 +1,13 @@
 "use client";
 
 /**
- * Installed plugins and the sources they fetch from, for one repository: the
- * same facts `repowise plugins --format json` prints. Each plugin shows its
- * state, the settings it declares (secrets as set or not set, never a value)
- * and the command that finishes its setup; each fetching source shows its last
- * sync and a Sync now button. Plain settings link to the host's settings
- * editor, so this panel never edits a value itself.
+ * The plugins of one repository, as `repowise plugins --format json` prints
+ * them, as one list of rows. First the catalog (suggested, then the rest, then
+ * connected), then the sources with their last sync and Sync now, then each
+ * installed plugin's state, settings (secrets as set or not set, never a
+ * value) and the command that finishes its setup, and last how to build your
+ * own. Plain settings link to the host's settings editor, so this panel never
+ * edits a value itself.
  */
 
 import * as React from "react";
@@ -15,12 +16,11 @@ import type {
   PluginsResponse,
   SourceRow,
 } from "@repowise-dev/types/generated/http";
-import { CommandLine } from "../shared/command-line";
+import { CommandFold, CommandLine } from "../shared/command-line";
 import { RelativeTime } from "../shared/relative-time";
-import { Button } from "../ui/button";
-import { cn } from "../lib/cn";
-import { SETTINGS_MICRO_LABEL, SettingsRow, SettingsRows } from "./settings-primitives";
 import { DEFAULT_PLUGINS_PANEL_LABELS, type PluginsPanelLabels } from "./plugins-panel-labels";
+import { foldLabels, PluginCatalog, PluginList, PluginListRow, RowNote } from "./plugin-catalog";
+import { INLINE_LINK } from "../shared/link-styles";
 
 /** In `syncing`: a sync of every configured source is running. */
 export const ALL_SOURCES = "*";
@@ -31,41 +31,52 @@ export interface PluginsPanelProps {
   onSync?: (source: string) => Promise<void>;
   /** Where a plain setting is edited, or null to show it unlinked. */
   settingHref?: (key: string) => string | null;
-  /** The plugin guide, linked from the empty state. */
+  /** The plugin guide, linked from "Build your own plugin". */
   guideHref: string;
-  /** Shown under the empty state, e.g. a hosted tip. */
-  emptyExtra?: React.ReactNode;
+  /** One quiet line under the catalog, e.g. a hosted tip. Never above it. */
+  catalogExtra?: React.ReactNode;
   labels?: Partial<PluginsPanelLabels>;
 }
 
-type Tone = "ok" | "warn" | "error";
-
-const TONE_TEXT: Record<Tone, string> = {
-  ok: "text-[var(--color-text-secondary)]",
-  warn: "text-[var(--color-warning)]",
-  error: "text-[var(--color-error)]",
-};
-const TONE_DOT: Record<Tone, string> = {
-  ok: "bg-[var(--color-success)]",
-  warn: "bg-[var(--color-warning)]",
-  error: "bg-[var(--color-error)]",
-};
-
-/** A dot and a word: the plugin or sync state. */
-function StateMark({ tone, children }: { tone: Tone; children: React.ReactNode }) {
-  return (
-    <span className={cn("inline-flex items-center gap-1.5 text-xs", TONE_TEXT[tone])}>
-      <span aria-hidden className={cn("h-1.5 w-1.5 shrink-0 rounded-full", TONE_DOT[tone])} />
-      {children}
-    </span>
-  );
+function pluginState(row: PluginRow, labels: PluginsPanelLabels): string {
+  if (row.status === "failed") return labels.failed;
+  if (row.status !== "loaded") return labels.status(row.status);
+  return row.configured === false ? labels.notConfigured : labels.ready;
 }
 
-function pluginState(row: PluginRow, labels: PluginsPanelLabels): { tone: Tone; word: string } {
-  if (row.status === "failed") return { tone: "error", word: labels.failed };
-  if (row.status !== "loaded") return { tone: "warn", word: labels.status(row.status) };
-  if (row.configured === false) return { tone: "warn", word: labels.notConfigured };
-  return { tone: "ok", word: labels.ready };
+/** Each setting a plugin reads and whether it is set; a secret never links to an editor. */
+function PluginSettings({
+  row,
+  settingHref,
+  labels,
+}: {
+  row: PluginRow;
+  settingHref: PluginsPanelProps["settingHref"] | undefined;
+  labels: PluginsPanelLabels;
+}) {
+  return (
+    <ul className="mt-2 flex flex-col gap-1" aria-label={labels.settingsOf(row.name)}>
+      {(row.settings ?? []).map((s) => {
+        const href = s.secret ? null : (settingHref?.(s.key) ?? null);
+        return (
+          <li key={s.key} className="flex flex-wrap items-baseline gap-x-2 text-xs">
+            <span className="min-w-0 font-mono text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
+              {href ? (
+                <a href={href} className="hover:underline">
+                  {s.key}
+                </a>
+              ) : (
+                s.key
+              )}
+            </span>
+            <span className="text-[var(--color-text-tertiary)]">
+              {s.secret ? labels.secret(s.set) : s.set ? labels.set : labels.notSet}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
 }
 
 function PluginItem({
@@ -77,82 +88,63 @@ function PluginItem({
   settingHref: PluginsPanelProps["settingHref"] | undefined;
   labels: PluginsPanelLabels;
 }) {
-  const state = pluginState(row, labels);
   const seams = (row.seams ?? []).filter((s) => !s.startsWith("setting:"));
-  const settings = row.settings ?? [];
   return (
-    <SettingsRow
-      label={
-        <span className="inline-flex items-baseline gap-2">
-          <span className="font-mono">{row.name}</span>
+    <PluginListRow
+      name={
+        <span className="font-mono">
+          {row.name}
           {row.version && (
-            <span className="font-mono text-xs font-normal text-[var(--color-text-tertiary)]">
-              {row.version}
-            </span>
+            <>
+              {" "}
+              <span className="text-xs font-normal text-[var(--color-text-tertiary)]">{row.version}</span>
+            </>
           )}
         </span>
       }
-      hint={seams.length > 0 ? <span className="font-mono">{seams.join(", ")}</span> : undefined}
-    >
-      <div className="flex flex-col gap-2">
-        <StateMark tone={state.tone}>{state.word}</StateMark>
-        {row.error && (
-          <p className="text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">{row.error}</p>
-        )}
-        {settings.length > 0 && (
-          <ul className="flex flex-col gap-1" aria-label={labels.settingsOf(row.name)}>
-            {settings.map((s) => {
-              const href = s.secret ? null : (settingHref?.(s.key) ?? null);
-              return (
-                <li key={s.key} className="flex flex-wrap items-baseline gap-x-2 text-xs">
-                  {href ? (
-                    <a
-                      href={href}
-                      className="font-mono text-[var(--color-accent-primary)] hover:underline"
-                    >
-                      {s.key}
-                    </a>
-                  ) : (
-                    <span className="font-mono text-[var(--color-text-primary)]">{s.key}</span>
-                  )}
-                  <span className="text-[var(--color-text-tertiary)]">
-                    {s.secret ? labels.secret(s.set) : s.set ? labels.set : labels.notSet}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        {row.next_command && <CommandLine command={row.next_command} />}
-      </div>
-    </SettingsRow>
+      state={pluginState(row, labels)}
+      failed={row.status === "failed"}
+      text={row.description}
+      notes={
+        <>
+          {row.error && <RowNote>{row.error}</RowNote>}
+          {seams.length > 0 && (
+            <RowNote>
+              <span className="font-mono">{seams.join(", ")}</span>
+            </RowNote>
+          )}
+          {(row.settings ?? []).length > 0 && (
+            <PluginSettings row={row} settingHref={settingHref} labels={labels} />
+          )}
+        </>
+      }
+      commands={
+        row.next_command && (
+          <CommandFold labels={foldLabels(labels)}>
+            <CommandLine plain command={row.next_command} />
+          </CommandFold>
+        )
+      }
+    />
   );
 }
 
+/** What the last sync did and when, as grey words; the row marks a failed one. */
 function LastSync({ source, labels }: { source: SourceRow; labels: PluginsPanelLabels }) {
   const last = source.last_sync;
-  if (!last?.at) {
-    return <p className="text-xs text-[var(--color-text-tertiary)]">{labels.neverSynced}</p>;
-  }
-  const stored = last.state === "stored";
+  if (!last?.at) return labels.neverSynced;
   return (
-    <div className="flex flex-col gap-1">
-      <span className="inline-flex flex-wrap items-center gap-x-2 text-xs text-[var(--color-text-tertiary)]">
-        {stored ? (
-          <span>{labels.stored(last.batches ?? 0)}</span>
-        ) : (
-          <StateMark tone={last.state === "unavailable" ? "warn" : "error"}>
-            {labels.syncState(last.state ?? "failed")}
-          </StateMark>
-        )}
-        <RelativeTime date={last.at} template={labels.syncedAt} />
+    <span className="inline-flex flex-wrap gap-x-2">
+      <span>
+        {last.state === "stored" ? labels.stored(last.batches ?? 0) : labels.syncState(last.state ?? "failed")}
       </span>
-      {!stored && last.message && (
-        <p className="text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">{last.message}</p>
-      )}
-    </div>
+      <RelativeTime date={last.at} template={labels.syncedAt} />
+    </span>
   );
 }
+
+/** A sync that ended in one of these is no failure of the source. */
+const QUIET_SYNC_STATES = new Set(["stored", "not_due", "unavailable"]);
 
 function SourceItem({
   source,
@@ -167,79 +159,70 @@ function SourceItem({
   onSync: ((source: string) => void) | undefined;
   labels: PluginsPanelLabels;
 }) {
+  const last = source.last_sync;
+  const synced = <LastSync source={source} labels={labels} />;
   return (
-    <SettingsRow
-      label={<span className="font-mono">{source.source}</span>}
-      hint={
-        <span className="inline-flex flex-wrap gap-x-2">
-          <span className="font-mono">{source.seam}</span>
-          <span>{source.plugin ? labels.fromPlugin(source.plugin) : labels.builtIn}</span>
-        </span>
+    <PluginListRow
+      name={<span className="font-mono">{source.source}</span>}
+      state={!source.configured ? labels.notConfigured : syncing ? labels.syncing : synced}
+      failed={
+        source.configured && !syncing && Boolean(last?.at) && !QUIET_SYNC_STATES.has(last?.state ?? "failed")
       }
-    >
-      <div className="flex flex-col gap-2">
-        {source.configured ? (
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            {syncing ? (
-              <p className="text-xs text-[var(--color-text-secondary)]">{labels.syncing}</p>
-            ) : (
-              <LastSync source={source} labels={labels} />
-            )}
-            {onSync && (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={busy}
-                onClick={() => onSync(source.source)}
-                aria-label={labels.syncNowAria(source.source)}
-              >
-                {labels.syncNow}
-              </Button>
-            )}
-          </div>
-        ) : (
-          <>
-            <StateMark tone="warn">{labels.notConfigured}</StateMark>
-            {source.message && (
-              <p className="text-xs text-[var(--color-text-secondary)]">{source.message}</p>
-            )}
-            <CommandLine command={source.next_command} />
-            {/* What it stored stays in the index, so its last sync stays here too. */}
-            {source.last_sync?.at && <LastSync source={source} labels={labels} />}
-          </>
-        )}
-      </div>
-    </SettingsRow>
+      // On a stored sync, the message is the source's note about it (a baseline, say).
+      text={source.configured ? !syncing && last?.message : source.message}
+      notes={
+        <>
+          <RowNote>
+            <span className="font-mono">{source.seam}</span>{" "}
+            {source.plugin ? labels.fromPlugin(source.plugin) : labels.builtIn}
+          </RowNote>
+          {/* What it stored stays in the index, so its last sync stays here too. */}
+          {!source.configured && last?.at && <RowNote>{synced}</RowNote>}
+        </>
+      }
+      action={
+        source.configured &&
+        onSync && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onSync(source.source)}
+            aria-label={labels.syncNowAria(source.source)}
+            className={`rounded text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:cursor-not-allowed disabled:opacity-60 ${INLINE_LINK}`}
+          >
+            {labels.syncNow}
+          </button>
+        )
+      }
+      commands={
+        !source.configured && (
+          <CommandFold labels={foldLabels(labels)}>
+            <CommandLine plain command={source.next_command} />
+          </CommandFold>
+        )
+      }
+    />
   );
 }
 
-function EmptyPlugins({
-  guideHref,
-  extra,
-  labels,
-}: {
-  guideHref: string;
-  extra: React.ReactNode;
-  labels: PluginsPanelLabels;
-}) {
+function BuildYourOwn({ guideHref, labels }: { guideHref: string; labels: PluginsPanelLabels }) {
   return (
-    <div className="flex flex-col gap-2 border-t border-[var(--color-border-default)] pt-4">
-      <h3 className="text-sm font-medium text-[var(--color-text-primary)]">{labels.emptyTitle}</h3>
-      <p className="max-w-[62ch] text-xs leading-relaxed text-[var(--color-text-tertiary)]">
-        {labels.emptyBody}{" "}
-        <a
-          href={guideHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-[var(--color-accent-primary)] hover:underline"
-        >
+    <section
+      aria-label={labels.buildTitle}
+      className="border-t border-[var(--color-border-default)] pt-4"
+    >
+      <h3 className="text-sm font-medium text-[var(--color-text-primary)]">{labels.buildTitle}</h3>
+      <p className="mt-1 max-w-[62ch] text-sm leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
+        {labels.buildBody}{" "}
+        <a href={guideHref} target="_blank" rel="noopener noreferrer" className={INLINE_LINK}>
           {labels.guide}
         </a>
       </p>
-      <p className="text-xs text-[var(--color-text-tertiary)]">{labels.emptyBuild}</p>
-      <CommandLine command="repowise plugins new <seam>" />
-      {extra}
-    </div>
+      <CommandFold labels={foldLabels(labels)}>
+        <RowNote>{labels.buildStart}</RowNote>
+        <CommandLine plain command="repowise plugins new <seam>" />
+      </CommandFold>
+    </section>
   );
 }
 
@@ -264,12 +247,13 @@ export function PluginsPanel({
   onSync,
   settingHref,
   guideHref,
-  emptyExtra,
+  catalogExtra,
   labels: overrides,
 }: PluginsPanelProps) {
   const labels = { ...DEFAULT_PLUGINS_PANEL_LABELS, ...overrides };
   const plugins = data.plugins ?? [];
   const sources = data.sources ?? [];
+  const catalog = data.available ?? [];
   const syncing = new Set(data.syncing ?? []);
   const anySync = syncing.size > 0;
   const { sync, starting, error } = useSyncAction(onSync, labels.syncFailed);
@@ -281,35 +265,30 @@ export function PluginsPanel({
           {error ?? data.sync_error}
         </p>
       )}
+      <PluginCatalog rows={catalog} labels={labels} />
+      {catalogExtra}
       {sources.length > 0 && (
-        <section aria-label={labels.sourcesTitle} className="flex flex-col gap-1">
-          <h3 className={SETTINGS_MICRO_LABEL}>{labels.sourcesTitle}</h3>
-          <SettingsRows>
-            {sources.map((s) => (
-              <SourceItem
-                key={`${s.seam}:${s.source}`}
-                source={s}
-                syncing={syncing.has(s.source) || (syncing.has(ALL_SOURCES) && s.configured)}
-                busy={anySync || starting !== null}
-                onSync={sync}
-                labels={labels}
-              />
-            ))}
-          </SettingsRows>
-        </section>
+        <PluginList title={labels.sourcesTitle}>
+          {sources.map((s) => (
+            <SourceItem
+              key={`${s.seam}:${s.source}`}
+              source={s}
+              syncing={syncing.has(s.source) || (syncing.has(ALL_SOURCES) && s.configured)}
+              busy={anySync || starting !== null}
+              onSync={sync}
+              labels={labels}
+            />
+          ))}
+        </PluginList>
       )}
-      {plugins.length > 0 ? (
-        <section aria-label={labels.pluginsTitle} className="flex flex-col gap-1">
-          <h3 className={SETTINGS_MICRO_LABEL}>{labels.pluginsTitle}</h3>
-          <SettingsRows>
-            {plugins.map((p) => (
-              <PluginItem key={p.name} row={p} settingHref={settingHref} labels={labels} />
-            ))}
-          </SettingsRows>
-        </section>
-      ) : (
-        <EmptyPlugins guideHref={guideHref} extra={emptyExtra} labels={labels} />
+      {plugins.length > 0 && (
+        <PluginList title={labels.pluginsTitle}>
+          {plugins.map((p) => (
+            <PluginItem key={p.name} row={p} settingHref={settingHref} labels={labels} />
+          ))}
+        </PluginList>
       )}
+      <BuildYourOwn guideHref={guideHref} labels={labels} />
     </div>
   );
 }

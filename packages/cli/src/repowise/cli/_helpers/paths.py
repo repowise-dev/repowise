@@ -23,16 +23,28 @@ def resolve_repo_path(path: str | None) -> Path:
     return Path(path).resolve()
 
 
-def find_repowise_repo_root(start: Path | None = None) -> Path | None:
-    """Walk upward from *start* looking for a repo with ``.repowise``."""
+def find_repowise_repo_root(
+    start: Path | None = None, *, within_checkout: bool = False
+) -> Path | None:
+    """Walk upward from *start* looking for a repo with ``.repowise``.
+
+    Stops at home, and never takes the user config dir for an index
+    (:func:`repowise.core.repo_config.has_repo_index`). *within_checkout*
+    also stops at the root of the checkout *start* is in, the first folder up
+    holding ``.git``: a repository with no index of its own never reads the
+    index of a repository around it.
+    """
+    from repowise.core.repo_config import has_repo_index
 
     current = (start or Path.cwd()).resolve()
     home = Path.home().resolve()
     for candidate in (current, *current.parents):
         if _same_path(candidate, home):
             return None
-        if (candidate / REPOWISE_DIR).is_dir():
+        if has_repo_index(candidate):
             return candidate
+        if within_checkout and (candidate / ".git").exists():
+            return None
     return None
 
 
@@ -98,13 +110,50 @@ def user_global_dir() -> Path:
     PyPI update-check cache, and the last-seen release marker. Distinct from a
     repo's local ``.repowise/`` store.
     """
-    d = Path.home() / REPOWISE_DIR
+    from repowise.core.repo_config import user_config_dir
+
+    d = user_config_dir()
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def refuse_user_config_root(repo_path: Path) -> None:
+    """Refuse to index *repo_path* when its ``.repowise/`` is the user config dir.
+
+    That is the home folder: an index there would mix with config and caches,
+    and no reader serves it (:func:`repowise.core.repo_config.has_repo_index`).
+    """
+    from repowise.cli.errors import reasoned_error
+    from repowise.core.repo_config import get_repowise_dir, is_user_config_dir
+
+    if is_user_config_dir(get_repowise_dir(repo_path)):
+        raise reasoned_error(
+            f"{repo_path} is your home folder, whose .repowise/ holds Repowise's user "
+            "config, so it cannot hold an index. Run this in a project folder instead.",
+            reason="home_folder",
+        )
+
+
+def require_index(repo_path: Path) -> Path:
+    """The indexed root *repo_path* is in, or a refusal, for a command that only reads.
+
+    Instead of :func:`ensure_repowise_dir`: a folder made for a command that then
+    finds nothing makes the repository look indexed to the next one.
+    """
+    from repowise.cli.errors import no_index_error
+    from repowise.core.persistence.database import has_db_store
+
+    root = find_repowise_repo_root(repo_path, within_checkout=True) or repo_path
+    if not has_db_store(root):
+        raise no_index_error(repo_path)
+    return root
 
 
 def ensure_repowise_dir(repo_path: Path) -> Path:
-    """Create the ``.repowise/`` directory if it does not exist and return it."""
-    d = get_repowise_dir(repo_path)
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    """Create the ``.repowise/`` directory if it does not exist and return it.
+
+    For a command that writes an index or settings; a reader uses :func:`require_index`.
+    """
+    from repowise.core.repo_config import create_repowise_dir
+
+    return create_repowise_dir(repo_path)

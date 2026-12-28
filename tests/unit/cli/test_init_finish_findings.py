@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import io
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,7 +34,10 @@ def _result(**overrides) -> SimpleNamespace:
         ),
         decision_report=None,
         git_summary=SimpleNamespace(files_indexed=3, hotspots=1),
-        git_meta_map={"auth/session.py": {"commit_count": 48}, "a.py": {"commit_count": 2}},
+        git_meta_map={
+            "auth/session.py": {"commit_count_total": 48, "is_hotspot": True},
+            "a.py": {"commit_count_total": 2, "is_hotspot": False},
+        },
         health_report=SimpleNamespace(
             kpis={
                 "average_health": 7.43,
@@ -94,6 +98,22 @@ def test_docs_and_examples_stay_out_of_the_unreachable_headline(no_probe):
     assert stood.dead_unreachable == 1
 
 
+def test_the_hotspot_is_production_code_git_calls_a_hotspot(no_probe):
+    """The git key is ``commit_count_total``: reading a missing ``commit_count`` tied every
+    file at 0 and named the map's first file (``.eslintrc.js``, a CI script, ``build.sh``)."""
+    git = {
+        ".eslintrc.js": {"commit_count_total": 3, "is_hotspot": True},
+        ".github/workflows/scripts/check.py": {"commit_count_total": 90, "is_hotspot": True},
+        "src/quiet.py": {"commit_count_total": 70, "is_hotspot": False},
+        "src/core.py": {"commit_count_total": 12, "is_hotspot": True},
+        "src/busy.py": {"commit_count_total": 30, "is_hotspot": True},
+    }
+    metrics = [SimpleNamespace(file_path="src/busy.py", code_origin="generated")]
+    result = _result(git_meta_map=git, health_report=SimpleNamespace(kpis={}, metrics=metrics, findings=[]))
+    assert reporting._top_hotspot(result) == ("src/core.py", 12)
+    assert reporting._top_hotspot(_result(git_meta_map={"src/quiet.py": git["src/quiet.py"]})) is None
+
+
 def test_unmeasured_findings_stay_none(no_probe):
     result = _result(health_report=None, dead_code_report=None, git_meta_map={})
     stood = reporting._stood_out(result, Path("/r"), reporting._top_hotspot(result))
@@ -142,10 +162,12 @@ def test_completion_leads_with_the_hotspot_and_asks_about_it(monkeypatch, tmp_pa
     assert "auth/session.py, changed in 48 commits" in out
     assert "health, dead code and 14 background records" in out
     assert completion.first_prompt == (
-        "Before I change auth/session.py, use Repowise to tell me what depends on it, "
-        "who knows it best, and what tends to break with it."
+        "Before I change auth/session.py, call Repowise's get_risk on it (or run "
+        "`repowise risk --target \"auth/session.py\"`) and tell me what depends on it, who knows it best, "
+        "how often it breaks, and what changes with it."
     )
-    assert "Then ask your agent" in out
+    assert "Next" in out and "Ask your agent" not in out  # no agent wired in this run
+    assert "repowise agents add connects your coding agent; then ask it" in out
     assert [c for c, _ in completion.steps] == ["repowise serve"]
     assert completion.steps[0][1].startswith("open the dashboard (keeps running")
     assert "Add a model" not in out
@@ -164,7 +186,8 @@ def test_without_a_hotspot_the_first_question_is_the_tour(monkeypatch, tmp_path,
         provider=None,
         setup=EditorSetupOutcome(),
     )
-    assert completion.first_prompt.startswith(f"Use Repowise to give me a tour of {tmp_path.name}:")
+    assert completion.first_prompt.startswith("Call Repowise's get_overview")
+    assert f"a tour of {tmp_path.name}:" in completion.first_prompt
 
 
 def test_first_index_never_shows_the_init_success_hint(monkeypatch, tmp_path, no_probe):
@@ -209,7 +232,7 @@ def test_summary_carries_the_findings_restart_and_first_prompt(tmp_path):
             hotspot_commits=48,
             decision_candidates=14,
         ),
-        first_prompt="Before I change auth/session.py, use Repowise to tell me ...",
+        first_prompt="Before I change auth/session.py, call Repowise's get_risk ...",
     )
     summary = run_summary(run, [])
     assert summary["findings"] == {
@@ -219,7 +242,11 @@ def test_summary_carries_the_findings_restart_and_first_prompt(tmp_path):
             "lowest_file": "scheduler/planner.py",
             "lowest_score": 3.12,
         },
-        "dead_code": {"unreachable_files": 38, "findings_safe_to_delete": 12},
+        "dead_code": {
+            "unreachable_files": 38,
+            "unreachable_files_need_a_look": 0,
+            "findings_safe_to_delete": 12,
+        },
         "hotspot": {"file": "auth/session.py", "commits": 48},
         "decision_candidates": 14,
     }
@@ -320,3 +347,45 @@ def test_the_mode_decides_the_decisions_finding(
     monkeypatch.setattr(reporting, "_count_decisions", counts)
 
     assert reporting._decision_counts(tmp_path) == expected
+
+
+def test_the_rewrite_hook_is_offered_after_the_panel(tmp_path, monkeypatch):
+    """Its question may wait for an answer; the result is on screen by then."""
+    from repowise.cli.commands.init_cmd import _finish
+    from repowise.cli.commands.init_cmd._options import InitOptions, InitRun
+
+    order: list[str] = []
+    home_file, hook = tmp_path / "home" / "settings.json", tmp_path / ".git" / "hooks" / "post-commit"
+    editor_file = tmp_path / ".mcp.json"
+    for name in ("write_run_state", "_write_first_look", "_record_init_outcome",
+                 "_record_setup_answer", "warn_unresolved_hooks"):
+        monkeypatch.setattr(_finish, name, lambda *a, **k: None)
+    monkeypatch.setattr(_finish, "_finish_owl", lambda _run: "done")
+    monkeypatch.setattr(_finish, "_write_editor_files", lambda *_a: [editor_file])
+    monkeypatch.setattr(_finish, "offer_hook_install", lambda *a, **k: [hook])
+    monkeypatch.setattr(
+        "repowise.cli.editor_setup.detect_editor_setup_outcome", lambda *a, **k: None
+    )
+
+    def panel(**kwargs):
+        order.append("panel")
+        assert kwargs["files_written"] == [editor_file]  # the repo's own files
+        return SimpleNamespace(steps=[], stood_out=None, first_prompt="", onboarding=None)
+
+    def offer(*_a, **_k):
+        order.append("question")
+        return [home_file]
+
+    monkeypatch.setattr(_finish, "show_completion", panel)
+    monkeypatch.setattr(_finish, "offer_distill_rewrite_hook", offer)
+    fields = {f.name: None for f in dataclasses.fields(InitOptions)}
+    run = InitRun(opts=InitOptions(**fields), repo_path=tmp_path, start=0.0, is_interactive=True)
+    run.files_written = [home_file]  # registering the client already wrote it
+
+    _finish.complete_setup(run)
+
+    assert order == ["panel", "question"]
+    monkeypatch.setattr("repowise.cli.commands.init_cmd._agent_summary._stored_mode", lambda _p: None)
+    assert run_summary(run, [])["files_written"] == [
+        "home/settings.json", ".mcp.json", ".git/hooks/post-commit"
+    ]

@@ -1,9 +1,11 @@
-"""Dead code: the two tiers a hand audit found all true.
+"""Dead code: what is safe to delete, and the unreachable files of the default list.
 
 ``safe_to_delete`` exports are the rows ``repowise next`` batches (open,
 re-derived safe by ``is_safe``, served, outside tests, review-only kinds out),
-one item per file. Unreachable files are listed only at the audited
-confidence and labelled check-then-delete. Everything else is one count.
+one item per file. Unreachable files are those every dead-code surface lists
+(``serving.split_listed``), labelled check-then-delete. Everything else is a count. The
+section's count (``safe``) is the deletion-ready count every dead-code
+surface quotes; check-first files are not in it.
 Production code only: scripts, docs examples, data and tests stay out.
 """
 
@@ -33,10 +35,6 @@ from ..model import (
 )
 
 SECTION = "dead_code"
-#: Unreachable files listed: the confidence rung (a file untouched for six
-#: months, nothing reaching it) whose sample a hand audit found 8 of 8 dead.
-#: Lower rungs (0.6 at 85%, 0.4 at 72%) are counted, never listed.
-UNREACHABLE_MIN_CONFIDENCE = 0.9
 
 
 def _priority() -> float:
@@ -68,6 +66,7 @@ async def _exports(ctx: FirstLookContext) -> list[Item]:
     for d in ctx.facts.dead:
         if ctx.is_production(d.file_path) and not _standalone(d.file_path):
             by_file[d.file_path].append(d)
+    batch = next((a.action_id for a in dead_code_batch(ctx.facts, ctx.rules).actions), "")
     kinds = await _kinds(ctx, [d.finding_id for found in by_file.values() for d in found])
     items = []
     for path, found in sorted(by_file.items()):
@@ -93,6 +92,7 @@ async def _exports(ctx: FirstLookContext) -> list[Item]:
                 origin=ctx.origin(path),
                 priority=_priority(),
                 weight=float(lines),
+                place=ctx.places.get(batch),
                 members=tuple(
                     Member("dead_code", dead_code_ref(kinds.get(d.finding_id, ""), d.symbol, path))
                     for d in found
@@ -102,8 +102,8 @@ async def _exports(ctx: FirstLookContext) -> list[Item]:
     return items
 
 
-async def _unreachable(ctx: FirstLookContext) -> list[Item]:
-    from repowise.core.analysis.dead_code.serving import serve_findings
+async def _unreachable(ctx: FirstLookContext) -> tuple[list[Item], int]:
+    from repowise.core.analysis.dead_code.serving import serve_findings, split_listed
     from repowise.core.analysis.finding_registry import excluded_types, is_served
     from repowise.core.persistence.models import DeadCodeFinding
 
@@ -119,13 +119,18 @@ async def _unreachable(ctx: FirstLookContext) -> list[Item]:
     ).all()
     excluded = excluded_types()
     items = []
-    for f in serve_findings(list(rows), None, None):
+    empty = 0
+    cut = ctx.cross_repo or {}
+    listed, _rest = split_listed(serve_findings(list(rows), cut.get("lookup"), cut.get("alias")))
+    for f in listed:
         path = f.file_path
-        if (
-            (f.confidence or 0) < UNREACHABLE_MIN_CONFIDENCE
-            or not is_served("dead_code", f.kind, path, excluded)
-            or not ctx.is_production(path)
-        ):
+        if not is_served("dead_code", f.kind, path, excluded) or not ctx.is_production(path):
+            continue
+        # A finding with no lines names nothing to delete; unknown lines
+        # (``None``) stay listed. ``repowise dead-code`` still shows both.
+        # Counted, so ``not_listed`` leaves them out.
+        if f.lines == 0:
+            empty += 1
             continue
         items.append(
             Item(
@@ -149,7 +154,7 @@ async def _unreachable(ctx: FirstLookContext) -> list[Item]:
                 members=(Member("dead_code", dead_code_ref(f.kind, None, path)),),
             )
         )
-    return sorted(items, key=lambda i: i.locations[0].path)
+    return sorted(items, key=lambda i: i.locations[0].path), empty
 
 
 async def collect(ctx: FirstLookContext) -> Collected:
@@ -158,18 +163,27 @@ async def collect(ctx: FirstLookContext) -> Collected:
     outcome = dead_code_batch(ctx.facts, ctx.rules)
     if outcome.status == "unavailable":
         raise UnavailableError(outcome.reason)
-    # Below the batch floor ``next`` lists no deletion, and neither does this.
+    # Below the batch floor ``next`` makes no deletion action; the deletions
+    # are still listed here, so the list holds what the count says.
     batch = outcome.actions[0] if outcome.actions else None
-    items = (await _exports(ctx) if batch else []) + await _unreachable(ctx)
-    summary = await get_dead_code_summary(ctx.session, ctx.repository_id)
+    unreachable, empty = await _unreachable(ctx)
+    items = await _exports(ctx) + unreachable
+    summary = await get_dead_code_summary(
+        ctx.session, ctx.repository_id, **(ctx.cross_repo or {})
+    )
     listed = sum(i.locations_total for i in items)
     return Collected(
         tuple(items),
         {
+            # "Safe to remove": the Dead code page's, get_dead_code's and
+            # `repowise dead-code`'s deletion-ready count. Unreachable files
+            # listed below are check-first and never counted as safe.
+            "safe": summary["safe_to_delete_count"],
             "safe_exports": sum(i.locations_total for i in items if i.rule == "safe_to_delete"),
             "unreachable_files": sum(1 for i in items if i.rule == "unreachable_file"),
             "open_findings": summary["total_findings"],
-            "not_listed": max(summary["total_findings"] - listed, 0),
+            "not_listed": max(summary["total_findings"] - empty - listed, 0),
+            "need_a_look": summary["need_a_look"],
             # ``render_action`` on this id is the whole-batch "delete them all" prompt.
             "batch_action_id": batch.action_id if batch else None,
         },

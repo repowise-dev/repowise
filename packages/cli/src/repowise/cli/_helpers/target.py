@@ -11,6 +11,7 @@ from rich.console import Console
 
 from repowise.cli._helpers.paths import (
     STATE_FILENAME,
+    find_repowise_repo_root,
     find_workspace_root,
     get_repowise_dir,
     resolve_repo_path,
@@ -101,20 +102,30 @@ class CommandTarget:
         every ``--repo`` call it advertises. A command that also prints its
         scope calls :meth:`narrow` instead.
 
-        Raises ``click.ClickException`` when the alias is unknown or the
-        workspace declares no primary.
+        Raises a reasoned ``click.ClickException`` when the alias is unknown or
+        the workspace declares no primary.
         """
         if not self.is_workspace:
             assert self.repo_path is not None
             return self.repo_path
+        from repowise.cli.errors import reasoned_error
+
         if self.repo_filter is not None:
             picked = self.resolve_repo_alias(self.repo_filter)
             if picked is None:
-                raise click.ClickException(f"Unknown repo alias: {self.repo_filter}")
+                raise reasoned_error(
+                    f"No repo in this workspace has the alias '{self.repo_filter}'.",
+                    reason="unknown_alias",
+                    next_step="repowise workspace list",
+                )
             return picked
         primary = self.primary_path()
         if primary is None:
-            raise click.ClickException("Workspace has no primary repo configured.")
+            raise reasoned_error(
+                "This workspace has no default repo to read, so name one with --repo.",
+                reason="no_default_repo",
+                next_step="repowise workspace set-default <alias>",
+            )
         return primary
 
     def narrow(self, console_obj: Console, *, command: str, repo_option: bool = True) -> Path:
@@ -149,6 +160,8 @@ class CommandTarget:
                 f"[dim]\\[single-repo][/dim] {command} reads [cyan]{escape(repo.name)}[/cyan], "
                 f"a repo inside workspace [cyan]{escape(self.ws_root.name)}[/cyan]"
             )
+        else:
+            repo = _enclosing_index(repo, console_obj, command)
         return repo
 
     # ------------------------------------------------------------------
@@ -180,6 +193,9 @@ class CommandTarget:
                 )
             if self.reason and self.auto_detected:
                 console_obj.print(f"[dim]  ({self.reason})[/dim]")
+            if self.ws_config is not None and not self.repo_filter:
+                for member in self.ws_config.left_out:
+                    console_obj.print(member.line, style="yellow", markup=False, soft_wrap=True)
             return
 
         # Single-repo mode — only narrate when the resolution was non-obvious.
@@ -193,8 +209,28 @@ class CommandTarget:
             )
 
 
+def _enclosing_index(repo: Path, console_obj: Console, command: str) -> Path:
+    """*repo*, or the indexed checkout root above it, said in one line.
+
+    Run from a folder inside an indexed repository (an agent's shell often sits
+    in one), a read takes the repository's index rather than finding none.
+    """
+    from rich.markup import escape
+
+    indexed = find_repowise_repo_root(repo, within_checkout=True)
+    if indexed is None or indexed == repo:
+        return repo
+    console_obj.print(
+        f"[dim]\\[single-repo][/dim] {command} reads the index at "
+        f"[cyan]{escape(str(indexed))}[/cyan]"
+    )
+    return indexed
+
+
 class WorkspaceNotFound(click.ClickException):
     """Raised when ``--workspace`` was requested but no workspace was found."""
+
+    reason = "workspace_not_found"
 
 
 def resolve_command_target(
@@ -280,6 +316,9 @@ def resolve_command_target(
             raise WorkspaceNotFound(
                 f"Found workspace config at {ws_root} but couldn't load it. Is it valid YAML?"
             )
+        left_out = ws_config.get_left_out(repo_alias) if repo_alias is not None else None
+        if left_out is not None:
+            raise click.UsageError(left_out.line)
         if repo_alias is not None and ws_config.get_repo(repo_alias) is None:
             available = ", ".join(ws_config.repo_aliases()) or "(none)"
             raise click.UsageError(

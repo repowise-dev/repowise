@@ -149,7 +149,7 @@ def write_project_mcp_config(repo_path: Path) -> FileWrite:
     """Merge the repowise server into the repo-root ``.mcp.json``.
 
     Repo-shared and frequently committed, so it keeps the bare ``repowise``
-    command: one contributor's absolute path would break every other checkout.
+    command whenever that launches (see ``repo_shared_repowise_command``).
     Other servers the user configured are preserved.
 
     The merge is a *minimal edit* (``merge_json_object_member``): only the
@@ -183,7 +183,9 @@ def write_project_mcp_config(repo_path: Path) -> FileWrite:
         # every other server the user configured: a ``.mcp.json`` holding
         # ``"mcpServers": null`` or ``[]`` is exactly the case ``KEPT`` exists
         # for, and the old fallback here destroyed it instead of reporting it.
-        action = merge_json_object_member(config_path, "mcpServers", "repowise", new_entry)
+        action = merge_json_object_member(
+            config_path, "mcpServers", "repowise", new_entry, keep_command=True
+        )
     else:
         action = write_json_config(config_path, {"mcpServers": {"repowise": new_entry}})
 
@@ -274,7 +276,11 @@ def write_local_scope_server(repo_path: Path, spec: ServerSpec) -> tuple[str, Fi
     )
     config_path.parent.mkdir(parents=True, exist_ok=True)
     action = merge_json_object_member(
-        config_path, ("projects", key, "mcpServers"), name, spec.entry
+        config_path,
+        ("projects", key, "mcpServers"),
+        name,
+        spec.entry,
+        keep_command=False,
     )
     reason = spec.repointed_from(servers.get(name))
     if action is FileAction.KEPT:
@@ -603,17 +609,28 @@ class ClaudeCodeTarget:
         return True
 
     def is_present(self, repo_path: Path | None = None) -> bool:
-        """``~/.claude`` exists, or Claude Desktop's config directory does.
+        """``claude`` on PATH, a ``~/.claude`` Claude Code wrote, or Claude Desktop's folder.
 
         Claude Code creates ``~/.claude`` on first run and never removes it, so
-        its presence is the cheapest honest signal. Claude Desktop is checked
-        separately because it is a different product with the same brand and a
-        user can have either.
+        its presence is the cheapest honest signal. ``init`` creates that folder
+        too, for the hooks in ``settings.json`` (and ``.claude.json`` under
+        ``$CLAUDE_CONFIG_DIR``), so a folder holding only those is repowise's
+        own and does not count: on a machine with no agent
+        it made every later run report Claude Code as installed. Claude Desktop
+        is checked separately because it is a different product with the same
+        brand and a user can have either.
         """
         from repowise.cli.editor_integrations.claude_config import _claude_config_dir
 
-        if _claude_config_dir().is_dir():
+        if IDENTITY.is_installed():
             return True
+        config_dir = _claude_config_dir()
+        try:
+            ours = {"settings.json", ".claude.json"}
+            if any(entry.name not in ours for entry in config_dir.iterdir()):
+                return True
+        except OSError:
+            pass
         desktop = desktop_config_path()
         return desktop is not None and desktop.parent.is_dir()
 
@@ -711,6 +728,7 @@ class ClaudeCodeTarget:
         from repowise.cli.editor_integrations.claude_config import (
             claude_code_leftover_reason,
             claude_desktop_leftover_reason,
+            remove_tool_search_from_claude_code,
             uninstall_claude_code_augment_hooks,
             uninstall_claude_code_distill_allow_rules,
             uninstall_claude_code_rewrite_hook,
@@ -744,6 +762,10 @@ class ClaudeCodeTarget:
         removed = uninstall_claude_code_augment_hooks() or removed
         removed = uninstall_claude_code_distill_allow_rules() or removed
         removed = uninstall_claude_code_settings_mcp_entry() or removed
+        tool_search_removed, tool_search_note = remove_tool_search_from_claude_code()
+        removed = tool_search_removed or removed
+        if tool_search_note is not None:
+            result.notes.append(tool_search_note)
         _uninstall_user_mcp_entry(result)
         # The Desktop config too, because `install` writes it and `detect` reads
         # it. Leaving it made a removed Claude Code still look wired, so the

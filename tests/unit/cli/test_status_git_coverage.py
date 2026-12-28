@@ -178,3 +178,21 @@ def test_status_marks_stored_git_coverage_when_live_query_fails(
     assert result.exit_code == 0, result.output
     assert "36/36 files (last 5,000 commits)" in result.output
     assert "live coverage unavailable; showing stored value" in result.output
+
+
+def test_status_never_counts_more_files_with_history_than_eligible(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # 40 files have history now; the stamp counted 36 eligible before 4 were added.
+    _seed_git_metadata(tmp_path, history_counts=(1,) * 40)
+    _write_state(tmp_path)
+    _prepare_status(monkeypatch)
+
+    result = CliRunner().invoke(
+        status_cmd.status_command,
+        [str(tmp_path), "--no-workspace", "--format", "json"],
+    )
+
+    assert result.exit_code == 0, result.output
+    coverage = json.loads(result.output)["index_scope"]["git_history_coverage"]
+    assert coverage == {"files_with_history": 40, "files_eligible": 40}

@@ -301,3 +301,65 @@ def test_graph_edge_through_a_vite_alias(tmp_path: Path) -> None:
     wire_tsconfig_resolver(builder, tmp_path)
     builder.build()
     assert builder.graph().has_edge("src/main.jsx", "src/pages/Home.jsx")
+
+
+class TestSrcAliasWithoutConfig:
+    """``@/`` that no config declares is the importer's package ``src/`` (Vue CLI)."""
+
+    def test_nearest_package_src_answers(self, tmp_path: Path) -> None:
+        resolver = _resolver(
+            tmp_path,
+            {"package.json": "{}", "shop/package.json": "{}"},
+            {"src/utils/request.js", "shop/src/utils/request.js", "shop/src/views/cart/index.vue"},
+        )
+        importer = str(tmp_path / "shop/src/api/api.js")
+        assert resolver.resolve("@/utils/request", importer) is None
+        assert resolver.resolve_src_alias("@/utils/request", importer) == "shop/src/utils/request.js"
+        assert resolver.resolve_src_alias("@/views/cart", importer) == "shop/src/views/cart/index.vue"
+        assert resolver.resolve_src_alias("@/missing", importer) is None
+        assert resolver.resolve_src_alias("@vue/runtime", importer) is None
+        assert resolver.resolve_src_alias("@/../src/utils/request", importer) is None
+        assert resolver.resolve_src_alias("@//utils/request", importer) is None
+
+    def test_a_package_json_inside_src_does_not_take_over(self, tmp_path: Path) -> None:
+        resolver = _resolver(
+            tmp_path,
+            {"web/package.json": "{}", "web/src/components/Foo/package.json": "{}"},
+            {"web/src/lib/format.ts"},
+        )
+        importer = str(tmp_path / "web/src/components/Foo/Foo.vue")
+        assert resolver.resolve_src_alias("@/lib/format", importer) == "web/src/lib/format.ts"
+
+    def test_a_declared_alias_keeps_the_word(self, tmp_path: Path) -> None:
+        """tsconfig paths, any Vite config, and a Nuxt or SvelteKit package decide for themselves."""
+        resolver = _resolver(
+            tmp_path,
+            {
+                "api/package.json": "{}",
+                "api/tsconfig.json": json.dumps({"compilerOptions": {"paths": {"@/*": ["app/*"]}}}),
+                "web/package.json": "{}",
+                "web/vite.config.ts": "export default defineConfig({ resolve: { alias: [{ find: /^@\\//, replacement: '/lib/' }] } })\n",
+                "shop/package.json": "{}",
+                "shop/nuxt.config.ts": "export default defineNuxtConfig({})\n",
+            },
+            {"api/src/x.ts", "web/src/x.ts", "shop/src/x.ts", "plain/src/x.ts"},
+        )
+        for app in ("api", "web", "shop"):
+            assert resolver.resolve_src_alias("@/x", str(tmp_path / f"{app}/src/main.ts")) is None
+
+    def test_an_example_gets_no_edge_into_the_package(self, tmp_path: Path) -> None:
+        resolver = _resolver(tmp_path, {"package.json": "{}"}, {"src/x.ts"})
+        assert resolver.resolve_src_alias("@/x", str(tmp_path / "src/main.ts")) == "src/x.ts"
+        assert resolver.resolve_src_alias("@/x", str(tmp_path / "examples/demo.ts")) is None
+
+
+def test_graph_edge_through_the_default_src_alias(tmp_path: Path) -> None:
+    """A Vue CLI app imports ``@/views/Home`` with no alias config at all."""
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web/package.json").write_text('{"name": "web"}', encoding="utf-8")
+    builder = GraphBuilder(repo_path=tmp_path)
+    builder.add_file(_parsed(tmp_path, "web/src/router.js", ["@/views/Home"]))
+    builder.add_file(_parsed(tmp_path, "web/src/views/Home.vue", []))
+    wire_tsconfig_resolver(builder, tmp_path)
+    builder.build()
+    assert builder.graph().has_edge("web/src/router.js", "web/src/views/Home.vue")

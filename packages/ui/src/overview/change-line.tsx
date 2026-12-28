@@ -30,6 +30,8 @@ export interface ChangeLineProps {
   since: string | null;
   stats: ChangeStat[];
   copy?: Partial<ChangeLineCopy> | undefined;
+  /** Without its own rules, for a line set inside a band that already has them. */
+  bare?: boolean | undefined;
 }
 
 /**
@@ -50,12 +52,16 @@ export interface ChangeLineProps {
  * Renders nothing without two snapshots to compare, or when nothing moved: an
  * all-zeroes strip is noise pretending to be news.
  */
-export function ChangeLine({ since, stats, copy }: ChangeLineProps) {
+export function ChangeLine({ since, stats, copy, bare = false }: ChangeLineProps) {
   if (!since || stats.length === 0) return null;
   const c = { ...CHANGE_LINE_COPY, ...copy };
 
   return (
-    <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-y border-[var(--color-border-default)] py-2.5 text-xs text-[var(--color-text-secondary)]">
+    <div
+      className={`flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-[var(--color-text-secondary)] ${
+        bare ? "" : "border-y border-[var(--color-border-default)] py-2.5"
+      }`}
+    >
       <span
         className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]"
         title={formatDateTime(since)}

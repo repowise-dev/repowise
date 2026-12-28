@@ -33,7 +33,7 @@ from .npm import (
 )
 from .nuxt import NUXT, NUXT_CONFIGS, NUXT_I18N, nuxt_src_dir
 from .php import LARAVEL, PHP_FRAMEWORKS, SYMFONY, TYPO3, detect_php_framework
-from .platforms import ANDROID, LWC, SALESFORCE
+from .platforms import ANDROID, HARMONYOS, LWC, SALESFORCE
 from .presence import (
     NPM_STACK_NAMES,
     convention_framework_names,
@@ -42,7 +42,7 @@ from .presence import (
     production_npm_manifests,
 )
 from .react_email import REACT_EMAIL
-from .remix import REMIX
+from .remix import REACT_ROUTER, REMIX
 from .sveltekit import SVELTE_CONFIGS, SVELTEKIT, KitFiles, kit_files, sveltekit_lib_dir
 from .vite_pages import VITE_PAGES
 
@@ -52,6 +52,7 @@ __all__ = [
     "ANGULAR_WORKSPACE_FILES",
     "ASTRO",
     "EXPO_ROUTER",
+    "HARMONYOS",
     "JS_FRAMEWORKS",
     "LARAVEL",
     "LWC",
@@ -64,6 +65,7 @@ __all__ = [
     "NUXT_I18N",
     "PHP_FRAMEWORKS",
     "REACT_EMAIL",
+    "REACT_ROUTER",
     "REMIX",
     "SALESFORCE",
     "SVELTEKIT",

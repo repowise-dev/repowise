@@ -13,7 +13,7 @@ const ENTRIES: ChangelogEntry[] = [
     highlights: [
       { id: "charts-in-chat", title: "Charts in chat", blurb: "Any chart.", href: "/repos/:id/chat" },
       { id: "settings", title: "Models from Settings", blurb: "Live lists.", href: "/settings" },
-      { id: "palette", title: "One palette", blurb: "Same colours.", href: null },
+      { id: "palette", title: "One palette", blurb: "Run `repowise charts`.", href: null },
     ],
     stats: {
       since: "0.56.0",
@@ -64,12 +64,13 @@ describe("WhatsNewModal", () => {
   });
 
   it("leads with the release, its numbers and highlights", () => {
-    render(<WhatsNewModal open onOpenChange={() => {}} version="0.57.0" fresh />);
+    render(<WhatsNewModal open onOpenChange={() => {}} version="0.57.0" />);
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText("v0.57.0")).toBeTruthy();
     expect(within(dialog).getByRole("link", { name: "#3860" }).getAttribute("href")).toBe(
       "https://github.com/repowise-dev/repowise/pull/3860",
     );
+    expect(within(dialog).getByText("repowise charts").tagName).toBe("CODE");
     // Locale separators, and no contributor names anywhere.
     expect(within(dialog).getByText("1,205")).toBeTruthy();
     expect(within(dialog).getByText("+103,206 / -11,127 lines")).toBeTruthy();
@@ -85,7 +86,6 @@ describe("WhatsNewModal", () => {
     expect(within(dialog).getByRole("link", { name: /^Models from Settings/ }).getAttribute("href")).toBe(
       "/settings",
     );
-    expect(within(dialog).getAllByText("New")).toHaveLength(3);
   });
 
   it("leads with the highlights, then the summary, the numbers and every change", () => {
@@ -112,7 +112,6 @@ describe("WhatsNewModal", () => {
   it("opens a short section and keeps a long one collapsed until opened", () => {
     render(<WhatsNewModal open onOpenChange={() => {}} version="0.57.0" />);
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).queryByText("New")).toBeNull();
     // Upgrading (one change) is open, its bold lead-in kept.
     const upgrading = within(dialog).getByText("Upgrading").closest("details")!;
     expect(upgrading.open).toBe(true);
@@ -124,6 +123,26 @@ describe("WhatsNewModal", () => {
     details.open = true;
     fireEvent(details, new Event("toggle"));
     expect(within(dialog).getByText(/A fix/)).toBeTruthy();
+  });
+
+  it("gives a release newer than the running one the upgrade command, not links", () => {
+    render(
+      <WhatsNewModal
+        open
+        onOpenChange={() => {}}
+        version="0.57.0"
+        includeNewer
+        serverVersion="0.56.0"
+        upgradeCommand="uv tool upgrade repowise"
+      />,
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("uv tool upgrade repowise").tagName).toBe("CODE");
+    expect(within(dialog).queryByRole("link", { name: /^Charts in chat/ })).toBeNull();
+    expect(within(dialog).queryByText("Open a repository to see it")).toBeNull();
+    // The installed release keeps neither the command nor the change.
+    fireEvent.click(within(dialog).getByRole("button", { name: /v0\.56\.0/ }));
+    expect(within(dialog).queryByText("uv tool upgrade repowise")).toBeNull();
   });
 
   it("switches to an earlier release", () => {

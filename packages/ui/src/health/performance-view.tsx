@@ -5,7 +5,6 @@ import type { PerformanceOpportunity } from "@repowise-dev/types/health";
 
 import { ActiveFilterChips, type ActiveFilterChip } from "../shared/more-filters";
 import { PaginationControls } from "../shared/pagination-controls";
-import { Button } from "../ui/button";
 import { useAiPromptAction } from "./ai-prompt-action";
 import { ActionabilityBar } from "./performance/actionability-bar";
 import type { PerformanceViewAdapter } from "./performance/adapter";
@@ -25,7 +24,7 @@ import {
   type ExcludedReview,
 } from "./performance/grouping";
 import { LegacyPerformanceFindings } from "./performance/legacy";
-import { RunSplitSentence, RuntimeEvidenceSection, runSplitFooter } from "./performance/measured";
+import { RunSplitSentence, RuntimeEvidenceSection } from "./performance/measured";
 import { ACTIONABILITY_LABEL } from "./performance/presentation";
 import { usePerformancePrompts } from "./performance/prompts";
 import {
@@ -43,9 +42,10 @@ import {
   type PerformanceFilterState,
   type PerformanceScope,
 } from "./performance/query";
-import { QUIET_LINK_CLS, type RowCallbacks } from "./performance/queue";
+import type { RowCallbacks } from "./performance/queue";
 import { ScopeControl, ScopeSentence, type ScopeCounts } from "./performance/scope";
 import {
+  asksForEvidence,
   ConnectEvidenceRow,
   ConnectEvidenceState,
   FilteredEmpty,
@@ -56,13 +56,16 @@ import {
   QueueSkeleton,
   StaleModelNotice,
   UnavailableQueue,
+  type StepAsks,
 } from "./performance/states";
 import { usePerformanceFilters } from "./performance/use-filters";
 import { usePerformanceQueue } from "./performance/use-queue";
 import { useRuntimeEvidenceView } from "./performance/runtime";
 import type { LowSignalPromptBuilder } from "./performance/run-overview";
+import type { ErrorsCopy } from "./performance/errors";
 import { PerformanceVerdict, verdictOf } from "./performance/verdict";
 import { formatNumber } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
 
 /**
  * The Performance tab: how many changes are worth making now, where they sit,
@@ -74,7 +77,7 @@ import { formatNumber } from "../lib/format";
  * pure derivation over the loaded page (`performance/grouping`).
  */
 
-export type { PerformanceViewAdapter, PerformanceFilterState };
+export type { PerformanceViewAdapter, PerformanceFilterState, StepAsks };
 export { readFilters as readPerformanceFilters, writeFilters as writePerformanceFilters };
 
 const OpportunityDrawer = lazy(() => import("./performance/drawer"));
@@ -96,6 +99,8 @@ export function PerformanceView({
   connectEvidencePrompt,
   connectEvidenceHint,
   lowSignalPrompt,
+  errorsCopy,
+  stepAsks,
 }: {
   adapter: PerformanceViewAdapter;
   /** The tab's URL parameters (or a pre-flat `perf` blob), so a shared link opens the same view. */
@@ -116,7 +121,15 @@ export function PerformanceView({
    * instead of reporting a clean result; `found` names files already on disk.
    * Omitted, the view never mentions runtime evidence.
    */
-  runtimeEvidence?: { connected: boolean; found?: readonly string[] | null } | null;
+  runtimeEvidence?: {
+    connected: boolean;
+    found?: readonly string[] | null;
+    /**
+     * The error tracker the code reports to while no error run is stored (the
+     * setup step's), which a quiet line in the Errors section asks to connect.
+     */
+    errorsTracker?: string | null;
+  } | null;
   /**
    * The prompt the no-evidence states and the tests-only notice copy, for a
    * host whose evidence arrives another way (a CI upload, say). Omitted, they
@@ -134,6 +147,15 @@ export function PerformanceView({
    * profiling step wherever it runs.
    */
   lowSignalPrompt?: LowSignalPromptBuilder | undefined;
+  /** The Production errors section's words, for a host that translates them. Omitted, English. */
+  errorsCopy?: ErrorsCopy | undefined;
+  /**
+   * Setup steps the host asks for on the page itself (a step band, say), so
+   * the view leaves out its own ask for them: `connect` drops the connect
+   * row, the no-evidence state and the tests-only prompt; `stale` drops the
+   * "measured at another commit" notice. Omitted, the view asks for both.
+   */
+  stepAsks?: StepAsks | undefined;
 }) {
   const { filters, current, apply } = usePerformanceFilters(initialFilters, onFiltersChange);
 
@@ -252,6 +274,9 @@ export function PerformanceView({
           onPrompt={openPrompt}
           connectPrompt={connectEvidencePrompt}
           lowSignalPrompt={lowSignalPrompt}
+          errorsCopy={errorsCopy}
+          errorsTracker={runtimeEvidence?.errorsTracker}
+          stepAsks={stepAsks}
         />
         <UnavailableQueue summary={summary} />
         {promptModal}
@@ -266,6 +291,7 @@ export function PerformanceView({
     now: data.scopes?.now ?? summary.default_queue?.total ?? 0,
     production: data.scopes?.production ?? summary.context?.production ?? 0,
     all: data.scopes?.all ?? repositoryTotal,
+    investigate: data.scopes?.investigate ?? 0,
   };
   const reviews = excludedReviews(summary.default_queue?.excluded);
   const toScope = (scope: PerformanceScope) => apply(withScope(filters, scope));
@@ -323,7 +349,6 @@ export function PerformanceView({
         <PerformanceVerdict
           verdict={verdictOf(filters.scope, data.total, groups)}
           analyzedCommit={summary.analyzed_commit}
-          figureFooter={runSplitFooter(runtime.run)}
         >
           {sentence}
           <RunSplitSentence run={runtime.run} />
@@ -338,6 +363,9 @@ export function PerformanceView({
         onPrompt={openPrompt}
         connectPrompt={connectEvidencePrompt}
         lowSignalPrompt={lowSignalPrompt}
+        errorsCopy={errorsCopy}
+        errorsTracker={runtimeEvidence?.errorsTracker}
+        stepAsks={stepAsks}
       />
 
       <section aria-label="Performance causes" className="space-y-4">
@@ -349,6 +377,7 @@ export function PerformanceView({
           runtimeEvidence={runtimeEvidence}
           hasCauses={items.length > 0}
           prompt={connectEvidencePrompt}
+          stepAsks={stepAsks}
         />
 
         <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
@@ -380,9 +409,9 @@ export function PerformanceView({
           // A scope with no causes is clean, not a failed filter.
           narrowingCount(filters) > 0 && repositoryTotal > 0 ? (
             <FilteredEmpty onClear={() => apply(clearNarrowing(filters))} />
-          ) : runtimeEvidence && !runtimeEvidence.connected ? (
+          ) : asksForEvidence(runtimeEvidence, stepAsks) ? (
             <ConnectEvidenceState
-              found={runtimeEvidence.found}
+              found={runtimeEvidence?.found}
               prompt={connectEvidencePrompt}
               hint={connectEvidenceHint}
             />
@@ -400,7 +429,7 @@ export function PerformanceView({
               <button
                 type="button"
                 onClick={() => apply(withFilter(filters, "area", null))}
-                className={`${QUIET_LINK_CLS} text-xs`}
+                className={`${ACTION_LINK} text-xs`}
               >
                 Back to all areas
               </button>
@@ -426,10 +455,14 @@ export function PerformanceView({
         )}
 
         {filters.scope === "now" && items.length > 0 && otherProduction > 0 ? (
-          <Button variant="outline" size="sm" onClick={() => toScope("production")}>
+          <button
+            type="button"
+            onClick={() => toScope("production")}
+            className={`rounded text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${ACTION_LINK}`}
+          >
             Show the {formatNumber(otherProduction)} other production{" "}
             {otherProduction === 1 ? "cause" : "causes"}
-          </Button>
+          </button>
         ) : null}
 
         {data.total > PAGE_SIZE ? (

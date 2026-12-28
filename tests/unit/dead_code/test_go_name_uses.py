@@ -12,6 +12,7 @@ from pathlib import Path
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer
 from repowise.core.analysis.dead_code.go_name_uses import drop_go_package_uses
+from repowise.core.analysis.dead_code.mentions import Mentions
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from tests.unit.dead_code._helpers import _build_graph
@@ -58,7 +59,7 @@ func parsePubspec(path string) error {
 
 
 def _kept(findings, source_map, graph):
-    return {f.symbol_name for f in drop_go_package_uses(findings, source_map, graph)}
+    return {f.symbol_name for f in drop_go_package_uses(findings, Mentions(source_map), graph)}
 
 
 def _parser_case(sibling: bytes, sibling_path="dart/cataloger.go"):

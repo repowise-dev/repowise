@@ -193,6 +193,23 @@ async def test_a_held_origin_is_never_an_ungoverned_hotspot(async_session):
     assert health["ungoverned_hotspots"] == ["src/warm.py"]
 
 
+async def test_an_unscored_generated_file_is_never_an_ungoverned_hotspot(async_session, tmp_path):
+    """A file health stored no row for is judged by its path and its head: a
+    "Generated ... Do not edit" banner leaves it out."""
+    gen = tmp_path / "packages/types/src/generated/http.ts"
+    gen.parent.mkdir(parents=True)
+    gen.write_text("// Generated from the OpenAPI schema. Do not edit.\nexport type A = 1;\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/warm.ts").write_text("export const a = 1;\n")
+    repo = await insert_repo(async_session, local_path=str(tmp_path))
+    await _add_hotspot(async_session, repo.id, "packages/types/src/generated/http.ts", 0.99)
+    await _add_hotspot(async_session, repo.id, "src/warm.ts", 0.10)
+
+    health = await get_decision_health_summary(async_session, repo.id)
+
+    assert health["ungoverned_hotspots"] == ["src/warm.ts"]
+
+
 async def test_ranking_does_not_drop_or_duplicate_a_record(async_session):
     """The sort re-orders the lists; it must not change what is in them."""
     repo = await insert_repo(async_session)

@@ -10,9 +10,9 @@ import click
 from repowise.cli._setup import configure_cli_logging
 from repowise.cli.helpers import (
     console,
-    ensure_repowise_dir,
     find_workspace_root,
     get_db_url_for_repo,
+    require_index,
     resolve_command_target,
     run_async,
 )
@@ -67,7 +67,7 @@ def claude_md_command(
     no_workspace: bool,
     verbose: bool,
 ) -> None:
-    """Generate or update CLAUDE.md with codebase intelligence context.
+    """Generate or update CLAUDE.md with this repo's graph, history and decisions.
 
     PATH defaults to the current directory.
 
@@ -99,9 +99,8 @@ def claude_md_command(
             click.echo(content, nl=False)
         return
 
-    repo_path = target.repo_path
-    assert repo_path is not None
-    ensure_repowise_dir(repo_path)
+    assert target.repo_path is not None
+    repo_path = require_index(target.repo_path)
 
     try:
         content = run_async(_generate(repo_path, output_path, to_stdout))
@@ -169,6 +168,7 @@ async def _generate(
 # ---------------------------------------------------------------------------
 
 _MAX_CONTRACT_LINKS = 12
+_MAX_ENTRY_POINTS = 5
 
 
 def _curate_contract_links(links: list[dict]) -> list[dict]:
@@ -219,7 +219,7 @@ def _generate_workspace(
     to_stdout: bool,
 ) -> str | None:
     """Build and write (or render) a workspace-level CLAUDE.md."""
-    from repowise.cli.commands.status_cmd import _query_repo_counts
+    from repowise.cli.commands.status_cmd import _query_repo_summary
     from repowise.core.generation.editor_files import (
         WorkspaceClaudeMdGenerator,
         WorkspaceEditorFileData,
@@ -246,14 +246,12 @@ def _generate_workspace(
     # ------------------------------------------------------------------
     co_changes: list[dict] = []
     package_deps: list[dict] = []
-    overlay_summaries: dict[str, dict] = {}
     overlay = load_overlay(ws_root)  # None when absent, corrupt, or stale-versioned
     if overlay is not None:
         from dataclasses import asdict
 
         co_changes = [asdict(c) for c in overlay.co_changes]
         package_deps = [asdict(d) for d in overlay.package_deps]
-        overlay_summaries = overlay.repo_summaries
 
     # Sort co-changes by frequency descending so the top entries are most useful
     co_changes = sorted(co_changes, key=lambda c: c.get("frequency", 0), reverse=True)
@@ -276,16 +274,14 @@ def _generate_workspace(
             pass  # non-fatal
 
     # ------------------------------------------------------------------
-    # Build per-repo summaries (file/symbol counts from each repo's DB)
+    # Build per-repo summaries (every number from each repo's DB)
     # ------------------------------------------------------------------
     repo_summaries: list[WorkspaceRepoSummary] = []
     for entry in ws_config.repos:
         abs_path = (ws_root / entry.path).resolve()
-        file_count, symbol_count = _query_repo_counts(abs_path)
-
-        repo_sum = overlay_summaries.get(entry.alias, {})
-        hotspot_count = repo_sum.get("hotspot_count", 0)
-        entry_points = repo_sum.get("entry_points", [])
+        file_count, symbol_count, hotspot_count, entry_points = _query_repo_summary(
+            abs_path, _MAX_ENTRY_POINTS
+        ) or (None, None, None, [])
 
         repo_summaries.append(
             WorkspaceRepoSummary(

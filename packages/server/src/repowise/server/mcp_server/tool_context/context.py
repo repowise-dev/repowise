@@ -22,6 +22,10 @@ Optional ``include`` parameter widens the response:
                             complete (symbol targets only)
   - include=["references+"]→ the same, plus lines naming it in a comment,
                             docstring or sentence
+  - rename_to="newName"   → adds ``references``, each served file with
+                            ``edits``: every listed line's raw ``old`` text
+                            and its ``new`` text under the new name (a
+                            preview; nothing is written)
   - include=["ownership"] → primary owner, bus factor, contributor count, top
                             committer all time and in 90 days; on a
                             component target, declared owners against recent
@@ -67,22 +71,26 @@ This module is the orchestrator; single-target resolution lives in
 from __future__ import annotations
 
 import asyncio
+import keyword
 import logging
+import re
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from sqlalchemy import func, select
 
+from repowise.core.analysis.test_reachability import warm_test_reach
 from repowise.core.distill.budget import estimate_tokens
+from repowise.core.ingestion.symbol_identity import id_segment_name
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GitMetadata
-from repowise.core.registry import ToolRecipe
-from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector, register_post_enforce
 from repowise.server.mcp_server._changes import change_cards, is_change_target, suspects_block
 from repowise.server.mcp_server._components import component_cards, is_component_target
 from repowise.server.mcp_server._episodes import enrich_episode_counts as _enrich_episodes
 from repowise.server.mcp_server._helpers import (
+    _cross_repo_cut,
     _get_exclude_spec,
     _get_repo,
     _resolve_repo_context,
@@ -91,6 +99,7 @@ from repowise.server.mcp_server._helpers import (
     drop_echoed_target,
     resolve_enum_argument,
 )
+from repowise.server.mcp_server._line_hits import _IDENTIFIER
 from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._meta import completeness_line as _completeness_line
 from repowise.server.mcp_server._meta import served_root
@@ -103,8 +112,10 @@ from repowise.server.mcp_server._workspace_routing import (
     run_grouped,
 )
 from repowise.server.mcp_server.tool_context.enrichment import attach_doc_references
-from repowise.server.mcp_server.tool_context.measured import attach_measured
+from repowise.server.mcp_server.tool_context.errors import attach_errors
+from repowise.server.mcp_server.tool_context.measured import MEASURED_TARGET, attach_measured
 from repowise.server.mcp_server.tool_context.targets import _resolve_one_target
+from repowise.server.repo_paths import stored_target
 
 _log = logging.getLogger("repowise.mcp.context")
 
@@ -136,65 +147,44 @@ _INCLUDE_BLOCKS = frozenset(
         "provenance",
         "suspects",
         "files",
+        "errors",
     }
 )
 
 
-@mcp.tool(
-    surface_order=20,
-    artifact_type="context",
-    presentation="context",
-    recipes=(
-        ToolRecipe(
-            "read_file_shape",
-            'get_context(targets=["path"], include=["skeleton"])',
-            ("get_context",),
-        ),
-    ),
-)
 async def get_context(
     targets: list[str],
     include: list[str] | None = None,
     compact: bool = True,
     repo: str | None = None,
     symptom: str | None = None,
+    rename_to: str | None = None,
 ) -> dict:
-    """Triage card for files, modules or symbols: relationships, not source bytes.
-
-    Returns summary, signatures with lines, hotspot, fix_history and
-    decision titles; either risk cue means get_risk. Batch targets in one
-    call. Whole file, body-elided and line-verified: include=["skeleton"]
-    in ONE call, or Read it; do not call get_symbol per signature. Rename:
-    include=["references"] is the whole edit set when `complete`. Which
-    files in a directory lack tests: include=["files"] on it.
-
-    Args:
-        targets: Paths, "path::Symbol", "component:<name>", "change:<pr-123 or sha>",
-            "package:<name>".
-        include: callers | callees | references | skeleton | files | symbols
-            | decisions | full_doc | ownership | last_change | health | doc_drift
-            | changes | suspects (pass symptom=).
-        compact: False adds structure, imports, docstrings.
-        symptom: Issue text or stack trace.
-        repo: Usually omitted.
-    """
+    """Answer ``get_context``. Agents read the signature and text in ``_declared.tool_context``."""
     if repo == "all":
         return _unsupported_repo_all("get_context")
+    ignored: list[dict[str, Any]] = []
+    # Before routing: split by repo, each group would see one target.
+    rename_to = _rename_target(rename_to, targets, ignored)
     routes = await route_targets(targets) if repo is None else None
     if needs_routing(routes):
-        return await run_grouped(
+        return await _context_by_repo(
             routes,
+            ignored,
             lambda alias, local: get_context(
-                local, include=include, compact=compact, repo=alias, symptom=symptom
+                local,
+                include=include,
+                compact=compact,
+                repo=alias,
+                symptom=symptom,
+                rename_to=rename_to,
             ),
         )
     ctx = await _resolve_repo_context(repo)
+    stored = {t: stored_target(t, ctx.path) for t in targets}
+    targets = list(dict.fromkeys(stored.values()))
     collector = OmissionCollector("get_context", repo_root=ctx.path)
-    ignored: list[dict[str, Any]] = []
-    include_set = _include_set(include, ignored)
-    # A symptom has one reading: rank suspects on it.
-    if symptom and symptom.strip():
-        include_set.add("suspects")
+    include_set = _wanted(include, symptom, rename_to, ignored)
     exclude_spec = _get_exclude_spec(ctx.path)
 
     import time as _time
@@ -203,7 +193,15 @@ async def get_context(
     async with get_session(ctx.session_factory) as session:
         repository = await _get_repo(session)
         raw_results = await _resolve_cards(
-            session, repository, targets, include_set, compact, ctx, exclude_spec, collector
+            session,
+            repository,
+            targets,
+            include_set,
+            compact,
+            ctx,
+            exclude_spec,
+            collector,
+            rename_to=rename_to,
         )
         cards = {r["target"]: r for r in raw_results if isinstance(r, dict)}
         # One batched read on the shared session, not one per target inside the
@@ -221,8 +219,15 @@ async def get_context(
             if "suspects" in include_set
             else None
         )
-        # Last read in the session: it takes no savepoint (see attach_measured).
+        # The cards attach_measured unmarks are the ones an errors line may sit on.
+        error_targets = {
+            name: card[MEASURED_TARGET] for name, card in cards.items() if MEASURED_TARGET in card
+        }
+        # Reads without a savepoint: each catches its own failure (see attach_measured).
         await attach_measured(session, repository.id, cards)
+        await attach_errors(
+            session, repository.id, cards, error_targets, listed="errors" in include_set
+        )
 
     results = _per_target_results(targets, raw_results)
     # One integer per target: how many dated episodes are bound here. Absent at zero.
@@ -248,7 +253,48 @@ async def get_context(
     attach_ignored_arguments(response, ignored)
     collector.attach(response)
     await asyncio.to_thread(_declare_replaced_reads, response, ctx.path)
+    _key_as_written(response, stored)
     return response
+
+
+def _key_as_written(response: dict[str, Any], stored: dict[str, str]) -> None:
+    """Key each card by the caller's spelling of its target; *stored* maps that to the card's."""
+    spellings: dict[str, list[str]] = {}
+    for written, target in stored.items():
+        spellings.setdefault(target, []).append(written)
+    response["targets"] = {
+        written: card
+        for target, card in response["targets"].items()
+        for written in spellings.get(target, [target])
+    }
+
+
+async def _context_by_repo(
+    routes: Any,
+    ignored: list[dict[str, Any]],
+    run: Callable[[str, list[str]], Awaitable[dict[str, Any]]],
+) -> dict[str, Any]:
+    """*run* on each repo's targets of *routes*, with *ignored* added once."""
+    grouped = await run_grouped(routes, run)
+    if ignored:
+        grouped.setdefault("ignored_arguments", []).extend(ignored)
+    return grouped
+
+
+def _wanted(
+    include: list[str] | None,
+    symptom: str | None,
+    rename_to: str | None,
+    ignored: list[dict[str, Any]],
+) -> set[str]:
+    """The sections to build: *include*, plus what *symptom* and *rename_to* imply."""
+    include_set = _include_set(include, ignored)
+    # A symptom has one reading: rank suspects on it.
+    if symptom and symptom.strip():
+        include_set.add("suspects")
+    if rename_to:
+        include_set.add("references")
+    return include_set
 
 
 def _declare_replaced_reads(response: dict[str, Any], repo_root: Any) -> None:
@@ -263,6 +309,33 @@ def _declare_replaced_reads(response: dict[str, Any], repo_root: Any) -> None:
         _log.debug("get_context savings declaration failed", exc_info=True)
         return
     declare_replaced(response, tokens)
+
+
+def _rename_target(
+    rename_to: str | None, targets: list[str], ignored: list[dict[str, Any]]
+) -> str | None:
+    """*rename_to* when it can name a symbol, else ``None`` with the reason in *ignored*."""
+    if rename_to is None:
+        return None
+    leaves = {id_segment_name(t.rsplit("::", 1)[-1].rsplit(".", 1)[-1]) for t in targets}
+    # shortcut: a Ruby ``?``/``!``/``=`` suffix (``valid?``) passes for every language,
+    # gate it on ``.rb`` if agents send it elsewhere
+    if not re.fullmatch(_IDENTIFIER.pattern + "[?!=]?", rename_to):
+        reason = "it is not an identifier"
+    elif len(targets) != 1:
+        reason = "a rename takes one target"
+    # shortcut: only Python keywords are checked (a bare name may be Python, so it is
+    # checked too), add a per-language table if agents hit this elsewhere
+    elif keyword.iskeyword(rename_to) and (
+        "::" not in targets[0] or targets[0].split("::", 1)[0].endswith((".py", ".pyi"))
+    ):
+        reason = "it is a Python keyword"
+    elif rename_to in leaves:
+        reason = "it is the target's own name"
+    else:
+        return rename_to
+    ignored.append({"argument": "rename_to", "values": [rename_to], "reason": reason})
+    return None
 
 
 def _include_set(include: list[str] | None, ignored: list[dict[str, Any]]) -> set[str]:
@@ -290,6 +363,7 @@ async def _resolve_cards(
     ctx: Any,
     exclude_spec: Any,
     collector: OmissionCollector,
+    rename_to: str | None = None,
 ) -> list[Any]:
     """One card or exception per target, in target order.
 
@@ -313,11 +387,18 @@ async def _resolve_cards(
         ownership="ownership" in include_set,
     )
     cards |= await _change_cards(
-        session, repository, [t for t in targets if is_change_target(t)], collector
+        session,
+        repository,
+        [t for t in targets if is_change_target(t)],
+        collector,
+        summary="full_doc" in include_set,
     )
     cards |= await _package_cards(
         session, repository, [t for t in targets if is_package_target(t)], ctx, collector
     )
+    if "files" in include_set and len(targets) > 1:
+        # The targets below share this session at the same time.
+        await warm_test_reach(session, repository.id)
     gathered = await asyncio.gather(
         *[
             _resolve_one_target(
@@ -330,6 +411,7 @@ async def _resolve_cards(
                 repo_root=ctx.path,
                 collector=collector,
                 as_of_ts=as_of_ts,
+                rename_to=rename_to,
             )
             for t in targets
             if t not in cards
@@ -402,7 +484,7 @@ def _attach_cross_repo(response: dict[str, Any], alias: Any) -> None:
     """Workspace mode: co-change partners and contract links in other repos."""
     from repowise.server.mcp_server._helpers import _is_workspace_mode
 
-    enricher = _state._cross_repo_enricher
+    enricher = _state.visible_enricher()
     if not (enricher is not None and enricher.has_data and _is_workspace_mode()):
         return
     for target_key, target_data in response["targets"].items():
@@ -465,9 +547,9 @@ async def _component_cards(
             repository,
             targets,
             repo_root=ctx.path,
-            alias=ctx.alias,
             exclude_spec=exclude_spec,
             ownership=ownership,
+            cut=_cross_repo_cut(ctx.alias),
         )
     except Exception as exc:
         return {t: exc for t in targets}
@@ -488,12 +570,17 @@ async def _package_cards(
 
 
 async def _change_cards(
-    session: Any, repository: Any, targets: list[str], collector: OmissionCollector
+    session: Any,
+    repository: Any,
+    targets: list[str],
+    collector: OmissionCollector,
+    *,
+    summary: bool = False,
 ) -> dict[str, Any]:
     """Cards for the batch's ``change:`` targets; a failure becomes each one's error."""
     if not targets:
         return {}
     try:
-        return await change_cards(session, repository, targets, collector)
+        return await change_cards(session, repository, targets, collector, summary=summary)
     except Exception as exc:
         return {t: exc for t in targets}

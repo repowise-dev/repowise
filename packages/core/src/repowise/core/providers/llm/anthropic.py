@@ -6,13 +6,15 @@ the normal input price on cache hits.
 
 Recommended models (as of 2026):
     - claude-haiku-5-5   — fastest and cheapest (default; ample for doc pages)
-    - claude-sonnet-5-5  — best quality/cost ratio
-    - claude-opus-5-5    — highest quality, most expensive
+    - claude-sonnet-5-6  — best quality/cost ratio
+    - claude-opus-5-6    — highest quality, most expensive
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
+import re
 from collections.abc import AsyncIterator
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any
@@ -45,7 +47,7 @@ from repowise.core.providers.llm.base import (
 )
 from repowise.core.providers.llm.specs import PROVIDER_SPECS
 from repowise.core.rate_limiter import RateLimiter
-from repowise.core.reasoning import ReasoningMode
+from repowise.core.reasoning import ReasoningMode, normalize_reasoning
 
 if TYPE_CHECKING:
     from repowise.core.generation.cost_tracker import CostTracker
@@ -53,6 +55,22 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 _DEFAULT_BASE_URL = "https://api.anthropic.com"
+_ANTHROPIC_EFFORTS: tuple[ReasoningMode, ...] = ("low", "medium", "high", "xhigh", "max")
+# Base URL -> model id -> the efforts its Models API entry reports.
+_ANTHROPIC_EFFORTS_BY_BASE: dict[str, dict[str, tuple[ReasoningMode, ...]]] = {}
+
+
+def _anthropic_efforts(raw: dict[str, Any]) -> tuple[ReasoningMode, ...]:
+    """The effort levels a ``/v1/models`` entry marks as supported."""
+    capabilities = raw.get("capabilities")
+    effort = capabilities.get("effort") if isinstance(capabilities, dict) else None
+    if not isinstance(effort, dict) or effort.get("supported") is not True:
+        return ()
+    return tuple(
+        level
+        for level in _ANTHROPIC_EFFORTS
+        if isinstance(effort.get(level), dict) and effort[level].get("supported") is True
+    )
 
 
 def _anthropic_model_options(
@@ -73,6 +91,8 @@ def _anthropic_model_options(
                 "x-api-key": api_key,
                 "anthropic-version": "2023-06-01",
             },
+            # The default page holds 20 models, fewer than the API serves.
+            params={"limit": 1000},
             timeout=5.0,
         )
         response.raise_for_status()
@@ -84,16 +104,20 @@ def _anthropic_model_options(
         return (fallback,)
 
     options: list[ProviderModelOption] = []
+    efforts_by_model: dict[str, tuple[ReasoningMode, ...]] = {}
     for raw in data:
         if not isinstance(raw, dict) or not isinstance(raw.get("id"), str):
             continue
         model_id = raw["id"]
         display_name = raw.get("display_name")
+        efforts_by_model[model_id] = _anthropic_efforts(raw)
+        # Older models are listed by dated id only; the API takes the short name too.
+        efforts_by_model.setdefault(re.sub(r"-\d{8}$", "", model_id), efforts_by_model[model_id])
         options.append(
             ProviderModelOption(
                 model=model_id,
                 label=display_name if isinstance(display_name, str) else model_id,
-                reasoning_modes=("auto",),
+                reasoning_modes=("auto", *efforts_by_model[model_id]),
                 recommended=model_id == fallback_model,
                 source="api",
             )
@@ -102,6 +126,7 @@ def _anthropic_model_options(
     if not options:
         return (fallback,)
 
+    _ANTHROPIC_EFFORTS_BY_BASE[base_url] = efforts_by_model
     return tuple(options)
 
 
@@ -151,6 +176,34 @@ class AnthropicProvider(SdkClientOwner, BaseProvider):
     def available_model_options(self) -> tuple[ProviderModelOption, ...]:
         return _anthropic_model_options(self._api_key, self._base_url, self._model)
 
+    # Short prose keeps the model's own setting. ``low`` is known only after a
+    # listing, so the same call would otherwise change with what ran before it.
+    auto_reasoning_is_lightest = True
+
+    def _known_efforts(self) -> tuple[ReasoningMode, ...] | None:
+        """Efforts for this model, or None when its Models API entry is not read yet."""
+        return _ANTHROPIC_EFFORTS_BY_BASE.get(self._base_url, {}).get(self._model)
+
+    def supported_reasoning_modes(self) -> tuple[ReasoningMode, ...]:
+        # What a listing already told us; reading it here could block the event loop.
+        return ("auto", *(self._known_efforts() or ()))
+
+    async def _resolve_effort(self, reasoning: ReasoningMode) -> ReasoningMode:
+        if normalize_reasoning(reasoning) == "auto":
+            return "auto"
+        if self._known_efforts() is None:
+            await asyncio.to_thread(self.available_model_options)
+        detail = "Effort levels are taken from the model's Models API entry."
+        if self._known_efforts() is None:
+            detail += " That entry could not be read, so check the model name or try again."
+        return ensure_reasoning_supported(
+            "anthropic",
+            self._model,
+            reasoning,
+            self._known_efforts() or (),
+            detail=detail,
+        )
+
     async def generate(
         self,
         system_prompt: str,
@@ -161,7 +214,7 @@ class AnthropicProvider(SdkClientOwner, BaseProvider):
         reasoning: ReasoningMode = "auto",
         cache_hints: tuple[CacheHint, ...] = (),
     ) -> GeneratedResponse:
-        ensure_reasoning_supported("anthropic", self._model, reasoning)
+        effort = await self._resolve_effort(reasoning)
         if self._rate_limiter:
             await self._rate_limiter.acquire(estimated_tokens=max_tokens)
 
@@ -179,6 +232,7 @@ class AnthropicProvider(SdkClientOwner, BaseProvider):
                 max_tokens=max_tokens,
                 temperature=temperature,
                 request_id=request_id,
+                effort=effort,
                 cache_hints=cache_hints,
             )
         except RetryError as exc:
@@ -200,8 +254,13 @@ class AnthropicProvider(SdkClientOwner, BaseProvider):
         max_tokens: int,
         temperature: float,
         request_id: str | None,
+        effort: ReasoningMode = "auto",
         cache_hints: tuple[CacheHint, ...] = (),
     ) -> GeneratedResponse:
+        # extra_body: older SDK releases we allow have no output_config argument.
+        effort_kwargs: dict[str, Any] = (
+            {} if effort == "auto" else {"extra_body": {"output_config": {"effort": effort}}}
+        )
         system_param, messages_param = _build_cached_payload(
             system_prompt, user_prompt, cache_hints
         )
@@ -211,6 +270,7 @@ class AnthropicProvider(SdkClientOwner, BaseProvider):
                 max_tokens=max_tokens,
                 system=system_param,
                 messages=messages_param,
+                **effort_kwargs,
                 **temperature_kwargs(self._model, temperature),
             )
 
@@ -273,10 +333,17 @@ class AnthropicProvider(SdkClientOwner, BaseProvider):
         anthropic_tools = [_to_anthropic_tool(t) for t in tools]
         anthropic_messages = _to_anthropic_messages(messages)
 
+        # Tools and the system prompt are the same on every call of a tool loop,
+        # so a breakpoint on the system block lets later calls read them from cache.
+        system_param: Any = system_prompt
+        if system_prompt:
+            system_param = [
+                {"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}
+            ]
         kwargs: dict[str, Any] = {
             "model": self._model,
             "max_tokens": max_tokens,
-            "system": system_prompt,
+            "system": system_param,
             "messages": anthropic_messages,
             **temperature_kwargs(self._model, temperature),
         }

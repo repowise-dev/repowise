@@ -74,7 +74,10 @@ export function HotspotsSection({ repoId }: { repoId: string }) {
       }),
     [openPrompt, t, total],
   );
-  const select = useCallback((h: Hotspot) => showFile(hotspotToFileCard(h)), [showFile]);
+  const select = useCallback(
+    (h: Hotspot) => showFile(hotspotToFileCard(h), () => promptFor(h)),
+    [showFile, promptFor],
+  );
 
   const narrowed = list.query !== "" || list.filter !== "all";
   // A repo with no git history to mine shows no section, rather than an empty

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from repowise.core.evidence.measured_fold import (
     MeasuredFold,
     StatementCost,
+    database_time,
     fold_measured,
     fold_query_readings,
     fold_statements,
@@ -143,6 +144,51 @@ def test_fold_statements_puts_only_exactly_joined_statements_on_a_function() -> 
         "database_schedule": {"statements": 1, "total_ms": 40.0, "share": 0.04},
         "unjoined": {"statements": 1, "total_ms": 10.0, "share": 0.01},
     }
+
+
+def test_fold_statements_puts_a_relationships_loads_on_its_own_row() -> None:
+    """A statement only a relationship's own load sends counts toward that
+    relationship's row (never a function's), ranked after the functions so
+    theirs never move."""
+    rel = "src/models.py::Project::versions"
+    points = [
+        ("new", rel, "relationship", 900, 300.0),
+        ("new", "src/a.py::save", "function", 10, 200.0),
+        ("new", None, "ambiguous", 3, 500.0),
+    ]
+    (new,) = fold_statements([_window("new", "orders-db", 2)], points)
+    assert new.rows == [
+        StatementCost("src/a.py::save", "new", 1, 0.2, 200.0, 10, 1),
+        StatementCost(rel, "new", 2, 0.3, 300.0, 900, 1, issuer="relationship"),
+    ]
+    assert new.unattributed == {"ambiguous": {"statements": 1, "total_ms": 500.0, "share": 0.5}}
+
+
+def test_database_time_reads_each_function_from_the_newest_window_naming_it() -> None:
+    """A function's database time comes from the newest production window
+    whose join named it; a relationship's row names no function and never
+    attaches, and a function no window names has none."""
+    rel = "src/models.py::Project::versions"
+    runs = [_window("billing", "billing-db", 1), _window("orders", "orders-db", 2)]
+    points = [
+        ("orders", "src/a.py::save", "function", 40, 600.0),
+        ("orders", rel, "relationship", 900, 300.0),
+        ("orders", None, "ambiguous", 3, 100.0),
+        ("billing", "src/a.py::save", "function", 1, 5.0),
+        ("billing", "src/b.py::bill", "function", 4, 20.0),
+    ]
+    found = database_time(fold_statements(runs, points))
+    assert found == {
+        "src/a.py::save": {
+            "run_id": "orders", "workload_name": "orders-db", "share": 0.6, "calls": 40,
+            "total_ms": 600.0, "mean_ms": 15.0, "statements": 1,
+        },
+        "src/b.py::bill": {
+            "run_id": "billing", "workload_name": "billing-db", "share": 0.8, "calls": 4,
+            "total_ms": 20.0, "mean_ms": 5.0, "statements": 1,
+        },
+    }
+    assert database_time([]) == {}
 
 
 def test_fold_statements_without_a_complete_run_is_empty() -> None:

@@ -104,6 +104,29 @@ def test_ranks_the_change_the_symptom_names(tmp_path):
     assert "not a cause" in data["note"]
 
 
+def test_no_index_format_json_outputs_error_object(tmp_path):
+    root = tmp_path / "bare"
+    (root / ".git").mkdir(parents=True)
+    out = CliRunner().invoke(
+        suspects_command,
+        ["--path", str(root), "--symptom", "crash", "--format", "json"],
+    )
+    assert out.exit_code == 1
+    assert json.loads(out.output) == {
+        "error": "No index found. Run `repowise init` first."
+    }
+
+
+def test_no_index_table_output_is_unchanged(tmp_path):
+    root = tmp_path / "bare"
+    (root / ".git").mkdir(parents=True)
+    out = CliRunner().invoke(
+        suspects_command, ["--path", str(root), "--symptom", "crash"]
+    )
+    assert out.exit_code == 1
+    assert "No index found. Run `repowise init` first." in out.output
+
+
 def test_needs_a_symptom(tmp_path):
     out = CliRunner().invoke(suspects_command, ["--path", str(tmp_path)])
     assert out.exit_code != 0 and "Give a symptom" in out.output

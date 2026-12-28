@@ -1,8 +1,7 @@
-"""Init prices the decision mining its index phase runs (issue #5155).
+"""Init calls no model before its price is accepted, and bills the decisions it then reads.
 
-Decisions are mined with the model during analysis, before generation. The
-tracker used to be attached only in generation, so that spend never reached
-``llm_costs`` or the init "Cost" line.
+The spend of decision extraction has to reach ``llm_costs`` and the init "Cost"
+line as the pages' does (issue #5155).
 """
 
 from __future__ import annotations
@@ -14,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
+from repowise.core.analysis.decisions.records import DecisionExtractionReport
 from repowise.core.providers.llm.base import GeneratedResponse, record_generation_cost
 
 
@@ -32,21 +32,38 @@ class _Provider:
         return response
 
 
-async def _mining_pipeline(
-    repo_path: Any, *, llm_client: Any = None, cost_tracker: Any = None, **_: Any
-):
-    """The orchestrator's tracker hand-off, then one labelled decision call."""
-    from repowise.core.analysis.decisions.extractor import DecisionExtractor
-    from repowise.core.pipeline._run.state import attach_cost_tracker
+def _seen_pipeline(seen: dict[str, Any]) -> Any:
+    """A pipeline that records what it was given and leaves the decisions to init."""
 
-    attach_cost_tracker(llm_client, cost_tracker)
+    async def _pipeline(repo_path: Any, *, defer_decisions: bool = False, **kwargs: Any) -> Any:
+        seen.update(kwargs, defer_decisions=defer_decisions)
+        return SimpleNamespace(
+            repo_name=Path(repo_path).name,
+            file_count=1,
+            symbol_count=1,
+            decisions_deferred=defer_decisions,
+            decisions_read=None,
+            index_persisted_incrementally=False,
+            graph_builder=None,
+            git_meta_map={},
+            parsed_files=[],
+            source_map={},
+        )
+
+    return _pipeline
+
+
+async def _extraction(_repo_path: Any, *, llm_client: Any, **_: Any) -> Any:
+    """One labelled decision call when there is a model."""
+    from repowise.core.analysis.decisions.extractor import DecisionExtractor
+
     if llm_client is not None:
         labelled = DecisionExtractor._cost_operation(
             SimpleNamespace(_provider=llm_client), "decision_extraction"
         )
         with labelled:
             await llm_client.generate("system", "user")
-    return SimpleNamespace(repo_name=Path(repo_path).name, file_count=1, symbol_count=1)
+    return DecisionExtractionReport(total_found=0, decisions=[], by_source={})
 
 
 def _run(repo: Path, **overrides: Any) -> Any:
@@ -87,27 +104,109 @@ def _cost_rows(repo: Path) -> list[tuple[str, int]]:
         ).fetchall()
 
 
-def _index(monkeypatch, run: Any) -> None:
+def _index(monkeypatch, run: Any) -> dict[str, Any]:
     import repowise.core.pipeline as pipeline
     from repowise.cli.commands.init_cmd._ingest import index_repository
+    from repowise.core.pipeline import orchestrator
 
+    seen: dict[str, Any] = {}
     monkeypatch.delenv("REPOWISE_NO_COST_TRACKING", raising=False)
-    monkeypatch.setattr(pipeline, "run_pipeline", _mining_pipeline)
+    monkeypatch.setattr(pipeline, "run_pipeline", _seen_pipeline(seen))
+    monkeypatch.setattr(orchestrator, "_run_decision_extraction", _extraction)
     (run.repo_path / ".repowise").mkdir(parents=True, exist_ok=True)
     index_repository(run)
+    return seen
 
 
-def test_init_records_the_decision_mining_it_pays_for(tmp_path, monkeypatch):
+def _step(*, already_read: bool = False) -> Any:
+    from repowise.cli.commands.init_cmd._decisions import DecisionStep
+    from repowise.core.decision_lanes import IndexDecisions
+
+    return DecisionStep(IndexDecisions(None, "input"), already_read)
+
+
+def _extract(run: Any, *, accepted: bool, already_read: bool = False) -> None:
+    """What follows the cost question: generation attaches the tracker, then decisions run."""
+    from repowise.cli.commands.init_cmd._decisions import extract_decisions
+
+    run.decision_step = _step(already_read=already_read)
+    run.provider._cost_tracker = run.cost_tracker
+    run.spend_accepted = accepted
+    extract_decisions(run)
+
+
+def test_indexing_calls_no_model_before_the_price(tmp_path, monkeypatch):
+    seen = _index(monkeypatch, _run(tmp_path))
+
+    assert seen.get("llm_client") is None
+    assert seen["defer_decisions"] is True
+    assert _cost_rows(tmp_path) == []
+
+
+def test_accepted_decisions_are_billed(tmp_path, monkeypatch):
     run = _run(tmp_path)
     _index(monkeypatch, run)
+    _extract(run, accepted=True)
 
     assert _cost_rows(tmp_path) == [("decision_extraction", 1)]
-    assert run.cost_tracker.session_cost > 0
+    assert run.result.llm_cost_usd == run.cost_tracker.session_cost > 0
+    assert run.decisions_read == "input"
+
+
+def test_a_declined_price_reads_decisions_without_the_model(tmp_path, monkeypatch):
+    run = _run(tmp_path)
+    _index(monkeypatch, run)
+    _extract(run, accepted=False)
+
+    assert run.result.decision_report is not None
+    assert run.cost_tracker.session_cost == 0
+    assert run.decisions_read is None
+
+
+def test_a_failed_extraction_is_a_gap_and_is_tried_again(tmp_path, monkeypatch):
+    from repowise.core.pipeline import orchestrator
+
+    async def _failing(_repo_path: Any, *, progress: Any, **_: Any) -> None:
+        progress.on_message("warning", "Decision extraction skipped: boom")
+
+    run = _run(tmp_path)
+    _index(monkeypatch, run)
+    monkeypatch.setattr(orchestrator, "_run_decision_extraction", _failing)
+    _extract(run, accepted=True)
+
+    assert run.gaps == ["1 warning(s) while reading decisions (see above)"]
+    assert run.decisions_read is None
+
+
+def test_one_failed_call_is_a_gap_and_is_tried_again(tmp_path, monkeypatch):
+    from repowise.core.pipeline import orchestrator
+
+    async def _partial(*_a: Any, **_k: Any) -> Any:
+        return DecisionExtractionReport(
+            total_found=0, decisions=[], by_source={}, failed_calls={"inline_marker": 1}
+        )
+
+    run = _run(tmp_path)
+    _index(monkeypatch, run)
+    monkeypatch.setattr(orchestrator, "_run_decision_extraction", _partial)
+    _extract(run, accepted=True)
+
+    assert run.gaps == ["1 warning(s) while reading decisions (see above)"]
+    assert run.decisions_read is None
+
+
+def test_decisions_a_model_already_read_are_not_extracted_again(tmp_path, monkeypatch):
+    run = _run(tmp_path)
+    _index(monkeypatch, run)
+    _extract(run, accepted=True, already_read=True)
+
+    assert _cost_rows(tmp_path) == []
 
 
 def test_no_cost_tracking_keeps_decision_spend_in_memory(tmp_path, monkeypatch):
     run = _run(tmp_path, no_cost_tracking=True)
     _index(monkeypatch, run)
+    _extract(run, accepted=True)
 
     assert _cost_rows(tmp_path) == []
     # Still counted, so the run can report it; only the ledger is skipped.
@@ -116,10 +215,23 @@ def test_no_cost_tracking_keeps_decision_spend_in_memory(tmp_path, monkeypatch):
 
 def test_a_run_that_calls_no_model_builds_no_tracker(tmp_path, monkeypatch):
     run = _run(tmp_path, index_only=True)
-    _index(monkeypatch, run)
+    seen = _index(monkeypatch, run)
 
     assert run.cost_tracker is None
-    assert _cost_rows(tmp_path) == []
+    assert seen["defer_decisions"] is False
+
+
+def test_a_dry_run_does_not_check_the_provider(tmp_path, monkeypatch):
+    from repowise.cli.commands.init_cmd import _provider
+
+    called: list[Any] = []
+    monkeypatch.setattr(_provider, "verify_provider", lambda *a: called.append(a))
+    monkeypatch.setattr(_provider, "_resolve_or_fall_back", lambda run: None)
+    monkeypatch.setattr(_provider, "_print_provider_summary", lambda run: None)
+    _provider.resolve_docs_provider(_run(tmp_path, dry_run=True, embedder_name="mock"))
+    assert called == []
+    _provider.resolve_docs_provider(_run(tmp_path, embedder_name="mock"))
+    assert len(called) == 1
 
 
 def test_generation_bills_the_same_tracker_so_the_cost_line_totals_both(tmp_path, monkeypatch):
@@ -163,12 +275,15 @@ def test_generation_bills_the_same_tracker_so_the_cost_line_totals_both(tmp_path
     assert result.llm_cost_usd == mined > 0
 
 
-def test_workspace_init_records_each_repos_decision_mining(tmp_path, monkeypatch):
+def test_workspace_init_bills_each_repos_decisions_after_its_price(tmp_path, monkeypatch):
     import repowise.core.pipeline as pipeline
     from repowise.cli.commands.init_cmd import workspace
+    from repowise.core.pipeline import orchestrator
 
+    seen: dict[str, Any] = {}
     monkeypatch.delenv("REPOWISE_NO_COST_TRACKING", raising=False)
-    monkeypatch.setattr(pipeline, "run_pipeline", _mining_pipeline)
+    monkeypatch.setattr(pipeline, "run_pipeline", _seen_pipeline(seen))
+    monkeypatch.setattr(orchestrator, "_run_decision_extraction", _extraction)
     (tmp_path / ".repowise").mkdir()
     ctx = SimpleNamespace(
         force=False,
@@ -178,9 +293,18 @@ def test_workspace_init_records_each_repos_decision_mining(tmp_path, monkeypatch
         include_submodules=False,
         run_mode="standard",
         index_only=False,
+        dry_run=False,
     )
-    index = workspace._index_repo(SimpleNamespace(path=tmp_path, alias="r"), ctx, _Provider())
+    repo = SimpleNamespace(path=tmp_path, alias="r")
+    monkeypatch.setattr(workspace, "plan_decision_step", lambda *_a, **_k: _step())
+    index = workspace._index_repo(repo, ctx, _Provider())
+    assert seen.get("llm_client") is None
+    assert _cost_rows(tmp_path) == []
 
+    index.provider._cost_tracker = index.cost_tracker
+    declined = workspace._RepoDocs(docs_mode="deterministic")
+    workspace._extract_repo_decisions(repo, ctx, index, declined)
+    assert _cost_rows(tmp_path) == []
+
+    workspace._extract_repo_decisions(repo, ctx, index, workspace._RepoDocs(docs_mode="llm"))
     assert _cost_rows(tmp_path) == [("decision_extraction", 1)]
-    # Generation for this repo bills the same tracker.
-    assert index.cost_tracker.session_cost > 0

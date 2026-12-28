@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit._cli_runner import split_runner
+
 
 @pytest.fixture(autouse=True)
 def _pinned_home(_isolated_home, monkeypatch):
@@ -29,3 +31,31 @@ def _unicode_terminal(monkeypatch):
     from repowise.cli import _stdio
 
     monkeypatch.setattr(_stdio, "_original_stdout_encoding", "utf-8")
+
+
+@pytest.fixture
+def instrumented(monkeypatch):
+    """Run a command group under the root's telemetry wrapper.
+
+    Returns ``run(group, args) -> (result, fields)``: the ``CliRunner`` result
+    and the keyword arguments of the one ``command_run`` event recorded.
+    """
+
+    from repowise.cli._instrumented_group import InstrumentedGroup
+    from repowise.cli.platform import telemetry
+
+    recorded: list[dict] = []
+    monkeypatch.setattr(telemetry, "maybe_show_notice", lambda: None)
+    monkeypatch.setattr(telemetry, "record_command_run", lambda **kw: recorded.append(kw))
+
+    def run(group, args):
+        # Outcome fields are per process; a test that called a command's helper
+        # outside the group (init's, say) leaves some behind in this worker.
+        telemetry.drain_command_outcome()
+        root = InstrumentedGroup("repowise")
+        root.add_command(group)
+        result = split_runner().invoke(root, [group.name, *args])
+        assert len(recorded) == 1, result.output
+        return result, recorded.pop()
+
+    return run

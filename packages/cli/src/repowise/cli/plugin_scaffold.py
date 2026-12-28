@@ -38,7 +38,9 @@ from repowise.core.issues import (
 )
 from repowise.core.settings.plugins import plugin_setting, register_settings
 
-URL = plugin_setting("${plugin}", "url", "str", None, "Tracker base URL.")
+URL = plugin_setting(
+    "${plugin}", "url", "str", None, "Tracker base URL.", destination=True
+)
 TOKEN = plugin_setting("${plugin}", "token", "str", None, "Tracker API token.", secret=True)
 TYPES = {"Bug": "bug", "Incident": "incident", "Story": "feature", "Task": "task"}
 
@@ -92,7 +94,9 @@ from repowise.core.evidence.sources import (
 )
 from repowise.core.settings.plugins import plugin_setting, register_settings
 
-URL = plugin_setting("${plugin}", "url", "str", None, "Statistics service base URL.")
+URL = plugin_setting(
+    "${plugin}", "url", "str", None, "Statistics service base URL.", destination=True
+)
 TOKEN = plugin_setting("${plugin}", "token", "str", None, "Statistics API token.", secret=True)
 
 
@@ -152,14 +156,178 @@ def register():
     authorizers.register("${plugin}", RoleAuthorizer())
 """
 
+_EVENT_SINK = """\
+import asyncio
+import json
+import os
+import urllib.request
+
+from repowise.core.events import to_cloudevent
+from repowise.core.events.sinks import event_sinks
+from repowise.core.settings.plugins import plugin_setting, register_settings
+
+URL = plugin_setting(
+    "${plugin}", "url", "str", None, "Where events are posted.", destination=True
+)
+
+
+class PostSink:
+    async def deliver(self, events, *, repo_root):
+        url = os.environ.get(URL.key)
+        if not url:
+            raise RuntimeError(f"set {URL.key} to deliver events")
+        body = json.dumps([to_cloudevent(e) for e in events]).encode()
+        await asyncio.to_thread(self._post, url, body)
+
+    def _post(self, url, body):
+        req = urllib.request.Request(
+            url, data=body, method="POST",
+            headers={"Content-Type": "application/cloudevents-batch+json"},
+        )
+        with urllib.request.urlopen(req, timeout=30):
+            pass
+
+
+def register():
+    register_settings(URL)
+    event_sinks.register("${plugin}", PostSink())
+"""
+
+_MCP_TOOL = """\
+import asyncio
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from repowise.core.registry import mcp_tool_registry
+from repowise.core.settings.plugins import plugin_setting, register_settings
+
+URL = plugin_setting(
+    "${plugin}", "url", "str", None, "Internal service base URL.", destination=True
+)
+
+
+async def ${tool}(name: str) -> dict:
+    \"\"\"What the internal catalog knows about one service: its owner, tier and status.
+
+    Args:
+        name: The service name, as the catalog spells it.
+    \"\"\"
+    base = os.environ.get(URL.key)
+    if not base:
+        return {"error": f"{URL.key} is not set where repowise runs"}
+    url = f"{base}/api/services/{urllib.parse.quote(name, safe='')}"
+    try:
+        return await asyncio.to_thread(_get, url)
+    except urllib.error.HTTPError as exc:
+        return {"error": f"the catalog answered {exc.code}"}
+    except OSError:
+        return {"error": "the catalog did not answer"}
+    except ValueError:
+        return {"error": "the catalog did not answer with JSON"}
+
+
+def _get(url):
+    with urllib.request.urlopen(url, timeout=30) as resp:
+        return json.load(resp)
+
+
+def register():
+    register_settings(URL)
+    mcp_tool_registry.register(default=False)(${tool})
+"""
+
+_REPORT_SECTION = """\
+from pathlib import Path
+
+from repowise.core.report.model import Section, check, report_sections
+
+REQUIRED = ("SECURITY.md", "CODEOWNERS")
+PLACES = ("", ".github", "docs")
+
+
+async def collect(ctx):
+    root = Path(ctx.repo_root)
+    missing = [
+        name for name in REQUIRED if not any((root / d / name).is_file() for d in PLACES)
+    ]
+    return [
+        check(
+            "${plugin}:required-files",
+            reason=f"missing {', '.join(missing)}" if missing else "every required file is there",
+            method=f"looks for {', '.join(REQUIRED)} at the root, in .github and in docs",
+            basis="measured",
+            score=10 * (len(REQUIRED) - len(missing)) / len(REQUIRED),
+            details=missing,
+        )
+    ]
+
+
+def register():
+    report_sections.register(
+        "${plugin}",
+        Section(
+            title="Policy files",
+            summary="Whether the repository has the files our policy requires.",
+            collect=collect,
+            order=900,
+        ),
+    )
+"""
+
 _FETCH_FINISH = """\
-The source reads two settings: `${url_key}` (plain, kept in
-`.repowise/config.yaml`) and `${token_env}` (a secret, read from the
-environment only). It receives them as `request.settings[URL.key]` and
+The source reads two settings that no config file holds. `${url_key}` is
+where the token is sent, so `destination=True` reads it from the process
+environment only and a repository's `.repowise/.env` never chooses it.
+`${token_env}` is a secret, read from the environment or the repository's
+git-ignored `.repowise/.env`. It receives them as `request.settings[URL.key]` and
 `request.credentials[TOKEN.key]`. Add or rename settings with
 `plugin_setting(...)`, and list each one in both `settings = (...)` and
 `register_settings(...)`. Remove `TOKEN` from all three places if your system
 needs no token."""
+
+_SINK_USE = """\
+Export the receiver's URL where repowise runs, and name the sink in the
+repository's `.repowise/config.yaml`:
+
+```bash
+export ${url_key}=https://example.com/hooks/repowise
+```
+
+```yaml
+events:
+  sinks: [jsonl, "${plugin}"]
+```
+
+`repowise update` then delivers each run's events to it.
+"""
+
+_TOOL_USE = """\
+Export the service's URL where repowise runs, and turn the opt-in tool on in
+the repository's `.repowise/config.yaml`:
+
+```bash
+export ${url_key}=https://example.com
+```
+
+```yaml
+mcp:
+  tools: ["+${tool}"]
+```
+
+Or start the server with `repowise mcp --tools "+${tool}"`. Restart your
+agent's MCP server so it lists the tool.
+"""
+
+_SECTION_USE = """\
+In a repository repowise has indexed:
+
+```bash
+repowise report assessment --sections ${plugin} --format json
+```
+"""
 
 # What the contract section shows for a fetching seam besides its own module.
 _FETCH_CONTRACT = (
@@ -187,6 +355,8 @@ class SeamTemplate:
     verify: str = ""
     #: Markdown bullets for AGENTS.md "Done when", after update.
     done: str = ""
+    #: Markdown for the README's "Use" section, for a seam that does not fetch.
+    use: str = ""
 
 
 SEAMS: dict[str, SeamTemplate] = {
@@ -200,7 +370,8 @@ SEAMS: dict[str, SeamTemplate] = {
    or `other`. Only `bug` and `incident` count as fixes.
 2. If your tracker does not use `ENG-42` style keys, replace `tracker_keys`
    with your own matcher (`number_refs` finds `#42`). Pass your project keys
-   to `tracker_keys(text, projects=...)` to skip look-alikes.
+   to `tracker_keys(text, projects=...)` to skip look-alikes. A project you
+   pass is never skipped as a standard, even one named `ISO` or `RFC`.
 3. Raise `SourceUnavailable` when the tracker is down or rate limits and
    `SourceRefused` when it rejects the token. Never put the token in a link
    or an exception message.
@@ -293,6 +464,100 @@ stub).
    the MCP server.""",
         fetches=False,
         contract=(("repowise.server.auth", ("Authorizer", "Principal", "Action")),),
+        use="""\
+Start `repowise serve` or the MCP server with
+`REPOWISE_SEAM_AUTHORIZER=${plugin}` in the environment.
+""",
+    ),
+    "event-sink": SeamTemplate(
+        default_name="alerts",
+        summary="Posts repowise events to an HTTP endpoint",
+        module=_EVENT_SINK,
+        finish="""\
+1. Change `_post` to send what your receiver expects, such as a chat message
+   or a log record. `to_cloudevent(e)` is the event as CloudEvents JSON.
+   `e.kind` and `e.severity` are always set. `e.component` is `None` for an
+   event about the whole repository, so check it before you format it.
+2. Raise when delivery fails. repowise logs the failure and keeps the events
+   in its store, where `repowise events` reads them back. Event ids are
+   stable, so a receiver drops a repeat by `id`.
+3. `${url_key}` is where events go. `destination=True` reads it from the
+   process environment only, so a repository's files never choose it.""",
+        fetches=False,
+        contract=(
+            ("repowise.core.events.sinks", ("EventSink",)),
+            ("repowise.core.events.model", ("EngineEvent", "to_cloudevent")),
+            ("repowise.core.settings.plugins", ("plugin_setting",)),
+        ),
+        use=_SINK_USE,
+        verify=_SINK_USE
+        + """
+A run that finds nothing to report produces no events. Compare what the
+receiver got with what the store holds:
+
+```bash
+repowise events --since 1d --format json
+```
+""",
+        done="""\
+- After `repowise update`, the receiver has the events `repowise events
+  --since 1d --format json` lists, matched by `id`.
+""",
+    ),
+    "mcp-tool": SeamTemplate(
+        default_name="catalog",
+        summary="Gives agents an opt-in MCP tool that reads an internal service",
+        module=_MCP_TOOL,
+        finish="""\
+1. Change `_get` and the URL to your service's API, and the docstring to say
+   when an agent should call the tool. Its first lines are the description
+   the agent reads, and each `Args:` entry describes that parameter.
+2. Return a dict. Return `{"error": ...}` rather than raising, so the agent
+   reads what went wrong. Keep `async def`: the MCP server awaits every tool.
+3. The tool is opt-in (`default=False`). Pass `safety="mutating"` to
+   `register` if it changes anything. It marks the tool destructive, and
+   a client that honours the hint asks before calling it.
+4. `${url_key}` is the service's address. `destination=True` reads it from
+   the process environment only, so a repository's files never choose it.""",
+        fetches=False,
+        contract=(
+            ("repowise.core.registry.mcp_tool_registry", ("ToolEntry", "TOOL_SAFETY_KINDS")),
+        ),
+        use=_TOOL_USE,
+        verify=_TOOL_USE
+        + """
+Then ask the agent to call `${tool}`.
+""",
+        done="""\
+- After a restart, the agent lists `${tool}` and a call returns the service's
+  answer.
+""",
+    ),
+    "report-section": SeamTemplate(
+        default_name="policy",
+        summary="Adds a section to `repowise report assessment`",
+        module=_REPORT_SECTION,
+        finish="""\
+1. Change `collect` to gather your evidence. `ctx.repo_root` is the checkout
+   and `ctx.session` the open index. Return `None` when the section does not
+   apply, and it is left out. Keep `async def`: the report awaits it.
+2. Build each item with `check(...)`: `score` from 0 to 10, or `None` for a
+   count with no scale, and the `basis` it rests on.
+3. Change `title`, `summary` and `order`. Sections are listed by `order`,
+   then by name. Pass `report="changes"` to add it to `repowise report
+   changes` instead.""",
+        fetches=False,
+        contract=(("repowise.core.report.model", ("Section", "check", "BASES", "ReportContext")),),
+        use=_SECTION_USE,
+        verify=_SECTION_USE
+        + """
+The section's items are under `sections` in the JSON, with the `score`,
+`reason` and `basis` your `check(...)` calls gave.
+""",
+        done="""\
+- `repowise report assessment --sections ${plugin} --format json` lists your
+  section with its items.
+""",
     ),
 }
 
@@ -369,19 +634,18 @@ In a repository repowise has indexed:
 
 ```bash
 ${set_url}
-export ${token_env}=<token>
+repowise config set-secret ${token_env}   # asks for the token without showing it
 repowise sources sync --source ${plugin}
 ```
 
-`repowise update` syncs it too once both settings have a value.
+The token is saved in the repository's git-ignored `.repowise/.env`, so every
+later run has it. `repowise update` syncs it too once both settings have a value.
 """
 
 _README_CONFIGURE_SEAM = """\
 ## Use
 
-Start `repowise serve` or the MCP server with
-`REPOWISE_SEAM_AUTHORIZER=${plugin}` in the environment.
-"""
+${use}"""
 
 _AGENTS = """\
 # AGENTS.md
@@ -415,7 +679,7 @@ repowise plugins check
 pytest
 ```
 
-`repowise plugins check` must list `pass` for `${seam}:${plugin}`. A
+`repowise plugins check` must list `pass` for `${seam}:${registered}`. A
 `fail` line names the rule that broke and how to fix it. `skipped` next to a
 setting only means it has no value yet. Add
 `--format json` to either `repowise plugins` command for output a script can
@@ -435,16 +699,23 @@ has no `.repowise` folder):
 
 ```bash
 ${set_url}
-export ${token_env}=<token>
+repowise config set-secret ${token_env}
 repowise sources sync --source ${plugin}
 repowise update
 ```
 
-The token is read from the environment on every run and never written to a
-file. `repowise plugins` lists each setting that still has no value, with the
+The person runs `repowise config set-secret ${token_env}` in their own terminal
+and types the token there, which saves it in the repository's git-ignored
+`.repowise/.env` for every later run. Never ask for the token in the chat and
+never pipe one in yourself. `repowise plugins` lists each setting that still has no value, with the
 command that sets it. `repowise sources sync` prints, for each source, what
 it stored or why not, and the command to run next. `repowise update` runs the
 same sync before it updates the index, and so does every later update.
+
+${verify}"""
+
+_AGENTS_RUN_SEAM = """
+## Use and verify
 
 ${verify}"""
 
@@ -473,9 +744,14 @@ def dist_name(name: str) -> str:
     return "repowise-" + name.replace("_", "-")
 
 
+def tool_name(plugin: str) -> str:
+    """The MCP tool an ``mcp-tool`` plugin named *plugin* registers."""
+    return plugin.replace("-", "_") + "_lookup"
+
+
 def render_module(seam: str, plugin: str) -> str:
     """The module body for *seam*, as PLUGINS_REFERENCE.md shows it, named *plugin*."""
-    return Template(SEAMS[seam].module).substitute(plugin=plugin)
+    return Template(SEAMS[seam].module).substitute(plugin=plugin, tool=tool_name(plugin))
 
 
 def _markdown(text: str) -> str:
@@ -557,11 +833,10 @@ def _values(seam: str, plugin: str) -> dict[str, str]:
     from repowise.core import __version__
     from repowise.core.registry.plugins import PLUGIN_API_VERSION
     from repowise.core.settings.plugins import plugin_setting
-    from repowise.core.settings.views import set_command
 
     spec = SEAMS[seam]
     major, minor = __version__.split(".")[:2]
-    url = plugin_setting(plugin, "url", "str", None, "")
+    url = plugin_setting(plugin, "url", "str", None, "", destination=True)
     token = plugin_setting(plugin, "token", "str", None, "", secret=True)
     values = {
         "seam": seam,
@@ -578,16 +853,21 @@ def _values(seam: str, plugin: str) -> dict[str, str]:
         "repowise_min": f"{major}.{minor}",
         "url_key": url.key,
         "token_env": token.key,
-        "set_url": set_command(url.key, "https://example.com"),
+        "set_url": f"export {url.key}=https://example.com",
+        "tool": tool_name(plugin),
+        "registered": tool_name(plugin) if seam == "mcp-tool" else plugin,
     }
-    values["finish"] = _fill(spec.finish, values)
-    values["verify"] = spec.verify
-    values["seam_done"] = spec.done
-    values["configure"] = _fill(
-        _README_CONFIGURE_FETCH if spec.fetches else _README_CONFIGURE_SEAM, values
-    )
-    values["run"] = _fill(_AGENTS_RUN_FETCH, values) if spec.fetches else ""
-    values["done"] = _fill(_AGENTS_DONE_FETCH, values) if spec.fetches else ""
+    for key in ("finish", "verify", "use"):
+        values[key] = _fill(getattr(spec, key), values)
+    values["seam_done"] = _fill(spec.done, values)
+    if spec.fetches:
+        values["configure"] = _fill(_README_CONFIGURE_FETCH, values)
+        values["run"] = _fill(_AGENTS_RUN_FETCH, values)
+        values["done"] = _fill(_AGENTS_DONE_FETCH, values)
+    else:
+        values["configure"] = _fill(_README_CONFIGURE_SEAM, values)
+        values["run"] = _fill(_AGENTS_RUN_SEAM, values) if spec.verify else ""
+        values["done"] = values["seam_done"]
     return values
 
 

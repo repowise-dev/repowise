@@ -196,3 +196,98 @@ async def test_generated_and_vendored_code_owes_no_test(async_session):
         "src/client.ts": FileTests("not_applicable"),
     }
     assert await untested_files(async_session, repo.id, paths) == ["src/app.py"]
+
+
+async def test_the_plain_row_folds_give_the_rows_file_tests_gives(async_session):
+    """``settle_file_tests`` then ``judge_file_tests`` over the store's rows are
+    :func:`file_tests`: the same states and the same evidence."""
+    from repowise.core.analysis.pr_blast import file_tests, judge_file_tests, settle_file_tests
+    from repowise.core.analysis.test_reachability import cached_file_paths, cached_test_files
+    from repowise.core.persistence.crud import covered_source_files
+    from repowise.core.persistence.models import HealthFileMetric
+
+    repo = await insert_repo(async_session)
+    for p in ["src/app.py", "src/foo.py", "src/weirdly.py", "src/client.ts", "vendor/lib/x.go"]:
+        await _node(async_session, repo.id, p)
+    await _node(async_session, repo.id, "tests/test_foo.py", is_test=True)
+    async_session.add(
+        HealthFileMetric(repository_id=repo.id, file_path="src/client.ts", code_origin="generated")
+    )
+    await save_test_coverage(
+        async_session,
+        repo.id,
+        [
+            TestCoverage(
+                test_id="tests/test_misc.py::test_it",
+                file_path="src/weirdly.py",
+                covered_lines=[1],
+                source_format="coverage.py",
+                test_file="tests/test_misc.py",
+            )
+        ],
+        source_format="coverage.py",
+    )
+    await async_session.commit()
+    paths = [
+        "src/app.py",
+        "src/foo.py",
+        "src/weirdly.py",
+        "src/client.ts",
+        "vendor/lib/x.go",
+        "tests/test_foo.py",
+        "pyproject.toml",
+        "src/added.py",
+        "src/app.py",
+    ]
+
+    test_files = await cached_test_files(async_session, repo.id)
+    indexed = await cached_file_paths(async_session, repo.id)
+    settled, candidates = settle_file_tests(
+        paths, test_files=test_files, indexed_files=indexed, origins={"src/client.ts": "generated"}
+    )
+    assert candidates == ["src/app.py", "src/foo.py", "src/weirdly.py"]
+    judged = judge_file_tests(
+        candidates,
+        covered=await covered_source_files(async_session, repo.id, set(candidates)),
+        # No edge in this store reaches a file.
+        reached={},
+        test_files=test_files,
+        indexed_files=indexed,
+    )
+    rows = await file_tests(async_session, repo.id, paths)
+    assert {p: {**settled, **judged}[p] for p in rows} == rows
+    assert [p for p, row in rows.items() if row.state != "tested"] == [
+        "src/app.py",
+        "src/client.ts",
+        "vendor/lib/x.go",
+        "tests/test_foo.py",
+        "pyproject.toml",
+        "src/added.py",
+    ]
+
+
+async def test_a_failed_walk_is_an_open_question_not_a_missing_test(async_session, monkeypatch):
+    from repowise.core.analysis import test_reachability
+    from repowise.core.analysis.pr_blast import file_tests
+
+    repo = await insert_repo(async_session)
+    for path, is_test in {
+        "src/app.py": False,
+        "src/foo.py": False,
+        "tests/test_foo.py": True,
+    }.items():
+        async_session.add(
+            GraphNode(
+                repository_id=repo.id, node_id=path, node_type="file", language="python", is_test=is_test
+            )
+        )
+    await async_session.commit()
+
+    async def fail(*_args, **_kwargs):
+        raise RuntimeError("no graph")
+
+    monkeypatch.setattr(test_reachability, "any_tests_reaching", fail)
+    rows = await file_tests(async_session, repo.id, ["src/app.py", "src/foo.py"])
+    assert rows["src/app.py"].state == "cannot_tell"
+    # A test named for the file is still evidence.
+    assert (rows["src/foo.py"].state, rows["src/foo.py"].named_by) == ("tested", ("tests/test_foo.py",))

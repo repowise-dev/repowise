@@ -1,0 +1,36 @@
+// Repowise CI gates for a Jenkins multibranch pipeline (Bitbucket Data Center,
+// GitHub, GitLab or any git host).
+//
+// Copy the stage into your Jenkinsfile and commit ci/repowise-gates.sh beside
+// it. pip installs Repowise from PIP_INDEX_URL when the agent sets it (an
+// internal package mirror), else from PyPI, and nothing else is downloaded.
+// The agent needs bash, git, and Python 3.11 or newer with venv support (the
+// python3-venv package on Debian and Ubuntu), and git must be able to fetch
+// origin from a plain sh step so the gates can diff against the target branch.
+//
+// For a Bitbucket Data Center pull request, a Secret text credential holding an
+// HTTP access token with repository write permission posts one pull-request
+// comment with every gate's result. The script reads the pull request from
+// CHANGE_URL, which multibranch pull-request builds set. Without the
+// credential, drop the withCredentials wrapper. With a .repowise/policies.yaml,
+// `repowise check` results show in the build's test results.
+
+pipeline {
+  agent any
+  stages {
+    stage('Repowise gates') {
+      when { changeRequest() }
+      steps {
+        sh 'python3 -m venv .repowise-venv && .repowise-venv/bin/pip install --quiet "repowise${REPOWISE_VERSION:+==$REPOWISE_VERSION}"'
+        withCredentials([string(credentialsId: 'repowise-bitbucket-token', variable: 'REPOWISE_BITBUCKET_TOKEN')]) {
+          sh 'PATH="$PWD/.repowise-venv/bin:$PATH" bash ci/repowise-gates.sh'
+        }
+      }
+      post {
+        always {
+          junit allowEmptyResults: true, testResults: 'test-results/repowise-check.xml'
+        }
+      }
+    }
+  }
+}

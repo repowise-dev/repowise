@@ -15,6 +15,7 @@ from typing import Any
 import click
 from rich.table import Table
 
+from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import console
 from repowise.cli.output import emit_json, format_option, notice_console
 from repowise.core.analysis.decisions.policy import (
@@ -38,7 +39,9 @@ def _load(repo_path: Path):
     try:
         return load_policy(repo_path)
     except RepoConfigError as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise reasoned_error(
+            str(exc), reason="config_unreadable", next_step="fix the file, then run this again"
+        ) from exc
 
 #: Sources a user can switch. ``cli`` is manual entry, an authority route with
 #: nothing to capture, so offering it here would imply it could be turned off.
@@ -247,15 +250,21 @@ def _apply(repo_path: Path, changes: list[tuple[str, Any]], fmt: str, dry_run: b
         for name, value in changes:
             policy = policy.with_setting(name, value)
     except ValueError as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise reasoned_error(str(exc), reason="invalid_value") from exc
     if dry_run:
         _show_dry_run(repo_path, before, policy, fmt)
         return
     try:
         for name, value in changes:
             set_value(repo_path, f"decisions.{name}", value)
-    except (RepoConfigError, ValueError) as exc:
-        raise click.ClickException(str(exc)) from exc
+    except RepoConfigError as exc:
+        raise reasoned_error(
+            f"{exc}. Nothing was saved.",
+            reason="config_unreadable",
+            next_step="fix the file, then run this again",
+        ) from exc
+    except ValueError as exc:
+        raise reasoned_error(str(exc), reason="invalid_value") from exc
     _emit(repo_path, _load(repo_path), fmt)
 
 
@@ -442,7 +451,7 @@ def config_discovery(
 
 @config_group.command("agent-acceptance")
 @click.argument("path", required=False, default=None)
-@click.option("--on/--off", "enabled", default=None, required=True, help="Let agents accept.")
+@click.option("--on/--off", "enabled", required=True, help="Let agents accept.")
 @click.option("--dry-run", is_flag=True, default=False, help="Show the change; write nothing.")
 @format_option()
 def config_agent_acceptance(
@@ -463,7 +472,7 @@ def config_agent_acceptance(
 @config_group.command("approval")
 @click.argument("path", required=False, default=None)
 @click.option(
-    "--on/--off", "enabled", default=None, required=True, help="Make new decisions wait."
+    "--on/--off", "enabled", required=True, help="Make new decisions wait."
 )
 @click.option("--dry-run", is_flag=True, default=False, help="Show the change; write nothing.")
 @format_option()
@@ -483,7 +492,7 @@ def config_approval(path: str | None, enabled: bool | None, dry_run: bool, fmt: 
 
 @config_group.command("sync")
 @click.argument("path", required=False, default=None)
-@click.option("--on/--off", "enabled", default=None, required=True, help="Sync during update.")
+@click.option("--on/--off", "enabled", required=True, help="Sync during update.")
 @click.option("--dry-run", is_flag=True, default=False, help="Show the change; write nothing.")
 @format_option()
 def config_sync(path: str | None, enabled: bool | None, dry_run: bool, fmt: str) -> None:
@@ -503,7 +512,7 @@ def config_sync(path: str | None, enabled: bool | None, dry_run: bool, fmt: str)
 @config_group.command("update-mining")
 @click.argument("path", required=False, default=None)
 @click.option(
-    "--on/--off", "enabled", default=None, required=True, help="Mine new history on update."
+    "--on/--off", "enabled", required=True, help="Mine new history on update."
 )
 @click.option("--dry-run", is_flag=True, default=False, help="Show the change; write nothing.")
 @format_option()
@@ -524,7 +533,7 @@ def config_update_mining(path: str | None, enabled: bool | None, dry_run: bool, 
 @config_group.command("session-start")
 @click.argument("path", required=False, default=None)
 @click.option(
-    "--on/--off", "enabled", default=None, required=True, help="Show decisions at session start."
+    "--on/--off", "enabled", required=True, help="Show decisions at session start."
 )
 @click.option("--dry-run", is_flag=True, default=False, help="Show the change; write nothing.")
 @format_option()
@@ -545,7 +554,7 @@ def config_session_start(path: str | None, enabled: bool | None, dry_run: bool, 
 @config_group.command("upkeep-prompt")
 @click.argument("path", required=False, default=None)
 @click.option(
-    "--on/--off", "enabled", default=None, required=True, help="Ask the agent to settle them."
+    "--on/--off", "enabled", required=True, help="Ask the agent to settle them."
 )
 @click.option("--dry-run", is_flag=True, default=False, help="Show the change; write nothing.")
 @format_option()
@@ -573,7 +582,7 @@ def config_upkeep_prompt(path: str | None, enabled: bool | None, dry_run: bool, 
 @config_group.command("capture-prompt")
 @click.argument("path", required=False, default=None)
 @click.option(
-    "--on/--off", "enabled", default=None, required=True, help="Ask the agent to record."
+    "--on/--off", "enabled", required=True, help="Ask the agent to record."
 )
 @click.option("--dry-run", is_flag=True, default=False, help="Show the change; write nothing.")
 @format_option()
@@ -673,7 +682,12 @@ def source_set(
     from repowise.cli.commands.decision_cmd import _resolve_decision_repo
 
     if enabled is None and llm is None:
-        raise click.ClickException("Pass --on/--off or --llm/--no-llm.")
+        raise reasoned_error(
+            "Name the change: --on or --off for the source, --llm or --no-llm for its "
+            "model stage.",
+            reason="invalid_args",
+            next_step=f"repowise decision source set {source} --on",
+        )
 
     repo_path = _resolve_decision_repo(path, fmt, needs_store=False)
     changes = [
@@ -691,7 +705,7 @@ def source_set(
 
 @click.command("llm")
 @click.argument("path", required=False, default=None)
-@click.option("--on/--off", "enabled", default=None, required=True, help="Master LLM switch.")
+@click.option("--on/--off", "enabled", required=True, help="Master LLM switch.")
 @click.option("--dry-run", is_flag=True, default=False, help="Show the change; write nothing.")
 @format_option()
 def llm_command(path: str | None, enabled: bool | None, dry_run: bool, fmt: str) -> None:

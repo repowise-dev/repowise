@@ -1,15 +1,12 @@
 # Components, policy and reports
 
-Three layers that turn the index into something an organisation can act on.
-**Components** name the parts of the codebase your organisation owns (a service,
-a library, the payments module), so health, hotspots, bus factor, test reach,
-dead code and changes all roll up to "the payments component" and not to a list
-of files. **Change policy** holds some changes to a higher bar than others, with
-rules that live next to the code. **Evidence reports** (`repowise report`) write
-documents a team hands to someone else: an auditor, an acquirer, a board or a
-migration committee.
+This page covers three things built on the index:
 
-All three are built from the local index. Nothing is sent anywhere.
+- **Components** name the parts of the codebase you own, such as a service, a library or the payments module. Health, hotspots, bus factor, test reach, dead code and changes then roll up to "the payments component" and not to a list of files.
+- **Change policy** holds some changes to a higher bar than others, with rules that live next to the code.
+- **Evidence reports** (`repowise report`) are documents you hand to someone else: an auditor, an acquirer, a board or a migration committee.
+
+All three are built from the local index. The only thing that can call a model is the wording of the [repo report](#the-repo-report), and only when you have one configured.
 
 ## Quick start
 
@@ -56,11 +53,11 @@ spec:
   lifecycle: production
 ```
 
-With no file, components are derived from workspace services, module pages or
-top-level directories. A repo those do not divide (every file at the root, or only
-layout and test directories such as `src` and `test`) is one component named after
-the repo. A full example is in
-[examples/components](../../examples/components/components.yaml).
+With no file, components come from what your build files declare: .NET projects, Gradle and
+Maven modules, npm workspace packages, Go modules, Python packages. A repo those do not
+divide uses its module pages or top-level directories. The rules are in
+[build units](../architecture/build-units.md#components-from-build-units), and a full
+example is in [examples/components](../../examples/components/components.yaml).
 
 #### Declared owners against recent activity
 
@@ -77,9 +74,7 @@ Every `init` and `update` stores a snapshot per component. What moved since the 
 run becomes one of nine typed events: ownership shift, owner inactive, bus factor drop,
 new hotspot, contract added, contract broken, decision stale, dead-code growth and test
 reach drop. They are written as CloudEvents to `.repowise/events.jsonl` and listed by
-`repowise events`. A component compares only with a run that defined it the same way,
-and each rule needs a measured basis on both sides and a size floor, so a re-drawn
-component never reads as its facts moving.
+`repowise events`. A re-drawn component never reads as its facts moving.
 
 #### Packages
 
@@ -103,10 +98,10 @@ rules:
     when:
       reaching_tests: missing
     action: require_tests
-  - name: no-silent-contract-breaks
+  - name: governed-code-needs-owner
     when:
-      contract_break: true
-    action: fail
+      decision_crossed: true
+    action: require_owner_review
   - name: no-new-secrets
     gate: security
     with: {fail_on: high}
@@ -115,16 +110,16 @@ rules:
 
 A rule selects [components](#components-and-ownership) by name, tag or criticality,
 then tests conditions over the change's [evidence checklist](CHANGES.md): provenance,
-reaching tests, contract breaks, decisions crossed and bus factor. A rule can also wrap
+reaching tests, decisions crossed and bus factor. A rule can also wrap
 an existing gate (`security`, `coverage`, `doc_drift` or `health`), which then runs
-exactly as the command does on its own. There is no risk-score condition: rules rest on
-evidence you can check.
+exactly as the command does on its own. There is no risk-score condition, so rules
+rest on evidence you can check.
 
 A condition whose evidence is not available, for example with no index, is reported
 as not evaluated and never fires.
 
 Actions are `warn`, `require_owner_review`, `require_tests` and `fail`. Only `fail`
-exits 1; the others are reported in every format.
+exits 1. The others are reported in every format.
 
 ### Evidence reports
 
@@ -137,7 +132,7 @@ opens offline.
 | `report changes` | Every change merged in a period: components and owning teams, review record, reaching tests, policy verdict, provenance and later outcome, with a period summary | Auditor reviewing change management (SOC 2 CC8.1, ISO 27001 A.8.32, PCI DSS 6.5) |
 | `report inventory` | Components with owner teams, languages, entry points and the packages they import | Software inventory review (PCI DSS 6.3.2) |
 | `report repo` | What Repowise found, most urgent first: each item with its path and line, a link into the app, an agent prompt and its status (`repowise mark`). Written by `init`, free | The developer who just indexed the repo, and their agent |
-| `report estate` | A workspace's repos and services, the system map and architecture with the evidence behind them, contracts and the calls that reached no provider, health and churn per repo, the riskiest seams and where to start | Platform lead, acquirer, team taking over an estate |
+| `report estate` | The Workspace report: a workspace's repos and services, the system map and architecture with the evidence behind them, contracts and the calls that reached no provider, health and churn per repo, the riskiest seams and where to start | Platform lead, acquirer, team taking over an estate |
 
 In a workspace, `report assessment` and `report inventory` cover every repository.
 `report estate` covers the workspace as one system, from what `repowise update --workspace`
@@ -145,30 +140,25 @@ stored.
 
 #### The repo report
 
-`init` writes it once, after the first index, to `.repowise/reports/`: the first look (the
-baseline, `first-look.json`) and its exports `repo-report.md` and `repo-report.html`, and names it on
-one line of the finish panel (for an agent or a run nobody watches, that line says to relay
-`repowise report --format md` to the person, and `--progress json` carries a `report` object). `repowise
-report` (also `report repo`, alias `report first-look`) opens it as a living report: the first look as the index has it now, each item with its status, what is
-new since and what was resolved since the first look. `--format json` hands its items to an agent, `--prompt`
-prints the whole-report agent prompt, and `--since-last` lists what was fixed since. Its sentences come from one template table over the stored findings (no model,
-no cost); links, paths and prompts come from finding ids. Items one fix covers (a hard-coded
-password and a hard-coded secret) are one item with every location. Sections are providers on
-`SeamRegistry("first-look-section")` and its renderers sit on `report-renderer` as
-`first-look-markdown` and `first-look-html`; the Markdown and JSON exports carry no prompts.
+`init` writes this report after the first index, to `.repowise/reports/`. Run
+`repowise report` to open it with each item's current status, what is new since the first
+look and what was resolved.
 
-`repowise mark ID done|ack|false-positive|snooze` records an answer to one item, on every row
-it stands for, in the stores the web app and `repowise next` read (next actions, dead-code,
-health and refactoring statuses). `ack` and `false-positive` need `--reason`, kept in each of those stores. A security finding
-is never marked a false positive there: a `repowise-security-ignore` comment on its line, or the
-security baseline, says so. The report's "Work through this report" prompt (`repowise report
---prompt`) lists the open items with their ids and asks the agent to mark each one.
+| Command | What it does |
+|---|---|
+| `repowise report --format json` | Gives an agent the items |
+| `repowise report --prompt` | Prints a prompt that asks your agent to work through the open items |
+| `repowise report --since-last` | Lists what was fixed since |
+| `repowise report --llm` | Has your model write the wording. It shows the cost first |
+| `repowise mark ID done\|ack\|false-positive\|snooze` | Records your answer to one item, for the web app and `repowise next` too |
 
-A model writes the report's wording once, at `init` when one is configured, and again only when
-asked (`repowise report --llm`, which shows the cost first). `repowise update` and every read
-reuse the stored wording for each item whose facts have not changed; a new or changed item reads
-in template sentences. `prose_source` in the JSON says who wrote the wording, when, and what it
-cost.
+The wording comes from templates. With a model configured, `init` has it write the wording
+once.
+
+`ack` and `false-positive` need `--reason`. A security finding cannot be marked a false
+positive here: use a `repowise-security-ignore` comment on its line, or the security
+baseline. How items are grouped and worded is in
+[architecture/changes.md](../architecture/changes.md#the-repo-report).
 
 #### The change report period
 
@@ -178,21 +168,23 @@ repowise report changes [--since DATE|all] [--until DATE] [--no-build] [--refres
 
 - With no `--since`, the period is the 90 days before the newest indexed commit (or before `--until`, when earlier). In a workspace, each repo's 90 days count back from its own newest commit.
 - `--since all` covers every indexed change. `--until` is exclusive.
-- A change with no kept evidence checklist gets one built and stored first, a few seconds each. `--no-build` builds none and counts those changes as unknown. `--refresh` rebuilds every checklist in the period.
+- A change with no kept evidence checklist gets one built and stored first. `--no-build` builds none and counts those changes as unknown. `--refresh` rebuilds every checklist in the period.
 - `--workspace` covers every workspace repo, `--repo ALIAS` one of them, and `--no-workspace` forces single-repo mode.
 
 #### How to read them
 
 Every item says how it is known: `measured`, `inferred`, `declared` or `unresolved`.
-Missing evidence is reported as unresolved, never as a low score or a pass. Assessment
-items keep the OpenSSF Scorecard check shape, so existing tooling can read them. The
-change report ends with a method appendix that states what git alone cannot attest,
-such as a review that left no trace in the history.
+Missing evidence is `unresolved`, never a low score or a pass. That includes code a layer
+does not judge, such as COBOL in the dead-code section. Dead-code findings are candidates
+for a person to confirm, not a removal list. The change report ends with a method appendix
+that states what git alone cannot attest, such as a review that left no trace in the
+history. The item format is in
+[items and evidence](../architecture/changes.md#items-and-evidence).
 
 ## Tuning
 
 Components are declared in `.repowise/components.yaml` (or the `catalog-info.yaml`
-your portal uses) and teams in `.repowise/teams.yaml`; policy rules in
+your portal uses), teams in `.repowise/teams.yaml` and policy rules in
 `.repowise/policies.yaml`. Every key:
 [components.yaml](../reference/CONFIG.md#repowisecomponentsyaml) and
 [policies.yaml](../reference/CONFIG.md#repowisepoliciesyaml).
@@ -211,7 +203,7 @@ repowise check main..HEAD --sarif-file policy.sarif --junit-file policy.xml
 
 ## Accuracy and limits
 
-- A missing fact is never a pass: report items say `unresolved`, and a policy
+- A missing fact is never a pass. Report items say `unresolved`, and a policy
   condition without its evidence is not evaluated.
 - Owners and reviewers are counted, never ranked or named, and local paths are
   removed from reports.

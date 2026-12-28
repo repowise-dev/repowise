@@ -189,7 +189,7 @@ export interface PackageAdvisoryRow {
   sites: PackageAdvisorySite[];
 }
 
-/** `imported` false: no advisory document was imported, so nothing was checked. */
+/** `imported` false: no document stating advisories was imported (none, or a plain SBOM), so nothing was checked. */
 export interface PackageAdvisories {
   imported: boolean;
   advisories: PackageAdvisoryRow[];

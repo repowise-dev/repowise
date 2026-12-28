@@ -13,7 +13,7 @@ supports:
 
 ``package_called``
     A function production code reaches makes a proven call into the package,
-    at a call site shown. Python only (:data:`CALL_SITE_ECOSYSTEMS`).
+    at a call site shown. Python and Java (:data:`CALL_SITE_ECOSYSTEMS`).
 ``imported``
     Shipping code imports the package; no call is claimed.
 ``unknown``
@@ -31,10 +31,15 @@ from the same stored document: it never fetches a feed.
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from repowise.core.ingestion.external_calls import (
+    CALL_KINDS,
+    ExternalCallSite,
+    only_declares_types,
+)
 from repowise.core.inventory.advisories import (
     Advisory,
     PackageAdvisories,
@@ -54,8 +59,11 @@ from repowise.core.inventory.vuln_reach import (
 #: call sites are stored but not claimed, because a call on a module a
 #: ``jest.mock``/``vi.mock`` replaced is recorded as a call into the package;
 #: add ``"npm"`` once the call-site writer refuses those bindings and a fresh
-#: precision sample passes. Go has no call sites.
-CALL_SITE_ECOSYSTEMS = frozenset({"pypi"})
+#: precision sample passes. Go has no call sites, and a C# row rarely
+#: names a package the catalog does not hold. A Maven call counts through
+#: the import that bound its type, so only a call on a type a single-type
+#: import names reaches a declared artifact (``jvm_packages``).
+CALL_SITE_ECOSYSTEMS = frozenset({"pypi", "maven"})
 
 #: The tiers the surfaces show, strongest first. Ceiling: no symbol-level
 #: claim is made (OSV names no PyPI or npm symbols, and Go import-path
@@ -72,6 +80,21 @@ CALLED_TIERS = ("package_called",)
 _RANK = {"package_called": 0, "imported": 1, "unknown": 1}
 
 _SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+
+
+def shown(tier: TierResult) -> tuple[str, str, tuple[Any, ...]]:
+    """The ``(tier, basis, sites)`` a surface shows for a fold result (:data:`SHOWN_TIERS`).
+
+    ``reachable`` shows as ``package_called`` with basis ``call``; every tier
+    below ``imported`` shows as ``unknown`` with basis ``no_shipping_import``
+    and no sites: the fold's below-``imported`` reasons would read as a
+    discount, and its test or tooling import sites as "only tests use it".
+    """
+    if tier.tier in ("reachable", "package_called"):
+        return "package_called", "call", tier.sites
+    if tier.tier == "imported":
+        return "imported", tier.basis, tier.sites
+    return "unknown", "no_shipping_import", ()
 
 
 @dataclass(frozen=True)
@@ -94,23 +117,17 @@ class TieredAdvisory:
     @property
     def shown_tier(self) -> str:
         """The tier the surfaces show (:data:`SHOWN_TIERS`)."""
-        if self.tier.tier in ("reachable", "package_called"):
-            return "package_called"
-        return "imported" if self.tier.tier == "imported" else "unknown"
+        return shown(self.tier)[0]
 
     @property
     def shown_basis(self) -> str:
-        """The rule behind :attr:`shown_tier`. An ``unknown`` row keeps none of the
-        fold's below-``imported`` reasons, which would read as a discount."""
-        if self.shown_tier == "unknown":
-            return "no_shipping_import"
-        return "call" if self.shown_tier == "package_called" else self.tier.basis
+        """The rule behind :attr:`shown_tier` (see :func:`shown`)."""
+        return shown(self.tier)[1]
 
     @property
     def shown_sites(self) -> tuple[Any, ...]:
-        """Evidence sites; none on an ``unknown`` row, whose only sites are
-        test or tooling imports and would read as "only tests use it"."""
-        return () if self.shown_tier == "unknown" else self.tier.sites
+        """Evidence sites; none on an ``unknown`` row (see :func:`shown`)."""
+        return shown(self.tier)[2]
 
     @property
     def rank(self) -> int:
@@ -261,6 +278,86 @@ async def _reachable(session: Any, repository_id: str) -> frozenset[str]:
 
 
 @dataclass(frozen=True)
+class ReachFacts:
+    """What :func:`~.vuln_reach.tier_advisory` reads from the index beyond import sites.
+
+    *calls* are the stored package calls; they prove nothing unless
+    *calls_complete* (the table carries the current
+    ``EXTERNAL_CALL_SITES_VERSION``). *reachable* holds the execution-graph
+    nodes reached from every production root (root files, framework anchors,
+    route handlers, CLI commands). *origins* maps paths to stored
+    ``code_origin``. The empty value proves nothing: no advisory rises above
+    ``imported`` on it.
+    """
+
+    calls: tuple[ExternalCallSite, ...] = ()
+    calls_complete: bool = False
+    reachable: frozenset[str] = frozenset()
+    origins: dict[str, str | None] = field(default_factory=dict)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "calls": [c.as_dict() for c in self.calls],
+            "calls_complete": self.calls_complete,
+            "reachable": sorted(self.reachable),
+            "origins": dict(self.origins),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Any) -> ReachFacts:
+        return cls(
+            tuple(ExternalCallSite.from_dict(c) for c in data.get("calls") or ()),
+            bool(data.get("calls_complete")),
+            frozenset(data.get("reachable") or ()),
+            dict(data.get("origins") or {}),
+        )
+
+
+async def load_reach_facts(
+    session: Any,
+    repository_id: str,
+    *,
+    external_nodes: Collection[str] | None = None,
+    file_paths: Collection[str] | None = None,
+    paths: Collection[str] | None = None,
+    reach: bool = True,
+) -> ReachFacts:
+    """The repository's :class:`ReachFacts`, read from the stored index.
+
+    With no arguments, every stored call and every scored file's origin.
+    *external_nodes* and *file_paths* narrow the calls (as
+    :func:`~repowise.core.persistence.crud.external_call_sites.list_external_call_sites`
+    does); when *paths* is given, *origins* covers only the calls' files and
+    *paths*. ``reach=False`` skips the graph walk (about a second on a large
+    index) for a caller with no import to tier.
+    """
+    from repowise.core.analysis.test_reach.db import stored_origins
+    from repowise.core.persistence.crud.external_call_sites import (
+        external_call_sites_complete,
+        list_external_call_sites,
+    )
+
+    calls = (
+        await list_external_call_sites(
+            session,
+            repository_id,
+            external_nodes=None if external_nodes is None else sorted(external_nodes),
+            file_paths=None if file_paths is None else sorted(file_paths),
+            kinds=CALL_KINDS,
+        )
+        if external_nodes is None or external_nodes
+        else []
+    )
+    wanted = None if paths is None else sorted(set(paths) | {c.file_path for c in calls})
+    return ReachFacts(
+        tuple(calls),
+        await external_call_sites_complete(session, repository_id),
+        await _reachable(session, repository_id) if reach else frozenset(),
+        await stored_origins(session, repository_id, wanted),
+    )
+
+
+@dataclass(frozen=True)
 class _Package:
     """One stored package with advisories, joined to the index."""
 
@@ -276,10 +373,7 @@ class _Package:
 @dataclass(frozen=True)
 class _Joined:
     packages: tuple[_Package, ...]
-    calls: tuple[Any, ...]
-    calls_complete: bool
-    reachable: frozenset[str]
-    origins: dict[str, str | None]
+    facts: ReachFacts
 
 
 async def _join(
@@ -290,26 +384,24 @@ async def _join(
     files: Collection[str] | None,
 ) -> _Joined:
     """Everything the tier fold reads, in one pass over the index."""
-    from repowise.core.analysis.test_reach.db import stored_origins
     from repowise.core.inventory.usage import load_usage_index, package_usages
-    from repowise.core.persistence.crud.external_call_sites import (
-        external_call_sites_complete,
-        list_external_call_sites,
-    )
 
     pkgs = [p for p in stored.packages if p.advisories]
     index = await load_usage_index(session, repository_id)
+    queries = [(p.name, p.ecosystem) for p in pkgs]
     docs = await package_usages(
-        session, repository_id, repo_root, [(p.name, p.ecosystem) for p in pkgs], index=index
+        session, repository_id, repo_root, queries, index=index, registry=True
     )
     joined: list[_Package] = []
     for pkg, doc in zip(pkgs, docs, strict=True):
-        decls, mapped = index.match(pkg.name, pkg.ecosystem)
+        decls, mapped = index.match(pkg.name, pkg.ecosystem, registry=True)
         ecosystem = _ecosystem(pkg, decls)
         verdicts = tuple(
             (a, affected, version)
             for a in pkg.advisories
-            for affected, version, _basis in [_verdict(a, ecosystem, pkg.versions, doc["declared"])]
+            for affected, version, _basis in [
+                _verdict(a, ecosystem, pkg.name, pkg.versions, doc["declared"])
+            ]
             if affected is not False
         )
         if verdicts:
@@ -319,34 +411,30 @@ async def _join(
                     _dependency(pkg, decls), verdicts,
                 )
             )  # fmt: skip
-    nodes = sorted({n for p in joined for n in p.nodes})
-    calls = (
-        await list_external_call_sites(
-            session,
-            repository_id,
-            external_nodes=nodes,
-            file_paths=None if files is None else sorted(files),
-        )
-        if nodes
-        else []
+    facts = await load_reach_facts(
+        session,
+        repository_id,
+        external_nodes={n for p in joined for n in p.nodes},
+        file_paths=files,
+        paths={s.path for p in joined for s in p.imports},
+        reach=any(p.imports for p in joined),
     )
-    paths = {s.path for p in joined for s in p.imports} | {c.file_path for c in calls}
-    imported = any(p.imports for p in joined)
-    return _Joined(
-        tuple(joined),
-        tuple(calls),
-        await external_call_sites_complete(session, repository_id),
-        await _reachable(session, repository_id) if imported else frozenset(),
-        await stored_origins(session, repository_id, sorted(paths)),
-    )
+    return _Joined(tuple(joined), facts)
 
 
 def _tier_all(joined: _Joined, calls: Sequence[Any]) -> list[TieredAdvisory]:
     """:func:`~.vuln_reach.tier_advisory` for every joined advisory, with *calls* as call evidence."""
     out: list[TieredAdvisory] = []
     for p in joined.packages:
-        pkg_calls = [c for c in calls if c.external_node in p.nodes]
-        known = joined.calls_complete and p.ecosystem in CALL_SITE_ECOSYSTEMS
+        # A type an on-demand import may supply is not proof enough for a call.
+        pkg_calls = [
+            c
+            for c in calls
+            if c.external_node in p.nodes
+            and c.binding != "wildcard"
+            and not only_declares_types(c.package)
+        ]
+        known = joined.facts.calls_complete and p.ecosystem in CALL_SITE_ECOSYSTEMS
         for advisory, affected, version in p.verdicts:
             tier = tier_advisory(
                 ecosystem=p.ecosystem or "",
@@ -354,12 +442,16 @@ def _tier_all(joined: _Joined, calls: Sequence[Any]) -> list[TieredAdvisory]:
                 affected=(),
                 import_sites=p.imports,
                 call_sites=pkg_calls,
-                reachable=joined.reachable,
+                reachable=joined.facts.reachable,
                 dependency=p.dependency,
-                origins=joined.origins,
+                origins=joined.facts.origins,
                 call_sites_known=known,
             )
-            fix = pick_fixed(p.ecosystem, advisory.fixed, version) if version else None
+            fix = (
+                pick_fixed(p.ecosystem, advisory.fixed, version, package=p.pkg.name)
+                if version
+                else None
+            )
             out.append(
                 TieredAdvisory(p.ecosystem, p.pkg.name, advisory, affected, version, fix, tier)
             )
@@ -385,7 +477,7 @@ async def tier_advisories(
     if not any(p.advisories for p in stored.packages):
         return []
     joined = await _join(session, repository_id, repo_root, stored, None)
-    return _tier_all(joined, joined.calls)
+    return _tier_all(joined, joined.facts.calls)
 
 
 async def called_advisories_in_files(
@@ -406,7 +498,9 @@ async def called_advisories_in_files(
     wanted = sorted(set(files))
     if not wanted:
         return {}
-    if not await list_external_call_sites(session, repository_id, file_paths=wanted):
+    if not await list_external_call_sites(
+        session, repository_id, file_paths=wanted, kinds=CALL_KINDS
+    ):
         return {}
     # An incomplete table proves no call, so nothing here could be "called".
     if not await external_call_sites_complete(session, repository_id):
@@ -416,8 +510,8 @@ async def called_advisories_in_files(
         return {}
     joined = await _join(session, repository_id, repo_root, stored, wanted)
     out: dict[str, list[TieredAdvisory]] = {}
-    for path in sorted({c.file_path for c in joined.calls}):
-        rows = _tier_all(joined, [c for c in joined.calls if c.file_path == path])
+    for path in sorted({c.file_path for c in joined.facts.calls}):
+        rows = _tier_all(joined, [c for c in joined.facts.calls if c.file_path == path])
         called = [r for r in rows if r.called]
         if called:
             out[path] = called
@@ -477,7 +571,11 @@ def check_package(
         if affected is False:
             continue
         found.append(
-            (advisory, affected, pick_fixed(eco, advisory.fixed, version) if version else None)
+            (
+                advisory,
+                affected,
+                pick_fixed(eco, advisory.fixed, version, package=pkg.name) if version else None,
+            )
         )
     verdict = "has_advisories" if found else "ok"
     return PackageCheck(eco, pkg.name, version, verdict, tuple(found))
@@ -495,9 +593,12 @@ __all__ = [
     "CALLED_TIERS",
     "CALL_SITE_ECOSYSTEMS",
     "PackageCheck",
+    "ReachFacts",
     "TieredAdvisory",
     "called_advisories_in_files",
     "check_package",
+    "load_reach_facts",
+    "shown",
     "split_version",
     "tier_advisories",
 ]

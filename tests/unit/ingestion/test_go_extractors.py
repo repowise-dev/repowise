@@ -40,6 +40,52 @@ class TestGoSymbols:
         assert "Hello" in names
 
 
+class TestGoMultiNameConstAndVar:
+    """Every name in a ``const`` or ``var`` spec is its own symbol."""
+
+    _SRC = (
+        b"package p\n\n"
+        b"type T int\n\n"
+        b"const X, Y = 3, 4\n\n"
+        b"const (\n"
+        b"\tA, B = 1, 2\n"
+        b"\tC = 3\n"
+        b")\n\n"
+        b"const (\n"
+        b"\tK0 T = iota\n"
+        b"\tK1\n"
+        b"\t_\n"
+        b")\n\n"
+        b"const P, Q T = 1, R\n\n"
+        b"var V, W = 1, 2\n"
+    )
+
+    def _lines(self, parser: ASTParser) -> dict[str, int]:
+        result = parser.parse_file(_file("x.go"), self._SRC)
+        return {s.name: s.start_line for s in result.symbols if s.kind == "variable"}
+
+    def test_one_line_multi_name_const(self, parser: ASTParser) -> None:
+        lines = self._lines(parser)
+        assert (lines["X"], lines["Y"]) == (5, 5)
+
+    def test_grouped_multi_name_const(self, parser: ASTParser) -> None:
+        lines = self._lines(parser)
+        assert (lines["A"], lines["B"], lines["C"]) == (8, 8, 9)
+
+    def test_typed_const_names_only_not_type_or_values(self, parser: ASTParser) -> None:
+        lines = self._lines(parser)
+        assert (lines["P"], lines["Q"]) == (18, 18)
+        assert "R" not in lines
+
+    def test_iota_block_and_blank_name_unchanged(self, parser: ASTParser) -> None:
+        lines = self._lines(parser)
+        assert (lines["K0"], lines["K1"], lines["_"]) == (13, 14, 15)
+
+    def test_multi_name_var_unchanged(self, parser: ASTParser) -> None:
+        lines = self._lines(parser)
+        assert (lines["V"], lines["W"]) == (20, 20)
+
+
 class TestGoInterfaceMethodSpecs:
     """A ``method_elem`` of a named interface is a bodiless method symbol."""
 

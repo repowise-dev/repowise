@@ -77,8 +77,26 @@ def test_workspace_checks_repair_syncs_drift(tmp_path: Path) -> None:
     )
     cfg.save(tmp_path)
 
-    _run_workspace_checks(tmp_path, cfg, repair=True)
+    assert _run_workspace_checks(tmp_path, cfg, repair=True) == []
     assert cfg.get_repo("backend").last_commit_at_index == real_sha
+
+
+def test_the_table_after_a_workspace_repair_holds_only_what_moved(tmp_path: Path, capsys) -> None:
+    for alias in ("backend", "steady"):
+        _git_init(tmp_path / alias)
+        _write_state(tmp_path / alias, "deadbeef")
+    cfg = WorkspaceConfig(
+        repos=[
+            RepoEntry(path="backend", alias="backend", last_commit_at_index="OLD"),
+            RepoEntry(path="steady", alias="steady", last_commit_at_index="deadbeef"),
+        ],
+    )
+    cfg.save(tmp_path)
+
+    _run_workspace_checks(tmp_path, cfg, repair=True)
+    after = capsys.readouterr().out.split("After the repair")[1]
+    assert "backend" in after
+    assert "steady" not in after
 
 
 def test_workspace_checks_repair_drops_dead_entries(tmp_path: Path) -> None:
@@ -96,7 +114,7 @@ def test_workspace_checks_repair_drops_dead_entries(tmp_path: Path) -> None:
     )
     cfg.save(tmp_path)
 
-    _run_workspace_checks(tmp_path, cfg, repair=True)
+    assert _run_workspace_checks(tmp_path, cfg, repair=True) == []
     aliases = cfg.repo_aliases()
     assert "backend" in aliases
     assert "ghost" not in aliases
@@ -149,6 +167,31 @@ def test_doctor_command_workspace_flag_runs(tmp_path: Path) -> None:
 def test_check_mcp_registered_does_not_crash(tmp_path: Path) -> None:
     """Advisory check — never throws even when no claude_desktop_config exists."""
     _check_mcp_registered(tmp_path)
+
+
+def test_desktop_entry_with_forward_slashes_reads_as_registered(monkeypatch, tmp_path) -> None:
+    """The header reads Desktop's entry the way the per-repo row does.
+
+    init writes the path with forward slashes, so on Windows the old raw-text
+    match never found it and said "no entry" beside a row reporting it OK.
+    """
+    from rich.console import Console
+
+    from repowise.cli.commands.doctor_cmd import workspace_checks
+    from repowise.cli.editor_integrations import claude_config
+
+    cfg = tmp_path / "claude_desktop_config.json"
+    served = tmp_path / "ws"
+    served.mkdir()
+    entry = {"command": "repowise", "args": ["mcp", served.as_posix(), "--transport", "stdio"]}
+    cfg.write_text(json.dumps({"mcpServers": {"repowise": entry}}), encoding="utf-8")
+    monkeypatch.setattr(claude_config, "_claude_desktop_config_path", lambda: cfg)
+    out = Console(record=True, width=200)
+    monkeypatch.setattr(workspace_checks, "console", out)
+
+    _check_mcp_registered(served)
+
+    assert "Claude Desktop entry serves this workspace" in out.export_text()
 
 
 # ---------------------------------------------------------------------------

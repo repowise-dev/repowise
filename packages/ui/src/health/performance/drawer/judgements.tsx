@@ -23,6 +23,7 @@ import {
   humanizeToken,
   isMeasuredHotspot,
   observationsText,
+  shownActionability,
   whyRankedLabel,
 } from "../presentation";
 import { Field, Section } from "./layout";
@@ -56,9 +57,11 @@ export function ChangeabilitySection({ current }: { current: PerformanceOpportun
       <dl className="grid grid-cols-1 gap-x-4 gap-y-4 sm:grid-cols-2">
         <Field
           label="Actionability"
-          value={ACTIONABILITY_LABEL[current.actionability_state]}
+          value={ACTIONABILITY_LABEL[shownActionability(current)]}
           detail={
-            current.actionability_reason ? humanizeToken(current.actionability_reason) : undefined
+            current.actionability_reason && !current.investigate
+              ? humanizeToken(current.actionability_reason)
+              : undefined
           }
         />
         <Field

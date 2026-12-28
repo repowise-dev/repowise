@@ -84,6 +84,26 @@ export function endEllipsis(text: string, maxW: number, measure: (s: string) => 
 }
 
 /**
+ * Like `endEllipsis`, but when the cut would land inside a word and the kept
+ * text holds an earlier word break, back up to it so the "…" follows a whole
+ * word. A single word wider than the line keeps the character cut.
+ */
+export function wordEllipsis(text: string, maxW: number, measure: (s: string) => number): string {
+  if (fitPrefix(text, maxW, measure) === text.length) return text;
+  const room = maxW - measure(ELLIPSIS);
+  if (room < 0) return "";
+  const keep = fitPrefix(text, room, measure);
+  if (keep <= 0) return "";
+  const insideWord = keep < text.length && !/\s/.test(text[keep]!) && !/\s/.test(text[keep - 1]!);
+  if (insideWord) {
+    const head = text.slice(0, keep).trimEnd();
+    const brk = head.search(/\s\S*$/);
+    if (brk > 0) return head.slice(0, brk).trimEnd() + ELLIPSIS;
+  }
+  return text.slice(0, keep).trimEnd() + ELLIPSIS;
+}
+
+/**
  * Cut the middle of `text` so it fits `maxW`, e.g. `zoom-de…panel.tsx`. The
  * tail keeps slightly more than the head because a file name's distinguishing
  * part (suffix, extension) sits at the end.
@@ -176,7 +196,7 @@ export function wrapText(
   if (!filled.rest) return lines;
   const last = lines.length < maxLines ? filled.rest : lines.pop() + joiner + filled.rest;
   const cut =
-    mode === "words" ? endEllipsis(last, maxW, measure) : middleEllipsis(last, maxW, measure);
+    mode === "words" ? wordEllipsis(last, maxW, measure) : middleEllipsis(last, maxW, measure);
   if (cut) lines.push(cut);
   return lines;
 }

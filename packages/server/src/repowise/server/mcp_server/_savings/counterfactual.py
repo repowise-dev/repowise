@@ -187,6 +187,14 @@ def _estimate_search_codebase(result: dict[str, Any]) -> int:
 #: only the fallback when a file cannot be read.
 ANSWER_SEARCH_FLOOR = 400
 ANSWER_READ_FLOOR_PER_FILE = 400
+#: The most one get_answer reply credits for the files it stands in for. An
+#: answer can cite dozens of files, and the agent would not have opened every
+#: one of them to answer the same question. 40k is about three files at the
+#: 2,000-line Read window, so it bites only outliers: a reply citing a handful
+#: of ordinary files is credited in full. Files are credited in citation order
+#: until the ceiling is reached; the rest earn nothing and stay uncredited for
+#: a later call.
+ANSWER_READ_CEILING = 40_000
 #: Confidence tiers at which a synthesised answer stands in for reading its
 #: citations. A low one tells the agent to verify, so those reads still happen.
 _ANSWERED_CONFIDENCE = frozenset({"high", "medium"})
@@ -269,8 +277,23 @@ FLOWS_PER_NODE = 80
 FLOWS_MAX = 6000
 
 
-def _cited_paths(result: dict[str, Any]) -> set[str]:
-    return {p for p in result.get("citations") or [] if isinstance(p, str) and p}
+def _cited_paths(result: dict[str, Any]) -> list[str]:
+    """Cited files in the order the answer names them."""
+    return list(dict.fromkeys(p for p in result.get("citations") or [] if isinstance(p, str) and p))
+
+
+def _capped_reads(paths: list[str], read_cost: ReadCost | None) -> int:
+    """One Read of each of *paths*, in order, until :data:`ANSWER_READ_CEILING`.
+
+    Stops sizing once the ceiling is reached, so a file past it is neither
+    credited nor marked as credited for this connection.
+    """
+    total = 0
+    for path in paths:
+        if total >= ANSWER_READ_CEILING:
+            break
+        total += _read_cost(read_cost, path, ANSWER_READ_FLOOR_PER_FILE)
+    return min(total, ANSWER_READ_CEILING)
 
 
 def _answer_paths(result: dict[str, Any]) -> set[str]:
@@ -287,14 +310,16 @@ def _answer_paths(result: dict[str, Any]) -> set[str]:
     }
 
 
-def _whole_body_paths(result: dict[str, Any]) -> set[str]:
-    """Files a verified, uncut symbol body was served from."""
+def _whole_body_paths(result: dict[str, Any]) -> list[str]:
+    """Files a verified, uncut symbol body was served from, in the order served."""
     rows = [r for r in result.get("symbol_bodies") or [] if isinstance(r, dict)]
-    return {
-        row["path"]
-        for row in rows
-        if isinstance(row.get("path"), str) and row.get("verified") is True and _uncut(row)
-    }
+    return list(
+        dict.fromkeys(
+            row["path"]
+            for row in rows
+            if isinstance(row.get("path"), str) and row.get("verified") is True and _uncut(row)
+        )
+    )
 
 
 def _uncut(row: dict[str, Any]) -> bool:
@@ -305,7 +330,7 @@ def answer_replaced_tokens(result: dict[str, Any], read_cost: ReadCost | None = 
     """Search plus the reads a ``get_answer`` reply stood in for.
 
     A synthesised answer at high or medium confidence replaces the search and
-    a Read of every file it cites. Any other reply (low confidence, or no
+    a Read of every file it cites, up to :data:`ANSWER_READ_CEILING`. Any other reply (low confidence, or no
     provider) only replaces what it actually served: a Read of each file whose
     whole body it inlined, as ``get_symbol`` credits, and the search step for
     every other file it points at, as ``search_codebase`` credits.
@@ -321,12 +346,11 @@ def answer_replaced_tokens(result: dict[str, Any], read_cost: ReadCost | None = 
         cited = _cited_paths(result)
         if not cited:
             return 0
-        reads = sum(_read_cost(read_cost, p, ANSWER_READ_FLOOR_PER_FILE) for p in cited)
-        return ANSWER_SEARCH_FLOOR + reads
+        return ANSWER_SEARCH_FLOOR + _capped_reads(cited, read_cost)
     paths = _answer_paths(result)
     bodies = _whole_body_paths(result)
-    reads = sum(_read_cost(read_cost, p, ANSWER_READ_FLOOR_PER_FILE) for p in bodies)
-    return reads + len(paths - bodies) * SEARCH_FLOOR_PER_HIT
+    reads = _capped_reads(bodies, read_cost)
+    return reads + len(paths - set(bodies)) * SEARCH_FLOOR_PER_HIT
 
 
 def _estimate_get_answer(result: dict[str, Any]) -> int:

@@ -71,10 +71,9 @@ _OTHER_GRAPHS: frozenset[str] = frozenset(
         "packages/core/src/repowise/core/workspace/system_graph.py",
         "packages/core/src/repowise/core/workspace/architecture_metrics.py",
         # Scratch networkx graphs built for one algorithm and discarded:
-        # community detection, cycle finding, split scoring, page levels.
+        # community detection, split scoring, page levels.
         # They carry no edge_type at all.
         "packages/core/src/repowise/core/analysis/communities.py",
-        "packages/core/src/repowise/core/analysis/health/refactoring/graph_signals.py",
         "packages/core/src/repowise/core/analysis/health/refactoring/split_file.py",
         "packages/core/src/repowise/core/generation/page_generator/levels.py",
         # Interface/passthrough declarations, not producers.
@@ -206,12 +205,18 @@ def _alias_targets() -> dict[str, tuple[str, set[str]]]:
     return found
 
 
+def _add_edge_origin(node: ast.Call) -> tuple[ast.expr | None, ast.expr | None]:
+    """The ``(resolution_origin, confidence)`` an ``add_edge`` call passes."""
+    kwargs = {kw.arg: kw.value for kw in node.keywords}
+    return kwargs.get("resolution_origin"), kwargs.get("confidence")
+
+
 def _resolved_call_origins() -> dict[str, set[float]]:
     """Map origin literal -> confidences it is constructed with, from the AST.
 
     Reads the ``ResolvedCall(caller, callee, <confidence>, line, <origin>)``
-    construction sites rather than the ``add_edge`` call, because the edge
-    passes a variable and the literal only ever exists at the resolver.
+    construction sites, where the resolver writes the literal, and an
+    ``add_edge`` that writes its own literal without the resolver.
     """
     found: dict[str, set[float]] = {}
     for src in _parsed():
@@ -221,15 +226,21 @@ def _resolved_call_origins() -> dict[str, set[float]]:
                 continue
             func = node.func
             name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-            if name != "ResolvedCall":
+            if name == "add_edge":
+                origin, confidence = _add_edge_origin(node)
+            elif name == "ResolvedCall":
+                origin = next(
+                    (kw.value for kw in node.keywords if kw.arg == "origin"),
+                    node.args[4] if len(node.args) > 4 else None,
+                )
+                confidence = node.args[2] if len(node.args) > 2 else None
+            elif name == "_PerlDispatch":
+                # Says what the ``ResolvedCall`` of the call will be stamped with.
+                origin, confidence = node.args[1], node.args[2]
+            else:
                 continue
-            origin = next(
-                (kw.value for kw in node.keywords if kw.arg == "origin"),
-                node.args[4] if len(node.args) > 4 else None,
-            )
             if origin is None or not _is_str_constant(origin):
                 continue
-            confidence = node.args[2] if len(node.args) > 2 else None
             confs = found.setdefault(origin.value, set())  # type: ignore[attr-defined]
             if isinstance(confidence, ast.Constant) and isinstance(confidence.value, int | float):
                 confs.add(float(confidence.value))
@@ -410,11 +421,11 @@ def _snapshot_calls() -> list[tuple[Path, ast.Call]]:
 
 
 class TestSnapshotWritersAgree:
-    """Every snapshot writer has to record the same thing.
+    """Every snapshot has to record the same thing.
 
-    ``save_health_snapshot`` is called from four places: the ``repowise health``
-    persister, the upgrade flow, the full-index pipeline, and the store wrapper
-    that forwards to crud. A repo's history is whichever of those wrote it last.
+    ``snapshot_health_from_store`` is the one place that calls
+    ``save_health_snapshot``: a full index, an update, ``repowise health`` and the
+    full upgrade all write their snapshot through it.
 
     This has already gone wrong once here, with a different argument: four
     ``HealthAnalyzer`` call sites of which only one passed ``community_label_map``, so a
@@ -424,14 +435,14 @@ class TestSnapshotWritersAgree:
     ``repowise upgrade`` and a full index — a bug that reproduces only for people
     who use more than one of them.
 
-    So this walks the source rather than any one code path. A fifth writer added
+    So this walks the source rather than any one code path. A second writer added
     later gets caught the day it lands, which is the only time the fix is cheap.
     """
 
-    def test_the_writers_this_test_guards_still_exist(self) -> None:
-        """Without this the sweep below passes vacuously if the call is renamed."""
-        calls = _snapshot_calls()
-        assert len(calls) >= 3, [str(p) for p, _ in calls]
+    def test_there_is_one_writer(self) -> None:
+        """Its absence would also let the sweep below pass vacuously."""
+        writers = [path.relative_to(PACKAGES).as_posix() for path, _ in _snapshot_calls()]
+        assert writers == ["core/src/repowise/core/pipeline/persist/health.py"]
 
     def test_every_writer_records_the_depth_as_well_as_the_score(self) -> None:
         missing = []
@@ -534,7 +545,8 @@ class TestCarriedFiles:
         sealed = set()
         for _path, tree in _modules():
             uses_seal = any(
-                isinstance(node, ast.ImportFrom) and node.module == "repowise.core.cache_seal"
+                isinstance(node, ast.ImportFrom)
+                and node.module in {"repowise.core.cache_seal", "repowise.core.file_facts"}
                 for node in ast.walk(tree)
             )
             if uses_seal:
@@ -809,7 +821,9 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     # reads the head of a go return type (`pkg.T`) to find the package the
     # callee's file imports as `pkg`; its tail comes from the shared helper. The
     # second `go.py` site walks a go receiver (`v.f.g`) the same way, hop by hop.
-    _PREFIX + "call_resolver.py": 3,
+    _PREFIX + "call_resolver.py": 2,
+    # A Kotlin `fun` declaration's head, up to its parameters: the function's name.
+    _PREFIX + "lang_helpers/jvm_header.py": 1,
     # Symbol IDs: a type node's file and name, and a method's enclosing class.
     _PREFIX + "call_inheritance.py": 3,
     _PREFIX + "call_receiver_typing/__init__.py": 3,
@@ -831,6 +845,9 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     # Splits a module-path string (`"pkg.mod.Name"`) into the module it loads
     # and the attribute it reads; the head is a module path, not a qualifier.
     _PREFIX + "dynamic_hints/python_imports.py": 1,
+    # Takes the head of an `import a.b` path: the name the import binds, a
+    # module name, not a type.
+    _PREFIX + "dynamic_hints/python_path_loads.py": 1,
     # Qualifies a PHP name against its `use` alias (the HEAD segment) and
     # splits an FQN into the namespace it indexes by and the class: it asks
     # which namespace, the opposite end from the shared helper.
@@ -844,7 +861,6 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     _PREFIX + "framework_edges/flask.py": 1,
     # Split a route handler's path to reach a function name, and keep the
     # prefix to resolve the package it came from. Neither wants a type.
-    _PREFIX + "framework_edges/rust.py": 1,
     _PREFIX + "framework_edges/go.py": 1,
     _PREFIX + "framework_edges/flask.py": 1,
     # Takes the head of an `import a.b` path (twice: the module's bound names and
@@ -856,6 +872,9 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     # trailing segment, which is the member — the opposite end, the same reason
     # `receiver_types.py` is exempt.
     _PREFIX + "framework_edges/aspnet.py": 1,
+    # Turns a Blade tag's path (`form.date-input`) into a class path. Every
+    # segment is kept, and a tag is not a type name.
+    _PREFIX + "framework_edges/laravel.py": 1,
     # Real copies, each held by a consumer no gate here measures: converting
     # them moves framework edges, C++ symbol parent names and Go
     # `method_implements` edges respectively. Removable once those are covered.
@@ -863,9 +882,6 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     _PREFIX + "framework_edges/micronaut.py": 2,
     _PREFIX + "framework_edges/spring.py": 4,
     _PREFIX + "parser_helpers.py": 1,
-    # Splits a C# member-access argument (`strategy.GetKey`) into the value and
-    # the member it names, to type a method group: an expression, not a type.
-    _PREFIX + "call_overload_selection.py": 1,
 }
 
 
@@ -1309,6 +1325,10 @@ _ALLOWED: dict[str, frozenset[str]] = {
     ),
     # SDK module names whose error base classes chat matches.
     "server/src/repowise/server/chat_errors.py": frozenset({"anthropic", "openai", "ollama"}),
+    # Installed packages' import names a failed import may report as missing.
+    "cli/src/repowise/cli/platform/telemetry/__init__.py": frozenset(
+        {"anthropic", "litellm", "openai"}
+    ),
     # Behaviour only the OpenAI adapter has: the custom-gateway row and base-url
     # prompt, and its reasoning budget. Ollama's readiness is a TCP probe.
     "cli/src/repowise/cli/_helpers/providers.py": frozenset({"openai"}),
@@ -1653,3 +1673,458 @@ class TestNoOwnerCopies:
             "go.mod",
             "pyproject.toml",
         } <= _manifest_owners().keys()
+
+
+# ============================================================================
+# Graph edge reads in evidence code, and SQLAlchemy model readers.
+# ============================================================================
+#
+# docs/architecture/single-sources.md: "Who calls whom" owns call edges and
+# "SQLAlchemy models" owns reading a repository's mapped classes. Each known
+# copy names the "Planned consolidations" row that removes it. The lists only
+# shrink: an entry whose file no longer holds the copy fails until removed.
+
+_CORE = "packages/core/src/repowise/core/"
+
+# Evidence code joins runs to the index; a private edge read there picks its own
+# edge types and confidence floor beside the graph's.
+_EDGE_READ_SCOPE = (
+    _CORE + "evidence/",
+    _CORE + "workspace/statement_sites.py",
+    _CORE + "workspace/orm_queries.py",
+)
+
+# File -> (how many queries over GraphEdge it builds, the reason). A count, so
+# a second read in a listed file still fails.
+_KNOWN_EDGE_READS: dict[str, tuple[int, str]] = {
+    _CORE + "evidence/compare_history.py": (
+        1,
+        "execution callees of a few nodes, by EXECUTION_EDGE_TYPES; row 'Edge reads in evidence'",
+    ),
+    _CORE + "evidence/suite_cost.py": (
+        1,
+        "fixture binds (framework_binds, FIXTURE_HINT) of a few symbols;"
+        " row 'Edge reads in evidence'",
+    ),
+    _CORE + "workspace/statement_sites.py": (
+        1,
+        "read_statement_sites' calls edges, the fallback of helper-call placement;"
+        " row 'Helper-call placement in statement sites'",
+    ),
+}
+
+
+def _callee_name(func: ast.expr) -> str | None:
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+_QUERY_CALLS = frozenset({"select", "select_from", "join", "outerjoin", "query"})
+
+
+def _names_graph_edge(node: ast.AST) -> bool:
+    """``GraphEdge``, ``models.GraphEdge`` or a column of either."""
+    return any(
+        (isinstance(n, ast.Name) and n.id == "GraphEdge")
+        or (isinstance(n, ast.Attribute) and n.attr == "GraphEdge")
+        for n in ast.walk(node)
+    )
+
+
+def _graph_edge_queries(tree: ast.AST) -> int:
+    """How many ``select``, ``select_from``, ``join`` or ``query`` calls in *tree*
+    name ``GraphEdge`` or its columns.
+
+    Ceiling: the model by its own name only, so ``import GraphEdge as E`` passes.
+    Following import aliases is the upgrade if one appears.
+    """
+    return sum(
+        1
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and _callee_name(node.func) in _QUERY_CALLS
+        and any(_names_graph_edge(arg) for arg in node.args)
+    )
+
+
+def _edge_reads() -> dict[str, int]:
+    found = {}
+    for src in _parsed():
+        if src.rel.startswith(_EDGE_READ_SCOPE) and src.tree is not None:
+            count = _graph_edge_queries(src.tree)
+            if count:
+                found[src.rel] = count
+    return found
+
+
+class TestNoEdgeReadsInEvidence:
+    def test_no_new_edge_read(self) -> None:
+        known = {rel: count for rel, (count, _) in _KNOWN_EDGE_READS.items()}
+        new = sorted(
+            (rel, count) for rel, count in _edge_reads().items() if count > known.get(rel, 0)
+        )
+        assert not new, (
+            "A direct query over GraphEdge in evidence code (docs/architecture/single-sources.md,"
+            " 'Who calls whom'):\n"
+            + "\n".join(f"  {rel}: {count} (listed: {known.get(rel, 0)})" for rel, count in new)
+            + "\n\nRead call edges through ExecutionGraphIndex.resolve_call_targets."
+        )
+
+    def test_known_edge_reads_still_exist(self) -> None:
+        found = _edge_reads()
+        stale = sorted(
+            rel for rel, (count, _) in _KNOWN_EDGE_READS.items() if found.get(rel, 0) < count
+        )
+        assert not stale, "Fewer edge reads than listed; lower or remove in _KNOWN_EDGE_READS: " + (
+            ", ".join(stale)
+        )
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            "q = select(GraphEdge).where(GraphEdge.edge_type == 'calls')",
+            "q = sa.select(GraphEdge.source_node_id, GraphEdge.target_node_id)",
+            "q = select(models.GraphEdge)",
+            "q = select(func.count()).select_from(GraphEdge)",
+            "rows = session.query(GraphEdge).all()",
+        ],
+    )
+    def test_the_guard_sees_an_edge_read(self, snippet: str) -> None:
+        assert _graph_edge_queries(ast.parse(snippet)) == 1
+
+    def test_the_guard_counts_each_read(self) -> None:
+        tree = ast.parse("a = select(GraphEdge.id)\nb = select(GraphEdge.confidence)")
+        assert _graph_edge_queries(tree) == 2
+
+    def test_the_guard_passes_other_selects(self) -> None:
+        assert not _graph_edge_queries(ast.parse("q = select(GraphNode).where(GraphNode.id == x)"))
+
+
+# Strings only a reader of SQLAlchemy model source needs. Matched inside any
+# non-docstring string or bytes literal, so a regex over the text counts too.
+_ORM_MARKERS = (
+    "__tablename__",
+    "mapped_column",
+    "declared_attr",
+    "declarative_base",
+    "DeclarativeBase",
+)
+# Ordinary text can hold it: counted only as the whole literal (a callee name
+# matched against source bytes), never inside a sentence.
+_ORM_WHOLE_MARKERS = frozenset({"relationship("})
+_MODEL_READER_HOME = _CORE + "workspace/sqlalchemy_models.py"
+# Repowise's own schema: its models and the code that reads their table names
+# at run time, never a repository's source.
+_OWN_SCHEMA = _CORE + "persistence/"
+
+_KNOWN_MODEL_READERS: dict[str, str] = {
+    _CORE + "workspace/extractors/data/orm_models.py": (
+        "contract table names by regex, per file and beside the other languages' ORM dialects;"
+        " the reader would move every contract's line (row 'SQLAlchemy models')"
+    ),
+    # Permanent, like the "not a commit id" entries above: no row removes it.
+    _CORE + "analysis/health/refactoring/extract_helper.py": (
+        "not a model reader: names field constructors (dataclass, attrs, mapped_column) as"
+        " declarations an extracted helper leaves out"
+    ),
+}
+
+
+def _reads_models(tree: ast.AST) -> bool:
+    docstrings = _docstring_nodes(tree)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Constant) or id(node) in docstrings:
+            continue
+        value = node.value
+        if isinstance(value, bytes):
+            value = value.decode("latin-1")
+        if not isinstance(value, str):
+            continue
+        if value in _ORM_WHOLE_MARKERS or any(marker in value for marker in _ORM_MARKERS):
+            return True
+    return False
+
+
+def _model_readers() -> set[str]:
+    return {
+        src.rel
+        for src in _parsed()
+        if "/src/repowise/" in src.rel
+        and src.rel != _MODEL_READER_HOME
+        and not src.rel.startswith(_OWN_SCHEMA)
+        and _reads_models(src.tree)
+    }
+
+
+class TestNoNewModelReader:
+    def test_no_new_model_reader(self) -> None:
+        new = sorted(_model_readers() - _KNOWN_MODEL_READERS.keys())
+        assert not new, (
+            "A SQLAlchemy model reader outside workspace/sqlalchemy_models.py"
+            " (docs/architecture/single-sources.md, 'SQLAlchemy models'):\n"
+            + "\n".join(f"  {rel}" for rel in new)
+            + "\n\nRead models, columns and relationships through sqlalchemy_models.Models."
+        )
+
+    def test_known_model_readers_still_exist(self) -> None:
+        stale = sorted(_KNOWN_MODEL_READERS.keys() - _model_readers())
+        assert not stale, (
+            "No longer a model reader; remove from _KNOWN_MODEL_READERS: " + ", ".join(stale)
+        )
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            'if name == "mapped_column": pass',
+            'R = re.compile(r"^__tablename__ = ")',
+            'MARK = b"relationship("',
+        ],
+    )
+    def test_the_guard_sees_a_model_reader(self, snippet: str) -> None:
+        assert _reads_models(ast.parse(snippet))
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            'out = {"relationship": name}',  # a stored field, not a reader
+            'log.info("ignore relationship( in examples")',
+            'def f():\n    """Reads ``__tablename__``."""',
+        ],
+    )
+    def test_the_guard_passes_what_is_not_a_reader(self, snippet: str) -> None:
+        assert not _reads_models(ast.parse(snippet))
+
+
+# ============================================================================
+# Stored times, file-to-unit placement and runtime setup's manifests.
+# ============================================================================
+#
+# docs/architecture/single-sources.md: "Stored time as UTC" owns reading a
+# stored time (``core.utc.as_utc``), "Build units and file ownership" owns
+# which unit holds a file or directory, and "Declared dependency in runtime
+# setup" finds manifests through the package layer. The lists only shrink.
+
+_UTC_HOME = _CORE + "utc.py"
+# A function named for the question ("as_utc", "_utc", "utc") is a copy of it.
+_UTC_HELPER_NAME = re.compile(r"^_?(?:as_)?utc$")
+_KNOWN_UTC_HELPERS: dict[str, str] = {
+    "packages/cli/src/repowise/cli/decision_stop_hook.py": (
+        "_as_utc: ISO text in, ISO text out for the hook's own record, never a stored time"
+    ),
+}
+# Where a stored time is read: evidence and its stores. A naive-UTC fix-up by
+# hand there is a second copy of as_utc.
+_UTC_FIXUP_SCOPE = (_CORE + "evidence/", _CORE + "persistence/crud/analysis/")
+_UTC_FIXUP = re.compile(r"\.replace\(\s*tzinfo\s*=\s*(?:\w+\.)?(?:tzinfo\s+or\s+)?(?:UTC|timezone\.utc)")
+_KNOWN_UTC_FIXUPS: dict[str, str] = {
+    _CORE + "evidence/profile_formats/model.py": (
+        "wall_time: an input parser's rule for a report's own clock, not a stored time"
+    ),
+}
+
+
+def _utc_helpers() -> set[str]:
+    return {
+        src.rel
+        for src in _parsed()
+        if src.rel != _UTC_HOME
+        and any(
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and _UTC_HELPER_NAME.match(node.name)
+            for node in ast.walk(src.tree)
+        )
+    }
+
+
+def _utc_fixups() -> set[str]:
+    return {
+        src.rel
+        for src in _parsed()
+        if src.rel.startswith(_UTC_FIXUP_SCOPE) and src.text and _UTC_FIXUP.search(src.text)
+    }
+
+
+class TestOneUtcOwner:
+    def test_no_second_utc_helper(self) -> None:
+        new = sorted(_utc_helpers() - _KNOWN_UTC_HELPERS.keys())
+        assert not new, (
+            "A stored-time helper outside core/utc.py (docs/architecture/single-sources.md,"
+            " 'Stored time as UTC'): " + ", ".join(new) + "\n\nCall repowise.core.utc.as_utc."
+        )
+
+    def test_no_naive_utc_fixup_in_evidence(self) -> None:
+        new = sorted(_utc_fixups() - _KNOWN_UTC_FIXUPS.keys())
+        assert not new, (
+            "A hand-written naive-UTC fix-up where evidence reads stored times: "
+            + ", ".join(new)
+            + "\n\nCall repowise.core.utc.as_utc."
+        )
+
+    def test_known_copies_still_exist(self) -> None:
+        stale = sorted(
+            (_KNOWN_UTC_HELPERS.keys() - _utc_helpers()) | (_KNOWN_UTC_FIXUPS.keys() - _utc_fixups())
+        )
+        assert not stale, "No longer a copy; remove from the known lists: " + ", ".join(stale)
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "at = at.replace(tzinfo=UTC)",
+            "return at.replace(tzinfo=at.tzinfo or UTC)",
+            "x = moment.replace(tzinfo=timezone.utc)",
+            "x = moment.replace(tzinfo=datetime.UTC)",
+        ],
+    )
+    def test_the_guard_sees_a_fixup(self, line: str) -> None:
+        assert _UTC_FIXUP.search(line)
+
+
+_RUNTIME_SETUP = _CORE + "evidence/runtime_setup.py"
+# Runtime setup reads the stored build units for which unit holds a path, and
+# stored declarations for its manifests; walking the unit's directory, or
+# taking the deepest root by length, is a second copy of either.
+_UNIT_COPY = re.compile(r"\.(?:r?glob|iterdir)\(|max\([^)]*len\([^)]*\.root\)")
+
+
+class TestRuntimeSetupAsksTheOwners:
+    def test_no_directory_walk_or_deepest_root_of_its_own(self) -> None:
+        (src,) = [s for s in python_sources() if s.rel == _RUNTIME_SETUP]
+        found = sorted(
+            f"{n}: {line.strip()}"
+            for n, line in enumerate(src.text.splitlines(), 1)
+            if _UNIT_COPY.search(line)
+        )
+        assert not found, (
+            "runtime_setup finds manifests or picks a unit itself (docs/architecture/"
+            "single-sources.md, 'Build units and file ownership'):\n  "
+            + "\n  ".join(found)
+            + "\n\nAsk BuildUnitIndex.units_owning / units_owning_dir through _owned,"
+            " and find manifests through external_systems.manifests_in."
+        )
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'manifests = sorted(base.glob("requirements*.txt"))',
+            "files = list(root.iterdir())",
+            "root = max(len(s.root) for s in candidates)",
+        ],
+    )
+    def test_the_guard_sees_a_copy(self, line: str) -> None:
+        assert _UNIT_COPY.search(line)
+
+
+# ============================================================================
+# Page rows are read by repository and id.
+# ============================================================================
+#
+# One store can hold several repositories, and a page id does not name its own.
+# ``crud/pages.py`` owns the read by id; a query of another shape filters on
+# ``Page.repository_id`` itself. Its ``page_owners`` alone asks which
+# repositories hold an id.
+
+_PAGE_OWNERS = (_CORE + "persistence/crud/pages.py", "page_owners")
+
+
+def _is_page(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Name) and node.id == "Page") or (
+        isinstance(node, ast.Attribute) and node.attr == "Page"
+    )
+
+
+def _is_page_column(node: ast.AST, column: str) -> bool:
+    return isinstance(node, ast.Attribute) and node.attr == column and _is_page(node.value)
+
+
+def _matches_page_id(node: ast.AST) -> bool:
+    """``Page.id == x`` or ``Page.id.in_(xs)``."""
+    if isinstance(node, ast.Compare):
+        return _is_page_column(node.left, "id") and isinstance(node.ops[0], ast.Eq)
+    return (
+        isinstance(node, ast.Call)
+        and _callee_name(node.func) == "in_"
+        and isinstance(node.func, ast.Attribute)
+        and _is_page_column(node.func.value, "id")
+    )
+
+
+def _unscoped_page_lookups(tree: ast.AST) -> list[int]:
+    """Lines of ``<session>.get(Page, <id>)``, of ``where`` calls that match a page id
+    and no repository, and of ``rows_in``/``scalars_in`` over ``Page.id`` likewise.
+
+    Ceiling: one call at a time and the model by its own name, so a clause or query
+    built apart from its call and raw SQL pass.
+    """
+    found = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        callee = _callee_name(node.func)
+        if callee == "get" and node.args and _is_page(node.args[0]):
+            if not (len(node.args) > 1 and isinstance(node.args[1], ast.Tuple)):
+                found.append(node.lineno)
+        elif callee in ("rows_in", "scalars_in") and len(node.args) > 2:
+            query, column = node.args[1:3]
+            if (
+                _is_page_column(column, "id")
+                and isinstance(query, ast.Call)
+                and not any(_is_page_column(n, "repository_id") for n in ast.walk(query))
+            ):
+                found.append(node.lineno)
+        elif callee == "where":
+            clauses = [n for arg in node.args for n in ast.walk(arg)]
+            if any(map(_matches_page_id, clauses)) and not any(
+                _is_page_column(n, "repository_id") for n in clauses
+            ):
+                found.append(node.lineno)
+    return found
+
+
+class TestPagesAreReadByRepository:
+    def test_no_page_lookup_by_id_alone(self) -> None:
+        home, owners = _PAGE_OWNERS
+        found = []
+        for src in _parsed():
+            if "/src/repowise/" not in src.rel:
+                continue
+            allowed = [
+                range(n.lineno, (n.end_lineno or n.lineno) + 1)
+                for n in ast.walk(src.tree)
+                if src.rel == home and isinstance(n, ast.AsyncFunctionDef) and n.name == owners
+            ]
+            found += [
+                f"{src.rel}:{line}"
+                for line in _unscoped_page_lookups(src.tree)
+                if not any(line in lines for lines in allowed)
+            ]
+        assert not found, (
+            "A page looked up by id without its repository:\n  "
+            + "\n  ".join(found)
+            + "\n\nCall crud.get_page or crud.get_pages, or filter on Page.repository_id."
+        )
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            "page = await session.get(Page, page_id)",
+            "q = select(Page).where(Page.id == page_id)",
+            "q = delete(Page).where(Page.id.in_(ids), Page.page_type == kind)",
+            "held = await scalars_in(session, select(Page.id), Page.id, ids)",
+        ],
+    )
+    def test_the_guard_sees_a_lookup(self, snippet: str) -> None:
+        assert _unscoped_page_lookups(ast.parse(snippet))
+
+    @pytest.mark.parametrize(
+        "snippet",
+        [
+            "q = select(Page).where(Page.repository_id == repo_id, Page.id.in_(ids))",
+            "page = await session.get(Page, (repo_id, page_id))",
+            "rows = await rows_in(s, select(Page).where(Page.repository_id == r), Page.id, ids)",
+        ],
+    )
+    def test_the_guard_passes_a_scoped_lookup(self, snippet: str) -> None:
+        assert not _unscoped_page_lookups(ast.parse(snippet))

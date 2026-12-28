@@ -9,7 +9,11 @@
 import type { ActionCommand } from "./actions.js";
 import type { QueueCounts } from "./queue.js";
 
-export type FixTier = "now" | "next" | "later";
+/**
+ * `investigate`: a measured hotspot no rule names a next step for. It ranks
+ * where its value tier puts it, is never due, and `get_health` leaves it out.
+ */
+export type FixTier = "now" | "next" | "later" | "investigate";
 
 export type FixKind = "refactor" | "perf_fix" | "finding";
 
@@ -56,6 +60,13 @@ export type FixExclusion =
 
 /** `all` keeps test files, labelled in `context`. */
 export type FixScope = "production" | "all";
+
+/**
+ * The two lists a queue is read as: `queue`, the due items (`now`, `next`)
+ * in rank order, and `backlog`, the rest (`later`, `investigate`), listed
+ * apart and never mixed into the queue.
+ */
+export type FixPart = "queue" | "backlog";
 
 export interface FixTarget {
   file_path: string;
@@ -108,7 +119,8 @@ export interface FixItem {
   facts: FixFact[];
   action: { summary: string; steps: FixStep[]; steps_total: number; mechanical: boolean };
   gain: { kind: FixGainKind; value: number | null; text: string };
-  effort: { bucket: FixEffort; basis: string };
+  /** `lines` is what `bucket` was sized from; null when a plan sized it or nothing did. */
+  effort: { bucket: FixEffort; basis: string; lines?: number | null };
   risk: { level: FixLevel; dependents: number | null; files_touched: number; text: string };
   confidence: { level: FixLevel; reason: string };
   verify: {
@@ -164,7 +176,8 @@ export type FixFirstCounts = QueueCounts;
 
 export interface FixFirstQueue<Item = FixItem> {
   items: Item[];
-  /** `items[0]`, or null when nothing is eligible. */
+  /** The first due item (`now` or `next`), or null when nothing is due:
+   *  a backlog item never leads. */
   lead: Item | null;
   totals: FixFirstTotals;
   /** Eligible items per pillar they improve. */

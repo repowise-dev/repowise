@@ -3,7 +3,7 @@
 One package that registers four things: a CLI command (`repowise hello`), an
 opt-in MCP tool (`hello_greet`), an event sink (`hello-stderr`) and a report
 section (`hello`). Read [src/repowise_hello/\_\_init\_\_.py](src/repowise_hello/__init__.py)
-next to the [plugin author guide](../../../docs/reference/PLUGINS.md).
+next to the [plugin guide](../../../docs/reference/PLUGINS.md#write-your-own-plugin).
 
 ## Install and check it loaded
 

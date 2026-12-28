@@ -15,7 +15,7 @@ import {
   openSection,
 } from "./drawer-test-utils.js";
 import { ScoreBreakdown } from "../../src/health/score-breakdown.js";
-import { fileVerdict } from "../../src/health/plain-language.js";
+import { FIXED_CLAUSE, fileVerdict } from "../../src/health/plain-language.js";
 
 const five = () => [
   finding({ id: "a", biomarker_type: "nested_complexity", function_name: "one", health_impact: 0.5 }),
@@ -189,7 +189,7 @@ describe("HealthFileDrawer verdict", () => {
     // Ink, not accent: the accent is the primary action's alone (focus rings aside).
     expect(plan.className).toContain("text-[var(--color-text-secondary)]");
     expect(plan.className).not.toMatch(/(^|\s)text-\[var\(--color-accent/);
-    expect(screen.getAllByRole("button", { name: "Agent prompt" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Copy prompt" })).toHaveLength(1);
   });
 });
 
@@ -340,7 +340,24 @@ describe("HealthFileDrawer vital signs", () => {
     expect(read("Test file")).toBe("found");
     expect(read("Coverage")).toBe("12%");
     expect(read("Changes often")).toBe("yes");
-    expect(read("Bug fixes")).toBe("a few");
+    expect(read("Bug fixes")).toBe("2");
+  });
+
+  it("counts a single bug fix as one", () => {
+    render(<HealthFileDrawer open onClose={() => {}} metric={metric()} signals={signals({ prior_defect_count: 1 })} />);
+    const vitals = within(screen.getByRole("list", { name: "Vital signs" }));
+    expect(vitals.getByText("Bug fixes").nextElementSibling?.textContent).toBe("1");
+  });
+
+  it.each([
+    { is_hotspot: true, commit_count_90d: 5, says: "yes" },
+    { is_hotspot: false, commit_count_90d: 14, says: "no" },
+    // An older server sends no verdict: the commit count answers.
+    { is_hotspot: null, commit_count_90d: 14, says: "yes" },
+  ])("follows the Hotspots list on how often a file changes: $is_hotspot, $commit_count_90d", ({ says, ...s }) => {
+    render(<HealthFileDrawer open onClose={() => {}} metric={metric()} signals={signals(s)} />);
+    const vitals = within(screen.getByRole("list", { name: "Vital signs" }));
+    expect(vitals.getByText("Changes often").nextElementSibling?.textContent).toBe(says);
   });
 
   it("drops code facts for a file health does not analyse", () => {
@@ -428,13 +445,55 @@ describe("fileVerdict", () => {
     expect(v.healthy).toBe(false);
     expect(v.text).not.toMatch(/Nothing needs fixing/);
   });
+
+  const gap = { biomarker_type: "coverage_gap", function_name: null };
+  const gradient = { biomarker_type: "coverage_gradient", function_name: null };
+
+  it("names untested code once when a file has both coverage findings", () => {
+    const v = fileVerdict({ score: 6.83, top: [gradient, gap], historyOnly: false });
+    expect(v.text).toBe("Needs attention: parts of it are untested.");
+  });
+
+  it("gives the second place to another problem, not a second coverage finding", () => {
+    const dup = { biomarker_type: "dry_violation", function_name: null };
+    const v = fileVerdict({ score: 6.83, top: [gradient, gap, dup], historyOnly: false });
+    expect(v.text).toBe("Needs attention: parts of it are untested and it repeats code found elsewhere.");
+  });
+
+  it("does not add a missing test file to a coverage gradient", () => {
+    const v = fileVerdict({ score: 6.83, top: [gradient], hasTestFile: false, historyOnly: false });
+    expect(v.text).toBe("Needs attention: parts of it are untested.");
+  });
+
+  it("names Apex and COBOL findings as their own problems, not as complex functions", () => {
+    const apex = { biomarker_type: "apex_soql_injection", function_name: "query" };
+    const cobol = { biomarker_type: "cobol_unstructured_flow", function_name: "MAIN" };
+    expect(fileVerdict({ score: 6.83, top: [brain, apex], historyOnly: false }).text).toBe(
+      "Needs attention: one function is too complex and it has Apex security or test risks.",
+    );
+    expect(fileVerdict({ score: 6.83, top: [apex, cobol], historyOnly: false }).text).toBe(
+      "Needs attention: it has Apex security or test risks and it jumps out of structured flow.",
+    );
+  });
+
+  it("gives each kind of problem its own clause", () => {
+    // Two kinds with one clause would read "X and X". Kinds that mean the same
+    // thing are folded together before the clause is chosen, so none is listed here twice.
+    const byClause = new Map<string, string[]>();
+    for (const [kind, words] of Object.entries(FIXED_CLAUSE)) {
+      byClause.set(words, [...(byClause.get(words) ?? []), kind]);
+    }
+    const shared = [...byClause.values()].filter((kinds) => kinds.length > 1);
+    expect(shared).toEqual([]);
+    expect(Object.values(FIXED_CLAUSE)).not.toContain("one function is too complex");
+  });
 });
 
 describe("HealthFileDrawer honest states", () => {
   it("keeps the prompt and makes no all-clear for a low score with nothing loaded", () => {
     render(<HealthFileDrawer open onClose={() => {}} metric={metric({ score: 3.2 })} />);
     expect(screen.queryByText(/Nothing needs fixing/)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Agent prompt" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy prompt" })).toBeInTheDocument();
   });
 
   it("does not call the file clean after its last issue is resolved here", async () => {

@@ -14,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,7 +29,7 @@ from repowise.core.report.first_look.marks import MarkError, find_item, mark_ite
 from repowise.core.report.first_look.prompts import render_item_prompt, render_report_prompt
 from repowise.core.report.first_look.render import render_first_look_markdown
 from repowise.core.report.first_look.write import render_document, write_first_look
-from repowise.server.deps import get_db_session, verify_api_key
+from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
 from repowise.server.routers._repo_pricing import _provider_configured, resolve_provider
 from repowise.server.schemas.agent_prompts import AgentPromptResponse
 from repowise.server.schemas.reports import (
@@ -53,9 +53,11 @@ def _root(repo: Repository) -> Path | None:
     return root if root is not None and root.is_dir() else None
 
 
-async def _living(session: AsyncSession, repo: Repository) -> LivingReport:
+async def _living(session: AsyncSession, repo: Repository, request: Request) -> LivingReport:
     # A read never writes: with no stored report the page shows the report now, without a baseline.
-    return await build_living(session, repo.id, _root(repo))
+    return await build_living(
+        session, repo.id, _root(repo), cross_repo=cross_repo_cut_inputs(request, repo.id)
+    )
 
 
 def _statuses(living: LivingReport) -> dict[str, str]:
@@ -72,8 +74,10 @@ def _rewrite_offer(repo: Repository) -> tuple[bool, float | None]:
     return True, estimate_first_look_cost(provider_name, model).estimated_cost_usd
 
 
-async def _page(session: AsyncSession, repo: Repository, flavor: Flavor) -> FirstLookResponse:
-    living = await _living(session, repo)
+async def _page(
+    session: AsyncSession, repo: Repository, flavor: Flavor, request: Request
+) -> FirstLookResponse:
+    living = await _living(session, repo, request)
     can_rewrite, cost = _rewrite_offer(repo)
     return FirstLookResponse(
         report=living.to_json(),
@@ -89,16 +93,18 @@ async def _page(session: AsyncSession, repo: Repository, flavor: Flavor) -> Firs
 @router.get("/api/repos/{repo_id}/reports/first-look", response_model=FirstLookResponse)
 async def get_first_look(
     repo_id: str,
+    request: Request,
     flavor: Flavor = Query("generic"),
     session: AsyncSession = Depends(get_db_session),
 ) -> FirstLookResponse:
     """The report at the index now, each item's status against the first look, and the open items' prompt."""
-    return await _page(session, await _require_repo(session, repo_id), flavor)
+    return await _page(session, await _require_repo(session, repo_id), flavor, request)
 
 
 @router.get("/api/repos/{repo_id}/reports/first-look/prompt", response_model=AgentPromptResponse)
 async def get_first_look_prompt(
     repo_id: str,
+    request: Request,
     flavor: Flavor = Query("generic"),
     item: str | None = Query(None, max_length=32, description="An item id; omit for the whole report."),
     section: str | None = Query(None, max_length=32, description="A section key: its open items only."),
@@ -114,14 +120,20 @@ async def get_first_look_prompt(
             raise HTTPException(status_code=404, detail="No item with that id in the report")
         text = await render_item_prompt(session, repo_id, found, flavor=flavor, repo_name=repo.name)
         return AgentPromptResponse(flavor=flavor, text=text)
-    living = await _living(session, repo)
+    living = await _living(session, repo, request)
     report = living.report
     if section is not None:
         block = report.section(section)
         if block is None:
             raise HTTPException(status_code=404, detail="No section with that key in the report")
         report = replace(report, sections=(block,))
-    text = render_report_prompt(report, flavor=flavor, repo_name=repo.name, statuses=_statuses(living))
+    text = render_report_prompt(
+        report,
+        flavor=flavor,
+        repo_name=repo.name,
+        statuses=_statuses(living),
+        standing=section is not None,
+    )
     return AgentPromptResponse(flavor=flavor, text=text)
 
 
@@ -155,11 +167,12 @@ async def mark_first_look_item(
 @router.get("/api/repos/{repo_id}/reports/first-look/export.md", response_class=PlainTextResponse)
 async def export_first_look_markdown(
     repo_id: str,
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
 ) -> PlainTextResponse:
     """The report as a Markdown file: the document the CLI writes, statuses as text, no prompts."""
     repo = await _require_repo(session, repo_id)
-    doc = await render_document(session, repo_id, await _living(session, repo), prompts=False)
+    doc = await render_document(session, repo_id, await _living(session, repo, request), prompts=False)
     return PlainTextResponse(
         render_first_look_markdown(doc),
         media_type="text/markdown; charset=utf-8",
@@ -170,6 +183,7 @@ async def export_first_look_markdown(
 @router.post("/api/repos/{repo_id}/reports/first-look/rewrite", response_model=FirstLookResponse)
 async def rewrite_first_look(
     repo_id: str,
+    request: Request,
     flavor: Flavor = Query("generic"),
     session: AsyncSession = Depends(get_db_session),
 ) -> FirstLookResponse:
@@ -180,5 +194,11 @@ async def rewrite_first_look(
         raise HTTPException(
             status_code=409, detail=error or "No model provider is configured for this repository"
         )
-    await write_first_look(session, repo_id, _root(repo), provider=provider)
-    return await _page(session, repo, flavor)
+    await write_first_look(
+        session,
+        repo_id,
+        _root(repo),
+        provider=provider,
+        cross_repo=cross_repo_cut_inputs(request, repo_id),
+    )
+    return await _page(session, repo, flavor, request)

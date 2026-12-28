@@ -51,9 +51,14 @@ def fetch_links(
     api_url: str,
     bug_labels: Iterable[str],
     transport: Any = None,
+    deadline: float | None = None,
 ) -> Iterator[IssueLink]:
     """Every link GitLab can name for *commits*, each (commit, issue) once."""
-    client = ForgeHttp(LABEL, {"PRIVATE-TOKEN": token}, transport=transport)
+    # A bearer header takes an access token of any kind (personal, project,
+    # group) and an OAuth token; ``PRIVATE-TOKEN`` refuses the OAuth one.
+    client = ForgeHttp(
+        LABEL, {"Authorization": f"Bearer {token}"}, transport=transport, deadline=deadline
+    )
     path = "/".join((*remote.namespace, remote.repo))
     api = _Api(client, api_url.rstrip("/"), path)
     try:
@@ -162,11 +167,22 @@ class _Api:
         return issues if len(issues) < ROLLUP else []
 
     def issues(self, iids: list[int]) -> dict[int, dict[str, Any]]:
+        """Issue iid -> the issue, for *iids* the token can read.
+
+        The project was just read, so a 404 on its issues means the token
+        cannot see them (a 403 is refused on the way in): refused, not empty.
+        """
         out: dict[int, dict[str, Any]] = {}
         for start in range(0, len(iids), PER_PAGE):
             chunk = iids[start : start + PER_PAGE]
             params = [("iids[]", str(n)) for n in chunk] + [("per_page", str(PER_PAGE))]
-            for issue in self._get(f"{self.project}/issues", params) or ():
+            found = self._get(f"{self.project}/issues", params)
+            if found is None:
+                raise SourceRefused(
+                    f"GitLab hid the issues of {self.path} (404): the token needs read "
+                    "access to its issues."
+                )
+            for issue in found:
                 if isinstance(issue, dict) and issue.get("iid") in chunk:
                     out[int(issue["iid"])] = issue
         return out
@@ -175,8 +191,9 @@ class _Api:
 def _each(fn: Callable[[Any], Any], items: list[Any]) -> list[Any]:
     """``fn`` over *items* on a few threads, in order; the first failure stops the rest.
 
-    Tasks check a shared flag before sending, so a rate limit or a refused
-    token stops the queue at once instead of after every earlier task.
+    Tasks check a shared flag before sending, so a rate limit, a refused
+    token or the request's deadline (raised by the first task to send after
+    it) stops the queue at once instead of after every earlier task.
     """
     if not items:
         return []

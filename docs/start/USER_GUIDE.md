@@ -42,7 +42,7 @@ hotspots join git, graph and test reach. The map of how they feed each other:
 and VS Code. The other seven hosts (Codex CLI, Cursor, OpenCode, Hermes,
 GitHub Copilot CLI, Kiro, Windsurf) need `repowise agents add
 --target=<id>`; Codex also takes `--codex` on `init`. The per-host table is in
-[Quickstart](QUICKSTART.md#4-connect-your-agent), with depth per host in
+[Quickstart](QUICKSTART.md#3-connect-your-agent), with depth per host in
 [Agent integrations](../agent/INTEGRATIONS.md).
 
 **Ten tools, task-shaped.** Your agent gets architecture summaries, per-file
@@ -80,8 +80,8 @@ both reading the same index. Every view and what it answers:
 
 ## Keeping it fresh
 
-`init` installs a post-commit hook that runs `repowise update` after every
-commit. `repowise watch` updates while you edit; webhooks and polling cover
+`init` installs git hooks that run `repowise update` after every commit, pull
+and rebase. `repowise watch` updates while you edit; webhooks and polling cover
 servers: [Auto-Sync](../scale/AUTO_SYNC.md). A new `git worktree` seeds its
 index from the main checkout: [Worktrees](../scale/WORKTREES.md).
 
@@ -103,7 +103,7 @@ your-repo/
 │   ├── config.yaml       # provider, model, embedder, excludes
 │   ├── .env              # saved API keys (gitignored)
 │   └── ...               # search indexes and caches
-├── .mcp.json             # MCP server entry for Claude Code and other clients
+├── .mcp.json             # MCP server entry for clients that read a project file
 ├── .claude/CLAUDE.md     # generated Claude Code context
 ├── .vscode/mcp.json      # VS Code MCP entry
 ├── AGENTS.md             # generated agent context, with --codex or --agents
@@ -116,8 +116,9 @@ a git post-commit hook that runs `repowise update`. `--no-editor-setup` (or
 `REPOWISE_SKIP_EDITOR_SETUP=1`) skips all of that and writes only `.repowise/`;
 `--no-hook` skips only the post-commit hook.
 
-`.repowise/` is safe to delete and rebuild, and safe to gitignore. A team that
-wants everyone on the same index without each person generating it can commit it.
+The index in `.repowise/` can be deleted and rebuilt at any time. Keep the files you
+wrote there yourself: `config.yaml`, `decisions.yaml`, `components.yaml` and
+`policies.yaml`. Commit `decisions.yaml` so the whole team shares it.
 
 ## Common workflows
 
@@ -125,7 +126,7 @@ wants everyone on the same index without each person generating it can commit it
 |---|---|---|
 | Before you open a pull request | `repowise risk main..HEAD`, `repowise impacted-tests main..HEAD`, `repowise health --trend` | [Change risk](../layers/CHANGE_RISK.md) |
 | Reviewing someone else's pull request | `repowise risk origin/main..their-branch`, `repowise health --file <path>` | [CI](CI.md) for the same checks on every pull request |
-| Onboarding someone new | `repowise init --provider anthropic`, then `repowise serve` | [Modes, costs and providers](MODES.md) |
+| Onboarding someone new | `repowise init`, then `repowise serve` | [Modes, costs and providers](MODES.md) |
 | Changing provider or model | `repowise init --provider <name> --model <id> --force` to regenerate, `repowise update --provider <name>` for future updates | [Config](../reference/CONFIG.md) |
 | Cutting cost on a large repo | `repowise init --dry-run` shows the estimate before anything is spent | [Troubleshooting](TROUBLESHOOTING.md#indexing) |
 

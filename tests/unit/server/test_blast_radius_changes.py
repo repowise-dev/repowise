@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.analysis.pr_blast import PRBlastRadiusAnalyzer
+from repowise.core.analysis.risk_semantics import STRUCTURAL_REACH_MODERATE_DEPENDENTS
 from repowise.core.persistence.models import (
     GitCommit,
     GitCommitFile,
@@ -81,6 +83,7 @@ async def test_lists_work_in_progress_branches_and_commits(client, session, tmp_
     assert resp.status_code == 200
     body = resp.json()
     assert body["working_tree_supported"] is True
+    assert body["health_check_supported"] is True
     kinds = [(c["kind"], c["label"]) for c in body["changes"]]
     assert kinds == [
         ("working_tree", "Uncommitted changes"),
@@ -202,6 +205,49 @@ async def test_counts_tests_apart_and_names_the_changed_files_owner(client, sess
     assert body["changed_owners"] == [{"email": "bo@example.com", "name": "Bo Chen", "files": 1}]
 
 
+async def test_signals_flag_a_test_by_its_code_origin(session, client, tmp_path):
+    repo = await create_test_repo(client, tmp_path)
+    rid = repo["id"]
+    session.add(
+        HealthFileMetric(
+            repository_id=rid, file_path="src/checks/verify.py", score=8.0, code_origin="test"
+        )
+    )
+    await session.commit()
+    paths = ["spec/models/user_spec.rb", "src/checks/verify.py", "src/spec/models.py"]
+
+    result = await PRBlastRadiusAnalyzer(session, rid).analyze_files(paths, with_graph=True)
+
+    signals = {s["path"]: s["is_test"] for s in result["affected_signals"]}
+    assert signals == {
+        "spec/models/user_spec.rb": True,
+        "src/checks/verify.py": True,
+        "src/spec/models.py": False,
+    }
+
+
+async def test_dependents_flagged_as_tests_do_not_raise_the_band(session, client, tmp_path, monkeypatch):
+    repo = await create_test_repo(client, tmp_path)
+    rid = repo["id"]
+    paths = [f"src/checks/c{i}.py" for i in range(STRUCTURAL_REACH_MODERATE_DEPENDENTS + 1)]
+    analyzer = PRBlastRadiusAnalyzer(session, rid)
+
+    async def reached(*_args, **_kwargs):
+        return [{"path": p, "depth": 1, "via": "src/core.py"} for p in paths]
+
+    monkeypatch.setattr(analyzer, "_transitive_affected", reached)
+    monkeypatch.setattr(analyzer, "_compute_overall_risk", lambda *_: 0.0)
+    before = await analyzer.analyze_files(["src/core.py"], with_graph=True)
+    session.add_all(
+        HealthFileMetric(repository_id=rid, file_path=p, score=8.0, code_origin="test") for p in paths
+    )
+    await session.commit()
+    after = await analyzer.analyze_files(["src/core.py"], with_graph=True)
+
+    assert before["structural_impact_band"] == "moderate"
+    assert after["structural_impact_band"] == "localized"
+
+
 async def test_plain_analysis_keeps_its_shape(session, client, tmp_path):
     """The MCP risk tool reuses analyze_files; the drawing data stays opt-in."""
     repo = await create_test_repo(client, tmp_path)
@@ -215,6 +261,7 @@ async def test_plain_analysis_keeps_its_shape(session, client, tmp_path):
 
 async def test_commit_resolves_from_the_index_without_a_checkout(client, session, tmp_path):
     repo = await create_test_repo(client, tmp_path)
+    shutil.rmtree(tmp_path / "test-repo")
     rid = repo["id"]
     sha = "b" * 40
     session.add(GitCommit(repository_id=rid, sha=sha, subject="feat: y", files_changed=1))
@@ -227,6 +274,56 @@ async def test_commit_resolves_from_the_index_without_a_checkout(client, session
 
     assert resp.status_code == 200
     assert resp.json()["changed_files"] == ["src/y.py"]
+
+    # The listing offers the indexed commits and no health check.
+    body = (await client.get(f"/api/repos/{rid}/blast-radius/changes")).json()
+    assert (body["working_tree_supported"], body["health_check_supported"]) == (False, False)
+    assert [c["id"] for c in body["changes"]] == [f"commit:{sha}"]
+
+
+async def test_a_folder_without_git_lists_commits_only_and_has_no_health_check(client, tmp_path):
+    """A folder that is not a git repo is not a checkout, even though it exists."""
+    repo = await create_test_repo(client, tmp_path)
+    shutil.rmtree(tmp_path / "test-repo" / ".git")
+    rid = repo["id"]
+
+    body = (await client.get(f"/api/repos/{rid}/blast-radius/changes")).json()
+    assert (body["working_tree_supported"], body["health_check_supported"]) == (False, False)
+
+    resp = await client.post(
+        f"/api/repos/{rid}/blast-radius/health-check", json={"change_id": "working-tree"}
+    )
+    assert resp.status_code == 404
+    assert resp.json()["detail"] == "This server has no checkout to read the change from."
+
+
+async def test_a_failed_git_call_is_asked_again_on_the_next_request(client, tmp_path, monkeypatch):
+    """A git call that fails (a timeout, say) is not kept as "not a checkout":
+    the next request asks again and sees the checkout, which is then kept."""
+    from repowise.core import git_refs
+
+    _git_repo(tmp_path)
+    repo = await create_test_repo(client, tmp_path)
+    checkout = str(tmp_path / "test-repo")
+    real = git_refs.toplevel
+    asked: list[str] = []
+
+    def flaky(path):
+        asked.append(path)
+        # The first call fails the way git_refs reports a failure: an empty answer.
+        return "" if len(asked) == 1 else real(path)
+
+    monkeypatch.setattr(git_refs, "toplevel", flaky)
+    url = f"/api/repos/{repo['id']}/blast-radius/changes"
+
+    first = (await client.get(url)).json()
+    assert first["working_tree_supported"] is False
+
+    second = (await client.get(url)).json()
+    assert second["working_tree_supported"] is True
+
+    await client.get(url)
+    assert asked.count(checkout) == 2  # the yes is kept; the failure was not
 
 
 async def test_rejects_a_change_it_did_not_list(client, tmp_path):
@@ -257,6 +354,60 @@ async def test_paths_are_relative_to_a_checkout_below_the_git_root(client, tmp_p
 
     assert resp.status_code == 200
     assert resp.json()["changed_files"] == ["a.py"]
+
+
+async def _working_tree(client, repo_id: str) -> tuple[dict, dict]:
+    """``(the candidate listing, the working tree's change reply)``."""
+    base = f"/api/repos/{repo_id}/blast-radius"
+    listing = (await client.get(f"{base}/changes", params={"warm": False})).json()
+    reply = await client.post(f"{base}/change", json={"change_id": "working-tree"})
+    assert reply.status_code == 200, reply.text
+    return listing, reply.json()
+
+
+async def test_repowise_own_files_are_not_uncommitted_work(client, tmp_path):
+    """``init`` leaves its config and its agent entries in the tree; neither is the reader's change."""
+    repo_dir = _git_repo(tmp_path)
+    _git(repo_dir, "checkout", "-q", "--", "app.py")
+    (repo_dir / ".repowise").mkdir()
+    (repo_dir / ".repowise" / "config.yaml").write_text("provider: mock\n", encoding="utf-8")
+    entry = '{"mcpServers": {"repowise": {"command": "repowise", "args": ["mcp"]}}}\n'
+    (repo_dir / ".mcp.json").write_text(entry, encoding="utf-8")
+    repo = await create_test_repo(client, tmp_path)
+
+    listing, tree = await _working_tree(client, repo["id"])
+    assert [c["kind"] for c in listing["changes"]] == ["branch"]
+    assert listing["default_id"] == "branch:feat/x"
+    # A saved link to the uncommitted changes shows none, not the last commit's score.
+    assert (tree["changed_files"], tree["review"]) == ([], None)
+    assert tree["review_unavailable"]
+
+    # The user's own work beside them is listed alone, and scored.
+    (repo_dir / "app.py").write_text("import core\nprint(core.x)\n", encoding="utf-8")
+    listing, tree = await _working_tree(client, repo["id"])
+    assert (listing["default_id"], listing["changes"][0]["files_changed"]) == ("working-tree", 1)
+    assert tree["changed_files"] == ["app.py"]
+    assert tree["review"] is not None, tree["review_unavailable"]
+
+    # So is their own entry in a file repowise writes to as well.
+    (repo_dir / ".mcp.json").write_text(
+        entry.replace('"repowise": {', '"mine": {"command": "x"}, "repowise": {'), encoding="utf-8"
+    )
+    _, tree = await _working_tree(client, repo["id"])
+    assert tree["changed_files"] == [".mcp.json", "app.py"]
+
+
+async def test_files_the_score_skips_do_not_show_the_last_commits_score(client, tmp_path):
+    repo_dir = _git_repo(tmp_path)
+    _git(repo_dir, "checkout", "-q", "--", "app.py")
+    (repo_dir / "notes.txt").write_text("todo\n", encoding="utf-8")
+    repo = await create_test_repo(client, tmp_path)
+
+    _, tree = await _working_tree(client, repo["id"])
+
+    assert tree["changed_files"] == ["notes.txt"]
+    assert tree["review"] is None
+    assert tree["review_unavailable"] == "No uncommitted change the score reads."
 
 
 async def test_branch_file_count_matches_what_the_analysis_reads(client, tmp_path):
@@ -377,6 +528,19 @@ async def test_listing_warms_the_default_change_and_repeats_reuse_it(client, tmp
     # Another depth is another analysis.
     await client.post(url, json={**body, "max_depth": 1})
     assert runs == 2
+
+
+async def test_a_page_opening_its_own_change_lists_without_warming_the_default(client, tmp_path):
+    """A shared link asks for its change at once; a warm-up would hold its test selection back."""
+    from repowise.server.routers import blast_radius as route
+
+    _git_repo(tmp_path)
+    repo = await create_test_repo(client, tmp_path)
+    resp = await client.get(f"/api/repos/{repo['id']}/blast-radius/changes?warm=false")
+
+    assert resp.status_code == 200
+    assert resp.json()["default_id"]
+    assert _warming_here(route) == []
 
 
 async def _fan_in(session, rid: str, importers: list[str]) -> None:
@@ -574,3 +738,85 @@ def test_a_stale_branch_listing_is_served_while_one_read_replaces_it(tmp_path, m
     assert cc._cached_branches(repo, "main", "main", 12) == first
     cc._REFRESHING.get(repo, running).join(10)
     cc.clear_branch_cache()
+
+
+async def test_a_page_reads_the_blast_radius_and_the_review_apart(client, tmp_path, monkeypatch):
+    """The blast radius answers without the review; the review's own request gives
+    the block a first page carries, and both share one kept review."""
+    from repowise.server.routers import blast_radius as route
+
+    _git_repo(tmp_path)
+    repo = await create_test_repo(client, tmp_path)
+    reviews: list[str] = []
+    real = route._review
+
+    async def counted(factory, repo_id, checkout, change_id):
+        reviews.append(change_id)
+        return await real(factory, repo_id, checkout, change_id)
+
+    monkeypatch.setattr(route, "_review", counted)
+    url = f"/api/repos/{repo['id']}/blast-radius/change"
+    branch = {"change_id": "branch:feat/x"}
+
+    alone = (await client.post(url, json={**branch, "review": False})).json()
+    assert alone["changed_files"] == ["core.py"]
+    assert alone["review"] is None and alone["review_unavailable"] is None
+    assert reviews == []
+
+    own = await client.post(f"{url}/review", json=branch)
+    assert own.status_code == 200, own.text
+    together = (await client.post(url, json=branch)).json()
+    assert own.json() == {
+        "change_id": "branch:feat/x",
+        "review": together["review"],
+        "review_unavailable": together["review_unavailable"],
+    }
+    assert together["review"] is not None
+    assert reviews == ["branch:feat/x"]
+
+    assert (await client.post(f"{url}/review", json={"change_id": "branch:nope"})).status_code == 404
+
+
+async def test_a_test_the_branch_deletes_is_not_one_to_run(client, session, tmp_path):
+    checkout = _git_repo(tmp_path)
+    _git(checkout, "checkout", "-q", "--", ".")
+    (checkout / "tests").mkdir()
+    for name in ("test_core.py", "test_old.py"):
+        (checkout / "tests" / name).write_text("import core\n", encoding="utf-8")
+    _git(checkout, "add", ".")
+    _git(checkout, "commit", "-q", "-m", "test: core")
+    _git(checkout, "checkout", "-q", "-b", "feat/drop")
+    _git(checkout, "rm", "-q", "tests/test_old.py")
+    (checkout / "core.py").write_text("x = 3\n", encoding="utf-8")
+    _git(checkout, "commit", "-q", "-am", "feat: drop a test")
+    _git(checkout, "checkout", "-q", "main")
+    repo = await create_test_repo(client, tmp_path)
+    rid = repo["id"]
+    for path in ("core.py", "tests/test_core.py", "tests/test_old.py"):
+        is_test = path.startswith("tests/")
+        session.add(
+            GraphNode(id=path, repository_id=rid, node_id=path, node_type="file", is_test=is_test)
+        )
+        if is_test:
+            session.add(
+                GraphEdge(
+                    id=f"e-{path}",
+                    repository_id=rid,
+                    source_node_id=path,
+                    target_node_id="core.py",
+                    edge_type="imports",
+                )
+            )
+    await session.commit()
+
+    body = (
+        await client.post(
+            f"/api/repos/{rid}/blast-radius/change", json={"change_id": "branch:feat/drop"}
+        )
+    ).json()
+
+    impact = body["test_impact"]
+    assert [r["test_file"] for r in impact["recommendations"]] == ["tests/test_core.py"]
+    assert impact["recommendations_total"] == 1
+    assert "test_old" not in " ".join(body["test_commands"])
+    assert "test_core" in " ".join(body["test_commands"])

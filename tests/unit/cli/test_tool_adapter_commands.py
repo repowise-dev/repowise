@@ -33,6 +33,7 @@ from repowise.cli.commands.symbol_cmd import project as project_symbol
 from repowise.cli.commands.symbol_cmd import symbol_command
 from repowise.cli.commands.why_cmd import project as project_why
 from repowise.cli.commands.why_cmd import why_command
+from tests.unit._cli_runner import split_runner
 
 # --------------------------------------------------------------------------
 # Payloads shaped like the real tools' responses, trimmed in breadth but not
@@ -267,7 +268,7 @@ def _spy_run(payload: dict, calls: list):
 
 def _invoke(monkeypatch, command, args, repo, payload, calls=None, expect_exit=0):
     monkeypatch.setattr(_ta, "run", _spy_run(payload, calls if calls is not None else []))
-    result = CliRunner(mix_stderr=False).invoke(
+    result = split_runner().invoke(
         command, [*args, "--path", str(repo), "--no-workspace"]
     )
     assert result.exit_code == expect_exit, result.output + (result.stderr or "")
@@ -318,6 +319,20 @@ def test_ask_projection_names_the_blocks_it_dropped():
     }
     assert out["grounding"] == "extracted"
     assert out["omission_marker"] == "[repowise#ask1]"
+
+
+def test_ask_shows_the_tests_the_question_asked_for(monkeypatch, repo):
+    said = "Tests known to call run (1): test_run (tests/test_a.py:3)."
+    payload = {**ANSWER_PAYLOAD, "covering_tests": said}
+    assert project_ask(payload, "q?")["covering_tests"] == said
+    assert said in _invoke(monkeypatch, ask_command, ["q?"], repo, payload).stdout
+
+
+def test_ask_names_the_key_it_did_not_use(monkeypatch, repo):
+    said = "Found OPENAI_API_KEY. Not used, because no model was chosen."
+    payload = {**ANSWER_PAYLOAD, "unused_key": said}
+    assert project_ask(payload, "q?")["unused_key"] == said
+    assert said in _invoke(monkeypatch, ask_command, ["q?"], repo, payload).stdout
 
 
 def test_ask_projection_is_a_fraction_of_the_payload():
@@ -797,11 +812,12 @@ def test_the_command_builds_the_coroutine_of_the_tool_it_names(
 def test_an_unindexed_repo_is_refused_before_any_tool_runs(monkeypatch, tmp_path):
     calls: list = []
     monkeypatch.setattr(_ta, "run", _spy_run({}, calls))
-    result = CliRunner(mix_stderr=False).invoke(
+    (tmp_path / ".git").mkdir()  # a checkout with no index
+    result = split_runner().invoke(
         ask_command, ["q?", "--path", str(tmp_path), "--no-workspace"]
     )
     assert result.exit_code != 0
-    assert "not indexed" in (result.stderr or result.output)
+    assert "has no repowise index" in (result.stderr or result.output)
     assert calls == []
 
 
@@ -829,7 +845,7 @@ def test_logs_are_silenced_at_every_format_not_only_the_machine_ones(
     monkeypatch.setattr(
         "repowise.cli.tool_bridge.call_tool", lambda p, f, t, **_kw: {"_meta": {}}
     )
-    result = CliRunner(mix_stderr=False).invoke(
+    result = split_runner().invoke(
         ask_command, ["q?", *args, "--path", str(repo), "--no-workspace"]
     )
     assert result.exit_code == 0, result.output
@@ -1184,7 +1200,7 @@ def _workspace_roots(monkeypatch, args):
         return {"answer": "x", "_meta": {}}
 
     monkeypatch.setattr(_ta, "run", _run)
-    result = CliRunner(mix_stderr=False).invoke(ask_command, ["q?", *args])
+    result = split_runner().invoke(ask_command, ["q?", *args])
     assert result.exit_code == 0, result.output + (result.stderr or "")
     return seen
 
@@ -1261,7 +1277,7 @@ def test_why_on_an_ungoverned_path_falls_back_to_its_history_and_rationale(monke
     }
     calls: list = []
     monkeypatch.setattr(_ta, "run", _sequence_run([WHY_POINTER_ONLY_PAYLOAD, history], calls))
-    result = CliRunner(mix_stderr=False).invoke(
+    result = split_runner().invoke(
         why_command, ["a.py", "--path", str(repo), "--no-workspace"]
     )
     assert result.exit_code == 0, result.output
@@ -1284,8 +1300,43 @@ def test_why_on_an_ungoverned_path_falls_back_to_its_history_and_rationale(monke
 def test_why_asks_for_history_once_when_the_answer_holds_records(monkeypatch, repo, args, first):
     calls: list = []
     monkeypatch.setattr(_ta, "run", _sequence_run([first], calls))
-    result = CliRunner(mix_stderr=False).invoke(
+    result = split_runner().invoke(
         why_command, [*args, "--path", str(repo), "--no-workspace"]
     )
     assert result.exit_code == 0, result.output
     assert len(calls) == 1
+
+
+MEASURED_PAYLOAD = {
+    **ANSWER_PAYLOAD,
+    "answer": "Measured by stored runtime evidence: `a.py::slow` 61% of `serve` (rows in `measured`).",
+    "measured": {
+        "rows": [{"symbol_id": "a.py::slow", "share": 0.612, "verdict": "investigate: 100% in Cache.get"}],
+        "runs": [{"workload": "serve", "age_days": 0, "verify": "repowise perf measure --save before -- app"}],
+        "more": 'get_health(include=["performance"])',
+    },
+}
+
+
+def test_a_speed_answer_shows_the_measured_rows_it_names(monkeypatch, repo):
+    """The answer says "rows in `measured`": both outputs carry them, with the run's verify line."""
+    parsed = json.loads(_invoke(monkeypatch, ask_command, ["why slow?", "--format", "json"], repo,
+                                MEASURED_PAYLOAD).stdout)
+    assert parsed["measured"] == MEASURED_PAYLOAD["measured"]
+    table = _invoke(monkeypatch, ask_command, ["why slow?"], repo, MEASURED_PAYLOAD).stdout
+    assert "a.py::slow" in table and "61%" in table
+    assert "investigate: 100% in Cache.get" in table
+    assert "verify: repowise perf measure --save before -- app" in table
+    # An older run says its age and which measured functions changed since.
+    stale = {**MEASURED_PAYLOAD, "measured": {**MEASURED_PAYLOAD["measured"], "runs": [
+        {"workload": "serve", "age_days": 9, "changed_since": [{"symbol_id": "a.py::slow"}]}]}}
+    table = _invoke(monkeypatch, ask_command, ["why slow?"], repo, stale).stdout
+    assert "(9 days old)" in table and "1 measured function(s) changed since this run" in table
+    newer = {**MEASURED_PAYLOAD, "measured": {**MEASURED_PAYLOAD["measured"], "runs": [
+        {"workload": "serve", "newer_run": {"commit": "abc", "measured_on": "2026-12-06",
+                                            "reason": "not_ranked", "note": "most time outside repo code"}}]}}
+    table = _invoke(monkeypatch, ask_command, ["why slow?"], repo, newer).stdout
+    assert "a newer run (2026-12-06) ranks nothing: most time outside repo code" in table
+    # A block with nothing ranked still says why.
+    empty = {**ANSWER_PAYLOAD, "measured": {"status": "not_ranked", "note": "too few samples"}}
+    assert "too few samples" in _invoke(monkeypatch, ask_command, ["why slow?"], repo, empty).stdout

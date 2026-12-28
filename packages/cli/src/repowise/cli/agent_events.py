@@ -21,7 +21,11 @@ and ``event``:
   a client that loads every schema up front) and ``connect`` (installed
   agents not wired: ``id``, ``name``, ``command``) and ``report`` (the repo
   report init wrote: ``open_items``, ``summary_command`` to relay what it found
-  to the person, ``json_command`` for its items; null when none was written).
+  to the person, ``json_command`` for its items; null when none was written)
+  and ``steps``, the whole hand-off in order: ``{"do": "restart", "hosts"}``
+  when a restart is required, ``{"do": "run", "command", "background"}`` for
+  each command in ``next`` that returns, ``{"do": "ask", "prompt"}`` for the
+  first question, then the long-running commands.
 
 While the stream is open, human text goes to stderr, so stdout is only these lines.
 """
@@ -70,6 +74,7 @@ def summary_fields(
     long_running: list[str] | None = None,
     first_prompt: str | None = None,
     report: dict[str, Any] | None = None,
+    onboarding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Every summary key, always present, so a consumer never probes for one."""
     fields: dict[str, Any] = {
@@ -94,7 +99,26 @@ def summary_fields(
         "connect": list(connect or []),
         # The repo report init wrote: open items and the commands that read it.
         "report": report,
+        # The step the finish panel leads with, shaped as ``next --format json``'s
+        # ``onboarding``; null when the run ended before the panel.
+        "onboarding": onboarding,
     }
+    # The hand-off in the order to do it: ``next`` alone skips the restart
+    # and the first question, which are not commands. A command that returns
+    # (``repowise agents add`` when nothing is wired) comes before the
+    # question; a long-running one comes last.
+    runs = [
+        {"do": "run", "command": c, "background": c in fields["long_running"]}
+        for c in fields["next"]
+    ]
+    steps: list[dict[str, Any]] = []
+    if restart_required:
+        steps.append({"do": "restart", "hosts": [h["name"] for h in fields["restart_hosts"]]})
+    steps += [r for r in runs if not r["background"]]
+    if first_prompt:
+        steps.append({"do": "ask", "prompt": first_prompt})
+    steps += [r for r in runs if r["background"]]
+    fields["steps"] = steps
     if error is not None:
         fields["error"] = error
     return fields

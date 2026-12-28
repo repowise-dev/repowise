@@ -11,7 +11,7 @@ import json
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import func, or_, select
@@ -23,13 +23,16 @@ from repowise.core.analysis.held_origins import counts_as_hotspot
 from repowise.core.attribution import attribution_enabled, file_share
 from repowise.core.generation.layers import is_fallback_layer
 from repowise.core.generation.page_selection import is_stale_status
+from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.crud import (
     accepted_predicate,
     decision_currencies,
     decision_priority_order,
     get_kg_layers,
     get_kg_tour_steps,
+    get_page,
 )
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.crud.issue_links import fix_issue_quotes
 from repowise.core.persistence.crud.tombstoned_pages import announces_deletion
 from repowise.core.persistence.decision_graph import get_governing_decisions
@@ -41,6 +44,7 @@ from repowise.core.persistence.models import (
     HealthFileMetric,
     Page,
 )
+from repowise.core.utc import as_utc
 from repowise.server.mcp_server._budget import cap_collection
 from repowise.server.mcp_server._changes import (
     file_changes,
@@ -55,12 +59,16 @@ from repowise.server.mcp_server._edit_sites import edit_set_block
 from repowise.server.mcp_server._helpers import (
     _decision_body,
     filter_edge_rows,
+    is_excluded,
     no_source_field,
     serves_no_source,
 )
 from repowise.server.mcp_server._meta import served_root, uncommitted_targets
 from repowise.server.mcp_server._references import path_identity
-from repowise.server.mcp_server._symbol_lookup import symbol_id_variants
+from repowise.server.mcp_server._symbol_lookup import (
+    declared_bodies,
+    symbol_id_variants,
+)
 from repowise.server.mcp_server.tool_context.enrichment import (
     _DOC_DRIFT_PATH,
     _resolve_call_graph,
@@ -124,6 +132,13 @@ class CardState:
     @property
     def page(self) -> Page | None:
         return self.resolved.page
+
+    async def definition_of(self, sym: Any) -> str | None:
+        """The body of the function that *sym* declares in a C or C++ header."""
+        body = (await declared_bodies(self.session, self.repo_id, [sym])).get(sym.symbol_id)
+        if body is None or is_excluded(file_of_symbol(body), self.query.exclude_spec):
+            return None
+        return body
 
     def wants(self, name: str) -> bool:
         """An opt-in block the caller named."""
@@ -216,12 +231,8 @@ async def _parent_page_section(card: CardState) -> None:
     page = card.page
     if page is None or not page.parent_page_id:
         return
-    parent = await card.session.get(Page, page.parent_page_id)
-    if (
-        parent is not None
-        and parent.repository_id == card.repo_id
-        and getattr(parent, "freshness_status", "") != "tombstone"
-    ):
+    parent = await get_page(card.session, card.repo_id, page.parent_page_id)
+    if parent is not None and getattr(parent, "freshness_status", "") != "tombstone":
         # Skip a tombstoned parent, for the reason _tombstone_section redirects.
         card.data["parent_page"] = {
             "title": parent.title,
@@ -305,7 +316,7 @@ _PATH_BATCH = 500
 
 async def _shown_hotspots(card: CardState, flagged: list[str]) -> int:
     """How many of the *flagged* hotspot paths the hotspot list shows: those
-    whose stored origin is not held (a file with no health row counts)."""
+    whose stored origin is not held (a file with no health row reads its path)."""
     h = HealthFileMetric
     origins: dict[str, tuple[Any, Any]] = {}
     for start in range(0, len(flagged), _PATH_BATCH):
@@ -316,7 +327,15 @@ async def _shown_hotspots(card: CardState, flagged: list[str]) -> int:
             )
         )
         origins.update((path, (origin, is_test)) for path, origin, is_test in res.all())
-    return sum(1 for p in flagged if counts_as_hotspot(True, *origins.get(p, (None, None))))
+    return sum(
+        1
+        for p in flagged
+        if counts_as_hotspot(
+            True,
+            *origins.get(p, (None, None)),
+            unscored_path=None if p in origins else p,
+        )
+    )
 
 
 def _decisions_off(card: CardState) -> bool:
@@ -398,7 +417,7 @@ async def _ownership_section(card: CardState) -> None:
 
 
 def _commit_leaders(
-    top_authors_json: str | None, recent_owner: str | None, contributors: int = 0
+    top_authors_json: str | list | None, recent_owner: str | None, contributors: int = 0
 ) -> dict[str, str]:
     """Who made the most commits to a file, all time and in the last 90 days.
 
@@ -409,13 +428,14 @@ def _commit_leaders(
     newest indexed commit. Bots never reach ``top_authors_json``. Each file
     keeps its top 50 authors, so a longer tail marks its total with ``+``.
     Empty when the stored authors carry no commit counts; only the all-time
-    line when they carry no 90-day counts.
+    line when they carry no 90-day counts. *top_authors_json* is the stored
+    JSON text, or the list it decodes to when a store hands rows back parsed.
     """
-    try:
-        authors = json.loads(top_authors_json or "[]")
-    except (TypeError, ValueError):
-        return {}
-    rows = [a for a in authors if isinstance(a, dict) and isinstance(a.get("commit_count"), int)]
+    rows = [
+        a
+        for a in _stored_authors(top_authors_json)
+        if isinstance(a, dict) and isinstance(a.get("commit_count"), int)
+    ]
     if not rows:
         return {}
     more = "+" if contributors > len(rows) else ""
@@ -426,6 +446,17 @@ def _commit_leaders(
     if recent:
         leaders["last_90d"] = recent
     return leaders
+
+
+def _stored_authors(value: str | list | None) -> list:
+    """``top_authors_json`` as a list: decoded text, or the list as given; ``[]`` if neither."""
+    if isinstance(value, list):
+        return value
+    try:
+        authors = json.loads(value or "[]")
+    except (TypeError, ValueError):
+        return []
+    return authors if isinstance(authors, list) else []
 
 
 def _recent_leader(rows: list[dict], recent_owner: str | None, more: str) -> str | None:
@@ -545,7 +576,7 @@ async def _directory_last_change(card: CardState) -> dict[str, Any]:
     dated = [r for r in await card.dir_rows() if r.last_commit_at]
     if not dated:
         return await _change_of(card, None)
-    newest = max(dated, key=lambda r: (_as_utc(r.last_commit_at), r.file_path))
+    newest = max(dated, key=lambda r: (as_utc(r.last_commit_at), r.file_path))
     return {**await _change_of(card, newest), "path": newest.file_path}
 
 
@@ -562,7 +593,7 @@ async def _change_of(card: CardState, row: Any) -> dict[str, Any]:
     """
     if row is None or row.last_commit_at is None:
         return {"date": None, "days_ago": None}
-    moment, written = row.last_commit_at, _as_utc(row.last_commit_at)
+    moment, written = row.last_commit_at, as_utc(row.last_commit_at)
     landing = await file_landing(card.session, card.repo_id, row.file_path, moment)
     if landing is not None:
         merged, written = landing
@@ -664,6 +695,7 @@ async def _decisions_section(card: CardState) -> None:
         .where(
             DecisionRecord.repository_id == card.repo_id,
             or_(DecisionRecord.status.notin_(sorted(RETIRED_STATUSES)), accepted_predicate()),
+            await servable_rows(card.session),
         )
         .order_by(*decision_priority_order())
     )
@@ -758,7 +790,7 @@ async def _freshness_section(card: CardState) -> None:
     file_path = card.resolved.file_path
     page = card.page
     if not page and card.resolved.target_type == "symbol" and file_path:
-        page = await card.session.get(Page, f"file_page:{file_path}")
+        page = await get_page(card.session, card.repo_id, f"file_page:{file_path}")
     freshness = _page_freshness(page)
     if file_path and uncommitted_targets(
         served_root(card.query.repository, card.query.repo_root), [file_path]
@@ -827,10 +859,13 @@ async def _call_graph_section(card: CardState) -> None:
     if not (want_callers or want_callees):
         return
     query = card.query
+    matches = card.resolved.sym_matches
+    # The graph keeps the calls of a declared function on its body.
+    body = await card.definition_of(matches[0]) if matches else None
     await _resolve_call_graph(
         card.session,
         query.repository,
-        card.resolved.symbol_node_id or card.target,
+        body or card.resolved.symbol_node_id or card.target,
         card.resolved.target_type,
         card.data,
         want_callers=want_callers,
@@ -872,6 +907,7 @@ async def _references_section(card: CardState) -> None:
             card.query.collector,
             prose=prose,
             exclude_spec=card.query.exclude_spec,
+            rename_to=card.query.rename_to,
         )
     elif ref_node is not None and serves_no_source():
         card.data["references"] = no_source_field()
@@ -963,8 +999,5 @@ async def _days_since_last_change(
             )
         ).scalar()
     reference = reference or last_commit_at
-    return max(0, (_as_utc(reference) - _as_utc(last_commit_at)).days)
+    return max(0, (as_utc(reference) - as_utc(last_commit_at)).days)
 
-
-def _as_utc(moment: datetime) -> datetime:
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)

@@ -15,13 +15,12 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from typing import TYPE_CHECKING
 
+from ....ingestion.models import JSX_GRAMMARS
 from .nloc import _source_lines
 
 if TYPE_CHECKING:
     from tree_sitter import Node
 
-#: Grammars that parse JSX; a ``.ts`` file reads with ``typescript`` and has none.
-_JSX_GRAMMARS = frozenset({"tsx", "javascript"})
 #: The ``{...}`` slot inside markup; what it holds is code again unless it is data.
 _EXPRESSION_SLOT = "jsx_expression"
 #: Nodes a plain data value is built from: literals, references, objects, arrays.
@@ -911,7 +910,7 @@ def markup_rows(
         | _arm_rows(arms, source)
         | _builder_rows(chains, source)
     )
-    if grammar_tag in _JSX_GRAMMARS and (b"/>" in source or b"</" in source):
+    if grammar_tag in JSX_GRAMMARS and (b"/>" in source or b"</" in source):
         markup, code = _token_rows(root)
         rows |= markup - code
     lines = _source_lines(source)

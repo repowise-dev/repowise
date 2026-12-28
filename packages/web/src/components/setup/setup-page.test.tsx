@@ -39,6 +39,9 @@ vi.mock("@/components/model-upgrade/model-upgrade", () => ({
 import { SetupPage } from "./setup-page";
 import { hostedCardVisible } from "./hosted-setup-card";
 
+const showCommand = (row: HTMLElement) =>
+  fireEvent.click(within(row).getByRole("button", { name: "Show command" }));
+
 function renderPage(setup: SetupResponse) {
   mocks.getRepoSetup.mockResolvedValue(setup);
   return render(
@@ -65,9 +68,18 @@ afterEach(() => {
 });
 
 describe("SetupPage", () => {
-  it("shows the essentials count and the tour link", async () => {
-    renderPage(setupFixture());
-    expect(await screen.findByText(/2 of 3 essentials done/)).toBeTruthy();
+  it("counts the served ladder, lays rows out by rung and links the tour", async () => {
+    renderPage(setupFixture({ setup: stepsFixture([], { rungs_done: [1, 3, 4, 5] }) }));
+    expect(await screen.findByText(/4 of 5 setup steps done/)).toBeTruthy();
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(headings).toEqual([
+      "Map the code",
+      "Connect your agent",
+      "Written answers",
+      "Test coverage",
+      "Connect the running system",
+      "Tune",
+    ]);
     expect(screen.getByRole("link", { name: "Take the tour" }).getAttribute("href")).toBe(
       "/repos/r1/overview?tour=1",
     );
@@ -75,7 +87,7 @@ describe("SetupPage", () => {
 
   it("links each row to the settings page that holds its control, once", async () => {
     renderPage(setupFixture());
-    expect(await screen.findByText(/2 of 3 essentials done/)).toBeTruthy();
+    expect(await screen.findByText("Map the code")).toBeTruthy();
     // The switches and buttons live on the settings pages, not here too.
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect Cursor" })).toBeNull();
@@ -86,16 +98,17 @@ describe("SetupPage", () => {
     expect(hrefs).toContain("/repos/r1/settings/agents");
   });
 
-  it("gives a Needs attention row the copy action, a status for screen readers and no preview box", async () => {
+  it("gives a row that needs a look the copy action on its own rung, its status in words and no preview box", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.assign(navigator, { clipboard: { writeText } });
     const s = setupFixture();
     renderPage({ ...s, index: { ...s.index, parse_error_count: 1, parse_error_files: ["gen.py"] } });
-    expect(await screen.findByText("Needs attention")).toBeTruthy();
+    expect(await screen.findByText("Map the code")).toBeTruthy();
+    expect(screen.queryByText("Needs attention")).toBeNull();
     expect(screen.queryByText("Prompt preview")).toBeNull();
     const row = document.querySelector("[data-row='index-parse']") as HTMLElement;
     expect(row.className).not.toMatch(/warning-muted/);
-    expect(row.querySelector("h3 .sr-only")?.textContent).toContain("1");
+    expect(within(row).getByText("1 file skipped").className).not.toContain("sr-only");
 
     const copy = screen.getByRole("button", { name: "Copy prompt: Files that could not be parsed" });
     fireEvent.click(copy);
@@ -107,30 +120,42 @@ describe("SetupPage", () => {
     expect(await screen.findByText("Copied", { selector: "[aria-live='polite']" })).toBeTruthy();
   });
 
-  it("clamps long doctor detail to one line behind a Show details toggle", async () => {
-    // jsdom does not lay out text, so report the clamped line as overflowing.
-    const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(40);
+  it("shows a failed check's whole detail and marks it, and leaves a warning in the group quiet", async () => {
     renderPage(
       setupFixture({
         checks: [
           { id: "vector-store", name: "Vector store", level: "fail", detail: "missing (run repowise reindex)", fix: "repowise reindex" },
+          { id: "stale-pages", name: "Stale pages", level: "warn", detail: "12 stale", fix: null },
         ],
       }),
     );
     await screen.findByText("Vector store");
-    const row = within(document.querySelector("[data-row='check-vector-store']") as HTMLElement);
-    const toggle = row.getByRole("button", { name: "Show details" });
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    // The "(run X)" hint repeats the command chip, so it is gone from the detail.
-    expect(row.getByText("missing")).toBeTruthy();
-    fireEvent.click(toggle);
-    expect(row.getByRole("button", { name: "Hide details" }).getAttribute("aria-expanded")).toBe("true");
-    height.mockRestore();
+    const failed = document.querySelector("[data-row='check-vector-store']") as HTMLElement;
+    // The "(run X)" hint repeats the row's command, so it is gone from the detail.
+    expect(within(failed).getByText("missing")).toBeTruthy();
+    expect(within(failed).getByText("Failed").className).not.toContain("sr-only");
+    expect(within(failed).getByText("Failed").className).toContain("--color-error");
+    const warned = document.querySelector("[data-row='check-stale-pages']") as HTMLElement;
+    expect(within(warned).getByText("Warning").className).toContain("sr-only");
+  });
+});
+
+describe("a check's text", () => {
+  it("sets a command it names in code, without the backticks", async () => {
+    renderPage(
+      setupFixture({
+        checks: [{ id: "stale-pages", name: "Stale pages", level: "fail", detail: "12 stale. `repowise update --full` rewrites them.", fix: null }],
+      }),
+    );
+    await screen.findByText("Stale pages");
+    const row = document.querySelector("[data-row='check-stale-pages']") as HTMLElement;
+    expect(within(row).getByText("repowise update --full", { selector: "p code" })).toBeTruthy();
+    expect(row.querySelector("p")!.textContent).not.toContain("`");
   });
 });
 
 describe("agent hook scripts row", () => {
-  it("lists a hook that cannot find its script under Needs attention with its fix", async () => {
+  it("lists a hook that cannot find its script under Index maintenance with its fix", async () => {
     renderPage(
       setupFixture({
         checks: [
@@ -145,17 +170,19 @@ describe("agent hook scripts row", () => {
       }),
     );
     await screen.findByText("Agent hook scripts");
-    const row = within(document.querySelector("[data-row='check-agent-hook-scripts']") as HTMLElement);
+    const el = document.querySelector("[data-row='check-agent-hook-scripts']") as HTMLElement;
+    const row = within(el);
     expect(row.getByText(/Add C:\/env\/Scripts to PATH\./)).toBeTruthy();
     // No single command fixes a PATH problem, so the row falls back to doctor.
+    showCommand(el);
     expect(row.getByText("repowise doctor --format json")).toBeTruthy();
   });
 });
 
 describe("unreadable sections", () => {
-  it("says doctor couldn't run instead of showing an empty Needs attention", async () => {
+  it("says doctor couldn't run instead of showing an empty Index maintenance", async () => {
     renderPage(setupFixture({ checks_available: false, checks: [] }));
-    expect(await screen.findByText("Needs attention")).toBeTruthy();
+    expect(await screen.findByText("Index maintenance")).toBeTruthy();
     expect(
       screen.getByText("Couldn't read this here. Run repowise doctor in a terminal to check."),
     ).toBeTruthy();
@@ -170,28 +197,23 @@ describe("unreadable sections", () => {
   });
 });
 
-describe("hosted card", () => {
-  it("appears once the essentials are done, and × hides it on this machine", async () => {
+describe("team line", () => {
+  it("sits under the running system as one quiet line, and × hides it on this machine", async () => {
     mocks.updateOnboardingState.mockResolvedValue({ ...doneFixture().onboarding, hosted_card_hidden: true });
-    renderPage(doneFixture());
-    expect(await screen.findByText("You're set up")).toBeTruthy();
-    expect(screen.getByText("All of this, run for you and your team")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Start free" }).getAttribute("href")).toBe(
-      "https://repowise.dev/?src=local_web_setup_card",
-    );
-    expect(screen.getByRole("link", { name: "See what hosted adds" }).getAttribute("href")).toBe(
+    renderPage(setupFixture());
+    const line = await screen.findByRole("region", { name: "Team" });
+    expect(within(line).getByRole("link", { name: "See what hosted adds" }).getAttribute("href")).toBe(
       "https://repowise.dev/hosted?src=local_web_setup_card",
     );
+    // Never above the steps a person takes here: after rung 5, before tuning.
+    const running = screen.getByRole("heading", { name: "Connect the running system" });
+    const tune = screen.getByRole("heading", { name: "Tune" });
+    expect(running.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(line.compareDocumentPosition(tune) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Hide on this machine" }));
-    expect(screen.queryByText("All of this, run for you and your team")).toBeNull();
+    fireEvent.click(within(line).getByRole("button", { name: "Hide on this machine" }));
+    expect(screen.queryByRole("region", { name: "Team" })).toBeNull();
     expect(mocks.updateOnboardingState).toHaveBeenCalledWith({ hosted_card_hidden: true });
-  });
-
-  it("is not shown before the essentials are done", async () => {
-    renderPage(setupFixture());
-    await screen.findByText(/2 of 3 essentials done/);
-    expect(screen.queryByText("All of this, run for you and your team")).toBeNull();
   });
 
   it("stays hidden with tips off, when signed in, or when hidden before", () => {
@@ -222,14 +244,14 @@ describe("finish setup hero", () => {
     const heading = await screen.findByRole("heading", { name: "Finish setup with your agent" });
     expect(within(heading.closest("section") as HTMLElement).getByText(/Claude Code made its first call/)).toBeTruthy();
     expect(screen.getByText("repowise next --prompt setup")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toContain("Finish setting up Repowise for this repository.");
   });
 
   it("is absent without the server's offer, even with steps left", async () => {
     renderPage(setupFixture({ setup: stepsFixture([stepFixture("sync_hook_missing")], { offer: null }) }));
-    await screen.findByText(/2 of 3 essentials done/);
+    await screen.findByText(/setup steps done/);
     expect(screen.queryByText("Finish setup with your agent")).toBeNull();
   });
 
@@ -246,7 +268,7 @@ describe("rows a setup rule raises", () => {
   it("marks the row a #rule link names, and keeps #row-id links working", async () => {
     window.location.hash = "#sync_hook_missing";
     renderPage(setupFixture({ sync: { installed: false } }));
-    await screen.findByText(/essentials done/);
+    await screen.findByText("Map the code");
     const sync = document.querySelector("[data-row='sync']") as HTMLElement;
     await waitFor(() => expect(sync.dataset.linked).toBe("true"));
     expect(document.getElementById("rewrite")?.getAttribute("data-row")).toBe("rewrite");
@@ -278,21 +300,146 @@ describe("rows a setup rule raises", () => {
         ]),
       }),
     );
-    const row = within((await screen.findByText("Performance evidence")).closest("[data-row]") as HTMLElement);
+    const el = (await screen.findByText("Running system")).closest("[data-row]") as HTMLElement;
+    const row = within(el);
+    showCommand(el);
     expect(row.getByText("repowise evidence setup")).toBeTruthy();
     fireEvent.click(row.getByRole("button", { name: /Copy prompt/ }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toContain("repowise evidence setup --format json");
   });
 
-  it("says evidence is on once runs are stored", async () => {
+  it("says the running system is on once runs rank something", async () => {
     mocks.evidenceStatus = "measured";
     renderPage(setupFixture({ setup: stepsFixture([]) }));
-    const row = (await screen.findByText("Performance evidence")).closest("[data-row]") as HTMLElement;
-    await waitFor(() => expect(row.textContent).toContain("Runtime evidence is stored"));
+    const row = (await screen.findByText("Running system")).closest("[data-row]") as HTMLElement;
+    await waitFor(() => expect(row.textContent).toContain("Production data is stored"));
   });
 
-  it("lists rows usage unlocked under Suggested from your usage", async () => {
+  it("reads runs measured at another commit as needing a refresh, never on", async () => {
+    mocks.evidenceStatus = "stale";
+    renderPage(setupFixture({ setup: stepsFixture([]) }));
+    const row = (await screen.findByText("Running system")).closest("[data-row]") as HTMLElement;
+    await waitFor(() => expect(row.textContent).toContain("measured at another commit"));
+    expect(within(row).getByText("Needs a refresh")).toBeTruthy();
+    expect(within(row).getByRole("button", { name: /^Copy prompt/ })).toBeTruthy();
+  });
+
+  it("shows a suggested plugin with its mark, payoff, prompt, command and the secret set in the terminal", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    renderPage(
+      setupFixture({
+        setup: stepsFixture(
+          [
+            stepFixture("plugin_suggested", {
+              plugin: "sentry",
+              title: "Connect production errors from Sentry",
+              impact: "Found sentry-sdk in requirements.txt.",
+              why: [{ label: "found", value: "sentry-sdk in requirements.txt", basis: "measured" }],
+              command: "repowise plugins add sentry",
+              commands: [
+                { purpose: "Install", mcp: null, cli: "repowise plugins add sentry" },
+                { purpose: "Secret", mcp: null, cli: "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN" },
+              ],
+            }),
+          ],
+          { plugins: { sentry: { title: "Sentry", unlocks: "Each production error names its function.", mark: "sentry", docs: "https://docs" } } },
+        ),
+      }),
+    );
+    const el = (await screen.findByRole("img", { name: "Sentry" })).closest("[data-row]") as HTMLElement;
+    const row = within(el);
+    expect(row.queryByText("repowise plugins add sentry")).toBeNull();
+    // The prompt leaves the secret to the person, so its note shows unopened.
+    expect(row.getByText(/set in your terminal on purpose/)).toBeTruthy();
+    showCommand(el);
+    expect(row.getByText("Each production error names its function.")).toBeTruthy();
+    expect(row.getByText("repowise plugins add sentry")).toBeTruthy();
+    expect(row.getByText("repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN")).toBeTruthy();
+    fireEvent.click(row.getByRole("button", { name: /^Copy prompt/ }));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    expect(writeText.mock.calls[0]![0]).toContain("I set REPOWISE_PLUGIN_SENTRY_TOKEN myself");
+    expect(writeText.mock.calls[0]![0]).not.toContain("`repowise config set-secret");
+    expect(document.getElementById("plugin-sentry")?.getAttribute("data-row")).toBe("plugin-sentry");
+    expect(screen.getByRole("link", { name: "See every plugin" }).getAttribute("href")).toBe("/repos/r1/settings/plugins");
+  });
+
+  it("orders a plugin's steps install, settings, secret, sync, folded behind Show command", async () => {
+    renderPage(
+      setupFixture({
+        setup: stepsFixture([
+          stepFixture("plugin_suggested", {
+            plugin: "sentry",
+            title: "Connect production errors from Sentry",
+            command: "repowise config set plugins.sentry.org '<value>'",
+            commands: [
+              { purpose: "Org", mcp: null, cli: "repowise config set plugins.sentry.org '<value>'" },
+              { purpose: "Project", mcp: null, cli: "repowise config set plugins.sentry.project '<value>'" },
+              { purpose: "Secret", mcp: null, cli: "repowise config set-secret REPOWISE_PLUGIN_SENTRY_TOKEN" },
+              { purpose: "First sync", mcp: null, cli: "repowise sources sync --source sentry" },
+            ],
+          }),
+        ]),
+      }),
+    );
+    const el = (await screen.findByText("Connect production errors from Sentry")).closest("[data-row]") as HTMLElement;
+    const row = within(el);
+    expect(row.queryByText("repowise config set plugins.sentry.org '<value>'")).toBeNull();
+    showCommand(el);
+    const text = el.textContent!;
+    expect(text.indexOf("plugins.sentry.org")).toBeLessThan(text.indexOf("set-secret"));
+    expect(text.indexOf("set-secret")).toBeLessThan(text.indexOf("sources sync"));
+    // Once over a run of settings.
+    expect(row.getAllByText(/Replace <value> with your own/)).toHaveLength(1);
+    expect(row.getByText("repowise config set plugins.sentry.org '<value>'")).toBeTruthy();
+  });
+
+  it("keeps the same hooks in dark across loading, a full ladder, a done one and a failed read", async () => {
+    // The dogfood pass saw React error #310 (a hook count change) once in dark; React's dev build names it.
+    document.documentElement.classList.add("dark");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const busy = setupFixture({
+      setup: stepsFixture([
+        stepFixture("plugin_suggested", {
+          plugin: "postgres",
+          commands: [
+            { purpose: "Secret", mcp: null, cli: "repowise config set-secret REPOWISE_PLUGIN_POSTGRES_URL" },
+            { purpose: "First sync", mcp: null, cli: "repowise sources sync --source postgres" },
+          ],
+        }),
+        stepFixture("sources_unsynced", { title: "Sync the sentry source" }),
+        stepFixture("always_load_suggested", { title: "Load the read tools up front" }),
+      ]),
+    });
+    const payloads: Record<string, SetupResponse | Error> = {
+      busy,
+      done: doneFixture({ setup: stepsFixture([], { rungs_done: [1, 2, 3, 4, 5] }) }),
+      failed: new Error("down"),
+    };
+    mocks.getRepoSetup.mockImplementation(async (id: string) => {
+      const p = payloads[id]!;
+      if (p instanceof Error) throw p;
+      return p;
+    });
+    const page = (id: string) => (
+      <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
+        <SetupPage repoId={id} repoName="orbit-api" />
+      </SWRConfig>
+    );
+    const { rerender } = render(page("busy"));
+    expect(await screen.findByText("Sync the sentry source")).toBeTruthy();
+    rerender(page("done"));
+    await waitFor(() => expect(screen.queryByText("Sync the sentry source")).toBeNull());
+    rerender(page("failed"));
+    rerender(page("busy"));
+    expect(await screen.findByText("Sync the sentry source")).toBeTruthy();
+    const hookErrors = errors.mock.calls.flat().map(String).filter((m) => /hooks|#310/i.test(m));
+    expect(hookErrors).toEqual([]);
+    document.documentElement.classList.remove("dark");
+  });
+
+  it("lists rows usage unlocked under Tune", async () => {
     renderPage(
       setupFixture({
         setup: stepsFixture([
@@ -304,9 +451,10 @@ describe("rows a setup rule raises", () => {
         ]),
       }),
     );
-    expect(await screen.findByText("Suggested from your usage")).toBeTruthy();
+    expect(await screen.findByText("Tune")).toBeTruthy();
     const row = document.getElementById("always_load_suggested")?.closest("[data-row]") as HTMLElement;
     expect(row.textContent).toContain("Load the four read tools up front");
+    showCommand(row);
     expect(row.textContent).toContain("repowise config set mcp.always_load true");
   });
 });

@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from functools import lru_cache
 from typing import Literal
 
@@ -43,6 +43,13 @@ _MAX_EMAILS_PER_LOGIN = 3
 _LOCAL_HOST_LABELS = frozenset({"local", "localdomain", "localhost", "lan", "home", "internal"})
 
 
+def clean_git_text(value: str | None) -> str | None:
+    """Escape undecodable bytes from a GitPython string without merging identities."""
+    if value is None:
+        return None
+    return value.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+
+
 def canonicalize_author_email(email: str | None) -> str | None:
     """Return a stable identity email, folding a forge's noreply variants.
 
@@ -52,6 +59,7 @@ def canonicalize_author_email(email: str | None) -> str | None:
     through unchanged so callers can keep their existing "no email → fall back
     to name" handling.
     """
+    email = clean_git_text(email)
     if not email:
         return email
     return forges.canonical_email(email)
@@ -145,9 +153,9 @@ def _is_person(name: str, email: str) -> bool:
     """A human with a real address: a machine-local one (a container's
     ``user@host.local``) names a box, not who answers for the change."""
     canonical = canonicalize_author_email(email)
-    return bool(canonical) and (
-        identity_kind(name, email) == "human" and not _is_machine_local(canonical)
-    )
+    if not canonical:
+        return False
+    return identity_kind(name, email) == "human" and not _is_machine_local(canonical)
 
 
 def _is_machine_local(canonical_email: str) -> bool:
@@ -167,14 +175,47 @@ def _clean_name(name: str | None) -> str:
     return " ".join((name or "").split())
 
 
-def _node(name: str | None, email: str | None) -> str:
-    """An observation's node: its canonical email, else ``name:<name>``."""
+def _node(name: str | None, email: str | None, shared: Collection[str] = ()) -> str:
+    """An observation's node: its canonical email, else ``name:<name>``.
+
+    An email in *shared* (a machine-local address several names commit under,
+    :func:`_shared_local`) is no identity, so an observation with a name is
+    keyed by that name instead. With no name, the address is all there is.
+    """
     canon = canonicalize_author_email(email)
-    if canon:
+    named = bool(name and name.strip())
+    if canon and not (named and canon.strip().lower() in shared):
         return canon.strip().lower()
-    if name and name.strip():
+    if named:
         return f"name:{name.strip()}"
     return ""
+
+
+def _shared_local(pairs: Iterable[tuple[str | None, str | None]]) -> frozenset[str]:
+    """Machine-local addresses that more than one name commits under.
+
+    An imported history gives everyone it could not map one placeholder
+    (``none@none``), and a build box commits as whoever is logged in
+    (``build@ci-box.local``): such an address is shared, not a person. Names
+    that differ only in case are one name here. A machine-local address only
+    one name uses (``jdoe@intranet``) stays that person's.
+    """
+    names: dict[str, set[str]] = defaultdict(set)
+    for raw_name, raw_email in pairs:
+        canon = (canonicalize_author_email(clean_git_text(raw_email)) or "").strip().lower()
+        name = _clean_name(clean_git_text(raw_name))
+        if canon and name and _is_machine_local(canon):
+            names[canon].add(name.casefold())
+    return frozenset(e for e, seen in names.items() if len(seen) > 1)
+
+
+def _case_edges(nodes: Iterable[str], bots: Collection[str]) -> list[tuple[str, str]]:
+    """E6: an edge between name nodes whose names differ only in case."""
+    by_case: dict[str, list[str]] = defaultdict(list)
+    for node in nodes:
+        if node.startswith("name:") and node not in bots:
+            by_case[_clean_name(node.removeprefix("name:")).casefold()].append(node)
+    return [(group[0], other) for group in by_case.values() for other in group[1:]]
 
 
 class _UnionFind:
@@ -211,8 +252,11 @@ class IdentityResolver:
         names: dict[str, Counter[str]],
         kinds: dict[str, IdentityKind],
         agents: dict[str, str],
+        shared: frozenset[str] = frozenset(),
     ):
         self._key_of = key_of
+        # Machine-local addresses several names share: no identity (:func:`_node`).
+        self._shared = shared
         self._names = names
         # Automation identities only; every other key is a person.
         self._kinds = kinds
@@ -221,7 +265,7 @@ class IdentityResolver:
         self._members: dict[str, list[str]] | None = None
 
     def __call__(self, name: str | None, email: str | None) -> str:
-        node = _node(name, email)
+        node = _node(name, email, self._shared)
         return self._key_of.get(node, node)
 
     def display_name(self, key: str, default: str | None = None) -> str:
@@ -279,7 +323,9 @@ def build_identity_resolver(
     counts pick each identity's key and display name. Nodes are canonical
     emails, which already folds the exact edges:
 
-    - **E1** the same email under any name or casing is one node;
+    - **E1** the same email under any name or casing is one node, except a
+      machine-local address several names share (``none@none`` from an
+      imported history): it is no identity, so each name is its own node;
     - **E2** every noreply variant of one login is one node.
 
     Union-find then adds the guarded edges:
@@ -290,7 +336,10 @@ def build_identity_resolver(
       ``L`` (case-insensitive), when ``L`` has 4+ characters, is not a system
       account, and names at most 3 real emails;
     - **E5** a machine-local email (``*.local``, ``localhost``, ``(none)``, no
-      public TLD) joins the single real email of the same 2+ word name.
+      public TLD), or a name seen under a shared one, joins the single real
+      email of the same 2+ word name;
+    - **E6** name nodes whose names differ only in case are one person
+      (``AndreyMaz``, ``andreymaz``). Spellings are never merged.
 
     Guardrails, since a false merge is worse than a split: the same display
     name alone never joins two real emails; a node whose names point E3/E5 at
@@ -309,10 +358,18 @@ def build_identity_resolver(
     agent_votes: dict[str, Counter[str]] = defaultdict(Counter)
     identity_cache: dict[tuple[str | None, str | None], tuple[IdentityKind, str | None]] = {}
     logins: dict[str, str] = {}
-    for name, email in pairs:
-        node = _node(name, email)
+    pairs = list(pairs)
+    shared = _shared_local(pairs)
+    # Name nodes seen under a shared machine-local address: they keep E5.
+    local_names: set[str] = set()
+    for raw_name, raw_email in pairs:
+        name = clean_git_text(raw_name)
+        email = clean_git_text(raw_email)
+        node = _node(name, email, shared)
         if not node:
             continue
+        if node.startswith("name:") and email and email.strip():
+            local_names.add(node)
         names[node][_clean_name(name) or node] += 1
         if (name, email) not in identity_cache:
             identity_cache[(name, email)] = _identity(name, email)
@@ -332,6 +389,8 @@ def build_identity_resolver(
     bots = set(auto_kinds)
 
     def kind(node: str) -> str:
+        if node in local_names:
+            return "local"
         if node.startswith("name:"):
             return "name"
         if node in logins:
@@ -371,6 +430,7 @@ def build_identity_resolver(
             and len(reals) <= _MAX_EMAILS_PER_LOGIN
         ):
             soft.extend((node, r) for r in reals)
+    soft.extend(_case_edges(names, bots))
 
     def merge(edges: list[tuple[str, str]]) -> _UnionFind:
         uf = _UnionFind(names)
@@ -394,10 +454,12 @@ def build_identity_resolver(
         merged[key] = sum((names[n] for n in nodes), Counter())
         key_of.update(dict.fromkeys(nodes, key))
 
-    for name, email in evidence:
-        key = key_of.get(_node(None, email))
-        if key and _clean_name(name):
-            merged[key][_clean_name(name)] += 1
+    for raw_name, raw_email in evidence:
+        name = clean_git_text(raw_name)
+        email = clean_git_text(raw_email)
+        evidence_key = key_of.get(_node(None, email))
+        if evidence_key and _clean_name(name):
+            merged[evidence_key][_clean_name(name)] += 1
 
     # Bots never merge, so a bot's identity is its own node.
     agents = {
@@ -405,4 +467,4 @@ def build_identity_resolver(
         for n, k in auto_kinds.items()
         if k == "agent" and agent_votes[n]
     }
-    return IdentityResolver(key_of, merged, auto_kinds, agents)
+    return IdentityResolver(key_of, merged, auto_kinds, agents, shared)

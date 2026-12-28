@@ -121,3 +121,23 @@ def test_build_file_rule_follows_the_registry_not_the_ecosystem():
         "core/x.cc": ("bazel://core",),
         "core/x.py": ("top",),
     }
+
+
+def test_a_directory_is_owned_by_the_deepest_root_holding_it():
+    index = BuildUnitIndex.from_units(UNITS, [])
+    assert [u.id for u in index.units_owning_dir("pkg/inner", "go")] == ["b"]
+    assert [u.id for u in index.units_owning_dir("pkg/inner/cmd/tool", "go")] == ["b"]
+    assert [u.id for u in index.units_owning_dir("pkg/other", "go")] == ["a"]
+    assert [u.id for u in index.units_owning_dir("", "go")] == ["top"]
+    assert BuildUnitIndex.from_units([], []).units_owning_dir("pkg", "go") == ()
+
+
+def test_a_directory_answers_as_its_files_of_that_language_do():
+    # A build-file unit owns only the languages it compiles: a Go package under
+    # src/ goes up to the root, as each of its .go files does.
+    go = _declared("go:app", "go", "go.mod")
+    cmake = _declared("cmake:core", "cmake", "src/CMakeLists.txt")
+    index = BuildUnitIndex.from_units([go, cmake], [])
+    assert [u.id for u in index.units_owning_dir("src/cmd", "go")] == ["go:app"]
+    assert [u.id for u in index.units_owning("src/cmd/main.go")] == ["go:app"]
+    assert [u.id for u in index.units_owning_dir("src/cmd", "cpp")] == ["cmake:core"]

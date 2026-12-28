@@ -282,9 +282,9 @@ async def test_context_used_by_and_relations_recover_in_one_bounded_query_shape(
     # and the one layer read behind the scope hint. Both are cached per repo per
     # index commit, so the second call pays neither. The seeded caller is a
     # two-line forwarder, so the wrapper hop adds its fixed three reads.
-    # The relation call also pays the measured line's one keyed hotness read,
-    # constant per call.
-    assert relation_statements <= 26 and used_by_statements <= 20
+    # The relation call also pays the measured line's one keyed hotness read
+    # and the errors line's one read of the stored error runs, constant per call.
+    assert relation_statements <= 27 and used_by_statements <= 20
 
 
 @pytest.mark.asyncio

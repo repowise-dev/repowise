@@ -17,6 +17,7 @@
 import type { ReactNode } from "react";
 import { cn } from "../lib/cn";
 import { formatNumber } from "../lib/format";
+import { ACTION_LINK } from "../shared/link-styles";
 
 export const LOAD_MORE_STEP = 1500;
 
@@ -39,7 +40,6 @@ export interface GraphTruncationBannerCopy {
   showing: (shown: ReactNode, total: ReactNode) => ReactNode;
   /** Follows the sentence directly, so it carries its own leading space. */
   slowerHint: string;
-  seeAllGrouped: string;
   /** `count` is already formatted. */
   loadMore: (count: string) => string;
 }
@@ -51,38 +51,59 @@ export const GRAPH_TRUNCATION_BANNER_COPY: GraphTruncationBannerCopy = {
     </>
   ),
   slowerHint: " Loading more will be slower.",
-  seeAllGrouped: "See all of them grouped",
   loadMore: (count) => `Load ${count} more`,
 };
 
 export interface GraphTruncationBannerProps {
+  /** Files in view and in the repository: the figures the sentence reads. */
   shown: number;
   total: number;
   /** Current node cap in effect; drives the next stepped target. */
   limit: number;
+  /** Every node the cap ranks, the most a load can ask for. A graph payload
+   *  also carries third-party nodes, so this can exceed `total`; defaults to it. */
+  nodeTotal?: number | undefined;
   /** Step the cap up by LOAD_MORE_STEP (capped at LOAD_MORE_CEILING). */
   onLoadMore?: (nextLimit: number) => void;
-  /** When known, suggests a healthier scope to switch to. */
-  onSwitchToArchitecture?: () => void;
   className?: string;
   copy?: Partial<GraphTruncationBannerCopy> | undefined;
 }
 
+/**
+ * The banner's figures from a capped graph payload: files, not nodes, because
+ * the payload also carries third-party packages and import targets. An older
+ * server that sends no file counts falls back to its node counts.
+ */
+export function truncationFigures(graph: {
+  nodes: readonly unknown[];
+  total_node_count?: number | null | undefined;
+  total_file_count?: number | null | undefined;
+  files_in_view?: number | null | undefined;
+}): Pick<GraphTruncationBannerProps, "shown" | "total" | "nodeTotal"> {
+  const nodeTotal = graph.total_node_count ?? graph.nodes.length;
+  return {
+    shown: graph.files_in_view ?? graph.nodes.length,
+    total: graph.total_file_count ?? nodeTotal,
+    nodeTotal,
+  };
+}
+
 const linkClass =
-  "shrink-0 font-medium text-[var(--color-accent-primary)] hover:underline";
+  `shrink-0 font-medium ${ACTION_LINK}`;
 
 export function GraphTruncationBanner({
   shown,
   total,
   limit,
+  nodeTotal,
   onLoadMore,
-  onSwitchToArchitecture,
   className,
   copy,
 }: GraphTruncationBannerProps) {
   const c = { ...GRAPH_TRUNCATION_BANNER_COPY, ...copy };
-  const nextLimit = Math.min(limit + LOAD_MORE_STEP, LOAD_MORE_CEILING, total);
-  const canLoadMore = nextLimit > limit;
+  const nextLimit = Math.min(limit + LOAD_MORE_STEP, LOAD_MORE_CEILING, nodeTotal ?? total);
+  // Every file already in view: more nodes would only be third-party ones.
+  const canLoadMore = nextLimit > limit && shown < total;
   const slowHint = nextLimit > SLOW_HINT_THRESHOLD;
 
   return (
@@ -105,11 +126,6 @@ export function GraphTruncationBanner({
         )}
         {slowHint && canLoadMore && c.slowerHint}
       </p>
-      {onSwitchToArchitecture && (
-        <button type="button" onClick={onSwitchToArchitecture} className={linkClass}>
-          {c.seeAllGrouped}
-        </button>
-      )}
       {onLoadMore && canLoadMore && (
         <button
           type="button"

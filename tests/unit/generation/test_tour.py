@@ -212,6 +212,19 @@ def test_score_entry_points_withholds_entry_bonuses_from_test_files():
     assert scored.get("tests/testserver/server.py", 0.0) < 3.0
 
 
+def test_score_entry_points_withholds_entry_bonuses_from_tooling():
+    # A design-gate script under a package's scripts/ runs, but no reader
+    # enters the system there: its origin is tooling, not production.
+    files = [
+        _PF(_FI(path="packages/ui/scripts/contrast-check.py", is_entry_point=True)),
+        _PF(_FI(path="src/pkg/main.py", is_entry_point=True)),
+    ]
+    pr = {"packages/ui/scripts/contrast-check.py": 0.9, "src/pkg/main.py": 0.5}
+    scored = {p: s for s, p in score_entry_points(files, pr)}
+    assert scored["src/pkg/main.py"] >= 3.0
+    assert scored.get("packages/ui/scripts/contrast-check.py", 0.0) < 3.0
+
+
 def test_build_tour_seedless_repo_reasons_do_not_overclaim():
     # A flat library with no entry-style file: steps must not reference
     # entry points that don't exist.

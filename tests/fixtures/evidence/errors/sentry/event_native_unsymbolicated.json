@@ -1,0 +1,328 @@
+{
+ "eventID": "411dd1928e6b44c111573ed0dc790b13",
+ "dateCreated": "2026-12-08T06:32:49Z",
+ "platform": "native",
+ "release": {
+  "version": "1401780abda3c80c804c2d77efe75614a7fc83b0"
+ },
+ "tags": [
+  {
+   "key": "environment",
+   "value": "native-smoke"
+  },
+  {
+   "key": "fault",
+   "value": "F3"
+  },
+  {
+   "key": "level",
+   "value": "fatal"
+  },
+  {
+   "key": "pass",
+   "value": "U"
+  },
+  {
+   "key": "release",
+   "value": "1401780abda3c80c804c2d77efe75614a7fc83b0"
+  }
+ ],
+ "entries": [
+  {
+   "type": "exception",
+   "data": {
+    "values": [
+     {
+      "type": "SIGABRT / SI_TKILL / 0x0",
+      "value": "SIGABRT / SI_TKILL / 0x0",
+      "mechanism": {
+       "type": "minidump",
+       "synthetic": true,
+       "handled": false
+      },
+      "stacktrace": {
+       "frames": [
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x555df91bc890",
+         "package": "/out/debug/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x555df91ba040",
+         "package": "/out/debug/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x555df91bc8b5",
+         "package": "/out/debug/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x555df91bc890",
+         "package": "/out/debug/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x555df91bc730",
+         "package": "/out/debug/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x555df91bfc08",
+         "package": "/out/debug/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x2b3543f6828b",
+         "package": "libc.so.6",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x2b3543bb0000",
+         "package": "ld-linux-x86-64.so.2",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x555df91bfc08",
+         "package": "/out/debug/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x555df91bc730",
+         "package": "/out/debug/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x2b3543f681ca",
+         "package": "libc.so.6",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x555df91bc837",
+         "package": "/out/debug/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x555df91bfc08",
+         "package": "/out/debug/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x555df91bcc83",
+         "package": "/out/debug/native_app",
+         "inApp": false,
+         "trust": "scan",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x555df91bca0a",
+         "package": "/out/debug/native_app",
+         "inApp": false,
+         "trust": "fp",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x2b3543d3b4a0",
+         "package": "libstdc++.so.6",
+         "inApp": false,
+         "trust": "fp",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x2b3543d4d391",
+         "package": "libstdc++.so.6",
+         "inApp": false,
+         "trust": "fp",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x2b3543d37a55",
+         "package": "libstdc++.so.6",
+         "inApp": false,
+         "trust": "fp",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x2b3543d4d0da",
+         "package": "libstdc++.so.6",
+         "inApp": false,
+         "trust": "fp",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x2b3543d37ff5",
+         "package": "libstdc++.so.6",
+         "inApp": false,
+         "trust": "fp",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x2b3543f668ff",
+         "package": "libc.so.6",
+         "inApp": false,
+         "trust": "fp",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x2b3543f8327e",
+         "package": "libc.so.6",
+         "inApp": false,
+         "trust": "fp",
+         "platform": null
+        },
+        {
+         "function": null,
+         "rawFunction": null,
+         "filename": null,
+         "absPath": null,
+         "lineNo": null,
+         "instructionAddr": "0x2b3543fdcbec",
+         "package": "libc.so.6",
+         "inApp": false,
+         "trust": "context",
+         "platform": null
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ ]
+}

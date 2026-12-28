@@ -278,6 +278,7 @@
           "ccn": 17,
           "cognitive": 19,
           "nloc": 42,
+          "max_nesting": 3,
           "dispatch_share": 0.0,
           "symbol_line": 15,
           "deepest_block": {
@@ -340,6 +341,7 @@
           "ccn": 17,
           "cognitive": 19,
           "nloc": 42,
+          "max_nesting": 3,
           "dispatch_share": 0.0,
           "symbol_line": 15,
           "deepest_block": {
@@ -473,6 +475,7 @@
           "ccn": 12,
           "cognitive": 16,
           "nloc": 26,
+          "max_nesting": 3,
           "dispatch_share": 0.36,
           "symbol_line": 22,
           "deepest_block": {
@@ -496,6 +499,7 @@
           "ccn": 10,
           "cognitive": 11,
           "nloc": 19,
+          "max_nesting": 2,
           "dispatch_share": 0.0,
           "symbol_line": 52,
           "deepest_block": {
@@ -519,6 +523,7 @@
           "ccn": 12,
           "cognitive": 16,
           "nloc": 26,
+          "max_nesting": 3,
           "dispatch_share": 0.36,
           "symbol_line": 86,
           "deepest_block": {
@@ -542,6 +547,7 @@
           "ccn": 10,
           "cognitive": 11,
           "nloc": 19,
+          "max_nesting": 2,
           "dispatch_share": 0.0,
           "symbol_line": 116,
           "deepest_block": {
@@ -565,6 +571,7 @@
           "ccn": 12,
           "cognitive": 16,
           "nloc": 26,
+          "max_nesting": 3,
           "dispatch_share": 0.36,
           "symbol_line": 150,
           "deepest_block": {
@@ -588,6 +595,7 @@
           "ccn": 10,
           "cognitive": 11,
           "nloc": 19,
+          "max_nesting": 2,
           "dispatch_share": 0.0,
           "symbol_line": 180,
           "deepest_block": {
@@ -1004,6 +1012,25 @@
         "nloc": 119,
         "has_test_file": false,
         "module": "apex",
+        "duplication_pct": null,
+        "line_coverage_pct": null,
+        "branch_coverage_pct": null,
+        "defect_score": 10.0,
+        "maintainability_score": 10.0,
+        "performance_score": 10.0,
+        "structure_deduction": 0.0,
+        "history_deduction": 0.0,
+        "is_test": false,
+        "code_origin": "production"
+      },
+      {
+        "file_path": "arkts/component_page.ets",
+        "score": 10.0,
+        "max_ccn": 3,
+        "max_nesting": 2,
+        "nloc": 65,
+        "has_test_file": false,
+        "module": "arkts",
         "duplication_pct": null,
         "line_coverage_pct": null,
         "branch_coverage_pct": null,
@@ -2156,6 +2183,25 @@
         "code_origin": "production"
       },
       {
+        "file_path": "tcl/control_flow.tcl",
+        "score": 10.0,
+        "max_ccn": 7,
+        "max_nesting": 3,
+        "nloc": 36,
+        "has_test_file": false,
+        "module": "tcl",
+        "duplication_pct": null,
+        "line_coverage_pct": null,
+        "branch_coverage_pct": null,
+        "defect_score": 10.0,
+        "maintainability_score": 10.0,
+        "performance_score": 10.0,
+        "structure_deduction": 0.0,
+        "history_deduction": 0.0,
+        "is_test": false,
+        "code_origin": "production"
+      },
+      {
         "file_path": "typescript/assertions.ts",
         "score": 10.0,
         "max_ccn": 1,
@@ -2955,6 +3001,7 @@
           "ccn": 9,
           "cognitive": 8,
           "nloc": 9,
+          "max_nesting": 1,
           "dispatch_share": 0.38,
           "symbol_line": 20,
           "deepest_block": {
@@ -3720,6 +3767,7 @@
           "ccn": 13,
           "cognitive": 12,
           "nloc": 35,
+          "max_nesting": 1,
           "dispatch_share": 0.0,
           "symbol_line": 7,
           "deepest_block": {
@@ -3888,6 +3936,7 @@
           "ccn": 15,
           "cognitive": 15,
           "nloc": 20,
+          "max_nesting": 2,
           "dispatch_share": 0.0,
           "symbol_line": 1,
           "deepest_block": {
@@ -4846,6 +4895,7 @@
           "ccn": 9,
           "cognitive": 8,
           "nloc": 9,
+          "max_nesting": 1,
           "dispatch_share": 0.0,
           "symbol_line": 20,
           "deepest_block": {
@@ -5073,6 +5123,7 @@
           "ccn": 10,
           "cognitive": 9,
           "nloc": 27,
+          "max_nesting": 1,
           "dispatch_share": 0.11,
           "symbol_line": 5,
           "deepest_block": {
@@ -5147,6 +5198,46 @@
         "reason": "deeplyNested has CRAP 30 (complexity 5, estimated, no test found reaching it)",
         "dimension": "advisory",
         "id": "finding_8bf514f1b02c06aca9a2"
+      },
+      {
+        "biomarker_type": "untested_complexity",
+        "severity": "medium",
+        "file_path": "tcl/control_flow.tcl",
+        "function_name": "::sample::classify",
+        "line_start": 6,
+        "line_end": 14,
+        "details": {
+          "crap": 30.0,
+          "ccn": 5,
+          "coverage_basis": "estimated",
+          "action": "add_tests",
+          "coverage_tier": "none",
+          "symbol_line": 6
+        },
+        "health_impact": 0.0,
+        "reason": "::sample::classify has CRAP 30 (complexity 5, estimated, no test found reaching it)",
+        "dimension": "advisory",
+        "id": "finding_5bb7a7e410c3ddb291ab"
+      },
+      {
+        "biomarker_type": "untested_complexity",
+        "severity": "medium",
+        "file_path": "tcl/control_flow.tcl",
+        "function_name": "dispatch",
+        "line_start": 16,
+        "line_end": 29,
+        "details": {
+          "crap": 56.0,
+          "ccn": 7,
+          "coverage_basis": "estimated",
+          "action": "add_tests",
+          "coverage_tier": "none",
+          "symbol_line": 16
+        },
+        "health_impact": 0.0,
+        "reason": "dispatch has CRAP 56 (complexity 7, estimated, no test found reaching it)",
+        "dimension": "advisory",
+        "id": "finding_9319af08d06fa2019610"
       },
       {
         "biomarker_type": "low_cohesion",
@@ -5339,24 +5430,24 @@
     ],
     "kpis": {
       "hotspot_health": null,
-      "average_health": 9.67,
+      "average_health": 9.69,
       "worst_performer_path": "scala/nested.scala",
       "worst_performer_score": 7.77,
       "worst_test_path": "apex/HealthMarkersTest.cls",
       "worst_test_score": 10.0,
-      "file_count": 72,
-      "maintainability_average": 9.73,
+      "file_count": 74,
+      "maintainability_average": 9.74,
       "maintainability_hotspot": null,
-      "performance_average": 9.8,
+      "performance_average": 9.81,
       "performance_hotspot": null,
-      "structure_average": 0.33,
+      "structure_average": 0.31,
       "history_average": 0.0,
       "structure_hotspot": null,
       "history_hotspot": null,
-      "production_average": 9.67,
-      "production_file_count": 70,
+      "production_average": 9.68,
+      "production_file_count": 72,
       "unanalysed_file_count": 4,
-      "analysed_share": 0.9474
+      "analysed_share": 0.9487
     },
     "repo_function_mod_p80": null,
     "suggestions": [

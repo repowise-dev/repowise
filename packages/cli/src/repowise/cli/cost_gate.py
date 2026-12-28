@@ -9,7 +9,6 @@ the other's internals.
 
 from __future__ import annotations
 
-import sys
 from typing import Any
 
 import click
@@ -39,7 +38,21 @@ class CostGateDeclined(Exception):  # noqa: N818 — a control-flow signal, not 
     """
 
 
-def confirm_cost_gate(message: str, *, estimated_usd: float | None = None) -> bool:
+def _is_noninteractive_stream() -> bool:
+    """True when stdin is not a terminal or ``--progress json`` owns stdout.
+
+    Not ``isatty()``: on Windows it is true for ``< NUL``, how agents start a
+    command, and the prompt then fails on an empty read.
+    """
+    from repowise.cli._stdio import stdin_is_console
+    from repowise.cli.agent_events import active
+
+    return not stdin_is_console() or active() is not None
+
+
+def confirm_cost_gate(
+    message: str, *, estimated_usd: float | None = None, keeps_docs: bool = False
+) -> bool:
     """Render the cost-gate prompt with visual padding. True means "spend it".
 
     Click's plain ``confirm`` interleaves with the trailing line of any
@@ -59,7 +72,8 @@ def confirm_cost_gate(message: str, *, estimated_usd: float | None = None) -> bo
 
     Declining is not a dead end and the prompt now says so: the caller
     renders the wiki from structure instead, so No costs the user the written
-    prose on the subsystem pages, not their wiki.
+    prose on the subsystem pages, not their wiki. With *keeps_docs* the caller
+    leaves the pages a model already wrote as they are, and the prompt says that.
 
     Never prompts when stdin is not a terminal. There is nothing to read
     there, and ``click.confirm`` would raise ``Abort``. Callers reach this
@@ -70,13 +84,16 @@ def confirm_cost_gate(message: str, *, estimated_usd: float | None = None) -> bo
     console.line()
     console.rule(style="yellow")
     console.print(
-        "  [dim]No builds the same wiki from structure instead: no model, "
+        "  [dim]No keeps the documentation a model already wrote: no model, no spend.[/dim]"
+        if keeps_docs
+        else "  [dim]No builds the same wiki from structure instead: no model, "
         "no spend. Add a key and run [bold]repowise generate[/bold] to write "
         "the subsystem pages later.[/dim]"
     )
-    if not sys.stdin.isatty():
+    if _is_noninteractive_stream():
+        instead = "keeping the written documentation" if keeps_docs else "building from structure"
         console.print(
-            "  [dim]Not a terminal, so nothing to ask: building from structure. "
+            f"  [dim]Not a terminal, so nothing to ask: {instead}. "
             "Re-run with --yes to accept the cost and write the subsystem pages "
             "with a model.[/dim]"
         )
@@ -91,7 +108,7 @@ def confirm_cost_gate(message: str, *, estimated_usd: float | None = None) -> bo
     return click.confirm(message, default=default)
 
 
-def cost_gate_declined(est: Any, *, yes: bool, message: str) -> bool:
+def cost_gate_declined(est: Any, *, yes: bool, message: str, keeps_docs: bool = False) -> bool:
     """Return ``True`` when the run should skip generation on cost grounds.
 
     Only prompts when the estimate clears :data:`COST_GATE_USD` and ``--yes``
@@ -100,7 +117,9 @@ def cost_gate_declined(est: Any, *, yes: bool, message: str) -> bool:
     """
     if est.estimated_cost_usd <= COST_GATE_USD or yes:
         return False
-    return not confirm_cost_gate(message, estimated_usd=est.estimated_cost_usd)
+    return not confirm_cost_gate(
+        message, estimated_usd=est.estimated_cost_usd, keeps_docs=keeps_docs
+    )
 
 
 def cost_gate_blocks(
@@ -126,7 +145,7 @@ def cost_gate_blocks(
     """
     if est.estimated_cost_usd <= COST_GATE_USD or yes:
         return False
-    if not sys.stdin.isatty():
+    if _is_noninteractive_stream():
         if defer_without_terminal:
             return True
         raise reasoned_error(

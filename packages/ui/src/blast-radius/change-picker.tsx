@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, GitBranch, GitCommitHorizontal, GitPullRequest, Pencil } from "lucide-react";
 import type { ChangeCandidate, ChangeCandidateKind, ChangeCandidatesResponse } from "@repowise-dev/types/blast-radius";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
@@ -59,7 +59,47 @@ function isRecent(c: ChangeCandidate, now: number): boolean {
   return !Number.isNaN(at) && now - at < RECENT_MS;
 }
 
-function ChangeRow({ c, active, onSelect }: { c: ChangeCandidate; active: boolean; onSelect: () => void }) {
+/** Whether a host's slot renders anything: null, undefined and false leave the view's own content. */
+export function filled(slot: ReactNode): boolean {
+  return slot != null && slot !== false;
+}
+
+/**
+ * A host's mark for one change in the list (its own verdict, say); null for
+ * none. Text or a mark only: it sits inside the row's button, so never a link
+ * or another control.
+ */
+export type ChangeBadge = (change: ChangeCandidate) => ReactNode;
+
+function ChangeRow({
+  c,
+  active,
+  onSelect,
+  badge,
+}: {
+  c: ChangeCandidate;
+  active: boolean;
+  onSelect: () => void;
+  badge: ReactNode;
+}) {
+  const marked = filled(badge);
+  const text = (
+    <>
+      <span
+        className={cn(
+          "block text-xs text-[var(--color-text-primary)] [overflow-wrap:anywhere]",
+          c.kind === "branch" ? "font-mono" : "font-medium",
+          active && "font-semibold",
+        )}
+      >
+        {changeName(c)}
+      </span>
+      {c.kind === "branch" && c.title && (
+        <span className="block text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">{c.title}</span>
+      )}
+      <span className="block text-[11px] text-[var(--color-text-tertiary)]">{changeMeta(c)}</span>
+    </>
+  );
   return (
     <li>
       <button
@@ -70,21 +110,17 @@ function ChangeRow({ c, active, onSelect }: { c: ChangeCandidate; active: boolea
         className={cn(
           "w-full rounded-md px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]",
           active ? "bg-[var(--color-bg-selected,var(--color-bg-elevated))]" : "hover:bg-[var(--color-bg-elevated)]",
+          marked && "flex items-start gap-3",
         )}
       >
-        <span
-          className={cn(
-            "block truncate text-xs text-[var(--color-text-primary)]",
-            c.kind === "branch" ? "font-mono" : "font-medium",
-            active && "font-semibold",
-          )}
-        >
-          {changeName(c)}
-        </span>
-        {c.kind === "branch" && c.title && (
-          <span className="block truncate text-xs text-[var(--color-text-secondary)]">{c.title}</span>
+        {marked ? (
+          <>
+            <span className="min-w-0 flex-1">{text}</span>
+            <span className="shrink-0 whitespace-nowrap text-xs text-[var(--color-text-secondary)]">{badge}</span>
+          </>
+        ) : (
+          text
         )}
-        <span className="block truncate text-[11px] text-[var(--color-text-tertiary)]">{changeMeta(c)}</span>
       </button>
     </li>
   );
@@ -94,10 +130,12 @@ function ChangeList({
   rows,
   selectedId,
   onSelect,
+  badge,
 }: {
   rows: ChangeCandidate[];
   selectedId: string | null;
   onSelect: (id: string) => void;
+  badge: ChangeBadge | undefined;
 }) {
   const [all, setAll] = useState(false);
   const now = Date.now();
@@ -111,7 +149,7 @@ function ChangeList({
     <>
       <ul className="max-h-72 space-y-0.5 overflow-y-auto">
         {shown.map((c) => (
-          <ChangeRow key={c.id} c={c} active={c.id === selectedId} onSelect={() => onSelect(c.id)} />
+          <ChangeRow key={c.id} c={c} active={c.id === selectedId} onSelect={() => onSelect(c.id)} badge={badge?.(c)} />
         ))}
       </ul>
       {hidden > 0 && (
@@ -161,12 +199,18 @@ export function ChangePicker({
   loading = false,
   selected,
   onSelect,
+  badge,
+  footer,
 }: {
   data: ChangeCandidatesResponse | undefined;
   loading?: boolean;
   /** The change under review, listed or read off a link. */
   selected: ChangeCandidate | undefined;
   onSelect: (id: string) => void;
+  /** A host's mark beside each listed change. */
+  badge?: ChangeBadge | undefined;
+  /** A host's line under the list (a link to every change it knows of). */
+  footer?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -194,10 +238,10 @@ export function ChangePicker({
         <button
           type="button"
           aria-label={selected ? `Change under review: ${changeName(selected)}. Pick another` : "Pick a change to review"}
-          className="inline-flex h-8 max-sm:h-10 min-w-0 max-w-full items-center gap-2 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-2.5 text-left text-xs hover:border-[var(--color-border-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+          className="inline-flex min-h-8 max-sm:min-h-10 min-w-0 max-w-full items-center gap-2 rounded-lg py-1.5 border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-2.5 text-left text-xs hover:border-[var(--color-border-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
         >
           <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" aria-hidden />
-          <span className={cn("min-w-0 truncate font-medium text-[var(--color-text-primary)]", selected?.kind === "branch" && "font-mono")}>
+          <span className={cn("min-w-0 font-medium text-[var(--color-text-primary)] [overflow-wrap:anywhere]", selected?.kind === "branch" && "font-mono")}>
             {selected ? changeName(selected) : "Pick a change"}
           </span>
           {loading && <Spinner size="xs" />}
@@ -224,10 +268,14 @@ export function ChangePicker({
                 setOpen(false);
                 onSelect(id);
               }}
+              badge={badge}
             />
           </>
         ) : (
           <p className="px-2 py-3 text-xs text-[var(--color-text-tertiary)]">Reading your branches and commits...</p>
+        )}
+        {filled(footer) && (
+          <div className="border-t border-[var(--color-border-default)] px-2 pt-2 text-xs">{footer}</div>
         )}
       </PopoverContent>
     </Popover>

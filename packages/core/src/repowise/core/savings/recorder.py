@@ -37,6 +37,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from repowise.core.repo_config import has_repo_index
+
 logger = logging.getLogger(__name__)
 
 #: Rows this process dropped, by reason. The reasons are a fixed handful, so
@@ -85,7 +87,7 @@ def ensure_sidecar(repo_root: str | Path) -> Path | None:
     if db_path.is_file():
         return db_path
     root = Path(repo_root)
-    if not (root / ".repowise").is_dir() or root.resolve() == Path.home().resolve():
+    if not has_repo_index(root):
         return None
     import sqlite3
 

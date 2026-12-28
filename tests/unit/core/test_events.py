@@ -471,6 +471,65 @@ async def _run(factory, repo_id, *, head, facts, monkeypatch, stamp="s1", now=No
 
 
 @pytest.mark.asyncio
+async def test_snapshot_hotspots_exclude_a_test_file_git_flags(repo_db):
+    """A test file with is_hotspot=True is left out of snapshot hotspots.
+
+    counts_as_hotspot already holds test (and other non-production) origins
+    out of every hotspot count; the component snapshot used to list the raw
+    flag, so new_hotspot named files the hotspot list does not show.
+    """
+    from repowise.core.events.model import REPO_ROW
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import GitMetadata, GraphNode, HealthFileMetric
+
+    factory, repo_id, root = repo_db
+    prod, test_path = "src/app.py", "tests/test_app.py"
+    async with get_session(factory) as session:
+        session.add_all(
+            [
+                GraphNode(repository_id=repo_id, node_id=prod, node_type="file", language="python"),
+                GraphNode(
+                    repository_id=repo_id,
+                    node_id=test_path,
+                    node_type="file",
+                    language="python",
+                    is_test=True,
+                ),
+                GitMetadata(repository_id=repo_id, file_path=prod, is_hotspot=True),
+                GitMetadata(repository_id=repo_id, file_path=test_path, is_hotspot=True),
+                HealthFileMetric(
+                    repository_id=repo_id,
+                    file_path=prod,
+                    code_origin="production",
+                    is_test=False,
+                    nloc=10,
+                ),
+                HealthFileMetric(
+                    repository_id=repo_id,
+                    file_path=test_path,
+                    code_origin="test",
+                    is_test=True,
+                    nloc=10,
+                ),
+            ]
+        )
+        await session.flush()
+        facts = await snapshot_mod.collect_facts(session, repo_id, root, head_commit=None)
+
+    listed = sorted(
+        p for name, row in facts.items() if name != REPO_ROW for p in row.get("hotspots", [])
+    )
+    assert listed == [prod]
+    component = next(name for name in facts if name != REPO_ROW)
+    found = diff_snapshots(
+        {component: {**facts[component], "hotspots": []}},
+        {component: facts[component]},
+    )
+    assert found[0][0] == "new_hotspot"
+    assert found[0][3]["files"] == [prod]
+
+
+@pytest.mark.asyncio
 async def test_same_stamp_runs_diff_and_reach_the_jsonl_sink(repo_db, monkeypatch):
     from repowise.core.events.store import list_events
     from repowise.core.persistence.database import get_session
@@ -492,6 +551,36 @@ async def test_same_stamp_runs_diff_and_reach_the_jsonl_sink(repo_db, monkeypatc
         assert [e.id for e in stored] == [events[0].id]
         assert stored[0].evidence["files"] == ["b.py"]
         assert await list_events(session, repo_id, kinds=["owner_inactive"]) == []
+
+
+@pytest.mark.asyncio
+async def test_a_finding_that_ages_onto_the_default_list_is_no_growth(repo_db):
+    """The snapshot counts every stored finding: confidence rises with time alone."""
+    from sqlalchemy import update
+
+    from repowise.core.events.model import REPO_ROW
+    from repowise.core.persistence.database import get_session
+    from repowise.core.persistence.models import DeadCodeFinding, GraphNode
+
+    factory, repo_id, root = repo_db
+    paths = [f"src/m{i}.py" for i in range(12)]
+    async with get_session(factory) as session:
+        for path in paths:
+            session.add(
+                GraphNode(repository_id=repo_id, node_id=path, node_type="file", language="python")
+            )
+            session.add(
+                DeadCodeFinding(
+                    repository_id=repo_id, kind="unreachable_file", file_path=path, confidence=0.4
+                )
+            )
+    async with get_session(factory) as session:
+        before = await snapshot_mod.collect_facts(session, repo_id, root, head_commit=None)
+        await session.execute(update(DeadCodeFinding).values(confidence=0.9))
+        after = await snapshot_mod.collect_facts(session, repo_id, root, head_commit=None)
+    component = next(name for name in before if name != REPO_ROW)
+    assert before[component]["dead_code"]["findings"] == 12
+    assert after[component]["dead_code"] == before[component]["dead_code"]
 
 
 @pytest.mark.asyncio

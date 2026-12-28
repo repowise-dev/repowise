@@ -31,7 +31,7 @@ from typing import Any, Literal
 from pydantic import ValidationError
 
 from repowise.core.providers.llm.base import ChatProvider
-from repowise.server.auth import Principal
+from repowise.server.auth import Principal, acting_as
 from repowise.server.chat_artifacts import create_artifact_envelope
 from repowise.server.chat_chart import CHART_TOOL, chart_schema, run_chart
 from repowise.server.chat_context import (
@@ -400,10 +400,13 @@ class _Turn:
         """
         if name == SHOW_VIEW_TOOL and self.shows_views:
             return self.views.show(arguments)
+        repo = getattr(self.tools, "pinned_repo", getattr(self.tools, "repo_alias", None))
         if name == CHART_TOOL and self.draws_charts:
-            return await run_chart(arguments, getattr(self.tools, "repo_alias", None), self.views)
+            with acting_as(getattr(self.tools, "principal", None)):
+                return await run_chart(arguments, repo, self.views)
         if name == SUSPECTS_TOOL and self.finds_suspects:
-            result = await run_find_suspects(arguments, getattr(self.tools, "repo_alias", None))
+            with acting_as(getattr(self.tools, "principal", None)):
+                result = await run_find_suspects(arguments, repo)
             return self.views.record(name, arguments, result, evidence_basis="inferred")
         tool = self.catalog.get(name)
         if tool is None:
@@ -508,6 +511,9 @@ class _Turn:
                     for out in self._on_provider_event(event, pending):
                         emitted = True
                         yield out
+                if attempt:
+                    # Tied to the shortened history; the next call sends the full one.
+                    self.provider_content = None
                 return
             except Exception as exc:
                 # A provider failure is the person's to fix; anything else is a bug.
@@ -629,7 +635,7 @@ class _Turn:
             content["text"],
             [
                 *_artifact_sources(self.tool_calls),
-                *((part["source"]["artifact_id"], part) for part in self.views.parts),
+                *_view_sources(self.views.parts),
             ],
             self.question,
             _artifact_sources(self.prior_calls),
@@ -652,8 +658,33 @@ def _artifact_sources(tool_calls: list[dict[str, Any]]) -> list[tuple[str | None
     for call in tool_calls:
         artifact = call.get("artifact") or {}
         if isinstance(artifact, dict) and "data" in artifact:
-            sources.append((artifact.get("id"), artifact["data"]))
+            data = artifact["data"]
+            if call.get("name") in VIEW_TOOLS and isinstance(data, dict):
+                if data.get("error_code") == "unknown_artifact":
+                    continue  # it only echoes and lists artifact ids
+                data = {k: v for k, v in data.items() if k not in _RECEIPT_IDS}
+            sources.append((artifact.get("id"), data))
     return sources
+
+
+#: Ids in the receipt a view tool returns; no figure may be verified by one.
+_RECEIPT_IDS = frozenset({"view_id", "resolved_artifact_id", "redrawn_from"})
+
+
+#: Keys ``finish_part`` adds to a view: ids, a commit and a schema number. A digit
+#: run inside a random id would otherwise verify a figure no result holds.
+_VIEW_PROVENANCE = frozenset({"id", "source", "as_of", "schema_version"})
+
+
+def _view_sources(parts: list[dict[str, Any]]) -> list[tuple[str | None, Any]]:
+    """``(artifact_id, content)`` of each view, without its provenance."""
+    return [
+        (
+            part["source"]["artifact_id"],
+            {k: v for k, v in part.items() if k not in _VIEW_PROVENANCE},
+        )
+        for part in parts
+    ]
 
 
 def _stored_tool_call(

@@ -225,3 +225,44 @@ async def test_truncated_graph_reserves_the_hotspots_it_counts(client: AsyncClie
     graph = resp.json()
     assert "src/core.py" in {n["node_id"] for n in graph["nodes"]}
     assert graph["hot_total"] == graph["hot_in_view"] == 1
+
+
+@pytest.mark.asyncio
+async def test_every_files_count_reads_the_overview_population(client: AsyncClient, app) -> None:
+    """A third-party package and an import target the index never read are
+    graph rows, not files: the truncation banner, the community breakdown and
+    the Overview count the same files."""
+    repo = await create_test_repo(client)
+    rows = [
+        ("external:requests", "external", 0.9),
+        ("src/vendor", "unknown", 0.85),
+        ("src/main.py", "python", 0.8),
+        ("src/utils.py", "python", 0.3),
+    ]
+    async with get_session(app.state.session_factory) as session:
+        await crud.batch_upsert_graph_nodes(
+            session,
+            repo["id"],
+            [
+                {
+                    "node_id": n,
+                    "node_type": "file",
+                    "language": lang,
+                    "pagerank": pr,
+                    "community_id": 0,
+                }
+                for n, lang, pr in rows
+            ],
+        )
+
+    graph = (await client.get(f"/api/graph/{repo['id']}", params={"limit": 3})).json()
+    stats = (await client.get(f"/api/repos/{repo['id']}/stats")).json()
+    arch = (await client.get(f"/api/graph/{repo['id']}/architecture")).json()
+
+    assert graph["truncated"] is True
+    # The cap still ranks every node, so a load can ask for all of them.
+    assert graph["total_node_count"] == 4
+    assert graph["total_file_count"] == stats["file_count"] == arch["population"]["total"] == 2
+    # The top three by PageRank hold one file: the package and the import target are not.
+    assert len(graph["nodes"]) == 3
+    assert graph["files_in_view"] == 1

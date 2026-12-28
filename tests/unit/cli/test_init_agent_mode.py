@@ -8,7 +8,6 @@ import json
 
 import click
 import pytest
-from click.testing import CliRunner
 from rich.console import Console
 
 from repowise.cli import agent_events
@@ -20,6 +19,7 @@ from repowise.cli.ui.brand import THEME, print_phase_header
 from repowise.cli.ui.mode_names import TITLE_BUILT_FROM_CODE
 from repowise.cli.ui.progress_json import JsonProgressCallback
 from repowise.cli.ui.result_panels import print_completion_panel
+from tests.unit._cli_runner import split_runner
 
 _SUMMARY_KEYS = {
     "v",
@@ -37,6 +37,7 @@ _SUMMARY_KEYS = {
     "connect",
     "long_running",
     "first_prompt",
+    "onboarding",
 }
 
 _KEYS = (
@@ -68,7 +69,7 @@ def repo(tmp_path, monkeypatch):
 
 
 def _init(repo, *flags):
-    return CliRunner(mix_stderr=False).invoke(
+    return split_runner().invoke(
         cli, ["init", str(repo), "--no-workspace", "--yes", "--no-prose", *flags]
     )
 
@@ -205,12 +206,20 @@ def test_json_init_writes_only_events_and_ends_with_a_ready_summary(repo, monkey
     # serve does not return, so it comes last and is named as long running.
     assert summary["next"] == ["repowise agents add", "repowise serve"]
     assert summary["long_running"] == ["repowise serve"]
-    assert summary["first_prompt"].startswith(("Before I change ", "Use Repowise to give me a tour"))
+    assert summary["first_prompt"].startswith(("Before I change ", "Call Repowise's get_overview"))
     assert "Repowise" in summary["first_prompt"]
     findings = summary["findings"]
     assert set(findings) == {"health", "dead_code", "hotspot", "decision_candidates"}
     assert isinstance(findings["decision_candidates"], int)
     assert findings["dead_code"]["unreachable_files"] >= 0
+    # The step the panel leads with, shaped as `next --format json` serves it.
+    assert summary["onboarding"] == {
+        "stage": "connect_agent",
+        "rung": 2,
+        "title": "Connect your coding agent",
+        "impact": "No agent has called this index yet. Connect one, then ask it about this repo.",
+        "command": "repowise agents add",
+    }
     # The human screen still happens, on stderr.
     assert TITLE_BUILT_FROM_CODE in result.stderr
 
@@ -263,7 +272,7 @@ def test_json_workspace_init_ends_with_its_own_summary(tmp_path, monkeypatch):
         g.index.add(["app.py"])
         g.index.commit("init")
 
-    result = CliRunner(mix_stderr=False).invoke(
+    result = split_runner().invoke(
         cli,
         [
             "init", str(tmp_path), "--yes", "--all", "--no-prose",
@@ -277,7 +286,7 @@ def test_json_workspace_init_ends_with_its_own_summary(tmp_path, monkeypatch):
     assert set(summary) >= _SUMMARY_KEYS
     assert summary["next"] == ["repowise agents add", "repowise serve"]
     assert summary["long_running"] == ["repowise serve"]
-    assert summary["first_prompt"].startswith("Use Repowise to show me how ")
+    assert summary["first_prompt"].startswith("Call Repowise's get_overview with repo=\"all\"")
     assert "api" in summary["first_prompt"] and "web" in summary["first_prompt"]
     assert summary["restart_required"] is False
 
@@ -300,3 +309,24 @@ def test_workspace_setup_diffs_every_agent_config_not_only_claude(tmp_path, monk
     workspace._workspace_setup(tmp_path, ctx, repointed=True)
     assert seen["configs_before"] is before
     assert seen["claude_repointed"] is True
+
+
+def test_steps_put_the_restart_first_and_the_server_last() -> None:
+    fields = agent_events.summary_fields(
+        agent_events.STATUS_READY,
+        restart_required=True,
+        restart_hosts=[{"id": "claude-code", "name": "Claude Code"}],
+        first_prompt="Give me a tour",
+        next_commands=["repowise generate", "repowise serve"],
+        long_running=["repowise serve"],
+    )
+
+    assert fields["next"] == ["repowise generate", "repowise serve"]
+    assert fields["steps"] == [
+        {"do": "restart", "hosts": ["Claude Code"]},
+        {"do": "run", "command": "repowise generate", "background": False},
+        {"do": "ask", "prompt": "Give me a tour"},
+        {"do": "run", "command": "repowise serve", "background": True},
+    ]
+    quiet = agent_events.summary_fields(agent_events.STATUS_READY, next_commands=["repowise serve"])
+    assert [s["do"] for s in quiet["steps"]] == ["run"]

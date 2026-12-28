@@ -42,8 +42,11 @@
 ) @symbol.def
 
 ; Package-level const: const MaxRetries = 3
+; No `name:` field here: in the grammar it wraps the whole name list, so the
+; field matches only the first name of `const X, Y = 3, 4`. Every direct
+; `identifier` child is a name (the type and values sit in their own nodes).
 (const_spec
-  name: (identifier) @symbol.name
+  (identifier) @symbol.name
 ) @symbol.def
 
 ; Package-level var: var ErrNotFound = errors.New("not found")

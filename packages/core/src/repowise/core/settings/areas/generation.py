@@ -88,7 +88,8 @@ SETTINGS: tuple[Setting, ...] = (
         "Which model service writes docs and answers (anthropic, openai, gemini, "
         "ollama, claude_cli and others).",
         default_note="Unset: the saved global choice (provider_config.json), then "
-        "REPOWISE_PROVIDER, then the first provider whose API key is present.",
+        "REPOWISE_PROVIDER, then the first provider whose API key is present "
+        "(answers and runs that cannot ask leave a key they only find unused).",
         env=Env("REPOWISE_PROVIDER"),
         writer="repowise.core.providers.llm.resolve:write_provider_setting",
     ),
@@ -189,7 +190,8 @@ SETTINGS: tuple[Setting, ...] = (
         "str",
         None,
         "Which embedding service powers semantic search: openai, gemini, ollama, "
-        "fastembed (the local-embed extra), openrouter, edenai, a plugin's, or mock for none.",
+        "fastembed (the local-embed extra), openrouter, edenai, litellm (Bedrock, Azure OpenAI, "
+        "Vertex or a gateway; the litellm extra), a plugin's, or mock for none.",
         default_note="Unset: the first embedder whose API key is present, then the "
         "embedder in ~/.repowise/config.yaml, then mock.",
         env=Env("REPOWISE_EMBEDDER", wins=True),
@@ -228,6 +230,16 @@ SETTINGS: tuple[Setting, ...] = (
         "from the width requested.",
         minimum=0,
         exclusive_minimum=True,
+        reload="reindex",
+    ),
+    _e(
+        "REPOWISE_EMBEDDING_MAX_CHARS",
+        "int",
+        16000,
+        "Characters of each page sent to the embedder. Lower it for a model with a "
+        "short input window, such as a 512-token model on a self-hosted server.",
+        minimum=1,
+        maximum=16000,
         reload="reindex",
     ),
     _e(

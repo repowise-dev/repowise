@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from repowise.core.changes.evidence import EVIDENCE_SCHEMA_VERSION
+
 
 def _git(args: list[str], cwd: Path) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
@@ -78,6 +80,7 @@ async def test_get_change_risk_honors_riskignore_and_request_filters(tmp_path, m
         "ns": 1,
         "entropy": 0.0,
         "exp": 1,
+        "lines_set_aside": {},
     }
     assert diagnostics["risk_authority"]["primary_fields"] == ["risk_percentile"]
     assert result["exclude_patterns"] == ["tests/", "docs/"]
@@ -358,7 +361,7 @@ async def test_impacted_tests_line_precise_hit_and_miss(engine, tmp_path, monkey
     (repo / "tests").mkdir()
     for name in ("test_app", "test_other"):
         (repo / f"tests/{name}.py").write_text("x = 1\n", encoding="utf-8")
-    result = await module.get_change_risk("HEAD", baseline=0)
+    result = await module.get_change_risk("HEAD", baseline=0, include=["diagnostics"])
 
     it = result["impacted_tests"]
     assert it["basis"] == "measured"
@@ -379,6 +382,12 @@ async def test_impacted_tests_line_precise_hit_and_miss(engine, tmp_path, monkey
     assert mt["no_coverage_data"] == ["src/new.py"]
     # app.py is covered but its test file is absent from the diff -> stale candidate.
     assert [s["source_file"] for s in mt["stale_test_candidates"]] == ["src/app.py"]
+
+    # The default response counts the files with no data; the list names nothing to act on.
+    default = (await module.get_change_risk("HEAD", baseline=0))["impacted_tests"]["line_coverage"]
+    assert default["no_coverage_data_total"] == 1
+    assert "no_coverage_data" not in default
+    assert default["untested_changes"] == mt["untested_changes"]
 
 
 @pytest.mark.asyncio
@@ -907,6 +916,11 @@ async def test_get_change_risk_keeps_is_fix_when_true(tmp_path, monkeypatch) -> 
     result = await module.get_change_risk("HEAD", baseline=0)
 
     assert result["is_fix"] is True
+    # A range is flagged when any commit in it is a fix: it says so, rather
+    # than reading as one fix commit.
+    result = await module.get_change_risk("HEAD~1..HEAD", baseline=0)
+    assert result["contains_fix"] is True
+    assert "is_fix" not in result
 
 
 @pytest.mark.asyncio
@@ -931,7 +945,7 @@ async def test_evidence_include_adds_the_checklist_and_nothing_else(tmp_path, mo
     assert set(asked) - set(default) == {"evidence"}
 
     evidence = asked["evidence"]
-    assert evidence["schema_version"] == 1 and evidence["revspec"] == "HEAD"
+    assert evidence["schema_version"] == EVIDENCE_SCHEMA_VERSION and evidence["revspec"] == "HEAD"
     by = {i["kind"]: i for i in evidence["items"]}
     assert list(by) == list(KINDS)
     # No index here: the index-backed items say so instead of reading as clear.
@@ -961,7 +975,7 @@ async def test_evidence_for_a_stored_change_is_its_kept_record(tmp_path, monkeyp
         ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
     ).stdout.strip()
     kept = {
-        "schema_version": 1,
+        "schema_version": EVIDENCE_SCHEMA_VERSION,
         "change_id": "pr-3",
         "revspec": head,
         "generated_at": "2026-10-14T00:00:00+00:00",
@@ -1349,7 +1363,7 @@ async def test_one_review_asks_git_each_question_once_and_the_next_sees_new_edit
     real_run = git_cli.subprocess.run
 
     def _run(argv, *args, **kwargs):
-        if argv[:3] == ["git", "ls-files", "--others"]:
+        if argv[: len(git_cli.GIT) + 2] == [*git_cli.GIT, "ls-files", "--others"]:
             untracked_listings.append(" ".join(argv))
         return real_run(argv, *args, **kwargs)
 

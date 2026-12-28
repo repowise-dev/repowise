@@ -578,3 +578,32 @@ class FooTest {
     fc = walk_file("FooTest.php", "php", source)
     (fn,) = fc.functions
     assert fn.assertion_count == 3
+
+
+def test_arkts_struct_complexity() -> None:
+    _require_language("arkts")
+    source = """
+@Entry
+@Component
+export struct DemoPage {
+  @State private active: boolean = false;
+
+  private score(x: number): number {
+    if (x > 0) {
+      return x;
+    }
+    return 0;
+  }
+
+  build() {
+    Column({ space: 8 }) {
+      if (this.active) {
+        Text('on').fontSize(12)
+      } else {
+        Text('off').fontSize(12)
+      }
+    }.width('100%')
+  }
+}
+"""
+    assert _rows("arkts", source, "ets") == {"score": 2, "build": 2}

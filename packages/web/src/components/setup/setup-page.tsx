@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { Fragment, useId, useState } from "react";
 import { useSWRConfig } from "swr";
 import Link from "next/link";
 import { useFormatter, useTranslations } from "next-intl";
@@ -12,14 +12,15 @@ import { DecisionAgentHero } from "@repowise-dev/ui/decisions/decision-agent-pro
 import { buildFinishSetupPrompt } from "@repowise-dev/ui/health/ai-prompt-builder";
 import { setActionState } from "@/lib/api/actions";
 import { tourHref } from "@/lib/tour";
-import { SETTINGS_LINK, SettingsGroup, repoSettingsHref, type SettingsGroupId } from "@/components/settings/settings-groups";
+import { SettingsGroup, repoSettingsHref, type SettingsGroupId } from "@/components/settings/settings-groups";
 import type { SetupResponse } from "@/lib/api/setup";
 import { CopyQuestion } from "@/components/welcome/welcome-step-agent";
-import { HostedSetupCard } from "./hosted-setup-card";
-import { SetupRowView, useLinkedRow, useSetupText } from "./setup-row";
-import { firstCallerName, type SetupRow, type SetupView } from "./setup-rows";
+import { HostedTeamLine } from "./hosted-setup-card";
+import { SETUP_ACTION, SetupRowView, useLinkedRow, useSetupText } from "./setup-row";
+import { firstCallerName, type RungGroup, type SetupRow, type SetupView } from "./setup-rows";
 import { useSetupControls } from "./setup-controls";
-import { setupKey, useEvidenceConnected, useSetupData, useSetupView } from "./use-setup";
+import { setupKey, useEvidenceStatus, useSetupData, useSetupView } from "./use-setup";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 const MICRO = "font-mono text-[10px] uppercase tracking-[0.1em] text-[var(--color-text-tertiary)]";
 
@@ -40,7 +41,7 @@ function SettingsLink({ repoId, group }: { repoId: string; group: SettingsGroupI
   const t = useTranslations("setup");
   const tg = useTranslations("settings.groups");
   return (
-    <Link href={repoSettingsHref(repoId, group)} className={SETTINGS_LINK}>
+    <Link href={repoSettingsHref(repoId, group)} className={SETUP_ACTION}>
       {t("changeIn", { group: tg(`${group}.title`) })}
     </Link>
   );
@@ -50,12 +51,12 @@ function SettingsLink({ repoId, group }: { repoId: string; group: SettingsGroupI
 export function SetupPage({ repoId, repoName }: { repoId: string; repoName: string }) {
   const t = useTranslations("setup");
   const { data, error, isLoading, mutate } = useSetupData(repoId);
-  const view = useSetupView(repoId, repoName, data, useEvidenceConnected(repoId));
+  const view = useSetupView(repoId, repoName, data, useEvidenceStatus(repoId));
   useLinkedRow(Boolean(view));
 
   if (!data || !view) {
     return (
-      <SettingsGroup title={t("title")} description={t("loading")}>
+      <SettingsGroup className="gap-6" title={t("title")} description={t("loading")}>
         {error && !isLoading ? (
           <Callout tone="error" label={t("loadFailedLabel")} action={<Button size="sm" variant="outline" onClick={() => void mutate()}>{t("retry")}</Button>}>
             {t("loadFailed")}
@@ -102,12 +103,17 @@ function SetupLoaded({
   const controls = useSetupControls(repoId);
   const text = useSetupText();
 
-  const description = view.allDone
-    ? t("doneLede", {
-        agent: firstCallerName(setup) ?? t("yourAgent"),
-        when: format.relativeTime(new Date(setup.calls.first_call_at ?? Date.now())),
-      })
-    : t("progress", { done: view.doneCount });
+  let description = t("loading");
+  if (view.allDone) {
+    description = t("doneLede", {
+      agent: firstCallerName(setup) ?? t("yourAgent"),
+      when: format.relativeTime(new Date(setup.calls.first_call_at ?? setup.setup?.first_call_at ?? Date.now()), new Date()),
+    });
+  } else if (view.progress) {
+    description = t("progress", { done: view.progress.done, total: view.progress.total });
+  } else {
+    description = text({ key: "unreadable.detail", values: { command: "repowise next" } });
+  }
 
   const rows = (list: SetupRow[]) =>
     list.map((row) => (
@@ -121,7 +127,6 @@ function SetupLoaded({
             controls.actionFor(row)
           )
         }
-        onOpenPrompt={() => controls.openRowPrompt(row)}
       >
         {row.files?.length ? (
           <SkippedFiles files={row.files} />
@@ -132,7 +137,7 @@ function SetupLoaded({
     ));
 
   return (
-    <SettingsGroup title={view.allDone ? t("doneTitle") : t("title")} description={description}>
+    <SettingsGroup className="gap-6" title={view.allDone ? t("doneTitle") : t("title")} description={description}>
       {!setup.writes_allowed && (
         <Callout tone="info" label={t("writesOffLabel")}>
           {t("writesOff")}
@@ -140,35 +145,52 @@ function SetupLoaded({
       )}
       {setup.setup?.offer === "finish_setup" && <FinishSetupHero repoId={repoId} setup={setup} />}
       <div>
-        {(view.attention.length > 0 || view.checksUnreadable) && (
-          <RowGroup label={t("attention")}>
+        {view.rungs.map((group) => (
+          <Fragment key={group.rung}>
+            {group.key === "depth" && <HostedTeamLine onboarding={setup.onboarding} />}
+            <RowGroup label={t(`rung.${group.key}`)} aside={<RungAside repoId={repoId} group={group} />}>
+              {rows(group.rows)}
+            </RowGroup>
+          </Fragment>
+        ))}
+        {(view.maintenance.length > 0 || view.checksUnreadable) && (
+          <RowGroup label={t("maintenance")}>
             {view.checksUnreadable && (
               <p className="border-t border-[var(--color-border-default)] py-3 text-xs text-[var(--color-text-tertiary)]">
                 {text({ key: "unreadable.detail", values: { command: "repowise doctor" } })}
               </p>
             )}
-            {rows(view.attention)}
+            {rows(view.maintenance)}
           </RowGroup>
         )}
-        <RowGroup
-          label={t("essentials")}
-          aside={
-            <Link
-              href={tourHref(repoId)}
-              className="text-xs font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]"
-            >
-              {t("tour")}
-            </Link>
-          }
-        >
-          {rows(view.essentials)}
-        </RowGroup>
-        {view.allDone && <HostedSetupCard onboarding={setup.onboarding} />}
-        {view.depth.length > 0 && <RowGroup label={t("depth")}>{rows(view.depth)}</RowGroup>}
-        <RowGroup label={t("optional")}>{rows(view.optional)}</RowGroup>
       </div>
       {controls.dialogs}
     </SettingsGroup>
+  );
+}
+
+const ASIDE_LINK =
+  `text-xs font-medium ${INLINE_LINK}`;
+
+/** A rung's heading aside: done, the tour on the map, every plugin on the running system. */
+function RungAside({ repoId, group }: { repoId: string; group: RungGroup }) {
+  const t = useTranslations("setup");
+  const link =
+    group.key === "map" ? (
+      <Link href={tourHref(repoId)} className={ASIDE_LINK}>
+        {t("tour")}
+      </Link>
+    ) : group.key === "running_system" ? (
+      <Link href={repoSettingsHref(repoId, "plugins")} className={ASIDE_LINK}>
+        {t("allPlugins")}
+      </Link>
+    ) : null;
+  return (
+    <span className="flex items-baseline gap-3">
+      {/* A row on the rung that needs a look outranks "Done". */}
+      {group.done && !group.rows.some((r) => r.tone === "attention") && <span className={MICRO}>{t("rungDone")}</span>}
+      {link}
+    </span>
   );
 }
 
@@ -227,7 +249,7 @@ function FinishSetupHero({ repoId, setup }: { repoId: string; setup: SetupRespon
         firstCall
           ? t("eyebrow", {
               agent: agent ?? ts("yourAgent"),
-              when: format.relativeTime(new Date(firstCall)),
+              when: format.relativeTime(new Date(firstCall), new Date()),
             })
           : t("eyebrowNoCall")
       }
@@ -242,7 +264,7 @@ function FinishSetupHero({ repoId, setup }: { repoId: string; setup: SetupRespon
         <button
           type="button"
           onClick={() => void dismiss()}
-          className="font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]"
+          className={`font-medium ${INLINE_LINK}`}
         >
           {t("notNow")}
         </button>
@@ -256,8 +278,8 @@ function FirstQuestion({ repoName }: { repoName: string }) {
   const t = useTranslations("setup");
   const [prompt] = firstPrompts(repoName);
   return (
-    <div className="mt-2 flex items-center justify-between gap-3 rounded-md border border-[var(--color-border-default)] py-1 pl-3 pr-1">
-      <p className="min-w-0 py-1.5 text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
+    <div className="mt-1 flex items-center gap-3">
+      <p className="min-w-0 text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
         <span className="font-medium text-[var(--color-text-primary)]">{t("askOne")}</span> {prompt}
       </p>
       <CopyQuestion text={prompt!} />
@@ -274,7 +296,7 @@ function SkippedFiles({ files }: { files: string[] }) {
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="text-xs font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px]"
+        className={`text-xs font-medium ${INLINE_LINK}`}
       >
         {open ? t("hideFiles") : t("showFiles")}
       </button>

@@ -1,4 +1,4 @@
-import { getTranslations } from "next-intl/server";
+import { getLocale, getTranslations } from "next-intl/server";
 import type { OverviewBodyCopy } from "@repowise-dev/ui/overview";
 import { attentionSourceLabel } from "@repowise-dev/ui/dashboard/attention-href";
 import {
@@ -30,22 +30,55 @@ export async function overviewRelativeTime(): Promise<(iso: string) => string> {
 export async function overviewBodyCopy(): Promise<OverviewBodyCopy> {
   const t = await getTranslations("overview");
   const tBand = await getTranslations("welcome.repo.band");
-  const ago = await overviewAgoWords();
+  const locale = await getLocale();
+  // The named cleanup reads as the Commits page words it.
+  const tPeriod = await getTranslations("views.commits.periodLede");
   return {
     exploreTitle: t("body.exploreTitle"),
     exploreMore: t("body.exploreMore"),
-    changeLine: { since: (when) => t("changeLine.since", { when }), ago },
-    healthLede: {
-      label: t("healthLede.label"),
-      unit: t("healthLede.unit"),
+    hotspotsTitle: t("body.hotspotsTitle"),
+    hotspotsDescription: t("body.hotspotsDescription"),
+    hotspotsAll: (count) => t("body.hotspotsAll", { count }),
+    snapshot: {
+      label: t("snapshot.label"),
+      health: t("snapshot.health"),
+      healthUnit: t("snapshot.healthUnit"),
       band: (band) => tBand(band),
-      reportLink: t("healthLede.reportLink"),
-      empty: t("healthLede.empty"),
-      hint: (counts) => (counts ? t("healthLede.hintHotspots", counts) : t("healthLede.hint")),
-      hotspotReading: (figure, holdsUp) =>
-        t.rich(holdsUp ? "healthLede.hotspotsHealthy" : "healthLede.hotspotsPayoff", {
-          score: () => figure,
-        }),
+      healthEmpty: t("snapshot.healthEmpty"),
+      proofLift: (lift, pct) => t("snapshot.proofLift", { lift, pct }),
+      proofHits: (hits, k) => t("snapshot.proofHits", { hits, k }),
+      healthReport: t("snapshot.healthReport"),
+      openReport: t("snapshot.openReport"),
+      hotspots: t("snapshot.hotspots"),
+      hotspotsCaption: (count) => t("snapshot.hotspotsCaption", { count }),
+      security: t("snapshot.security"),
+      securityCaption: (high) => t("snapshot.securityCaption", { high }),
+      tests: t("snapshot.tests"),
+      testsCaption: t("snapshot.testsCaption"),
+      testsNone: t("snapshot.testsNone"),
+      ownership: t("snapshot.ownership"),
+      ownershipCaption: (files, total) => t("snapshot.ownershipCaption", { files, total }),
+      docs: t("snapshot.docs"),
+      docsCaption: (pages, prose) =>
+        prose == null
+          ? t("snapshot.docsCaption", { pages })
+          : prose === 0
+            ? t("snapshot.docsIndexOnly")
+            : t("snapshot.docsProse", { prose }),
+    },
+    week: {
+      label: t("week.label"),
+      health: (score, delta) =>
+        delta ? t("week.health", { score, delta }) : t("week.healthSteady", { score }),
+      hotspots: (score, delta) =>
+        delta ? t("week.hotspots", { score, delta }) : t("week.hotspotsSteady", { score }),
+      healthScore: (score) => t("week.healthScore", { score }),
+      hotspotsScore: (score) => t("week.hotspotsScore", { score }),
+      scoringChanged: t("week.scoringChanged"),
+      findings: (better, worse) => t("week.findings", { better, worse }),
+      win: (subject, resolved) => tPeriod("notable", { subject, resolved }),
+      nothing: t("week.nothing"),
+      firstWeek: t("week.firstWeek"),
     },
     model: {
       changeFiles: (delta) => t("changeLine.files", { count: Math.abs(delta) }),
@@ -54,9 +87,21 @@ export async function overviewBodyCopy(): Promise<OverviewBodyCopy> {
       docsLabel: t("reads.docsLabel"),
       docsUnit: t("reads.docsUnit"),
       docsSplit: (prose, withoutProse) => t("reads.docsSplit", { prose, withoutProse }),
+      docsIndexOnly: t("reads.docsIndexOnly"),
       docsModules: (modules) => t("reads.docsModules", { modules }),
       docsProseBar: t("reads.docsProseBar"),
       docsIndexBar: t("reads.docsIndexBar"),
+      cardHowItWorks: t("cards.howItWorks"),
+      howItWorksStarts: (starts) =>
+        starts == null
+          ? t("cards.howItWorksEmpty")
+          : t("cards.startsFrom", {
+              starts: new Intl.ListFormat(locale).format(
+                starts.programs.length
+                  ? starts.programs
+                  : starts.kinds.map((k) => t("cards.startCount", k)),
+              ),
+            }),
       cardHealth: t("cards.health"),
       cardOwnership: t("cards.ownership"),
       cardArchitecture: t("cards.architecture"),
@@ -66,12 +111,10 @@ export async function overviewBodyCopy(): Promise<OverviewBodyCopy> {
       healthScored: t("cards.healthScored"),
       healthHotspots: (hotspots, files) => t("cards.healthHotspots", { hotspots, files }),
       ownershipEmpty: t("cards.ownershipEmpty"),
-      ownershipSole: (files) => t("cards.ownershipSole", { files }),
-      architectureModules: (modules, entryPoints) =>
-        t("cards.architectureModules", { modules, entryPoints }),
+      ownershipSole: (files, total) => t("cards.ownershipSole", { files, total }),
+      architectureModules: (modules) => t("cards.architectureModules", { modules }),
       decisionsEmpty: t("cards.decisionsEmpty"),
-      decisionsRecorded: (accepted, candidates) =>
-        t("cards.decisionsRecorded", { accepted, candidates }),
+      decisionsInForce: (toReview) => t("cards.decisionsInForce", { toReview }),
       refactoringEmpty: t("cards.refactoringEmpty"),
       refactoringOpen: (count) => t("cards.refactoringOpen", { count }),
       testsCoverage: t("cards.testsCoverage"),
@@ -93,7 +136,7 @@ export async function overviewBodyCopy(): Promise<OverviewBodyCopy> {
       },
       exploreDocs: (pages, modules) => t("explore.docs", { pages, modules }),
       exploreFiles: (files) => t("explore.files", { files }),
-      exploreArchitecture: (entryPoints) => t("explore.architecture", { entryPoints }),
+      exploreArchitecture: t("explore.architecture"),
       exploreCodeHealth: (findings) => t("explore.codeHealth", { findings }),
       exploreChat: t("explore.chat"),
       exploreKnowledgeGraph: t("explore.knowledgeGraph"),
@@ -109,6 +152,7 @@ export async function overviewBodyCopy(): Promise<OverviewBodyCopy> {
       description: t("attention.description"),
       inventoryTitle: t("attention.inventoryTitle"),
       inventoryDescription: t("attention.inventoryDescription"),
+      fixFirstLink: t("attention.fixFirstLink"),
       scopeAreas: (count) => t("attention.scopeAreas", { count }),
       scopeOpen: (count) => t("attention.scopeOpen", { count }),
       areas: {

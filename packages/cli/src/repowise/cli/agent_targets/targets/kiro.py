@@ -108,7 +108,12 @@ def write_mcp_config(scope: Scope, repo_path: Path | None = None) -> FileWrite:
     from ..formats.server_entry import ServerSpec, write_json_servers
 
     spec = ServerSpec(server_entry(scope, repo_path))
-    return write_json_servers(mcp_config_path(scope, repo_path), "mcpServers", spec)[1]
+    return write_json_servers(
+        mcp_config_path(scope, repo_path),
+        "mcpServers",
+        spec,
+        keep_command=scope is Scope.PROJECT,
+    )[1]
 
 
 def _read(path: Path) -> str | None:

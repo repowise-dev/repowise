@@ -1,11 +1,8 @@
 import type { Metadata } from "next";
 import { DocsHeader } from "@/components/docs/docs-header";
-import { CoverageDonut } from "@repowise-dev/ui/coverage/coverage-donut";
-import { DriftBanner } from "@repowise-dev/ui/coverage/drift-banner";
-import { ConfidenceVsFreshnessMatrix } from "@repowise-dev/ui/coverage/confidence-vs-freshness-matrix";
 import { FreshnessTableWithRegenerate } from "@/components/coverage/freshness-table-wrapper";
-import type { DocPage } from "@repowise-dev/types/docs";
-import { MetricCard } from "@repowise-dev/ui/shared/metric-card";
+import type { FreshnessRow } from "@repowise-dev/ui/coverage/freshness-table";
+import { PageLede } from "@repowise-dev/ui/shared/page-lede";
 import { ProportionBar } from "@repowise-dev/ui/shared/proportion-bar";
 import { listAllPages } from "@/lib/api/pages";
 import { formatNumber } from "@repowise-dev/ui/lib/format";
@@ -16,6 +13,19 @@ import { PageFrame } from "@repowise-dev/ui/shared/page-shell";
 
 export const metadata: Metadata = { title: "Doc freshness" };
 
+/** A page row cut to the columns this page shows, so the client props carry only those. */
+function toFreshnessRow(p: FreshnessRow): FreshnessRow {
+  return {
+    id: p.id,
+    target_path: p.target_path,
+    page_type: p.page_type,
+    freshness_status: p.freshness_status,
+    confidence: p.confidence,
+    model_name: p.model_name,
+    updated_at: p.updated_at,
+  };
+}
+
 export default async function CoveragePage({
   params,
 }: {
@@ -24,13 +34,16 @@ export default async function CoveragePage({
   const { id } = await params;
   const t = await getTranslations("views.docsFreshness");
 
-  let pages: Awaited<ReturnType<typeof listAllPages>> = [];
+  let pages: FreshnessRow[] = [];
   let failed = false;
 
   try {
-    // Auto-paginate past the 500-item API cap so the counts, donut, and the
-    // freshness table see every page, not just the first page of results.
-    pages = await listAllPages(id);
+    // Every page, auto-paginated, as summary rows cut to the columns this page
+    // shows. Nothing here reads a body: a full listing of a large wiki is tens
+    // of megabytes, fetched and then serialized again into the client props.
+    // The pages the wiki holds, as the Docs tree and Overview count them: a
+    // tombstone kept for a deleted file is not a page and is no share of one.
+    pages = (await listAllPages(id, { fields: "summary" })).filter((p) => p.freshness_status !== "tombstone").map(toFreshnessRow);
   } catch {
     failed = true;
   }
@@ -40,20 +53,12 @@ export default async function CoveragePage({
   const fresh = pages.filter((p) => p.freshness_status === "fresh").length;
   const stale = pages.filter((p) => p.freshness_status === "stale").length;
   const outdated = pages.filter((p) => p.freshness_status === "outdated").length;
-  /** Share of the indexed pages one bucket holds, rounded to a whole percent. */
-  const pctOf = (count: number) =>
-    pages.length > 0 ? Math.round((count / pages.length) * 100) : 0;
-  const freshPct = pctOf(fresh);
+  const freshPct = total > 0 ? Math.floor((fresh / total) * 100) : 0;
+  const behind = total - fresh;
 
   return (
     <div className="flex flex-col h-full">
-      <DocsHeader>
-        {!failed && (
-          <span className="text-xs text-[var(--color-text-tertiary)]">
-            {t("header", { count: formatNumber(total) })}
-          </span>
-        )}
-      </DocsHeader>
+      <DocsHeader />
 
       <div className="min-h-0 flex-1 overflow-y-auto">
       {failed ? (
@@ -62,59 +67,28 @@ export default async function CoveragePage({
         </PageFrame>
       ) : (
       <PageFrame maxWidth="wide">
-      <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
-        {/* Donut */}
-        <div className="flex flex-col items-center gap-4 lg:w-56 shrink-0">
-          <CoverageDonut fresh={fresh} stale={stale} outdated={outdated} />
-          <p className="text-sm text-[var(--color-text-secondary)]">
-            {t("freshPct", { pct: freshPct })}
-          </p>
-        </div>
-
-        {/* Stat cards */}
-        <div className="flex-1 grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <MetricCard
-            label={t("fresh")}
-            value={formatNumber(fresh)}
-            description={t("pctOfPages", { pct: pctOf(fresh) })}
-          />
-          <MetricCard
-            label={t("stale")}
-            value={formatNumber(stale)}
-            description={t("pctOfPages", { pct: pctOf(stale) })}
-          />
-          <MetricCard
-            label={t("outdated")}
-            value={formatNumber(outdated)}
-            description={t("pctOfPages", { pct: pctOf(outdated) })}
-          />
-        </div>
-      </div>
-
-      {/* Freshness distribution bar */}
-      {pages.length > 0 && (
-        <div>
-          <p className="text-xs text-[var(--color-text-tertiary)] mb-1.5">
-            {t("distribution")}
-          </p>
+      {total > 0 && (
+        <PageLede
+          label={t("title")}
+          value={`${freshPct}%`}
+          unit={t("unit", { count: formatNumber(total) })}
+          layout="beside"
+        >
+          <p>{behind > 0 ? t("behind", { count: behind }) : t("allFresh")}</p>
           <ProportionBar
-            label={t("distribution")}
+            className="mt-4"
+            label={t("title")}
             sort={false}
             segments={[
-              { key: "fresh", label: t("fresh"), value: fresh, color: "var(--color-fresh)" },
-              { key: "stale", label: t("stale"), value: stale, color: "var(--color-stale)" },
-              { key: "outdated", label: t("outdated"), value: outdated, color: "var(--color-outdated)" },
+              { key: "fresh", label: t("fresh"), value: fresh, detail: formatNumber(fresh), color: "var(--color-fresh)" },
+              { key: "stale", label: t("stale"), value: stale, detail: formatNumber(stale), color: "var(--color-stale)" },
+              { key: "outdated", label: t("outdated"), value: outdated, detail: formatNumber(outdated), color: "var(--color-outdated)" },
             ]}
           />
-        </div>
+        </PageLede>
       )}
 
-      <DriftBanner pages={pages as DocPage[]} />
-      <HostedNudgeSlot candidates={[stale + outdated > 0 && "stale"]} repoId={id} />
-
-      {pages.length > 0 && (
-        <ConfidenceVsFreshnessMatrix pages={pages as DocPage[]} />
-      )}
+      <HostedNudgeSlot candidates={[behind > 0 && "stale"]} repoId={id} />
 
       <FreshnessTableWithRegenerate pages={pages} repoId={id} />
       </PageFrame>

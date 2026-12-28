@@ -1,8 +1,8 @@
 /**
  * Architecture webview: the web Architecture page's Map, composed from the
  * same shared pieces (packages/web app/repos/[id]/architecture and
- * components/architecture/graph-view.tsx). The dependency graph at community
- * or file scope, or as the outline, steered by the one `GraphScopeSwitcher`;
+ * components/architecture/graph-view.tsx). The dependency graph as
+ * a canvas or as the outline, steered by the one `GraphScopeSwitcher`;
  * the narrowing select and truncation banner beside it; the shared
  * `GraphFlow` shell with its toolbar, legend, inspector, community panel and
  * path finder.
@@ -17,7 +17,7 @@
 
 import { useCallback, useMemo, type ComponentProps, type ReactNode } from "react";
 import { GraphFlow, type GraphFlowProps } from "@repowise-dev/ui/graph/graph-flow";
-import { GraphTruncationBanner } from "@repowise-dev/ui/graph/graph-truncation-banner";
+import { GraphTruncationBanner, truncationFigures } from "@repowise-dev/ui/graph/graph-truncation-banner";
 import {
   GraphNarrowingSelect,
   GraphScopeSwitcher,
@@ -38,15 +38,11 @@ import type {
 import type { WebviewHost } from "../../runtime/rpc";
 import type { ViewProps } from "../../runtime/mount";
 import { useArchitectureData, useHostQuery, type ArchitectureData } from "./use-architecture-data";
-import { useMapState, type MapState, type Scope } from "./use-map-state";
+import { useMapState, type MapState } from "./use-map-state";
 
-/** Same copy the web page shows under each scope. */
-const DESCRIPTION: Record<Scope, string> = {
-  communities:
-    "Files that depend on each other more than on the rest of the repo, detected automatically. Circle size is how much code a group holds, and the nearer the centre, the nearer an entry point. Double-click a group to see the files inside it and what they depend on.",
-  files:
-    "Every file, grouped into the communities it depends on most, with a band for each strong link between communities. Hover or select a file to see exactly what it imports and what imports it.",
-};
+/** Same copy the web page shows. */
+const DESCRIPTION =
+  "Every file, grouped into the communities it depends on most, with a band for each strong link between communities. Hover or select a file to see exactly what it imports and what imports it.";
 
 /** Hub (`__community__N`) and repo-core ids are synthetic, and third-party
  *  and framework nodes name code outside the repo: none of them is a file. */
@@ -66,11 +62,9 @@ export function App({ host, params, repo, refreshToken }: ViewProps<"architectur
     population: map.population,
     // The whole-repo file graph is not population-filtered, so neither is its
     // narrowing list.
-    narrowingPopulation:
-      map.scope === "communities" || map.activeCommunity !== null ? map.population : undefined,
+    narrowingPopulation: map.activeCommunity !== null ? map.population : undefined,
     activeCommunity: map.activeCommunity,
     graphLimit: map.graphLimit,
-    flowsRequested: map.flowsRequested,
   });
 
   const openIfFile = useCallback(
@@ -101,18 +95,23 @@ export function App({ host, params, repo, refreshToken }: ViewProps<"architectur
 
   return (
     <div className="flex h-full flex-col">
+      {/* A failed slice is reported above the map rather than in place of it,
+          so the scope switcher and the way out of a community stay. It sits
+          outside GraphFlow because the banner slot is drawn below the canvas,
+          where a short panel can hide it. */}
+      {data.error && (
+        <div className="shrink-0">
+          <ApiError title="Could not load the architecture map." message={data.error} />
+        </div>
+      )}
       <GraphFlow
-        description={DESCRIPTION[map.scope]}
+        description={DESCRIPTION}
         headerActions={
           <HeaderControls map={map} narrowingCommunities={data.narrowingCommunities.data} />
         }
-        // A failed slice is reported above the canvas rather than in place of
-        // it, so the scope switcher and the way out of a community stay.
-        banner={<MapBanner error={data.error}>{truncation}</MapBanner>}
+        banner={truncation}
         fullGraph={data.fullGraph.data}
         isLoadingFullGraph={data.fullGraph.isLoading}
-        constellationGraph={data.constellationGraph.data}
-        isLoadingConstellationGraph={data.constellationGraph.isLoading}
         communitySlice={data.communitySlice.data}
         isLoadingCommunitySlice={data.communitySlice.isLoading}
         activeCommunity={map.activeCommunity}
@@ -127,8 +126,6 @@ export function App({ host, params, repo, refreshToken }: ViewProps<"architectur
         hotFilesGraph={data.hotFilesGraph.data}
         isLoadingHotFilesGraph={data.hotFilesGraph.isLoading}
         communities={data.communities.data}
-        executionFlows={data.executionFlows.data}
-        onFlowsVisibilityChange={map.handleFlowsVisibilityChange}
         viewMode={map.viewMode}
         activeModule={map.activeModule}
         onModuleGroupsChange={map.setModuleGroups}
@@ -165,33 +162,25 @@ export function App({ host, params, repo, refreshToken }: ViewProps<"architectur
   );
 }
 
-/** The load error when a drawn slice failed, otherwise the usual notice. */
-function MapBanner({ error, children }: { error: string | null; children: ReactNode }) {
-  if (error) return <ApiError title="Could not load the architecture map." message={error} />;
-  return <>{children}</>;
-}
-
 /**
- * The capped-payload notice. Only the unfiltered file scope and the outline
+ * The capped-payload notice. Only the unfiltered canvas and the outline
  * draw the capped file graph, so only they carry it.
  */
 function MapTruncation({ map, graph }: { map: MapState; graph: ArchitectureData["fullGraph"] }) {
   const usesFullGraph =
-    map.tree || (map.scope === "files" && !map.signal && map.activeCommunity === null);
+    map.tree || (!map.signal && map.activeCommunity === null);
   const payload = graph.data;
   if (!usesFullGraph || !payload?.truncated || payload.total_node_count == null) return null;
   return (
     <GraphTruncationBanner
-      shown={payload.nodes.length}
-      total={payload.total_node_count}
+      {...truncationFigures(payload)}
       limit={map.graphLimit ?? payload.nodes.length}
       onLoadMore={map.setGraphLimit}
-      {...(map.tree ? {} : { onSwitchToArchitecture: () => map.handleScopeChange("communities") })}
     />
   );
 }
 
-/** The narrowing select (file scope only) and the scope switcher. */
+/** The narrowing select and the scope switcher. */
 function HeaderControls({
   map,
   narrowingCommunities,
@@ -201,16 +190,14 @@ function HeaderControls({
 }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {map.scope === "files" && (
-        <GraphNarrowingSelect
-          modules={map.moduleGroups}
-          communities={narrowingCommunities}
-          activeModule={map.activeModule}
-          activeCommunity={map.activeCommunity}
-          onChange={map.handleNarrowingChange}
-        />
-      )}
-      <GraphScopeSwitcher scope={map.scope} onScopeChange={map.handleScopeChange} />
+      <GraphNarrowingSelect
+        modules={map.moduleGroups}
+        communities={narrowingCommunities}
+        activeModule={map.activeModule}
+        activeCommunity={map.activeCommunity}
+        onChange={map.handleNarrowingChange}
+      />
+      <GraphScopeSwitcher scope="files" onScopeChange={map.handleScopeChange} />
     </div>
   );
 }

@@ -66,7 +66,7 @@ async def _summaries_a_scoped_run_reads(repo: Path) -> tuple[int, dict[str, str]
 def test_a_scoped_model_run_after_a_keyless_init_reads_summaries(sample_repo_copy: Path) -> None:
     result = CliRunner().invoke(cli, [*_INIT, str(sample_repo_copy)], catch_exceptions=False)
     assert result.exit_code in (0, 2), result.output  # 2: finished with warnings
-    assert not (sample_repo_copy / ".repowise" / "lancedb").exists()
+    assert not (sample_repo_copy / ".repowise" / "vectors").exists()
 
     module_count, modules, files = asyncio.run(_summaries_a_scoped_run_reads(sample_repo_copy))
 

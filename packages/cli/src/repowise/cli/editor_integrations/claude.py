@@ -40,7 +40,7 @@ class ClaudeCodeSetup:
             written.append(claude_md)
         return written
 
-    def register_client(self, console_obj: Any, repo_path: Path) -> None:
+    def register_client(self, console_obj: Any, repo_path: Path) -> list[Path]:
         from repowise.cli.editor_integrations.claude_config import (
             _claude_code_user_config_path,
             _resolve_mcp_target,
@@ -75,9 +75,7 @@ class ClaudeCodeSetup:
 
         hooks = install_claude_code_hooks()
         if hooks:
-            console_obj.print(
-                f"  [{OK}]{glyph('ok')}[/] Claude Code hooks registered (PostToolUse, SessionStart)"
-            )
+            console_obj.print(f"  [{OK}]{glyph('ok')}[/] Claude Code hooks registered")
 
         if _uses_lean_tool_surface(repo_path):
             console_obj.print(
@@ -88,6 +86,8 @@ class ClaudeCodeSetup:
             console_obj.print(
                 f"  [{OK}]{glyph('ok')}[/] Claude Code tool-search enabled (defers MCP tool schemas)"
             )
+        # The hooks and tool-search share one settings file, and the hooks always write it.
+        return [path for path in (desktop, code, hooks) if path]
 
     def refresh_project_files(
         self,
@@ -98,6 +98,13 @@ class ClaudeCodeSetup:
         if self.project_file_id in options.disabled_project_files:
             return
         if not _claude_md_enabled(repo_path):
+            return
+        from repowise.core.generation.editor_files import ClaudeMdGenerator
+
+        # A refresh keeps the section setup wrote current; it never creates
+        # one. Setup decides which agent files a repo has, so a repo whose
+        # init skipped Claude Code gets no .claude/CLAUDE.md from an update.
+        if not ClaudeMdGenerator().has_managed_section(repo_path / ".claude"):
             return
         run_async(_write_claude_md_async(repo_path))
 
@@ -216,9 +223,11 @@ def maybe_generate_claude_md(
     if not _claude_md_enabled(repo_path):
         return None
 
+    from repowise.cli.editor_files import file_bytes
     from repowise.cli.ui.brand import OK, WARN
     from repowise.cli.ui.mascot import owl_status
 
+    before = file_bytes(repo_path / ".claude" / "CLAUDE.md")
     try:
         with owl_status(console_obj, f"  Generating .claude/CLAUDE.md{glyph('ellipsis')}"):
             written = run_async(_write_claude_md_async(repo_path))
@@ -231,7 +240,8 @@ def maybe_generate_claude_md(
         # is how a run could print no error and produce no file.
         console_obj.print(f"  [{WARN}].claude/CLAUDE.md skipped: repo not indexed yet[/]")
         return None
-    console_obj.print(f"  [{OK}]{glyph('ok')}[/] .claude/CLAUDE.md updated")
+    if file_bytes(written) != before:
+        console_obj.print(f"  [{OK}]{glyph('ok')}[/] .claude/CLAUDE.md updated")
     return written
 
 

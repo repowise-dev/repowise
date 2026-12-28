@@ -100,7 +100,12 @@ class DeadCodePatchRequest(BaseModel):
 
 
 class DeadCodeSummaryResponse(BaseModel):
+    #: The default list; the counts below cover it too.
     total_findings: int
+    #: Stored findings the default list leaves out, because something speaks
+    #: for a use. ``min_confidence=0.4`` on the list endpoint adds them.
+    need_a_look: int = 0
+    #: ``{high, medium, low}``: high and medium are the list, low is ``need_a_look``.
     confidence_summary: dict
     deletable_lines: int
     #: Deletion-ready findings, the ones ``deletable_lines`` sums.
@@ -111,6 +116,15 @@ class DeadCodeSummaryResponse(BaseModel):
     analyzed_at: UTCDateTime | None = None
     #: Open findings a language gate held back, ``{language: {count, reason}}``.
     gated: dict = {}
+    #: Open findings outside production code, ``{code_origin: count}``.
+    outside_production: dict = {}
+    #: Production languages the passes judge, most files first. Empty with
+    #: production code means nothing was judged: a zero is no all-clear.
+    judged_languages: list[str] = []
+    #: Production files in languages no pass judges, ``{language: files}``.
+    not_judged: dict[str, int] = {}
+    #: Which kinds were judged and what no pass judges, in words.
+    coverage: str | None = None
 
 
 class SecurityFindingResponse(BaseModel):

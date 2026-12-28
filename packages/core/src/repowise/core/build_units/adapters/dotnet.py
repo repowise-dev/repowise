@@ -1,13 +1,24 @@
-""".NET projects from the resolver's :class:`DotNetProjectIndex`."""
+""".NET projects from the resolver's :class:`DotNetProjectIndex`.
+
+Facts are each target framework the project (or the nearest
+``Directory.Build.props``) declares, the ``global.json`` SDK pin above it,
+and its project style, read by the same MSBuild parser the index uses.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 from repowise.core.build_units.adapters import Found
-from repowise.core.build_units.model import BuildUnit
+from repowise.core.build_units.model import BuildUnit, UnitFacts
 from repowise.core.ingestion.resolvers.context import ResolverContext
 from repowise.core.ingestion.resolvers.dotnet import get_or_build_index
+from repowise.core.ingestion.resolvers.dotnet.msbuild import (
+    MSBuildProject,
+    SharedProps,
+    declared_runtimes,
+    declared_sdk,
+)
 
 # The index buckets only these files into projects; without one there is no
 # .NET code to own, and building the index would walk the repo for nothing.
@@ -35,6 +46,14 @@ def _listed_files(
     return listed
 
 
+def _facts(project: MSBuildProject, repo: Path, shared: SharedProps) -> UnitFacts:
+    return UnitFacts(
+        runtimes=declared_runtimes(project, repo, shared),
+        sdk=declared_sdk(project.project_dir, repo),
+        project_style="sdk" if project.sdk_style else "legacy",
+    )
+
+
 def units(ctx: ResolverContext) -> Found:
     if not any(path.endswith(_SOURCE_SUFFIXES) for path in ctx.path_set):
         return Found([])
@@ -43,6 +62,7 @@ def units(ctx: ResolverContext) -> Found:
         return Found([])
     repo = index.repo_path  # resolved, like every path the index holds
     listed = _listed_files(index.file_to_project, repo, ctx.path_set)
+    shared: SharedProps = {}
     out: list[tuple[BuildUnit, tuple[str, ...]]] = []
     for path, project in index.projects.items():
         manifest = _rel(path, repo)
@@ -58,6 +78,7 @@ def units(ctx: ResolverContext) -> Found:
             manifest=manifest,
             source="msbuild",
             deps=tuple(f"dotnet:{ref}" for ref in refs if ref is not None),
+            facts=_facts(project, repo, shared),
         )
         out.append((unit, tuple(sorted(listed.get(path, ())))))
     return Found(out)

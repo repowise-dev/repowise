@@ -91,7 +91,7 @@ def test_signed_out_claude_is_not_the_default(monkeypatch: Any) -> None:
     monkeypatch.setattr(
         subprocess, "run", lambda args, **_k: subprocess.CompletedProcess(args, 1, "", "")
     )
-    monkeypatch.setattr(ui, "_detect_ollama_status", lambda: False)
+    monkeypatch.setattr(ui, "_detect_ollama_status", lambda *_a: False)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     detected = ui._detect_provider_status()

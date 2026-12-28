@@ -35,9 +35,10 @@ from repowise.core.analysis.health.mocks.lexicon import MockDialect, mock_dialec
 from repowise.core.ingestion.languages.python_modules import build_python_module_index
 from repowise.core.ingestion.resolvers.context import ResolverContext
 from repowise.core.ingestion.resolvers.typescript import resolve_ts_js_import
-from repowise.core.pyparse import parse_python
+from repowise.core.pyparse import child_nodes, parse_python
 
-from .mocks_java import replaced_java_files
+from .mock_facts import MockFacts, UnreadTestError
+from .mocks_java import java_mocks, resolve_java_mocks
 from .mocks_js import JS_SUFFIXES, replaced_specifiers
 
 
@@ -46,6 +47,7 @@ def replaced_modules(path: str, text: str | bytes) -> frozenset[str]:
 
     Every name is a candidate: whether it is a module is
     :func:`replaced_files`'s question, answered against the repository's files.
+    Text that does not parse raises :class:`~.mock_facts.UnreadTestError`.
     """
     dialect = mock_dialect("python")
     if dialect is None or not path.endswith(".py"):
@@ -56,14 +58,26 @@ def replaced_modules(path: str, text: str | bytes) -> frozenset[str]:
         return frozenset()
     try:
         tree = parse_python(text)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return frozenset()
-    aliases = _import_aliases(tree)
-    found: set[str] = set()
-    for node in ast.walk(tree):
+    except SyntaxError as exc:  # also what ``parse_python`` makes of a lack of memory
+        raise UnreadTestError(path) from exc
+    # One walk feeds all three reads: on a repository with thousands of test
+    # files, walking each tree once per read was most of a cold build.
+    seen: dict[str, set[str | None]] = {}
+    imported: set[str] = set()
+    calls: list[ast.Call] = []
+    todo: list[ast.AST] = [tree]
+    while todo:
+        node = todo.pop()
+        todo += child_nodes(node)
         if isinstance(node, ast.Call):
-            found |= _patched(node, dialect, aliases)
-    return frozenset(found - _imported_modules(tree))
+            calls.append(node)
+        elif isinstance(node, _BINDERS):
+            _bind(node, seen, imported)
+    aliases = _single_aliases(seen)
+    found: set[str] = set()
+    for call in calls:
+        found |= _patched(call, dialect, aliases)
+    return frozenset(found - imported)
 
 
 # Test files :func:`replaced_files` reads; a caller need not read any other.
@@ -71,7 +85,9 @@ MASKABLE_SUFFIXES = (".py", ".java", *JS_SUFFIXES)
 
 
 def replaced_files(
-    texts: Mapping[str, str | bytes], files: Collection[str]
+    texts: Mapping[str, str | bytes],
+    files: Collection[str],
+    facts: MockFacts | None = None,
 ) -> dict[str, frozenset[str]]:
     """``{test: the repository files it replaces outright}``, for the tests in *texts*.
 
@@ -79,23 +95,25 @@ def replaced_files(
     is exactly that file's dotted module name; a JavaScript or TypeScript
     specifier (:func:`~.mocks_js.replaced_specifiers`) only when it is relative
     and resolves to one of *files*; a Java test's mocks
-    (:func:`~.mocks_java.replaced_java_files`) when resolved to a repository Java
+    (:func:`~.mocks_java.java_mocks`) when resolved to a repository Java
     file. Ceiling: a bare or aliased specifier (``@/lib/x``, a workspace package)
     needs the repository's tsconfig and workspace map, so it abstains; resolving
     it with the indexer's full resolver context is the upgrade path. Tests
-    replacing none are absent.
+    replacing none are absent. *facts* keeps each file's own reading between runs.
     """
+    facts = facts or MockFacts()
     index = build_python_module_index({f for f in files if f.endswith(".py")})
     ctx = ResolverContext(path_set=set(files), stem_map={}, graph=None)
     java_files = {f for f in files if f.endswith(".java")}
     out: dict[str, frozenset[str]] = {}
     for test, text in texts.items():
         if test.endswith(".py"):
-            hits = {index[name] for name in replaced_modules(test, text) if name in index}
+            names = facts.read(test, text, replaced_modules) or ()
+            hits = {index[name] for name in names if name in index}
         elif test.endswith(".java"):
-            hits = set(replaced_java_files(test, text, java_files))
+            hits = resolve_java_mocks(facts.read(test, text, java_mocks), java_files)
         else:
-            specs = replaced_specifiers(test, text)
+            specs = facts.read(test, text, replaced_specifiers) or ()
             hits = {
                 hit
                 for spec in specs
@@ -108,43 +126,57 @@ def replaced_files(
     return out
 
 
-def _import_aliases(tree: ast.AST) -> dict[str, str]:
+#: The node kinds :func:`_bind` reads.
+_BINDERS = (
+    ast.Name,
+    ast.arg,
+    ast.Import,
+    ast.ImportFrom,
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.ExceptHandler,
+)
+
+
+def _bind(node: ast.AST, seen: dict[str, set[str | None]], imported: set[str]) -> None:
+    """Record what one node binds and imports.
+
+    *seen* maps each local name to every dotted module an absolute import bound
+    it to, with ``None`` for any other binding. *imported* gathers every dotted
+    name the file imports: modules, and ``from`` names under them.
+    """
+    if isinstance(node, ast.Import):
+        for a in node.names:
+            imported.add(a.name)
+            if a.asname:
+                seen.setdefault(a.asname, set()).add(a.name)
+            else:
+                root = a.name.split(".", 1)[0]
+                seen.setdefault(root, set()).add(root)
+    elif isinstance(node, ast.ImportFrom):
+        absolute = node.module and not node.level
+        if absolute:
+            imported.add(node.module)
+        for a in node.names:
+            local = a.asname or a.name
+            dotted = f"{node.module}.{a.name}" if absolute else None
+            if dotted:
+                imported.add(dotted)
+            seen.setdefault(local, set()).add(dotted)
+    elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+        seen.setdefault(node.id, set()).add(None)
+    elif isinstance(node, ast.arg):
+        seen.setdefault(node.arg, set()).add(None)
+    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) or (
+        isinstance(node, ast.ExceptHandler) and node.name
+    ):
+        seen.setdefault(node.name, set()).add(None)
+
+
+def _single_aliases(seen: Mapping[str, set[str | None]]) -> dict[str, str]:
     """``{local name: dotted module}`` for names the file binds once, by an absolute import."""
-    seen: dict[str, set[str | None]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for a in node.names:
-                if a.asname:
-                    seen.setdefault(a.asname, set()).add(a.name)
-                else:
-                    root = a.name.split(".", 1)[0]
-                    seen.setdefault(root, set()).add(root)
-        elif isinstance(node, ast.ImportFrom):
-            for a in node.names:
-                local = a.asname or a.name
-                dotted = f"{node.module}.{a.name}" if node.module and not node.level else None
-                seen.setdefault(local, set()).add(dotted)
-        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            seen.setdefault(node.id, set()).add(None)
-        elif isinstance(node, ast.arg):
-            seen.setdefault(node.arg, set()).add(None)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) or (
-            isinstance(node, ast.ExceptHandler) and node.name
-        ):
-            seen.setdefault(node.name, set()).add(None)
     return {name: next(iter(v)) for name, v in seen.items() if len(v) == 1 and None not in v}
-
-
-def _imported_modules(tree: ast.AST) -> set[str]:
-    """Every dotted name the file imports: modules, and ``from`` names under them."""
-    out: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            out.update(a.name for a in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-            out.add(node.module)
-            out.update(f"{node.module}.{a.name}" for a in node.names)
-    return out
 
 
 def _dotted(node: ast.expr, aliases: Mapping[str, str] | None = None) -> str | None:

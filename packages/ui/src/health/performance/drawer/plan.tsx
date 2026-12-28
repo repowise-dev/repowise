@@ -12,6 +12,7 @@ import { planMatches, usePlan } from "../cache";
 import { fixStrategyLabel, planPresentation } from "../presentation";
 import { OpportunityTags } from "../tags";
 import { Section } from "./layout";
+import { INLINE_LINK } from "../../../shared/link-styles";
 
 /**
  * Fetch the stored plan and decide whether it names this exact opportunity.
@@ -120,7 +121,7 @@ function StepCheck({ verify }: { verify: StepVerify | undefined }) {
   if (verify.coverage === "none") {
     return (
       <p className="mt-1 font-sans text-xs text-[var(--color-text-tertiary)]">
-        No test reaches this step.
+        No known test runs this step.
       </p>
     );
   }
@@ -195,7 +196,7 @@ export function PlanSection({
 }) {
   const presentation = planPresentation(opportunity);
   const href =
-    plan.planId && plan.matches
+    !opportunity.investigate && plan.planId && plan.matches
       ? adapter.refactoringPlanHref?.(plan.planId, opportunity.opportunity_id)
       : undefined;
   const steps = opportunity.plan_steps ?? [];
@@ -205,13 +206,14 @@ export function PlanSection({
       <p className="text-sm font-medium text-[var(--color-text-primary)]">{presentation.label}</p>
       <OpportunityTags opportunity={opportunity} />
       <p className="mt-1 text-sm text-[var(--color-text-tertiary)]">{presentation.detail}</p>
-      {opportunity.fix ? <ProposedFix fix={opportunity.fix} /> : null}
-      {steps.length > 0 ? <PlanSteps steps={steps} /> : null}
+      {/* An investigate cause's plan is the generic one: not offered (`planPresentation`). */}
+      {opportunity.fix && !opportunity.investigate ? <ProposedFix fix={opportunity.fix} /> : null}
+      {steps.length > 0 && !opportunity.investigate ? <PlanSteps steps={steps} /> : null}
       <StoredPlanStatus plan={plan} enabled={enabled} />
       {href ? (
         <a
           href={href}
-          className="mt-2 inline-block rounded text-sm font-medium text-[var(--color-accent-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+          className={`mt-2 inline-block rounded text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`}
         >
           Open the plan on Refactoring
         </a>

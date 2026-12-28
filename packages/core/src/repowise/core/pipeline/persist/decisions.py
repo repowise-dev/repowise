@@ -64,6 +64,14 @@ async def repair_decision_store(
     except Exception as _purge_err:
         _skipped("Retired-source decision purge", "decision_purge_skipped", _purge_err)
 
+    # The miners skip private files now; drop what they read from one before.
+    try:
+        from repowise.core.persistence.crud import purge_private_decisions
+
+        await purge_private_decisions(session, repo_id, vector_store=vector_store)
+    except Exception as _private_err:
+        _skipped("Private-file decision purge", "decision_private_purge_skipped", _private_err)
+
     # Re-stamp evidence rows left on a previous SOURCE_RANK ladder. Local stores
     # are created by ``init_db`` and never see Alembic, so the migration alone
     # would only reach hosted; this is the same repair on the path every store
@@ -90,10 +98,15 @@ async def repair_decision_store(
     # anything else reads or writes one. A random id is re-minted whenever a
     # store is rebuilt rather than updated, which strands every reference held
     # outside the row. Idempotent, and it never deletes a record.
-    try:
-        from repowise.core.persistence.decision_id_migration import apply_id_migration
+    from repowise.core.persistence.decision_id_migration import (
+        DecisionVectorRecoveryError,
+        apply_id_migration,
+    )
 
+    try:
         await apply_id_migration(session, repo_id, vector_store=vector_store)
+    except DecisionVectorRecoveryError:
+        raise
     except Exception as _id_err:
         _skipped("Decision id migration", "decision_id_migration_skipped", _id_err)
 
@@ -205,8 +218,10 @@ async def apply_decision_lifecycle(
     *,
     skip: Callable[[str, Exception], None] | None = None,
 ) -> None:
-    """Retire decisions whose commits were reverted or whose HEAD artifacts are gone,
-    and put in force an agent's decisions whose commits landed on the default branch.
+    """Retire decisions whose commits were reverted, whose ADR file was deleted, or whose
+    HEAD artifacts are gone, follow renamed ADR files, and put in force an agent's decisions whose commits landed on the default branch.
+    Last, retire mined background records that say nothing past their title
+    (:mod:`repowise.core.persistence.decision_retention`).
 
     Every run, whether or not it stored decisions. Each pass is best-effort: a
     failure goes to ``skip(step, exc)`` when given, else to the debug log.
@@ -222,6 +237,15 @@ async def apply_decision_lifecycle(
             skip("Revert supersession", _revert_err)
         else:
             logger.debug("revert_supersession_skipped", error=str(_revert_err))
+    try:
+        from repowise.core.analysis.decisions.adr_presence import apply_adr_presence
+
+        await apply_adr_presence(session, repo_id, repo_path)
+    except Exception as _adr_err:
+        if skip is not None:
+            skip("ADR file check", _adr_err)
+        else:
+            logger.debug("adr_presence_skipped", error=str(_adr_err))
     try:
         from repowise.core.analysis.decisions.head_artifacts import apply_head_artifact_check
 
@@ -241,3 +265,14 @@ async def apply_decision_lifecycle(
             skip("Decision landing check", _landing_err)
         else:
             logger.debug("decision_landing_check_skipped", error=str(_landing_err))
+    # Last, so a record the landing check just put in force is out of reach and
+    # this run's mined records are judged with the rest. No model call.
+    try:
+        from repowise.core.persistence.decision_retention import apply_retention
+
+        await apply_retention(session, repo_id)
+    except Exception as _retention_err:
+        if skip is not None:
+            skip("Decision background retention", _retention_err)
+        else:
+            logger.debug("decision_retention_skipped", error=str(_retention_err))

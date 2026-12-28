@@ -37,9 +37,10 @@ is not: it is a unit of its own, with its own dispatch.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from typing import TYPE_CHECKING, NamedTuple
 
-from .ast_utils import is_named_lambda
+from .ast_utils import is_extra_function_unit, is_named_lambda
 from .cyclomatic import (
     _ELSE_IF_NODE_KINDS,
     _collect_case_children,
@@ -349,6 +350,30 @@ class Dispatch(NamedTuple):
     arm: int = 0
 
 
+def branch_kinds(lmap: LanguageNodeMap) -> frozenset[str]:
+    """Every node kind the dispatch and guard predicates accept."""
+    return (
+        lmap.branch_kinds
+        | lmap.switch_kinds
+        | lmap.if_kinds
+        | lmap.plain_guard_kinds
+        | _ELSE_IF_NODE_KINDS
+        | _SHELL_LIST_KINDS
+    )
+
+
+class BranchIndex:
+    """Where a file's :func:`branch_kinds` nodes start, so a pass can skip a subtree without one."""
+
+    def __init__(self, nodes: list[Node]) -> None:
+        self._starts = sorted(node.start_byte for node in nodes)
+
+    def within(self, node: Node) -> bool:
+        """Whether *node* may hold a branch: ``False`` only when none with any text is inside."""
+        at = bisect_left(self._starts, node.start_byte)
+        return at < len(self._starts) and self._starts[at] < node.end_byte
+
+
 def _points(nodes: list[Node], lmap: LanguageNodeMap) -> int:
     """Decision points the CCN walk charges inside *nodes*."""
     return _walk_function_body(_Siblings(nodes), lmap)[0] - 1  # type: ignore[arg-type]
@@ -413,8 +438,12 @@ def _dispatches(children: list[Node], lmap: LanguageNodeMap) -> list[Dispatch]:
     return found
 
 
-def dispatch_points(body: Node, lmap: LanguageNodeMap) -> Dispatch:
+def dispatch_points(
+    body: Node, lmap: LanguageNodeMap, branches: BranchIndex | None = None
+) -> Dispatch:
     """The largest top-level dispatch on one subject, by decision points."""
+    if branches is not None and not branches.within(body):
+        return Dispatch()
     stop_kinds = lmap.case_kinds | lmap.catch_kinds | lmap.function_kinds
     descend_past = stop_kinds | lmap.switch_kinds | lmap.branch_kinds
     lambda_kinds = lmap.lambda_kinds
@@ -429,7 +458,9 @@ def dispatch_points(body: Node, lmap: LanguageNodeMap) -> Dispatch:
             c
             for c in children
             if c.type not in descend_past
+            and (branches is None or branches.within(c))
             and not (c.type in lambda_kinds and is_named_lambda(c, lmap))
+            and not is_extra_function_unit(c, lmap)
         )
     return best
 
@@ -437,6 +468,7 @@ def dispatch_points(body: Node, lmap: LanguageNodeMap) -> Dispatch:
 # An early exit that only hands an error up: Go ``if err != nil { return err }``,
 # C ``if (rc) goto cleanup;`` and shell ``cmd || die``. A run of them reads as
 # one error path, not as one decision each.
+_SHELL_LIST_KINDS = frozenset({"list"})
 _ERROR_NAME_RE = re.compile(r"^(?!std)\w*err\d*$", re.IGNORECASE)
 _GOTO_KINDS = frozenset({"goto_statement"})
 # Jumps and labels end a run: a guard after one is on another path.
@@ -513,7 +545,7 @@ def _is_shell_exit(node: Node) -> bool:
 
     ``exit 0`` and ``cmd && return`` leave on success: an early finish, not an error.
     """
-    if node.type != "list" or len(node.named_children) != 2:
+    if node.type not in _SHELL_LIST_KINDS or len(node.named_children) != 2:
         return False
     last = node.named_children[-1]
     if last.type == "compound_statement" and last.named_children:
@@ -876,8 +908,27 @@ def _is_copy_guard(node: Node, lmap: LanguageNodeMap) -> bool:
     return any(_reads(statement, v) or _sets_mirror(target, v) for v in values)
 
 
+def _child_points(child: Node, lmap: LanguageNodeMap, points: dict[int, int]) -> int:
+    """``_points([child])`` for a run break, walked once per body for both guard passes.
+
+    Each pass asks for every statement of every nested list, and each answer
+    walks that statement's whole subtree, so the exit and copy passes over one
+    body would otherwise walk it all twice. ``_points`` is a pure function of
+    the node, so the kept answer is the one a second walk would give. The
+    guard predicates still walk their own candidate ``if`` once each; that is
+    a small share of the time.
+    """
+    found = points.get(child.id)
+    if found is None:
+        found = points[child.id] = _points([child], lmap)
+    return found
+
+
 def _repeated_guards(
-    children: list[Node], lmap: LanguageNodeMap, is_guard: Callable[[Node, LanguageNodeMap], bool]
+    children: list[Node],
+    lmap: LanguageNodeMap,
+    is_guard: Callable[[Node, LanguageNodeMap], bool],
+    points: dict[int, int],
 ) -> int:
     """Decision points of the guards among *children* past the first of their run.
 
@@ -890,25 +941,38 @@ def _repeated_guards(
     for child in children:
         if is_guard(child, lmap):
             # A guarded fill tests two values (``a == null && b != null``).
-            repeats += _points([child], lmap) if in_run else 0
+            repeats += _child_points(child, lmap, points) if in_run else 0
             in_run = True
-        elif child.type in breaks or _points([child], lmap) > 0:
+        elif in_run and (child.type in breaks or _child_points(child, lmap, points) > 0):
             in_run = False
     return repeats
 
 
-def exit_guard_repeats(body: Node, lmap: LanguageNodeMap) -> int:
+def exit_guard_repeats(
+    body: Node,
+    lmap: LanguageNodeMap,
+    points: dict[int, int] | None = None,
+    branches: BranchIndex | None = None,
+) -> int:
     """Decision points of guards that repeat one already counted in their run.
 
     Per sibling list, the error-guard reading or the back-to-back reading,
-    whichever is larger: both can cover the same guards.
+    whichever is larger: both can cover the same guards. *points* is a memo of
+    each statement's decision points that a caller may share with
+    :func:`copy_guard_repeats` over the same body.
     """
-    return _guard_repeats(body, lmap, _is_exit_guard, back_to_back=True)
+    points = {} if points is None else points
+    return _guard_repeats(body, lmap, _is_exit_guard, points, branches, back_to_back=True)
 
 
-def copy_guard_repeats(body: Node, lmap: LanguageNodeMap) -> int:
+def copy_guard_repeats(
+    body: Node,
+    lmap: LanguageNodeMap,
+    points: dict[int, int] | None = None,
+    branches: BranchIndex | None = None,
+) -> int:
     """Decision points of guarded copies that repeat one already counted in their run."""
-    return _guard_repeats(body, lmap, _is_copy_guard)
+    return _guard_repeats(body, lmap, _is_copy_guard, {} if points is None else points, branches)
 
 
 def _run_children(node: Node) -> list[Node]:
@@ -927,15 +991,16 @@ def _guard_repeats(
     body: Node,
     lmap: LanguageNodeMap,
     is_guard: Callable[[Node, LanguageNodeMap], bool],
-    *,
+    points: dict[int, int],
+    branches: BranchIndex | None,
     back_to_back: bool = False,
 ) -> int:
     lambda_kinds = lmap.lambda_kinds
     total = 0
-    stack: list[Node] = [body]
+    stack: list[Node] = [body] if branches is None or branches.within(body) else []
     while stack:
         children = _run_children(stack.pop())
-        repeats = _repeated_guards(children, lmap, is_guard)
+        repeats = _repeated_guards(children, lmap, is_guard, points)
         if back_to_back:
             repeats = max(repeats, _consecutive_guards(children, lmap))
         total += repeats
@@ -943,7 +1008,9 @@ def _guard_repeats(
             c
             for c in children
             if c.type not in lmap.function_kinds
+            and (branches is None or branches.within(c))
             and not (c.type in lambda_kinds and is_named_lambda(c, lmap))
+            and not is_extra_function_unit(c, lmap)
         )
     return total
 

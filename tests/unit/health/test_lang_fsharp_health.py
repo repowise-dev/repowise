@@ -159,11 +159,34 @@ def test_elif_chain_counts_each_arm_and_stays_flat(arms: str, ccn: int) -> None:
     assert (fn.ccn, fn.max_nesting) == (ccn, 1)
 
 
-@pytest.mark.skip(reason="a following /// doc comment joins the function's span and NLOC")
-def test_trailing_doc_comment() -> None:
-    source = (
-        _FAKE
-        + "\n    /// <summary>\n    /// The colon character\n    /// </summary>\n    let Colon = ','\n"
-    )
+@pytest.mark.parametrize(
+    "trailer",
+    [
+        pytest.param(
+            "\n    /// <summary>\n    /// The colon character\n    /// </summary>\n    let Colon = ','\n",
+            id="xml-doc",
+        ),
+        pytest.param(
+            "\n    // Plain comment\n    // Second line\n    let Colon = ','\n",
+            id="line-comment",
+        ),
+    ],
+)
+def test_trailing_doc_comment(trailer: str) -> None:
+    source = _FAKE + trailer
     fn = next(f for f in _walk(source).functions if f.name == "NormalizeVersion")
     assert (fn.end_line, fn.nloc) == (19, 15)
+
+
+def test_in_body_comments_and_string_with_slashes() -> None:
+    source = (
+        "let f (x: int) =\n"
+        "    // inside comment\n"
+        "    let a = x + 1\n"
+        '    "/// not a comment"\n'
+        "\n"
+        "/// next declaration doc\n"
+        "let g = 1\n"
+    )
+    [fn] = _walk(source).functions
+    assert (fn.start_line, fn.end_line, fn.nloc) == (1, 4, 2)

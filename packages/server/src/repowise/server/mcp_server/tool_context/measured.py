@@ -17,7 +17,10 @@ its thresholds are calibrated: it reads as ranked.
 
 Stale evidence (the body changed since the run) is flagged, never ranked: the
 line says the measurement predates the body, so the agent knows to measure
-again rather than trust an old rank.
+again rather than trust an old rank. The line reads each workload's newest run:
+a function that run no longer measures reads ``dropped: the newest run in
+entry_point "cli build" does not measure it; an earlier one did (12% self+libraries,
+9-15%), 8d old``, never the earlier run's rank.
 
 A function's line then adds what its action row (``evidence.action_row``)
 holds: ``why:`` when its next step fired on what the run measured inside it,
@@ -29,7 +32,7 @@ and never on a file's line or a stale one.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any
@@ -38,15 +41,18 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.evidence.action_row import action_row, row_step, row_why_drivers
+from repowise.core.evidence.hotness import SUPERSEDED
 from repowise.core.evidence.next_step import STEP_CLASSES
 from repowise.core.evidence.payloads import json_list
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.crud import (
+    driven_through,
     hotness_for_symbols,
     measured_callers,
     production_window_claims,
     step_findings,
 )
+from repowise.core.utc import as_utc
 
 _log = logging.getLogger("repowise.mcp.context")
 
@@ -58,6 +64,8 @@ MEASURED_TARGET = "_measured_target"
 MAX_NAMED_IN_FILE = 3
 
 _RANKED = ("ranked", "lead_candidate")
+
+_NOT_FRESH = ("stale", SUPERSEDED)
 
 #: No production window known: every line reads as it did before windows.
 _NO_WINDOWS: Mapping[str, str] = MappingProxyType({})
@@ -129,7 +137,7 @@ async def _why_and_drivers(
     reads run after the line's own, as the call's last; a failed statement
     here leaves the session unusable for any read added after this one.
     """
-    fresh = [r for r in rows if r.freshness != "stale" and (r.inside_json or r.drivers_json)]
+    fresh = [r for r in rows if r.freshness not in _NOT_FRESH and (r.inside_json or r.drivers_json)]
     if not fresh:
         return {}
     try:
@@ -139,8 +147,21 @@ async def _why_and_drivers(
             repository_id,
             [r for r in fresh if r.inside_json and r.workload_class in STEP_CLASSES],
         )
-        callers = await measured_callers(session, repository_id, fresh)
-        held = {r.symbol_id: _why_drivers_of(r, findings, callers) for r in fresh}
+        constructs: dict[str, set[str]] = {}
+        callers = await measured_callers(session, repository_id, fresh, constructs)
+        through = await driven_through(
+            session, repository_id, {(r.run_id, r.symbol_id) for r in fresh if r.run_id}
+        )
+        held = {
+            r.symbol_id: _why_drivers_of(
+                r,
+                findings,
+                callers,
+                through.get((r.run_id, r.symbol_id)),
+                constructs.get(r.symbol_id, ()),
+            )
+            for r in fresh
+        }
     except Exception:  # Optional parts: the measured line stands without them.
         _log.debug("get_context: measured why/drivers failed", exc_info=True)
         return {}
@@ -165,7 +186,11 @@ async def _windows(session: AsyncSession, repository_id: str, rows: Any) -> dict
 
 
 def _why_drivers_of(
-    r: Any, findings: list[dict[str, Any]], callers: dict[str, list[str]]
+    r: Any,
+    findings: list[dict[str, Any]],
+    callers: dict[str, list[str]],
+    through: dict[str, dict[str, Any]] | None = None,
+    constructors: Collection[str] = (),
 ) -> list[str]:
     step = row_step(
         r.symbol_id,
@@ -174,6 +199,7 @@ def _why_drivers_of(
         r.workload_name,
         r.workload_class,
         findings,
+        run_id=r.run_id,
     )
     row = action_row(
         r,
@@ -182,6 +208,9 @@ def _why_drivers_of(
         next_step=step,
         callers=callers.get(r.symbol_id, ()),
         drivers_json=r.drivers_json,
+        driven_through=through,
+        constructors=constructors,
+        inside_json=r.inside_json,
     )
     return row_why_drivers(row.as_dict())
 
@@ -203,9 +232,14 @@ def symbol_line(
     row: Any, now: datetime, extra: Sequence[str] = (), windows: Mapping[str, str] = _NO_WINDOWS
 ) -> str:
     """One symbol's line, e.g. ``rank 3 of repo code in entry_point "cli build"
-    (12% self, 9-15%; repo code itself 40%), 2d old``, then *extra* (its
+    (12% self+libraries, 9-15%; repo code itself 40%), 2d old``, then *extra* (its
     ``why:`` and ``driven by:``), each after ``; ``. *windows* holds the
     production runs' window claims (:func:`_basis`)."""
+    if row.freshness == SUPERSEDED:
+        # The row's run is the earlier one: its window and deploy are not the newest run's.
+        share = _share(row)
+        earlier = f"an earlier one did ({share})" if share else "an earlier one did"
+        return f"dropped: the newest run {_basis(row)} does not measure it; {earlier}, {_age(row, now)}"
     basis = _basis(row, windows)
     if row.freshness == "stale":
         return f"stale: measured {basis} before the body changed, {_age(row, now)}"
@@ -222,11 +256,10 @@ def file_line(
     its functions from that run, strongest first; the rest are counted."""
     if not rows:
         return None
-    fresh = sorted((r for r in rows if r.freshness != "stale"), key=_strongest)
+    fresh = sorted((r for r in rows if r.freshness not in _NOT_FRESH), key=_strongest)
+    dropped = sum(r.freshness == SUPERSEDED for r in rows)
     if not fresh:
-        if len(rows) == 1:
-            return "stale: 1 function measured before its body changed"
-        return f"stale: {len(rows)} functions measured before their bodies changed"
+        return _unranked_file(len(rows) - dropped, dropped)
     lead = fresh[0]
     in_lead = [r for r in fresh if r.run_id == lead.run_id]
     named = in_lead[:MAX_NAMED_IN_FILE]
@@ -238,11 +271,25 @@ def file_line(
     for count, label in (
         (len(in_lead) - len(named), "more measured"),
         (len(fresh) - len(in_lead), "in other runs"),
-        (len(rows) - len(fresh), "stale"),
+        (len(rows) - len(fresh) - dropped, "stale"),
+        (dropped, "dropped from newer runs"),
     ):
         if count:
             line += f"; {count} {label}"
     return line
+
+
+def _unranked_file(stale: int, dropped: int) -> str:
+    """A file none of whose measured functions is fresh: what each count is."""
+    parts = []
+    if stale == 1:
+        parts.append("stale: 1 function measured before its body changed")
+    elif stale:
+        parts.append(f"stale: {stale} functions measured before their bodies changed")
+    if dropped:
+        noun = "function" if dropped == 1 else "functions"
+        parts.append(f"dropped: {dropped} {noun} the newest runs do not measure")
+    return "; ".join(parts)
 
 
 def _strongest(row: Any) -> tuple[Any, ...]:
@@ -288,9 +335,9 @@ def _share(row: Any) -> str | None:
     if row.ordering_only:
         return "ordering only"
     if row.self_share is not None and row.share_low is not None and row.share_high is not None:
-        return f"{_pct(row.self_share)} self, {_low(row.share_low)}-{_pct(row.share_high)}"
+        return f"{_pct(row.self_share)} self+libraries, {_low(row.share_low)}-{_pct(row.share_high)}"
     if row.self_share is not None:
-        return f"{_pct(row.self_share)} self"
+        return f"{_pct(row.self_share)} self+libraries"
     return None
 
 
@@ -302,10 +349,9 @@ def _repo_self(row: Any) -> str | None:
 
 
 def _age(row: Any, now: datetime) -> str:
-    at = row.measured_at
+    at = as_utc(row.measured_at)
     if at is None:
         return "age unknown"
-    at = at if at.tzinfo else at.replace(tzinfo=UTC)
     return f"{max(0, (now - at).days)}d old"
 
 
