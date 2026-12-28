@@ -271,7 +271,7 @@ class SwiftFile:
     def _keep(self, held: _Open, member: Member, read: Any) -> None:
         """Add *member* to *held* with the body that *read* reads. One that calls nothing
         has the empty body, so an edit of a body alone never changes what others see."""
-        reader = SwiftBody(self, member.symbol_id)
+        reader = SwiftBody(self)
         root = read(reader)
         if root is not None and reader.sites:
             self.bodies.append(Body(root, tuple(reader.sites)))
