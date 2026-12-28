@@ -10,10 +10,12 @@ import pytest
 from sqlalchemy import select
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.open_calls import stamp_open_calls
 from repowise.core.persistence import (
     batch_upsert_graph_edges,
     batch_upsert_symbols,
 )
+from repowise.core.persistence.crud import replace_open_calls
 from repowise.core.persistence.models import GraphNode, Repository
 from repowise.core.pipeline.persist.graph import _edge_row, persist_graph_nodes
 from repowise.server.mcp_server import tool_search_symbols
@@ -30,6 +32,9 @@ FILES = {
     # Two functions of one name, one of them only declared.
     "a.h": "namespace a { int Probe(); }\n",
     "b.h": "namespace b { int Probe(); }\n",
+    # Two functions that share an id.
+    "drv.h": "namespace gpio { int init(int n); }\nnamespace uart { int init(int n); }\n",
+    "uart.cpp": '#include "drv.h"\nint uart::init(int n) { return n; }\nint use_uart() { return uart::init(1); }\n',
     "b.cpp": '#include "a.h"\n#include "b.h"\nint b::Probe() { return 2; }\nint use_b() { return b::Probe(); }\n',
 }
 
@@ -52,6 +57,12 @@ async def repository(session, populated_db, tmp_path: Path) -> Repository:
     await batch_upsert_symbols(session, populated_db, symbols)
     rows = [_edge_row(u, v, data) for u, v, data in graph.edges(data=True)]
     await batch_upsert_graph_edges(session, populated_db, rows)
+    # The files that the shared fixture stored have no undecided calls.
+    stored = select(GraphNode.node_id).where(GraphNode.node_type == "file")
+    for path in set(await session.scalars(stored)) - set(graph):
+        graph.add_node(path)
+        stamp_open_calls(graph, path, ())
+    await replace_open_calls(session, populated_db, graph)
     await session.flush()
     return await session.get(Repository, populated_db)
 
@@ -92,6 +103,15 @@ async def test_an_index_from_before_the_pairing_links_a_lone_body_by_name(sessio
     assert "definition" not in card["docs"]
     assert not card["callers"]
     assert (await _card(session, repository, "Send"))["docs"]["file_path"] == "net/send.h"
+
+
+async def test_a_declaration_of_two_functions_says_that_it_is_open(session, repository) -> None:
+    card = await _card(session, repository, "drv.h::init")
+    assert "definition" not in card["docs"]
+    assert not card["callers"]
+    assert "bound to uart.cpp::uart::init" in card["callers_basis"]["note"]
+    card = await _card(session, repository, "uart.cpp::uart::init")
+    assert [row["symbol_id"] for row in card["callers"]] == ["uart.cpp::use_uart"]
 
 
 async def test_a_path_still_names_the_declaration(session, repository) -> None:
