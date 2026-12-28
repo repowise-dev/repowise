@@ -752,8 +752,8 @@ def _governing_decisions(conn: sqlite3.Connection, rel: str) -> list[dict]:
     node = "RTRIM(REPLACE(l.node_id, char(92), '/'), '/')"
     with contextlib.suppress(sqlite3.Error):
         for row in conn.execute(
-            f"SELECT d.id, d.title, d.decision, d.rationale, {_currency_inputs(conn)}, "
-            "d.source, d.evidence_file FROM decision_node_links l JOIN decision_records d ON d.id = l.decision_id "
+            f"SELECT d.id, d.title, d.decision, d.rationale, {_currency_inputs(conn)} "
+            "FROM decision_node_links l JOIN decision_records d ON d.id = l.decision_id "
             f"WHERE l.link_type = 'file' AND ({node} = ?1 "
             f"OR substr(?1, 1, length({node}) + 1) = {node} || '/') "
             f"AND ({in_force}) "
@@ -789,7 +789,9 @@ def _currency_inputs(conn: sqlite3.Connection) -> str:
             f"AND a.action NOT IN ({marks}) ORDER BY a.seq DESC LIMIT 1)"
         )
     have = _table_columns(conn, "decision_records")
-    return ", ".join([stored, *(f"d.{c}" if c in have else "NULL" for c in _CURRENCY_COLUMNS)])
+    # The last two say whether the row may be shown at all.
+    columns = (*_CURRENCY_COLUMNS, "source", "evidence_file")
+    return ", ".join([stored, *(f"d.{c}" if c in have else "NULL" for c in columns)])
 
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
