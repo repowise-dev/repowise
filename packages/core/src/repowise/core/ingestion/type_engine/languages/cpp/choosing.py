@@ -16,7 +16,17 @@ from ...index import MemberInfo, TypeInfo
 from ...types import Type, is_open, mentions, parts
 from ...values import Hit
 from .conditions import conditions_of, exists, kind_of
-from .names import FUNCTIONS, ON_OBJECT, Names, bare, is_const, is_loose, is_unseen, unscoped
+from .names import (
+    FUNCTIONS,
+    ON_OBJECT,
+    Names,
+    bare,
+    is_const,
+    is_loose,
+    is_unseen,
+    marked,
+    unscoped,
+)
 
 ELLIPSIS = "ellipsis"
 
@@ -125,19 +135,23 @@ class Chooser:
         if len(fits) > 1:
             fits = self._distinct(fits)
             fits = [f for f in fits if self._exists(f, args)] or fits
+        if not fits:
+            return self._by_count(hits, args, targs, on)
         if len(fits) == 1:
             return Choice(fits[0])
-        if not fits:
-            # What is written compiles: the one function that takes so many is meant.
-            counted = [f for f in (self._fit(h, args, targs, on, False) for h in hits) if f is not None]
-            counted = self._distinct(counted) if len(counted) > 1 else counted
-            return Choice(counted[0] if len(counted) == 1 else None, tuple(f.hit.member for f in counted))
-        if args is not None and any(
-            is_loose(a.type) and not self._alike_at(fits, i) for i, a in enumerate(args)
-        ):
+        if any(is_loose(a.type) and not self._alike_at(fits, i) for i, a in enumerate(args or ())):
             # Decided where the template around the call is used.
             return Choice(None, tuple(f.hit.member for f in fits))
         return self._best(fits)
+
+    def _by_count(
+        self, hits: Sequence[Hit], args: Sequence[Argument] | None, targs: tuple[Type, ...] | None, on: Type
+    ) -> Choice:
+        """The one of *hits* that takes so many arguments: what is written compiles, so it is
+        meant though none seems to fit."""
+        fits = [f for f in (self._fit(h, args, targs, on, False) for h in hits) if f is not None]
+        fits = self._distinct(fits) if len(fits) > 1 else fits
+        return Choice(fits[0] if len(fits) == 1 else None, tuple(f.hit.member for f in fits))
 
     @staticmethod
     def _alike_at(fits: list[Fit], position: int) -> bool:
@@ -231,28 +245,48 @@ class Chooser:
         many = last in (REST, ELLIPSIS)
         if len(args) < _least(decl) or (len(args) > len(params) and not many):
             return None
-        ranks: list[Rank] = []
-        used: list[Type] = []
+        owner = member.id if decl.tparams else ""
         fixed = len(params) - (1 if many else 0)
-        rest: list[Type] = []
-        for i, arg in enumerate(args):
-            if i >= fixed and last == ELLIPSIS:
-                ranks.append((ANY, 0, 0))
-                used.append(None)
-                continue
-            wanted = params[min(i, len(params) - 1)]
-            own = dict(bindings) if i >= fixed else bindings
-            rank = self._rank(arg, wanted, own, member.id if decl.tparams else "")
+        ranks = self._rank_each(args[:fixed], params, bindings, owner, typed)
+        if ranks is None:
+            return None
+        rest = args[fixed:]
+        if not rest:
+            return tuple(ranks), params[: len(ranks)]
+        if last == ELLIPSIS:
+            return (*ranks, *[(ANY, 0, 0)] * len(rest)), (*params[:fixed], *[None] * len(rest))
+        more = self._rank_pack(rest, params[-1], bindings, owner, typed)
+        return None if more is None else ((*ranks, *more), (*params[:fixed], *[params[-1]] * len(rest)))
+
+    def _rank_each(
+        self, args: Sequence[Argument], params: Sequence[Type], bindings: dict[Any, Type],
+        owner: str, typed: bool,
+    ) -> list[Rank] | None:  # fmt: skip
+        """How each of *args* goes with the parameter at its place."""
+        ranks = []
+        for arg, wanted in zip(args, params, strict=False):
+            rank = self._rank(arg, wanted, bindings, owner)
             if rank is None and typed:
                 return None
-            if i >= fixed:
-                pack = bare(wanted)
-                rest.append(own.get(pack) if pack is not None and pack[0] == "v" else None)
             ranks.append(rank or _OPEN)
-            used.append(wanted)
-        if last == REST and rest and (pack := bare(params[-1])) is not None and pack[0] == "v":
-            bindings.setdefault(pack, ("t", tuple(rest), ()))
-        return tuple(ranks), tuple(used)
+        return ranks
+
+    def _rank_pack(
+        self, args: Sequence[Argument], wanted: Type, bindings: dict[Any, Type], owner: str, typed: bool
+    ) -> list[Rank] | None:
+        """How each of *args* goes with the pack *wanted*, which stands for all of them."""
+        pack = bare(wanted)
+        ranks, held = [], []
+        for arg in args:
+            own = dict(bindings)
+            rank = self._rank(arg, wanted, own, owner)
+            if rank is None and typed:
+                return None
+            ranks.append(rank or _OPEN)
+            held.append(own.get(pack))
+        if pack is not None and pack[0] == "v":
+            bindings.setdefault(pack, ("t", tuple(held), ()))
+        return ranks
 
     def _before(
         self, pasted: int, least: int, args: Sequence[Argument], params: tuple[Type, ...], member: MemberInfo,
@@ -262,13 +296,12 @@ class Chooser:
         of them or more."""
         if len(args) < pasted + least:
             return None
-        ranks = [_OPEN] * len(args)
-        for i, (arg, wanted) in enumerate(zip(args[:pasted], params[:pasted], strict=True)):
-            rank = self._rank(arg, wanted, bindings, member.id if member.decl.tparams else "")
-            if rank is None and typed:
-                return None
-            ranks[i] = rank or _OPEN
-        return tuple(ranks), (*params[:pasted], *[_PASTED] * (len(args) - pasted))
+        owner = member.id if member.decl.tparams else ""
+        ranks = self._rank_each(args[:pasted], params[:pasted], bindings, owner, typed)
+        if ranks is None:
+            return None
+        rest = len(args) - pasted
+        return (*ranks, *[_OPEN] * rest), (*params[:pasted], *[_PASTED] * rest)
 
     def _add_defaults(self, hit: Hit, bindings: dict[Any, Type]) -> None:
         """Give each type parameter that nothing fixes its default."""
@@ -301,21 +334,27 @@ class Chooser:
             return _OPEN
         how = wanted[2] if wanted[0] == "&" else ""
         inner = wanted[1] if how else wanted
-        fixed = inner is not None and inner[0] == "k"
         target = bare(inner)
         if target is None:
             return _OPEN
+        fixed = inner[0] == "k"
         if arg.form in ("list", "lambda", "zero", "null"):
-            if how == "&" and not fixed and target[0] != "v":
-                return None
-            rank = self._formed(arg, target, bindings, owner)
-            return _OPEN_CONST if rank is _OPEN and how == "&" else rank
-        given = arg.type
-        if given is None:
-            if target[0] == "v" and target[1] == owner:
-                bindings.setdefault(target, None)
-            return _OPEN
-        return self._rank_type(given, target, how, fixed, bindings, owner)
+            return self._rank_unnamed(arg, target, how, fixed, bindings, owner)
+        if arg.type is not None:
+            return self._rank_type(arg.type, target, how, fixed, bindings, owner)
+        if target[0] == "v" and target[1] == owner:
+            bindings.setdefault(target, None)
+        return _OPEN
+
+    def _rank_unnamed(
+        self, arg: Argument, target: tuple[Any, ...], how: str, fixed: bool,
+        bindings: dict[Any, Type], owner: str,
+    ) -> Rank | None:  # fmt: skip
+        """The same for an *arg* whose form says more than its type. No ``&`` takes it."""
+        if how == "&" and not fixed and target[0] != "v":
+            return None
+        rank = self._formed(arg, target, bindings, owner)
+        return _OPEN_CONST if rank is _OPEN and how == "&" else rank
 
     def _rank_type(
         self, given: tuple[Any, ...], target: tuple[Any, ...], how: str, fixed: bool,
@@ -335,10 +374,21 @@ class Chooser:
             return rank
         free = own and target[0] == "v"
         if how == "&&":
-            named = is_name and (rank[0] == EXACT or (rank[0] == CONVERTED and rank[1]))
-            return None if named and (fixed or not free) else rank
-        if not fixed:
-            return self._bound(rank, is_name, constant and not free)
+            return self._bound_by_value(rank, is_name, free and not fixed)
+        if fixed:
+            return self._bound_by_const(rank, is_name, constant)
+        return self._bound(rank, is_name, constant and not free)
+
+    @staticmethod
+    def _bound_by_value(rank: Rank, is_name: bool, takes_all: bool) -> Rank | None:
+        """*rank* for a ``&&``: it takes no name of the type or of a class under it, but for
+        the ``T&&`` of a template, which *takes_all*."""
+        named = is_name and (rank[0] == EXACT or (rank[0] == CONVERTED and rank[1]))
+        return None if named and not takes_all else rank
+
+    @staticmethod
+    def _bound_by_const(rank: Rank, is_name: bool, constant: bool) -> Rank:
+        """*rank* for a ``const &``, which takes anything."""
         if rank is _OPEN:
             return rank if is_name else _OPEN_CONST
         # Another function may take it as it is.
@@ -359,27 +409,30 @@ class Chooser:
                 return None
             bindings.setdefault(target, arg.type)
             return _SAME
-        if arg.form == "null":
-            return (CONVERTED, 0, 0) if target[0] in ("a", "f") else self._takes_pointer(target)
-        if arg.form == "zero":
-            if target[0] in ("a", "f"):
-                return (CONVERTED, 0, 0)
-            return self.converts(("x", "int", ()), target)
         if arg.form == "lambda":
-            if target[0] in ("a", "x") and (target[0] == "a" or target[1] in NUMBERS):
-                return None
-            if target[0] == "f" and target[1] is not None and len(target[1]) != arg.count:
-                return None
-            return (MADE, 0, 0) if target[0] == "f" else _OPEN
-        if target[0] == "a" or is_number(target):
-            return None if arg.count > 1 else _OPEN
-        if target[0] == "c" and not self._can_be_listed(target, arg.count):
-            return None
-        return _OPEN
+            return self._formed_lambda(arg.count, target)
+        if arg.form == "list":
+            return self._formed_list(arg.count, target)
+        if target[0] in ("a", "f"):
+            # ``0`` and ``nullptr``.
+            return (CONVERTED, 0, 0)
+        if arg.form == "zero":
+            return self.converts(("x", "int", ()), target)
+        return None if is_number(target) else _OPEN
 
     @staticmethod
-    def _takes_pointer(target: tuple[Any, ...]) -> Rank | None:
-        return None if is_number(target) else _OPEN
+    def _formed_lambda(params: int, target: tuple[Any, ...]) -> Rank | None:
+        """How a lambda with so many *params* goes with a *target*."""
+        if target[0] == "f":
+            return None if target[1] is not None and len(target[1]) != params else (MADE, 0, 0)
+        return None if target[0] == "a" or is_number(target) else _OPEN
+
+    def _formed_list(self, count: int, target: tuple[Any, ...]) -> Rank | None:
+        """How ``{..}`` with *count* values goes with a *target*."""
+        if target[0] == "a" or is_number(target):
+            return None if count > 1 else _OPEN
+        return None if target[0] == "c" and not self._can_be_listed(target, count) else _OPEN
+
 
     def _can_be_listed(self, target: Type, count: int) -> bool:
         """Whether a class can be made of a list of *count* values."""
@@ -408,20 +461,24 @@ class Chooser:
             return _SAME
         tried = dict(bindings)
         fits = self._names.unify(target, value, tried, owner)
-        if fits is not False:
-            bindings.update(tried)
-            return _SAME if fits else _OPEN
-        if value is not None and value[0] == "c":
-            chain = self._index.ancestors(value)
-            for base, _, depth in chain.chain[1:]:
-                tried = dict(bindings)
-                if self._names.unify(target, base, tried, owner) is not False:
-                    bindings.update(tried)
-                    return (CONVERTED, depth, 0)
-            return _OPEN if chain.unseen else None
-        if value is not None and value[0] == "f" and target[0] in ("a", "f"):
-            return _OPEN
-        return None
+        if fits is False:
+            return self._deduced_by_base(target, value, bindings, owner)
+        bindings.update(tried)
+        return _SAME if fits else _OPEN
+
+    def _deduced_by_base(
+        self, target: tuple[Any, ...], value: Type, bindings: dict[Any, Type], owner: str
+    ) -> Rank | None:
+        """The same where *value* itself is no *target*, but may have a base that is."""
+        if value is None or value[0] != "c":
+            return _OPEN if value is not None and value[0] == "f" and target[0] in ("a", "f") else None
+        chain = self._index.ancestors(value)
+        for base, _, depth in chain.chain[1:]:
+            tried = dict(bindings)
+            if self._names.unify(target, base, tried, owner) is not False:
+                bindings.update(tried)
+                return (CONVERTED, depth, 0)
+        return _OPEN if chain.unseen else None
 
     def converts(self, a: Type, p: Type) -> Rank | None:
         """How a value of type *a* becomes a *p*, None where it does not."""
@@ -429,19 +486,19 @@ class Chooser:
             return _OPEN
         if a == p:
             return _SAME
-        if p[0] == "v" or a[0] in ("v", "p") or p[0] == "p":
+        if a[0] in ("v", "p") or p[0] in ("v", "p"):
             return _OPEN
         if p[0] == "a":
             return self._to_pointer(a, p)
+        if p[0] == "c":
+            return self._to_class(a, p)
         if is_number(p):
             return self._to_number(a, p)
         if p[0] == "x":
-            if a[0] == "x" and a[1] not in NUMBERS and is_open(a) and a[1] == p[1]:
-                return _OPEN
-            return None if p[1] in ("void", "va_list", "FILE") else _OPEN
+            return _to_library(a, p)
         if p[0] == "f":
-            return _OPEN if a[0] in ("f", "c", "x", "a") and not is_number(a) else None
-        return self._to_class(a, p) if p[0] == "c" else _OPEN
+            return None if a[0] not in ("f", "c", "x", "a") or is_number(a) else _OPEN
+        return _OPEN
 
     def _to_class(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> Rank | None:
         if a[0] != "c":
@@ -466,14 +523,16 @@ class Chooser:
             return _OPEN if p[1] is None or p[1][0] == "f" else None
         if a[0] != "a":
             return None if is_number(a) else _OPEN
-        given, wanted = a[1], p[1]
+        given, wanted = bare(a[1]), bare(p[1])
+        fixed = is_const(a[1])
+        if a[1] is not None and p[1] is not None and fixed and not is_const(p[1]):
+            return None
         if given is None or wanted is None:
             return _OPEN
-        loses = is_const(given) and not is_const(wanted)
-        adds = 0 if is_const(given) == is_const(wanted) else 1
-        given, wanted = bare(given), bare(wanted)
-        if loses or given is None or wanted is None:
-            return None if loses else _OPEN
+        return self._to_pointee(given, wanted, 0 if fixed == is_const(p[1]) else 1)
+
+    def _to_pointee(self, given: tuple[Any, ...], wanted: tuple[Any, ...], adds: int) -> Rank | None:
+        """How a pointer to a *given* becomes one to a *wanted*. *adds*: 1 for a ``const`` more."""
         if given == wanted:
             return (EXACT, 0, adds)
         if wanted == ("x", "void", ()):
@@ -495,26 +554,20 @@ class Chooser:
 
     def _to_number(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> Rank | None:
         if is_number(a):
-            if (a[1] in _SMALL and p[1] == "int") or (a[1], p[1]) in _WIDENED:
-                return (PROMOTED, 0, 0)
-            return (CONVERTED, 0, 0)
+            small = (a[1] in _SMALL and p[1] == "int") or (a[1], p[1]) in _WIDENED
+            return (PROMOTED if small else CONVERTED, 0, 0)
         if a[0] in ("a", "f"):
             return (CONVERTED, 60, 0) if p[1] == "bool" else None
-        if a[0] == "c":
-            info = self._index.info(a)
-            if info is not None and info.kind == "enum":
-                if "scoped" in info.mods:
-                    return None
-                kept = p[1] == "int" or (p[1] == "unsigned int" and "sized" in info.mods)
-                return (PROMOTED if kept else CONVERTED, 0, 0)
-            return self._from_class(a, p)
-        return None if a == ("x", "void", ()) else _OPEN
+        if a[0] != "c":
+            return None if a == ("x", "void", ()) else _OPEN
+        info = self._index.info(a)
+        is_enum = info is not None and info.kind == "enum"
+        return _enum_to_number(info, p) if is_enum else self._from_class(a, p)
 
     def _from_class(self, a: tuple[Any, ...], p: tuple[Any, ...]) -> Rank | None:
         """By an ``operator T()`` of *a*."""
-        found = self._names.members(a, ".conv")
         best: Rank | None = None
-        for hit in found.hits:
+        for hit in self._names.members(a, ".conv").hits:
             if "explicit" in hit.member.decl.mods:
                 # Only a cast or a condition asks for it.
                 continue
@@ -522,7 +575,7 @@ class Chooser:
             ret = bare(self._names.applied(ret, hit.bindings))
             if ret is None or is_open(ret) or ret[0] == "v" or is_unseen(ret):
                 return _OPEN
-            if ret == p or (ret[0] == "a" and p[0] == "a" and bare(ret[1]) == bare(p[1])):
+            if _gives(ret, p):
                 return (MADE, 0, 0)
             if is_number(ret) and is_number(p):
                 best = (MADE, 1, 0)
@@ -573,20 +626,23 @@ class Chooser:
         wanted = bare(self._names.applied(self._names.signature(hit.member)[0][0], hit.bindings))
         if wanted is None or wanted[0] in ("v", "p"):
             return _OPEN, False
-        if wanted[0] == "c":
-            chain = self._index.ancestors(a).chain if a is not None and a[0] == "c" else ()
-            bases = [b.type for b in chain if b.type is not None and b.type[1] == wanted[1]]
-            if wanted[1] == p[1] or not bases:
-                return None, False
-            if wanted in bases:
-                return (MADE, 0, 0), True
-            # ``wstring`` makes no ``string_view``.
-            unsure = is_open(wanted) or is_loose(wanted) or any(is_open(b) or is_loose(b) for b in bases)
-            return (_OPEN if unsure else None), False
-        rank = self.converts(a, wanted)
+        rank = self._as_class(a, wanted, p) if wanted[0] == "c" else self.converts(a, wanted)
         if rank is not None and rank is not _OPEN and rank[0] <= CONVERTED:
             return (MADE, 0, 0), True
         return rank, False
+
+    def _as_class(self, a: Type, wanted: tuple[Any, ...], p: tuple[Any, ...]) -> Rank | None:
+        """How an *a* is the class *wanted* that a constructor of *p* takes: only as it is,
+        as a value is converted by one class alone."""
+        chain = self._index.ancestors(a).chain if a is not None and a[0] == "c" else ()
+        bases = [b.type for b in chain if b.type is not None and b.type[1] == wanted[1]]
+        if wanted[1] == p[1] or not bases:
+            return None
+        if wanted in bases:
+            return _SAME
+        # ``wstring`` makes no ``string_view``.
+        unsure = is_open(wanted) or is_loose(wanted) or any(is_open(b) or is_loose(b) for b in bases)
+        return _OPEN if unsure else None
 
     # -- Two functions -------------------------------------------------------------------
 
@@ -664,12 +720,11 @@ class Chooser:
     def _beats_open(a: Fit, b: Fit, position: int, mine: Rank, theirs: Rank) -> bool | None:
         """The same where one of the two is not known."""
         if 0 <= position < min(len(a.params), len(b.params)):
-            wanted, other = a.params[position], b.params[position]
-            open_ = wanted is None or (wanted != other and is_loose(wanted) and is_loose(other))
-            if (_written_alike(a, b, position)) if open_ else (wanted == other):
+            if _taken_alike(a, b, position):
                 return None
             both_open = mine in _OPENS and theirs in _OPENS and mine != theirs
-            if both_open and bare(wanted) is not None and bare(wanted) == bare(other):
+            wanted = bare(a.params[position])
+            if both_open and wanted is not None and wanted == bare(b.params[position]):
                 return mine is not _OPEN_CONST
         sure = not 0 <= position < len(b.params) or not is_loose(b.params[position])
         return mine not in _OPENS and mine[0] == EXACT and (sure or not mine[2])
@@ -680,8 +735,7 @@ def _written(member: MemberInfo, targs: tuple[Type, ...] | None) -> dict[Any, Ty
     if targs is None:
         return {}
     decl = member.decl
-    packs = {b.param[3:] for b in decl.bounds if b.param.startswith("...")}
-    values = {b.param[1:] for b in decl.bounds if b.param.startswith("#")}
+    packs, values = marked(decl.bounds, "..."), marked(decl.bounds, "#")
     if not decl.tparams or (len(targs) > len(member.params) and not packs):
         return None
     bindings: dict[Any, Type] = {}
@@ -696,6 +750,34 @@ def _written(member: MemberInfo, targs: tuple[Type, ...] | None) -> dict[Any, Ty
                 return None
         bindings[param] = given
     return bindings
+
+
+def _enum_to_number(info: TypeInfo, p: tuple[Any, ...]) -> Rank | None:
+    """How a value of the enum *info* becomes the number type *p*."""
+    if "scoped" in info.mods:
+        return None
+    kept = p[1] == "int" or (p[1] == "unsigned int" and "sized" in info.mods)
+    return (PROMOTED if kept else CONVERTED, 0, 0)
+
+
+def _to_library(a: tuple[Any, ...], p: tuple[Any, ...]) -> Rank | None:
+    """How an *a* becomes the type *p* of a library, of which only the name is known."""
+    if a[0] == "x" and a[1] not in NUMBERS and is_open(a) and a[1] == p[1]:
+        return _OPEN
+    return None if p[1] in ("void", "va_list", "FILE") else _OPEN
+
+
+def _gives(ret: tuple[Any, ...], p: tuple[Any, ...]) -> bool:
+    """Whether a conversion to *ret* gives a *p*."""
+    return ret == p or (ret[0] == "a" and p[0] == "a" and bare(ret[1]) == bare(p[1]))
+
+
+def _taken_alike(a: Fit, b: Fit, position: int) -> bool:
+    """Whether *a* and *b* take the argument at *position* as the same type."""
+    wanted, other = a.params[position], b.params[position]
+    if wanted is None or (wanted != other and is_loose(wanted) and is_loose(other)):
+        return _written_alike(a, b, position)
+    return wanted == other
 
 
 def _written_alike(a: Fit, b: Fit, position: int) -> bool:

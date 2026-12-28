@@ -13,7 +13,7 @@ from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
 from ....languages.specs.cpp import SPEC
-from ...facts import TRef
+from ...facts import Bound, TRef
 from ...frontend import LIBRARY, Place
 from ...index import Ancestor, Ancestors, Index, MemberInfo, TypeInfo
 from ...types import Type, bounded, parameters_in, parts, rebuilt, substitute
@@ -462,13 +462,10 @@ class Names:
         held = self._spaced(name)
         if held and kinds is TYPES and self._space(name, at) is not None:
             return ()
-        found: dict[str, tuple[Hit, ...]] = {}
-        for space in held:
-            hits = [m for m in self.in_space(space, name, at.path) if m.decl.kind in kinds]
-            if hits:
-                found[space] = tuple(Hit(m, {}, 0) for m in hits if m.decl.kind != "using")
+        in_reach = ([m for m in self.in_space(s, name, at.path) if m.decl.kind in kinds] for s in held)
+        found = list(filter(None, in_reach))
         if len(found) == 1:
-            return next(iter(found.values()))
+            return tuple(Hit(m, {}, 0) for m in found[0] if m.decl.kind != "using")
         if found:
             return ()
         if kinds is not TYPES:
@@ -602,14 +599,7 @@ class Names:
             return self.read(ref, at)
         _, name, args, qualifier = ref
         if qualifier is None:
-            if name in at.params:
-                # None for a name the body gives to a type nobody knows.
-                return at.params[name]
-            t = bounded(self._meant(self.lookup(name, at, TYPES).hits, name, args, at))
-            t = t or self._only_special(self.spaces(at), name, args, at) or self._space(name, at)
-            if t is not None:
-                return t
-            return ("x", name, ()) if name in _BUILT_IN else self._unseen(name, args, at)
+            return self._plain_entity(name, args, at)
         scope = self.entity(qualifier, at)
         if scope is None:
             return None
@@ -617,24 +607,36 @@ class Names:
             return ("p", scope, None, name)
         if scope[0] == "x":
             return ("x", f"{scope[1]}::{name}", self._arguments(args, at))
-        if scope[0] != "ns":
-            t = bounded(self._meant(self.of_scope(scope, name, at, TYPES).hits, name, args, at))
-            return ("p", scope, None, name) if t is None and is_loose(scope) else t
         t = bounded(self._meant(self.of_scope(scope, name, at, TYPES).hits, name, args, at))
-        t = t or self._only_special((scope[1],), name, args, at)
+        if scope[0] == "ns":
+            return t or self._space_entity(scope, name, args, at)
+        return ("p", scope, None, name) if t is None and is_loose(scope) else t
+
+    def _plain_entity(self, name: str, args: Any, at: Place) -> Type:
+        """The same for a *name* with nothing in front of it."""
+        if name in at.params:
+            # None for a name the body gives to a type nobody knows.
+            return at.params[name]
+        t = bounded(self._meant(self.lookup(name, at, TYPES).hits, name, args, at))
+        t = t or self._only_special(self.spaces(at), name, args, at) or self._space(name, at)
         if t is not None:
             return t
-        inner = name if scope[1] == GLOBAL else f"{scope[1]}::{name}"
+        return ("x", name, ()) if name in _BUILT_IN else self._unseen(name, args, at)
+
+    def _space_entity(self, scope: tuple[Any, ...], name: str, args: Any, at: Place) -> Type:
+        """What *name* is in the namespace *scope* where no type of it has that name."""
+        t = self._only_special((scope[1],), name, args, at)
+        if t is not None:
+            return t
         if any(m.decl.kind == "inline" for m in self.in_space(scope[1], name, at.path)):
             return scope
+        inner = name if scope[1] == GLOBAL else f"{scope[1]}::{name}"
         if self.is_space(inner):
             return ("ns", inner)
-        if inner.startswith("std::"):
-            if name in _BUILT_IN:
-                return ("x", name, ())
-            # Known by its name alone.
-            return ("x", inner, self._arguments(args, at))
-        return None
+        if not inner.startswith("std::"):
+            return None
+        # Known by its name alone.
+        return ("x", name, ()) if name in _BUILT_IN else ("x", inner, self._arguments(args, at))
 
     def _unseen(self, name: str, args: Any, at: Place) -> Type:
         def compute() -> bool:
@@ -682,18 +684,7 @@ class Names:
             hits, found = read, {self.typed(hit, args, at) for hit in read}
         if len(found) == 1:
             return found.pop()
-        if len({h.member.place.path for h in hits}) > 1:
-            return None
-        ours = {t for t in found if t is not None and t[0] == "c" and not t[1].startswith(LIBRARY)}
-        if len(ours) == 1:
-            # The others are no class of the repo: a call on one leads out of it.
-            return ours.pop()
-        plain = {bare(t) for t in found}
-        if len(plain) == 1 and (t := plain.pop()) is not None:
-            # By value here, by reference there: both take the same.
-            return ("&", ("k", t), "&")
-        # One and the same type wherever it is written, and not known more than that.
-        return ("p", _EITHER, None, hits[0].member.id) if hits else None
+        return _of_arms(hits, found) if len({h.member.place.path for h in hits}) == 1 else None
 
     def _is_read(self, hit: Hit) -> bool:
         """Whether a build can read the ``#if`` arm that *hit* is in."""
@@ -775,8 +766,7 @@ class Names:
         place: Place, known: bool = True,
     ) -> dict[Any, Type]:  # fmt: skip
         """What the template arguments *args* fix *params* to, defaults included."""
-        packs = {b.param[3:] for b in bounds if b.param.startswith("...")}
-        defaults = {b.param[1:]: b.type for b in bounds if b.param.startswith("=")}
+        packs, defaults = marked(bounds, "..."), marked(bounds, "=")
         open_ended = any(a is not None and a[0] == "pack" for a in written or ())
         given: dict[Any, Type] = {}
         for i, param in enumerate(params):
@@ -806,29 +796,35 @@ class Names:
         if t is None or not _depends(t):
             return t
         if t[0] == "p":
-            if t[1] == _EITHER:
-                return t
-            base = bare(self._settled(t[1]))
-            if base is None or base[0] in ("v", "p"):
-                return None if base is None else ("p", base, None, t[3])
-            if base[0] == "x":
-                return ("x", f"{base[1]}::{t[3]}", ())
-            if base[0] != "c":
-                return None
-            if is_loose(base) and self.shape(base) is None:
-                return ("p", base, None, t[3])
-            info = self.index.types.get(base[1])
-            assert info is not None
-            path, line, _ = info.fragments[0]
-            hits = self.of_scope(base, t[3], self.index._inside(info, path, line), TYPES).hits
-            return self._meant(hits, t[3], None, Place(path, line, info.space))
+            return t if t[1] == _EITHER else self._settled_part(t)
         made = rebuilt(t, self._settled)
-        if made is not None and made[0] == "&" and made[1] is not None and made[1][0] == "&":
-            both = made[2] == "&&" and made[1][2] == "&&"
-            return ("&", made[1][1], "&&" if both else "&")
-        if made is not None and made[0] == "k" and made[1] is not None and made[1][0] in ("&", "k"):
-            return made[1]
-        return made
+        if made is None or made[0] not in ("&", "k") or made[1] is None:
+            return made
+        inner = made[1]
+        if made[0] == "&" and inner[0] == "&":
+            both = made[2] == "&&" and inner[2] == "&&"
+            return ("&", inner[1], "&&" if both else "&")
+        return inner if made[0] == "k" and inner[0] in ("&", "k") else made
+
+    def _settled_part(self, t: tuple[Any, ...]) -> Type:
+        """The type that ``T::name`` is, once what stands for ``T`` is known."""
+        _, of, _, name = t
+        base = bare(self._settled(of))
+        if base is None:
+            return None
+        if base[0] in ("v", "p"):
+            return ("p", base, None, name)
+        if base[0] == "x":
+            return ("x", f"{base[1]}::{name}", ())
+        if base[0] != "c":
+            return None
+        if is_loose(base) and self.shape(base) is None:
+            return ("p", base, None, name)
+        info = self.index.types.get(base[1])
+        assert info is not None
+        path, line, _ = info.fragments[0]
+        hits = self.of_scope(base, name, self.index._inside(info, path, line), TYPES).hits
+        return self._meant(hits, name, None, Place(path, line, info.space))
 
     # -- Classes -----------------------------------------------------------------------
 
@@ -926,10 +922,7 @@ class Names:
         if wanted is None:
             return None
         if wanted[0] == "v" and wanted[1] == owner:
-            if wanted in bindings and bindings[wanted] is not None:
-                return None if t is None else bindings[wanted] == t
-            bindings[wanted] = t
-            return None if t is None else True
+            return _fix(wanted, t, bindings)
         if t is None:
             return None
         if wanted == t:
@@ -947,9 +940,7 @@ class Names:
     ) -> bool | None:
         if wanted[:2] != t[:2] and (is_unseen(wanted) or is_unseen(t)):
             return None
-        if wanted[0] != t[0] or (wanted[0] in ("c", "x") and wanted[1] != t[1]):
-            return False
-        if wanted[0] == "&" and wanted[2] != t[2]:
+        if _differ(wanted, t):
             return False
         if wanted[0] == "f" and (wanted[1] is None or t[1] is None):
             return None
@@ -1106,8 +1097,22 @@ class Names:
     def _bodies(self, member: MemberInfo) -> tuple[MemberInfo, ...]:
         owner = member.owner
         assert owner is not None
+        same = self._alike(owner, member)
+        # One of two that are declared may have no body, as a pure virtual one.
+        if len(same) > 1 or (same and (owner.kind == "namespace" or self._has_twin(owner, member))):
+            params, _ = self.signature(member)
+            same = [(m, fixed) for m, fixed in same if self._agrees(params, m, fixed)]
+        if len(same) > 1:
+            same = [(m, fixed) for m, fixed in same if self.takes_the_same(member, m) or fixed] or same
+            # ``template <> void A<int>::f()`` stands in for the body for one argument only.
+            same = [(m, f) for m, f in same if all(t and t[0] == "v" for t in f.values())] or same
+        found = tuple(m for m, _ in same)
+        return self._linked(found, member.place.path) if owner.kind == "namespace" else found
+
+    def _alike(self, owner: TypeInfo, member: MemberInfo) -> list[tuple[MemberInfo, dict[Any, Type]]]:
+        """The functions with a body, written outside *owner*, that may be its *member*."""
         on = ON_OBJECT.intersection(member.decl.mods)
-        same = [
+        return [
             (m, fixed)
             for m, fixed in self._written_apart(owner, member.name)
             if m.decl.kind in ("function", member.decl.kind)
@@ -1115,28 +1120,22 @@ class Names:
             and len(m.decl.params) == len(member.decl.params)
             and ON_OBJECT.intersection(m.decl.mods) == on
         ]
-        beside = [m for m in self.index.own(owner, member.name) if len(m.decl.params) == len(member.decl.params)]
-        # One of two that are declared may have no body, as a pure virtual one.
-        if len(same) > 1 or (same and (owner.kind == "namespace" or len(beside) > 1)):
-            params, _ = self.signature(member)
-            same = [
-                (m, fixed)
-                for m, fixed in same
-                if all(
-                    agrees_apart(substitute(p, fixed), q)
-                    for p, q in zip(params, self.signature(m)[0], strict=True)
-                )
-            ]
-        if len(same) > 1:
-            same = [(m, fixed) for m, fixed in same if self.takes_the_same(member, m) or fixed] or same
-            # ``template <> void A<int>::f()`` stands in for the body for one argument only.
-            same = [(m, f) for m, f in same if all(t and t[0] == "v" for t in f.values())] or same
-        if owner.kind != "namespace":
-            return tuple(m for m, _ in same)
-        path = member.place.path
+
+    def _has_twin(self, owner: TypeInfo, member: MemberInfo) -> bool:
+        """Whether *owner* declares two of the name of *member* with as many parameters."""
+        count = len(member.decl.params)
+        return sum(len(m.decl.params) == count for m in self.index.own(owner, member.name)) > 1
+
+    def _agrees(self, params: tuple[Type, ...], member: MemberInfo, fixed: dict[Any, Type]) -> bool:
+        """Whether *member*, for the class with the parameters *fixed*, may take *params*."""
+        others = self.signature(member)[0]
+        return all(agrees_apart(substitute(p, fixed), q) for p, q in zip(params, others, strict=True))
+
+    def _linked(self, members: tuple[MemberInfo, ...], path: str) -> tuple[MemberInfo, ...]:
+        """Those functions of a namespace that a declaration in *path* may mean."""
         return tuple(
             m
-            for m, _ in same
+            for m in members
             if self.sees(m.place.path, path) and (m.place.path == path or "static" not in m.decl.mods)
         )
 
@@ -1231,18 +1230,51 @@ def _weight(t: Type, owner: str) -> int:
     return 1 + sum(_weight(part, owner) for part in parts(t))
 
 
+def _of_arms(hits: tuple[Hit, ...], found: set[Type]) -> Type:
+    """The type of a name that the ``#if`` arms of one file give to all of *found*."""
+    ours = {t for t in found if t is not None and t[0] == "c" and not t[1].startswith(LIBRARY)}
+    if len(ours) == 1:
+        # The others are no class of the repo: a call on one leads out of it.
+        return ours.pop()
+    plain = {bare(t) for t in found}
+    if len(plain) == 1 and (t := plain.pop()) is not None:
+        # By value here, by reference there: both take the same.
+        return ("&", ("k", t), "&")
+    # One and the same type wherever it is written, and not known more than that.
+    return ("p", _EITHER, None, hits[0].member.id)
+
+
+def marked(bounds: Iterable[Bound], mark: str) -> dict[str, TRef]:
+    """What the *bounds* with *mark* in front of the parameter say of it."""
+    return {b.param[len(mark) :]: b.type for b in bounds if b.param.startswith(mark)}
+
+
+def _fix(param: tuple[Any, ...], t: Type, bindings: dict[Any, Type]) -> bool | None:
+    """Fix *param* to *t* in *bindings*, or say whether *t* is what it is fixed to."""
+    known = bindings.get(param)
+    if known is None:
+        bindings[param] = t
+    if t is None:
+        return None
+    return known is None or known == t
+
+
+def _differ(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
+    """Whether two types cannot be the same, whatever their parts are."""
+    if a[0] != b[0]:
+        return True
+    return (a[0] in ("c", "x") and a[1] != b[1]) or (a[0] == "&" and a[2] != b[2])
+
+
 def agrees_apart(a: Type, b: Type) -> bool:
     """Whether the parameters *a* and *b* can be the same, whatever their own parameters
     are called."""
-    if a is not None and a[0] == "k":
-        a = a[1]
-    if b is not None and b[0] == "k":
-        b = b[1]
+    a, b = (t[1] if t is not None and t[0] == "k" else t for t in (a, b))
     if a is None or b is None or a == b or is_unseen(a) or is_unseen(b):
         return True
     if a[0] in ("v", "p") or b[0] in ("v", "p"):
         return a[0] in ("v", "p") and b[0] in ("v", "p")
-    if a[0] != b[0] or (a[0] in ("c", "x") and a[1] != b[1]) or (a[0] == "&" and a[2] != b[2]):
+    if _differ(a, b):
         return False
     left, right = tuple(parts(a)), tuple(parts(b))
     return len(left) == len(right) and all(map(agrees_apart, left, right))

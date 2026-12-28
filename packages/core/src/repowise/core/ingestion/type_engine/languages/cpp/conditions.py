@@ -38,18 +38,24 @@ def exists(decl: Member, owner: str, bindings: Mapping[Any, Type], kind: Kind) -
 def conditions_of(decl: Member) -> Iterator[str]:
     """The conditions that *decl* is made on, as written, empty for one nobody can read."""
     refs = [b.type for b in decl.bounds if b.param[:1] in "=#"]
-    for ref in (*refs, decl.ret):
-        if ref is not None and ref[0] == "fn" and ref is not decl.ret:
+    for ref in refs:
+        if ref is not None and ref[0] == "fn":
             # A macro: only its text would say what it asks.
             yield ""
-        while ref is not None and ref[0] in ("const", "ref", "arr"):
-            ref = ref[1]
-        if ref is None or ref[0] != "n":
-            continue
-        if ref[1] == "type" and ref[3] is not None:
-            ref = ref[3]
-        if ref[0] == "n" and ref[1] in ("enable_if", "enable_if_t") and ref[2]:
-            yield _written(ref[2][0])
+        yield from _condition_in(ref)
+    yield from _condition_in(decl.ret)
+
+
+def _condition_in(ref: TRef) -> Iterator[str]:
+    """What the ``enable_if`` that *ref* writes asks."""
+    while ref is not None and ref[0] in ("const", "ref", "arr"):
+        ref = ref[1]
+    if ref is None or ref[0] != "n":
+        return
+    if ref[1] == "type" and ref[3] is not None:
+        ref = ref[3]
+    if ref[0] == "n" and ref[1] in ("enable_if", "enable_if_t") and ref[2]:
+        yield _written(ref[2][0])
 
 
 def _written(ref: TRef) -> str:
