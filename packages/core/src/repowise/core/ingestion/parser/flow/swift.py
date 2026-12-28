@@ -680,15 +680,17 @@ def _stored(node: Any, name: str, binding: Any) -> Param | None:
     varies = text(child(node, "value_binding_pattern")) == "var"
     if value is not None and not varies:
         return None
-    # A ``T?`` that varies starts without a value, and the wrapper of a property may give one.
-    given = (
-        value is not None
-        or (varies and written is not None and written[0] == "opt")
-        or child(child(node, "modifiers") or node, "attribute") is not None
-    )
+    given = value is not None or _starts_with_a_value(node, written, varies)
     annotation = pattern.next_sibling
     says = type_in(annotation) if annotation is not None else None
     return Param(name, written, _function_mode(says), ("null",) if given else None)
+
+
+def _starts_with_a_value(node: Any, written: Any, varies: bool) -> bool:
+    """A ``T?`` that varies starts as ``nil``, and the wrapper of a property may give a value."""
+    if varies and written is not None and written[0] == "opt":
+        return True
+    return child(child(node, "modifiers") or node, "attribute") is not None
 
 
 def _case_values(node: Any) -> tuple[Param, ...]:

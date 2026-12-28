@@ -640,18 +640,27 @@ class Caller(Walker):
             self.settle(args)
             return ("x", info.name, ())
         made = [fit.member for fit in best] or [h.member for h in hits]
-        near = self._placing(hits, args) if not best and (info is None or info.library) else ()
-        if near and not self._is_theirs_by_labels(INIT, near, args, t):
-            self.answer(site, _untaken(near))
-        elif best and self._may_be_outside(best, args):
-            self.answer(site, Answer(unknown="member", candidates=_symbols(f.hit for f in best)))
-        else:
-            self.answer(site, self._made_by(t, info, made, bool(best)))
+        held = self._unsettled(t, info, hits, best, args)
+        self.answer(site, held or self._made_by(t, info, made, bool(best)))
         if best:
             gives = self._made(t, self.settled(best, None, args))
             return unsure(stripped(gives)) if self._may_fail(fits, args) else gives
         self.settle(args)
         return t
+
+    def _unsettled(
+        self, t: Type, info: TypeInfo | None, hits: list[Hit], best: list[Fit], args: list[Given]
+    ) -> Answer | None:
+        """The open answer of a construction that may run an initializer of the library as well
+        as one of the *hits*, or that none of those takes."""
+        if best:
+            if not self._may_be_outside(best, args):
+                return None
+            return Answer(unknown="member", candidates=_symbols(fit.hit for fit in best))
+        near = self._placing(hits, args) if info is None or info.library else ()
+        if not near or self._is_theirs_by_labels(INIT, near, args, t):
+            return None
+        return _untaken(near)
 
     def _may_fail(self, fits: list[Fit], args: Sequence[Given]) -> bool:
         """Whether some of the initializers *fits* give an optional and some do not, and an

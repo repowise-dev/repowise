@@ -527,15 +527,20 @@ class Chooser:
         if arg.type is None or is_unsure(arg.type):
             return -1
         near, far = a.scores[i], b.scores[i]
-        if SAME in (near, far) and near != far:
-            return 1 if near == SAME else -1
-        by_value = [BY_VALUE <= score < FREE for score in (near, far)]
-        if by_value[0] != by_value[1]:
-            return 1 if by_value[1] else -1
+        if (nearer := _by_kind(near, far)) != 0:
+            return nearer
         up, down = (self._relate.converts(*pair) is not None for pair in ((p, q), (q, p)))
         if up != down:
             return 1 if up else -1
         return (near < far) - (near > far)
+
+
+def _by_kind(near: int, far: int) -> int:
+    """1 where the score *near* says more than *far* whatever the types are, -1 for the
+    reverse: the type itself goes first and a conversion of the value last."""
+    if SAME in (near, far):
+        return (far != SAME) - (near != SAME)
+    return (BY_VALUE <= far < FREE) - (BY_VALUE <= near < FREE)
 
 
 def _is_plain(t: Any) -> bool:

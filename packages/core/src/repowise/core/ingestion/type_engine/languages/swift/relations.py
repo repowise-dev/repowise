@@ -123,13 +123,18 @@ def _written_as(base: Any, protocols: Any, p: Any, relations: Relations) -> int 
     if info is None:
         return FREE if p[0] == "x" else None
     if info.kind == "protocol":
-        score = relations.converts(base, p)
-        # A whole number is written for a ``Double`` too.
-        return relations.converts(DOUBLE, p) if score is None and base == INT else score
+        return _value_as(base, p, relations)
     chain = relations.index.ancestors(p)
     if any(i is not None and i.name in protocols for _, i, _ in chain.chain):
         return 2
     return FREE if chain.unseen else None
+
+
+def _value_as(base: Any, p: Any, relations: Relations) -> int | None:
+    """How well the value of a literal goes as the protocol *p*. A whole number is written for
+    a ``Double`` too."""
+    score = relations.converts(base, p)
+    return relations.converts(DOUBLE, p) if score is None and base == INT else score
 
 
 def _arguments(a: Any, p: Any, relations: Relations, program: Program) -> int | None:
