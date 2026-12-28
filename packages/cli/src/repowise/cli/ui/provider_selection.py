@@ -8,6 +8,7 @@ import socket
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 import click
@@ -22,6 +23,9 @@ from repowise.cli.ui.brand import BRAND, BRAND_STYLE, OK, VALUE, WARN
 from repowise.cli.ui.env_persistence import _save_key_to_dotenv
 from repowise.cli.ui.extra_install import offer_extra
 from repowise.cli.ui.model_tier import is_flagship_model
+from repowise.cli.ui.openai_compatible import (
+    SAVED_ADDRESS_NOTE,
+)
 from repowise.cli.ui.openai_compatible import (
     discover_models as _discover_openai_compatible_models,
 )
@@ -41,6 +45,9 @@ from repowise.core.agents.identity import get_identity, identity_for_provider
 from repowise.core.providers.llm.base import ProviderModelOption
 from repowise.core.providers.llm.specs import PROVIDER_SPECS, ProviderSpec
 from repowise.core.reasoning import ReasoningMode, normalize_reasoning
+
+if TYPE_CHECKING:
+    from repowise.core.providers.llm.resolve import UntrustedBaseUrlError
 
 # ---------------------------------------------------------------------------
 # Provider metadata, read from the provider specs. Flag-only providers (mock)
@@ -305,6 +312,48 @@ def _extra_ready(console: Console, provider: str) -> bool:
     return offer_extra(console, extra, f"The {provider} provider", interactive=True)
 
 
+def confirm_address(console: Console, refusal: UntrustedBaseUrlError) -> bool:
+    """Ask whether requests may go to an address nobody here confirmed yet.
+
+    True once the user said yes, which is recorded for the repository. No
+    console means nobody to ask, so the answer is no.
+    """
+    from repowise.cli._stdio import stdin_is_console
+    from repowise.core.providers.llm.resolve import trust_base_url
+
+    if not stdin_is_console():
+        return False
+    shown = refusal.url if refusal.url.isprintable() else repr(refusal.url)
+    console.print()
+    console.print(
+        f"  The settings of {escape(str(refusal.repo_path))} send {refusal.provider} requests, "
+        "with your code and API key, to this address:",
+        soft_wrap=True,
+    )
+    console.print(f"  [{VALUE}]{escape(shown)}[/]", soft_wrap=True)
+    if not click.confirm("  Use this address?", default=False):
+        return False
+    trust_base_url(refusal.repo_path, refusal.url)
+    return True
+
+
+def _address_ready(console: Console, provider: str, repo_path: Path | None) -> bool:
+    """False when *provider*'s address is one the user did not confirm, even now."""
+    from repowise.core.providers.llm.resolve import (
+        UntrustedBaseUrlError,
+        llm_provider_kwargs,
+        resolve_llm,
+    )
+
+    try:
+        llm_provider_kwargs(resolve_llm(repo_path, provider=provider), repo_path)
+    except UntrustedBaseUrlError as refusal:
+        return confirm_address(console, refusal)
+    except ValueError:
+        return True  # not an address at all, which the model list then says
+    return True
+
+
 def _interactive_provider_name(
     console: Console,
     model_flag: str | None,
@@ -409,8 +458,8 @@ def _interactive_provider_name(
         # silently redirect an OpenAI selection back to the local gateway.
         os.environ["OPENAI_BASE_URL"] = _OPENAI_DEFAULT_BASE_URL
 
-    # --- the optional package, installed after one question ---
-    if not _extra_ready(console, chosen):
+    # --- the optional package, then the address the repo chose: one question each ---
+    if not _extra_ready(console, chosen) or not _address_ready(console, chosen, repo_path):
         if _go_without_model(console, subscription.allow_skip, keyed=False):
             return None
         return _interactive_provider_name(
@@ -420,6 +469,9 @@ def _interactive_provider_name(
             save_key=save_key,
             subscription=subscription,
         )
+
+    if chosen == "ollama" and _detect_ollama_status():
+        detected[chosen] = ollama_base_url()  # its address may just have been confirmed
 
     # --- inline API key entry if missing ---
     has_official_openai_key = chosen == "openai" and bool(
@@ -893,6 +945,8 @@ def _prompt_openai_base_url(
 
     label = "  Base URL (OpenAI-compatible endpoint)"
     saved = repo_getenv(repo_path)(env_var)
+    if saved:
+        console.print(f"  [dim]{SAVED_ADDRESS_NOTE}[/dim]")
     value = click.prompt(label, default=saved or _OPENAI_DEFAULT_BASE_URL, show_default=True)
     value = value.strip()
     if not value:

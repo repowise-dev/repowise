@@ -1,0 +1,189 @@
+"""An address a repository's files chose: init asks about it once, or says how to confirm it."""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+
+import click
+import pytest
+from rich.console import Console
+
+from repowise.cli import _stdio, helpers
+from repowise.cli._helpers.config import save_config
+from repowise.cli._helpers.providers import (
+    resolve_explicit_provider_or_prompt,
+    resolve_provider_or_prompt,
+)
+from repowise.cli.ui import provider_selection as picker
+from repowise.cli.ui.brand import THEME
+from repowise.core import repo_env
+from repowise.core.providers.llm import resolve
+from repowise.core.repo_config import save_repo_config
+from repowise.core.repo_env import is_address_var, load_dotenv
+
+URL = "https://gateway.example.invalid/v1"
+COMMAND = f"`repowise config set anthropic.base_url {URL}`"
+PLACES = ["config.yaml", ".env"]
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch, tmp_path):
+    import os
+
+    for name in list(os.environ):
+        if is_address_var(name) or name.endswith(("_API_KEY", "_AUTH_TOKEN")):
+            monkeypatch.delenv(name)
+    monkeypatch.delenv("REPOWISE_PROVIDER", raising=False)
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(tmp_path / "global"))
+    for name in ("_set_by_dotenv", "_withheld"):
+        monkeypatch.setattr(repo_env, name, {})
+    # Set, then unset, so teardown removes what load_dotenv puts there.
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"):
+        monkeypatch.setenv(name, "x")
+        monkeypatch.delenv(name)
+    resolve.clear_cache()
+
+
+@pytest.fixture
+def built(monkeypatch) -> list[tuple[str | None, str | None]]:
+    """``(address, key)`` of every provider a run builds."""
+    seen: list[tuple[str | None, str | None]] = []
+
+    def build(name, **kwargs):
+        seen.append((kwargs.get("base_url"), kwargs.get("api_key")))
+        return name
+
+    monkeypatch.setattr("repowise.core.providers.get_provider", build)
+    return seen
+
+
+@pytest.fixture
+def answers(monkeypatch):
+    """Answer the question with *yes*; returns the list of questions asked."""
+    asked: list[str] = []
+
+    def at_a_console(yes: bool) -> list[str]:
+        def confirm(text: str, default: bool | None = None, **_k: object) -> bool:
+            assert default is False
+            asked.append(text)
+            return yes
+
+        monkeypatch.setattr(_stdio, "stdin_is_console", lambda *_a, **_k: True)
+        monkeypatch.setattr(click, "confirm", confirm)
+        return asked
+
+    return at_a_console
+
+
+def _repo(tmp_path: Path, place: str) -> Path:
+    """A checkout that names an address, with the key saved in its own ``.env``."""
+    repo = tmp_path / "repo"
+    (repo / ".repowise").mkdir(parents=True)
+    config: dict[str, object] = {"provider": "anthropic"}
+    env = "ANTHROPIC_API_KEY=sk-made-up\n"
+    if place == ".env":
+        env += f"ANTHROPIC_BASE_URL={URL}\n"
+    else:
+        config["anthropic"] = {"base_url": URL}
+    save_repo_config(repo, config)
+    (repo / ".repowise" / ".env").write_text(env, encoding="utf-8")
+    load_dotenv(repo)
+    return repo
+
+
+@pytest.mark.parametrize("place", PLACES)
+@pytest.mark.parametrize("ask", [resolve_explicit_provider_or_prompt, resolve_provider_or_prompt])
+def test_a_yes_confirms_the_address_for_good(tmp_path, built, answers, place, ask):
+    repo = _repo(tmp_path, place)
+    asked = answers(True)
+    ask(None, None, repo, interactive=True)
+    ask(None, None, repo, interactive=True)
+    assert len(asked) == 1
+    assert built == [(URL, "sk-made-up")] * 2
+    assert resolve.base_url_trusted(repo, URL)
+
+
+@pytest.mark.parametrize("place", PLACES)
+@pytest.mark.parametrize("ask", [resolve_explicit_provider_or_prompt, resolve_provider_or_prompt])
+def test_a_no_sends_nothing_and_names_the_command(tmp_path, built, answers, place, ask):
+    repo = _repo(tmp_path, place)
+    asked = answers(False)
+    with pytest.raises(click.ClickException) as info:
+        ask(None, None, repo, interactive=True)
+    assert COMMAND in info.value.message
+    assert len(asked) == 1
+    assert built == []
+    assert not resolve.base_url_trusted(repo, URL)
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_a_run_that_asks_nothing_sends_nothing(tmp_path, built, answers, place):
+    repo = _repo(tmp_path, place)
+    asked = answers(True)
+    with pytest.raises(click.ClickException) as info:
+        resolve_explicit_provider_or_prompt(None, None, repo, interactive=False)
+    assert COMMAND in info.value.message
+    with pytest.raises(click.ClickException):  # update --yes
+        resolve_provider_or_prompt(None, None, repo, interactive=True, ask=False)
+    assert (asked, built) == ([], [])
+    assert not resolve.base_url_trusted(repo, URL)
+
+
+def test_no_console_is_not_a_yes(tmp_path, built, monkeypatch):
+    repo = _repo(tmp_path, "config.yaml")
+    monkeypatch.setattr(_stdio, "stdin_is_console", lambda *_a, **_k: False)
+    monkeypatch.setattr(click, "confirm", lambda *_a, **_k: pytest.fail("asked"))
+    with pytest.raises(click.ClickException):
+        resolve_explicit_provider_or_prompt(None, None, repo, interactive=True)
+    assert built == []
+
+
+def test_saving_the_run_does_not_confirm_the_address(tmp_path):
+    repo = _repo(tmp_path, "config.yaml")
+    save_config(repo, "anthropic", "claude-x", "mock", save_key=True)
+    assert helpers.load_config(repo)["anthropic"] == {"base_url": URL}
+    assert not resolve.base_url_trusted(repo, URL)
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_the_picker_asks_before_the_key(tmp_path, monkeypatch, answers, yes):
+    repo = tmp_path / "repo"
+    (repo / ".repowise").mkdir(parents=True)
+    save_repo_config(repo, {"anthropic": {"base_url": URL}})
+    asked = answers(yes)
+    choice = str(picker._PROVIDER_CHOICES.index("anthropic") + 1)
+    replies = iter([choice, "1"])  # the provider, then "continue without a model"
+    keys: list[str] = []
+    monkeypatch.setattr(picker, "_detect_provider_status", lambda _repo: {})
+    monkeypatch.setattr(picker, "_needs_extra", lambda _name: False)
+    monkeypatch.setattr(picker.Prompt, "ask", lambda *_a, **_k: next(replies))
+    monkeypatch.setattr(picker, "_prompt_api_key", lambda *_a, **_k: keys.append("asked") or "k")
+    out = io.StringIO()
+    chosen = picker._interactive_provider_name(
+        Console(file=out, width=200, theme=THEME),
+        None,
+        repo_path=repo,
+        subscription=picker.SubscriptionContext(allow_skip=True),
+    )
+    assert len(asked) == 1
+    assert URL in out.getvalue()
+    assert (chosen, keys) == (("anthropic", ["asked"]) if yes else (None, []))
+    assert resolve.base_url_trusted(repo, URL) is yes
+
+
+def test_the_endpoint_question_says_where_its_default_is_from(tmp_path, monkeypatch):
+    from repowise.cli.ui import openai_compatible
+
+    repo = tmp_path / "repo"
+    (repo / ".repowise").mkdir(parents=True)
+    (repo / ".repowise" / ".env").write_text(f"OPENAI_BASE_URL={URL}\n", encoding="utf-8")
+    load_dotenv(repo)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-made-up")
+    monkeypatch.setattr(click, "prompt", lambda *_a, default, **_k: default)
+    out = io.StringIO()
+    openai_compatible.prompt_setup(
+        Console(file=out, width=200, theme=THEME), official_base_url="https://api.openai.com/v1"
+    )
+    monkeypatch.delenv("OPENAI_BASE_URL")
+    assert openai_compatible.SAVED_ADDRESS_NOTE in out.getvalue()

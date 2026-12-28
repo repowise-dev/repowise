@@ -367,3 +367,32 @@ async def test_the_default_address_of_a_keyed_provider_is_set_on_the_machine(
     )
     assert resp.status_code == 403
     assert "set OPENAI_BASE_URL where the server starts" in _message(resp)
+
+
+@pytest.mark.parametrize("where", KEYS)
+async def test_an_address_from_the_checkout_waits_for_its_confirmation_in_settings(
+    client, repo, sent, monkeypatch, where
+):
+    save_repo_config(repo[1], {"provider": "openai", "openai": {"base_url": URL}})
+    await _add_key(client, where, repo, monkeypatch)
+    status = (await client.get(f"/api/providers?repo_id={repo[0]}")).json()["active"]
+    assert (status["base_url"], status["base_url_unconfirmed"]) == (URL, True)
+    assert "repowise config set openai.base_url" in (await _call(client, repo[0]))["error"]
+    with pytest.raises(UntrustedBaseUrlError):
+        embedder_kwargs("openai", repo[1])
+    assert sent == []
+
+    # What the "Trust this URL" button sends.
+    saved = await _set(client, "providers", repo[0], URL)
+    assert saved.json()["active"]["base_url_unconfirmed"] is False
+    assert (await _call(client, repo[0]))["ok"] is True
+    assert set(sent) == {(URL, KEY)}
+    assert embedder_kwargs("openai", repo[1])["base_url"] == URL
+
+
+async def test_the_providers_own_api_and_loopback_need_no_confirmation(client, repo, monkeypatch):
+    await _add_key(client, "environment", repo, monkeypatch)
+    for url in ("https://api.openai.com/v1", "http://localhost:1234/v1"):
+        save_repo_config(repo[1], {"provider": "openai", "openai": {"base_url": url}})
+        status = (await client.get(f"/api/providers?repo_id={repo[0]}")).json()["active"]
+        assert (status["base_url"], status["base_url_unconfirmed"]) == (url, False)

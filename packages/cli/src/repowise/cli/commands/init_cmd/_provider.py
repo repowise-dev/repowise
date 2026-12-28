@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import click
+from rich.markup import escape
 
 from repowise.cli._stdio import stdin_is_console
 from repowise.cli.errors import reasoned_error
@@ -118,7 +119,7 @@ def _resolve_or_fall_back(run: InitRun) -> None:
         # the user to set a key they have already set. That includes an
         # endpoint in config.yaml nobody here confirmed: the reason says how.
         if getattr(exc, "reason", None) == "provider_setup_failed" or getattr(exc, "extra", None):
-            console.print(f"  [dim]{exc}[/dim]")
+            console.print(f"  [dim]{escape(str(exc))}[/dim]", soft_wrap=True)
 
 
 def note_subscription_cli(run: InitRun) -> None:

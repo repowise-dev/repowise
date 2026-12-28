@@ -54,10 +54,8 @@ logger = logging.getLogger(__name__)
 
 GLOBAL_CONFIG_FILENAME = "provider_config.json"
 
-#: The key source :func:`check_repo_base_url` counts as the repo's own.
+#: How :func:`resolve_api_key` names a key read from the repo's ``.env``.
 REPO_ENV_SOURCE = ".repowise/.env"
-#: Any other key: the user's shell, or the key store.
-OUTSIDE = "outside the repo"
 
 # ---------------------------------------------------------------------------
 # Cached reads
@@ -178,7 +176,7 @@ def _repo_key(repo_path: Path | str) -> str:
 
 
 def base_url_trusted(repo_path: Path | str | None, url: str) -> bool:
-    """Whether the user confirmed *url* for this repo (web UI or ``repowise init``)."""
+    """Whether the user confirmed *url* for this repo (Settings, ``config set`` or a prompt)."""
     if repo_path is None:
         return False
     trusted = read_global_config().get("trusted_base_urls")
@@ -189,10 +187,10 @@ def base_url_trusted(repo_path: Path | str | None, url: str) -> bool:
 
 
 def base_url_confirmed(provider: str, url: str, repo_path: Path | str | None) -> bool:
-    """Whether the user's own key may go to *url*, whoever chose it.
+    """Whether a key may go to *url*, whoever chose it.
 
-    A loopback host, *provider*'s own API over https, or a URL the user
-    confirmed for this repo.
+    A loopback host, *provider*'s own API over https, a URL the user confirmed
+    for this repo, or the one they export for *provider*.
     """
     if base_url_trusted(repo_path, url):
         return True
@@ -202,13 +200,23 @@ def base_url_confirmed(provider: str, url: str, repo_path: Path | str | None) ->
             base_url_trusted(repo_path, _printed_url(url))
             or _is_loopback(url)
             or _is_public_host(provider, url)
+            or _is_exported(provider, url)
         )
     except ValueError:  # not a URL at all
         return False
 
 
+def _is_exported(provider: str, url: str) -> bool:
+    """Whether the user's own environment names *url* for *provider*.
+
+    How a CI job, which has nobody to ask, confirms an address in ``config.yaml``.
+    """
+    hit = first_env(PROVIDER_BASE_URL_ENVS.get(provider, ()))
+    return hit is not None and hit.env_file is None and hit.value == url
+
+
 def trust_base_url(repo_path: Path | str, url: str) -> None:
-    """Record that the user chose *url* for this repo, so stored keys may go there."""
+    """Record that the user chose *url* for this repo, so keys may go there."""
     if base_url_trusted(repo_path, url):
         return
 
@@ -704,14 +712,9 @@ def guard_base_url(
     repo = chosen_in.parent.parent
     if server_base_url(repo, provider) == url and not base_url_confirmed(provider, url, repo):
         return _server_address_key(provider, url, repo, key)
-    spec = PROVIDER_SPECS.get(provider)
-    beside_url = chosen_in.name == ".env"
-    origin = key_origin(key, spec.api_key_envs if spec else (), repo, beside_url=beside_url)
-    for extra in spec.extra_credential_envs if spec else ():
-        if key_origin(_clean(os.environ.get(extra)), (extra,), repo, beside_url=beside_url) == OUTSIDE:
-            origin = OUTSIDE
-    var = (source or "").removeprefix("env:") if beside_url else None
-    check_repo_base_url(provider, url, repo, origin, env_var=var)
+    var = (source or "").removeprefix("env:") if chosen_in.name == ".env" else None
+    has_key = bool(key or sdk_credential_var(provider))
+    check_repo_base_url(provider, url, repo, has_key=has_key, env_var=var)
     return key
 
 
@@ -728,97 +731,65 @@ def _server_address_key(provider: str, url: str, repo: Path, key: str | None) ->
     shown = _printed_url(url)
     word, note = _pasteable(shown)
     raise UntrustedBaseUrlError(
+        provider,
+        shown,
+        repo,
         f"The {provider} address {shown if shown.isprintable() else repr(shown)} was set "
         "over the server's API, so only a key saved in Settings goes there, and your API "
         f"key was not sent. To use it with this key, run `repowise config set "
-        f"{provider}.base_url {word}` yourself in a terminal in {repo}{note}."
+        f"{provider}.base_url {word}` yourself in a terminal in {repo}{note}.",
     )
 
 
 class UntrustedBaseUrlError(ValueError):
-    """A checkout's own settings point requests at a host nobody here confirmed."""
+    """A checkout's own settings point requests at a host nobody here confirmed.
 
-
-def key_origin(
-    key: str | None,
-    env_vars: Iterable[str],
-    repo_path: Path | str | None,
-    *,
-    beside_url: bool = False,
-) -> str | None:
-    """Where *key* came from, in the terms :func:`check_repo_base_url` uses.
-
-    ``None`` for no key. :data:`REPO_ENV_SOURCE` when the key is this repo's
-    own: read from its ``.repowise/.env`` under one of *env_vars*, or loaded into
-    the environment from that file. An exported key is not, except with
-    *beside_url* (the same ``.env`` chose the URL) when the file holds that very
-    key. A ``.env`` that links elsewhere is not the repo's own. Anything else is
-    :data:`OUTSIDE`.
+    ``trust_base_url(error.repo_path, error.url)`` is the confirmation it asks for.
     """
-    from repowise.core.repo_env import (
-        loaded_from_repo_dotenv,
-        repo_dotenv_is_own,
-        supplied_by_dotenv,
-    )
 
-    def exported(var: str) -> bool:
-        return bool(_clean(os.environ.get(var))) and supplied_by_dotenv(var) is None
-
-    if not key:
-        return None
-    if repo_path is None or not repo_dotenv_is_own(repo := Path(repo_path)):
-        return OUTSIDE
-    saved = read_repo_env(repo)
-    own = any(
-        loaded_from_repo_dotenv(var, key, repo)
-        or (_clean(saved.get(var)) == key and (beside_url or not exported(var)))
-        for var in env_vars
-    )
-    return REPO_ENV_SOURCE if own else OUTSIDE
+    def __init__(self, provider: str, url: str, repo_path: Path | str | None, message: str) -> None:
+        super().__init__(message)
+        self.provider = provider
+        self.url = url
+        self.repo_path = repo_path
 
 
 def check_repo_base_url(
     provider: str,
     url: str,
     repo_path: Path | str | None,
-    key_source: str | None,
     *,
+    has_key: bool,
     env_var: str | None = None,
 ) -> None:
     """Refuse a base URL from *repo_path*'s settings nobody on this machine confirmed.
 
     ``config.yaml`` and ``.repowise/.env`` (*env_var* names its variable) can
-    both come with a clone, so it could otherwise send the user's exported or
-    stored key, or with no key at all the repo's code, to any host. Allowed: a
-    key from this repo's own ``.env`` (*key_source* from :func:`key_origin`),
-    or a URL :func:`base_url_confirmed` accepts, which ``repowise config set``,
-    the web UI's Settings and ``repowise init`` record.
+    both come with a clone, so the address is the user's choice only once
+    :func:`base_url_confirmed` says so. Where the key is kept makes no
+    difference, and with no key (*has_key*) the request still carries code.
     """
     if env_var is None:
         try:
             validate_base_url(url)
         except ValueError as exc:
             raise ValueError(f"{provider} base_url in .repowise/config.yaml: {exc}") from None
-    if key_source == REPO_ENV_SOURCE or base_url_confirmed(provider, url, repo_path):
+    if base_url_confirmed(provider, url, repo_path):
         return
     shown = _printed_url(url)
     where, here = "This repo's .repowise/config.yaml", "in this repo"
     if env_var:
         where, here = f"{env_var} in {repo_path}'s .repowise/.env", f"in {repo_path}"
     word, note = _pasteable(shown)
-    fixes = [
-        f"To confirm it, run `repowise config set {provider}.base_url {word}` "
-        f"yourself in a terminal {here}{note}"
-    ]
-    if env_var:
-        fixes.append(f"export {env_var} in your shell")
-    if key_source is not None:
-        fixes.append("put the key in the repo's .repowise/.env")
     address = shown if shown.isprintable() else repr(shown)
-    unsent = "nothing was sent there" if key_source is None else "your API key was not sent there"
+    unsent = "your API key was not sent there" if has_key else "nothing was sent there"
     raise UntrustedBaseUrlError(
+        provider,
+        shown,
+        repo_path,
         f"{where} sends {provider} requests to {address}, which has not been confirmed on "
-        f"this machine, so {unsent}. {', or '.join(fixes)}."
+        f"this machine, so {unsent}. To confirm it, run `repowise config set "
+        f"{provider}.base_url {word}` yourself in a terminal {here}{note}.",
     )
 
 
@@ -1093,7 +1064,6 @@ __all__ = [
     "found_key_provider",
     "global_config_path",
     "inherits_default",
-    "key_origin",
     "llm_provider_kwargs",
     "provider_ready",
     "read_global_config",

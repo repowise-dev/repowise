@@ -375,8 +375,7 @@ def embedder_kwargs(name: str, repo_path: Path | str | None = None) -> dict[str,
     Only what is configured is passed; everything else falls through to the
     embedder's own defaults, which are declared once in its constructor.
     Raises ``UntrustedBaseUrlError`` when the repo's ``config.yaml`` or
-    ``.env`` points the embedder at a host nobody confirmed on this machine,
-    unless its key is the repo's own.
+    ``.env`` points the embedder at a host nobody confirmed on this machine.
     """
     model = embedding_model_for(name, repo_path)
     kwargs: dict[str, Any] = {"model": model} if model else {}

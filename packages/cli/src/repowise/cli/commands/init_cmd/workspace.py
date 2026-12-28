@@ -1443,7 +1443,7 @@ def _resolve_repo_model(
         if answers.provider_name is not None:
             raise
         model.index_only = True
-        return model, f"  [{WARN}]Provider setup failed ({exc}); going on without a model.[/]"
+        return model, f"  [{WARN}]Provider setup failed ({escape(str(exc))}); going on without a model.[/]"
     model.provider = provider
     lines = (
         f"  Provider: [{VALUE}]{provider.provider_name}[/] / Model: [{VALUE}]{provider.model_name}[/]"

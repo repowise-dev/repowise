@@ -1201,6 +1201,8 @@ Select model: ag/gemini-3.7-flash-medium
 - The endpoint goes in the gitignored `.repowise/.env`, and the key too once
   you confirm (never with `--no-save-key`). `config.yaml` gets
   `provider: openai` and the model id.
+- An address the repo's `.repowise/.env` already holds is offered as the
+  default, and Enter confirms it.
 - Scripted runs (`--yes`, CI, non-TTY) use environment variables and
   `--provider openai`.
 
@@ -1346,17 +1348,22 @@ model and base URL the same way; first match wins:
   `provider: openai` with `openai: {base_url: http://localhost:1234/v1}`.
   Loopback URLs need no key. Page material is sized for a 16384-token window,
   so start the server with at least that context or set `context_window`.
-- Because `config.yaml` and `.repowise/.env` may be committed, a non-local base
-  URL in either is used only after you confirm it on this machine, with or
-  without a key, since the requests carry the repo's code. The provider's own
-  API over https needs no confirmation. Confirm any other by running
-  `repowise config set <provider>.base_url <url>` in a terminal, or by saving
-  it in Settings. Run from a script or an agent with no console, that command
-  writes the value without confirming it.
-  A key in the repo's own `.repowise/.env` needs no confirmation, unless that
-  file links to another one, so a gateway and its key both saved there work.
-  A base URL from your shell or the web UI's
-  global default is yours already and needs none.
+- Because `config.yaml` and `.repowise/.env` may be committed, a base URL in
+  either is used only after you confirm it once on this machine, wherever the
+  key is kept, and without a key too, since the requests carry the repo's code.
+  A loopback URL and the provider's own API over https need no confirmation.
+  - Confirm any other by running `repowise config set <provider>.base_url <url>`
+    in a terminal, with **Trust this URL** in Settings, or by answering yes when
+    `init`, `update` or `generate` asks in a terminal. A URL you type in
+    Settings or at `init`'s prompt is confirmed by that.
+  - `--yes` and runs without a console ask nothing: they send nothing there
+    and print the command. That command, run without a console, writes the value
+    without confirming it.
+  - In CI, set the provider's variable, such as `OPENAI_BASE_URL`, in the job's
+    environment. That replaces a URL in `.repowise/.env` and confirms the same
+    URL in `config.yaml`.
+  - A base URL from your shell or the web UI's global default is yours already
+    and needs no confirmation.
 - On a server with an API key or tokens, one rule decides who sets a provider's
   address, in the web UI and through the API alike. Clearing one is open to
   every caller that may change the repository.
@@ -1371,8 +1378,8 @@ model and base URL the same way; first match wins:
     there to be asked again.
 - An exported variable wins over the repo's `.repowise/.env`. In a workspace
   command the primary repo's file comes last: a member with no address of its
-  own uses the primary's gateway, with the key saved beside it, and once you
-  confirmed that address a stored key may go there too.
+  own uses the primary's gateway, with the key saved beside it, once you
+  confirmed that address for the primary.
 - LiteLLM's backends, the provider SDKs and the agent CLIs read addresses of
   their own (`AZURE_API_BASE`, `OPENAI_API_BASE`, `*_ENDPOINT` and the like).
   From `.repowise/.env` only a local or confirmed one reaches them, and repowise

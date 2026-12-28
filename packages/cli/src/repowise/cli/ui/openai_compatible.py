@@ -14,6 +14,10 @@ from repowise.cli.ui.env_persistence import _save_key_to_dotenv
 from repowise.core.providers.llm.base import ProviderModelOption
 
 DEFAULT_BASE_URL = "http://localhost:20128/v1"
+#: Said before a question whose default the repository chose: Enter confirms it.
+SAVED_ADDRESS_NOTE = (
+    "The address offered is from this repository's .repowise/.env. Enter confirms it."
+)
 
 
 def normalize_base_url(value: str) -> str:
@@ -46,7 +50,7 @@ def prompt_setup(
     official_base_url: str,
 ) -> tuple[str, str]:
     """Collect a validated endpoint and a non-empty gateway API key."""
-    from repowise.core.providers.llm.resolve import repo_getenv
+    from repowise.core.providers.llm.resolve import address_repo, repo_getenv
 
     existing_url = repo_getenv(None)("OPENAI_BASE_URL") or ""
     default_url = (
@@ -54,6 +58,8 @@ def prompt_setup(
         if existing_url.rstrip("/") not in ("", official_base_url)
         else DEFAULT_BASE_URL
     )
+    if default_url == existing_url and address_repo("env:OPENAI_BASE_URL", None):
+        console.print(f"  [dim]{SAVED_ADDRESS_NOTE}[/dim]")
     while True:
         raw_url = click.prompt(
             "  Base URL (OpenAI-compatible endpoint)",

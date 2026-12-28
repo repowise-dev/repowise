@@ -155,6 +155,33 @@ def _no_provider_message() -> str:
     )
 
 
+def _address_refusal(error: BaseException) -> Any:
+    """The refused address behind a provider error, ``None`` for any other error."""
+    from repowise.core.providers.llm.resolve import UntrustedBaseUrlError
+
+    return error.__cause__ if isinstance(error.__cause__, UntrustedBaseUrlError) else None
+
+
+def _resolve_or_confirm(provider_name: str | None, model: str | None, repo_path: Path) -> Any:
+    """:func:`resolve_provider`, asking once about an address nobody here confirmed."""
+    from repowise.cli import helpers as _facade  # patch point for tests
+    from repowise.cli.ui.provider_selection import confirm_address
+
+    try:
+        return _facade.resolve_provider(provider_name, model, repo_path=repo_path)
+    except click.ClickException as error:
+        refusal = _address_refusal(error)
+        if refusal is None:
+            raise
+        try:
+            confirmed = confirm_address(_facade.console, refusal)
+        except (EOFError, click.Abort):
+            confirmed = False
+        if not confirmed:
+            raise
+    return _facade.resolve_provider(provider_name, model, repo_path=repo_path)
+
+
 def resolve_explicit_provider_or_prompt(
     provider_name: str | None,
     model: str | None,
@@ -169,7 +196,8 @@ def resolve_explicit_provider_or_prompt(
     callers must never block on stdin. ``init`` can opt into this wrapper when
     it has a real terminal: a missing explicit provider key gets the same
     inline setup as the provider picker, and an explicit OpenAI provider also
-    gets the endpoint question used by local gateways.
+    gets the endpoint question used by local gateways. An address the repo's
+    files chose is used once the user says yes to it here.
     """
     from repowise.cli import helpers as _facade  # patch point for tests
     from repowise.cli.ui.provider_selection import interactive_provider_credentials
@@ -186,12 +214,13 @@ def resolve_explicit_provider_or_prompt(
                 save_key=save_key,
             )
 
-        return _facade.resolve_provider(provider_name, model, repo_path=repo_path)
+        return _resolve_or_confirm(provider_name, model, repo_path)
 
+    resolve = _resolve_or_confirm if interactive else _facade.resolve_provider
     try:
-        return _facade.resolve_provider(provider_name, model, repo_path=repo_path)
+        return resolve(provider_name, model, repo_path=repo_path)
     except click.ClickException as original_error:
-        if not interactive:
+        if not interactive or _address_refusal(original_error):
             raise
         if getattr(original_error, "extra", None):
             if not _installed_missing_extra(original_error):
@@ -214,7 +243,7 @@ def resolve_explicit_provider_or_prompt(
 
         if not configured:
             raise original_error
-        return _facade.resolve_provider(provider_name, model, repo_path=repo_path)
+        return _resolve_or_confirm(provider_name, model, repo_path)
 
 
 def resolve_provider_or_prompt(
@@ -224,7 +253,7 @@ def resolve_provider_or_prompt(
     *,
     reasoning: str | None = None,
     interactive: bool,
-    allow_install: bool = True,
+    ask: bool = True,
 ) -> Any:
     """Resolve a provider, falling back to init's interactive setup on a miss.
 
@@ -234,6 +263,8 @@ def resolve_provider_or_prompt(
     provider + API-key prompt, persist the choice, and retry — so a docs run
     that only just asked for LLM pages onboards the same way ``init`` does
     instead of dying with "No provider configured".
+
+    *ask* False (``--yes``) installs no package and confirms no address.
 
     When ``interactive`` is False the original error propagates unchanged, so
     background runs (post-commit hook, CI, machine-driven ``--progress json``)
@@ -245,15 +276,16 @@ def resolve_provider_or_prompt(
     """
     from repowise.cli import helpers as _facade  # patch point for tests
 
+    resolve = _resolve_or_confirm if interactive and ask else _facade.resolve_provider
     try:
-        return _facade.resolve_provider(provider_name, model, repo_path=repo_path)
+        return resolve(provider_name, model, repo_path=repo_path)
     except Exception as original_error:
-        if not interactive:
+        if not interactive or _address_refusal(original_error):
             raise
         if getattr(original_error, "extra", None):
             # The provider is chosen; only its package is missing. Install it
             # rather than send the user back through the provider picker.
-            if not allow_install or not _installed_missing_extra(original_error):
+            if not ask or not _installed_missing_extra(original_error):
                 raise
             return _facade.resolve_provider(provider_name, model, repo_path=repo_path)
         from repowise.cli.ui import interactive_provider_config_select
@@ -278,7 +310,7 @@ def resolve_provider_or_prompt(
             provider=selection.provider_name,
             model=selection.model,
         )
-        return _facade.resolve_provider(
+        return resolve(
             selection.provider_name, selection.model, repo_path=repo_path
         )
 
