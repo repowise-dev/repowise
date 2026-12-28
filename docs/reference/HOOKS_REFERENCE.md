@@ -128,7 +128,7 @@ install that wrote it when it is not.
   compaction in the summary.
 - `env.ENABLE_TOOL_SEARCH=true` is set in `~/.claude/settings.json` so MCP tool
   schemas load on demand. A value you already set, including `false`, is left
-  alone.
+  alone. `repowise uninstall` removes it if `init` added it.
 - `repowise init --no-editor-setup` (or `REPOWISE_SKIP_EDITOR_SETUP=1`) writes
   none of the Claude Code entries above and skips MCP registration.
 

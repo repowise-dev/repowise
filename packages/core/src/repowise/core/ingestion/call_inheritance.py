@@ -18,12 +18,12 @@ _EXTERNAL_PREFIX = "external:"
 _MAX_ANCESTOR_EXPAND_DEPTH = 3
 
 def _is_super_call(call: CallSite, language: str) -> bool:
-    """Java's and Apex's ``super.m()``.
+    """Apex's ``super.m()``.
 
     Pascal's ``inherited m`` arrives with ``super`` as its receiver
     (languages/pascal_names.py).
     """
-    return language in ("java", "apex", "pascal") and call.receiver_name == "super"
+    return language in ("apex", "pascal") and call.receiver_name == "super"
 
 
 def _c3_merge(sequences: list[tuple[str, ...]]) -> list[str] | None:
@@ -241,8 +241,6 @@ class InheritanceMixin:
     def _followed_parents(self, type_id: str) -> list[str]:
         """*type_id*'s resolved parents a walk follows, sorted."""
         parents = self._heritage_parents.get(type_id, set())
-        if getattr(self._symbols_by_id.get(type_id), "language", None) == "cpp":
-            return self._cpp_followed_parents(type_id, parents)
         return sorted(parents)
 
     def _ancestors_of(self, class_id: str) -> tuple[str, ...]:

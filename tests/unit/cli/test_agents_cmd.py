@@ -347,6 +347,15 @@ def test_add_tools_saves_the_same_setting_config_set_writes(repo: Path) -> None:
     assert payload["agents"][0]["tools"] == "lists 6 MCP tools (core profile +get_health)"
 
 
+def test_add_refuses_an_unknown_tool_and_wires_nothing(repo: Path) -> None:
+    result = CliRunner().invoke(
+        cli, ["agents", "add", str(repo), "--target", "vscode", "--tools", "standrad", "-y"]
+    )
+    assert result.exit_code == 2, result.output
+    assert "Did you mean standard?" in " ".join(result.output.split())
+    assert not (repo / ".vscode").exists()
+
+
 def test_add_rejects_an_unknown_target_by_name(repo: Path) -> None:
     """A typo must not resolve to nothing and report success."""
     result = CliRunner().invoke(cli, ["agents", "add", str(repo), "--target", "cursr", "-y"])

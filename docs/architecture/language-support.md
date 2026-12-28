@@ -486,15 +486,7 @@ Registered today:
 | Language | `free` | `member` | `member_fallback` |
 |---|---|---|---|
 | Go | same-package | package call, package variable | typed receiver |
-| Java | JVM same-package (a type declared in two source roots means the one in the caller's own root, then its own module) | JVM receiver same-package | typed receiver |
-| Swift | — | — | typed receiver |
-| C / C++ | same build target | — | — |
-
-Swift asks two questions before these tiers, in `call_swift.py`. A bare or `self`
-call goes to a function declared in a body around the caller, then to a member of
-the type around it, in whatever file an extension declares that. The argument
-labels of the call, trailing closures included, pick the overload. A call that only
-argument types or a `where` clause could settle gets no edge.
+| C | same build target | — | — |
 
 Rust's crate-root strategy is deliberately *not* in the dict: it runs for every
 language, and gating it per-language would drop crate-name receivers in mixed
@@ -529,20 +521,10 @@ repositories, are the calls the compiler resolved:
 
 | Calling language | Kind | Right | |
 |---|---|---:|---|
-| Swift | `receiver_typed_global` | 773 of 774 | proven |
-| Swift | `receiver_global` | 486 of 487 | proven |
-| Swift | `receiver_field_global` | 260 of 260 | proven |
-| Swift | `global_unique` | 871 of 887 | guess |
 | Go | `receiver_typed_global` | 264 of 265 | guess: 2 repositories |
 | C | `global_unique` | 1,094 of 1,124 | guess |
-| C++ | `receiver_field_global` | 1,065 of 1,100 | guess |
-| C++ | `receiver_typed_global` | 2,584 of 2,708 | guess |
-| C++ | `global_unique` | 1,148 of 1,425 | guess |
-| Java | `receiver_field_global` | 351 of 363 | guess |
-| Java | `receiver_typed_global` | 2,025 of 2,326 | guess |
 
-In the last C++ row, 358 of the right calls are macros linked to their definition in the other
-`#ifdef` branch. Every other language and kind had fewer than 200 such calls, and stays a guess. The share of
+Every other language and kind had fewer than 200 such calls, and stays a guess. The share of
 guessed calls beside an empty list counts by kind alone, whatever the language.
 
 Every origin, highest evidence first:
@@ -556,18 +538,18 @@ Every origin, highest evidence first:
 | `receiver_same_file` | 0.93 | The receiver names a class in the calling file |
 | `receiver_typed_same_file` | 0.93 | The receiver's declared type is a class in this file |
 | `receiver_field_same_file` | 0.93 | The receiver is a field whose type is a class in this file |
-| `scoped_name` | 0.93 | C/C++ `Qualifier::name()`: the call names its class directly, and that class declares the method |
+| `scoped_name` | 0.93 | Tcl and Perl `Qualifier::name`: the call names the namespace or package directly, and that one declares it |
 | `receiver_extension_same_file` | 0.93 | Dart, Pascal: an extension in this file extends the receiver's type |
 | `receiver_chain_same_file` | 0.93 | Every hop of a chained field receiver resolves within this file |
 | `return_type_same_file` | 0.93 | The inner call's declared return type is a class in this file |
-| `type_engine` | 0.93 | C# and Rust: the types of the receiver and the arguments leave this one member. Where they leave several there is no edge. A Rust module with a file per build gets one in each. Python, TypeScript and JavaScript: the value called on has a known type, or one of a few, and this is the function its class, object or module holds under that name. PHP: the same, from written types and PHPDoc. GDScript: the same, for a script and what it extends. Kotlin: the receiver, the lambdas around the call and the arguments leave this one function |
+| `type_engine` | 0.93 | C#, Java and Rust: the types of the receiver and the arguments leave this one member. Where they leave several there is no edge. A Rust module with a file per build gets one in each. Python, TypeScript and JavaScript: the value called on has a known type, or one of a few, and this is the function its class, object or module holds under that name. PHP: the same, from written types and PHPDoc. GDScript: the same, for a script and what it extends. Kotlin: the receiver, the lambdas around the call and the arguments leave this one function. C++: the name in scope, the type of the object and the arguments leave this one function |
 | `same_package` | 0.90 | The target is in a sibling file that needs no import (Go, JVM) |
 | `import_scoped` | 0.90 | The name was imported from the file that defines it |
 | `receiver_same_package` | 0.90 | The receiver is a class in the same package (JVM) |
 | `receiver_typed_same_package` | 0.90 | The receiver's declared type is a class in the same package |
 | `receiver_field_same_package` | 0.90 | The receiver is a field whose type is a class in the same package |
 | `return_type_same_package` | 0.90 | The inner call's declared return type is a class in the same package |
-| `self_inherited` | 0.90 | `self` / `this` names a method declared by exactly one ancestor |
+| `self_inherited` | 0.90 | `self` / `this` names a method declared by exactly one ancestor. Python: also on any value of a known class, where a library base that comes first may have the method too |
 | `enclosing_inherited` | 0.90 | A bare call names a method declared by exactly one ancestor |
 | `package_alias` | 0.88 | Go `pkg.Func`: the call is qualified by a package the repo declares, resolved across the whole package |
 | `module_alias` | 0.88 | The receiver is an imported module |
@@ -579,7 +561,7 @@ Every origin, highest evidence first:
 | `receiver_chain_import` | 0.88 | A chained field receiver resolves through an imported type at its weakest hop |
 | `return_type_import` | 0.88 | The inner call's declared return type was found in an imported file |
 | `import_merged` | 0.85 | The name is in one of the imported files, but the file is unattributed |
-| `same_target` | 0.85 | C/C++: the target is a sibling translation unit in the same build target |
+| `same_target` | 0.85 | C: the target is a sibling translation unit in the same build target |
 | `receiver_global` | 0.75 | The `(class, method)` pair exists *somewhere* in the repo, in a language the caller can call (Java and Kotlin, C# and Razor, but not Java and JavaScript) |
 | `receiver_typed_global` | 0.75 | The inferred type and method pair exists somewhere in the repo |
 | `receiver_field_global` | 0.75 | The field's type and method pair exists somewhere in the repo |
@@ -604,8 +586,8 @@ auditable: an origin that cannot separate them cannot be measured.
 
 ### The type engine
 
-A language with an engine is not resolved by the tiers. C#, Python, PHP, GDScript, Rust,
-Kotlin, TypeScript and JavaScript have one. The
+A language with an engine is not resolved by the tiers. C#, Java, Python, PHP, GDScript,
+Rust, Kotlin, Swift, C++, TypeScript and JavaScript have one. The
 parser lowers each file to compact facts while the tree is open
 (`ingestion/parser/flow/`), and `ingestion/type_engine/` reads only those facts:
 
@@ -622,8 +604,14 @@ parser lowers each file to compact facts while the tree is open
 | `languages/python/` | What only Python does: modules and star imports, the method resolution order, descriptors, decorators, generics, `isinstance` narrowing |
 | `stubs/python/` | Signatures of the standard library functions whose results repo code calls on |
 | `languages/gdscript.py` | What only GDScript does: a script as a class, `class_name`, autoloads, scenes, typed arrays, `is` narrowing |
+| `languages/java/` | What only Java does: packages, imports and nested types (`names.py`), the overload the arguments mean (`choosing.py`), type arguments worked out from the arguments and the place a call stands in, lambdas and method references by their functional interface (`reading.py`), Kotlin and Scala declarations as Java sees them |
+| `stubs/java/` | Signatures of the JDK and Android members whose results or functional interfaces repo code calls on |
 | `languages/kotlin/` | What only Kotlin does: the receivers of the lambdas around a call, extension functions, scope order, smart casts, operators, the generated members of data classes and enums, Java classes by their headers |
 | `stubs/kotlin/` | Signatures of the standard library and coroutine functions whose results or lambda receivers repo code calls on |
+| `languages/cpp/` | What only C++ does: scopes by include reach (`names.py`), overloads by conversion rank (`choosing.py`), bodies with `auto`, constructions, smart pointers and operators (`reading.py`) |
+| `stubs/cpp.h` | Declarations of the standard library types whose members and results repo code calls on |
+| `languages/swift/` | What only Swift does: argument labels and trailing closures, extensions with a `where` clause, protocols and their associated types, `.name` read by the type its place asks for, module and `import` order |
+| `stubs/swift.swift` | Signatures of the standard library, of what Foundation adds to its types, and of XCTest, whose results repo code calls on |
 | `languages/php/` | What only PHP does: traits, `static`, PHPDoc generics and mixins, `instanceof` narrowing, Eloquent relations and factories |
 | `stubs/php/` | Signatures of the PHP core, Laravel, Symfony, Doctrine and PHPUnit members whose results repo code calls on |
 | `languages/typescript/` | What only TypeScript and JavaScript do: modules and re-exports, structural and computed types (`Pick`, mapped, conditional), generics solved from the arguments, type guards, declaration merging |
@@ -634,8 +622,14 @@ match.
 
 Python has no overloads to choose between, but a name can hold one of several
 things. The call then gets an edge to each function it may run, up to four. A value
-nobody can type (an argument without an annotation, an attribute set from outside,
-a class with an unread base) gives no edge.
+nobody can type (an argument without an annotation, an attribute set from outside)
+gives no edge.
+
+A library base has not been read, so in `class PageTest(TestCase, FactoryMixin)` nothing
+proves that `self.make_user()` is the mixin's. The call is linked as `self_inherited`
+(0.90) where just one class of the repo in the resolution order has the method. It gets no
+edge for a `__dunder__` name, a call on `super()`, a name the library class is known to
+have (`setUp` of a `TestCase`), or a base that cannot be named (`make_base()`).
 
 TypeScript and JavaScript are one program, as each imports the other's files. A
 JavaScript file's types are read from its JSDoc comments. An overloaded function has one
@@ -663,16 +657,46 @@ known only where a `composer.json` of the repo names Laravel. A Laravel facade r
 class behind it only through the `@method` lines of its docblock, which name no symbol, so a
 facade call has no edge. It is left undecided where the repo declares a member of that name.
 For PHP the lowering also records the calls themselves, so `queries/php.scm` has no call
-patterns. The same holds for Kotlin.
+patterns. The same holds for Kotlin and Swift.
+
+In Java a type is found by its full name. Where two files declare one, the nearest to the
+calling file is meant. The overload is chosen as the language does it: first without
+boxing, then with it, then with variable arguments, and the most specific one wins. A
+`List<Integer>` does not go to a parameter of type `List<String>`. An
+argument nobody can type rules nothing out, so a call that several overloads may still
+take is left undecided. The members that Lombok and records add are part of the class. A
+method that a class outside the repo declares gives no edge, and a call into the JDK or a
+library is outside the repo.
 
 In Kotlin a bare name is looked for in every scope around the call, innermost first: the
 locals, the receiver of each lambda, the class and its companion, then the imports, the
 package and the default imports. A member hides an extension. Inside a lambda handed to a
 function nobody can read, the receiver may supply any name, so the call is left undecided
-unless a nearer scope answers. A Java class is read by the names and the number of
-parameters of its methods, not by what they return, so `java.make().run()` is undecided. An
+unless a nearer scope answers. A Java class is read by the declarations of its
+file, in the types Kotlin sees for them. An
 operator (`a + b`, `a[i]`) types a value but is not recorded as a call. Overloads that
 differ only in whether a type is nullable are left undecided.
+
+In C++ a name means what the files that the caller's includes lead to declare. A name that
+no include leads to is not looked for in the rest of the repo, but for a class the file
+declares ahead (`class Node;`) and a function whose header the file includes. A call runs
+the body, not the declaration in the header. A class of a library that the repo does not hold is
+known by its name: `->` on `Ptr<Node>` gives a `Node`, and a call of the class's own stays open.
+Headers go through the engine, those of a C repo too; `.c` files keep the tiers.
+Undecided are a call on a value whose type depends on a
+template parameter, overloads that differ only in an argument nobody can type, and a macro
+or type that each `#if` branch defines, unless a compile database says which one is built.
+Implicit conversions, destructors and operators are not recorded as calls.
+
+In Swift the nearest scope that has a function with the call's labels answers: local
+functions, the members of the types around the call, then the file, the module and the
+modules it imports. Of several overloads the types of the arguments decide, then the type
+the call's place asks for, then the rules for the more specific function. `Type(...)` goes to
+the type, which stands for all of its initializers; for a type of a package it goes to the
+extension of the repo that declares the initializer. A function declared in an `#if` branch
+whose flag the project itself defines is not chosen. A C, Objective-C or Kotlin function of
+the repo is found by its name, as Swift reads it without its types. A property wrapper's own
+members (`$name`, `_name`) and the types of packages outside the repo are left undecided.
 
 ### Open calls
 
@@ -782,10 +806,9 @@ Pattern families today:
 
 | Family | Languages | Shapes |
 |---|---|---|
-| C-family | Java, C#, Kotlin (partly), Swift (partly) | `Type name` (Java also `Type NAME`, a constant), `var name = new Type()` |
+| C-family | Java, C#, Kotlin (partly) | `Type name` (Java also `Type NAME`, a constant), `var name = new Type()` |
 | Go | Go | parameters, `name := Type{}`, `var name Type` |
 | Kotlin | Kotlin | `name: Type`, `= Type(...)` |
-| Swift | Swift | `name: Type`, `= Type(...)` |
 | Dart | Dart | `Type name`, `Type? name`, `final name = Type(...)` |
 
 18 of the 37 origins read the receiver's declaration: `type_engine`, and these
@@ -801,20 +824,20 @@ families:
 
 A typed origin shares its untyped twin's confidence, because the inferred
 type had to declare the method before any edge was emitted. Declaration
-scanning covers Java, Go, Swift and C++.
-C#, Python, PHP, GDScript, Rust, Kotlin, TypeScript and JavaScript calls, extension functions
+scanning covers Go.
+C#, Java, Python, PHP, GDScript, Rust, Kotlin, Swift, C++, TypeScript and JavaScript calls, extension functions
 included, are answered by the type engine (`type_engine`), which types the whole expression. Other languages use the base
 origins, and every edge names which one it used.
 
 Two further sets gate the harder half:
 
 - **`IMPLICIT_FIELD_LANGUAGES`** =
-  `{apex, cpp, csharp, dart, java, kotlin, pascal, swift}`. Only these
+  `{apex, cpp, csharp, dart, java, kotlin, pascal}`. Only these
   look up an unbound receiver among the *enclosing class's fields*. Go is
   deliberately excluded even though its locals and parameters are typed: its
   package-level `var` is a wider scope than a field, and the shape is a rounding
   error of reachable calls.
-- **`_INHERITED_LANGUAGES`** = `{java, swift, apex, pascal}`,
+- **`_INHERITED_LANGUAGES`** = `{apex, pascal}`,
   see below.
 
 ### Inherited dispatch

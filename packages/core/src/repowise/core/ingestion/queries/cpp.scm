@@ -599,6 +599,7 @@
       scope: (_) @call.scope
       name: (type_identifier) @call.target)
   ]
+  .
   declarator: (init_declarator
     declarator: (identifier)
     value: [(argument_list) (initializer_list)] @call.arguments

@@ -20,6 +20,7 @@ from repowise.core.workspace.extractors.data.names import (
     split_qualified,
 )
 from repowise.core.workspace.matching import match_contracts
+from repowise.core.workspace.origins import ContractOrigin
 from repowise.core.workspace.system_graph import edge_kind_for_contract_type
 
 
@@ -394,6 +395,206 @@ class TestOrmProviders:
         contracts = DataExtractor().extract(tmp_path, "shop")
         assert any(c.contract_id == "data::shop_orders" for c in contracts)
 
+    def test_django_default_table_name_and_explicit_once(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "orders/models.py",
+            "from django.db import models\n"
+            "\n"
+            "\n"
+            "class Order(models.Model):\n"
+            "    number = models.CharField(max_length=20)\n"
+            "\n"
+            "\n"
+            "class Invoice(models.Model):\n"
+            "    class Meta:\n"
+            '        db_table = "billing_invoices"\n',
+        )
+        providers = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "provider"]
+        by_id = {c.contract_id: c for c in providers}
+        assert len(providers) == 2
+        assert by_id["data::orders_order"].file_path == "orders/models.py"
+        assert by_id["data::orders_order"].line == 4
+        assert by_id["data::orders_order"].origin == ContractOrigin.NAME_CONVENTION
+        assert by_id["data::orders_order"].meta.get("schema") is None
+        assert by_id["data::billing_invoices"].file_path == "orders/models.py"
+        assert by_id["data::billing_invoices"].line == 10
+        assert by_id["data::billing_invoices"].origin == ContractOrigin.EXPLICIT_TABLE
+        assert by_id["data::billing_invoices"].meta.get("schema") is None
+
+    def test_django_app_config_label_and_meta_app_label(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "orders/apps.py",
+            "from django.apps import AppConfig\n"
+            "\n"
+            "class OrdersConfig(AppConfig):\n"
+            '    label = "store"\n',
+        )
+        _write(
+            tmp_path,
+            "orders/models.py",
+            "from django.db import models\n"
+            "\n"
+            "class Cart(models.Model):\n"
+            "    total = models.IntegerField()\n"
+            "\n"
+            "class Ledger(models.Model):\n"
+            "    class Meta:\n"
+            '        app_label = "finance"\n',
+        )
+        providers = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "provider"]
+        assert {c.contract_id for c in providers} == {"data::store_cart", "data::finance_ledger"}
+        assert all(c.origin == ContractOrigin.NAME_CONVENTION for c in providers)
+
+    def test_django_app_config_uses_the_last_label_of_the_class(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "orders/apps.py",
+            "from django.apps import AppConfig\n"
+            "\n"
+            "class OrdersConfig(AppConfig):\n"
+            '    label = "old"\n'
+            '    label: str = "current"\n',
+        )
+        _write(
+            tmp_path,
+            "orders/models.py",
+            "from django.db import models\n"
+            "\n"
+            "class Cart(models.Model):\n"
+            "    total = models.IntegerField()\n",
+        )
+        providers = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "provider"]
+        assert [c.contract_id for c in providers] == ["data::current_cart"]
+
+    def test_django_app_config_ignores_method_local_label_assignment(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "accounts/apps.py",
+            "from django.apps import AppConfig\n"
+            "\n"
+            "class AccountsConfig(AppConfig):\n"
+            '    name = "accounts"\n'
+            '    label = "accounts"\n'
+            "\n"
+            "    def ready(self):\n"
+            "        label = self.get_label()\n"
+            "        return label\n",
+        )
+        _write(
+            tmp_path,
+            "accounts/models.py",
+            "from django.db import models\n"
+            "\n"
+            "class Profile(models.Model):\n"
+            "    bio = models.TextField()\n",
+        )
+        providers = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "provider"]
+        assert [c.contract_id for c in providers] == ["data::accounts_profile"]
+        assert providers[0].origin == ContractOrigin.NAME_CONVENTION
+
+    def test_django_abstract_proxy_and_unmanaged_models(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "orders/models.py",
+            "from django.db import models\n"
+            "\n"
+            "class Timestamped(models.Model):\n"
+            "    created = models.DateTimeField()\n"
+            "    class Meta:\n"
+            "        abstract = True\n"
+            "\n"
+            "class Order(Timestamped):\n"
+            "    number = models.CharField(max_length=20)\n"
+            "\n"
+            "class PriorityOrder(Order):\n"
+            "    class Meta:\n"
+            "        proxy = True\n"
+            "\n"
+            "class LegacyView(models.Model):\n"
+            "    code = models.CharField(max_length=10)\n"
+            "    class Meta:\n"
+            "        managed = False\n",
+        )
+        providers = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "provider"]
+        assert [c.contract_id for c in providers] == [
+            "data::orders_order",
+            "data::orders_legacyview",
+        ]
+        assert all("schema" not in c.meta for c in providers)
+
+    def test_django_non_literal_meta_and_unknown_base_give_no_row(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "dyn_apps/apps.py",
+            "from django.apps import AppConfig\n"
+            "\n"
+            "class DynConfig(AppConfig):\n"
+            "    label = DYNAMIC_LABEL\n",
+        )
+        _write(
+            tmp_path,
+            "dyn_apps/models.py",
+            "from django.db import models\n"
+            "\n"
+            "class FromDynApp(models.Model):\n"
+            "    name = models.CharField(max_length=20)\n",
+        )
+        _write(
+            tmp_path,
+            "orders/models.py",
+            "from django.db import models\n"
+            "\n"
+            "TABLE_NAME = 'orders_custom'\n"
+            "APP_LABEL = 'orders'\n"
+            "\n"
+            "class DynamicTable(models.Model):\n"
+            "    class Meta:\n"
+            "        db_table = TABLE_NAME\n"
+            "\n"
+            "class ConcatTable(models.Model):\n"
+            "    class Meta:\n"
+            '        db_table = "prefix_" + TABLE_NAME\n'
+            "\n"
+            "class DynamicLabel(models.Model):\n"
+            "    class Meta:\n"
+            "        app_label = APP_LABEL\n"
+            "\n"
+            "class NotAModel(UnknownBase):\n"
+            "    pass\n",
+        )
+        providers = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "provider"]
+        assert providers == []
+
+    def test_django_models_package(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "orders/models/order.py",
+            "from django.db import models\n"
+            "\n"
+            "class OrderItem(models.Model):\n"
+            "    qty = models.IntegerField()\n",
+        )
+        providers = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "provider"]
+        assert [(c.contract_id, c.file_path, c.line, c.origin) for c in providers] == [
+            ("data::orders_orderitem", "orders/models/order.py", 3, ContractOrigin.NAME_CONVENTION)
+        ]
+
+    def test_a_models_module_inside_the_models_package_keeps_the_app_label(
+        self, tmp_path: Path
+    ) -> None:
+        _write(
+            tmp_path,
+            "shop/orders/models/models.py",
+            "from django.db import models\n"
+            "\n"
+            "class Order(models.Model):\n"
+            "    qty = models.IntegerField()\n",
+        )
+        providers = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "provider"]
+        assert [c.contract_id for c in providers] == ["data::orders_order"]
+
     def test_jpa_table_annotation(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
@@ -677,6 +878,211 @@ class TestOrmProviders:
             ForeignKeys='Create.ForeignKey().FromTable("A").ToTable("B");',
         )
         assert found == set()
+
+    def test_efcore_default_schema_is_that_of_the_context(self, tmp_path: Path) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Ordering__Ctx="public class Ctx : DbContext {\n"
+            "  public DbSet<Order> Orders { get; set; } public DbSet<Item> Items { get; set; }\n"
+            "  public DbSet<Buyer> Buyers { get; set; } public DbSet<Card> Cards { get; set; }\n"
+            "  public DbSet<Tag> Tags { get; set; }\n"
+            "  protected override void OnModelCreating(ModelBuilder b) {\n"
+            '    b.HasDefaultSchema("ordering"); b.Entity<Item>().ToTable("items", "stock");\n'
+            '    b.Entity<Tag>().ToTable("labels"); } }',
+            Ordering__BuyerConfiguration="class BuyerConfiguration : IEntityTypeConfiguration<Buyer> {\n"
+            '  void Configure(EntityTypeBuilder<Buyer> b) { b.ToTable("people");\n'
+            '    b.OwnsOne(x => x.Address, a => { a.ToTable("addresses"); }); } }',
+            Ordering__Card='[Table("cards", Schema = "pay")] class Card {}',
+            Billing__Ctx="class Ctx : DbContext { DbSet<Invoice> Invoices { get; set; }\n"
+            'void M() { b.Entity<Invoice>().ToTable("bills"); } }',
+        )
+        assert found == {
+            ("Ordering/Ctx.cs", "ordering.orders"),
+            ("Ordering/Ctx.cs", "stock.items"),
+            ("Ordering/Ctx.cs", "ordering.people"),
+            ("Ordering/Ctx.cs", "ordering.labels"),
+            ("Ordering/Ctx.cs", "pay.cards"),
+            ("Ordering/BuyerConfiguration.cs", "ordering.people"),
+            ("Ordering/BuyerConfiguration.cs", "ordering.addresses"),
+            ("Ordering/Card.cs", "pay.cards"),
+            ("Billing/Ctx.cs", "bills"),
+        }
+
+    def test_efcore_default_schema_of_contexts_side_by_side(self, tmp_path: Path) -> None:
+        def context(name: str, schema: str) -> str:
+            return (
+                f"class {name} : DbContext {{ public DbSet<User> Users {{ get; set; }}\n"
+                f"  void OnModelCreating(ModelBuilder b) {{ {schema} }} }}\n"
+            )
+
+        a, b = context("A", 'b.HasDefaultSchema("a");'), context("B", 'b.HasDefaultSchema("b");')
+        plain = context("C", "")
+        assert self._efcore_models(tmp_path / "one", All=a + b + plain) == {
+            ("All.cs", "a.users"),
+            ("All.cs", "b.users"),
+            ("All.cs", "users"),
+        }
+        user = '[Table("people")] class User {}'
+        assert self._efcore_models(tmp_path / "many", A=a, B=b, C=plain, User=user) == {
+            ("A.cs", "a.people"),
+            ("B.cs", "b.people"),
+            ("C.cs", "people"),
+            ("User.cs", "a.people"),
+            ("User.cs", "b.people"),
+            ("User.cs", "people"),
+        }
+
+    @pytest.mark.parametrize("sales_first", [True, False])
+    def test_efcore_name_in_one_of_two_contexts_side_by_side(
+        self, tmp_path: Path, sales_first: bool
+    ) -> None:
+        sales = (
+            "class Sales : DbContext { public DbSet<Order> Orders { get; set; }\n"
+            '  void OnModelCreating(ModelBuilder b) { b.HasDefaultSchema("sales");\n'
+            '    b.Entity<Order>().ToTable("purchases"); } }\n'
+        )
+        inventory = (
+            "class Inventory : DbContext { public DbSet<Order> Orders { get; set; }\n"
+            '  void OnModelCreating(ModelBuilder b) { b.HasDefaultSchema("inventory"); } }\n'
+        )
+        both = sales + inventory if sales_first else inventory + sales
+        assert self._efcore_models(tmp_path / "own", All=both) == {
+            ("All.cs", "sales.purchases"),
+            ("All.cs", "inventory.orders"),
+        }
+        # Written in neither, a name counts for both.
+        shared = (
+            "class OrderConfiguration : IEntityTypeConfiguration<Order> {\n"
+            '  void Configure(EntityTypeBuilder<Order> b) { b.ToTable("bought"); } }\n'
+        )
+        plain = both.replace('b.Entity<Order>().ToTable("purchases");', "")
+        assert self._efcore_models(tmp_path / "shared", All=plain + shared) == {
+            ("All.cs", "sales.bought"),
+            ("All.cs", "inventory.bought"),
+        }
+
+    def test_efcore_name_in_a_context_without_a_set_of_the_entity(self, tmp_path: Path) -> None:
+        def sales(declared: str) -> str:
+            return (
+                f"{declared} {{\n"
+                '  void OnModelCreating(ModelBuilder b) { b.HasDefaultSchema("sales");\n'
+                '    b.Entity<Order>().ToTable("purchases"); } }\n'
+            )
+
+        inventory = (
+            "class Inventory : DbContext { public DbSet<Order> Orders { get; set; }\n"
+            '  void OnModelCreating(ModelBuilder b) { b.HasDefaultSchema("inventory"); } }\n'
+        )
+        # The other context keeps its own name, in the same file or in the next one.
+        own = sales("class Sales : DbContext")
+        assert self._efcore_models(tmp_path / "one", All=own + inventory) == {
+            ("All.cs", "sales.purchases"),
+            ("All.cs", "inventory.orders"),
+        }
+        assert self._efcore_models(tmp_path / "two", Sales=own, Inventory=inventory) == {
+            ("Sales.cs", "sales.purchases"),
+            ("Inventory.cs", "inventory.orders"),
+        }
+        # The set can be in another part of the class, or in a class derived from it.
+        orders = "{ public DbSet<Order> Orders { get; set; } }\n"
+        for name, declared, other in (
+            ("part", "partial class Sales : DbContext", "partial class Sales "),
+            ("base", "class Sales : DbContext", "class Shop : Sales "),
+        ):
+            found = self._efcore_models(
+                tmp_path / name, Sales=sales(declared), Orders=other + orders, Inventory=inventory
+            )
+            assert found == {
+                ("Sales.cs", "sales.purchases"),
+                ("Orders.cs", "sales.purchases"),
+                ("Inventory.cs", "inventory.orders"),
+            }
+
+    @pytest.mark.parametrize(
+        "nested",
+        [
+            "class Options { public string Name { get; set; } }",
+            "record Key(int Id);",
+            'class Options { string Open = "{"; char C = \'{\'; string S = $"{Name}"; }',
+            "interface IPart { DbSet<Part> Parts { get; } }",
+        ],
+    )
+    def test_efcore_default_schema_of_a_context_with_a_nested_type(
+        self, tmp_path: Path, nested: str
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Ctx="class Ctx : DbContext { public DbSet<Order> Orders { get; set; }\n"
+            f"{nested}\n"
+            "public DbSet<Item> Items { get; set; }\n"
+            'void OnModelCreating(ModelBuilder b) { b.HasDefaultSchema("ordering"); } }\n'
+            "class Other : DbContext { public DbSet<Tag> Tags { get; set; } }",
+        )
+        assert found == {
+            ("Ctx.cs", "ordering.orders"),
+            ("Ctx.cs", "ordering.items"),
+            ("Ctx.cs", "tags"),
+        }
+
+    @pytest.mark.parametrize(
+        ("schema", "table"),
+        [("null", "ordering.t"), ("Schemas.Stock", "t"), ('"stock"', "stock.t")],
+    )
+    def test_efcore_default_schema_and_the_one_of_an_attribute(
+        self, tmp_path: Path, schema: str, table: str
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Ctx="class Ctx : DbContext { public DbSet<Order> Orders { get; set; }\n"
+            'void OnModelCreating(ModelBuilder b) { b.HasDefaultSchema("ordering"); } }\n'
+            f'[Table("t", Schema = {schema})] class Order {{}}',
+        )
+        assert found == {("Ctx.cs", table)}
+
+    @pytest.mark.parametrize(
+        ("schema", "table"),
+        [
+            ('b.HasDefaultSchema(schema: "ordering");', "ordering.orders"),
+            ('b.HasDefaultSchema("dbo");', "orders"),
+            ("b.HasDefaultSchema(Schemas.Ordering);", "orders"),
+            ("b.HasDefaultSchema(null);", "orders"),
+            ('b.HasDefaultSchema("ord" + suffix);', "orders"),
+            ('b.HasDefaultSchema($"{tenant}");', "orders"),
+            ('// b.HasDefaultSchema("ordering");', "orders"),
+            ('if (x) b.HasDefaultSchema("a"); else b.HasDefaultSchema(other);', "orders"),
+        ],
+    )
+    def test_efcore_default_schema_is_read_from_a_literal(
+        self, tmp_path: Path, schema: str, table: str
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Ctx="class Ctx : DbContext { public DbSet<Order> Orders { get; set; }\n"
+            f"void OnModelCreating(ModelBuilder b) {{\n{schema}\n}} }}",
+        )
+        assert found == {("Ctx.cs", table)}
+
+    @pytest.mark.parametrize(
+        ("argument", "table"),
+        [
+            ("Schemas.Stock", "t"),
+            ("schema: Schemas.Stock", "t"),
+            ("null", "ordering.t"),
+            ("schema: null", "ordering.t"),
+            ("x => x.HasTrigger(name)", "ordering.t"),
+            ("buildAction: x => x.HasTrigger(name)", "ordering.t"),
+        ],
+    )
+    def test_efcore_default_schema_yields_to_one_on_the_table(
+        self, tmp_path: Path, argument: str, table: str
+    ) -> None:
+        found = self._efcore_models(
+            tmp_path,
+            Ctx="class Ctx : DbContext { public DbSet<Order> Orders { get; set; }\n"
+            'void OnModelCreating(ModelBuilder b) { b.HasDefaultSchema("ordering");\n'
+            f'b.Entity<Order>().ToTable("t", {argument}); }} }}',
+        )
+        assert found == {("Ctx.cs", table)}
 
     def test_efcore_migrations_declare_the_tables_they_leave(self, tmp_path: Path) -> None:
         def migration(name: str, up: str, down: str = "") -> None:
@@ -1094,6 +1500,48 @@ class TestMyBatisConsumers:
         contracts = DataExtractor().extract(tmp_path, "api")
         ids = {c.contract_id for c in contracts if c.role == "consumer"}
         assert ids == {"data::orders", "data::order_lines"}
+
+    def test_two_statements_on_one_table_are_two_rows(self, tmp_path: Path) -> None:
+        """Each statement is its own row, named by the mapper method its id runs."""
+        _write(
+            tmp_path,
+            "OrderMapper.xml",
+            '<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" '
+            '"http://mybatis.org/dtd/mybatis-3-mapper.dtd">\n'
+            '<mapper namespace="com.shop.mapper.OrderMapper">\n'
+            '  <select id="findOrder">SELECT * FROM orders WHERE id = #{id}</select>\n'
+            "  <update id=\"cancel\">UPDATE orders SET state = 'x' WHERE id = #{id}</update>\n"
+            "</mapper>\n",
+        )
+        rows = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "consumer"]
+        assert [(c.symbol_name, c.line) for c in rows] == [
+            ("mybatis:select orders", 3),
+            ("mybatis:update orders", 4),
+        ]
+        assert [(c.meta["namespace"], c.meta["id"]) for c in rows] == [
+            ("com.shop.mapper.OrderMapper", "findOrder"),
+            ("com.shop.mapper.OrderMapper", "cancel"),
+        ]
+
+    def test_sql_only_in_an_included_fragment_is_a_row_without_a_method(
+        self, tmp_path: Path
+    ) -> None:
+        """A fragment a statement includes holds SQL of its own: a row at the
+        fragment's line, with no method named."""
+        _write(
+            tmp_path,
+            "OrderMapper.xml",
+            '<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" '
+            '"http://mybatis.org/dtd/mybatis-3-mapper.dtd">\n'
+            '<mapper namespace="com.shop.mapper.OrderMapper">\n'
+            '  <sql id="cols">SELECT * FROM orders</sql>\n'
+            '  <sql id="unused">SELECT * FROM archived_orders</sql>\n'
+            '  <select id="findOrder"><include refid="cols"/> WHERE id = #{id}</select>\n'
+            "</mapper>\n",
+        )
+        rows = [c for c in DataExtractor().extract(tmp_path, "demo") if c.role == "consumer"]
+        assert [(c.symbol_name, c.line) for c in rows] == [("mybatis:select orders", 3)]
+        assert "namespace" not in rows[0].meta and "id" not in rows[0].meta
 
     def test_mybatis_array_annotation(self, tmp_path: Path) -> None:
         _write(
@@ -1616,6 +2064,56 @@ class TestQualifiedTableConsumers:
         contracts = DataExtractor().extract(api, "api") + DataExtractor().extract(worker, "worker")
         links = match_contracts(contracts)
         assert [(k.provider_repo, k.consumer_repo) for k in links] == [("api", "worker")]
+
+    def test_mybatis_nested_fragment_includes_keep_their_tables(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "src/main/resources/OrderMapper.xml",
+            '<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" '
+            '"http://mybatis.org/dtd/mybatis-3-mapper.dtd">\n'
+            '<mapper namespace="com.shop.OrderMapper">\n'
+            '  <sql id="inner">SELECT * FROM audit_log</sql>\n'
+            '  <sql id="outer">SELECT * FROM orders <include refid="inner"/></sql>\n'
+            '  <select id="findOrder">SELECT * <include refid="outer"/></select>\n'
+            "</mapper>\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "backend")
+        ids = {c.contract_id for c in contracts if c.role == "consumer"}
+        assert ids == {"data::orders", "data::audit_log"}
+
+    def test_insert_or_conflict_and_ignore_clauses_extracted_while_prose_ignored(
+        self, tmp_path: Path
+    ) -> None:
+        _write(
+            tmp_path,
+            "store.py",
+            """
+def save(db, k, v):
+    db.execute("INSERT OR IGNORE INTO settings (k, v) VALUES (?, ?)", (k, v))
+
+def replace(db, k, v):
+    db.execute("INSERT OR REPLACE INTO cache (k, v) VALUES (?, ?)", (k, v))
+
+def mysql_ins(db, k, v):
+    db.execute("INSERT IGNORE INTO audit_log (k, v) VALUES (?, ?)", (k, v))
+
+def templated(db, val):
+    db.execute(f"INSERT OR IGNORE INTO queue (v) VALUES ({val})")
+
+def prose():
+    return "insert or update into the list"
+
+def prose_with_brackets():
+    return "Insert or update into list (sorted)"
+""",
+        )
+        contracts = DataExtractor().extract(tmp_path, "demo")
+        assert [(c.role, c.contract_id) for c in contracts] == [
+            ("consumer", "data::settings"),
+            ("consumer", "data::cache"),
+            ("consumer", "data::audit_log"),
+            ("consumer", "data::queue"),
+        ]
 
 
 def test_a_long_blank_after_an_open_entity_call_is_read_in_time(tmp_path: Path) -> None:

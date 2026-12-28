@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from ....code_origin import code_origin
@@ -13,6 +13,7 @@ from ..constants import (
     _DEAD_CODE_EXEMPT_LANGUAGES,
     _NAMESPACE_IMPORT_LANGUAGES,
     _NON_CODE_LANGUAGES,
+    _WEAK_RESOLVER_LANGUAGES,
     _is_fixture_path,
 )
 from ..cpp_reachability import is_cpp_source_path
@@ -53,17 +54,6 @@ UNPROVEN_FILE_CONFIDENCE = NO_GIT_SIGNAL_CONFIDENCE
 #: listed with ``min_confidence`` 0, since the guess is wrong for most builds
 #: the index cannot read.
 UNCLAIMED_COMPILATION_UNIT_CONFIDENCE = 0.3
-
-#: Languages where having no importer is weak evidence. Every language whose
-#: import support is not "full" (Elixir, Scala, F# and the regex-tier
-#: resolvers), plus three whose file edges miss common live shapes: PHP
-#: computed includes (``require_once(__DIR__ . '/x.php')``), Ruby constants
-#: Zeitwerk autoloads, and Swift same-module types (44% call precision measured
-#: on one app). An unreachable file has no edge by definition, so no edge-level
-#: fact can lift it; a language leaves this set when its resolver closes the gap.
-_WEAK_RESOLVER_LANGUAGES: frozenset[str] = frozenset(
-    tag for tag, tier in REGISTRY.import_support_map().items() if tier != "full"
-) | {"php", "ruby", "swift"}
 
 #: Declarations whose name another file writes to use the file: a module
 #: (Elixir ``defmodule``, Ruby ``module``). A type's name is
@@ -218,7 +208,8 @@ class UnreachableFilePass:
         # below are tier boundaries and read the constants.
 
         # Reduce confidence when dynamic imports exist in the same package.
-        if self.ctx._dynamic_import_dirs and str(Path(node).parent) in self.ctx._dynamic_import_dirs:
+        dynamic_package = self.ctx._in_dynamic_package(node)
+        if dynamic_package:
             confidence = min(confidence, RISK_CAP_CONFIDENCE)
 
         # Runtime-load risk factors (config, bootstrap, scripts, assets) make
@@ -264,11 +255,9 @@ class UnreachableFilePass:
             evidence.append("No git history recorded for this file")
         elif commit_90d == 0:
             evidence.append("No commits in last 90 days")
-        if (
-            self.ctx._dynamic_import_files
-            and confidence <= RISK_CAP_CONFIDENCE
-            and not compilation_unit
-        ):
+        elif commit_90d:
+            evidence.append("Changed in the last 90 days")
+        if dynamic_package and not compilation_unit:
             evidence.append("Package uses dynamic imports or runtime-resolved edges")
         risk_line = risk_evidence(risk_factors)
         if risk_line:

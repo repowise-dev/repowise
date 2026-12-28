@@ -80,6 +80,7 @@ from ..symbol_identity import (
     settle_rust_owners,
     split_generic_types,
     split_python_property_mutators,
+    split_swift_aliases,
     split_type_value_twins,
     symbol_discriminator,
 )
@@ -298,7 +299,9 @@ def _extract_symbols(
         else CppExportTypes()
     )
 
-    file = _SymbolPass(config, file_info, src, cpp_exports, ts_deferred_exports, py_all_names)
+    file = _SymbolPass(
+        config, file_info, src, original_source, cpp_exports, ts_deferred_exports, py_all_names
+    )
     # TS/JS: index of each ``Foo.prototype.m = ...`` / ``Foo.m = ...`` symbol -> ``Foo``.
     assigned_owners: dict[int, str] = {}
     # Rust: the type each trait method is written for, by ``id()`` of its symbol.
@@ -447,11 +450,21 @@ class _SymbolPass:
     config: LanguageConfig
     file_info: FileInfo
     src: str
+    written: bytes
     cpp_exports: CppExportTypes
     ts_deferred_exports: frozenset[str] | None
     py_all_names: frozenset[str] | None
     # (start_line, name, name offset) of every match kept so far: dedups decorated twins.
     seen: set[tuple[int, str, int]] = field(default_factory=set)
+
+
+def _modifier_texts(modifiers: list[Node], file: _SymbolPass) -> list[str]:
+    if file.file_info.language != "swift" or not file.written:
+        return [_node_text(m, file.src) for m in modifiers]
+    # An attribute's arguments the grammar cannot read are blanked in the tree.
+    ends = (m.next_sibling.start_byte if m.next_sibling else m.end_byte for m in modifiers)
+    cut = (file.written[m.start_byte : end] for m, end in zip(modifiers, ends, strict=True))
+    return [text.decode("utf-8", errors="replace").strip() for text in cut]
 
 
 def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, Node] | None:
@@ -487,7 +500,7 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         return None
     kind, end_line = spanned
 
-    modifier_texts = [_node_text(m, src) for m in capture_dict.get("symbol.modifiers", [])]
+    modifier_texts = _modifier_texts(capture_dict.get("symbol.modifiers", []), file)
     visibility, is_exported_symbol = _refine_visibility(
         def_node,
         language,
@@ -531,7 +544,9 @@ def _symbol_from_match(capture_dict: dict, file: _SymbolPass) -> tuple[Symbol, N
         qualified_name=_build_qualified_name(file_info.path, scope, name),
         kind=kind if nested_function else _method_or_kind(kind, parent_name, def_node, language),  # type: ignore[arg-type]
         signature=_normalize_newlines(
-            build_signature(node_type, name, params_text, def_node, src, language=language)
+            build_signature(
+                node_type, name, params_text, def_node, src, language=language, written=file.written
+            )
         ) or "",
         start_line=start_line,
         end_line=end_line,
@@ -909,6 +924,8 @@ def _finalize_symbols(
         split_python_property_mutators(symbols)
     if lang in _TS_JS_LANGUAGES:
         split_type_value_twins(symbols)
+    if lang == "swift":
+        split_swift_aliases(symbols)
     if lang == "rust":
         # Here and not at extraction: a macro block may hold one of the impls.
         settle_rust_owners(symbols)

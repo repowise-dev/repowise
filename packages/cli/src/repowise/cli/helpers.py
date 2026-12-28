@@ -97,6 +97,9 @@ from repowise.cli._helpers.db import (
     get_db_url_for_repo as get_db_url_for_repo,
 )
 from repowise.cli._helpers.db import (
+    open_index as open_index,
+)
+from repowise.cli._helpers.db import (
     reconcile_schema_best_effort as reconcile_schema_best_effort,
 )
 from repowise.cli._helpers.db import (

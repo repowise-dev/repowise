@@ -99,6 +99,37 @@ def _query_repo_counts(repo_path: Path) -> tuple[int, int]:
         return 0, 0
 
 
+def _query_repo_summary(repo_path: Path, limit: int) -> tuple[int, int, int, list[str]] | None:
+    """Return ``(files, symbols, hotspots, entry_points)`` from a repo's DB.
+
+    At most *limit* entry points, programs first. None without an index that can be read.
+    """
+    from repowise.core.entries.model import PROGRAM
+    from repowise.core.entries.store import load_entries
+    from repowise.core.persistence.crud import count_files, count_symbols
+    from repowise.core.persistence.crud.repository import read_repo_store
+    from repowise.server.services.hotspots import count_hotspots
+
+    async def _read(session: Any, repo: Any) -> tuple[int, int, int, list[str]]:
+        listed = await load_entries(session, repo.id)
+        entries = sorted(listed.entries if listed else (), key=lambda e: e.kind != PROGRAM)
+        names = dict.fromkeys(
+            e.name if e.name == e.file else f"{e.name} ({e.file})" for e in entries
+        )
+        return (
+            await count_files(session, repo.id),
+            await count_symbols(session, repo.id),
+            await count_hotspots(session, repo.id),
+            list(names)[:limit],
+        )
+
+    try:
+        return read_repo_store(repo_path, _read)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Could not read the index of %s: %s", repo_path, exc)
+        return None
+
+
 def _query_git_history_file_count(repo_path: Path) -> int | None:
     """Return the live number of indexed files with git history, if readable.
 
@@ -216,6 +247,41 @@ def _working_tree_file_count(repo_path: Path) -> int:
     from repowise.core.ingestion.traverser import FileTraverser
 
     return sum(1 for _ in FileTraverser(repo_path).traverse())
+
+
+def _never_indexed(repo_path: Path, state: dict[str, Any]) -> bool:
+    """Whether the store holds no index: ``security scan --history`` makes one to
+    keep its findings in. An unfinished ``init`` is not that; it can be resumed."""
+    from repowise.cli.helpers import open_index
+
+    if _incomplete_index(repo_path, state) is not None:
+        return False
+
+    async def _query() -> bool:
+        from sqlalchemy import select as sa_select
+
+        from repowise.core.persistence import get_session
+        from repowise.core.persistence.models import GraphNode, Page, Repository
+
+        async with open_index(repo_path) as sessions:
+            if sessions is None:
+                return False
+            async with get_session(sessions) as session:
+                for table in (GraphNode, Page):
+                    rows = sa_select(table.id).join(
+                        Repository, Repository.id == table.repository_id
+                    )
+                    here = rows.where(Repository.local_path == str(repo_path)).limit(1)
+                    if (await session.execute(here)).first() is not None:
+                        return False
+                return True
+
+    try:
+        return run_async(_query())
+    except Exception as exc:  # the readers below say what is wrong with it
+        if damaged_index(exc):
+            raise
+        return False
 
 
 def _mapping_report(repo_path: Path) -> dict[str, Any]:
@@ -1112,10 +1178,15 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
         return
 
     state = load_state(repo_path)
-    scope = resolve_index_scope(state, load_config(repo_path))
-    storage_bytes = directory_bytes(repowise_dir)
     db_path = repowise_dir / "wiki.db"
     has_db = db_path.exists() or db_configured()
+    if has_db and not state and _never_indexed(repo_path, state):
+        notices.print("[yellow]No index yet. Run `repowise init`.[/yellow]")
+        if fmt == "json":
+            emit_json({"repo": str(repo_path), "indexed": False})
+        return
+    scope = resolve_index_scope(state, load_config(repo_path))
+    storage_bytes = directory_bytes(repowise_dir)
     # Read first: a damaged index ends the run here, before a table that reads
     # healthy. Any other error is held until the state table is printed: on a
     # wiki.db whose schema predates the current models a reader should still get

@@ -15,6 +15,7 @@ from click.testing import CliRunner
 
 from repowise.cli.helpers import require_index
 from repowise.cli.main import cli
+from tests.unit._cli_runner import split_runner
 
 
 @pytest.fixture
@@ -54,7 +55,7 @@ def test_a_command_without_an_index_fails_and_creates_nothing(folder: Path, args
 
 
 def test_evidence_add_answers_with_json_without_an_index(folder: Path) -> None:
-    result = CliRunner(mix_stderr=False).invoke(
+    result = split_runner().invoke(
         cli,
         ["evidence", "add", "stacks.txt", "--workload", "w", "--class", "unit_test",
          "--value-kind", "cpu", "--commit", "0" * 40, "--format", "json"],

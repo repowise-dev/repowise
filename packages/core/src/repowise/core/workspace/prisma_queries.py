@@ -1890,8 +1890,6 @@ class _Call:
         out += written.related
         if written.nested or args.open or "select" in args.props or "include" in args.props:
             out += self._reread(args)
-        if self.schema.emulated_relations:
-            out += self._key_reads(self.model)
         return out
 
     def _createmany(self, args: Obj) -> list[StatementSite]:
@@ -1910,8 +1908,6 @@ class _Call:
         out = [self.site(self.model, "insert", columns)]
         if "select" in args.props or "include" in args.props or args.open:
             out += self._reread(args)
-        if self.schema.emulated_relations:
-            out += self._key_reads(self.model)
         return out
 
     def _update(self, args: Obj) -> list[StatementSite]:
@@ -1981,8 +1977,9 @@ class _Call:
         ]
 
     def _key_reads(self, model: PrismaModel) -> list[StatementSite]:
-        """``relationMode = "prisma"``: a write checks the related rows' keys
-        (``SELECT <ids> FROM related WHERE ...``) on each table it relates to."""
+        """``relationMode = "prisma"``: an update (so an upsert too) checks the
+        related rows' keys (``SELECT <ids> FROM related WHERE ...``) on each
+        table it relates to. A create or createMany checks none."""
         out = []
         for rel in model.relations:
             target = self.schema.model(rel.relation.target) if rel.relation else None
