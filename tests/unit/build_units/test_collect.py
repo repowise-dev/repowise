@@ -980,6 +980,21 @@ def test_ruby_multiline_path_dep_links(tmp_path):
     assert _deps(index) == {"ruby:app": ("ruby:lib",), "ruby:lib": ()}
 
 
+def test_ruby_gemfile_comments_are_not_read(tmp_path):
+    index = _collect(tmp_path, {
+        "app/Gemfile": (
+            'gem "old", "~> 1.0" # , path: "../old"\n'
+            'gem "lib",\n'
+            "  # the local copy\n"
+            '  path: "../lib"\n'
+        ),
+        "old/old.gemspec": 'Gem::Specification.new "old", "1.0" do |s|\nend\n',
+        "lib/lib.gemspec": 'Gem::Specification.new "lib", "1.0" do |s|\nend\n',
+        "lib/lib.rb": "",
+    })
+    assert _deps(index)["ruby:app"] == ("ruby:lib",)
+
+
 def test_ruby_interpolated_spec_name_falls_back_to_stem(tmp_path):
     index = _collect(tmp_path, {
         "lib/railsy.gemspec": (
