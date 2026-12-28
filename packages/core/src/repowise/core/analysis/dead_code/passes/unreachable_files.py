@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from collections import defaultdict
+from collections.abc import Iterable
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
@@ -22,8 +23,7 @@ from ..finding_helpers import _LINES_UNKNOWN, _is_synthetic_node
 from ..models import DeadCodeFindingData, DeadCodeKind
 from ..name_occurrences import file_identifiers, occurrence_files, searchable_token
 from ..risk_factors import (
-    DOUBT_CONFIDENCE,
-    NO_GIT_SIGNAL_CONFIDENCE,
+    WEAK_DOUBT_CONFIDENCE,
     Doubt,
     path_risk_factors,
     risk_evidence,
@@ -34,15 +34,14 @@ if TYPE_CHECKING:
     from ..analyzer import DeadCodeAnalyzer
 
 
-#: ``(days, confidence)`` rungs for a file with no commit in 90 days, oldest
-#: first. ``_is_old`` uses strict >, so days-1 gives >= semantics: a year or
-#: more untouched is 1.0, very likely dead.
-_GIT_AGE_RUNGS: tuple[tuple[int, float], ...] = ((364, 1.0), (179, 0.9), (89, 0.8))
-
 #: Declarations whose name another file writes to use the file: a module
 #: (Elixir ``defmodule``, Ruby ``module``). A type's name is
 #: ``clamp_named_types``' question, asked after the passes.
 _NAMED_DECLARATION_KINDS: frozenset[str] = frozenset({"module"})
+
+#: Languages where the folder is the unit of use, so an unreached one is one unused package.
+_FOLDER_IS_UNIT: frozenset[str] = frozenset({"go"})
+
 
 class UnreachableFilePass:
     """Scores each file the shared reachability predicate cannot reach."""
@@ -166,28 +165,11 @@ class UnreachableFilePass:
         node_data: dict,
         mention: tuple[str, str] | None = None,
     ) -> DeadCodeFindingData:
-        """Create an unreachable file finding with confidence scoring.
+        """The finding for one file nothing reaches, with every doubt the graph shows.
 
         *mention* is ``(writer, name)`` when production code writes the file's
         name (see :meth:`_production_mentions`).
         """
-        git_meta = self.ctx.git_meta_map.get(node)
-        # No row at all is not "no commits in 90 days": that rung is for a
-        # file git has data on. Scored below the deletion-ready threshold and
-        # said so in the evidence, on every path that builds this map.
-        no_git_signal = not git_meta
-        git_meta = git_meta or {}
-        commit_90d = git_meta.get("commit_count_90d", 0)
-        last_commit = git_meta.get("last_commit_at")
-        age_days = git_meta.get("age_days")
-        primary_owner = git_meta.get("primary_owner_name")
-
-        confidence = (
-            NO_GIT_SIGNAL_CONFIDENCE
-            if no_git_signal
-            else self._git_age_confidence(commit_90d, last_commit, age_days)
-        )
-
         # A compilation unit reaching here is one no build file claims (a
         # claimed one is rescued as build_listed).
         compilation_unit = is_cpp_source_path(node)
@@ -198,14 +180,12 @@ class UnreachableFilePass:
             file_path=node,
             symbol_name=None,
             symbol_kind=None,
-            confidence=confidence,
+            confidence=WEAK_DOUBT_CONFIDENCE,
             reason=(
                 "No build file lists this source file"
                 if compilation_unit
                 else "File has no importers (in_degree=0)"
             ),
-            last_commit_at=last_commit if isinstance(last_commit, datetime) else None,
-            commit_count_90d=commit_90d,
             lines=lines,
             evidence=[
                 "No build file the index reads (CMake, MSBuild, SCons, setup.py, "
@@ -215,18 +195,11 @@ class UnreachableFilePass:
                 else "in_degree=0 (no files import this)"
             ],
             # A whole file is a review candidate, never deletion-ready: see
-            # ``REVIEW_ONLY_KINDS``. Confidence still ranks it.
+            # ``REVIEW_ONLY_KINDS``.
             safe_to_delete=False,
-            primary_owner=primary_owner,
-            age_days=age_days,
             risk_factors=list(risk_factors),
+            **self.ctx._git_fields(node),
         )
-        if no_git_signal:
-            finding.evidence.append("No git history recorded for this file")
-        elif commit_90d == 0:
-            finding.evidence.append("No commits in last 90 days")
-        elif commit_90d:
-            finding.evidence.append("Changed in the last 90 days")
         self._doubt_missing_importer(finding, node_data.get("language"), mention)
         # Nothing ever includes a ``.c``/``.cpp``: the build compiles it, and a
         # Makefile wildcard or a Bazel glob the index cannot read may list it.
@@ -257,9 +230,6 @@ class UnreachableFilePass:
                 Doubt.NAMESPACE_IMPORT,
                 "Imported by namespace, not by file, so having no importer is weak evidence",
             )
-        # The two below are said only where they hold the confidence down.
-        if finding.confidence <= DOUBT_CONFIDENCE[Doubt.WEAK_LANGUAGE]:
-            return
         if language in _WEAK_RESOLVER_LANGUAGES:
             finding.doubt(
                 Doubt.WEAK_LANGUAGE,
@@ -273,22 +243,28 @@ class UnreachableFilePass:
                 "which may use it without an import",
             )
 
-    def _git_age_confidence(
-        self, commit_90d: int, last_commit: Any, age_days: int | None
-    ) -> float:
-        """The git-age evidence ladder for a file no edge reaches."""
-        if commit_90d != 0:
-            return 0.4
-        if last_commit:
-            for days, confidence in _GIT_AGE_RUNGS:
-                if self._is_old(last_commit, days=days):
-                    return confidence
-        if age_days is not None and age_days < 30:
-            return 0.55  # Recently created: may be work in progress
-        return 0.7
 
-    def _is_old(self, dt: Any, days: int = 180) -> bool:
-        """Return True if datetime is more than `days` before the indexed commit."""
-        if isinstance(dt, datetime):
-            return self.ctx.days_since(dt) > days
-        return False
+def unreached_folders(findings: Iterable[DeadCodeFindingData], graph: Any) -> dict[str, str]:
+    """``{path: line}`` for each unreachable file in a folder where nothing is reached.
+
+    One unreached file among used ones was left behind; a whole unreached folder
+    says as much about what the graph can see. It takes two files of one language,
+    and tests do not count.
+    """
+    unreached = {f.file_path for f in findings if f.kind is DeadCodeKind.UNREACHABLE_FILE}
+    folders: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for path in unreached:
+        folders[_folder(path), graph.nodes[path].get("language") or ""].append(path)
+    wanted = {
+        key for key, paths in folders.items() if len(paths) > 1 and key[1] not in _FOLDER_IS_UNIT
+    }
+    for node, data in graph.nodes(data=True) if wanted else ():
+        if data.get("node_type") == "symbol" or data.get("is_test") or node in unreached:
+            continue
+        wanted.discard((_folder(str(node)), data.get("language") or ""))
+    line = "No file in its folder is reached, so something may load the folder"
+    return {path: line for key in wanted for path in folders[key]}
+
+
+def _folder(path: str) -> str:
+    return path.rpartition("/")[0]

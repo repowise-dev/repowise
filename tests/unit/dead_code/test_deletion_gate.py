@@ -14,6 +14,7 @@ import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
 from repowise.core.analysis.dead_code.constants import _WEAK_RESOLVER_LANGUAGES
+from repowise.core.analysis.dead_code.decorator_rules import doubt_marked
 from repowise.core.analysis.dead_code.deletion_gate import (
     WEAK_GUESSED_SHARE,
     apply_deletion_gate,
@@ -60,7 +61,8 @@ def _graph(
 
 
 def _gate(finding: DeadCodeFindingData, graph: nx.DiGraph | None = None, repo_root=None):
-    apply_deletion_gate([finding], graph if graph is not None else _graph(finding.file_path), repo_root)
+    graph = graph if graph is not None else _graph(finding.file_path)
+    apply_deletion_gate(doubt_marked([finding], graph, repo_root), graph, repo_root)
     return finding
 
 

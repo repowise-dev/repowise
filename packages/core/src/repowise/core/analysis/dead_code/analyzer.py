@@ -59,6 +59,7 @@ from .decorator_rules import (  # noqa: F401  (moved rules re-exported)
     _is_framework_registered,
     _is_receiver_registration,
     _is_symbol_deprecated,
+    doubt_marked,
 )
 from .deletion_gate import apply_deletion_gate
 from .dynamic_markers import (
@@ -82,6 +83,7 @@ from .finding_helpers import (  # noqa: F401  (moved helpers re-exported)
     _names_by_file,
     _one_per_place,
     _symbol_span,
+    doubt_files,
 )
 from .go_name_uses import drop_go_package_uses
 from .godot_scripts import computed_loads
@@ -104,7 +106,7 @@ from .name_occurrences import (
     drop_reference_assembly_api,
 )
 from .pascal_name_uses import drop_pascal_name_uses
-from .passes.unreachable_files import UnreachableFilePass
+from .passes.unreachable_files import UnreachableFilePass, unreached_folders
 from .passes.unused_exports import UnusedExportPass
 from .passes.unused_internals import UnusedInternalPass
 from .passes.unused_methods import UnusedMethodPass
@@ -194,7 +196,7 @@ class DeadCodeAnalyzer:
         # The repo's build units (``GraphBuilder.build_units``): a package
         # another unit declares a dependency on is no zombie.
         self._build_units = build_units
-        # "Now" for git-age checks; resolved from the repo on first use.
+        # "Now" for the age a finding states; resolved from the repo on first use.
         self._as_of = as_of
         # The C# resolver's project index (``GraphBuilder.dotnet_index``):
         # scopes the C# name rescue to the projects that can see a file.
@@ -475,6 +477,16 @@ class DeadCodeAnalyzer:
             findings, self._source_map, self._public_top_level_names(findings)
         )
 
+        # After the last drop: a file proven used vouches for its folder and is in no doubt.
+        doubt_files(findings, Doubt.FOLDER_UNREACHED, unreached_folders(findings, self.graph))
+        findings = doubt_marked(
+            findings,
+            self.graph,
+            self._repo_root,
+            self._source_map,
+            looked_for=self._csharp_discovered_classes().attributes,
+        )
+
         findings = demote_published_api(
             findings,
             self._published_api_languages(findings, type_names),
@@ -482,14 +494,7 @@ class DeadCodeAnalyzer:
         )
 
         findings = mark_load_time_calls(findings, self._source_map, self._repo_root)
-        return apply_deletion_gate(
-            findings,
-            self.graph,
-            self._repo_root,
-            self._open,
-            self._source_map,
-            looked_for=self._csharp_discovered_classes().attributes,
-        )
+        return apply_deletion_gate(findings, self.graph, self._repo_root, self._open)
 
     def _detect_zombie_packages(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
         """Detect monorepo packages with no incoming inter_package edges."""

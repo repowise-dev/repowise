@@ -11,17 +11,14 @@ whole point. It is capped below the deletion-ready threshold and tagged with
 the risk factors that explain why, so the UI can present it as a *candidate to
 review* rather than as *safe to delete*.
 
-Static reachability + git age cannot *prove* a file is unused; it can only
+Static reachability cannot *prove* a file is unused; it can only
 say nothing imports it. For ordinary modules that is a strong signal. For a
 ``database/environment.db.js`` bootstrap file — exactly the class of file that
 is wired up by a runtime loader, a config key, or a string path rather than a
 static import — it is not. This module encodes that asymmetry.
 
-Note which way git age points for these files. Confidence rises the longer a
-file goes untouched, but a runtime-loaded asset is written once and then
-correct forever, so the top confidence tier is precisely where it lands. Age
-is evidence of deadness only for a file that something would have had to
-import in the first place.
+The date of the last commit is no evidence either way, so nothing here reads
+it: a loaded asset is written once and then correct forever.
 
 The classifier is pure path inspection, so it can run both at analysis time
 (to cap the persisted finding) and at read time (to defensively re-derive
@@ -42,14 +39,12 @@ from repowise.core.ingestion.languages.specs.aura import aura_bundle
 # so the analyzer and every read-time consumer agree.
 SAFE_CONFIDENCE_THRESHOLD: float = 0.7
 
-# Confidence for an unreachable file that has no git row at all. Absence is
-# the weakest evidence the ladder sees, not the strongest: the file may be
-# untracked, newly added, or outside the walk that produced the rows. Held
-# below the deletion-ready threshold so no verdict is issued on it.
-NO_GIT_SIGNAL_CONFIDENCE: float = 0.5
+# Confidence of a finding with a weak doubt, and of a whole file with none: still
+# listed, never deletion-ready.
+WEAK_DOUBT_CONFIDENCE: float = 0.6
 
-# Confidence ceiling of a finding with a real doubt, such as a runtime-load risk
-# factor. It is stored and counted as "needs a look", under ``LIST_FLOOR``, so
+# Confidence ceiling of a finding with a real doubt, such as its name written in
+# another file. It is stored and counted as "needs a look", under ``LIST_FLOOR``, so
 # the default list leaves it out and it never reads as deletion-ready.
 RISK_CAP_CONFIDENCE: float = 0.4
 
@@ -73,15 +68,19 @@ class Doubt(Enum):
     SERVER_TEMPLATE = auto()
     PLATFORM_DECLARATION = auto()  # a Kotlin ``expect``
     PLATFORM_DECLARATION_USED = auto()
+    FILE_IN_DOUBT = auto()  # its file is unreachable and carries a doubt of its own
     # Unreachable files
     NAMESPACE_IMPORT = auto()
-    WEAK_LANGUAGE = auto()  # its resolver misses common live shapes
     NAMED_IN_PRODUCTION = auto()
     TYPE_NAMED = auto()
     NAMED_BY_PATH = auto()
     ENTRY_SHAPE = auto()
     UNCLAIMED_UNIT = auto()  # a C/C++ source no build file the index reads lists
+    FOLDER_UNREACHED = auto()  # nothing in its folder is reached, so something may load the folder
     # Both
+    WEAK_LANGUAGE = auto()  # its resolver misses common live shapes
+    UNKNOWN_MARK = auto()  # an attribute, annotation or decorator something may look for
+    MARKS_UNREAD = auto()
     RUNTIME_FOLDER = auto()
     RUNTIME_PATH = auto()  # ``path_risk_factors``
     NAMED_IN_UNREAD_FILE = auto()
@@ -97,21 +96,25 @@ class Doubt(Enum):
 # is still listed, at ``RISK_CAP_CONFIDENCE`` it "needs a look", and 0.3 is under
 # what an analysis keeps by default.
 DOUBT_CONFIDENCE: dict[Doubt, float] = {
-    Doubt.UNPROVEN_ABSENCE: 0.6,
-    Doubt.WEAK_LANGUAGE: 0.5,
-    Doubt.NAMED_IN_PRODUCTION: 0.5,
+    Doubt.UNPROVEN_ABSENCE: WEAK_DOUBT_CONFIDENCE,
+    Doubt.NAMESPACE_IMPORT: WEAK_DOUBT_CONFIDENCE,
+    Doubt.RUNTIME_FOLDER: WEAK_DOUBT_CONFIDENCE,
+    Doubt.RUNTIME_PATH: WEAK_DOUBT_CONFIDENCE,
+    Doubt.MARKS_UNREAD: WEAK_DOUBT_CONFIDENCE,
+    Doubt.WEAK_LANGUAGE: RISK_CAP_CONFIDENCE,
+    Doubt.UNKNOWN_MARK: RISK_CAP_CONFIDENCE,
+    Doubt.FOLDER_UNREACHED: RISK_CAP_CONFIDENCE,
+    Doubt.FILE_IN_DOUBT: RISK_CAP_CONFIDENCE,
+    Doubt.NAMED_IN_PRODUCTION: RISK_CAP_CONFIDENCE,
     Doubt.NO_IMPLEMENTOR: RISK_CAP_CONFIDENCE,
     Doubt.CONTRACT_METHOD: RISK_CAP_CONFIDENCE,
     Doubt.PROP_GUARD: RISK_CAP_CONFIDENCE,
     Doubt.NAMED_ELSEWHERE: RISK_CAP_CONFIDENCE,
     Doubt.SERVER_TEMPLATE: RISK_CAP_CONFIDENCE,
     Doubt.PLATFORM_DECLARATION: RISK_CAP_CONFIDENCE,
-    Doubt.NAMESPACE_IMPORT: RISK_CAP_CONFIDENCE,
     Doubt.TYPE_NAMED: RISK_CAP_CONFIDENCE,
     Doubt.NAMED_BY_PATH: RISK_CAP_CONFIDENCE,
     Doubt.ENTRY_SHAPE: RISK_CAP_CONFIDENCE,
-    Doubt.RUNTIME_FOLDER: RISK_CAP_CONFIDENCE,
-    Doubt.RUNTIME_PATH: RISK_CAP_CONFIDENCE,
     Doubt.NAMED_IN_UNREAD_FILE: RISK_CAP_CONFIDENCE,
     Doubt.DEPRECATED: 0.3,
     Doubt.EXPORT_ONLY: 0.3,

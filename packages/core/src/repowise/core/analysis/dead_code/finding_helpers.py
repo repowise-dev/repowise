@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
+
 from .file_reachability import CSHARP_SUFFIX
 from .models import DeadCodeFindingData, DeadCodeKind
+from .risk_factors import Doubt
 
 
 def _is_synthetic_node(node: str) -> bool:
@@ -18,6 +21,28 @@ def _is_synthetic_node(node: str) -> bool:
 # Evidence line for a finding whose ``lines`` is ``None``: the count is
 # omitted rather than estimated.
 _LINES_UNKNOWN = "Line count unavailable: source was not read"
+
+
+def no_importers(name: str) -> str:
+    """The reason an unused export starts with, until a step finds a better one."""
+    return f"Public symbol '{name}' has no importers"
+
+
+def doubt_files(
+    findings: Iterable[DeadCodeFindingData], doubt: Doubt, lines: Mapping[str, str]
+) -> None:
+    """Raise *doubt* on each unreachable file *lines* has a line for, and on what it exports.
+
+    What may use the file may use its exports too.
+    """
+    for finding in findings:
+        line = lines.get(finding.file_path)
+        if line is None:
+            continue
+        if finding.kind is DeadCodeKind.UNREACHABLE_FILE:
+            finding.doubt(doubt, line)
+        elif finding.kind is DeadCodeKind.UNUSED_EXPORT:
+            finding.doubt(Doubt.FILE_IN_DOUBT, f"Its file may be in use. {line}")
 
 
 def _csharp_exports(findings: list[DeadCodeFindingData]) -> list[DeadCodeFindingData]:

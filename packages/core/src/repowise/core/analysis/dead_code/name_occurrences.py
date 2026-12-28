@@ -78,9 +78,10 @@ from .constants import (
     is_tool_config,
 )
 from .entry_shape import export_shape
+from .finding_helpers import no_importers
 from .jvm_name_scope import JvmNameScope
 from .models import DeadCodeFindingData, DeadCodeKind
-from .risk_factors import RISK_CAP_CONFIDENCE, Doubt
+from .risk_factors import Doubt
 from .token_cache import scanned
 
 #: Identifier shape, matched over raw bytes so nothing has to be decoded — the
@@ -472,9 +473,7 @@ def clamp_unverified_absence(
     candidates = [
         f
         for f in findings
-        if f.kind == DeadCodeKind.UNUSED_EXPORT
-        and f.symbol_name
-        and f.confidence > RISK_CAP_CONFIDENCE
+        if f.kind == DeadCodeKind.UNUSED_EXPORT and f.symbol_name and not f.export_only
     ]
     if not candidates:
         return findings
@@ -487,24 +486,24 @@ def clamp_unverified_absence(
         if verdict.answer is _Answer.ABSENT:
             continue
         name = finding.symbol_name
-        # ``reason`` carries this, not only ``evidence``. The unchanged reason
-        # asserts "has no importers" as the ground for the finding, which is
-        # the very inference this check has just declined to make — and it is
-        # the field every surface renders, where the evidence list reaches
-        # only the JSON ones.
+        # ``reason`` carries this, not only ``evidence``: every surface renders
+        # it, and "has no importers" is the very inference this check declines
+        # to make. A reason an earlier step gave says more, so it stays.
         if verdict.answer is _Answer.USED:
-            finding.reason = f"'{name}' is not imported, but is named elsewhere in the repo"
+            reason = f"'{name}' is not imported, but is named elsewhere in the repo"
             detail = f"is written at {verdict.used_at}"
         else:
             # Both remaining answers mean the same thing to a reader — we did
             # not establish an absence — so they share a reason and differ only
             # in the evidence line, which is where the distinction is useful.
-            finding.reason = f"'{name}' is not imported, and its use could not be verified"
+            reason = f"'{name}' is not imported, and its use could not be verified"
             detail = (
                 "is named in its own file, whose declaration could not be bounded"
                 if verdict.answer is _Answer.SPAN_UNKNOWN
                 else "could not be searched for across the repository"
             )
+        if finding.reason == no_importers(name):
+            finding.reason = reason
         finding.doubt(
             Doubt.NAMED_ELSEWHERE,
             f"'{name}' {detail}, so the absence of an import does not establish disuse",
@@ -1014,7 +1013,6 @@ def clamp_named_types(
         f
         for f in findings
         if f.kind is DeadCodeKind.UNREACHABLE_FILE
-        and f.confidence > RISK_CAP_CONFIDENCE
         and type_names.get(f.file_path)
     ]
     if not candidates or not source_map:
