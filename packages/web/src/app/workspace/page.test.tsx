@@ -85,9 +85,9 @@ describe("the workspace page", () => {
       workspace_root: "/home/user/ws-root",
       repos: [{ ...repo("primary"), path: "." }],
     });
-    render(await WorkspaceDashboardPage());
-    expect(screen.getByText("ws-root")).toBeTruthy();
-    expect(screen.queryByText(".")).toBeNull();
+    await show();
+    expect(screen.getByTitle("ws-root")).toBeTruthy();
+    expect(screen.queryByTitle(".")).toBeNull();
   });
 
   it("names the lowest-health repo from the attention order, not the display sort", async () => {
