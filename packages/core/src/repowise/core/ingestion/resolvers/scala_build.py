@@ -1,7 +1,8 @@
 """SBT / Mill multi-project index for Scala import resolution.
 
 SBT's ``build.sbt`` declares subprojects as
-``lazy val core = project.in(file("core"))``. Mill's ``build.sc`` uses
+``lazy val core = project.in(file("core"))``, ``(project in file("core"))`` or
+just ``project``, in the directory the val is named after. Mill's ``build.sc`` uses
 ``object Foo extends ScalaModule { ... }`` (or ``CrossScalaModule``,
 ``SbtModule``, etc.). This module parses both with conservative regex,
 discovers their source roots (defaults: ``src/main/scala`` for SBT,
@@ -24,9 +25,9 @@ if TYPE_CHECKING:
 
 
 _SBT_PROJECT_RE = re.compile(
-    r'lazy\s+val\s+(\w+)\s*=\s*(?:\([^)]*\)\s*=>\s*)?'
-    r'(?:project|Project)\b[^\n]*?\.in\(\s*file\(\s*"([^"]+)"\s*\)\s*\)',
-    re.DOTALL,
+    r'lazy\s+val\s+(\w+)\s*=\s*(?:\([^)]*\)\s*=>\s*)?\(?\s*(?:project|Project)\b(?!\()'
+    # No ``in`` puts it in the directory of its name; one that is not a literal is not read.
+    r'(?:(?:[^\n]*?\.|\s*\.?\s*)in\s*\(?\s*file\(\s*"([^"]+)"\s*\)(?!\s*/)|(?!\s*\.?\s*in\b))',
 )
 # A dotted or infix dependsOn: an argument list is read balanced, a bare infix argument is captured.
 _DEPENDS_ON_RE = re.compile(r'\bdependsOn\b\s*(?:\(|(\w+))')
@@ -137,7 +138,7 @@ def _parse_build_sbt(repo_path: Path) -> tuple[dict[str, str], dict[str, tuple[s
     decl_starts = [m.start() for m in _VAL_DECL_RE.finditer(text)]
     for match in _SBT_PROJECT_RE.finditer(text):
         name = match.group(1)
-        project_dir = posixpath.normpath(match.group(2).replace("\\", "/"))
+        project_dir = posixpath.normpath((match.group(2) or name).replace("\\", "/"))
         if project_dir == ".." or project_dir.startswith(("../", "/")):
             continue  # a project outside the repo owns nothing in it
         projects[name] = "" if project_dir == "." else project_dir

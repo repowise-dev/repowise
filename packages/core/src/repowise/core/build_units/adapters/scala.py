@@ -1,13 +1,14 @@
 """Scala units from SBT projects, linked by ``dependsOn``.
 
 One unit per subproject defined in ``build.sbt`` via
-``project.in(file(...))``. Deps are the in-repo projects a unit
+``project.in(file(...))``, ``project in file(...)`` or a bare
+``project``. Deps are the in-repo projects a unit
 declares via ``dependsOn(...)`` arguments, extracted conservatively
 by identifier name (the leading identifier before any ``%``
 configuration mapping).
 
-Ceiling: only ``project.in(file(...))`` definitions the regex
-matches; ``aggregate`` calls, ``dependsOn`` with ``LocalProject("x")``,
+Ceiling: only the ``project`` definitions the regex matches;
+``aggregate`` calls, ``dependsOn`` with ``LocalProject("x")``,
 ``ProjectRef``, settings in ``project/*.scala`` files, cross-projects
 and conditional configuration are not read; reading sbt's own model
 export (e.g. ``sbt projects`` or ``inspect``) is the upgrade path.
