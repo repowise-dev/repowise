@@ -45,6 +45,7 @@ from .constants import (
     never_flag_path,
 )
 from .csharp_reachability import (
+    Discovered,
     build_csharp_named_files,
     build_csharp_named_types,
     scanned_implementations,
@@ -216,7 +217,7 @@ class DeadCodeAnalyzer:
         self._swift_named_files: frozenset[str] | None = None
         self._apex_liveness: ApexLiveness | None = None
         # C# classes a plugin host or container finds by type, built on first use.
-        self._csharp_discovered: frozenset[tuple[str, str]] | None = None
+        self._csharp_discovered: Discovered | None = None
         self._parsed_files = parsed_files or {}
         self.git_meta_map = git_meta_map or {}
         # Source files ingestion could not read (currently: dropped on size).
@@ -305,8 +306,8 @@ class DeadCodeAnalyzer:
             self._meta_annotations = MetaAnnotations(self._source_map, _is_framework_registered)
         return self._meta_annotations.visible_in(path)
 
-    def _csharp_discovered_classes(self) -> frozenset[tuple[str, str]]:
-        """``(file, class)`` the runtime instantiates by type; see :func:`scanned_implementations`."""
+    def _csharp_discovered_classes(self) -> Discovered:
+        """The C# types the runtime finds, and by which attributes; see :func:`scanned_implementations`."""
         if self._csharp_discovered is None:
             self._csharp_discovered = scanned_implementations(
                 self.graph, self._source_map, self._parsed_files
@@ -323,7 +324,7 @@ class DeadCodeAnalyzer:
                 self._source_map,
                 dotnet_index=self._dotnet_index,
                 repo_root=self._repo_root,
-                discovered=self._csharp_discovered_classes(),
+                discovered=self._csharp_discovered_classes().types,
             )
         if self._swift_named_files is None:
             self._swift_named_files = build_swift_named_files(self.graph, self._source_map)
@@ -495,7 +496,14 @@ class DeadCodeAnalyzer:
         )
 
         findings = mark_load_time_calls(findings, self._source_map, self._repo_root)
-        return apply_deletion_gate(findings, self.graph, self._repo_root, self._open)
+        return apply_deletion_gate(
+            findings,
+            self.graph,
+            self._repo_root,
+            self._open,
+            self._source_map,
+            looked_for=self._csharp_discovered_classes().attributes,
+        )
 
     def _detect_zombie_packages(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
         """Detect monorepo packages with no incoming inter_package edges."""
@@ -522,7 +530,7 @@ class DeadCodeAnalyzer:
             _names_by_file(exports),
             dotnet_index=self._dotnet_index,
             repo_root=self._repo_root,
-            discovered=self._csharp_discovered_classes(),
+            discovered=self._csharp_discovered_classes().types,
         )
         dropped = {id(f) for f in exports if (f.file_path, f.symbol_name) in named}
         demote_used_in_own_file([f for f in exports if id(f) not in dropped], self._source_map)
