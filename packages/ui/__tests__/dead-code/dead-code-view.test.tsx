@@ -548,7 +548,8 @@ describe("DeadCodeView findings that need a look", () => {
     fireEvent.click(await findRowButton("Reopen src/app/plugin.ts"));
     fireEvent.click(await screen.findByRole("button", { name: "Reopen" }));
     await waitFor(() => expect(adapter.patchFinding).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("radio", { name: "Open" }));
+    // The page is hidden from roles until the dialog has closed.
+    fireEvent.click(await screen.findByRole("radio", { name: "Open" }));
     await screen.findByRole("table", FINDINGS_TABLE);
     expect(screen.queryByText("calledByName")).not.toBeInTheDocument();
   });
