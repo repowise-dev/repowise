@@ -7,7 +7,7 @@ The first level with a function that takes the arguments answers it.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
@@ -25,12 +25,14 @@ from .choosing import Chooser, Fit, Given, Overloads
 from .known import (
     ABOVE,
     BUILDERS,
+    GIVES,
     OF_APPLE,
     ONE_OF_ITSELF,
     PARTS,
     classes_above,
     is_optional,
     is_unsure,
+    of_library,
     optional,
     stripped,
     unsure,
@@ -243,14 +245,18 @@ class Caller(Walker):
         """What every ``enum`` with a raw type has without writing it, and a class of Apple's
         or one derived from it."""
         if (held := PARTS.get(name)) is not None and t is not None:
-            line = self.index.ancestors(t).chain
-            of = (held[at[1]] for at, _, _ in line if at is not None and at[0] == "x" and at[1] in held)
-            return ("x", found, ()) if (found := next(of, None)) is not None else None
+            return self._of_apples(t, held)
         info = self.index.info(t)
         if info is None or info.kind != "enum" or name != "rawValue":
             return None
         bases = self.index.bases(info)
         return bases[0] if bases else None
+
+    def _of_apples(self, t: Type, held: Mapping[str, str]) -> Type:
+        """What *held* names for the nearest type of Apple's that a *t* is or derives from."""
+        line = self.index.ancestors(t).chain
+        of = (held[at[1]] for at, _, _ in line if at is not None and at[0] == "x" and at[1] in held)
+        return of_library(found) if (found := next(of, None)) is not None else None
 
     def _given_static(self, t: Type, name: str) -> Type:
         info = self.index.info(t)
@@ -510,11 +516,13 @@ class Caller(Walker):
 
         return self.index.answer(("sw library statics",), compute, frozenset())
 
-    def another(self, t: Type) -> Type:
-        """What a method of a *t* gives that nobody has read: a view, where *t* is known to
+    def another(self, t: Type, name: str) -> Type:
+        """What the method *name* of a *t* gives that nobody has read: a view, where *t* is known to
         be a view of SwiftUI, and so for its scenes, gestures and what fills a toolbar."""
         if t is None or t[0] not in ("c", "v", "x", "i"):
             return None
+        if (held := GIVES.get(name)) is not None and (found := self._of_apples(t, held)) is not None:
+            return found
         line = (at for at, _, _ in self.index.ancestors(t).chain)
         return t if t in BUILDERS else next((at for at in line if at in BUILDERS), None)
 

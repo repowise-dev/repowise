@@ -113,6 +113,7 @@ ABOVE = _above(
     NSViewController="NSSplitViewController NSTabViewController NSHostingController",
     NSAttributedString="NSMutableAttributedString",
     NSMutableAttributedString="NSTextStorage",
+    NSLayoutAnchor="NSLayoutDimension NSLayoutXAxisAnchor NSLayoutYAxisAnchor",
     CALayer="CAShapeLayer CAGradientLayer CATextLayer CAMetalLayer",
     View="AnyView AsyncImage Button Canvas Chart Color ColorPicker Content ControlGroup DatePicker"
     " DisclosureGroup Divider EditButton EllipticalGradient EmptyView EquatableView ForEach Form"
@@ -224,7 +225,18 @@ OF_APPLE = _signatures(
     " sheet(item:onDismiss:content:) alert(isPresented:content:) alert(item:content:)"
     " alert(_:isPresented:actions:) alert(_:isPresented:actions:message:)",
 )
-#: The parts of a class of Apple's that hold one of another.
+
+
+def _all_hold(holders: str, **listed: str) -> dict[str, dict[str, str]]:
+    """The properties of each type that every one of *holders* has."""
+    return {
+        name: dict.fromkeys(holders.split(), of)
+        for of, names in listed.items()
+        for name in names.split()
+    }
+
+
+#: The parts of a type of Apple's that hold one of another.
 PARTS: dict[str, dict[str, str]] = {
     "view": {"UIViewController": "UIView", "NSViewController": "NSView"},
     "superview": {"UIView": "UIView", "NSView": "NSView"},
@@ -234,7 +246,33 @@ PARTS: dict[str, dict[str, str]] = {
     "tabBarController": {"UIViewController": "UITabBarController"},
     "navigationBar": {"UINavigationController": "UINavigationBar"},
     "layer": {"UIView": "CALayer", "NSView": "CALayer"},
+    **_all_hold(
+        "UIView NSView UILayoutGuide NSLayoutGuide",
+        NSLayoutXAxisAnchor="leadingAnchor trailingAnchor leftAnchor rightAnchor centerXAnchor",
+        NSLayoutYAxisAnchor="topAnchor bottomAnchor centerYAnchor",
+        NSLayoutDimension="widthAnchor heightAnchor",
+    ),
+    **_all_hold("UIView NSView", NSLayoutYAxisAnchor="firstBaselineAnchor lastBaselineAnchor"),
+    "safeAreaLayoutGuide": {"UIView": "UILayoutGuide", "NSView": "NSLayoutGuide"},
+    **_all_hold(
+        "UIView", UILayoutGuide="layoutMarginsGuide readableContentGuide keyboardLayoutGuide"
+    ),
+    **_all_hold("UIScrollView", UILayoutGuide="contentLayoutGuide frameLayoutGuide"),
+    **_all_hold(
+        "URL",
+        String="absoluteString lastPathComponent path pathExtension relativePath relativeString",
+    ),
 }
+#: The methods of a type of Apple's that give one of another.
+GIVES: dict[str, dict[str, str]] = {
+    "constraint": {"NSLayoutAnchor": "NSLayoutConstraint"},
+    "path": {"URL": "String"},
+}
+
+
+def of_library(name: str) -> Type:
+    """The type *name* of :data:`PARTS` and :data:`GIVES`."""
+    return STRING if name == "String" else ("x", name, ())
 
 
 def classes_above(name: str) -> tuple[str, ...]:
