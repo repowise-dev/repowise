@@ -245,18 +245,18 @@ def _lone_keys(path: str) -> set[str]:
 class _Targets:
     """The *targets* a path-shaped token can name.
 
-    *files* counts how many files have each of the :func:`_lone_keys`; with it, a
-    key no other file has names its target alone (:meth:`named_alone_by`).
+    *files* counts how many files have each file name; with it, a target whose file
+    name no other file has is named without its folder too (:meth:`named_alone_by`).
     """
 
     def __init__(self, targets: Iterable[str], files: Mapping[str, int] | None = None) -> None:
         targets = list(targets)
-        self._alone = {
-            key: target
-            for target in (targets if files else ())
-            for key in _lone_keys(target)
-            if files[key] == 1
-        }
+        # ``user.avatar`` may mean ``user.avatar.ts`` or ``user.avatar.js``: it names both.
+        self._alone: dict[str, set[str]] = {}
+        for target in targets if files else ():
+            if files[target.rpartition("/")[2]] == 1:
+                for key in _lone_keys(target):
+                    self._alone.setdefault(key, set()).add(target)
         self._wanted: dict[str, set[str]] = {}
         for target in targets:
             for key in _path_keys(target):
@@ -295,7 +295,7 @@ class _Targets:
             for token in tokens - self._unnamed
             if not token.startswith((b"./", b"../"))
         }
-        return {self._alone[name] for name in names & self._alone.keys()}
+        return {target for name in names & self._alone.keys() for target in self._alone[name]}
 
 
 def names_path(text: bytes, writer: str, target: str) -> bool:
@@ -404,11 +404,7 @@ class Mentions:
         self._expected = (set(), set(), set())
         for asked, new in zip(self._asked, (wanted, targets, spelled), strict=True):
             asked |= new
-        files = (
-            Counter(key for path in self.source_map for key in _lone_keys(path))
-            if targets
-            else None
-        )
+        files = Counter(path.rpartition("/")[2] for path in self.source_map) if targets else None
         self._walk(wanted, _Targets(targets, files), _Spellings(spelled))
 
     def _walk(self, wanted: set[bytes], targets: _Targets, spellings: _Spellings) -> None:

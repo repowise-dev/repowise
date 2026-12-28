@@ -175,13 +175,33 @@ def test_a_file_name_the_search_cannot_find_is_in_doubt(tmp_path, name):
 
 
 @pytest.mark.parametrize("order", [1, -1])
-def test_a_file_name_two_files_share_without_its_suffix_names_neither(order):
-    first, second = ["a/user.avatar.ts", "b/user.avatar.js"][::order]
-    writer = {"c.json": b'"x/user.avatar"'}
-    # Also when nobody asks about the second.
-    for asked in ({first}, {first, second}):
-        assert Mentions({first: b"", second: b"", **writer}).namers(asked, loose=True) == {}
-    assert Mentions({first: b"", **writer}).namers({first}, loose=True) == {first: ["c.json"]}
+def test_a_name_without_its_suffix_names_every_file_that_has_it(order):
+    files = ["a/user.avatar.ts", "b/user.avatar.js"][::order]
+    mentions = Mentions({**dict.fromkeys(files, b""), "c.yaml": b"load: x/user.avatar"})
+    named = {path: ["c.yaml"] for path in files}
+    assert mentions.namers(set(files), loose=True) == named
+    # The whole file name still tells them apart.
+    mentions = Mentions({**dict.fromkeys(files, b""), "c.yaml": b"load: x/user.avatar.ts"})
+    assert mentions.namers(set(files), loose=True) == {"a/user.avatar.ts": ["c.yaml"]}
+
+
+@pytest.mark.parametrize("beside", ["c/user.avatar.json", "b/user.avatar.js"])
+def test_another_file_with_the_same_stem_takes_no_doubt_away(tmp_path, beside):
+    found = _analyze(
+        tmp_path,
+        {
+            "src/main.ts": 'import { run } from "./core";\nrun();\n',
+            "src/core.ts": "export const run = () => 1;\n",
+            "a/user.avatar.ts": "export const lonelyAvatar = 1;\n",
+            beside: "{}\n",
+            "cfg.yaml": "load: elsewhere/user.avatar\n",
+        },
+    )
+    for name in (None, "lonelyAvatar"):
+        assert found["a/user.avatar.ts", name].confidence == RISK_CAP_CONFIDENCE
+    assert _says(found["a/user.avatar.ts", None], "Its path is written in cfg.yaml")
+    if beside.endswith(".js"):
+        assert found[beside, None].confidence == RISK_CAP_CONFIDENCE
 
 
 def test_every_spelling_of_a_name_is_one():
