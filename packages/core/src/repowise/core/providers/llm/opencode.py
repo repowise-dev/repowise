@@ -174,13 +174,15 @@ def _query_opencode(
 
 
 def _setup_output(opencode_cmd: str, args: list[str]) -> str:
-    """What a query that every page depends on prints; raise when it does not run."""
+    """What a query that every page depends on prints; raise when it fails."""
+    label = f"`opencode {' '.join(args)}`"
     try:
-        return _query_opencode(opencode_cmd, args, timeout=_SETUP_TIMEOUT_SECONDS).stdout
+        completed = _query_opencode(opencode_cmd, args, timeout=_SETUP_TIMEOUT_SECONDS)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise ProviderError(
-            "opencode", f"`opencode {' '.join(args)}` did not run: {type(exc).__name__}."
-        ) from exc
+        raise ProviderError("opencode", f"{label} did not run: {type(exc).__name__}.") from exc
+    if completed.returncode != 0:
+        raise ProviderError("opencode", f"{label} failed: {tail(completed.stderr, max_chars=500)}")
+    return completed.stdout
 
 
 @lru_cache(maxsize=4)
@@ -201,14 +203,18 @@ def _user_configs(opencode_cmd: str) -> list[dict[str, Any]]:
 
     Empty on early v2, which cannot print it from a private server.
     """
-    printed = _setup_output(opencode_cmd, ["debug", "config", *_private_server_args(opencode_cmd)])
+    args = ["debug", "config", *_private_server_args(opencode_cmd)]
     try:
-        found = json.loads(printed)
-    except ValueError:
-        return []
-    if isinstance(found, dict):
-        return [found]
-    return [source["info"] for source in found if isinstance(source.get("info"), dict)]
+        found = json.loads(_setup_output(opencode_cmd, args))
+        if isinstance(found, dict):
+            return [found]
+        return [source["info"] for source in found if isinstance(source.get("info"), dict)]
+    except ProviderError as exc:
+        if "Unrecognized flag: --standalone" in str(exc):
+            return []
+        raise
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ProviderError("opencode", "could not read `opencode debug config`.") from exc
 
 
 @lru_cache(maxsize=4)

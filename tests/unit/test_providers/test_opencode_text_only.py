@@ -51,12 +51,18 @@ def _fake_opencode(monkeypatch, version, config=""):
         out = version if "--version" in args else config
         if isinstance(out, Exception):
             raise out
+        if isinstance(out, subprocess.CompletedProcess):
+            return out
         return subprocess.CompletedProcess(
             args, 0, out if isinstance(out, str) else json.dumps(out), ""
         )
 
     monkeypatch.setattr(opencode.subprocess, "run", run)
     return calls
+
+
+def _failed(stderr: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess([], 1, "", stderr)
 
 
 def _page(tmp_path) -> tuple[list[str], dict]:
@@ -139,7 +145,7 @@ def test_opencode_is_asked_once_and_never_from_the_repo(monkeypatch, tmp_path):
 
 
 def test_a_version_that_cannot_list_its_config_still_gets_no_tools(monkeypatch, tmp_path):
-    _fake_opencode(monkeypatch, "opencode v2.0.0", "Unrecognized flag: --standalone")
+    _fake_opencode(monkeypatch, "opencode v2.0.0", _failed("Unrecognized flag: --standalone in x"))
     cmd, sent = _page(tmp_path)
     assert "--standalone" in cmd
     assert sent["agent"]["repowise-page"]["permission"] == {"*": "deny"}
@@ -147,8 +153,16 @@ def test_a_version_that_cannot_list_its_config_still_gets_no_tools(monkeypatch, 
 
 @pytest.mark.parametrize(
     ("version", "config"),
-    [("", {}), (subprocess.TimeoutExpired("x", 1), {}), (V1, OSError())],
-    ids=["no version", "version timeout", "config error"],
+    [
+        ("", {}),
+        (subprocess.TimeoutExpired("x", 1), {}),
+        (V1, OSError()),
+        (V1, _failed("bad config")),
+        (V2, _failed("bad config")),
+        (V2, "not JSON"),
+        (V2, "null"),
+    ],
+    ids=["no version", "version timeout", "config error", "v1 exit", "v2 exit", "text", "null"],
 )
 def test_a_failed_query_stops_the_page(monkeypatch, tmp_path, version, config):
     _fake_opencode(monkeypatch, version, config)
