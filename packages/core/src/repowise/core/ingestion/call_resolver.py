@@ -201,9 +201,7 @@ _EXTENSION_KINDS = frozenset({"impl"})
 
 # Languages admitted to the full return-type chain lane; each is admitted
 # explicitly, once measured.
-PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES: frozenset[str] = frozenset(
-    {"apex", "cpp", "dart", "go"}
-)
+PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES: frozenset[str] = frozenset({"apex", "dart", "go"})
 
 # Chain languages that type the inner call by the identity of the type it
 # returns (``_returned_type_id``); the rest read its type name.
@@ -470,7 +468,6 @@ class CallResolver(
             symbol.name for symbol in self._symbols_by_id.values() if symbol.kind in _TYPE_KINDS
         )
         self._folded_types: frozenset[str] | None = None
-        self._jvm_lambda_types: dict[str, bool] | None = None
 
         # Symbols in the index above that are data members, not callables
         # Held as an id set rather than a full id->kind map: it is the only
@@ -545,10 +542,6 @@ class CallResolver(
         # re-resolve every lower link once per hop above it.
         self._chain_inner_resolved: dict[tuple[Any, ...], ResolvedCall | None] = {}
         self._chain_cycle_hits = 0
-        # Answers keyed on (caller, name) for the file being resolved: one
-        # function calls through the same receiver many times, and each answer
-        # reads the whole caller body. Cleared per file, like the chain memo.
-        self._site_memo: dict[tuple[str, str, str], Any] = {}
 
         # Barrel re-export origins: {barrel_file: {name: origin_file}}
         self._barrel_origins: dict[str, dict[str, str]] = defaultdict(dict)
@@ -1237,7 +1230,6 @@ class CallResolver(
         """
         results: list[ResolvedCall] = []
         self._chain_inner_resolved.clear()
-        self._site_memo.clear()
         engine = self._engine_for(file_path)
         renamed = self._renamed_imports(file_path) if undecided is not None else {}
 
@@ -1384,7 +1376,7 @@ class CallResolver(
             if not handled and call.bare_name_fallback and bare_fallback:
                 hit = self._resolve_free_call(file_path, call, caller_id)
             return hit
-        if receiver_call is not None and not (bare_fallback and strategies.chain_bare_fallback):
+        if receiver_call is not None and not bare_fallback:
             return None
         if call.on_unnamed_object:
             # A call on an object no pattern names: a tier keyed on the
@@ -1512,8 +1504,10 @@ class CallResolver(
             # inherited method or an extension is not a refusal: the bare name
             # keeps the site where the language allows one.
             return False, None
-        type_name = self._callee_chain_return_type(
-            file_path, call, inner, inner_callee, caller_id, language
+        type_name = (
+            self._callee_return_type(inner_callee, inner.argument_count, language)
+            if inner_callee is not None
+            else None
         )
         if type_name is None:
             return False, None
@@ -1535,14 +1529,13 @@ class CallResolver(
         return type_name in self._known_type_names
 
     def _unique_type_id(self, type_name: str, language: str) -> str | None:
-        """The one *language* type *type_name* (``IFoo`1`` or ``IFoo``) names repo-wide, or None."""
-        bare, _, arity = type_name.partition("`")
-        shape = (language, int(arity or 0))
+        """The one *language* type *type_name* names repo-wide, or None; never a generic one."""
         candidates = [
             symbol
-            for sym_id in self._global_symbols.get(bare, ())
+            for sym_id in self._global_symbols.get(type_name, ())
             if (symbol := self._symbols_by_id[sym_id]).kind in _TYPE_KINDS
-            and (symbol.language, symbol.type_parameter_count or 0) == shape
+            and symbol.language == language
+            and not symbol.type_parameter_count
         ]
         return candidates[0].id if len(candidates) == 1 else None
 
@@ -1577,10 +1570,6 @@ class CallResolver(
 
         Ceiling: overloads of a class and its superclass are told apart by argument count only.
         """
-        if language not in self._return_type_chain_languages:
-            # Admitted by its table alone; inferring from repository return
-            # types is not admitted for this language.
-            return None
         resolved_inner = self._chain_inner_link(file_path, call, inner, caller_id, language)
         if resolved_inner is None:
             return None
@@ -1622,8 +1611,6 @@ class CallResolver(
             argument_count=inner.argument_count,
             receiver_call=nested,
             start_byte=matched.start_byte if matched is not None else call.start_byte,
-            # A receiver keeps no qualifier, so ``T::make().m()`` reads it off the link's own site.
-            scope_name=matched.scope_name if matched is not None else None,
         )
         cycles = self._chain_cycle_hits
         self._chain_links_in_flight.add(link)
@@ -1634,19 +1621,6 @@ class CallResolver(
         if self._chain_cycle_hits == cycles:
             self._chain_inner_resolved[(*link, inner.argument_count, caller_id)] = resolved
         return resolved
-
-    def _callee_chain_return_type(
-        self,
-        file_path: str,
-        call: CallSite,
-        inner: CallReceiver,
-        callee_id: str | None,
-        caller_id: str,
-        language: str,
-    ) -> str | None:
-        if callee_id is None:
-            return None
-        return self._callee_return_type(callee_id, inner.argument_count, language)
 
     def _chained_sites_for(
         self, file_path: str
