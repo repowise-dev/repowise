@@ -99,6 +99,6 @@ def test_a_string_literal_receiver_is_a_string(tmp_path: Path) -> None:
     assert (24, STRING_LITERAL_RECEIVER, "slash") in sites
     # Only the extension on String answers; a repo class's same-named method does not.
     assert _edges(tmp_path, "literal") == {
-        ("App.kt::slash", "receiver_extension_same_file"),
-        ("App.kt::Account::valid", "return_type_same_file"),
+        ("App.kt::slash", "type_engine"),
+        ("App.kt::Account::valid", "type_engine"),
     }

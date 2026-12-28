@@ -53,7 +53,7 @@ async def test_persist_incremental_commits_retains_same_second_commit(
     c2_sha = repo.head.commit.hexsha
 
     # Second persist: must store commit 2 even though it shares timestamp with commit 1
-    await persist_incremental_commits(async_session, repo_id, tmp_path)
+    assert await persist_incremental_commits(async_session, repo_id, tmp_path) == [c2_sha]
     await async_session.commit()
 
     rows = (

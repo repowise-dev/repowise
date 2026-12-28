@@ -87,7 +87,7 @@ function ChangeRow({
     <>
       <span
         className={cn(
-          "block truncate text-xs text-[var(--color-text-primary)]",
+          "block text-xs text-[var(--color-text-primary)] [overflow-wrap:anywhere]",
           c.kind === "branch" ? "font-mono" : "font-medium",
           active && "font-semibold",
         )}
@@ -95,9 +95,9 @@ function ChangeRow({
         {changeName(c)}
       </span>
       {c.kind === "branch" && c.title && (
-        <span className="block truncate text-xs text-[var(--color-text-secondary)]">{c.title}</span>
+        <span className="block text-xs text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">{c.title}</span>
       )}
-      <span className="block truncate text-[11px] text-[var(--color-text-tertiary)]">{changeMeta(c)}</span>
+      <span className="block text-[11px] text-[var(--color-text-tertiary)]">{changeMeta(c)}</span>
     </>
   );
   return (
@@ -238,10 +238,10 @@ export function ChangePicker({
         <button
           type="button"
           aria-label={selected ? `Change under review: ${changeName(selected)}. Pick another` : "Pick a change to review"}
-          className="inline-flex h-8 max-sm:h-10 min-w-0 max-w-full items-center gap-2 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-2.5 text-left text-xs hover:border-[var(--color-border-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+          className="inline-flex min-h-8 max-sm:min-h-10 min-w-0 max-w-full items-center gap-2 rounded-lg py-1.5 border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-2.5 text-left text-xs hover:border-[var(--color-border-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
         >
           <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" aria-hidden />
-          <span className={cn("min-w-0 truncate font-medium text-[var(--color-text-primary)]", selected?.kind === "branch" && "font-mono")}>
+          <span className={cn("min-w-0 font-medium text-[var(--color-text-primary)] [overflow-wrap:anywhere]", selected?.kind === "branch" && "font-mono")}>
             {selected ? changeName(selected) : "Pick a change"}
           </span>
           {loading && <Spinner size="xs" />}

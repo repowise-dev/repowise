@@ -63,10 +63,6 @@ export function FileCoverageTab({
   }
 
   const pct = coverage.line_coverage_pct;
-  // `coverageBand().color` is a CSS custom-property reference. `coverageColor()`
-  // returns a Tailwind *class* string, and this file used to put it straight
-  // into `style={{ color }}` / `background:` — which is not a colour, so the
-  // figure and the bar had been painting default ink the whole time.
   const band = coverageBand(pct);
   const coveredCount = coverage.covered_line_count ?? coverage.covered_lines.length;
   const uncovered = Math.max(0, coverage.total_coverable_lines - coveredCount);

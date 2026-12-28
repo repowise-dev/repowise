@@ -186,6 +186,7 @@ def apply_tool_selection(
     *,
     repo_path: str | None,
     override: str | Sequence[str] | None = None,
+    defer: bool = False,
 ) -> set[str]:
     """Trim *mcp*'s registered tools to the resolved surface.
 
@@ -193,6 +194,7 @@ def apply_tool_selection(
     ``repo_path``, and ``override`` (which falls back to the ``mcp.tools`` config
     block when not given on the CLI), then removes every registered tool that is
     not enabled. Returns the enabled set. Safe to call once per server boot.
+    *defer* is ``ensure_surface``'s.
     """
     if override is None:
         override = _read_config_override(repo_path)
@@ -202,7 +204,7 @@ def apply_tool_selection(
     # something later asks for the whole catalog.
     from repowise.server.mcp_server import ensure_surface
 
-    ensure_surface(candidate_tools(override, is_workspace=is_workspace))
+    ensure_surface(candidate_tools(override, is_workspace=is_workspace), defer=defer)
     facts = _availability_facts(repo_path)
     enabled = resolve_enabled_tools(
         mcp_tool_registry.entries(),
@@ -520,7 +522,6 @@ def client_tool_surface(repo_path: str | None, client: str) -> dict[str, Any]:
     override = _read_config_override(repo_path)
     tokens = normalize_override(override)
     named, rest = split_profile(tokens)
-    exact = bool(rest) and named is None and not is_delta(rest)
     names = resolve_enabled_tools(
         mcp_tool_registry.entries(),
         is_workspace=_is_workspace(repo_path),
@@ -528,6 +529,8 @@ def client_tool_surface(repo_path: str | None, client: str) -> dict[str, Any]:
         facts=_availability_facts(repo_path),
         client=client,
     )
+    # A list of unknown names is not in force: the client's default is.
+    exact = named is None and not is_delta(rest) and set(names) <= set(rest)
     return {
         "profile": None if exact else named or default_profile(client),
         "tools": sorted(names),

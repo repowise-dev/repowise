@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -333,6 +334,7 @@ def test_spawn_runs_coverage_add_detached_with_a_fresh_log(tmp_path, monkeypatch
 
     def _popen(argv, **kwargs):
         seen.update(argv=argv, **kwargs)
+        return SimpleNamespace(wait=lambda: 0)
 
     monkeypatch.setattr(subprocess, "Popen", _popen)
     hook.spawn_coverage_add(tmp_path, [tmp_path / "lcov.info"])
@@ -444,6 +446,7 @@ def test_spawn_breaks_away_from_the_job_and_retries_inside_it(monkeypatch, nt) -
         calls.append(kwargs)
         if kwargs.get("creationflags", 0) & spawn._CREATE_BREAKAWAY_FROM_JOB:
             raise PermissionError(5, "Access is denied")
+        return SimpleNamespace(wait=lambda: 0)
 
     monkeypatch.setattr(spawn.os, "name", "nt" if nt else "posix")
     monkeypatch.setattr(subprocess, "Popen", _popen)

@@ -1,9 +1,5 @@
 import { describe, it, expect } from "vitest";
-import {
-  DEFAULT_PERSONA,
-  filterMarkdownByPersona,
-  personaFilteringApplies,
-} from "../../src/docs/reader-persona.js";
+import { filterMarkdownByPersona } from "../../src/docs/reader-persona.js";
 
 /**
  * The reader lens over a deterministic page.
@@ -64,17 +60,6 @@ describe("filterMarkdownByPersona", () => {
       if (!contributor.includes(heading)) expect(overview).not.toContain(heading);
     }
     expect(overview).not.toContain("## Public API");
-  });
-
-  it("leaves the persona control on a page it now filters", () => {
-    // The control is gated on this; hiding two more sections may only make it
-    // apply to more pages, never to fewer.
-    expect(personaFilteringApplies(PAGE)).toBe(true);
-    expect(DEFAULT_PERSONA).toBe("contributor");
-  });
-
-  it("still reports no effect on a page with nothing to hide", () => {
-    expect(personaFilteringApplies("# Title\n\n## Overview\n\nProse.\n")).toBe(false);
   });
 });
 

@@ -6,7 +6,7 @@
  * test, "Look first" when a changed file changes often or has poor health,
  * many files depend on the change, or files that usually move with it were
  * left out; otherwise "Small change" or "Contained", with the size of it. It
- * names no next step: the numbered blocks under it are the next steps.
+ * names no next step: the sections under it are the next steps.
  *
  * The Markdown review for agents says the same verdict from the server
  * (`repowise/server/review_markdown.py`); change the two together.
@@ -34,16 +34,13 @@ export function count(n: number, word: string, plural = `${word}s`): string {
   return `${formatNumber(n)} ${n === 1 ? word : plural}`;
 }
 
-/** A figure above the fold: exact up to a thousand, then "2,000+", never more digits than meaning. */
-export function roughCount(n: number): string {
-  return n < 1000 ? formatNumber(n) : `${formatNumber(Math.floor(n / 1000) * 1000)}+`;
-}
-
 export interface ReviewFacts {
   reach: Reach;
   /** Every path the change touches, analyzed or not. */
   total: number;
   testsTotal: number;
+  /** What one of them is; a "test" unless the selection counts files. */
+  testsUnit?: "test" | "test file";
   /** Distinct files that usually change with these and are left out. */
   missingPartners: number;
   band: "localized" | "moderate" | "broad";
@@ -64,7 +61,7 @@ function lookReason(f: ReviewFacts): string | null {
     return `${head}, and ${count(near, "file")} one import away ${near === 1 ? "does" : "do"} too.`;
   }
   if (f.band === "broad" || f.reach.filesTotal > WIDE_REACH)
-    return `${roughCount(f.reach.filesTotal)} source ${f.reach.filesTotal === 1 ? "file imports" : "files import"} the changed files.`;
+    return `${formatNumber(f.reach.filesTotal)} source ${f.reach.filesTotal === 1 ? "file imports" : "files import"} the changed files.`;
   if (f.missingPartners > 0)
     return `${count(f.missingPartners, "file")} that usually ${f.missingPartners === 1 ? "changes" : "change"} with these ${f.missingPartners === 1 ? "is" : "are"} not in it.`;
   return null;
@@ -84,10 +81,10 @@ export function reviewStatus(f: ReviewFacts): ReviewStatus {
   const tests = f.testsPending
     ? "its tests still being selected"
     : f.runAll
-    ? "the whole test suite to run"
-    : f.testsTotal > 0
-      ? `${count(f.testsTotal, "test")} to run`
-      : "no test found to run";
+      ? "the whole test suite to run"
+      : f.testsTotal > 0
+        ? `${count(f.testsTotal, f.testsUnit ?? "test")} to run`
+        : "no test found to run";
   return {
     tone: "calm",
     word: small ? "Small change" : "Contained",

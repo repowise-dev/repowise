@@ -7,6 +7,7 @@ import yaml
 from repowise.core.repo_config import (
     changed_config_dependencies,
     config_dependency_fingerprints,
+    health_scores_outdated,
 )
 
 
@@ -106,3 +107,33 @@ def test_riskignore_patterns_only_invalidate_git_history(tmp_path: Path) -> None
     assert changed_config_dependencies(baseline, config_dependency_fingerprints(tmp_path)) == {
         "git_history"
     }
+
+
+def test_linguist_marks_only_invalidate_health(tmp_path: Path) -> None:
+    """They decide what is generated or vendored, and no file they name changes with them."""
+    _write_config(tmp_path, commit_limit=1)
+    baseline = config_dependency_fingerprints(tmp_path)
+
+    attributes = tmp_path / ".gitattributes"
+    attributes.write_text("* text=auto\n# api/** linguist-generated\n", encoding="utf-8")
+    assert config_dependency_fingerprints(tmp_path) == baseline
+
+    attributes.write_text("api/** linguist-generated\n", encoding="utf-8")
+    marked = config_dependency_fingerprints(tmp_path)
+    assert changed_config_dependencies(baseline, marked) == {"health"}
+
+    # Only the marks count, not the rest of the file or of their line.
+    attributes.write_text("* text=auto\napi/** -diff linguist-generated\n", encoding="utf-8")
+    assert config_dependency_fingerprints(tmp_path) == marked
+
+
+def test_a_config_that_does_not_parse_leaves_the_scores_as_they_are(tmp_path: Path) -> None:
+    """A workspace asks this of every member, and one broken file must not stop the rest."""
+    state = {"config_dependency_fingerprints": config_dependency_fingerprints(tmp_path)}
+    assert not health_scores_outdated(tmp_path, state)
+    (tmp_path / ".gitattributes").write_text("api/** linguist-generated\n", encoding="utf-8")
+    assert health_scores_outdated(tmp_path, state)
+    assert not health_scores_outdated(tmp_path, {})
+    (tmp_path / ".repowise").mkdir(exist_ok=True)
+    (tmp_path / ".repowise" / "config.yaml").write_text("exclude: [", encoding="utf-8")
+    assert not health_scores_outdated(tmp_path, state)

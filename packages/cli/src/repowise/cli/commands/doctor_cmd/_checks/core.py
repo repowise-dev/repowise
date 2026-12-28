@@ -6,6 +6,7 @@ import os
 from pathlib import Path as _DoctorPath
 
 from repowise.cli.helpers import db_configured, read_state, run_async
+from repowise.core.damaged_index import damaged_index
 from repowise.core.fsutils import directory_bytes
 
 from .._types import DoctorCheck, _check
@@ -205,7 +206,10 @@ def _database_rows(ctx: CheckContext) -> list[DoctorCheck]:
         ctx.page_count = run_async(_count_pages(ctx.repo_path))
         ctx.db_ok = True
     except Exception as e:
-        return [_check("Database", False, str(e), check_id="database")]
+        # The steps sit in the detail too: the table prints no fix.
+        damage = damaged_index(e)
+        detail, fix = (" ".join(damage), damage[1]) if damage else (str(e), None)
+        return [_check("Database", False, detail, check_id="database", fix=fix)]
     return [_check("Database", True, f"{ctx.page_count} pages", check_id="database")]
 
 
@@ -348,12 +352,11 @@ def _index_freshness_row(repo_path: _DoctorPath, state: dict) -> DoctorCheck | N
         return _check(
             name,
             True,
-            f"last_sync_commit {indexed[:8]} is not in this repository's history, so "
-            "'repowise update' has no base to diff from; pass a commit the index "
-            "covers with --since",
+            f"indexed at {indexed[:8]}, which is no longer in this repository's history; "
+            "the next 'repowise update' rebuilds the index",
             check_id=check_id,
             warn=True,
-            fix="repowise update --since <ref>",
+            fix="repowise update",
         )
     return _check(
         name,
@@ -581,6 +584,7 @@ def core_checks(ctx: CheckContext) -> list[DoctorCheck]:
     if ctx.state_ok:
         freshness = _index_freshness_row(ctx.repo_path, ctx.state)
         if freshness is not None:
+            ctx.index_behind = freshness.level == "warn"
             checks.append(freshness)
         checks.append(_store_format_row(ctx.repo_path))
     stuck = _update_lock_row(ctx.repo_path)

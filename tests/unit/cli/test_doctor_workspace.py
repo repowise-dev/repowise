@@ -77,8 +77,26 @@ def test_workspace_checks_repair_syncs_drift(tmp_path: Path) -> None:
     )
     cfg.save(tmp_path)
 
-    _run_workspace_checks(tmp_path, cfg, repair=True)
+    assert _run_workspace_checks(tmp_path, cfg, repair=True) == []
     assert cfg.get_repo("backend").last_commit_at_index == real_sha
+
+
+def test_the_table_after_a_workspace_repair_holds_only_what_moved(tmp_path: Path, capsys) -> None:
+    for alias in ("backend", "steady"):
+        _git_init(tmp_path / alias)
+        _write_state(tmp_path / alias, "deadbeef")
+    cfg = WorkspaceConfig(
+        repos=[
+            RepoEntry(path="backend", alias="backend", last_commit_at_index="OLD"),
+            RepoEntry(path="steady", alias="steady", last_commit_at_index="deadbeef"),
+        ],
+    )
+    cfg.save(tmp_path)
+
+    _run_workspace_checks(tmp_path, cfg, repair=True)
+    after = capsys.readouterr().out.split("After the repair")[1]
+    assert "backend" in after
+    assert "steady" not in after
 
 
 def test_workspace_checks_repair_drops_dead_entries(tmp_path: Path) -> None:
@@ -96,7 +114,7 @@ def test_workspace_checks_repair_drops_dead_entries(tmp_path: Path) -> None:
     )
     cfg.save(tmp_path)
 
-    _run_workspace_checks(tmp_path, cfg, repair=True)
+    assert _run_workspace_checks(tmp_path, cfg, repair=True) == []
     aliases = cfg.repo_aliases()
     assert "backend" in aliases
     assert "ghost" not in aliases

@@ -178,6 +178,13 @@ class TestEnricherContractLoading:
         summary = enricher.get_contract_summary()
         assert summary["total_contracts"] == 2
         assert summary["total_links"] == 1
+        assert enricher.count_links_between_repos() == 1
+        # Two services of one repository are linked too, and that link crosses nothing.
+        enricher._contract_links.append({"provider_repo": "backend", "consumer_repo": "backend"})
+        assert enricher.count_links_between_repos() == 1
+        # A malformed link is skipped, as it is when the file is read.
+        enricher._contract_links.append({"provider_repo": "backend"})
+        assert enricher.count_links_between_repos() == 1
         assert summary["by_type"]["http"] == 2
 
     def test_affected_repos_includes_contracts(

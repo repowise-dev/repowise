@@ -445,6 +445,7 @@
       "staleness_score": 0.0
     }
   ],
+  "how_it_works": null,
   "savings": {
     "available": false
   },
@@ -457,7 +458,8 @@
     },
     "refactoring": null,
     "ownership": {
-      "sole_owned_files": 0
+      "sole_owned_files": 0,
+      "tracked_files": 3
     },
     "security": {
       "total": 3,

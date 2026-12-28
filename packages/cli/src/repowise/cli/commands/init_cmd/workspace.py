@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import sys
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -21,8 +20,9 @@ import structlog
 from rich.markup import escape
 
 from repowise.cli._setup import setup_logging_silence
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.commands._index_outcome import refresh_read_snapshots
-from repowise.cli.cost_gate import spend_phrase
+from repowise.cli.cost_gate import _is_noninteractive_stream, spend_phrase
 from repowise.cli.editor_integrations.defaults import (
     get_default_disabled_project_files,
     get_default_integration_overrides,
@@ -43,6 +43,7 @@ from repowise.cli.helpers import (
     get_repowise_dir,
     load_config,
     load_state,
+    names_a_model,
     resolve_explicit_provider_or_prompt,
     resolve_max_file_pages,
     resolve_provider,
@@ -50,7 +51,10 @@ from repowise.cli.helpers import (
     run_async,
     save_config,
     save_config_partial,
+    save_model_choice,
     save_state,
+    unchosen_provider,
+    unused_key_note,
 )
 from repowise.cli.providers import (
     flush_cost_tracker,
@@ -72,25 +76,33 @@ from repowise.cli.ui import (
 )
 from repowise.cli.ui.glyphs import glyph
 from repowise.cli.ui.mode_names import pages
+from repowise.cli.ui.plan_screen import ALREADY_INDEXED
 from repowise.core.analysis.decisions import mining_state
 from repowise.core.cache_seal import sweep_orphan_temps
 from repowise.core.decision_lanes import record_decision_lanes
-from repowise.core.docs_mode import docs_mode_state_fields
+from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.index_scope import MODEL_COMMAND
 from repowise.core.source_sync import LEDGER_KEY
 from repowise.core.update_lock import init_in_progress, release_update_lock, try_acquire_update_lock
 from repowise.core.workspace.update import stamp_workspace_entry
 
-from ._exit import COST_UNCONFIRMED_BUILT, exit_on_gaps
+from ._exit import COST_UNCONFIRMED_BUILT, COST_UNCONFIRMED_KEPT, exit_on_gaps
 from ._ingest import structural_generation_config
 from ._interactive import (
     offer_distill_rewrite_hook,
     offer_hook_install,
     warn_unresolved_hooks,
 )
+from ._options import keeps_written_docs
+from ._prepare import confirm_written_docs_replaced
 from ._workspace_config import WorkspacePick, build_workspace_config, kept_primary
-from ._workspace_plan import WorkspaceAnswers, WorkspacePlan, run_workspace_plan_screen
+from ._workspace_plan import (
+    WorkspaceAnswers,
+    WorkspacePlan,
+    run_workspace_plan_screen,
+    workspace_indexed,
+)
 from ._workspace_repos import repos_primary_line, select_workspace_repos
 from .generation import (
     CostGateDeclined,
@@ -105,6 +117,7 @@ from .persistence import (
     apply_git_history_coverage_state,
     keep_prior_documentation,
     persist_result,
+    save_kept_documentation_state,
     stamp_fresh_index,
 )
 from .reporting import show_workspace_completion
@@ -131,6 +144,7 @@ def _run_workspace_generation(
     language: str = "en",
     reuse_prior_pages: bool = True,
     cost_tracker: Any | None = None,
+    keeps_docs: bool = False,
 ) -> list[Any]:
     """Run LLM generation for a single repo in the workspace init flow.
 
@@ -185,18 +199,17 @@ def _run_workspace_generation(
     # handler and leave this repo with zero pages, instead of the free template
     # wiki the CostGateDeclined sentinel renders.
     if cost_gate_declined(
-        est, yes=yes, message=f"    Continue with {repo_path.name} at this cost?"
+        est,
+        yes=yes,
+        message=f"    Continue with {repo_path.name} at this cost?",
+        keeps_docs=keeps_docs,
     ):
-        console.print(
-            f"    [{WARN}]Skipped.[/] "
-            "[dim]Documentation will be built from code; "
-            "future `repowise update` runs stay built from code.[/dim]"
-        )
-        # Sentinel: caller treats this exactly like an index-only run so the
-        # persisted docs mode is not "llm" and the post-commit hook doesn't
-        # surprise the user with LLM regen later.
+        console.print(f"    [{WARN}]Skipped.[/]")
+        # Sentinel: the caller keeps the written pages or builds from code, and
+        # persists the docs mode that goes with it.
         raise CostGateDeclined()
 
+    save_model_choice(repo_path, provider.provider_name, provider.model_name)
     return run_repo_generation(
         repo_path=repo_path,
         result=result,
@@ -333,11 +346,16 @@ class _WorkspaceCtx:
     save_key: bool = True
     #: Asked-for work a repo did not get; any entry makes init exit degraded.
     gaps: list[str] = field(default_factory=list)
+    #: Editor files, client config in the home folder and git hooks, for the JSON summary.
+    files_written: list[Path] = field(default_factory=list)
     #: The primary's agent config bytes before any repo's editor files were
     #: written, to name every host to restart, not only Claude Code.
     agent_configs_before: dict[str, Any] | None = None
     #: Explicit spend consent (``--yes``), kept separate from ``--progress json``.
     approve_spend: bool | None = None
+    #: The person asked for documentation built from code; any other run without
+    #: a model leaves the pages a model already wrote.
+    asked_for_code: bool = False
 
 
 @dataclass
@@ -360,6 +378,9 @@ class _RepoIndex:
     result: Any
     callback: Any
     provider: Any
+    #: HEAD before the code was read: the commit this index holds. HEAD can move
+    #: while documentation is generated.
+    indexed_commit: str | None
     #: Billed by decision mining during indexing, reused by generation.
     cost_tracker: Any = None
 
@@ -379,6 +400,9 @@ class _RepoDocs:
     skip_reason: str | None = None
     pages_generated: int = 0
     det_embedder: str | None = None
+    #: The pages a model wrote earlier were left as they are.
+    kept: bool = False
+    pages_kept: int = 0
 
 
 def _ingest_and_generate_repo(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -> _RepoOutcome:
@@ -428,7 +452,7 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
     result = index.result
 
     docs = _generate_repo_docs(repo, ctx, index)
-    docs_outcome = (len(result.generated_pages or []), docs.skip_reason)
+    docs_outcome = (docs.pages_kept or len(result.generated_pages or []), docs.skip_reason)
 
     # A dry run writes nothing for this repo: the index was computed in memory
     # only so the plan and per-repo counts can be shown.
@@ -441,8 +465,8 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
         )
 
     persist_warnings = _persist_repo_index(repo.path, index)
-    head = get_head_commit(repo.path)
-    state = _repo_state(head, repo.path, ctx, index, docs, persist_warnings)
+    prior_state = load_state(repo.path)
+    state = _repo_state(repo.path, ctx, index, docs, persist_warnings)
     # Fully indexed here (concept tree included), so stamp the terminal store
     # format rather than clamping below the reindex gate.
     save_state(repo.path, state, full_index=True)
@@ -453,13 +477,13 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
 
     entry = ctx.ws_config.get_repo(repo.alias)
     if entry is not None:
-        stamp_workspace_entry(entry, repo.path, head)
+        stamp_workspace_entry(entry, repo.path, index.indexed_commit)
 
     # As single-repo init does, before the editor files that quote Fix first:
     # the Fix first queue writes each plan's and finding's judgement here, and
     # without it every surface that counts the queue reads "not judged".
     refresh_read_snapshots(repo.path)
-    write_editor_project_files(
+    ctx.files_written += write_editor_project_files(
         console,
         repo.path,
         options=ctx.editor_options,
@@ -469,7 +493,10 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
     # After the config writes, which the config fingerprint reads. Unstamped,
     # the first update re-renders and re-scores every repo init just built.
     stamp_fresh_index(state, repo.path, result)
-    save_state(repo.path, state, full_index=True)
+    if docs.kept:
+        save_kept_documentation_state(repo.path, state, prior_state)
+    else:
+        save_state(repo.path, state, full_index=True)
 
     from repowise.cli.providers import embed_failure_message
 
@@ -496,6 +523,7 @@ def _index_repo(repo: Any, ctx: _WorkspaceCtx, repo_provider: Any) -> _RepoIndex
 
         # Before the walk, so a commit linked to a bug issue counts as a fix.
         sync_before_index(repo.path)
+    indexed_commit = get_head_commit(repo.path)
     with progress_steps(console) as steps:
         callback = PhaseTimingRecorder(steps)
 
@@ -530,7 +558,11 @@ def _index_repo(repo: Any, ctx: _WorkspaceCtx, repo_provider: Any) -> _RepoIndex
     if cost_tracker is not None:
         flush_cost_tracker(cost_tracker)
     return _RepoIndex(
-        result=result, callback=callback, provider=repo_provider, cost_tracker=cost_tracker
+        result=result,
+        callback=callback,
+        provider=repo_provider,
+        indexed_commit=indexed_commit,
+        cost_tracker=cost_tracker,
     )
 
 
@@ -546,20 +578,32 @@ def _generate_repo_docs(repo: Any, ctx: _WorkspaceCtx, index: _RepoIndex) -> _Re
     elif ctx.run_mode == "fast":
         # Fast mode is a graph-and-git index by design, as in single-repo init;
         # the panel names it Index only rather than calling it skipped.
-        console.print()
+        if not _keep_written_docs(repo, ctx, docs):
+            console.print()
     elif not ctx.index_only and ctx.provider is not None:
         _generate_repo_with_model(repo, ctx, index, docs)
-    else:
+    elif not _keep_written_docs(repo, ctx, docs):
         # Index-only, or provider setup fell back to index-only: a complete
         # template wiki rather than an empty index with no upgrade target.
         _render_repo_from_templates(repo, ctx, index, docs)
     return docs
 
 
+def _keep_written_docs(repo: Any, ctx: _WorkspaceCtx, docs: _RepoDocs) -> bool:
+    """Leave this repo's pages as they are when a model wrote them; False when there are none."""
+    state = load_state(repo.path)
+    if not keeps_written_docs(resolve_docs_mode(state), asked_for_code=ctx.asked_for_code):
+        return False
+    docs.kept, docs.docs_mode = True, "llm"
+    docs.pages_kept = state.get("total_pages") or 0
+    console.print("    [dim]Keeping the documentation a model already wrote.[/dim]\n")
+    return True
+
+
 def _generate_repo_with_model(
     repo: Any, ctx: _WorkspaceCtx, index: _RepoIndex, docs: _RepoDocs
 ) -> None:
-    """Write the repo's wiki with the model; templates when the cost is declined."""
+    """Write the repo's wiki with the model; without one when the cost is declined."""
     result = index.result
     try:
         generated_pages = _run_workspace_generation(
@@ -580,6 +624,9 @@ def _generate_repo_with_model(
             language=ctx.language,
             reuse_prior_pages=not ctx.force,
             cost_tracker=index.cost_tracker,
+            keeps_docs=keeps_written_docs(
+                resolve_docs_mode(load_state(repo.path)), asked_for_code=ctx.asked_for_code
+            ),
         )
         result.generated_pages = generated_pages
         # ``result.vector_store`` is set inside the generation call.
@@ -593,12 +640,14 @@ def _generate_repo_with_model(
             f"    [{OK}]{glyph('ok')}[/] Wrote {pages(docs.pages_generated)} with the model\n"
         )
     except CostGateDeclined:
-        # Declining only meant "not at that price": fall back to the free
-        # template renderer rather than leave the repo with no wiki.
-        from repowise.cli.agent_events import active
-
-        if not sys.stdin.isatty() or active() is not None:
-            ctx.gaps.append(f"{repo.alias}: {COST_UNCONFIRMED_BUILT}")
+        # Declining only meant "not at that price": keep the written pages, or
+        # fall back to the free template renderer rather than leave no wiki.
+        kept = _keep_written_docs(repo, ctx, docs)
+        if _is_noninteractive_stream():
+            gap = COST_UNCONFIRMED_KEPT if kept else COST_UNCONFIRMED_BUILT
+            ctx.gaps.append(f"{repo.alias}: {gap}")
+        if kept:
+            return
         console.print(
             "    [dim]Building this repo's documentation from code instead. Run "
             f"[bold]{MODEL_COMMAND} {escape(str(repo.path))}[/bold] to write it with a model "
@@ -608,6 +657,7 @@ def _generate_repo_with_model(
     except Exception as gen_exc:
         console.print(f"    [{ERR}]{glyph('fail')} Generation failed: {gen_exc}[/]\n")
         docs.skip_reason = f"generation error: {gen_exc}"
+        _keep_written_docs(repo, ctx, docs)
         ctx.gaps.append(f"{repo.alias}: documentation not written ({gen_exc})")
         result.generated_pages = []
 
@@ -663,7 +713,6 @@ def _scope_embedder(ctx: _WorkspaceCtx, docs: _RepoDocs) -> str | None:
 
 
 def _repo_state(
-    head: str | None,
     repo_path: Path,
     ctx: _WorkspaceCtx,
     index: _RepoIndex,
@@ -674,11 +723,11 @@ def _repo_state(
     result = index.result
     pages_count = len(result.generated_pages or [])
     state: dict[str, Any] = {
-        "last_sync_commit": head,
+        "last_sync_commit": index.indexed_commit,
         "total_pages": pages_count,
         **docs_mode_state_fields(docs.docs_mode),
     }
-    if docs.docs_mode == "llm" and ctx.provider is not None:
+    if docs.docs_mode == "llm" and not docs.kept and ctx.provider is not None:
         state["provider"] = ctx.provider.provider_name
         state["model"] = ctx.provider.model_name
     # Read after generation and persistence: both write into the same table.
@@ -687,10 +736,12 @@ def _repo_state(
         state["phase_timings"] = repo_phase_timings
     apply_git_history_coverage_state(state, result)
     # Same ledger write the single-repo paths make (#6031).
-    mining_state.record_extraction_report(state, getattr(result, "decision_report", None), head)
+    mining_state.record_extraction_report(
+        state, getattr(result, "decision_report", None), index.indexed_commit
+    )
     _stamp_repo_scope(state, repo_path, ctx, index, docs)
     prior = load_state(repo_path)
-    keep_prior_documentation(state, prior, ctx.run_mode)
+    keep_prior_documentation(state, prior, ctx.run_mode, kept=docs.kept)
     # Where each source's sync stopped, the one before the walk included.
     if LEDGER_KEY in prior:
         state[LEDGER_KEY] = prior[LEDGER_KEY]
@@ -785,7 +836,7 @@ def _file_page_fields(result: Any, configured_cap: int | None) -> dict[str, Any]
 def _save_repo_config(repo_path: Path, ctx: _WorkspaceCtx, docs: _RepoDocs) -> None:
     """Persist the per-repo config the run's docs mode calls for."""
     provider = ctx.provider
-    if docs.docs_mode == "llm" and provider is not None:
+    if docs.docs_mode == "llm" and not docs.kept and provider is not None:
         from repowise.cli.providers.embedders import resolve_embedding_model
 
         save_config(
@@ -834,9 +885,11 @@ def _run_cross_repo_analysis(ws_config: Any, root: Any, selected: list[Any], err
     if len(indexed_aliases) >= 2:
         console.print("  Running cross-repo analysis...")
         try:
+            from repowise.cli.commands.workspace_cmd._shared import print_pattern_changes
             from repowise.core.workspace.update import run_cross_repo_hooks
 
             run_async(run_cross_repo_hooks(ws_config, root, indexed_aliases))
+            print_pattern_changes(root)
             console.print(f"  [{OK}]{glyph('ok')}[/] Cross-repo analysis complete")
         except Exception as exc:
             console.print(f"  [{WARN}]{glyph('warn')} Cross-repo analysis failed: {exc}[/]")
@@ -853,6 +906,14 @@ class _WorkspaceTotals:
     #: panel so the user never has to guess why a repo has no pages.
     docs_outcomes: dict[str, tuple[int, str | None]] = field(default_factory=dict)
     embed_failures: dict[str, int] = field(default_factory=dict)
+
+
+def _confirm_wiki_overwrites(selected: list[Any]) -> bool:
+    """Ask once for every repo whose pages a model wrote; False when they stay."""
+    written = [repo.alias for repo in selected if resolve_docs_mode(load_state(repo.path)) == "llm"]
+    return not written or confirm_written_docs_replaced(
+        f"Documentation written by a model is already in: {', '.join(written)}."
+    )
 
 
 def _workspace_init(
@@ -890,6 +951,7 @@ def _workspace_init(
     wiki_style: str = DEFAULT_STYLE,
     language: str | None = None,
     run_mode: str = "standard",
+    asked_for_model: bool = False,
 ) -> None:
     """Multi-repo workspace initialization.
 
@@ -923,24 +985,28 @@ def _workspace_init(
         embedder_name=embedder_name,
     )
     editor_options = _workspace_editor_options(no_claude_md, agents_md, codex_setup)
+    interactive = stdin_is_console() and provider_name is None and not index_only and not yes
     picked = _settle_repos(
         scan,
         answers,
         repo_names=repo_names,
-        interactive=sys.stdin.isatty() and provider_name is None and not index_only and not yes,
-        select_all=init_all or yes or not sys.stdin.isatty(),
+        interactive=interactive,
+        select_all=init_all or yes or not stdin_is_console(),
         editor_options=editor_options,
         editor_setup=editor_setup,
         save_key=save_key,
         hook=hook,
+        say_indexed=not (force or resume),
     )
     if picked is None:
         return
     named_pick, plan = picked
     # The primary the config will end up with, so provider, embedder and editor
     # setup read the same repo the workspace names.
-    pick = kept_primary(named_pick, ask=sys.stdin.isatty() and not yes)
+    pick = kept_primary(named_pick, ask=stdin_is_console() and not yes)
     selected, primary_alias = pick.selected, pick.primary_alias
+    if not interactive and not (force or resume) and workspace_indexed(root, selected):
+        console.print(f"  {ALREADY_INDEXED}", highlight=False)
     if plan is not None:
         answers = plan.answers
         hook = plan.sync if plan.sync is not None else hook
@@ -955,25 +1021,38 @@ def _workspace_init(
     embedder_was_requested = bool(answers.embedder_name) or bool(
         os.environ.get("REPOWISE_EMBEDDER", "").strip()
     )
-    provider, resolved_reasoning = _resolve_workspace_provider(
-        answers, primary_repo, yes=yes, save_key=save_key
+    # Read before a missing model also ends up as index-only below.
+    asked_for_code = answers.index_only and run_mode != "fast"
+    approve_spend = yes if approve_spend is None else approve_spend
+    unasked = dry_run or force or approve_spend
+    if asked_for_code and not unasked and not _confirm_wiki_overwrites(selected):
+        return
+    models = _resolve_workspace_models(
+        answers,
+        selected,
+        primary_repo,
+        asked_for_model=asked_for_model,
+        yes=yes,
+        save_key=save_key,
     )
+    # Every member gets its own below; a kept primary need not be among them.
+    first_model = next(iter(models.values()))
     from repowise.core.workspace.config import WORKSPACE_CONFIG_FILENAME
 
     first_index = not (root / WORKSPACE_CONFIG_FILENAME).exists()
-    ws_config = _workspace_config(pick, ask=sys.stdin.isatty() and not yes, dry_run=dry_run)
+    ws_config = _workspace_config(pick, ask=stdin_is_console() and not yes, dry_run=dry_run)
     if repo_names:
         console.print(repos_primary_line(ws_config.default_repo, named_pick))
 
     from repowise.core.ingestion.git_indexer._constants import clamp_commit_limit
 
     ctx = _WorkspaceCtx(
-        provider=provider,
+        provider=first_model.provider,
         ws_config=ws_config,
         editor_options=editor_options,
         editor_setup=editor_setup,
         save_key=save_key,
-        index_only=answers.index_only,
+        index_only=first_model.index_only,
         dry_run=dry_run,
         force=force,
         follow_renames=answers.follow_renames,
@@ -984,13 +1063,14 @@ def _workspace_init(
         concurrency=answers.concurrency,
         test_run=answers.test_run,
         yes=yes,
-        approve_spend=yes if approve_spend is None else approve_spend,
+        approve_spend=approve_spend,
+        asked_for_code=asked_for_code,
         resume=resume,
         onboarding=answers.onboarding,
         wiki_style=answers.wiki_style,
         language=answers.language or "en",
-        resolved_reasoning=resolved_reasoning,
-        embedder_name_resolved=answers.embedder_name_resolved,
+        resolved_reasoning=first_model.resolved_reasoning,
+        embedder_name_resolved=first_model.embedder_name_resolved,
         embedder_was_requested=embedder_was_requested,
         resolved_commit_limit=clamp_commit_limit(answers.commit_limit),
         run_mode=run_mode,
@@ -1000,7 +1080,8 @@ def _workspace_init(
         # A failed snapshot only costs the restart list its non-Claude hosts.
         with contextlib.suppress(Exception):
             ctx.agent_configs_before = snapshot_agent_configs(primary_repo.path)
-    totals = _index_workspace_repos(selected, ctx)
+    member_ctxs = {alias: replace(ctx, **vars(model)) for alias, model in models.items()}
+    totals = _index_workspace_repos(selected, member_ctxs)
 
     # A dry run writes nothing for any repo, so nothing at the workspace level.
     repointed = False
@@ -1013,19 +1094,13 @@ def _workspace_init(
             editor_setup=editor_setup,
             yes=yes,
             global_consent=plan.global_consent if plan is not None else None,
+            files_written=ctx.files_written,
+        )
+        ctx.files_written += _offer_sync_hooks(
+            selected, totals.errors, hook=hook, yes=yes, editor_setup=editor_setup
         )
 
-    if not dry_run:
-        _offer_workspace_hooks(
-            selected,
-            totals.errors,
-            hook=hook,
-            distill_hook=distill_hook,
-            yes=yes,
-            editor_setup=editor_setup,
-        )
-
-    # Last, so Connected reads what the hook offers left behind.
+    # After registration and the sync hooks, so Connected reads what they left behind.
     setup = _workspace_setup(primary_repo.path, ctx, repointed=repointed)
     completion = show_workspace_completion(
         selected=selected,
@@ -1034,8 +1109,7 @@ def _workspace_init(
         total_symbols=totals.total_symbols,
         primary_alias=primary_alias,
         elapsed=time.monotonic() - start,
-        index_only=answers.index_only,
-        provider=provider,
+        provider=next((m.provider for m in models.values() if m.provider is not None), None),
         docs_outcomes=totals.docs_outcomes,
         dry_run=dry_run,
         setup=setup,
@@ -1046,14 +1120,26 @@ def _workspace_init(
 
     if not dry_run:
         warn_truncated_embed_pages()
+        # After the panel, so the question never stands between a finished run and its result.
+        # Every selected repo, even a failed one: each already has `.repowise/`, and
+        # the hook treats a `.repowise/` with no recorded verdict as enabled.
+        repo_paths = [r.path for r in selected]
+        ctx.files_written += offer_distill_rewrite_hook(
+            console, repo_paths, distill_hook, yes=yes, no_editor_setup=not editor_setup
+        )
+        warn_unresolved_hooks(console, repo_paths, no_editor_setup=not editor_setup)
     gaps = _workspace_gaps(ctx, totals)
     from repowise.cli.agent_events import active
 
     events = active()
     if events is not None:
-        from ._agent_summary import workspace_summary
+        from ._agent_summary import _relative, workspace_summary
 
-        events.summary(workspace_summary(setup, completion.steps, completion.first_prompt, gaps))
+        # Registering drops a member's .mcp.json again once the user-level entry serves it.
+        files = _relative(root, [path for path in ctx.files_written if path.exists()])
+        events.summary(
+            workspace_summary(setup, completion.steps, completion.first_prompt, gaps, files)
+        )
     exit_on_gaps(gaps)
 
 
@@ -1065,7 +1151,7 @@ def _workspace_setup(primary_path: Path, ctx: _WorkspaceCtx, *, repointed: bool)
 
     return detect_editor_setup_outcome(
         primary_path,
-        interactive=sys.stdin.isatty() and not ctx.yes,
+        interactive=stdin_is_console() and not ctx.yes,
         first_index=ctx.first_index,
         no_editor_setup=not ctx.editor_setup,
         configs_before=ctx.agent_configs_before,
@@ -1134,6 +1220,7 @@ def _settle_repos(
     editor_setup: bool,
     save_key: bool,
     hook: bool | None,
+    say_indexed: bool,
 ) -> tuple[WorkspacePick, WorkspacePlan | None] | None:
     """The picked repos and primary, and the plan screen's answers; None to stop.
 
@@ -1156,6 +1243,7 @@ def _settle_repos(
             editor_setup=editor_setup,
             save_key=save_key,
             hook=hook,
+            say_indexed=say_indexed,
         )
         if plan is not None:
             primary_repo = next(r for r in plan.selected if r.alias == plan.primary_alias)
@@ -1183,12 +1271,14 @@ def _save_workspace(
     editor_setup: bool,
     yes: bool,
     global_consent: bool | None = None,
+    files_written: list[Path],
 ) -> bool:
     """Save the indexed timestamps, run cross-repo analysis, register the primary.
 
     *global_consent* is the plan screen's answer for the global MCP entry;
     ``None`` when the screen did not ask. True when registering wrote a new or
-    moved global entry, which Claude Code loads only on a restart.
+    moved global entry, which Claude Code loads only on a restart. The config
+    files that registering writes are added to *files_written*.
     """
     ws_config.save(root)
     _run_cross_repo_analysis(ws_config, root, selected, errors)
@@ -1217,7 +1307,7 @@ def _save_workspace(
         from ._finish import _mcp_entry_moves
 
         repointed = _mcp_entry_moves(primary_path)
-        register_editor_clients(console, primary_path)
+        files_written += register_editor_clients(console, primary_path)
         # The repos' .mcp.json files were written before the user-scope entry
         # existed; drop each one that entry now serves, as single-repo init does.
         from repowise.cli.agent_targets.targets.claude_code import sync_project_mcp_config
@@ -1229,49 +1319,88 @@ def _save_workspace(
     return repointed
 
 
-def _resolve_workspace_provider(
+@dataclass
+class _RepoModel:
+    """What one repo writes its documentation with, by ``_WorkspaceCtx`` field name."""
+
+    provider: Any
+    index_only: bool
+    resolved_reasoning: str
+    embedder_name_resolved: str
+
+
+def _resolve_workspace_models(
     answers: WorkspaceAnswers,
+    selected: list[Any],
     primary_repo: Any,
     *,
+    asked_for_model: bool,
     yes: bool,
     save_key: bool,
-) -> tuple[Any, str]:
-    """Resolve the provider once for every repo; index-only when setup fails."""
-    primary_cfg = load_config(primary_repo.path)
-    resolved_reasoning = resolve_reasoning(answers.reasoning, primary_cfg)
-    provider = None
-    if not answers.index_only:
-        try:
-            provider = resolve_explicit_provider_or_prompt(
-                answers.provider_name,
-                answers.model,
-                primary_repo.path,
-                interactive=sys.stdin.isatty() and not yes and not answers.index_only,
-                save_key=save_key,
-            )
-            # Re-resolve: interactive provider selection may just have set the
-            # provider's API key in os.environ.
-            answers.embedder_name_resolved = resolve_embedder(
-                answers.embedder_name,
-                repo_path=primary_repo.path,
-                provider=provider.provider_name,
-            )
-            console.print(
-                f"  Provider: [{VALUE}]{provider.provider_name}[/] / "
-                f"Model: [{VALUE}]{provider.model_name}[/]"
-            )
-            console.print(f"  Embedder: [{VALUE}]{answers.embedder_name_resolved}[/]\n")
-            if resolved_reasoning != "auto":
-                console.print(f"  Reasoning: [{VALUE}]{resolved_reasoning}[/]\n")
-        except Exception as exc:
-            if answers.provider_name is not None:
-                raise
-            console.print(
-                f"  [{WARN}]Provider setup failed ({exc}); building documentation from code.[/]"
-            )
-            answers.index_only = True
-            provider = None
-    return provider, resolved_reasoning
+) -> dict[str, _RepoModel]:
+    """The model of every repo by alias: the run's when it names one, else each repo's own."""
+    if answers.index_only or names_a_model(answers.provider_name, answers.model):
+        model, lines = _resolve_repo_model(answers, primary_repo, yes=yes, save_key=save_key)
+        models, said = {repo.alias: model for repo in selected}, {lines: []}
+    else:
+        models, said = {}, {}
+        for repo in selected:
+            unused = None if asked_for_model else unchosen_provider(repo.path)
+            if unused is not None:
+                own = replace(answers, index_only=True)
+                model, _ = _resolve_repo_model(own, repo, yes=yes, save_key=save_key)
+                command = f'{MODEL_COMMAND} "{repo.path}"'
+                lines = f"  {escape(unused_key_note(unused, repo.path, command))}"
+            else:
+                model, lines = _resolve_repo_model(answers, repo, yes=yes, save_key=save_key)
+            models[repo.alias] = model
+            said.setdefault(lines, []).append(repo.alias)
+    for lines, aliases in said.items():
+        if len(said) > 1:
+            console.print(f"  [bold]{escape(', '.join(aliases))}[/bold]")
+        if lines:
+            console.print(lines, soft_wrap=True)
+    return models
+
+
+def _resolve_repo_model(
+    answers: WorkspaceAnswers, repo: Any, *, yes: bool, save_key: bool
+) -> tuple[_RepoModel, str]:
+    """Resolve one repo's model and what to print about it; no model when setup fails."""
+    model = _RepoModel(
+        provider=None,
+        index_only=answers.index_only,
+        resolved_reasoning=resolve_reasoning(answers.reasoning, load_config(repo.path)),
+        embedder_name_resolved=answers.embedder_name_resolved,
+    )
+    if answers.index_only:
+        return model, ""
+    try:
+        provider = resolve_explicit_provider_or_prompt(
+            answers.provider_name,
+            answers.model,
+            repo.path,
+            interactive=stdin_is_console() and not yes,
+            save_key=save_key,
+        )
+        # Re-resolve: interactive provider selection may just have set the
+        # provider's API key in os.environ.
+        model.embedder_name_resolved = resolve_embedder(
+            answers.embedder_name, repo_path=repo.path, provider=provider.provider_name
+        )
+    except Exception as exc:
+        if answers.provider_name is not None:
+            raise
+        model.index_only = True
+        return model, f"  [{WARN}]Provider setup failed ({exc}); going on without a model.[/]"
+    model.provider = provider
+    lines = (
+        f"  Provider: [{VALUE}]{provider.provider_name}[/] / Model: [{VALUE}]{provider.model_name}[/]"
+        f"\n  Embedder: [{VALUE}]{model.embedder_name_resolved}[/]\n"
+    )
+    if model.resolved_reasoning != "auto":
+        lines += f"\n  Reasoning: [{VALUE}]{model.resolved_reasoning}[/]\n"
+    return model, lines
 
 
 def _workspace_config(pick: WorkspacePick, *, ask: bool, dry_run: bool) -> Any:
@@ -1320,11 +1449,11 @@ def _workspace_editor_options(
     )
 
 
-def _index_workspace_repos(selected: list[Any], ctx: _WorkspaceCtx) -> _WorkspaceTotals:
+def _index_workspace_repos(selected: list[Any], ctxs: dict[str, _WorkspaceCtx]) -> _WorkspaceTotals:
     """Index (always generate_docs=False; generation is separate) each selected repo."""
     totals = _WorkspaceTotals()
     for i, repo in enumerate(selected, 1):
-        outcome = _ingest_and_generate_repo(repo, i, len(selected), ctx)
+        outcome = _ingest_and_generate_repo(repo, i, len(selected), ctxs[repo.alias])
         if outcome.error:
             totals.errors.append((repo.alias, outcome.error))
             continue
@@ -1336,36 +1465,25 @@ def _index_workspace_repos(selected: list[Any], ctx: _WorkspaceCtx) -> _Workspac
     return totals
 
 
-def _offer_workspace_hooks(
+def _offer_sync_hooks(
     selected: list[Any],
     errors: list[tuple[str, str]],
     *,
     hook: bool | None,
-    distill_hook: bool | None,
     yes: bool,
     editor_setup: bool,
-) -> None:
-    """Post-commit hooks for the indexed repos, then the distill rewrite hook."""
-    indexed_repos = [repo for repo in selected if repo.alias not in [e[0] for e in errors]]
-    if indexed_repos:
-        offer_hook_install(
-            console,
-            [r.path for r in indexed_repos],
-            aliases=[r.alias for r in indexed_repos],
-            flag=hook,
-            yes=yes,
-            no_editor_setup=not editor_setup,
-        )
-    # Every selected repo, even a failed one: each already has `.repowise/`, and
-    # the hook treats a `.repowise/` with no recorded verdict as enabled.
-    offer_distill_rewrite_hook(
+) -> list[Path]:
+    """The git sync hooks for the repos that indexed; the files written."""
+    failed = {alias for alias, _ in errors}
+    indexed = [repo for repo in selected if repo.alias not in failed]
+    return offer_hook_install(
         console,
-        [r.path for r in selected],
-        distill_hook,
+        [r.path for r in indexed],
+        aliases=[r.alias for r in indexed],
+        flag=hook,
         yes=yes,
         no_editor_setup=not editor_setup,
     )
-    warn_unresolved_hooks(console, [r.path for r in selected], no_editor_setup=not editor_setup)
 
 
 def _workspace_gaps(ctx: _WorkspaceCtx, totals: _WorkspaceTotals) -> list[str]:

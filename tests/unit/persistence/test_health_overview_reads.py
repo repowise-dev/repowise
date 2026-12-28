@@ -189,7 +189,7 @@ async def test_snapshot_headline_window_is_bounded_but_the_count_is_not(
     assert headline.hotspot_health == 14.0
     # Each point names the scoring that wrote it, so a trend can tell a
     # scoring change from a code change.
-    from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
+    from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
 
     assert headline.recent[-1].analyzer_version == HEALTH_ANALYZER_VERSION
 

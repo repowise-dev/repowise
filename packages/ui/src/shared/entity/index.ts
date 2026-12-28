@@ -1,6 +1,7 @@
 export { EntityLink } from "./entity-link";
 export {
   EntityHeader,
+  PathIdentity,
   type EntityHeaderProps,
   type EntityEyebrow,
 } from "./entity-header";

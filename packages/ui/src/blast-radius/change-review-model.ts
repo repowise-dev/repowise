@@ -9,7 +9,6 @@
 
 import type { ChangeReview, ChangeRiskBlock, ChangeTestsBlock } from "@repowise-dev/types/blast-radius";
 import { describeDriver } from "../commits/risk-driver-breakdown";
-import { formatNumber } from "../lib/format";
 import { count } from "./review-status";
 
 export interface RiskLede {
@@ -43,79 +42,11 @@ export function riskLede(risk: ChangeRiskBlock): RiskLede {
   };
 }
 
-/** How the tests step reads: run a list, run everything, or nothing needs to run. */
-export type TestsPlan =
-  | {
-      kind: "list";
-      tests: string[];
-      /** Every test to run, the ones counted apart included. */
-      total: number;
-      commands: string[];
-      measured: boolean;
-      /** Tests that still run but are counted apart (kept by a conftest, or reaching the change only through imports). */
-      apart: number;
-      summary: string;
-    }
-  | {
-      kind: "run_all";
-      reasons: string[];
-      /** Every reason the selection gave, more than `reasons` when the server cut the list. */
-      reasonsTotal: number;
-      startWith: string[];
-      /** How many to run first, past the ones listed; 0 when the selection named none. */
-      startTotal: number;
-      /** What one of them is: a "test file" or a "test". */
-      unit: string;
-    }
-  | { kind: "none"; summary: string };
-
-/**
- * A run-all reason cut to what happened, for one scannable line: the text
- * before its first colon ("docs/CHANGELOG.md changed"), the why after it left
- * for the fold. A reason with no colon is kept whole.
- */
-export function reasonHead(reason: string): string {
-  const cut = reason.indexOf(": ");
-  return (cut > 0 ? reason.slice(0, cut) : reason).replace(/\.$/, "");
-}
-
-/** Statuses where a selection was made; any other status is a selection that did not run. */
-const SELECTED = new Set(["selected", "degraded", "run_all"]);
-
-export function testsPlan(review: ChangeReview): TestsPlan {
-  const t = review.tests;
-  if (t.run_all || !SELECTED.has(t.status)) {
-    const reasons = t.reasons.filter(Boolean);
-    return {
-      kind: "run_all",
-      reasons,
-      reasonsTotal: Math.max(t.reasons_total ?? 0, reasons.length),
-      startWith: t.tests_to_run,
-      startTotal: Math.max(t.total, t.tests_to_run.length),
-      unit: t.tests_to_run_kind === "test_file" ? "test file" : "test",
-    };
-  }
-  // Counted apart from `total` by the selection, but they still run.
-  const apart = (t.broadcast_total ?? 0) + (t.import_closure_total ?? 0);
-  if (t.tests_to_run.length === 0 && apart === 0) return { kind: "none", summary: t.summary };
-  return {
-    kind: "list",
-    tests: t.tests_to_run,
-    total: t.total + apart,
-    commands: review.test_commands ?? [],
-    measured: t.basis === "measured",
-    apart,
-    summary: t.summary,
-  };
-}
-
-/** One area the review could not check fully, and why. */
+/** One area the review could not check fully, and why, in words. */
 export interface Lane {
   key: string;
   name: string;
-  /** "not measured", "partly measured", "not checked yet"... always words, never only a colour. */
-  state: string;
-  reason: string | null;
+  why: string;
 }
 
 /** Where the health check stands for the change on screen. */
@@ -133,43 +64,40 @@ export interface LaneFacts {
 }
 
 function testsLane(t: ChangeTestsBlock): Lane | null {
+  const lane = (why: string): Lane => ({ key: "tests", name: "Test selection", why });
   if (t.status === "selected") return null;
-  if (t.status === "degraded") return { key: "tests", name: "Test selection", state: "partly measured", reason: t.summary };
-  if (t.status === "run_all")
-    return { key: "tests", name: "Test selection", state: "could not narrow it", reason: reasonHead(t.reasons[0] ?? t.summary) };
-  return { key: "tests", name: "Test selection", state: "not measured", reason: t.summary };
+  if (t.status === "degraded") return lane("partly, the index is behind");
+  if (t.status === "run_all") return lane("could not narrow the list");
+  return lane("it did not run");
 }
 
 function riskLanes(risk: ChangeRiskBlock): Lane[] {
   const out: Lane[] = [];
   if (risk.risk_percentile == null)
-    out.push({
-      key: "rank",
-      name: "Change size",
-      state: "not ranked",
-      reason: `${count(risk.baseline_sample_size, "scored commit")} in this repo, too few to rank against`,
-    });
+    out.push({ key: "rank", name: "Change size", why: `not ranked, only ${count(risk.baseline_sample_size, "scored commit")} to rank against` });
   if (!risk.fix_history.available)
-    out.push({ key: "fixes", name: "Earlier bug fixes in these files", state: "not measured", reason: "the index holds no fix history" });
+    out.push({ key: "fixes", name: "Earlier bug fixes in these files", why: "the index holds no fix history" });
   return out;
 }
 
-const HEALTH_LANE: Partial<Record<HealthLane, Lane>> = {
-  unsupported: {
-    key: "health",
-    name: "Code health",
-    state: "not checked",
-    reason: "the health check reads both sides of the change from a checkout, and this server has none",
-  },
-  unknown: {
-    key: "health",
-    name: "Code health",
-    state: "not checked",
-    reason: "the list of changes did not load, and it says whether this server can run the check",
-  },
-  not_run: { key: "health", name: "Code health", state: "not checked yet", reason: null },
-  error: { key: "health", name: "Code health", state: "not measured", reason: "the health check failed; its error is under Health check" },
+const HEALTH_LANE: Partial<Record<HealthLane, string>> = {
+  unsupported: "this server has no checkout to read both sides of the change from",
+  unknown: "the list of changes did not load, and it says whether this server can run it",
+  not_run: "not run on this change yet",
+  error: "the health check failed, its error is under Health check",
 };
+
+const REVIEW = { key: "review", name: "Change size and test selection" };
+
+function reviewLanes(f: LaneFacts): Lane[] {
+  // Listed once it answers, if any of it went unmeasured.
+  if (f.reviewPending) return [];
+  if (f.review === undefined) return [{ ...REVIEW, why: "a picked set of files has no diff to score" }];
+  if (f.review === null)
+    return [{ ...REVIEW, why: f.reviewUnavailable?.replace(/\.$/, "") || "the server did not score this change" }];
+  const tests = testsLane(f.review.tests);
+  return [...riskLanes(f.review.risk), ...(tests ? [tests] : [])];
+}
 
 /**
  * The areas that were not measured, or only in part, in a fixed order. A
@@ -177,45 +105,10 @@ const HEALTH_LANE: Partial<Record<HealthLane, Lane>> = {
  * did not measure is the one thing a reader cannot infer from the rest.
  */
 export function notMeasured(f: LaneFacts): Lane[] {
-  const out: Lane[] = [];
-  if (f.reviewPending) {
-    // Listed once it answers, if any of it went unmeasured.
-  } else if (f.review === undefined)
-    out.push({
-      key: "review",
-      name: "Change size and test selection",
-      state: "not measured",
-      reason: "a hand-picked file set has no diff to score; pick a change for them",
-    });
-  else if (f.review === null)
-    out.push({
-      key: "review",
-      name: "Change size and test selection",
-      state: "not measured",
-      reason: f.reviewUnavailable?.replace(/\.$/, "") || "the server did not score this change",
-    });
-  else {
-    out.push(...riskLanes(f.review.risk));
-    const tests = testsLane(f.review.tests);
-    if (tests) out.push(tests);
-  }
+  const out = reviewLanes(f);
   if (f.notIndexed > 0)
-    out.push({
-      key: "index",
-      name: "Reach, health and owners",
-      state: "partly measured",
-      reason: `${count(f.notIndexed, "changed file")} ${f.notIndexed === 1 ? "is" : "are"} new since the last index run`,
-    });
+    out.push({ key: "index", name: "Reach, health and owners", why: `${count(f.notIndexed, "changed file")} newer than the index` });
   const health = HEALTH_LANE[f.health];
-  if (health) out.push(health);
+  if (health) out.push({ key: "health", name: "Code health", why: health });
   return out;
-}
-
-/** The tests figure above the fold, from the review when there is one. */
-export function testsFigure(review: ChangeReview | null | undefined, blastTotal: number): { figure: string; runAll: boolean; total: number } {
-  if (!review) return { figure: formatNumber(blastTotal), runAll: false, total: blastTotal };
-  const plan = testsPlan(review);
-  if (plan.kind === "run_all") return { figure: "All", runAll: true, total: 0 };
-  const total = plan.kind === "list" ? plan.total : 0;
-  return { figure: formatNumber(total), runAll: false, total };
 }

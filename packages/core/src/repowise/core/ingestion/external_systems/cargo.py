@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from repowise.core.config_text import load_toml
+
 try:
     import tomllib  # type: ignore[import-not-found]
 except ModuleNotFoundError:  # pragma: no cover — Python <3.11
@@ -108,9 +110,9 @@ def _parse(manifest_path: Path, repo_root: Path, cache: _Manifests) -> list[Exte
 
 def _read(directory: Path, cache: _Manifests) -> dict | None:
     if directory not in cache:
+        path = directory / "Cargo.toml"
         try:
-            text = (directory / "Cargo.toml").read_text(encoding="utf-8")
-            cache[directory] = tomllib.loads(text)
+            cache[directory] = load_toml(path.read_text(encoding="utf-8"), path)
         except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
             cache[directory] = None
     return cache[directory]

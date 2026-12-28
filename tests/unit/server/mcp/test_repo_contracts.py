@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from repowise.server.mcp_server import _repo_contracts as rc
+from tests.unit.workspace._repo_index import store_units
 
 ROUTES = """from fastapi import APIRouter
 
@@ -73,6 +74,7 @@ def repo(tmp_path: Path) -> Path:
     _git(root, "init", "-q")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "init")
+    asyncio.run(store_units(root))
     result = asyncio.run(run_repo_contract_extraction(root))
     assert result.links == 2
     return root
@@ -96,7 +98,7 @@ def test_route_file_says_where_in_the_repo_it_is_called_from(repo: Path) -> None
 
 
 def _bind_symbols(repo: Path) -> None:
-    """Symbol ids an indexed repo binds; this fixture repo has no index."""
+    """Symbol ids an indexed repo binds; this fixture's index holds none."""
     store_path = repo / ".repowise" / "contracts.json"
     data = json.loads(store_path.read_text(encoding="utf-8"))
     for link in data["contract_links"]:
@@ -116,6 +118,24 @@ def test_handler_and_client_function_targets_count_only_their_own_route(repo: Pa
     assert cards[caller]["in_repo_contracts"] == (
         f"calls 1 route served in this repo: {ROUTES_FILE} (GET /api/items/{{param}} L6)"
     )
+
+
+def test_a_function_that_registers_routes_says_so(repo: Path) -> None:
+    """Two functions of the file register the same two routes, and neither handles them."""
+    store_path = repo / ".repowise" / "contracts.json"
+    data = json.loads(store_path.read_text(encoding="utf-8"))
+    targets = [f"{ROUTES_FILE}::{name}" for name in ("setup", "setup_v2")]
+    providers = [c for c in data["contracts"] if c["role"] == "provider"]
+    data["contracts"] = [c for c in data["contracts"] if c["role"] != "provider"] + [
+        {**c, "meta": {**c["meta"], "registered_in": target}}
+        for c in providers
+        for target in targets
+    ]
+    store_path.write_text(json.dumps(data), encoding="utf-8")
+    cards = _card(repo, *targets, ROUTES_FILE)
+    line = f"2 routes called from 2 places in this repo: {CLIENT_FILE}:2,7"
+    assert [cards[t]["in_repo_contracts"] for t in targets] == [f"registers {line}"] * 2
+    assert cards[ROUTES_FILE]["in_repo_contracts"] == line
 
 
 def test_client_file_names_the_routes_it_calls_and_their_handlers(repo: Path) -> None:
@@ -385,3 +405,36 @@ def test_two_broken_routes_count_the_named_route_and_the_rest_apart() -> None:
         "stops serving 2 routes that 3 places in this repo call: GET /a (s.py) from c.ts:1; "
         '1 more route (include=["findings"] lists them)'
     )
+
+
+def test_a_store_left_behind_is_not_read_once_the_setting_is_off(repo: Path) -> None:
+    from repowise.server.mcp_server.tool_change_risk.cache import _contracts_stamp
+
+    assert "in_repo_contracts" in _card(repo, ROUTES_FILE)[ROUTES_FILE]
+    on = _contracts_stamp(str(repo))
+    _write(repo, ".repowise/config.yaml", "contracts:\n  in_repo: false\n")
+
+    assert _card(repo, ROUTES_FILE)[ROUTES_FILE] == {"target": ROUTES_FILE}
+    assert rc.route_breaks(repo, None) is None
+    # A cached change-risk answer that named a caller is not served again.
+    assert _contracts_stamp(str(repo)) != on
+
+
+def test_a_repo_that_joined_a_workspace_stops_reading_its_old_store(repo: Path) -> None:
+    _write(
+        repo.parent,
+        ".repowise-workspace.yaml",
+        "version: 1\nrepos:\n  - {path: shop, alias: shop}\n",
+    )
+    assert rc.load_repo_contracts(repo) is None
+    # Leaving it shows them again, with no restart.
+    _write(repo.parent, ".repowise-workspace.yaml", "version: 1\nrepos: []\n")
+    assert rc.load_repo_contracts(repo) is not None
+    _write(
+        repo.parent,
+        ".repowise-workspace.yaml",
+        "version: 1\nrepos:\n  - {path: shop, alias: shop}\n",
+    )
+    assert rc.load_repo_contracts(repo) is None
+    _write(repo, ".repowise/config.yaml", "contracts:\n  in_repo: true\n")
+    assert rc.load_repo_contracts(repo) is not None

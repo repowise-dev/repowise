@@ -29,7 +29,6 @@ import { MiddleTruncate } from "@repowise-dev/ui/shared/middle-truncate";
 import { AddRepoDialog } from "@/components/repos/add-repo-dialog";
 import { NAV_ROW_ACTIVE, NAV_ROW_IDLE, NavGroupList } from "./nav-group-list";
 import { VersionFooter } from "./version-footer";
-import { NewMark, useNavNewMark } from "./new-mark";
 import { FeedbackButton } from "./feedback-button";
 import { LanguageSwitcher } from "./language-switcher";
 import { useSidebarCollapsed } from "./use-sidebar-collapsed";
@@ -269,7 +268,7 @@ export function Sidebar({
                           </TooltipTrigger>
                           <TooltipContent side="right">
                             {repo.workspace_alias ?? repo.name}
-                            {" — "}
+                            {", "}
                             {isMissing ? ts("statusDirectoryMissing") : ts("statusNeedsIndexing")}
                           </TooltipContent>
                         </Tooltip>
@@ -579,9 +578,7 @@ function SidebarNavItem({
   const t = useTranslations("nav");
   const label = t(item.labelKey);
   const Icon = item.icon;
-  const newMark = useNavNewMark(item.href, label, item.exact);
-  const { isNew } = newMark;
-  const ariaLabel = description ? `${newMark.ariaLabel}, ${description}` : newMark.ariaLabel;
+  const name = description ? `${label}, ${description}` : label;
 
   if (iconOnly) {
     return (
@@ -589,7 +586,7 @@ function SidebarNavItem({
         <TooltipTrigger asChild>
           <Link
             href={item.href}
-            aria-label={ariaLabel}
+            aria-label={name}
             className={cn(
               "relative flex items-center justify-center rounded-lg p-2.5 transition-colors",
               isActive ? NAV_ROW_ACTIVE : NAV_ROW_IDLE,
@@ -597,10 +594,9 @@ function SidebarNavItem({
           >
             <Icon className="h-[18px] w-[18px] shrink-0" />
             {badge}
-            {isNew && <NewMark dotOnly />}
           </Link>
         </TooltipTrigger>
-        <TooltipContent side="right">{description ? `${label}, ${description}` : label}</TooltipContent>
+        <TooltipContent side="right">{name}</TooltipContent>
       </Tooltip>
     );
   }
@@ -615,7 +611,6 @@ function SidebarNavItem({
         <Icon className={size === "sm" ? "h-3.5 w-3.5" : "h-4 w-4"} />
       </RowGlyph>
       <span className="truncate">{label}</span>
-      {isNew && <NewMark />}
       {trailing}
     </Link>
   );

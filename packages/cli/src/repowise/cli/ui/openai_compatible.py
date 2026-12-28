@@ -46,7 +46,9 @@ def prompt_setup(
     official_base_url: str,
 ) -> tuple[str, str]:
     """Collect a validated endpoint and a non-empty gateway API key."""
-    existing_url = (os.environ.get("OPENAI_BASE_URL") or "").strip()
+    from repowise.core.providers.llm.resolve import repo_getenv
+
+    existing_url = repo_getenv(None)("OPENAI_BASE_URL") or ""
     default_url = (
         existing_url
         if existing_url.rstrip("/") not in ("", official_base_url)
@@ -113,7 +115,11 @@ def persist_setup(
     """Persist the endpoint and, with consent, its secret after setup succeeds."""
     if repo_path is None:
         return
+    from repowise.core.providers.llm.resolve import trust_base_url
+
     _save_key_to_dotenv(repo_path, "OPENAI_BASE_URL", base_url)
+    # Typed here by the user, so a key kept outside the repo may go there.
+    trust_base_url(repo_path, base_url)
     console.print("  [green]✓[/green] Saved endpoint to .repowise/.env")
 
     from repowise.cli.helpers import NO_SAVE_KEY_ENV

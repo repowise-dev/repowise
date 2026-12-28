@@ -170,10 +170,10 @@ def _remove_repo_files(repo_path: Path, plan: Plan) -> list[Result]:
             Result(group=Group.REPO_FILES, path=path, action=action, label=label, reason=reason)
         )
 
-    # The post-commit hook is grouped with the generated blocks (its only job
-    # is `repowise update`, useless with no index) but is not one of them:
+    # The git hooks are grouped with the generated blocks (they only run
+    # repowise commands, useless once repowise is gone) but are not among them:
     # `generated_blocks()` describes marker-bracketed sections in tracked
-    # files, and the hook lives under `.git/hooks`, outside the working tree.
+    # files, and the hooks live under `.git/hooks`, outside the working tree.
     for path, item in by_path.items():
         if path in block_paths:
             continue
@@ -196,7 +196,8 @@ def _remove_hook(repo_path: Path, item: Item) -> Result:
         return Result(
             group=Group.REPO_FILES, path=item.path, action=FileAction.NOT_FOUND, label=item.label
         )
-    outcome = hooks.uninstall(repo_path)
+    is_security = Path(item.path).name == hooks.SECURITY_HOOK_NAME
+    outcome = (hooks.uninstall_security if is_security else hooks.uninstall)(repo_path)
     if outcome.startswith("removed"):
         reason = "other hook content preserved" if "preserved" in outcome else None
         return Result(
@@ -295,6 +296,27 @@ def _remove_tree(item: Item) -> Result:
     return Result(group=item.group, path=item.path, action=FileAction.REMOVED, label=item.label)
 
 
+def _remove_index(repo_path: Path, item: Item) -> Result:
+    """:func:`_remove_tree`, once no detached job of this repo works on the index."""
+    from repowise.core.background_jobs import allow_background_jobs, stop_background_jobs
+
+    if item.blocked or not item.path.exists() or _is_link(item.path):
+        return _remove_tree(item)
+    if not stop_background_jobs(repo_path):
+        return Result(
+            group=item.group,
+            path=item.path,
+            action=FileAction.KEPT,
+            label=item.label,
+            reason="a background job of an earlier update still works on it; "
+            "run this again in a few minutes",
+        )
+    result = _remove_tree(item)
+    if result.action is not FileAction.REMOVED:
+        allow_background_jobs(repo_path)
+    return result
+
+
 def execute(plan: Plan, groups: frozenset[Group]) -> Outcome:
     """Carry out *plan*, restricted to *groups*."""
     outcome = Outcome()
@@ -313,7 +335,9 @@ def execute(plan: Plan, groups: frozenset[Group]) -> Outcome:
         if group not in groups:
             continue
         for item in plan.for_groups(frozenset({group})):
-            outcome.results.append(_remove_tree(item))
+            outcome.results.append(
+                _remove_index(plan.repo_path, item) if group is Group.INDEX else _remove_tree(item)
+            )
 
     if Group.GLOBAL in groups and any(
         r.group is Group.GLOBAL and r.action is FileAction.REMOVED for r in outcome.results

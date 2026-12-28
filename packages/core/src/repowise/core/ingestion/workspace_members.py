@@ -21,11 +21,12 @@ members stay undeclared; reading nested declarations is the upgrade path.
 
 from __future__ import annotations
 
-import json
 import posixpath
 import re
 import tomllib
 from pathlib import Path
+
+from repowise.core.config_text import load_json, load_toml
 
 from .resolvers.go import _read_module_directive
 from .resolvers.ts_workspace import (
@@ -53,10 +54,10 @@ def _globbed(repo_root: Path, includes: list, excludes: list) -> set[str]:
     return out
 
 
-def parse_toml_or_none(text: str) -> dict | None:
+def parse_toml_or_none(text: str, source: str | Path) -> dict | None:
     """*text* parsed as TOML, or None when it does not parse."""
     try:
-        return tomllib.loads(text)
+        return load_toml(text, source)
     except tomllib.TOMLDecodeError:
         return None
 
@@ -67,7 +68,7 @@ def read_toml_or_none(path: Path) -> dict | None:
         text = Path(path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return None
-    return parse_toml_or_none(text)
+    return parse_toml_or_none(text, path)
 
 
 def read_toml(path: Path) -> dict:
@@ -136,7 +137,7 @@ def _manifest_field(manifest: Path, key: str) -> str | None:
     value: object = None
     if manifest.name == "package.json":
         try:
-            data = json.loads(manifest.read_text(encoding="utf-8", errors="ignore"))
+            data = load_json(manifest.read_text(encoding="utf-8", errors="ignore"), manifest)
         except (OSError, ValueError):
             return None
         value = data.get(key) if isinstance(data, dict) else None

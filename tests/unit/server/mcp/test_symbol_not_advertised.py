@@ -59,7 +59,7 @@ def test_the_coarse_rows_say_the_body_already_arrived():
 
 def test_get_symbol_schema_description_is_a_follow_up():
     """What Codex reads up front, and Claude Code reads after a ToolSearch."""
-    from repowise.server.mcp_server.tool_symbol import get_symbol
+    from repowise.server.mcp_server._declared.tool_symbol import get_symbol
 
     doc = (get_symbol.__doc__ or "").lower()
     assert "not an entry point" in doc
@@ -72,7 +72,7 @@ def test_get_context_no_longer_points_per_symbol_at_get_symbol():
     That is the per-signature walk, recommended by the entry point itself, in
     a description shipped on every call.
     """
-    from repowise.server.mcp_server.tool_context import get_context
+    from repowise.server.mcp_server._declared.tool_context import get_context
 
     doc = get_context.__doc__ or ""
     assert "pipe into get_symbol" not in doc

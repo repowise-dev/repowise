@@ -472,7 +472,9 @@ async def test_no_read_of_one_repository_shows_the_other(
     fts = FullTextSearch(test_engine)
     await fts.ensure_index()
     for repo_id, word in ((ALPHA, "alpha"), (BETA, CANARY)):
-        await fts.index(f"{repo_id}-wiki_pages", f"{word} needle", f"{word} needle")
+        await fts.for_repository(repo_id).index(
+            f"{repo_id}-wiki_pages", f"{word} needle", f"{word} needle"
+        )
     app = create_app()
     app.state.session_factory, app.state.engine = session_factory, test_engine
     app.state.fts = fts
@@ -689,8 +691,10 @@ async def test_full_text_search_keeps_to_the_served_repository(
             )
             await session.flush()
         await session.commit()
-    for name in ("alpha", "beta"):
-        await shared_store.index(f"file_page:{name}.py", f"{name} needle", "needle")
+    for repo_id, name in ((BETA, "beta"), (ALPHA, "alpha")):
+        await shared_store.for_repository(repo_id).index(
+            f"file_page:{name}.py", f"{name} needle", "needle"
+        )
     ctx = await _resolve_repo_context(None)
     assert [r.page_id for r in await ctx.fts.search("needle")] == ["file_page:beta.py"]
 

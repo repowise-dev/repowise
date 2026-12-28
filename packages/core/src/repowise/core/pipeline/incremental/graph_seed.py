@@ -14,12 +14,14 @@ import functools
 import hashlib
 import json
 import os
+from enum import Enum, auto
 from pathlib import Path
 from typing import Any
 
 import structlog
 
 from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
+from repowise.core.ingestion.open_calls import unread
 
 log = structlog.get_logger(__name__)
 _CACHE_NAME = "graph_seed_edges.pkl"
@@ -196,10 +198,10 @@ async def load_seed_edges(repo_path: Any) -> dict[str, list] | None:
         log.info("graph_seed_cache_skipped", reason="repository has no persisted graph edges")
         return None
     repo_id, edge_count, fingerprint = stamp
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
-    if not fingerprint or fingerprint != parser_fingerprint():
-        log.info("graph_seed_cache_skipped", reason="edge parser fingerprint mismatch")
+    if not fingerprint or fingerprint != graph_fingerprint():
+        log.info("graph_seed_cache_skipped", reason="graph fingerprint mismatch")
         return None
     # A patch re-resolves only its scope, so it can only maintain a package-call
     # table some full build already filled at this version.
@@ -360,7 +362,7 @@ def restore_unparsed_graph_rows(
         return
 
     for node_id in required_nodes:
-        graph.add_node(node_id, **previous_nodes[node_id])
+        graph.add_node(node_id, **unread(previous_nodes[node_id]))
     restored_edges = 0
     for source, target, attrs in previous_edges:
         existing = graph.get_edge_data(source, target)
@@ -414,7 +416,7 @@ def _restore_snapshot_rows(
         return False
     previous_nodes, previous_edges = rows
     for node_id in missing_node_ids:
-        graph.add_node(node_id, **previous_nodes[node_id])
+        graph.add_node(node_id, **unread(previous_nodes[node_id]))
     for source, target, attrs in previous_edges.values():
         graph.add_edge(source, target, **attrs)
     return True
@@ -460,18 +462,44 @@ async def _restore_persisted_graph_rows(
     return True
 
 
-def _graph_matches_snapshot(graph: Any, snapshot: dict[str, list]) -> bool:
-    """Whether *graph* holds exactly the snapshot's nodes and edges, attributes included.
+class _Match(Enum):
+    """How far a graph equals a stored snapshot."""
+
+    EXACT = auto()
+    # Every commit ages the co-change history, so an update that touched no
+    # code still moves these weights. No metric reads them.
+    CO_CHANGE_WEIGHTS_MOVED = auto()
+    DIFFERENT = auto()
+
+
+def _only_co_change_weight_moved(current: dict | None, stored: dict) -> bool:
+    return (
+        current is not None
+        and current.get("edge_type") == stored.get("edge_type") == "co_changes"
+        and {**current, "weight": None} == {**stored, "weight": None}
+    )
+
+
+def _match_snapshot(graph: Any, snapshot: dict[str, list]) -> _Match:
+    """Compare *graph* with the snapshot's nodes and edges, attributes included.
 
     Order is not compared: no reader of the snapshot depends on it.
     """
     nodes, edges = snapshot["nodes"], snapshot["edges"]
     if len(nodes) != graph.number_of_nodes() or len(edges) != graph.number_of_edges():
-        return False
+        return _Match.DIFFERENT
     graph_nodes = graph.nodes
     if any(node not in graph_nodes or graph_nodes[node] != attrs for node, attrs in nodes):
-        return False
-    return all(graph.get_edge_data(source, target) == attrs for source, target, attrs in edges)
+        return _Match.DIFFERENT
+    match = _Match.EXACT
+    for source, target, attrs in edges:
+        current = graph.get_edge_data(source, target)
+        if current == attrs:
+            continue
+        if not _only_co_change_weight_moved(current, attrs):
+            return _Match.DIFFERENT
+        match = _Match.CO_CHANGE_WEIGHTS_MOVED
+    return match
 
 
 _HEADER_KEYS = ("version", "repo_id", "edge_count", "parser_fingerprint")
@@ -557,10 +585,11 @@ def discard_snapshot_metrics(repo_path: Any) -> None:
 def confirm_kept_snapshot(repo_path: Any, graph_builder: Any) -> Any | None:
     """Compare the built graph with the snapshot this run set aside, once per update.
 
-    Records the answer on the builder as ``kept_snapshot_match``, which
-    :func:`save_seed_edge_cache` reads instead of comparing again. On a match,
-    returns the metric memo stored with the snapshot when this code may replay
-    it, else ``None``.
+    Records an exact match on the builder as ``kept_snapshot_match``, which
+    :func:`save_seed_edge_cache` reads instead of comparing again. Returns the
+    metric memo stored with the snapshot when this code may replay it, else
+    ``None``. Moved co-change weights still allow the replay, but the snapshot
+    is then written again with the new ones.
 
     Only a file this run moved aside (``seed_snapshot_kept``) is trusted. The
     graph is first compared with the snapshot in memory, which is cheap; a
@@ -574,7 +603,7 @@ def confirm_kept_snapshot(repo_path: Any, graph_builder: Any) -> Any | None:
         return None
     kept = Path(repo_path).resolve() / ".repowise" / _KEPT_NAME
     graph = graph_builder.graph()
-    if not kept.is_file() or not _graph_matches_snapshot(graph, previous):
+    if not kept.is_file() or _match_snapshot(graph, previous) is _Match.DIFFERENT:
         return None
     try:
         cache = load_sealed_pickle(kept, domain=_CACHE_NAME)
@@ -585,10 +614,12 @@ def confirm_kept_snapshot(repo_path: Any, graph_builder: Any) -> Any | None:
         isinstance(cache, dict)
         and isinstance(cache.get("nodes"), list)
         and isinstance(cache.get("edges"), list)
-        and _graph_matches_snapshot(graph, cache)
     ):
         return None
-    graph_builder.kept_snapshot_match = True
+    match = _match_snapshot(graph, cache)
+    if match is _Match.DIFFERENT:
+        return None
+    graph_builder.kept_snapshot_match = match is _Match.EXACT
     graph_builder.kept_snapshot_header = {key: cache.get(key) for key in _HEADER_KEYS}
     memo = cache.get("metrics")
     graph_builder.kept_snapshot_has_memo = memo is not None
@@ -626,7 +657,7 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
     whose graph equals the snapshot it loaded, and that replayed its metrics,
     puts that file back instead of writing it again.
     """
-    from repowise.core.ingestion.parse_cache import parser_fingerprint
+    from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
     root = Path(repo_path).resolve()
     kept = root / ".repowise" / _KEPT_NAME
@@ -639,7 +670,7 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
             "version": _CACHE_VERSION,
             "repo_id": repo_id,
             "edge_count": edge_count,
-            "parser_fingerprint": stored_fingerprint or parser_fingerprint(),
+            "parser_fingerprint": stored_fingerprint or graph_fingerprint(),
         }
         graph = graph_builder.graph()
         memo = _metric_memo(graph_builder)
@@ -664,6 +695,12 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
             return
         payload = {
             **header,
+            # First, for size: pickle refers back to its first 256 strings in two bytes and
+            # to later ones in five, and these repeat on every node and edge.
+            "attribute_names": sorted(
+                {name for _, attrs in graph.nodes(data=True) for name in attrs}
+                | {name for _, _, attrs in graph.edges(data=True) for name in attrs}
+            ),
             "nodes": [(node, dict(attrs)) for node, attrs in graph.nodes(data=True)],
             "edges": [
                 (source, target, dict(attrs)) for source, target, attrs in graph.edges(data=True)

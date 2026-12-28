@@ -28,11 +28,12 @@ from .models import (
     HealthReport,
     Severity,
 )
+from .version import HEALTH_ANALYZER_VERSION
 
 if TYPE_CHECKING:
-    from .engine import HEALTH_ANALYZER_VERSION, HealthAnalyzer
+    from .engine import HealthAnalyzer
 
-_ENGINE_EXPORTS = frozenset({"HEALTH_ANALYZER_VERSION", "HealthAnalyzer"})
+_ENGINE_EXPORTS = frozenset({"HealthAnalyzer"})
 
 __all__ = [
     "HEALTH_ANALYZER_VERSION",
@@ -57,8 +58,6 @@ def health_analyzer_changed(state: dict[str, Any]) -> bool:
     stored = state.get("health_analyzer_version")
     if stored is None:
         return False
-    from .engine import HEALTH_ANALYZER_VERSION
-
     return stored != HEALTH_ANALYZER_VERSION
 
 
@@ -71,5 +70,5 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    """Everything really bound, plus the two names that bind on access."""
+    """Everything really bound, plus the name that binds on access."""
     return sorted(set(globals()) | _ENGINE_EXPORTS)
