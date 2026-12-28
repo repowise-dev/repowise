@@ -17,6 +17,7 @@ from repowise.core.providers.llm.base import GeneratedResponse, ProviderError
 from repowise.core.providers.llm.opencode import (
     OpenCodeProvider,
     _parse_models_output,
+    _private_server_args,
     _validate_model_name,
 )
 
@@ -225,8 +226,7 @@ async def test_generate_invokes_opencode_with_stdin(monkeypatch, tmp_path):
     assert "OPENCODE_CONFIG_CONTENT" in env
     assert env.get("OPENCODE_DISABLE_PROJECT_CONFIG") == "true"
     config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
-    assert config["permission"]["edit"] == "deny"
-    assert config["permission"]["bash"] == "deny"
+    assert config["permission"] == {"*": "deny"}
 
 
 async def test_generate_default_model_omits_model_flag(monkeypatch, tmp_path):
@@ -625,6 +625,7 @@ def _run_variants(
 
     monkeypatch.setattr(opencode.subprocess, "run", fake_run)
     monkeypatch.setattr(opencode.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(opencode, "_private_server_args", _private_server_args.__wrapped__)
     opencode._read_opencode_variants.cache_clear()
     try:
         found = [opencode._load_opencode_variants("opencode-variants-probe") for _ in range(reads)]
