@@ -210,6 +210,9 @@ async def persist_graph_nodes(
         _stamp_betweenness_commit(node_dict, node_type, bc, sym_bc, bt_commits)
 
         community_meta = _community_meta(node_id, node_type, cd, sc, ci, ep_scores)
+        if body := data.get("defined_by"):
+            # The body of a C or C++ prototype. Readers must not pair the two by name again.
+            community_meta["defined_by"] = body
         node_dict["community_meta_json"] = json.dumps(community_meta)
 
         if node_type == "symbol":

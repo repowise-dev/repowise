@@ -18,6 +18,7 @@ matched as given, since ``.`` and ``/`` are meaningful inside them.
 from __future__ import annotations
 
 import difflib
+import json
 import os
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -31,11 +32,10 @@ from repowise.core.ingestion.symbol_identity import (
     base_symbol_id,
     id_segment_name,
     make_symbol_id,
-    may_define,
     split_symbol_id,
     untyped_symbol_id,
 )
-from repowise.core.persistence.models import WikiSymbol
+from repowise.core.persistence.models import GraphNode, WikiSymbol
 from repowise.core.persistence.sql import LIKE_ESCAPE, escape_like
 from repowise.server._test_flags import FileTestFlags, file_test_flags
 
@@ -164,7 +164,6 @@ def _names_query(query: str, name: str | None, qualified_name: str | None) -> bo
 
 # C/C++ headers. A function or method in one is usually the declaration, and
 # the call graph attaches its callers to the definition in the source file.
-_C_TYPE_KINDS = ("class", "struct", "union", "enum")
 _C_HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx", ".h++")
 
 
@@ -181,69 +180,33 @@ def is_header_declaration(path: str | None, kind: str | None, language: str | No
     )
 
 
-async def namespace_functions(session, repo_id: str, rows: Sequence[Any]) -> dict[str, str]:
-    """``{symbol id: "function"}`` for each of *rows* that is the body ``int a::f() { }`` of a
-    function a header declares in the namespace ``a``. It is stored as a method of ``a``,
-    as its own file does not say what ``a`` is; no indexed type has that name."""
-    declared = {
-        r.name
-        for r in rows
-        if r.parent_name is None and is_header_declaration(r.file_path, r.kind, r.language)
-    }
-    bodies = [
-        r
-        for r in rows
-        if r.name in declared
-        and r.parent_name
-        and r.language == "cpp"
-        and r.kind == "method"
-        and not is_header_declaration(r.file_path, r.kind, r.language)
-    ]
-    if not bodies:
+async def declared_bodies(session, repo_id: str, rows: Sequence[Any]) -> dict[str, str]:
+    """``{symbol id: id of its body}`` for the C/C++ header declarations among *rows*, as the
+    graph paired them. Callers are kept on the body. An index written before the pairing was
+    stored has none."""
+    declared = {r.symbol_id for r in rows if is_header_declaration(r.file_path, r.kind, r.language)}
+    if not declared:
         return {}
-    types = set(
-        await session.scalars(
-            select(WikiSymbol.name).where(
-                WikiSymbol.repository_id == repo_id,
-                WikiSymbol.name.in_({r.parent_name for r in bodies}),
-                WikiSymbol.kind.in_(_C_TYPE_KINDS),
-                WikiSymbol.language.in_(("c", "cpp")),
-            )
+    nodes = await session.execute(
+        select(GraphNode.node_id, GraphNode.community_meta_json).where(
+            GraphNode.repository_id == repo_id,
+            GraphNode.node_id.in_(declared),
+            GraphNode.community_meta_json.contains("defined_by"),
         )
     )
-    return {r.symbol_id: "function" for r in bodies if r.parent_name not in types}
+    return {node_id: json.loads(meta)["defined_by"] for node_id, meta in nodes.all()}
 
 
-async def source_definition(session, repo_id: str, sym: Any, exclude_spec: Any = None) -> str | None:
-    """The id of the C/C++ source definition a header declaration *sym* names, where one body
-    alone can be it.
-
-    The call graph attaches callers to the definition, so the declaration's own
-    callers read empty; this points at the symbol that holds them.
-    """
-    res = await session.execute(
-        select(WikiSymbol)
-        .where(
-            WikiSymbol.repository_id == repo_id,
-            WikiSymbol.name == sym.name,
-            WikiSymbol.language.in_(("c", "cpp")),
-        )
-        .order_by(WikiSymbol.file_path, WikiSymbol.symbol_id)
-    )
-    rows = list(res.scalars().all())
-    outside = await namespace_functions(session, repo_id, rows)
-    found = [
-        r.symbol_id
-        for r in rows
-        if outside.get(r.symbol_id, r.kind) == sym.kind
-        and (r.parent_name == sym.parent_name or (sym.parent_name is None and r.symbol_id in outside))
-        and not is_header_declaration(r.file_path, r.kind, r.language)
-        and may_define(sym, r)
-        and not is_excluded(r.file_path, exclude_spec)
-    ]
-    # Several bodies (platform variants, same-named statics, overloads) are
-    # not one definition; the candidates list already serves those.
-    return found[0] if len(found) == 1 else None
+async def body_kinds(session, repo_id: str, rows: Sequence[Any]) -> dict[str, str]:
+    """``{symbol id: kind}`` for each body among *rows* that is stored as another kind than its
+    declaration: ``int a::f() { }`` is a method of ``a`` to a file that cannot tell what ``a`` is."""
+    kinds = {r.symbol_id: r.kind for r in rows}
+    bodies = await declared_bodies(session, repo_id, rows)
+    return {
+        body: kinds[declared]
+        for declared, body in bodies.items()
+        if body in kinds and kinds[body] != kinds[declared]
+    }
 
 
 def _is_python_inner(kind: str | None, language: str | None, parent_name: str | None) -> bool:
@@ -303,7 +266,7 @@ async def order_indexed_candidates(
     if len(rows) <= 1:
         return rows
     flags = await file_test_flags(session, repo_id, (r.file_path for r in rows))
-    kinds = await namespace_functions(session, repo_id, rows) if query else None
+    kinds = await body_kinds(session, repo_id, rows) if query else None
     return order_candidates(rows, file_path, query, flags, kinds)
 
 
@@ -326,7 +289,7 @@ def order_candidates(
     whether to serve every candidate or just the head. With *query* the whole
     list is in rank order; without, the remainder is ordered by source
     position for readability. *kinds*: what a row ranks as, where that is not
-    its own kind (:func:`namespace_functions`).
+    its own kind (:func:`body_kinds`).
     """
     if len(rows) <= 1:
         return rows

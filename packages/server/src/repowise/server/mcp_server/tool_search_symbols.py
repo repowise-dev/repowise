@@ -65,7 +65,7 @@ from repowise.server.mcp_server._retrieval_rank import (
     path_words,
 )
 from repowise.server.mcp_server._search_scope import searched, searched_clause
-from repowise.server.mcp_server._symbol_lookup import namespace_functions, symbol_rank_key
+from repowise.server.mcp_server._symbol_lookup import body_kinds, declared_bodies, symbol_rank_key
 
 # Candidate ceiling: scoring/sorting happens in Python, so the SQL pre-filter
 # caps how many rows we pull. Generous enough that the true top-`limit` is
@@ -237,13 +237,13 @@ def _candidate_filter(qtokens: set[str], qnorm: str):
     return or_(*clauses) if clauses else None
 
 
-def _symbol_result(row: WikiSymbol, score: float) -> dict:
+def _symbol_result(row: WikiSymbol, score: float, kind: str | None = None) -> dict:
     """Shape one symbol row into the issue #484 result contract."""
     return {
         "type": "symbol",
         "symbol_id": row.symbol_id,
         "name": row.name,
-        "kind": row.kind,
+        "kind": kind or row.kind,
         "file": row.file_path,
         "start_line": row.start_line,
         "end_line": row.end_line,
@@ -444,8 +444,18 @@ async def search_symbols_single(
         if not rows:
             return []
 
+        if symbol_kind:
+            # A body can be stored as another kind than the declaration that passed the filter.
+            bodies = await declared_bodies(session, repository.id, rows)
+            if missing := set(bodies.values()) - {r.symbol_id for r in rows}:
+                stmt = select(WikiSymbol).where(
+                    WikiSymbol.repository_id == repository.id,
+                    WikiSymbol.symbol_id.in_(missing),
+                    searched_clause(WikiSymbol.file_path),
+                )
+                rows += (await session.execute(stmt)).scalars().all()
         gmap, flags = await _symbol_graph(session, repository.id, rows)
-        kinds = await namespace_functions(session, repository.id, rows)
+        kinds = await body_kinds(session, repository.id, rows)
         deleted = await deleted_file_paths(session, repository.id, {r.file_path for r in rows})
         origins = (
             await file_origins(
@@ -497,7 +507,7 @@ async def search_symbols_single(
 
     # Highest score first; equal scores (every exact match) by the shared key.
     scored.sort(key=_rank)
-    return [_symbol_result(row, score) for score, row in scored[:limit]]
+    return [_symbol_result(row, score, kinds.get(row.symbol_id)) for score, row in scored[:limit]]
 
 
 def _norm_path(path: str) -> str:

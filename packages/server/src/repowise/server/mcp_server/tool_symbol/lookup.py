@@ -16,8 +16,8 @@ from repowise.server.mcp_server import tool_symbol as _pkg
 from repowise.server.mcp_server._symbol_lookup import (
     NAME_SEPARATORS,
     bare_name,
+    body_kinds,
     name_variants,
-    namespace_functions,
     order_candidates,
     parse_symbol_id,
     resolve_symbol_rows,
@@ -73,7 +73,7 @@ async def _symbols_named(
     )
     rows = res.all()
     flags = await file_test_flags(session, repo_id, (r.file_path for r in rows))
-    kinds = await namespace_functions(session, repo_id, rows)
+    kinds = await body_kinds(session, repo_id, rows)
     # Best first, so the suggestions an agent retries lead with production code.
     ranked = sorted(
         rows,

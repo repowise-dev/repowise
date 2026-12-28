@@ -1,0 +1,105 @@
+"""A C++ function declared in a header and defined as ``int net::Send(int) { }`` is one
+function to the tools, paired as the index paired it and by no rule of their own."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.persistence import (
+    batch_upsert_graph_edges,
+    batch_upsert_symbols,
+)
+from repowise.core.persistence.models import Repository
+from repowise.core.pipeline.persist.graph import _edge_row, persist_graph_nodes
+from repowise.server.mcp_server import tool_search_symbols
+from repowise.server.mcp_server._symbol_lookup import resolve_symbol_rows
+from repowise.server.mcp_server.tool_context.targets import _resolve_one_target
+
+FILES = {
+    "net/send.h": "namespace net { int Send(int n); }\n",
+    "net/send.cpp": '#include "send.h"\nint net::Send(int n) { return n; }\n',
+    "net/relay.cpp": "class Relay { int Send(int n); };\nint Relay::Send(int n) { return n; }\n",
+    "app/main.cpp": '#include "../net/send.h"\nint run() { return net::Send(1); }\n',
+    # Two functions of one name, one of them only declared.
+    "a.h": "namespace a { int Probe(); }\n",
+    "b.h": "namespace b { int Probe(); }\n",
+    "b.cpp": '#include "a.h"\n#include "b.h"\nint b::Probe() { return 2; }\nint use_b() { return b::Probe(); }\n',
+}
+
+
+@pytest.fixture
+async def repository(session, populated_db, tmp_path: Path) -> Repository:
+    for path, text in FILES.items():
+        (tmp_path / path).parent.mkdir(exist_ok=True)
+        (tmp_path / path).write_text(text)
+    parser, builder = ASTParser(), GraphBuilder(repo_path=tmp_path)
+    symbols = []
+    for info in FileTraverser(tmp_path).traverse():
+        parsed = parser.parse_file(info, Path(info.abs_path).read_bytes())
+        for symbol in parsed.symbols:
+            symbol.file_path = info.path
+        symbols += parsed.symbols
+        builder.add_file(parsed)
+    graph = builder.build()
+    await persist_graph_nodes(session, populated_db, builder)
+    await batch_upsert_symbols(session, populated_db, symbols)
+    rows = [_edge_row(u, v, data) for u, v, data in graph.edges(data=True)]
+    await batch_upsert_graph_edges(session, populated_db, rows)
+    await session.flush()
+    return await session.get(Repository, populated_db)
+
+
+async def _card(session, repository, target: str) -> dict:
+    return await _resolve_one_target(
+        session, repository, target, {"docs", "callers"}, True, exclude_spec=None
+    )
+
+
+@pytest.mark.parametrize("target", ["Send", "net/send.h::Send", "net/send.cpp::net::Send"])
+async def test_it_answers_as_one_with_its_declaration(session, repository, target) -> None:
+    card = await _card(session, repository, target)
+    assert [row["symbol_id"] for row in card["callers"]] == ["app/main.cpp::run"]
+    if target == "Send":
+        assert card["docs"]["file_path"] == "net/send.cpp"
+    if target.startswith("net/send.h"):
+        assert card["docs"]["definition"] == "net/send.cpp::net::Send"
+
+
+async def test_a_declaration_without_a_body_has_no_other_functions_callers(session, repository) -> None:
+    card = await _card(session, repository, "a.h::Probe")
+    assert "definition" not in card["docs"]
+    assert not card["callers"]
+    card = await _card(session, repository, "b.h::Probe")
+    assert card["docs"]["definition"] == "b.cpp::b::Probe"
+    assert [row["symbol_id"] for row in card["callers"]] == ["b.cpp::use_b"]
+
+
+async def test_a_path_still_names_the_declaration(session, repository) -> None:
+    rows = await resolve_symbol_rows(session, repository.id, "send.h::Send")
+    assert [r.symbol_id for r in rows] == ["net/send.h::Send"]
+
+
+@pytest.mark.parametrize("symbol_kind", [None, "function"])
+async def test_a_search_leads_with_the_body(session, repository, monkeypatch, symbol_kind) -> None:
+    class Held:
+        async def __aenter__(self):
+            return session
+
+        async def __aexit__(self, *_exc) -> None:
+            return None
+
+    async def held(_session) -> Repository:
+        return repository
+
+    monkeypatch.setattr(tool_search_symbols, "get_session", lambda _factory: Held())
+    monkeypatch.setattr(tool_search_symbols, "_get_repo", held)
+    ctx = SimpleNamespace(session_factory=None, path=None)
+    found = await tool_search_symbols.search_symbols_single(ctx, "Send", 5, symbol_kind=symbol_kind)
+    assert (found[0]["symbol_id"], found[0]["kind"]) == ("net/send.cpp::net::Send", "function")
+    others = {r["symbol_id"] for r in found[1:]}
+    assert "net/send.h::Send" in others
+    assert ("net/relay.cpp::Relay::Send" in others) is (symbol_kind is None)

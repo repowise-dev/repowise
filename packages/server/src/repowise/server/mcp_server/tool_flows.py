@@ -42,7 +42,7 @@ from repowise.server.mcp_server._helpers import (
 )
 from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._symbol_lookup import (
-    namespace_functions,
+    body_kinds,
     resolve_symbol_rows,
     symbol_rank_key,
 )
@@ -69,7 +69,7 @@ async def _entry_node(
         )
         candidates = res.scalars().all()
         flags = await file_test_flags(session, repo_id, (r.file_path for r in candidates))
-        kinds = await namespace_functions(session, repo_id, candidates)
+        kinds = await body_kinds(session, repo_id, candidates)
         rows = sorted(
             candidates,
             key=lambda r: symbol_rank_key(
