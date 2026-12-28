@@ -88,7 +88,7 @@ export const DEFAULT_DEAD_CODE_LEDE_LABELS: DeadCodeLedeLabels = {
   notJudgedEmpty: (languages) =>
     `Dead-code analysis does not judge ${languages}, so there is no finding count for this repository.`,
   needALook: (count) => `${formatNumber(count)} more ${count === 1 ? "needs" : "need"} a look.`,
-  needALookHint: "Something speaks for a use, so check them first.",
+  needALookHint: "They may still be used, so check them first.",
   showNeedALook: "Show them",
   hideNeedALook: "Hide them",
   noneListed: "Nothing sure enough to list",

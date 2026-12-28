@@ -64,7 +64,7 @@ TIER_DESCRIPTIONS: dict[str, str] = {
         "but may have indirect references. Review before deleting."
     ),
     "low": (
-        f"Low confidence (<{LIST_FLOOR}): Needs a look, something speaks for a use. "
+        f"Low confidence (<{LIST_FLOOR}): Needs a look, it may still be used. "
         "Investigate first."
     ),
 }

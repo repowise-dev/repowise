@@ -71,7 +71,7 @@ adds an evidence line saying why. The exact numbers are in
 |------|-----------|---------|
 | High | `>= 0.7` | No references found. Strong cleanup candidate. |
 | Medium | `0.5` to `0.7` | Likely unused, but something indirect may reach it. Review first. |
-| Low | `< 0.5` | Needs a look: something speaks for a use (dynamic loading, reflection, published API). Investigate first. |
+| Low | `< 0.5` | Needs a look: it may still be used (dynamic loading, reflection, published API). Investigate first. |
 
 The CLI, the dashboard and `get_dead_code` use the same tier floors and the
 same [cross-repo cut](#workspaces), so a finding lands in the same tier on

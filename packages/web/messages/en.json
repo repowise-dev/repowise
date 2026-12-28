@@ -3254,7 +3254,7 @@
       "notJudgedTitle": "Not judged",
       "notJudgedEmpty": "Dead-code analysis does not judge {languages}, so there is no finding count for this repository.",
       "needALook": "{count, plural, one {# more needs} other {# more need}} a look.",
-      "needALookHint": "Something speaks for a use, so check them first.",
+      "needALookHint": "They may still be used, so check them first.",
       "showNeedALook": "Show them",
       "hideNeedALook": "Hide them",
       "noneListed": "Nothing sure enough to list"
