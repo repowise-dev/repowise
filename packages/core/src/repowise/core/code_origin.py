@@ -420,9 +420,12 @@ _ESBUILD_HELPER_RE = re.compile(
     r"(?:\"use strict\";\s*)?var __(?:create = Object\.create|defProp = Object\.defineProperty);"
 )
 # Browserify's prelude: the module loader probes for ``require`` and throws
-# ``MODULE_NOT_FOUND``. Both the older ``(function e(t,n,r)`` wrapper and the
-# newer ``(function(){function r(e,n,t)`` wrapper carry the same pair.
+# ``MODULE_NOT_FOUND`` inside its wrapper. Both the older ``(function e(t,n,r)``
+# and the newer ``(function(){function r(e,n,t)`` wrapper start the bundle, so
+# anchor the probe to the wrapper and keep hand-written optional loaders out.
 _BROWSERIFY_PRELUDE_RE = re.compile(
+    r"(?:\(function\s+e\(t,n,r\)\s*\{|\(function\(\)\s*\{\s*function\s+r\(e,n,t\))"
+    r"[\s\S]{0,300}?"
     r"(?:typeof\s+require\s*===?\s*[\"']function[\"']\s*&&\s*require"
     r"|[\"']function[\"']\s*===?\s*typeof\s+require\s*&&\s*require)"
     r"[\s\S]{0,1200}?MODULE_NOT_FOUND"

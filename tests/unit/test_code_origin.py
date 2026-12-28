@@ -432,6 +432,14 @@ def test_browserify_prelude_is_generated() -> None:
     assert code_origin("lib/jekyll/livereload.js", newer) == "generated"
     plain = "const req = typeof require === 'function' && require;\nmodule.exports = { req };\n"
     assert code_origin("lib/hand.js", plain) == "production"
+    loader = (
+        "const req = typeof require === 'function' && require;\n"
+        "if (req) {\n"
+        "  try { req('optional') }\n"
+        "  catch (e) { if (e.code !== 'MODULE_NOT_FOUND') throw e }\n"
+        "}\n"
+    )
+    assert code_origin("lib/hand.js", loader) == "production"
 
 
 def test_generated_banner_negatives() -> None:
