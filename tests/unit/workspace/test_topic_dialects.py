@@ -998,6 +998,21 @@ class TestRedis:
         src = self._IMPORT + "sub.psubscribe('scores.*');\n"
         assert _one(_extract(tmp_path, "r.ts", src), "consumer").meta["pattern"] == "glob"
 
+    @pytest.mark.parametrize(
+        ("rel", "src"),
+        [
+            ("r.ts", _IMPORT + "sub.subscribe('scores', 'ranks');\n"),
+            ("r.py", "import redis\npubsub.subscribe('scores', 'ranks')\n"),
+        ],
+    )
+    def test_subscribe_to_several_channels(self, tmp_path: Path, rel: str, src: str) -> None:
+        rows = _extract(tmp_path, rel, src)
+        assert sorted(c.contract_id for c in rows) == ["topic::ranks", "topic::scores"]
+
+    def test_a_node_redis_listener_is_not_a_channel(self, tmp_path: Path) -> None:
+        src = "import { createClient } from 'redis';\nsub.subscribe('scores', (m) => log(m, 'x'));\n"
+        assert _one(_extract(tmp_path, "r.ts", src), "consumer").contract_id == "topic::scores"
+
     def test_an_rxjs_subscribe_is_not_a_channel(self, tmp_path: Path) -> None:
         src = self._IMPORT + "obs$.subscribe((v) => log(v));\nstore.subscribe(handler);\n"
         assert _extract(tmp_path, "r.ts", src) == []
