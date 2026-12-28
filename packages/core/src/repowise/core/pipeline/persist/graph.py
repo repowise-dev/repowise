@@ -10,7 +10,7 @@ from typing import Any
 import structlog
 
 from repowise.core.entry_candidacy import is_reachability_root
-from repowise.core.ingestion.call_overload_selection import C_LINKAGE_LANGUAGES
+from repowise.core.ingestion.languages.families import C_LINKAGE_LANGUAGES
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 
 from .prune import _PRUNE_CHUNK

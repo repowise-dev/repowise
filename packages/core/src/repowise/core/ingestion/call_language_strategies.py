@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
 from .call_inheritance import _EXTERNAL_PREFIX
-from .call_overload_selection import C_LINKAGE_LANGUAGES, _overload_phase
+from .call_overload_selection import _overload_phase
 from .call_receiver_typing import (
     _BODY_TYPE_CACHE_ENTRIES,
     _FUNCTION_KINDS,
@@ -23,6 +23,7 @@ from .call_receiver_typing import (
 from .extractors.tcl import tcl_scope
 from .lang_helpers.preproc_twins import defined_under_condition, macros_an_include_replaces
 from .language_data import get_builtin_calls
+from .languages.families import C_LINKAGE_LANGUAGES
 from .languages.perl_packages import PerlImport, PerlPackageIndex
 from .languages.receiver_types import dart_named_constructors
 from .languages.tcl_sources import TclSourceIndex

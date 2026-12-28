@@ -46,11 +46,7 @@ from .call_inheritance import InheritanceMixin, _extract_class_id, _is_super_cal
 # Re-exported: the strategy table is asserted on through this module.
 from .call_language_strategies import _LANGUAGE_CALL_STRATEGIES as _LANGUAGE_CALL_STRATEGIES
 from .call_language_strategies import LanguageStrategiesMixin
-from .call_overload_selection import (
-    C_LINKAGE_LANGUAGES,
-    OverloadSelectionMixin,
-    is_cpp_header,
-)
+from .call_overload_selection import OverloadSelectionMixin, is_cpp_header
 from .call_receiver_typing import (
     _FUNCTION_KINDS,
     _SOURCE_CACHE_FILES,
@@ -68,7 +64,7 @@ from .lang_helpers.python import is_local_definition
 from .language_data import (
     get_builtin_methods,
 )
-from .languages.families import can_call
+from .languages.families import C_LINKAGE_LANGUAGES, can_call
 from .languages.receiver_types import holds_function
 from .models import (
     TS_JS_LANGUAGES,
