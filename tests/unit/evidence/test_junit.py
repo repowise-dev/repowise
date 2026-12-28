@@ -167,6 +167,17 @@ def test_skipped_cases_do_not_consume_first_in_class_marker() -> None:
     assert [e["first_in_class"] for e in entries] == [False, True, False, False]
 
 
+def test_a_disabled_googletest_case_did_not_run() -> None:
+    data = b'''<testsuites name="AllTests"><testsuite name="Cart">
+      <testcase name="DISABLED_Later" status="notrun" result="suppressed" time="0." classname="Cart"/>
+      <testcase name="Adds" status="run" result="completed" time="0.01" classname="Cart"/>
+    </testsuite></testsuites>'''
+
+    entries = _doc(data).entries
+    assert [e["outcome"] for e in entries] == ["skipped", "passed"]
+    assert [e["first_in_class"] for e in entries] == [False, True]
+
+
 def test_nextest_cases_keep_their_binary_and_are_never_placed_by_it() -> None:
     doc = _doc(NEXTEST)
 

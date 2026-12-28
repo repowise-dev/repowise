@@ -269,7 +269,8 @@ def _outcome(case: ET.Element) -> str:
     for tag, outcome in _OUTCOME_CHILDREN:
         if case.find(tag) is not None:
             return outcome
-    return "passed"
+    # GoogleTest marks a disabled test only by its status.
+    return "skipped" if case.get("status") == "notrun" else "passed"
 
 
 def run_time(data: bytes) -> datetime | None:
