@@ -96,8 +96,9 @@ _TYPEOF_ELEMENT = re.compile(
 #: and ``a.AttributeType == typeof(Foo)``.
 _ATTRIBUTE_READ = re.compile(
     r"\b(?:GetCustomAttributes?|IsDefined)\s*"
-    r"(?:<\s*([A-Za-z_][\w.]*)|\((?:[^();]|\([^();]*\))*?\btypeof\s*\(\s*([A-Za-z_][\w.]*))"
-    r"|\bAttributeType\s*==\s*typeof\s*\(\s*([A-Za-z_][\w.]*)"
+    r"(?:<\s*(?:\w+::)?([A-Za-z_][\w.]*)"
+    r"|\((?:[^();]|\([^();]*\))*?\btypeof\s*\(\s*(?:\w+::)?([A-Za-z_][\w.]*))"
+    r"|\bAttributeType\s*==\s*typeof\s*\(\s*(?:\w+::)?([A-Za-z_][\w.]*)"
 )
 _VARIABLE = re.compile(r"\s*[A-Za-z_]\w*\s*")
 #: A ``Name.EndsWith(...)`` call, read in code with strings blanked, so a filter

@@ -52,7 +52,7 @@ _DOTNET_INERT: frozenset[str] = frozenset({
     "AggressiveInlining", "CanBeNull", "CanIgnoreReturnValue", "Conditional", "DebuggerHidden",
     "DebuggerNonUserCode", "DebuggerStepThrough", "DoesNotReturn", "ExcludeFromCodeCoverage",
     "Flags", "MemberNotNull", "MemberNotNullWhen", "MethodImpl", "MustUseReturnValue", "NotNull",
-    "Obsolete", "Pure", "Serializable", "SuppressMessage", "SupportedOSPlatform",
+    "Obsolete", "Pure", "SuppressMessage", "SupportedOSPlatform",
     "UnsupportedOSPlatform",
 })  # fmt: skip
 _JAVA_INERT: frozenset[str] = frozenset({
