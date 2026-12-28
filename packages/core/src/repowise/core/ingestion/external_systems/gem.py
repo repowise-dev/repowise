@@ -32,11 +32,15 @@ _DEV_GROUPS = frozenset({"development", "test"})
 # A string literal, or a comment (which a ``#`` inside a string does not start).
 _STRING_OR_COMMENT = re.compile(r""""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(#.*)""")
 _STRING = re.compile(r""""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'""")
-_NAME = r"""(?P<q>["'])(?P<name>[A-Za-z0-9][A-Za-z0-9_.\-]*)(?P=q)(?P<rest>.*)"""
+# ``"rails"``, or ``%q<rails>.freeze`` as a generated gemspec writes it.
+_NAME = (
+    r"""(?:(?P<q>["'])|%q<)(?P<name>[A-Za-z0-9][A-Za-z0-9_.\-]*)(?(q)(?P=q)|>)"""
+    r"""(?:\.freeze)?(?P<rest>.*)"""
+)
 _GEM = re.compile(rf"gem\s*\(?\s*{_NAME}")
 _GEMSPEC_DEP = re.compile(rf"\.add_(?P<kind>runtime_|development_)?dependency\s*\(?\s*{_NAME}")
-# The version strings that follow a name: ``, "~> 7.1", ">= 7.1.2"``.
-_VERSIONS = re.compile(r"""(?:\s*,\s*(?:"[^"]*"|'[^']*'))*""")
+# The version strings that follow a name, also in an array: ``, "~> 7.1", ">= 7.1.2"``.
+_VERSIONS = re.compile(r"""(?:\s*,\s*\[?\s*(?:"[^"]*"|'[^']*')(?:\.freeze)?)*""")
 _OPENER = re.compile(r"(if|unless|case|while|until|begin|def|class|module)\b")
 _ENDS_WITH_DO = re.compile(r"\bdo(\s*\|[^|]*\|)?$")
 _PATH_OPTION = re.compile(r"(?<![\w:])path:|:path\s*=>")

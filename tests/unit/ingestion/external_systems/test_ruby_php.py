@@ -147,6 +147,23 @@ def test_a_gemfile_whose_blocks_do_not_balance_declares_nothing(tmp_path, text):
     assert gem.parse(_write(tmp_path, "Gemfile", text), tmp_path) == []
 
 
+def test_a_generated_gemspec_declares_its_dependencies(tmp_path):
+    text = """
+Gem::Specification.new do |s|
+  s.name = "acme".freeze
+  s.add_runtime_dependency(%q<nokogiri>.freeze, ["~> 1.8".freeze])
+  s.add_runtime_dependency("pg".freeze, [">= 1.0".freeze, "< 2".freeze])
+  s.add_development_dependency(%q<rspec>, ["~> 3.0"])
+end
+"""
+    records = gem.parse(_write(tmp_path, "acme.gemspec", text), tmp_path)
+    assert [(r.name, r.version, r.is_dev_dep) for r in records] == [
+        ("nokogiri", "~> 1.8", False),
+        ("pg", ">= 1.0, < 2", False),
+        ("rspec", "~> 3.0", True),
+    ]
+
+
 def test_gemspec_runtime_and_development_dependencies(tmp_path):
     text = """\
 Gem::Specification.new do |spec|
