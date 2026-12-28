@@ -54,6 +54,8 @@ class RouteMatch:
     chain_prefix: str | None = ""
     #: The method of the class *handler* that serves the route, when the call says it.
     action: str | None = None
+    #: Index of the path argument in the call (0 for path-first, 1 for method-first).
+    path_arg_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -449,7 +451,7 @@ _GO_METHOD_ARG = (
 _GO_METHOD_ARG_ROUTE_RE = re.compile(
     rf"(?<!\w)(?P<receiver>\w*)\s*\.\s*(?P<verb>Handle|MethodFunc|Method|Add)\s*(?P<paren>\()\s*"
     rf"{_GO_METHOD_ARG}\s*,\s*(?:{GO_PATH_LITERAL}|{_GO_PATH_CONCAT})"
-    r"(?:\s*,\s*(?P<handler>(?!(?:func|struct)\b)[A-Za-z_][\w.]*)\s*(?P<after>[,)({]))?"
+    r"\s*,\s*(?:(?P<handler>(?!(?:func|struct)\b)[A-Za-z_][\w.]*)\s*(?P<after>[,)({]))?"
 )
 
 # api := r.Group("/v1") — groups nest, so the parent is captured for transitive
@@ -607,6 +609,7 @@ def _go_method_arg_routes(content: str) -> Iterator[RouteMatch]:
             paren_offset=m.start("paren"),
             handler_call=m.group("after") == "(",
             handler_offset=m.start("handler") if m.group("handler") else None,
+            path_arg_index=1,
         )
 
 

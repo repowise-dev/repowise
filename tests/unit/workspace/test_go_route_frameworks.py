@@ -431,3 +431,24 @@ func echoRoutes() {
         ("http::GET::/echo", 10, "Echo"),
         ("http::PUT::/echo/{param}", 11, "Update"),
     ]
+
+
+def test_go_method_arg_routes_ignore_two_arg_calls_and_resolve_concat_paths() -> None:
+    src = """\
+package main
+
+import (
+	"net/url"
+	"github.com/go-chi/chi/v5"
+)
+
+const apiBase = "/v1"
+
+func register(r chi.Router, v url.Values) {
+	v.Add("POST", "/orders")
+	r.Method("GET", apiBase + "/items", List)
+}
+"""
+    assert _provided(src) == [
+        ("http::GET::/v1/items", 12, "List"),
+    ]
