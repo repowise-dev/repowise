@@ -46,6 +46,8 @@ _MAX_ANCESTORS = 60
 #: In front of a name that the repo uses and does not declare: of a library, most likely.
 #: Two that are written the same are the same, and nothing else is known of them.
 _UNSEEN_NAME = "?"
+#: A second name that a library gives one type.
+_SAME_TYPE = {"QLatin1StringView": "QLatin1String"}
 #: The base of a type that each ``#if`` arm says otherwise: ``("p", _EITHER, None, id)``.
 _EITHER: Type = ("x", "#if", ())
 #: How deep an alias or a base may lead before it is given up.
@@ -696,7 +698,7 @@ class Names:
         # A lone letter is a type parameter the parser lost.
         if len(name) == 1 or self.index.answer(("is declared", name), compute, True):
             return None
-        return ("x", _UNSEEN_NAME + name, self._arguments(args, at))
+        return ("x", _UNSEEN_NAME + _SAME_TYPE.get(name, name), self._arguments(args, at))
 
     def _space(self, name: str, at: Place) -> Type:
         """The namespace the free *name* means."""
