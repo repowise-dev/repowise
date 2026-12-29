@@ -46,7 +46,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.analysis.health.config import compile_glob
-from repowise.core.analysis.published_packages import BuildFacts, jvm_published
+from repowise.core.analysis.published_packages import (
+    _MAVEN_NON_LIBRARY_PACKAGING,
+    BuildFacts,
+    jvm_published,
+)
 from repowise.core.config_text import load_json, load_toml
 from repowise.core.fsutils import repo_relative
 from repowise.core.ids import SYMBOL_SEP
@@ -330,8 +334,12 @@ def _maven_packages(
     reactor = facts.maven_reactor
     declared = _declared_reactor_projects(reactor.projects, reactor.declared_manifests)
     projects = {p.manifest.rpartition("/")[0]: p for p in declared}
+    # The model resolves a ``${property}`` packaging, which jvm_published reads as written.
     listed = {
-        d for d, p in projects.items() if any(g.match_file(p.coordinate) for g in maven_globs)
+        d
+        for d, p in projects.items()
+        if p.packaging.lower() not in _MAVEN_NON_LIBRARY_PACKAGING
+        and any(g.match_file(p.coordinate) for g in maven_globs)
     }
     modules = {d: a for d, a in jvm_published(facts, listed).items() if "pom.xml" in facts.tree[d]}
     module_infos = [d for d, files in facts.tree.items() if "module-info.java" in files]

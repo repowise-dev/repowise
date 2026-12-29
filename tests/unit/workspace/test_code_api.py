@@ -821,6 +821,7 @@ class TestJvmModules:
             "model": "",
             "app-client": boot,
             "war-client": "<packaging>war</packaging>",
+            "set-war-client": "<packaging>${p}</packaging><properties><p>war</p></properties>",
         }
         names = "".join(f"<module>{m}</module>" for m in modules)
         parent = f"<packaging>pom</packaging><modules>{names}</modules>"
