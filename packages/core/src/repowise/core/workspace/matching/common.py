@@ -59,8 +59,7 @@ class MatchState:
     provider_index: dict[str, list[Contract]]
     consumers: list[Contract]
     links: list[ContractLink] = field(default_factory=list)
-    #: Each link by its key, and by its key and each caller it lists.
-    seen: dict[tuple[str, ...], ContractLink] = field(default_factory=dict)
+    seen: set[tuple[str, ...]] = field(default_factory=set)
     matched: set[int] = field(default_factory=set)
     #: Service-level edges for consumers whose target repo is known but whose
     #: route is not (:func:`.http.service_pass`); never mixed into ``links``.
@@ -184,17 +183,12 @@ class MatchState:
             if via_alias
             else "",
         )
-        is_call = consumer.contract_type == "code" and consumer.symbol_id
-        callers = [consumer.symbol_id] if is_call else []
-        caller_key = (*dedup_key, *callers)
-        if (linked := self.seen.get(dedup_key)) is not None:
+        if dedup_key in self.seen:
             # The same call written twice in one file: already linked, so later
             # passes must not place it again.
             self.matched.add(id(consumer))
-            if caller_key not in self.seen:
-                self.seen[caller_key] = linked
-                linked.consumer_symbol_ids += callers
             return False
+        self.seen.add(dedup_key)
         self.links.append(
             ContractLink(
                 contract_id=provider.contract_id,
@@ -214,8 +208,7 @@ class MatchState:
                 consumer_file=consumer.file_path,
                 consumer_symbol=consumer.symbol_name,
                 provider_symbol_id=provider.symbol_id,
-                consumer_symbol_id=None if callers else consumer.symbol_id,
-                consumer_symbol_ids=callers,
+                consumer_symbol_id=consumer.symbol_id,
                 consumer_service=consumer.service,
                 consumer_contract_id=(
                     consumer.contract_id if consumer.contract_id != provider.contract_id else None
@@ -223,7 +216,6 @@ class MatchState:
                 strategy=strategy,
             )
         )
-        self.seen[dedup_key] = self.seen[caller_key] = self.links[-1]
         self.matched.add(id(consumer))
         return True
 

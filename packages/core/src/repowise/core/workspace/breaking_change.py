@@ -950,14 +950,13 @@ def _resolve_impacted(
 
     Prefers the current links; for a *removed* endpoint there is no current
     provider (hence no current link), so we fall back to the previous links,
-    which still record who used to call it. One consumer per node and file, and
-    for a ``code`` link per calling function too.
+    which still record who used to call it. De-duplicated by consumer node+file.
     """
     links = current_links.get(norm_id) or previous_links.get(norm_id) or []
-    seen: dict[tuple[str, str, str | None], ImpactedConsumer] = {}
-    for lk, symbol_id in ((lk, s) for lk in links for s in lk.callers()):
+    seen: dict[tuple[str, str], ImpactedConsumer] = {}
+    for lk in links:
         node_id = _node_id(lk.consumer_repo, lk.consumer_service)
-        key = (node_id, lk.consumer_file, symbol_id if lk.consumer_symbol_ids else None)
+        key = (node_id, lk.consumer_file)
         same_name = lk.strategy == LinkStrategy.SHARED_TABLE
         # The first link speaks for the file, unless it only names a table
         # alike and a later one shows use.
@@ -969,14 +968,12 @@ def _resolve_impacted(
             node_id=node_id,
             file=lk.consumer_file,
             symbol=lk.consumer_symbol,
-            symbol_id=symbol_id,
+            symbol_id=lk.consumer_symbol_id,
             match_type=lk.match_type,
             confidence=lk.confidence,
             same_name=same_name,
         )
-    return sorted(
-        seen.values(), key=lambda c: (-c.confidence, c.node_id, c.file, c.symbol_id or "")
-    )
+    return sorted(seen.values(), key=lambda c: (-c.confidence, c.node_id, c.file))
 
 
 def consumers_outside_service(change: BreakingChange) -> list[ImpactedConsumer]:

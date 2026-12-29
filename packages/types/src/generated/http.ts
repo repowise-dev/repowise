@@ -6784,7 +6784,6 @@ export interface WorkspaceContractLinkEntry {
   consumer_service?: string | null;
   provider_symbol_id?: string | null;
   consumer_symbol_id?: string | null;
-  consumer_symbol_ids?: string[];
   consumer_contract_id?: string | null;
 }
 

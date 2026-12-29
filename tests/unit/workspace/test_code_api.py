@@ -31,7 +31,7 @@ from repowise.core.workspace.code_api import (
     find_published_packages,
 )
 from repowise.core.workspace.config import ContractConfig, RepoEntry, WorkspaceConfig
-from repowise.core.workspace.contracts import ContractLink, ContractStore, run_contract_extraction
+from repowise.core.workspace.contracts import ContractStore, run_contract_extraction
 from repowise.core.workspace.extractors.base import make_exclude_predicate
 from repowise.core.workspace.repo_index import WorkspaceIndex
 
@@ -936,17 +936,3 @@ class TestJvmCalls:
         _write(tmp_path / "web", {"index.ts": "export function go() {}\n"})
         surface = await _jvm_surface(tmp_path, "lib", "app", "web")
         assert surface.stats["app"]["code_calls_unknown"] == 1
-
-    async def test_the_link_of_a_file_lists_each_function_that_calls_the_method(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ):
-        lib, app = tmp_path / "lib", tmp_path / "app"
-        shop = 'import com.acme.Client;\nclass Shop { void a(Client c) { c.charge("x"); }\n void b(Client c) { c.charge("y");\n c.charge("z"); } }'
-        _write(lib, {"pom.xml": _pom("client", DEPLOYS), **_java("", "com.acme.Client", f"public class Client {{ {CHARGE} }}")})
-        _write(app, _java("", "com.shop.Shop", shop))
-        store = await _extract_both(tmp_path, await _jvm_index(lib, "lib"), await _jvm_index(app, "app"), monkeypatch)
-
-        file = "src/main/java/com/shop/Shop.java"
-        [link] = [x for x in store.contract_links if x.contract_id.endswith(".charge")]
-        assert (link.consumer_symbol_id, link.consumer_symbol_ids) == (None, [f"{file}::Shop::a", f"{file}::Shop::b"])
-        assert ContractLink.from_dict(link.to_dict()) == link

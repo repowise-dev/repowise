@@ -470,7 +470,7 @@ file, health against a week ago, and what could not be read.
 | `conformance.build_conformance_report` | Structural edges, declared rules | Violations, cycles, `cycles_determined` |
 | `blast_radius.cross_repo_blast_radius` | `adjacency(impact=True)`, co-change at `BEHAVIORAL_EDGE_WEIGHT` (0.5) | Impacted services with `distance` (hops) and `score` (0 to 1, nearer and structural rank higher), `undetermined_targets`. REST takes `target` (node ids or repo aliases), `max_depth` (3) and `include_behavioral` (true) |
 | `breaking_change` | `contract_links`, previous and new stores | Provider breaks with the consumer files they reach |
-| `test_impact.analyze_workspace_test_impact` | `contract_links`, each consumer repo's test reachability from the link's `consumer_symbol_id`, or each of its `consumer_symbol_ids` | Tests to run, unresolved rows with reasons |
+| `test_impact.analyze_workspace_test_impact` | `contract_links`, each consumer repo's test reachability from the link's `consumer_symbol_id` | Tests to run, unresolved rows with reasons |
 | `diagnostics.build_diagnostics` | Contracts, `contract_links`, extraction stats | Counts, unmatched reasons, weak links, coverage |
 | `report estate` (`report/sections/estate_*.py`) | `system_graph.json`, `contracts.json`, `graph_evidence`, the architecture metrics, `workspace.db` health, each member index | Workspace summary, system map and architecture, contracts and dangling calls, health and churn per repo, riskiest seams (`seams.rank_seams`), where to start |
 
@@ -798,10 +798,9 @@ How imports consume them:
 
 How calls consume them:
 
-- A Java call in another repo consumes the public member it names, at its line, in the method that holds it, or the class for code outside a method. A link stays one per file, and lists these methods and classes in `consumer_symbol_ids`.
+- A Java call in another repo consumes the public member it names, at its line, in the method that holds it, or the class for code outside a method. A link stays one per file. Where an import of the file consumes the member too, the link is the import's and names no method; where none does, it names the first that calls.
 - A construction consumes the constructor, or the type where no constructor of it is an export.
 - A call of a member the type does not declare (an inherited one, or `values()` of an enum) consumes nothing and is counted in `code_unresolved_calls`.
-- A breaking change names each method or class that holds a call of the changed name, and each file whose import consumes it but that holds no call of it.
 - Only the calls of [References into packages](../layers/LANGUAGE_SUPPORT.md#references-into-packages) count. Where the stored calls of a repo are incomplete or of another version, none of them is a consumer, and its imports still are. Its files that import a class of the module, and such a Kotlin or Scala file, are counted in `code_calls_unknown`; a file that imports only the whole package is not.
 - The calls, like the imports, are those of the last index, so a file edited since keeps its old ones.
 
