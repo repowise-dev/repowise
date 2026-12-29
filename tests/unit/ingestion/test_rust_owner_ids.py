@@ -78,6 +78,23 @@ class TestIds:
         text += "impl Log for Repo<Mem> { fn get(&self) {} }\n"
         assert "Repo::get#impl(Log)" in _members(text)
 
+    def test_an_impl_for_a_reference_puts_its_members_under_the_type(self) -> None:
+        text = (
+            "pub struct Bag;\n"
+            "impl<'a> IntoIterator for &'a Bag { fn into_iter(self) {} }\n"
+            "impl<'a> IntoIterator for &'a mut Bag { fn into_iter(self) {} }\n"
+            "impl std::ops::Add for &Bag { type Output = Bag; fn add(self, o: &Bag) -> Bag { Bag } }\n"
+        )
+        assert _members(text)[1:] == [
+            "Bag",
+            "Bag::into_iter#impl(IntoIterator_for_&Bag)",
+            "Bag",
+            "Bag::into_iter#impl(IntoIterator_for_&mut_Bag)",
+            "Bag",
+            "Bag::Output",
+            "Bag::add",
+        ]
+
     def test_an_impl_in_a_macro_block_is_told_from_one_outside(self) -> None:
         block = "cfg_rt! {{\n{}}}\n"
         impl = "impl From<{0}> for X {{ fn from(_: {0}) -> X {{ X }} }}\n"
@@ -200,6 +217,21 @@ def test_a_trait_method_dispatches_to_an_owned_implementation(tmp_path: Path) ->
         ("lib.rs::Store::put", "lib.rs::Mem::put#impl(Store)"),
         ("lib.rs::Log::put", "lib.rs::Mem::put#impl(Log)"),
     }
+
+
+def test_a_call_reaches_a_method_of_an_impl_for_a_reference(tmp_path: Path) -> None:
+    graph = _graph(
+        {
+            "lib.rs": "pub trait Store { fn put(&self); }\npub struct Mem;\n"
+            "impl Store for &Mem { fn put(&self) {} }\n"
+            "pub fn run(m: &Mem) { m.put(); }\n"
+        },
+        tmp_path,
+    )
+    called = [
+        v for _, v, d in graph.out_edges("lib.rs::run", data=True) if d.get("edge_type") == "calls"
+    ]
+    assert called == ["lib.rs::Mem::put"]
 
 
 @pytest.mark.parametrize("error", ["io", "fmt"])
