@@ -25,7 +25,8 @@ does not.
 directory below ``src/main/java``, which a Kotlin file need not follow, so only
 Java files provide names. An import states no module, so a class that two modules
 hold gets no consumer, and ``code_ambiguous_export`` counts each of its names,
-not the class. ``docs/reference/WORKSPACE_CONTRACTS.md`` lists the limits.
+not the class. "Maven code contracts" in ``docs/architecture/workspace.md`` lists
+the limits.
 
 **A Java call is a consumer too**, of the member its stored row names. The row
 holds no arguments, so a call that selects an overload only a supertype declares
