@@ -412,12 +412,16 @@ class WorkspaceIndex:
             elif index is not None:
                 self._repos[alias] = index
 
-    async def load_java_calls(self) -> None:
-        """:meth:`RepoIndex.load_java_calls` for each open repo. A repo that fails keeps its calls unknown."""
+    async def load_java_calls(self, aliases: Collection[str]) -> None:
+        """:meth:`RepoIndex.load_java_calls` for each open repo of *aliases*.
+
+        A repo that fails keeps its calls unknown.
+        """
+        todo = [a for a in sorted(aliases) if a in self._repos]
         loaded = await asyncio.gather(
-            *(index.load_java_calls() for index in self._repos.values()), return_exceptions=True
+            *(self._repos[a].load_java_calls() for a in todo), return_exceptions=True
         )
-        for alias, result in zip(self._repos, loaded, strict=True):
+        for alias, result in zip(todo, loaded, strict=True):
             if isinstance(result, BaseException):
                 _log.warning("Could not read the Java calls for '%s'", alias, exc_info=result)
 

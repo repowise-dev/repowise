@@ -584,7 +584,7 @@ async def _jvm_surface(root: Path, *aliases: str, unstamped: str = ""):
     """The code surface of the repos *aliases* of *root*; the call rows of *unstamped* have no stamp."""
     indexes = {a: await _jvm_index(root / a, a, stamped=a != unstamped) for a in aliases}
     try:
-        await (workspace := WorkspaceIndex(indexes)).load_java_calls()
+        await (workspace := WorkspaceIndex(indexes)).load_java_calls(indexes)
         return build_code_surface({a: root / a for a in indexes}, workspace, make_exclude_predicate())
     finally:
         for index in indexes.values():

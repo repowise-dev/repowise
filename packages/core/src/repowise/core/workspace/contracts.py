@@ -882,7 +882,7 @@ async def run_contract_extraction(
         await workspace_index.ensure({*to_extract, *(p.repo for p in packages[0])})
         if contract_config.detect_code_api:
             if any(package.ecosystem == "maven" for package in packages[0]):
-                await workspace_index.load_java_calls()
+                await workspace_index.load_java_calls(to_extract)
             code_surface = await asyncio.to_thread(
                 build_code_surface,
                 repo_paths,
