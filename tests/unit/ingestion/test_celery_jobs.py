@@ -50,6 +50,13 @@ def _jobs(tmp_path: Path, files: dict[str, str], edge_type: str = "starts_job") 
         "from .tasks import *\ndef view():\n    send_email.delay(1)\n",
         "def view():\n    from app.tasks import send_email\n    send_email.delay(1)\n",
         "from app.jobs import send_email\ndef view():\n    on_commit(lambda: send_email.delay(1))\n",
+        # Handed over uncalled.
+        "from app.tasks import send_email\ndef view():\n    on_commit(send_email.delay)\n",
+        "from app.tasks import send_email\ndef view():\n    partial(send_email.apply_async, [1])\n",
+        "from app import tasks\ndef view():\n"
+        "    transaction.on_commit(functools.partial(tasks.send_email.delay, 1))\n",
+        "import app.tasks\ndef view():\n"
+        "    transaction.on_commit(\n        func=app.tasks.send_email.delay,\n    )\n",
     ],
 )
 def test_a_send_is_bound_through_its_import(tmp_path: Path, sender: str) -> None:
@@ -86,6 +93,16 @@ def test_a_send_is_bound_through_its_import(tmp_path: Path, sender: str) -> None
         "from tasks import *\nfrom other import *\nsend_email.delay(1)\n",
         "from tasks import send_email\n[send_email.delay(1) for send_email in jobs]\n",
         "from tasks import send_email\nclass V:\n    send_email = other\n    send_email.delay(1)\n",
+        # Handed over, but the name is hidden or is no task.
+        "from tasks import send_email\ndef view(send_email):\n    on_commit(send_email.delay)\n",
+        "from tasks import send_email\ndef view(x):\n"
+        "    send_email = pick(x)\n    partial(send_email.delay, 1)\n",
+        "from tasks import plain\ndef view():\n    on_commit(partial(plain.delay, 1))\n",
+        # Not the function ``partial`` is given, or not a call that sends.
+        "from tasks import send_email\ndef view():\n    partial(run, send_email.delay)\n",
+        "from tasks import send_email\ndef view():\n    register(send_email.delay)\n",
+        "from tasks import send_email\ndef view():\n    on_commit(send_email.s)\n",
+        "from tasks import send_email\ndef view():\n    on_commit(send_email().delay)\n",
     ],
 )
 def test_a_send_with_no_proven_task_gives_nothing(tmp_path: Path, sender: str) -> None:
@@ -128,6 +145,8 @@ def test_a_send_with_no_proven_task_gives_nothing(tmp_path: Path, sender: str) -
             "    def view(self):\n        send_email.delay(1)\n",
             "V::view",
         ),
+        # A script that only hands the send over.
+        ("from tasks import send_email\non_commit(send_email.delay)\n", "__module__"),
     ],
 )
 def test_a_send_keeps_the_names_of_its_own_scope(tmp_path: Path, sender: str, name: str) -> None:
