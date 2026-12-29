@@ -721,7 +721,7 @@ def test_partial_batches_retain_stamp_and_previously_committed_pages(
     from repowise.cli.helpers import load_state, release_update_lock, save_state
 
     from ._real_call_guard import guard_real_calls
-    from .test_update_progress_json import _split_output_runner
+    from tests.unit._cli_runner import split_runner
     from .test_update_reconciles_stale_pages import _git, _repo_at_head, _seed, _state_at
 
     repo, head = _repo_at_head(tmp_path)
@@ -736,7 +736,7 @@ def test_partial_batches_retain_stamp_and_previously_committed_pages(
     seen = set()
     for _ in range(12):
         try:
-            result = _split_output_runner().invoke(command.update_command, [
+            result = split_runner().invoke(command.update_command, [
                 str(repo), "--no-workspace", "--index-only", "--render-budget", "1",
                 "--progress", "json",
             ])
