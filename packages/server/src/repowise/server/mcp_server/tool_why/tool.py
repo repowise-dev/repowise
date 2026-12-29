@@ -21,6 +21,7 @@ from repowise.server.mcp_server.tool_why.reference import _reference_coordinates
 from repowise.server.mcp_server.tool_why.search import _why_search
 from repowise.server.mcp_server.tool_why.seed import seed_and_note
 from repowise.server.mcp_server.tool_why.workspace import _why_workspace_search
+from repowise.server.repo_paths import stored_target
 
 
 async def get_why(
@@ -42,6 +43,7 @@ async def get_why(
         id, repo = _reference_coordinates(reference, id, repo)
     if await _layer_off(repo):
         return dict(_OFF)
+    query, targets = await _stored_paths(query, targets, repo)
     result = await _dispatch(query, targets, repo, id, reference, history)
     await seed_and_note(result, repo)
     attach_ignored_arguments(result, ignored)
@@ -69,6 +71,20 @@ async def _layer_off(repo: str | None) -> bool:
     except Exception:  # the mode resolves the repo again and reports it
         return False
     return layer_mode(getattr(ctx, "path", None)) == "off"
+
+
+async def _stored_paths(
+    query: str | None, targets: list[str] | None, repo: str | None
+) -> tuple[str | None, list[str] | None]:
+    """*targets*, and a *query* that is a path, in the form decisions and git rows key on."""
+    by_path = bool(query) and _is_path(query)
+    if repo == "all" or not (targets or by_path):
+        return query, targets
+    root = (await _resolve_repo_context(repo)).path
+    return (
+        stored_target(query, root) if by_path else query,
+        list(dict.fromkeys(stored_target(t, root) for t in targets)) if targets else targets,
+    )
 
 
 async def _dispatch(

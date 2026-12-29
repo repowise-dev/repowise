@@ -30,6 +30,7 @@ from ..models import (
     _now_utc,
 )
 from ._shared import _parse_dt, run_sync
+from .page_archive import restore_page_marks
 from .tombstoned_pages import SEARCH_ONLY_PAGE_TYPE
 
 # ---------------------------------------------------------------------------
@@ -332,6 +333,8 @@ async def upsert_page(
         now=now,
         snapshotted=snapshotted,
     )
+    if existing is None:
+        await restore_page_marks(session, repository_id, [page])
     await session.flush()
     await _trim_snapshotted(session, repository_id, snapshotted)
     return page
@@ -631,6 +634,9 @@ async def upsert_pages_from_generated(
                 snapshotted=snapshotted,
             )
         )
+    await restore_page_marks(
+        session, repository_id, [page for page in out if page.id not in existing_by_id]
+    )
     await session.flush()
     await _trim_snapshotted(session, repository_id, snapshotted)
     return out

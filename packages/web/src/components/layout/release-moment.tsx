@@ -8,7 +8,9 @@ import { Callout } from "@repowise-dev/ui/shared/callout";
 import { useMetaVersion } from "@/lib/hooks/use-meta-version";
 import {
   decideMoment,
+  recordNewBrowser,
   rememberRepo,
+  visitNewSurface,
   type UpgradeMoment,
 } from "@/lib/release-moment";
 import { WhatsNewModal } from "./whats-new-modal";
@@ -16,8 +18,9 @@ import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /**
  * The once-per-version "you just upgraded" moment: the What's new dialog for a
- * minor release, a quiet note for a patch, nothing on a fresh browser. The
- * decision itself lives in `decideMoment`.
+ * minor release, a quiet note for a patch, nothing on a fresh browser. Also
+ * clears a page's "New" mark once it is visited. The decision itself lives in
+ * `decideMoment`.
  *
  * `?whats-new=preview` (dialog) and `?whats-new=patch` (note) replay it on
  * demand, using the newest changelog entry, without changing what this
@@ -56,6 +59,8 @@ export function ReleaseMoment({ firstRepoId = null }: { firstRepoId?: string | n
 function useReleaseMoment(firstRepoId: string | null) {
   const { meta } = useMetaVersion();
   const pathname = usePathname();
+  // In render, not an effect: a page's own effects may run before this one's.
+  useState(recordNewBrowser);
   const [moment, setMoment] = useState<UpgradeMoment>("none");
   const [preview, setPreview] = useState(false);
   const version = meta?.server_version ?? null;
@@ -80,6 +85,11 @@ function useReleaseMoment(firstRepoId: string | null) {
     // `meta` refreshes hourly with the same version; the version is the key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [version]);
+
+  // After the decision above, which may have just marked the page being read.
+  useEffect(() => {
+    if (pathname) visitNewSurface(pathname);
+  }, [pathname, version]);
 
   useEffect(() => {
     rememberRepo(pathname, firstRepoId);

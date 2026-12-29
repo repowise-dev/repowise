@@ -48,6 +48,7 @@ from repowise.core.providers.llm.base import (
 from repowise.core.providers.llm.openai_compat import iter_chat_stream_events
 from repowise.core.rate_limiter import RateLimiter
 from repowise.core.reasoning import ReasoningMode, normalize_reasoning
+from repowise.core.redaction import redact_secrets
 
 if TYPE_CHECKING:
     from repowise.core.generation.cost_tracker import CostTracker
@@ -421,7 +422,7 @@ class LiteLLMProvider(BaseProvider):
         except litellm.APIError as exc:
             raise _litellm_error(exc, str(exc)) from exc
         except Exception as exc:
-            log.error("litellm.generate.error", model=self._model, error=str(exc))
+            log.error("litellm.generate.error", model=self._model, error=redact_secrets(str(exc)))
             raise _litellm_error(exc, f"{type(exc).__name__}: {exc}") from exc
 
         usage = response.usage

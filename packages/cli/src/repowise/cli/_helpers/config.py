@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import os
 from pathlib import Path
 from typing import Any
@@ -225,7 +224,6 @@ def save_config(
         existing["reasoning"] = resolve_reasoning(reasoning)
 
     save_repo_config(repo_path, existing)
-    _trust_configured_base_url(repo_path, existing, provider)
     if existing.get("provider") and existing.get("provider") != stored_before:
         from repowise.cli.platform.telemetry import record_provider_configured
 
@@ -245,28 +243,6 @@ def save_model_choice(repo_path: Path, provider: str, model: str) -> None:
 
     config = load_config_for_write(repo_path)
     save_repo_config(repo_path, record_index_selection(config, repo_path, provider, model))
-
-
-def _trust_configured_base_url(repo_path: Path, config: dict[str, Any], provider: str) -> None:
-    """Record ``<provider>.base_url`` as confirmed: this init run chose to use it.
-
-    A config.yaml base URL only receives a key from outside the repo's own
-    ``.env`` once the user confirmed it on this machine; running ``init``
-    with it in place is that confirmation. An invalid URL is left unconfirmed,
-    and resolution reports it.
-    """
-    from repowise.core.providers.llm.resolve import trust_base_url, validate_base_url
-
-    section = config.get(provider)
-    if not isinstance(section, dict):
-        return
-    try:
-        url = validate_base_url(section.get("base_url"))
-    except ValueError:
-        return
-    if url:
-        with contextlib.suppress(OSError):
-            trust_base_url(repo_path, url)
 
 
 def save_config_partial(

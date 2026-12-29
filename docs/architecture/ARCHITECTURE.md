@@ -346,7 +346,7 @@ expensive, one-time operation that builds the full wiki from scratch.
 ### 5.1 File Traversal
 
 `FileTraverser` walks the repository tree and produces a `FileInfo` for every
-file that should be documented. It respects six layers of exclusion, applied in
+file that should be documented. It respects these layers of exclusion, applied in
 priority order:
 
 1. `.gitignore` (parsed with `pathspec`, not simple glob matching)
@@ -374,6 +374,7 @@ priority order:
 6. Auto-detection of generated files (files with `// Code generated` headers)
 7. Binary files (detected by null bytes in first 8KB)
 8. Files over `max_file_size_kb` (default: 500KB)
+9. Links to a file outside the repository (a link to a file inside it is read)
 
 **Constructor signature:**
 ```python
@@ -509,16 +510,17 @@ repo-wide name match, which the source comments label as a guess.
 Eighteen of the 37 are **receiver-typing** origins: they resolve a call on a
 variable by reading the variable's declaration (a local, a parameter, or
 an enclosing class's field), then resolving the method on that type. Registered for
-Java, Go and Swift.
+Go.
 Language-specific tiers live behind the `_LANGUAGE_CALL_STRATEGIES` seam, so a
 package tier can claim `pkg.Func()` before a weaker shared tier reaches it.
 An entry there can also name an `engine`, which then answers every call of its
-language in place of the tiers. C#, Python, PHP, GDScript, Rust, Kotlin, TypeScript and
-JavaScript have one, the type engine (`ingestion/type_engine/`): it types every
+language in place of the tiers. C#, Java, Python, PHP, GDScript, Rust, Kotlin, Swift, C++,
+TypeScript and JavaScript have one, the type engine (`ingestion/type_engine/`): it types every
 expression of a method body from the facts the parser stored for the file, applies the
 language's own rules (overloads in C#, lookup and narrowing in Python, PHP and
-TypeScript, traits and inference in Rust, scopes and lambda receivers in Kotlin), and
-stamps its edges `type_engine`. Where the rules of C#, Rust or Kotlin leave several
+TypeScript, traits and inference in Rust, scopes and lambda receivers in Kotlin, argument labels,
+extensions and protocols in Swift, includes and overloads in C++), and
+stamps its edges `type_engine`. Where the rules of C#, Java, Rust, Kotlin, Swift or C++ leave several
 members it makes no edge. In the others a value that may be one of a few classes gets an
 edge to the method of each.
 
@@ -944,18 +946,17 @@ The analyzer runs after `GitIndexer` during init (Step 3.6) and optionally durin
 - `zombie_package`: monorepo package with no incoming `inter_package` edges
 
 **Confidence scoring (conservative: when in doubt, do NOT flag):**
-- Unreachable + no commits in 90d + last commit > 1 year → 1.0
-- Unreachable + no commits in 90d + last commit > 6 months → 0.9
-- Unreachable + no commits in 90d + last commit > 90 days → 0.8
-- Unreachable + no commits in 90d + file under 30 days old → 0.55
-- Unreachable + no commits in 90d, no commit date to age it by → 0.7
-- Unreachable but recently touched → 0.4
+- An unreachable file starts at 0.6. A doubt lowers it to 0.4, where the default
+  list leaves it out: its path or name is written in another file, nothing in its
+  folder is reached, it carries an unknown attribute or decorator, or its
+  language is one whose references are not resolved well enough
+- The date of the last commit is a fact on the finding and never moves it
 - `safe_to_delete` only set at confidence >= `SAFE_CONFIDENCE_THRESHOLD` (0.7),
   and NOT for files matching dynamic patterns (`*Plugin*`, `*Handler*`,
   `*Adapter*`, `*Middleware*`), and NOT for paths carrying a runtime-load risk
   factor. Never set for a whole file: `unreachable_file` is a review candidate
-  at any confidence. The rungs above are an evidence scale, not the tier
-  boundaries; the boundaries live in `core/analysis/dead_code/risk_factors.py`
+  at any confidence. The ceilings and the tier boundaries live in
+  `core/analysis/dead_code/risk_factors.py`
 
 **Never flagged as dead:**
 - `__init__.py` public re-exports
@@ -980,7 +981,7 @@ documentation, including confidence percentages and safety assessment.
 
 ```
 repowise dead-code [PATH]
-  --min-confidence FLOAT    (default: 0.4)
+  --min-confidence FLOAT    (default: 0.5)
   --safe-only               only show safe_to_delete=True findings
   --kind TYPE               filter by kind
   --package PKG             filter by monorepo package
@@ -1530,9 +1531,14 @@ Users can see at a glance how much to trust each page.
 
 ### Jinja2 prompts, not hardcoded strings
 
-All LLM prompts are Jinja2 templates in `packages/core/queries/prompts/`. Users can
-override any prompt by placing a file with the same name in `.repowise/prompts/`.
-This lets power users tune generation quality without forking the project.
+Prompts for wiki pages are rendered from the Jinja2 templates in
+`packages/core/src/repowise/core/generation/templates/`. The system prompt of each
+page type is a constant in `page_generator/prompts.py`, in the same package.
+
+To change how pages read without forking the project, choose a wiki style. A custom
+style in `.repowise/styles/<name>/` adds its own instructions to these prompts through
+`style.yaml`. Its optional `templates/` folder can replace a bundled template with a
+file of the same name. See [Styles](../layers/WIKI.md#styles).
 
 ### Cascade budget
 

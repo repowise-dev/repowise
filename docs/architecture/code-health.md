@@ -656,7 +656,8 @@ User guide (states, default queue, exclusions): [PERFORMANCE.md](../layers/PERFO
   (`<file>::__module__` for top-level code); members are sinks, call sites and
   same-family co-signals (`io_in_loop` with `nested_loop_with_io`), keyed by the sink's
   line. All-cold groups (`perf/cold_paths.py`) are `expected`/`cold_path` with or without a strategy; `gated_off`
-  wins. `execution_context` stays path-only.
+  wins. `execution_context` comes from the path, except that Rust test code inside a
+  source file (`test_code` on the finding) is `test`.
 - **Queue.** Ranked by `rank_score`, exclusions counted in `default_queue`. Fix first, Do
   next and the lead take only queued `plan_ready` causes
   `queue.eligibility.perf_confident_verdict` confirms (`growth_source = loop`); advisory

@@ -110,7 +110,7 @@ async def _seed(session) -> str:
             DeadCodeFinding(repository_id=rid, kind="unreachable_file", file_path="src/orphan.py",
                             lines=40, confidence=0.9, safe_to_delete=False),
             DeadCodeFinding(repository_id=rid, kind="unreachable_file", file_path="src/maybe.py",
-                            lines=40, confidence=0.6, safe_to_delete=False),
+                            lines=40, confidence=0.4, safe_to_delete=False),
             _perf(rid, "perf1", "src/repo.py"),
             _perf(rid, "perf2", "scripts/tool.py"),
             _perf(rid, "perf3", "src/core.py", may_lead=False),
@@ -444,17 +444,16 @@ async def test_a_score_just_below_excellent_stays_on_the_to_do_list(async_sessio
     assert item.title_facts["band"] == "good"
 
 
-async def test_empty_findings_are_not_reported_as_lower_confidence(async_session) -> None:
-    """A 0-line high-confidence finding is dropped because it names nothing to
-    delete, not because it is lower-confidence, so it must not inflate the
-    dead-code intro's "lower-confidence finding" count."""
+async def test_the_dead_code_section_lists_what_the_other_surfaces_list(async_session) -> None:
+    """The default list, less a 0-line file, which names nothing to delete and
+    so is not among the "other" findings either; the rest needs a look."""
     repo = await insert_repo(async_session)
     rid = repo.id
     repo.head_commit = "g" * 40
     async_session.add_all(
         [
             DeadCodeFinding(repository_id=rid, kind="unreachable_file",
-                            file_path="src/low_conf.py", lines=40, confidence=0.6,
+                            file_path="src/doubt.py", lines=40, confidence=0.4,
                             safe_to_delete=False),
             DeadCodeFinding(repository_id=rid, kind="unreachable_file",
                             file_path="src/empty.py", lines=0, confidence=0.9,
@@ -462,17 +461,23 @@ async def test_empty_findings_are_not_reported_as_lower_confidence(async_session
             DeadCodeFinding(repository_id=rid, kind="unreachable_file",
                             file_path="src/listed.py", lines=40, confidence=0.9,
                             safe_to_delete=False),
+            DeadCodeFinding(repository_id=rid, kind="unreachable_file",
+                            file_path="src/likely.py", lines=9, confidence=0.5,
+                            safe_to_delete=False),
         ]
     )
     await async_session.commit()
     report = await collect_first_look(async_session, rid, now=NOW)
     block = report.section("dead_code")
     assert {i.locations[0].path for i in block.items if i.rule == "unreachable_file"} == {
-        "src/listed.py"
+        "src/listed.py",
+        "src/likely.py",
     }
-    assert block.facts["open_findings"] == 3
-    assert block.facts["not_listed"] == 1  # only the 0.6 finding
-    assert "1 lower-confidence finding is in the app" in section_text(block)
+    assert (block.facts["open_findings"], block.facts["need_a_look"]) == (3, 1)
+    assert block.facts["not_listed"] == 0
+    text = section_text(block)
+    assert "in the app" not in text
+    assert "1 more needs a look: `repowise dead-code --min-confidence 0.4`" in text
 
 
 async def test_a_batched_callee_is_placed_at_its_call_site(async_session) -> None:

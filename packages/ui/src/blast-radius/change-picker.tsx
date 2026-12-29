@@ -3,6 +3,7 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { ChevronDown, GitBranch, GitCommitHorizontal, GitPullRequest, Pencil } from "lucide-react";
 import type { ChangeCandidate, ChangeCandidateKind, ChangeCandidatesResponse } from "@repowise-dev/types/blast-radius";
+import { FIELD_CLASS } from "../ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { Spinner } from "../ui/spinner";
 import { Segmented, type SegmentOption } from "../shared/segmented";
@@ -238,7 +239,7 @@ export function ChangePicker({
         <button
           type="button"
           aria-label={selected ? `Change under review: ${changeName(selected)}. Pick another` : "Pick a change to review"}
-          className="inline-flex min-h-8 max-sm:min-h-10 min-w-0 max-w-full items-center gap-2 rounded-lg py-1.5 border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-2.5 text-left text-xs hover:border-[var(--color-border-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+          className={cn(FIELD_CLASS, "inline-flex min-h-8 max-sm:min-h-10 min-w-0 max-w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs")}
         >
           <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" aria-hidden />
           <span className={cn("min-w-0 font-medium text-[var(--color-text-primary)] [overflow-wrap:anywhere]", selected?.kind === "branch" && "font-mono")}>

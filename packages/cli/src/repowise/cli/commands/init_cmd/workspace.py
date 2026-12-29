@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import sys
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -21,8 +20,9 @@ import structlog
 from rich.markup import escape
 
 from repowise.cli._setup import setup_logging_silence
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.commands._index_outcome import refresh_read_snapshots
-from repowise.cli.cost_gate import spend_phrase
+from repowise.cli.cost_gate import _is_noninteractive_stream, spend_phrase
 from repowise.cli.editor_integrations.defaults import (
     get_default_disabled_project_files,
     get_default_integration_overrides,
@@ -79,14 +79,16 @@ from repowise.cli.ui.mode_names import pages
 from repowise.cli.ui.plan_screen import ALREADY_INDEXED
 from repowise.core.analysis.decisions import mining_state
 from repowise.core.cache_seal import sweep_orphan_temps
-from repowise.core.decision_lanes import record_decision_lanes
+from repowise.core.decision_lanes import record_decision_lanes, record_decisions_read
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.index_scope import MODEL_COMMAND
+from repowise.core.redaction import redact_secrets
 from repowise.core.source_sync import LEDGER_KEY
 from repowise.core.update_lock import init_in_progress, release_update_lock, try_acquire_update_lock
 from repowise.core.workspace.update import stamp_workspace_entry
 
+from ._decisions import DecisionStep, extract_and_save, plan_decision_step, price_decisions
 from ._exit import COST_UNCONFIRMED_BUILT, COST_UNCONFIRMED_KEPT, exit_on_gaps
 from ._ingest import structural_generation_config
 from ._interactive import (
@@ -95,6 +97,7 @@ from ._interactive import (
     warn_unresolved_hooks,
 )
 from ._options import keeps_written_docs
+from ._prepare import confirm_written_docs_replaced
 from ._workspace_config import WorkspacePick, build_workspace_config, kept_primary
 from ._workspace_plan import (
     WorkspaceAnswers,
@@ -144,6 +147,7 @@ def _run_workspace_generation(
     reuse_prior_pages: bool = True,
     cost_tracker: Any | None = None,
     keeps_docs: bool = False,
+    decision_step: DecisionStep | None = None,
 ) -> list[Any]:
     """Run LLM generation for a single repo in the workspace init flow.
 
@@ -179,6 +183,8 @@ def _run_workspace_generation(
         embedder=embedder_name_resolved,
     )
 
+    if decision_step is not None:
+        est = price_decisions(est, decision_step, provider, indent="    ")
     # Same decision and same stakes as the single-repo flow, so the count and
     # the price carry the same emphasis; in a per-repo loop this line can go by
     # a dozen times, which makes plain text easier to miss, not harder.
@@ -380,8 +386,15 @@ class _RepoIndex:
     #: HEAD before the code was read: the commit this index holds. HEAD can move
     #: while documentation is generated.
     indexed_commit: str | None
-    #: Billed by decision mining during indexing, reused by generation.
+    #: Shared by documentation and decision extraction.
     cost_tracker: Any = None
+    #: The decisions indexing left for after the price; None without a model.
+    decision_step: DecisionStep | None = None
+
+    @property
+    def decisions_read(self) -> str | None:
+        """Fingerprint of the decision input a model has read, None when it has not."""
+        return self.decision_step.read if self.decision_step is not None else None
 
 
 @dataclass
@@ -402,6 +415,11 @@ class _RepoDocs:
     #: The pages a model wrote earlier were left as they are.
     kept: bool = False
     pages_kept: int = 0
+
+    @property
+    def by_model(self) -> bool:
+        """This run's model wrote the pages, at a price that was accepted."""
+        return self.docs_mode == "llm" and not self.kept
 
 
 def _ingest_and_generate_repo(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -> _RepoOutcome:
@@ -438,8 +456,7 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
     if not ctx.dry_run:
         sweep_orphan_temps(get_repowise_dir(repo.path))
 
-    # The index phase mines decisions with a model too, so it needs the provider,
-    # bound to this repo: a provider that shells out runs in the repo's directory.
+    # Bound to this repo: a provider that shells out runs in the repo's directory.
     repo_provider = (
         None if ctx.dry_run else _workspace_generation_provider_for_repo(ctx.provider, repo.path)
     )
@@ -451,6 +468,8 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
     result = index.result
 
     docs = _generate_repo_docs(repo, ctx, index)
+    if not ctx.dry_run:
+        _extract_repo_decisions(repo, ctx, index, docs)
     docs_outcome = (docs.pages_kept or len(result.generated_pages or []), docs.skip_reason)
 
     # A dry run writes nothing for this repo: the index was computed in memory
@@ -539,8 +558,8 @@ def _index_repo(repo: Any, ctx: _WorkspaceCtx, repo_provider: Any) -> _RepoIndex
                 exclude_patterns=ctx.exclude_patterns if ctx.exclude_patterns else None,
                 include_submodules=ctx.include_submodules,
                 generate_docs=False,
-                llm_client=repo_provider,
-                cost_tracker=cost_tracker,
+                # No model call before the repo's price was shown.
+                defer_decisions=repo_provider is not None,
                 mode=(
                     OrchestratorMode.FAST if ctx.run_mode == "fast" else OrchestratorMode.STANDARD
                 ),
@@ -553,16 +572,41 @@ def _index_repo(repo: Any, ctx: _WorkspaceCtx, repo_provider: Any) -> _RepoIndex
     console.print(
         f"    [{OK}]{glyph('ok')}[/] {result.file_count:,} files, {result.symbol_count:,} symbols"
     )
-    # Persisted now: generation may not run for this repo, and flushes only its own.
-    if cost_tracker is not None:
-        flush_cost_tracker(cost_tracker)
     return _RepoIndex(
         result=result,
         callback=callback,
         provider=repo_provider,
         indexed_commit=indexed_commit,
         cost_tracker=cost_tracker,
+        decision_step=(
+            None
+            if repo_provider is None
+            else plan_decision_step(result, repo.path, force=ctx.force)
+        ),
     )
+
+
+def _extract_repo_decisions(
+    repo: Any, ctx: _WorkspaceCtx, index: _RepoIndex, docs: _RepoDocs
+) -> None:
+    """The decisions indexing left out, with the model only when it wrote the documentation."""
+    step = index.decision_step
+    if step is None or step.already_read:
+        return
+    model = index.provider if docs.by_model else None
+    with progress_steps(console, cost=model is not None) as steps:
+        progress = index.callback.rebind(steps)
+        run_async(
+            extract_and_save(
+                index.result, repo.path, step, model=model, progress=progress, checkpoint=False
+            )
+        )
+    if steps.warnings:
+        ctx.gaps.append(
+            f"{repo.alias}: {len(steps.warnings):,} warning(s) while reading decisions (see above)"
+        )
+    if model is not None and index.cost_tracker is not None:
+        flush_cost_tracker(index.cost_tracker)
 
 
 def _generate_repo_docs(repo: Any, ctx: _WorkspaceCtx, index: _RepoIndex) -> _RepoDocs:
@@ -623,6 +667,7 @@ def _generate_repo_with_model(
             language=ctx.language,
             reuse_prior_pages=not ctx.force,
             cost_tracker=index.cost_tracker,
+            decision_step=index.decision_step,
             keeps_docs=keeps_written_docs(
                 resolve_docs_mode(load_state(repo.path)), asked_for_code=ctx.asked_for_code
             ),
@@ -641,10 +686,8 @@ def _generate_repo_with_model(
     except CostGateDeclined:
         # Declining only meant "not at that price": keep the written pages, or
         # fall back to the free template renderer rather than leave no wiki.
-        from repowise.cli.agent_events import active
-
         kept = _keep_written_docs(repo, ctx, docs)
-        if not sys.stdin.isatty() or active() is not None:
+        if _is_noninteractive_stream():
             gap = COST_UNCONFIRMED_KEPT if kept else COST_UNCONFIRMED_BUILT
             ctx.gaps.append(f"{repo.alias}: {gap}")
         if kept:
@@ -742,6 +785,9 @@ def _repo_state(
     )
     _stamp_repo_scope(state, repo_path, ctx, index, docs)
     prior = load_state(repo_path)
+    record_decisions_read(state, index.decisions_read)
+    if index.decision_step is not None and index.decision_step.already_read:
+        mining_state.keep_ledger(state, prior)
     keep_prior_documentation(state, prior, ctx.run_mode, kept=docs.kept)
     # Where each source's sync stopped, the one before the walk included.
     if LEDGER_KEY in prior:
@@ -753,6 +799,11 @@ def _repo_state(
     if persist_warnings:
         state["degraded"] = persist_warnings
     return state
+
+
+def _decisions_by_model(index: _RepoIndex, docs: _RepoDocs) -> bool:
+    """A model read the decisions, now or before. ``workspace add`` has it write only pages."""
+    return index.decisions_read is not None or (docs.by_model and index.provider is not None)
 
 
 def _stamp_repo_scope(
@@ -778,7 +829,7 @@ def _stamp_repo_scope(
     )
     state["run_mode"] = ctx.run_mode
     state["git_tier"] = "essential" if ctx.run_mode == "fast" else "full"
-    record_decision_lanes(state, repo_path, ran_with_model=repo_provider is not None)
+    record_decision_lanes(state, repo_path, ran_with_model=_decisions_by_model(index, docs))
     unavailable = [] if getattr(result, "health_report", None) is not None else ["health"]
     stamp_index_scope(
         state,
@@ -909,6 +960,14 @@ class _WorkspaceTotals:
     embed_failures: dict[str, int] = field(default_factory=dict)
 
 
+def _confirm_wiki_overwrites(selected: list[Any]) -> bool:
+    """Ask once for every repo whose pages a model wrote; False when they stay."""
+    written = [repo.alias for repo in selected if resolve_docs_mode(load_state(repo.path)) == "llm"]
+    return not written or confirm_written_docs_replaced(
+        f"Documentation written by a model is already in: {', '.join(written)}."
+    )
+
+
 def _workspace_init(
     *,
     scan: Any,
@@ -978,13 +1037,13 @@ def _workspace_init(
         embedder_name=embedder_name,
     )
     editor_options = _workspace_editor_options(no_claude_md, agents_md, codex_setup)
-    interactive = sys.stdin.isatty() and provider_name is None and not index_only and not yes
+    interactive = stdin_is_console() and provider_name is None and not index_only and not yes
     picked = _settle_repos(
         scan,
         answers,
         repo_names=repo_names,
         interactive=interactive,
-        select_all=init_all or yes or not sys.stdin.isatty(),
+        select_all=init_all or yes or not stdin_is_console(),
         editor_options=editor_options,
         editor_setup=editor_setup,
         save_key=save_key,
@@ -996,7 +1055,7 @@ def _workspace_init(
     named_pick, plan = picked
     # The primary the config will end up with, so provider, embedder and editor
     # setup read the same repo the workspace names.
-    pick = kept_primary(named_pick, ask=sys.stdin.isatty() and not yes)
+    pick = kept_primary(named_pick, ask=stdin_is_console() and not yes)
     selected, primary_alias = pick.selected, pick.primary_alias
     if not interactive and not (force or resume) and workspace_indexed(root, selected):
         console.print(f"  {ALREADY_INDEXED}", highlight=False)
@@ -1016,6 +1075,10 @@ def _workspace_init(
     )
     # Read before a missing model also ends up as index-only below.
     asked_for_code = answers.index_only and run_mode != "fast"
+    approve_spend = yes if approve_spend is None else approve_spend
+    unasked = dry_run or force or approve_spend
+    if asked_for_code and not unasked and not _confirm_wiki_overwrites(selected):
+        return
     models = _resolve_workspace_models(
         answers,
         selected,
@@ -1029,7 +1092,7 @@ def _workspace_init(
     from repowise.core.workspace.config import WORKSPACE_CONFIG_FILENAME
 
     first_index = not (root / WORKSPACE_CONFIG_FILENAME).exists()
-    ws_config = _workspace_config(pick, ask=sys.stdin.isatty() and not yes, dry_run=dry_run)
+    ws_config = _workspace_config(pick, ask=stdin_is_console() and not yes, dry_run=dry_run)
     if repo_names:
         console.print(repos_primary_line(ws_config.default_repo, named_pick))
 
@@ -1052,7 +1115,7 @@ def _workspace_init(
         concurrency=answers.concurrency,
         test_run=answers.test_run,
         yes=yes,
-        approve_spend=yes if approve_spend is None else approve_spend,
+        approve_spend=approve_spend,
         asked_for_code=asked_for_code,
         resume=resume,
         onboarding=answers.onboarding,
@@ -1140,7 +1203,7 @@ def _workspace_setup(primary_path: Path, ctx: _WorkspaceCtx, *, repointed: bool)
 
     return detect_editor_setup_outcome(
         primary_path,
-        interactive=sys.stdin.isatty() and not ctx.yes,
+        interactive=stdin_is_console() and not ctx.yes,
         first_index=ctx.first_index,
         no_editor_setup=not ctx.editor_setup,
         configs_before=ctx.agent_configs_before,
@@ -1369,7 +1432,7 @@ def _resolve_repo_model(
             answers.provider_name,
             answers.model,
             repo.path,
-            interactive=sys.stdin.isatty() and not yes,
+            interactive=stdin_is_console() and not yes,
             save_key=save_key,
         )
         # Re-resolve: interactive provider selection may just have set the
@@ -1381,7 +1444,7 @@ def _resolve_repo_model(
         if answers.provider_name is not None:
             raise
         model.index_only = True
-        return model, f"  [{WARN}]Provider setup failed ({exc}); going on without a model.[/]"
+        return model, f"  [{WARN}]Provider setup failed ({escape(redact_secrets(str(exc)))}); going on without a model.[/]"
     model.provider = provider
     lines = (
         f"  Provider: [{VALUE}]{provider.provider_name}[/] / Model: [{VALUE}]{provider.model_name}[/]"

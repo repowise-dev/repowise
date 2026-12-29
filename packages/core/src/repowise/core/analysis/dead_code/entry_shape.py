@@ -14,12 +14,10 @@ never imported in the first place:
   also exports its input type), belongs to the same set.
 
 Each caps the finding to the review tier, except a program: a file whose
-first line is a shebang, that runs under a ``__main__`` guard or that writes
-the ``python <its path>`` command running it is an entry point, so
+first line is a shebang, that runs under a ``__main__`` guard, that declares a
+C# ``Main`` or that writes the ``python <its path>`` command running it is an entry point, so
 :func:`drop_program_entries` removes it, as it does a developer-tooling file
-that runs statements or exports nothing. The cap also stops "no commits in
-90 days" lifting such a file to the high tier, since an
-untouched loaded file is not an unused one. Shape is not proof of use, so the
+that runs statements or exports nothing. Shape is not proof of use, so the
 file stays listed as a candidate for a person to check.
 """
 
@@ -38,8 +36,9 @@ from repowise.core.pyparse import parse_python
 from ...ingestion.commonjs_exports import EXPORTS_DEFAULT_RE, EXPORTS_MEMBER_RE, EXPORTS_WRITE_RE
 from ...ingestion.extractors.visibility import _TS_BLOCK_COMMENT
 from ...ingestion.languages.registry import REGISTRY
+from ..security.masking import mask_comments_and_strings, mask_dialect
 from .models import DeadCodeFindingData, DeadCodeKind
-from .risk_factors import RISK_CAP_CONFIDENCE
+from .risk_factors import Doubt
 
 #: Siblings sharing one export shape before the set reads as a convention.
 MIN_COHORT_SIZE = 3
@@ -53,7 +52,18 @@ _DEFAULT_EXPORT_RE = re.compile(
     r"(?:(?:abstract[ \t]+)?class|function\*?)?[ \t]*([A-Za-z_$][\w$]*)?",
     re.MULTILINE,
 )
+# Where a C# program starts, whatever its class or file is named.
+_CSHARP_MAIN_RE = re.compile(
+    r"\bstatic\s+(?:async\s+)?(?:void|int|(?:[\w.]+\.)?Task(?:\s*<\s*int\s*>)?)\s+Main"
+    r"\s*\(\s*(?:\)|(?:params\s+)?(?:(?:global::)?System\.)?[Ss]tring\b)"
+)
 _LOOPS_AND_BLOCKS = (ast.For, ast.AsyncFor, ast.While, ast.With, ast.AsyncWith)
+
+
+def _csharp_code(path: str, blob: bytes) -> str:
+    return mask_comments_and_strings(
+        blob.decode("utf-8", "replace"), hash_comments=False, **mask_dialect(path)
+    )
 
 
 def export_shape(path: str, public_names: frozenset[str], blob: bytes | None) -> frozenset[str]:
@@ -93,10 +103,12 @@ def _parse_python(path: str, blob: bytes) -> ast.Module | None:
 
 
 def _program_reason(path: str, blob: bytes) -> str | None:
-    """Why *blob* says it is a program: a shebang, a Python main guard or usage line."""
+    """Why *blob* says it is a program: a shebang, a C# ``Main``, a Python main guard or usage line."""
     # ``#![`` opens a Rust inner attribute (``#![doc = ...]``), not a shebang.
     if blob.startswith(b"#!") and not blob.startswith(b"#!["):
         return "Starts with a shebang, so it is run directly rather than imported"
+    if path.endswith(".cs") and b"Main" in blob and _CSHARP_MAIN_RE.search(_csharp_code(path, blob)):
+        return "Declares a static `Main`, so it is started rather than referenced"
     tree = _parse_python(path, blob) if b"__main__" in blob else None
     if tree is not None and any(
         isinstance(stmt, ast.If) and _is_main_guard(stmt.test) for stmt in tree.body
@@ -128,9 +140,9 @@ def _names_path(written: bytes, path: str) -> bool:
 
 
 def is_program(path: str, blob: bytes) -> bool:
-    """Whether *blob* says it is a program: a shebang, a main guard or a usage line.
+    """Whether *blob* says it is a program (:func:`_program_reason`).
 
-    Either is the author stating the file is started by a command. Statements
+    Each reason is the author stating the file is started by a command. Statements
     at module level are weaker (an imported module can run code on load), so
     they only cap a finding, through :func:`_script_reason`.
     """
@@ -256,8 +268,6 @@ def clamp_entry_shaped(
     cohort_shapes = _cohort_shapes(shapes, cohort_size)
 
     for finding in unreachable:
-        if finding.confidence <= RISK_CAP_CONFIDENCE:
-            continue
         path = finding.file_path
         reason = _entry_reason(
             path,
@@ -266,11 +276,8 @@ def clamp_entry_shaped(
             cohort_size.get(path),
             cohort_shapes.get(str(PurePosixPath(path).parent), set()),
         )
-        if reason is None:
-            continue
-        finding.confidence = min(finding.confidence, RISK_CAP_CONFIDENCE)
-        finding.safe_to_delete = False
-        finding.evidence.append(reason)
+        if reason is not None:
+            finding.doubt(Doubt.ENTRY_SHAPE, reason)
     return findings
 
 
@@ -297,6 +304,6 @@ def _entry_reason(
         names = ", ".join(sorted(min(fits, key=sorted))[:3])
         return (
             f"Exports what a convention-loaded set in its directory exports ({names}) "
-            "and more, so it belongs to that set; its age is not evidence it is unused"
+            "and more, so it belongs to that set"
         )
     return None

@@ -32,7 +32,7 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import pairwise
+from itertools import count, pairwise
 from typing import Any
 
 import structlog
@@ -381,9 +381,7 @@ def disambiguate_titles(
         candidate = next(
             (q for q in _qualified_titles(title, target) if q.lower() not in used),
             None,
-        ) or next(
-            f"{title} {n}" for n in range(2, len(titled) + 3) if f"{title} {n}".lower() not in used
-        )
+        ) or next(f"{title} {n}" for n in count(2) if f"{title} {n}".lower() not in used)
         used.add(candidate.lower())
         out[i] = (candidate, target)
     return [t for t, _ in out]

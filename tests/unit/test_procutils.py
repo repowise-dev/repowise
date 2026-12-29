@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -43,6 +44,40 @@ def test_pid_alive_self() -> None:
 def test_pid_alive_dead_child() -> None:
     dead_pid = _spawn_and_reap()
     assert pid_alive(dead_pid) is False
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="read from /proc")
+def test_pid_alive_reads_an_uncollected_child_as_dead() -> None:
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        deadline = time.monotonic() + 30
+        while pid_alive(child.pid) is not False:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        os.kill(child.pid, 0)  # still in the process table: a zombie, not gone
+    finally:
+        child.wait(timeout=30)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows keeps no zombies")
+def test_a_detached_child_is_collected_when_it_ends(tmp_path) -> None:
+    from repowise.core.spawn import spawn_detached
+
+    out = tmp_path / "pid"
+    code = "import os, sys; open(sys.argv[1], 'w').write(f'{os.getpid()} ')"
+    spawn_detached([sys.executable, "-c", code, str(out)], str(tmp_path))
+    deadline = time.monotonic() + 30
+    while not (out.exists() and out.read_text().endswith(" ")):
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    pid = int(out.read_text())
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
 
 
 def test_pid_alive_rejects_garbage() -> None:

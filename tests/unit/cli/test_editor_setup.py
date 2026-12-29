@@ -1364,6 +1364,58 @@ def test_enable_tool_search_preserves_existing_settings(tmp_path: Path, monkeypa
     assert data["mcpServers"] == {"repowise": {}}
 
 
+def _tool_search_env(settings: Path) -> dict:
+    return json.loads(settings.read_text(encoding="utf-8")).get("env", {})
+
+
+def test_uninstall_removes_the_tool_search_setting_it_added(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from repowise.cli.agent_targets.registry import get_target
+    from repowise.cli.agent_targets.types import Scope
+
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"env": {"FOO": "bar"}}), encoding="utf-8")
+    monkeypatch.setattr(claude_config, "_claude_code_settings_path", lambda: settings)
+
+    claude_config.enable_tool_search_in_claude_code()
+    result = get_target("claude-code").uninstall(Scope.USER, repo_path=tmp_path)
+
+    assert _tool_search_env(settings) == {"FOO": "bar"}
+    assert not [note for note in result.notes if "ENABLE_TOOL_SEARCH" in note]
+
+
+@pytest.mark.parametrize("ours_first", [True, False])
+def test_uninstall_keeps_a_tool_search_value_the_user_set(
+    tmp_path: Path, monkeypatch: Any, ours_first: bool
+) -> None:
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    monkeypatch.setattr(claude_config, "_claude_code_settings_path", lambda: settings)
+    if ours_first:
+        claude_config.enable_tool_search_in_claude_code()
+    settings.write_text(json.dumps({"env": {"ENABLE_TOOL_SEARCH": "false"}}), encoding="utf-8")
+
+    assert claude_config.remove_tool_search_from_claude_code() == (False, None)
+    assert _tool_search_env(settings) == {"ENABLE_TOOL_SEARCH": "false"}
+
+
+def test_uninstall_names_a_tool_search_setting_nobody_recorded(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"env": {"ENABLE_TOOL_SEARCH": "true"}}), encoding="utf-8")
+    monkeypatch.setattr(claude_config, "_claude_code_settings_path", lambda: settings)
+
+    changed, note = claude_config.remove_tool_search_from_claude_code()
+
+    assert not changed
+    assert note is not None and "ENABLE_TOOL_SEARCH" in note
+    assert _tool_search_env(settings) == {"ENABLE_TOOL_SEARCH": "true"}
+
+
 def test_no_editor_setup_writes_no_project_files(
     tmp_path: Path,
     monkeypatch: Any,
@@ -1619,7 +1671,7 @@ def test_presence_ignores_the_folders_repowise_creates(tmp_path, monkeypatch) ->
     from repowise.cli.agent_targets.targets import claude_code, vscode
 
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    monkeypatch.setattr("repowise.core.agents.identity.shutil.which", lambda _cmd: None)
+    monkeypatch.setattr("shutil.which", lambda _cmd: None)
     monkeypatch.setattr(claude_code, "desktop_config_path", lambda: None)
     home = Path.home()
     (home / ".claude").mkdir()

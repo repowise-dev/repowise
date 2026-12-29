@@ -226,6 +226,7 @@ def install_decision_chain(rec: StepRecorder) -> None:
 
     rec.patch(crud, "unretire_auto_superseded")
     rec.patch(crud, "purge_proposed_decisions_by_source")
+    rec.patch(crud, "purge_private_decisions")
     rec.patch(crud, "reconcile_source_ranks")
     rec.patch(crud, "reconcile_decision_confidence")
     rec.patch(decision_id_migration, "apply_id_migration")

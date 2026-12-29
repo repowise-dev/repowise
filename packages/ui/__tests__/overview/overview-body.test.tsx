@@ -299,6 +299,16 @@ describe("OverviewBody", () => {
     expect(screen.getByRole("link", { name: /View ranked health fixes/ })).toHaveAttribute("href", "/r/code-health#fix-first");
   });
 
+  it("takes the single-author files from the files that count reads, not the graph's", () => {
+    const base = summary();
+    const counted = {
+      ...base,
+      explore: { ...base.explore, ownership: { sole_owned_files: 41, tracked_files: 48 } },
+    } as unknown as OverviewSummaryResponse;
+    render(<OverviewBody summary={counted} routes={{ base: "/r" }} now={NOW} />);
+    expect(screen.getByRole("link", { name: /^Single-author files/ })).toHaveTextContent("of 48 files");
+  });
+
   it("keeps an Explore door when the snapshot figure that would open it is absent", () => {
     const noOwnership = {
       ...summary(),

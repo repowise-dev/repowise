@@ -156,6 +156,7 @@ _SKIP_REASONS: tuple[tuple[str, str], ...] = (
     ("skipped_extra_ignore", "by .repowiseIgnore"),
     ("skipped_submodule", "submodule dirs"),
     ("skipped_nested_repo", "nested git repos"),
+    ("skipped_outside_link", "links to files outside the repository"),
     ("skipped_unknown_language", "unknown type"),
     ("skipped_repowise_output", "written by repowise"),
 )
@@ -239,6 +240,9 @@ def _skipped_report_rows(stats: Any) -> list[str]:
         )
     ]
     rows.extend(f"{path}\t\tgenerated" for path in getattr(stats, "generated_files", ()))
+    rows.extend(
+        f"{path}\t\tlinks outside the repository" for path in getattr(stats, "outside_links", ())
+    )
     return sorted(rows)
 
 

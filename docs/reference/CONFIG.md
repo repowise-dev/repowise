@@ -87,7 +87,7 @@ mcp: {tools: ["+get_execution_flows", "-get_dead_code"]}
 <!-- BEGIN GENERATED settings:config-yaml (python scripts/gen_config_docs.py) -->
 | Key | Default | Values | What it does | Env var |
 |-----|---------|--------|--------------|---------|
-| `provider` | unset |  | Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others). Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present. | `REPOWISE_PROVIDER` (when the file is unset) |
+| `provider` | unset |  | Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others). Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present (answers and runs that cannot ask leave a key they only find unused). | `REPOWISE_PROVIDER` (when the file is unset) |
 | `model` | unset |  | The model id to use with the provider. Unset: the saved global choice (provider_config.json), then REPOWISE_MODEL, then the provider's default model. | `REPOWISE_MODEL` (when the file is unset) |
 | `reasoning` | `auto` | `auto`, `off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | How much the model thinks before writing. | `REPOWISE_REASONING` (wins over the file) |
 | `max_tokens` | `16384` | > 0 | Most output tokens for one generated page. |  |
@@ -152,7 +152,7 @@ Applies to documentation generation on reasoning-capable chat models.
   vLLM or SGLang servers and send `reasoning.effort=none` to OpenRouter.
 - `minimal` to `max` request that effort where the model supports it.
 - A provider or model that cannot honour an explicit mode fails before any
-  API call.
+  API call. The Claude Code and OpenCode CLIs warn and ignore it instead.
 
 ### `max_tokens`
 
@@ -1201,6 +1201,8 @@ Select model: ag/gemini-3.7-flash-medium
 - The endpoint goes in the gitignored `.repowise/.env`, and the key too once
   you confirm (never with `--no-save-key`). `config.yaml` gets
   `provider: openai` and the model id.
+- An address the repo's `.repowise/.env` already holds is used after you say
+  yes to it. Enter alone does not confirm it.
 - Scripted runs (`--yes`, CI, non-TTY) use environment variables and
   `--provider openai`.
 
@@ -1273,7 +1275,7 @@ installed:
 | Installed with | Command run |
 |---|---|
 | `uv tool install repowise` | `uv pip install --python <repowise's python> "litellm>=1.101.3,<2"` |
-| `pipx install repowise`, or pip in a virtualenv or conda env | `<python> -m pip install "litellm>=1.101.3,<2"`, with repowise's own interpreter |
+| `pipx install repowise`, or pip in a virtualenv or conda env | `<python> -P -m pip install "litellm>=1.101.3,<2"`, with repowise's own interpreter |
 
 A source checkout, a system-managed Python, a read-only environment, `--yes`
 runs, the MCP server and the web UI print the command instead of installing.
@@ -1334,6 +1336,8 @@ model and base URL the same way; first match wins:
   An ordinary `update` of pages a model wrote uses such a key too.
   Change summaries, briefing texts and the server's sync jobs use such a key
   only when that provider already wrote the repo's documentation.
+  `ask` and `get_answer` follow the same rule, and also use a key saved in
+  `.repowise/.env` or in the server's Settings.
 - A model picked in the web UI is written to the repo's `config.yaml`, so the
   CLI uses it too.
 - A first index writes `provider` and `model` to the repo's `config.yaml` only
@@ -1344,15 +1348,44 @@ model and base URL the same way; first match wins:
   `provider: openai` with `openai: {base_url: http://localhost:1234/v1}`.
   Loopback URLs need no key. Page material is sized for a 16384-token window,
   so start the server with at least that context or set `context_window`.
-- Because `config.yaml` may be committed, a non-local base URL there is used
-  only after you confirm it on this machine, with or without a key, since the
-  requests carry the repo's code. Confirm it by running
-  `repowise config set <provider>.base_url <url>` in a terminal, or by saving
-  it in Settings. Run from a script or an agent with no console, that command
-  writes the value without confirming it.
-  A key in the repo's own `.repowise/.env` needs no confirmation, unless that
-  file links to another one. A base URL from your shell or the web UI's
-  global default is yours already and needs none.
+- Because `config.yaml` and `.repowise/.env` may be committed, a base URL in
+  either is used only after you confirm it once on this machine, wherever the
+  key is kept, and without a key too, since the requests carry the repo's code.
+  A loopback URL and the provider's own API over https need no confirmation.
+  - Confirm any other by running `repowise config set <provider>.base_url <url>`
+    in a terminal, with **Trust this URL** in Settings, or by answering yes when
+    `init`, `update` or `generate` asks in a terminal. They ask about the
+    address of the model they write with, not one only the embedder uses. A URL you type in
+    Settings or at `init`'s prompt is confirmed by that.
+  - `--yes` and runs without a console ask nothing: they send nothing there
+    and print the command. That command, run without a console, writes the value
+    without confirming it.
+  - In CI, set the provider's variable, such as `OPENAI_BASE_URL`, in the job's
+    environment. That replaces a URL in `.repowise/.env` and confirms the same
+    URL in `config.yaml`.
+  - A base URL from your shell or the web UI's global default is yours already
+    and needs no confirmation.
+- On a server with an API key or tokens, one rule decides who sets a provider's
+  address, in the web UI and through the API alike. Clearing one is open to
+  every caller that may change the repository.
+  - A credential for the whole server may set it while the provider has no key.
+    Keys saved in Settings then go there. A key from the environment or a
+    `.env` goes there once you run `repowise config set <provider>.base_url <url>`
+    on the server's machine. A loopback address and the provider's own API need
+    no such step.
+  - A token with `repos` may not set one.
+  - Addresses confirmed earlier stay in use. They are listed per repository
+    under `trusted_base_urls` in `~/.repowise/provider_config.json`; remove one
+    there to be asked again.
+- An exported variable wins over the repo's `.repowise/.env`. In a workspace
+  command the primary repo's file comes last: a member with no address of its
+  own uses the primary's gateway, with the key saved beside it, once you
+  confirmed that address for the primary.
+- LiteLLM's backends, the provider SDKs and the agent CLIs read addresses of
+  their own (`AZURE_API_BASE`, `OPENAI_API_BASE`, `*_ENDPOINT` and the like).
+  From `.repowise/.env` only a local or confirmed one reaches them, and repowise
+  prints a line naming the ones it skips. Export them in your shell. A gateway
+  saved there as `OPENAI_BASE_URL` serves the `openai` provider, not an agent CLI.
 - The repo's Settings page sets all of this, and Test connection checks a
   base URL before saving.
 
@@ -1411,7 +1444,7 @@ then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
 - The `openai`, `ollama` and `edenai` embedders read the same
   `<provider>: {base_url: ...}` block in `config.yaml` as the LLM provider, ahead
   of the provider's `*_BASE_URL` variable. The same confirmation applies, so
-  a non-local URL there is used only after you confirm it, keyless embedders
+  a non-local URL there or in `.repowise/.env` is used only after you confirm it, keyless embedders
   such as `ollama` included. An `openai.base_url` set for a chat-only local server therefore
   moves the `openai` embedder there too. Pick another embedder in that case.
 
@@ -1446,7 +1479,8 @@ repowise reindex --embedder litellm
 ```
 
 Vertex takes `vertex_ai/text-embedding-004` with `VERTEXAI_PROJECT` and
-`VERTEXAI_LOCATION`. `LITELLM_API_BASE` and `LITELLM_API_KEY` apply only to
+`VERTEXAI_LOCATION`. `LITELLM_BASE_URL` is another name for `LITELLM_API_BASE`
+and wins when both are set in the same place. `LITELLM_API_BASE` and `LITELLM_API_KEY` apply only to
 a `litellm_proxy/` model, so the gateway key never reaches a cloud API.
 Cohere models get `search_query` or `search_document` as their input type.
 
@@ -1515,7 +1549,7 @@ and carries on.
 <!-- BEGIN GENERATED settings:env-generation (python scripts/gen_config_docs.py) -->
 | Variable | Default | Values | What it does | Config key |
 |----------|---------|--------|--------------|------------|
-| `REPOWISE_PROVIDER` | unset |  | Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others). Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present. | `provider` (the file wins) |
+| `REPOWISE_PROVIDER` | unset |  | Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others). Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present (answers and runs that cannot ask leave a key they only find unused). | `provider` (the file wins) |
 | `REPOWISE_MODEL` | unset |  | The model id to use with the provider. Unset: the saved global choice (provider_config.json), then REPOWISE_MODEL, then the provider's default model. | `model` (the file wins) |
 | `REPOWISE_REASONING` | `auto` | `auto`, `off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | How much the model thinks before writing. | `reasoning` (this wins) |
 | `REPOWISE_EMBEDDER` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, litellm (Bedrock, Azure OpenAI, Vertex or a gateway; the litellm extra), a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `embedder` (this wins) |

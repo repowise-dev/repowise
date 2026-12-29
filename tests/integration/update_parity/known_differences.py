@@ -84,10 +84,15 @@ BY_DESIGN = (
                 "backlinks",
                 "layer_role",
                 "related_pages",
-                "sources",
                 "wiki_links",
             ),
-            *_of("wiki_pages[module_page].", "content", "digest", "source_hash", "structural_key"),
+            *_of(
+                "wiki_pages[module_page].",
+                "content",
+                "digest",
+                "source_hash",
+                "structural_key",
+            ),
             *_of(
                 "wiki_pages[module_page].metadata_json/",
                 "file_paths",
@@ -113,6 +118,22 @@ BY_DESIGN = (
         ),
     ),
     Known(
+        "a module page that names a file that is gone is stale until ``update --full``",
+        ("wiki_pages[module_page].freshness_status",),
+        (
+            "delete_a_file",
+            "rename_a_file",
+            "test_an_untouched_file",
+            "edit_a_conftest",
+            "add_a_conftest_above_untouched_tests",
+            "mark_a_file_generated",
+            "edit_docs_only",
+            "edit_one_side_of_a_clone",
+            "break_a_clone",
+            "cool_untouched_hotspots",
+        ),
+    ),
+    Known(
         "the same: an untouched page also keeps the links it gives to a changed one",
         (
             "wiki_pages[changed api_contract].metadata_json/backlinks",
@@ -125,19 +146,6 @@ TO_FIX = (
     Known(
         "a function that becomes important gets no page of its own while its file is untouched",
         ("page_fts[symbol_spotlight].+row", "wiki_pages[symbol_spotlight].+row"),
-    ),
-    Known(
-        "a run takes its health snapshot before its full rescore",
-        ("health_snapshots.hotspot_health", "health_snapshots.production_average"),
-        ("mark_a_file_generated",),
-    ),
-    Known(
-        "the same, where the rescore finds that a file has cooled down",
-        (
-            *_of("health_snapshots.", "average_health", "history_average"),
-            "health_snapshots.per_file_scores_json/shop/tables.py",
-        ),
-        ("cool_untouched_hotspots",),
     ),
     Known(
         "the stored answer names the commit of the run before",
@@ -196,7 +204,7 @@ TO_FIX = (
     Known(
         "the files of a layer keep the order they were added in",
         ("knowledge_graph_layers.node_ids_json",),
-        ("break_a_clone",),
+        ("edit_docs_only", "edit_one_side_of_a_clone", "break_a_clone"),
     ),
     Known(
         "a function keeps its recent commits after they leave the window",

@@ -22,6 +22,7 @@ import { BulkGenerateDialogs, BulkWriteButton, NoProseNotice } from "./bulk-gene
 import { useDocsTreeCopy } from "./use-docs-copy";
 import { buildDocsMenuGroups } from "./docs-menu";
 import { useBulkGenerate } from "@/lib/hooks/use-bulk-generate";
+import { usePageNoticeUp } from "@/components/layout/release-notice";
 import { usePageStepBand } from "@/components/setup/page-step";
 import type { StepAction } from "@repowise-dev/ui/setup/step-states";
 import { isStubPage, isWrittenByModel } from "@repowise-dev/ui/lib/page-types";
@@ -80,10 +81,12 @@ export function DocsExplorer({ repoId }: DocsExplorerProps) {
   const bulk = useBulkGenerate(repoId);
   // The open docs step, in the reading column; it also carries the page's one
   // hosted tip while pages are still rendered from structure.
+  const noticeUp = usePageNoticeUp("docs");
   const docsStep = usePageStepBand({
     repoId,
     view: "repo.docs",
-    nudges: [hasStubs && "docs"],
+    // One tip at a time: it waits while the page says what is new.
+    nudges: [hasStubs && !noticeUp && "docs"],
     // The write button is the same action as the model step: it moves into
     // the band while the band is up, and the tree and menu drop their copy.
     actions: modelStepActions(stubCount, t("bulk.button", { count: stubCount }), bulk),

@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
+from textwrap import shorten
 from typing import Any
 
 import structlog
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.decisions.provenance import SOURCE_RANK, rank_for_source
+from repowise.core.analysis.decisions.provenance import (
+    SOURCE_RANK,
+    holds_private_text,
+    rank_for_source,
+)
+from repowise.core.private_paths import is_private_path
 
 from ..batches import chunked
+from ..decision_graph import scope_modules, sync_links_from_record
 from ..models import (
     DecisionEdge,
     DecisionEvidence,
@@ -20,7 +29,7 @@ from ..models import (
 )
 from ._shared import _batch_delete_in
 from .authority import accepted_predicate
-from .decision_evidence import _rederive_headline, list_decision_evidence
+from .decision_evidence import _json_list, _rederive_headline, list_decision_evidence
 
 #: ``session.info`` key holding the ids of decision records this session deleted.
 _DELETED_DECISIONS_KEY = "repowise_deleted_decision_ids"
@@ -313,6 +322,21 @@ async def purge_proposed_decisions_outside_files(
     current_file_paths: set[str],
 ) -> int:
     """Delete unreviewed extracted decisions whose evidence file left scope."""
+    return await _purge_proposed_by_file(
+        session, repository_id, lambda path: path not in current_file_paths
+    )
+
+
+async def purge_proposed_decisions_in_files(
+    session: AsyncSession, repository_id: str, file_paths: set[str]
+) -> int:
+    """Delete unreviewed extracted decisions whose evidence file is one of *file_paths*."""
+    return await _purge_proposed_by_file(session, repository_id, file_paths.__contains__)
+
+
+async def _purge_proposed_by_file(
+    session: AsyncSession, repository_id: str, gone: Callable[[str], bool]
+) -> int:
     result = await session.execute(
         select(DecisionRecord.id, DecisionRecord.evidence_file).where(
             DecisionRecord.repository_id == repository_id,
@@ -321,12 +345,105 @@ async def purge_proposed_decisions_outside_files(
             ~accepted_predicate(),
         )
     )
-    ids = [row[0] for row in result.all() if row[1] not in current_file_paths]
+    ids = [row[0] for row in result.all() if gone(row[1])]
     if not ids:
         return 0
 
     await _delete_decisions(session, ids)
     return len(ids)
+
+
+async def purge_private_decisions(
+    session: AsyncSession, repository_id: str, *, vector_store: Any = None
+) -> int:
+    """Take out of unreviewed decisions what an earlier version mined from a private file.
+
+    A decision with evidence elsewhere is kept and reads from that evidence; one
+    with none is deleted. One somebody accepted or dismissed is left as it is,
+    and is not served. Returns the number of decisions changed or deleted.
+    """
+    rows = await session.scalars(
+        select(DecisionRecord).where(
+            DecisionRecord.repository_id == repository_id,
+            DecisionRecord.status == "proposed",
+            DecisionRecord.evidence_file.is_not(None),
+            ~accepted_predicate(),
+        )
+    )
+    mined = [r for r in rows if holds_private_text(r.source, r.evidence_file)]
+    if not mined:
+        return 0
+
+    gone: list[str] = []
+    moved: list[str] = []
+    for rec in mined:
+        evidence = await list_decision_evidence(session, rec.id)
+        kept = [
+            e
+            for e in evidence
+            if e.source_quote.strip() and not holds_private_text(e.source, e.evidence_file)
+        ]
+        if not kept or not await _read_from_evidence(session, rec, kept):
+            gone.append(rec.id)
+            continue
+        for row in evidence:
+            if holds_private_text(row.source, row.evidence_file):
+                await session.delete(row)
+        moved.append(rec.id)
+    if gone:
+        await _delete_decisions(session, gone)
+    await session.flush()
+    if moved and vector_store is not None:
+        from repowise.core.analysis.decisions.semantic_match import DECISION_VECTOR_PREFIX
+
+        # Embedded from the replaced text; the next update embeds the new one.
+        await vector_store.delete_many([f"{DECISION_VECTOR_PREFIX}{i}" for i in moved])
+    return len(mined)
+
+
+async def _read_from_evidence(
+    session: AsyncSession, rec: DecisionRecord, evidence: list[DecisionEvidence]
+) -> bool:
+    """Rewrite *rec* from the best of *evidence*, keeping none of its old text.
+
+    ``False``, with *rec* untouched, when another record already says the same.
+    """
+    best = max(evidence, key=lambda e: (e.source_rank, e.confidence))
+    quote = best.source_quote.strip()
+    title = shorten(quote, width=100, placeholder="...")
+    same = await session.scalar(
+        select(DecisionRecord.id)
+        .where(
+            DecisionRecord.repository_id == rec.repository_id,
+            DecisionRecord.id != rec.id,
+            DecisionRecord.title == title,
+            DecisionRecord.source == best.source,
+            DecisionRecord.evidence_file == best.evidence_file,
+        )
+        .limit(1)
+    )
+    if same is not None:
+        return False
+    files = [f for f in _json_list(rec.affected_files_json) if not is_private_path(f)]
+    if best.evidence_file and best.evidence_file not in files:
+        files.insert(0, best.evidence_file)
+    rec.title = title
+    rec.decision = rec.identity_quote = quote
+    rec.context = rec.rationale = ""
+    rec.alternatives_json = rec.consequences_json = rec.tags_json = "[]"
+    rec.source = best.source
+    rec.evidence_file = best.evidence_file
+    rec.evidence_line = best.evidence_line
+    rec.evidence_commits_json = json.dumps(
+        list(dict.fromkeys(e.evidence_commit for e in evidence if e.evidence_commit))
+    )
+    rec.affected_files_json = json.dumps(files)
+    rec.affected_modules_json = json.dumps(scope_modules(files, None))
+    rec.updated_at = _now_utc()
+    _rederive_headline(rec, evidence)
+    await session.flush()
+    await sync_links_from_record(session, rec)
+    return True
 
 
 async def _delete_decisions(session: AsyncSession, ids: list[str]) -> None:

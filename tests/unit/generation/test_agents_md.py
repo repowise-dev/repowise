@@ -12,7 +12,6 @@ def _data() -> EditorFileData:
     return EditorFileData(
         repo_name="demo-repo",
         indexed_at="2026-05-03",
-        indexed_commit="abc1234",
         architecture_summary="A small service.",
         build_commands={"test": "pytest"},
     )

@@ -608,7 +608,7 @@ Details the table compresses:
 
 | Registry | Where | An entry declares | Enforced by |
 |----------|-------|-------------------|-------------|
-| HTTP dialects | `extractors/http/__init__.py` `PROVIDER_DIALECTS`, `CONSUMER_DIALECTS` | `name`, `extensions`, `requires`, `extract` | `test_dialect_registry.py`, `test_extraction_dialect_budget.py` |
+| HTTP dialects | `extractors/http/extractor.py` `PROVIDER_DIALECTS`, `CONSUMER_DIALECTS` | `name`, `extensions`, `requires`, `extract` | `test_dialect_registry.py`, `test_extraction_dialect_budget.py` |
 | Topic, socket, gRPC, data dialects | `DIALECTS` in `extractors/topic/`, `socket/`, `grpc/`; `PROVIDER_DIALECTS` and `CONSUMER_DIALECTS` in `data/` | The same; a table dialect's rows each declare `requires` and an `origin`, and the dialect's gate is the union of its rows' (`rows_gate`) | The same two, plus `test_origins.py` |
 | Contract origins | `origins.py` `ContractOrigin`, `ORIGIN_CONFIDENCE` | One confidence per value | `test_origins.py` |
 | Link strategies | `origins.py` `LinkStrategy`, `STRATEGY_CONFIDENCE` | One factor per value; `match_type_for` derives exact, candidate or manual | `test_origins.py` |
@@ -763,7 +763,7 @@ One consumer row per file and table:
 Which declarations define a table:
 
 - A `CREATE TABLE` in a `.sql` file or in an Alembic, EF Core, Knex or Laravel migration counts, in any service of the repo. One in a test does not, and neither does an `ALTER TABLE`. A table that a test creates links to no reader in another repo.
-- EF Core migrations are replayed in order, so a table a later one drops or renames is not declared under its old name. An EF Core entity goes by the table its `[Table]` attribute or `ToTable` call names with a literal or `nameof`, in any file, and by its `DbSet` property when neither does.
+- EF Core migrations are replayed in order, so a table a later one drops or renames is not declared under its old name. An EF Core entity goes by the table its `[Table]` attribute or `ToTable` call names with a literal or `nameof`, in any file, and by its `DbSet` property when neither does. A name without a schema takes the one its context passes to `HasDefaultSchema` as a string.
 - `.sql` files are read up to 8 MiB, including schema dumps with data rows. DDL is parsed without building data-statement syntax trees. Larger files are skipped, with their path, size and reason in the traversal debug log. This limit is independent of the main index's file-size setting.
 - A repository's `sql_dialect` is honored. Without a setting, backtick-quoted DDL is read as MySQL. If the SQL parser cannot parse a `CREATE TABLE` (a ClickHouse engine, T-SQL storage options, some MySQL indexes), the table is still named from its literal declaration header, without validating the body.
 

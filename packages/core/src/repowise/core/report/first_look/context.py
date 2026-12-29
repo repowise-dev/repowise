@@ -43,6 +43,9 @@ class FirstLookContext:
     places: Mapping[str, int] = field(default_factory=dict)
     #: The same before any answer, so a section's rows do not move as items close.
     order: Mapping[str, int] = field(default_factory=dict)
+    #: ``lookup`` and ``alias`` for the dead-code cross-repo cut
+    #: (``dead_code.serving.serve_findings``); ``None`` outside a workspace.
+    cross_repo: Mapping[str, Any] | None = None
     _origins: dict[str, str] = field(default_factory=dict)
     _cache: dict[str, Any] = field(default_factory=dict)
 
@@ -96,14 +99,19 @@ class FirstLookContext:
 
 
 async def load_context(
-    session: Any, repository_id: str, repo_root: Path | None = None, *, facts: Any | None = None
+    session: Any,
+    repository_id: str,
+    repo_root: Path | None = None,
+    *,
+    facts: Any | None = None,
+    cross_repo: Mapping[str, Any] | None = None,
 ) -> FirstLookContext:
     """The context at the index now; *facts* are :func:`load_repo_facts`, read here when not given."""
     from repowise.core.persistence.crud.analysis.actions import load_repo_facts
     from repowise.core.persistence.crud.analysis.health.metrics import get_health_metrics
 
     if facts is None:
-        facts = await load_repo_facts(session, repository_id)
+        facts = await load_repo_facts(session, repository_id, **(cross_repo or {}))
     metrics = await get_health_metrics(session, repository_id)
     scope = await repository_scope(session, repository_id, repo_root)
     places, order = await _do_next(session, repository_id, facts)
@@ -116,6 +124,7 @@ async def load_context(
         repository=scope,
         places=places,
         order=order,
+        cross_repo=cross_repo,
     )
 
 

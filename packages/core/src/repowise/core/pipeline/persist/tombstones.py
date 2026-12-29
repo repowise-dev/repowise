@@ -82,6 +82,31 @@ def tombstone_candidates(file_diffs: list[Any]) -> list[tuple[str, list[str]]]:
     return out
 
 
+async def outside_link_candidates(
+    session: Any, repo_id: str, outside_links: set[str]
+) -> list[tuple[str, list[str]]]:
+    """:func:`tombstone_candidates` for links that lead out of the repository.
+
+    Only those that still have a live page: no diff names them, so they come
+    back on every run, and marking one again would restart its retention.
+    """
+    if not outside_links:
+        return []
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import Page
+
+    live = await scalars_in(
+        session,
+        select(Page.target_path).where(
+            Page.repository_id == repo_id, Page.freshness_status != "tombstone"
+        ),
+        Page.target_path,
+        outside_links,
+    )
+    return [(path, []) for path in sorted(set(live))]
+
+
 async def mark_tombstone_pages(
     session: Any, repo_id: str, candidates: list[tuple[str, list[str]]]
 ) -> list[str]:

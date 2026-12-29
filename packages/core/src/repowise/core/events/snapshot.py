@@ -78,7 +78,7 @@ def _warn_damaged(component: str) -> None:
 
 def current_stamp() -> str:
     """The analyzer and parser versions facts are computed under, as one string."""
-    from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
+    from repowise.core.analysis.health.version import HEALTH_ANALYZER_VERSION
     from repowise.core.ingestion.git_indexer._constants import GIT_HISTORY_VERSION
     from repowise.core.upgrade.version import PARSER_SCHEMA_VERSION
     from repowise.core.workspace.contracts import CONTRACTS_VERSION
@@ -133,7 +133,9 @@ async def collect_facts(
     found, files = await _components(session, repository_id, repo_root)
     if not files:
         return out
-    rollups = await component_rollups(session, repository_id, files, found.test_files)
+    rollups = await component_rollups(
+        session, repository_id, files, found.test_files, every_stored=True
+    )
     git_rows = await _git_rows(session, repository_id)
     recent = await _recent_commit_files(session, repository_id)
     capped = len(recent) >= MAX_RECENT_ROWS

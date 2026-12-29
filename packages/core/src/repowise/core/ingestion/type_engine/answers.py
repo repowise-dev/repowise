@@ -30,7 +30,8 @@ class _Frame:
 class Answers:
     def __init__(self, log: ReadLog) -> None:
         self._log = log
-        self._known: dict[Key, Any] = {}
+        #: Every answer that is known for good.
+        self.settled: dict[Key, Any] = {}
         #: Computed or being computed, and in a group whose first member is not done.
         self._open: dict[Key, int] = {}
         self._group: list[Key] = []
@@ -44,7 +45,7 @@ class Answers:
     def held(self, key: Key) -> Any:
         """The answer called *key* where it is settled, else None. Spares the caller
         building what :meth:`get` needs."""
-        value = self._known.get(key)
+        value = self.settled.get(key)
         if value is not None:
             self._log.ask(key)
         return value
@@ -53,13 +54,13 @@ class Answers:
         """Forget the settled answer called *key*. It is worked out again if asked. One of
         a cycle stays: alone, with the others settled, it would come out as a value."""
         if key not in self._cyclic:
-            self._known.pop(key, None)
+            self.settled.pop(key, None)
 
     def get(self, key: Key, compute: Callable[[], T], unknown: T) -> T:
         """The answer called *key*. *unknown* is what it is on a cycle."""
         self._log.ask(key)
-        if key in self._known:
-            known: T = self._known[key]
+        if key in self.settled:
+            known: T = self.settled[key]
             return known
         index = self._open.get(key)
         if index is not None:
@@ -97,10 +98,10 @@ class Answers:
         """Settle *key* and everything of its group."""
         while (member := self._group.pop()) != key:
             del self._open[member]
-            self._known[member] = self._pending.pop(member)
+            self.settled[member] = self._pending.pop(member)
             self._cyclic.add(member)
         del self._open[key]
-        self._known[key] = value
+        self.settled[key] = value
         return value
 
     def _abandon(self, key: Key) -> None:

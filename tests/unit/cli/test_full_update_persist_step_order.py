@@ -65,6 +65,7 @@ HAPPY_ORDER = [
     "purge_proposed_decisions_by_source",
     "purge_proposed_decisions_by_source",
     "purge_proposed_decisions_by_source",
+    "purge_private_decisions",
     "reconcile_source_ranks",
     "reconcile_decision_confidence",
     "apply_id_migration",
@@ -235,6 +236,7 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
         # Each repair fails on its own; the upsert still runs.
         "unretire_auto_superseded",
         "purge_proposed_decisions_by_source",
+        "purge_private_decisions",
         "reconcile_source_ranks",
         "reconcile_decision_confidence",
         "apply_id_migration",
@@ -263,6 +265,7 @@ async def test_every_failing_step_degrades_in_order(repo, monkeypatch):
                 "Page tree rebuild",
                 "Decision unretire",
                 "Retired-source decision purge",
+                "Private-file decision purge",
                 "Decision source-rank repair",
                 "Decision confidence repair",
                 "Decision id migration",

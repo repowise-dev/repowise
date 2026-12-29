@@ -24,7 +24,7 @@ import {
   type ExcludedReview,
 } from "./performance/grouping";
 import { LegacyPerformanceFindings } from "./performance/legacy";
-import { RunSplitSentence, RuntimeEvidenceSection } from "./performance/measured";
+import { RuntimeEvidenceSection } from "./performance/measured";
 import { ACTIONABILITY_LABEL } from "./performance/presentation";
 import { usePerformancePrompts } from "./performance/prompts";
 import {
@@ -43,7 +43,7 @@ import {
   type PerformanceScope,
 } from "./performance/query";
 import type { RowCallbacks } from "./performance/queue";
-import { ScopeControl, ScopeSentence, type ScopeCounts } from "./performance/scope";
+import { InvestigateNote, LeftOut, ScopeControl, type ScopeCounts } from "./performance/scope";
 import {
   asksForEvidence,
   ConnectEvidenceRow,
@@ -297,15 +297,6 @@ export function PerformanceView({
   const toScope = (scope: PerformanceScope) => apply(withScope(filters, scope));
   const onReview = ({ patch: { scope, ...rest } }: ExcludedReview) =>
     apply(withScope(filters, scope, rest));
-  const sentence = (
-    <ScopeSentence
-      scope={filters.scope}
-      counts={scopes}
-      reviews={reviews}
-      onScope={toScope}
-      onReview={onReview}
-    />
-  );
   const otherProduction = scopes.production - scopes.now;
 
   const chips: ActiveFilterChip[] = [
@@ -347,11 +338,10 @@ export function PerformanceView({
     <div className="space-y-8">
       {items.length > 0 ? (
         <PerformanceVerdict
-          verdict={verdictOf(filters.scope, data.total, groups)}
+          verdict={verdictOf(filters.scope, data.total)}
           analyzedCommit={summary.analyzed_commit}
         >
-          {sentence}
-          <RunSplitSentence run={runtime.run} />
+          <InvestigateNote scope={filters.scope} counts={scopes} onScope={toScope} />
         </PerformanceVerdict>
       ) : null}
 
@@ -387,6 +377,7 @@ export function PerformanceView({
             onChange={(sort) => apply(withFilter(filters, "sort", sort))}
           />
         </div>
+        <LeftOut reviews={reviews} onReview={onReview} />
         {capabilities.serverFacets ? (
           <NarrowingFilters
             filters={filters}
@@ -420,7 +411,7 @@ export function PerformanceView({
               scope={GOOD_STATE_SCOPE[filters.scope]}
               analyzedCommit={summary.analyzed_commit}
             >
-              {sentence}
+              <InvestigateNote scope={filters.scope} counts={scopes} onScope={toScope} />
             </GoodState>
           )
         ) : (

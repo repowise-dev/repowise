@@ -32,8 +32,9 @@ from ..csharp_members import CSharpMembers, last_name
 from ..csharp_mentions import NameSearch, Written, repository_texts
 from ..decorator_rules import csharp_attribute_caller
 from ..finding_helpers import _symbol_span
+from ..mentions import searchable_token
 from ..models import DeadCodeFindingData, DeadCodeKind
-from ..name_occurrences import searchable_token
+from ..risk_factors import Doubt
 from ..symbol_rules import _ENTRY_POINT_SYMBOL_NAMES
 
 if TYPE_CHECKING:
@@ -43,8 +44,6 @@ if TYPE_CHECKING:
 WRITTEN_ONCE_CONFIDENCE = 0.8
 #: The name is written elsewhere, and each place is another member or a dead method.
 EXPLAINED_CONFIDENCE = 0.65
-#: Something could still reach it: hidden unless the reader lowers the floor.
-DOUBTED_CONFIDENCE = 0.3
 
 #: ``new Handler(`` as an argument, and what puts an object into a collection of ours.
 _HANDED_OVER = re.compile(rb"[(,]\s*new (\w+)\s*\(")
@@ -63,6 +62,8 @@ _BUILT_SUFFIX = re.compile(rb"(?:\}|\+\s*\")(_\w{2,})\"")
 class _Verdict(NamedTuple):
     confidence: float
     evidence: str
+    #: *evidence* says what outside the repository may still reach it.
+    doubted: bool = False
 
 
 #: A script of a Unity package, which has no project around it.
@@ -341,7 +342,9 @@ class UnusedMethodPass:
         if written.documented and data.get("visibility") == "public":
             doubt = f"{written.documented} documents a call of '{data['name']}'"
         if doubt:
-            return _Verdict(DOUBTED_CONFIDENCE, f"May be used from outside: {doubt}")
+            return _Verdict(
+                EXPLAINED_CONFIDENCE, f"May be used from outside: {doubt}", doubted=True
+            )
         if written.count == 1:
             return _Verdict(
                 WRITTEN_ONCE_CONFIDENCE, "Its name is written once in the repository, where it is declared"
@@ -362,7 +365,7 @@ class UnusedMethodPass:
             listed = ", ".join(self.members.methods[user]["name"] for user in users[:3])
             more = f" and {len(users) - 3} more" if len(users) > 3 else ""
             evidence.append(f"Used only by unused methods: {listed}{more}")
-        return DeadCodeFindingData(
+        finding = DeadCodeFindingData(
             kind=DeadCodeKind.UNUSED_METHOD,
             file_path=path,
             symbol_name=name,
@@ -374,6 +377,9 @@ class UnusedMethodPass:
             **_symbol_span(data),
             **self.ctx._git_fields(path),
         )
+        if verdict.doubted:
+            finding.doubt(Doubt.OUTSIDE_USE)
+        return finding
 
 
 class _TypeUses(NamedTuple):

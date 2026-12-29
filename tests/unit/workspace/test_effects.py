@@ -295,6 +295,28 @@ async def test_building_an_object_runs_its_constructor_alone(async_session, repo
     assert [(r.effect.effect, r.effect.ref) for r in found.effects] == [("reads", "data::users")]
 
 
+async def test_building_a_swift_object_does_not_run_its_deinit(async_session, repo):
+    await _graph(
+        async_session,
+        repo.id,
+        [
+            ("a.swift::entry", "b.swift::Store", "calls", "import_scoped"),
+            ("b.swift::Store", "b.swift::Store::init", "has_method", None),
+            ("b.swift::Store", "b.swift::Store::deinit", "has_method", None),
+        ],
+        language="swift",
+    )
+    async_session.add_all(
+        [
+            _site(0, "b.swift::Store::init", "users", "select", repository_id=repo.id),
+            _site(1, "b.swift::Store::deinit", "users", "delete", repository_id=repo.id),
+        ]
+    )
+    await async_session.flush()
+    found = await entry_effects(async_session, repo.id, "a.swift::entry", lambda _s: [])
+    assert [(r.effect.effect, r.effect.ref) for r in found.effects] == [("reads", "data::users")]
+
+
 async def test_the_limits_say_what_they_left(async_session, repo, monkeypatch):
     chain = [(f"a.py::f{i}", f"a.py::f{i + 1}", "calls", "same_file") for i in range(3)]
     await _graph(async_session, repo.id, [*chain, ("a.py::f0", "a.py::g", "calls", "same_file")])

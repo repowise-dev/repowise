@@ -15,6 +15,7 @@ listener, policy or provider nothing registers still reads as unused:
 * event discovery: a listener in ``app/Listeners`` whose ``handle`` takes an
   event is linked from that event (or anchored, for a framework event);
 * policy discovery: ``Models/Post`` to ``Policies/PostPolicy``;
+* a ``<x-...>`` or ``<livewire:...>`` tag to the component's class;
 * service-provider bindings and Eloquent relationships.
 
 Class names resolve the way the import graph resolves them
@@ -47,6 +48,7 @@ from ..languages.php_same_namespace import (
 )
 from ..resolvers import ResolverContext
 from ..resolvers.php import resolve_php_class
+from ..resolvers.php_composer import resolve_via_psr4
 from .base import (
     DetectionContext,
     FrameworkHandler,
@@ -138,7 +140,15 @@ _VIEW_NAME_RES = (
     re.compile(r"""\bRoute::view\s*\(\s*['"][^'"]*['"]\s*,\s*""" + _VIEW_NAME),
     re.compile(r"\$(?:rootView|view|layout)\s*=\s*" + _VIEW_NAME),
 )
-_COMPONENT_TAG_RE = re.compile(r"<x-(?P<name>[\w-]+(?:\.[\w-]+)*)")
+# A vendor's tag (`<x-mail::button>`) names no component of the app.
+_COMPONENT_TAG_RE = re.compile(r"<(?P<kind>x-|livewire:)(?P<name>[\w-]+(?:\.[\w-]+)*)(?![\w.:-])")
+
+# The namespaces a tag's class lives in: `<x-form.date-input>` renders
+# `App\View\Components\Form\DateInput`. Livewire 2 kept its classes under `Http`.
+_COMPONENT_NAMESPACES = {
+    "x-": ("App\\View\\Components\\",),
+    "livewire:": ("App\\Livewire\\", "App\\Http\\Livewire\\"),
+}
 
 # Where a legacy string handler (`'Admin\DashboardController@index'`) lives
 # when no group names a namespace: the framework's default controller namespace.
@@ -282,9 +292,32 @@ def _view_references(link: _Linker, f: _PhpFile, views: dict[str, str]) -> None:
     for pattern in _VIEW_NAME_RES:
         for m in pattern.finditer(code):
             link.edge(f.path, views.get(m.group("name").replace("/", ".")))
-    if "<x-" in code:
+    if "<x-" in code or "<livewire:" in code:
         for m in _COMPONENT_TAG_RE.finditer(code):
-            link.edge(f.path, views.get("components." + m.group("name")))
+            if m.group("kind") == "x-":
+                link.edge(f.path, views.get("components." + m.group("name")))
+            link.edge(f.path, _component_file(link, m.group("kind"), m.group("name")))
+
+
+def _component_file(link: _Linker, kind: str, tag: str) -> str | None:
+    """The file of the class *tag* renders: ``form.date-input`` is ``Form\\DateInput``.
+
+    Read from the autoload map alone, since a tag with no class of its own must
+    not reach a model that shares its short name.
+    """
+    # The dots spell the tag's path, not a type's qualifier: every part is kept.
+    parts = [
+        "".join(word[:1].upper() + word[1:] for word in re.split("[-_]", part))
+        for part in tag.split(".")
+    ]
+    names = ["\\".join(parts)]
+    if kind == "x-":
+        names.append("\\".join([*parts, parts[-1]]))  # `<x-card>` may be `Card\Card`
+    for namespace in _COMPONENT_NAMESPACES[kind]:
+        for name in names:
+            if found := resolve_via_psr4(namespace + name, link.ctx):
+                return found
+    return None
 
 
 def _discovered_policies(link: _Linker, roots: list[str], path_set: set[str]) -> None:

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
 
@@ -99,6 +101,15 @@ class TestCallAttachesToDefinition:
         (tmp_path / "orphan.h").write_text("double Vanished(double r);\n")
         graph = _build(tmp_path)
         assert graph.nodes["orphan.h::Vanished"].get("defined_by") is None
+
+    def test_a_function_of_another_language_is_no_definition(self, tmp_path: Path) -> None:
+        (tmp_path / "api.h").write_text("int start(int x);\n")
+        (tmp_path / "a.py").write_text("def start(x):\n    return x\n")
+        (tmp_path / "m.cpp").write_text('#include "api.h"\nint run() { return start(1); }\n')
+        graph = _build(tmp_path)
+        assert graph.nodes["api.h::start"].get("defined_by") is None
+        assert not _callers_of(graph, "a.py::start")
+        assert _callers_of(graph, "api.h::start") == {"m.cpp::run"}
 
     def test_overload_set_across_files_is_left_alone(self, tmp_path: Path) -> None:
         # Two definitions of ``Area`` in different translation units, neither
@@ -589,3 +600,115 @@ class TestCDefinitionOf:
         decl = _symbol(parsed, "f.h", "f", declaration=True)
         rows = _rows(parsed, "f", ("f-posix.cc", "f-win32.cc"))
         assert resolver._c_definition_of("f.h", decl, decl.id, rows) is None
+
+
+class TestBodyOutsideItsNamespace:
+    """``int geo::Area(int) {}`` reads as a member of a type ``geo``."""
+
+    HEADER = "namespace geo {\nint Area(int r);\nint Area(double r);\n}\nnamespace a::b { int Deep(); }\n"
+    SOURCE = (
+        '#include "geo.h"\n'
+        "int geo::Area(int r) { return r; }\n"
+        "int geo::Area(double r) { return 1; }\n"
+        "int a::b::Deep() { return 2; }\n"
+    )
+
+    def test_the_declaration_is_paired_with_it(self, tmp_path: Path) -> None:
+        (tmp_path / "geo.h").write_text(self.HEADER)
+        (tmp_path / "geo.cpp").write_text(self.SOURCE)
+        nodes = _build(tmp_path).nodes
+        assert nodes["geo.h::Area#1(int)"]["defined_by"] == "geo.cpp::geo::Area#1(int)"
+        assert nodes["geo.h::Area#1(double)"]["defined_by"] == "geo.cpp::geo::Area#1(double)"
+        assert nodes["geo.h::Deep"]["defined_by"] == "geo.cpp::b::Deep"
+
+    def test_a_member_of_a_class_is_no_body_of_it(self, tmp_path: Path) -> None:
+        (tmp_path / "geo.h").write_text("namespace geo { int Area(int r); }\nint Area2(int r);\n")
+        (tmp_path / "other.cpp").write_text(
+            "class geo { int Area(int r); };\nint geo::Area(int r) { return r; }\n"
+            "class K { int Area2(int r); };\nint K::Area2(int r) { return r; }\n"
+        )
+        nodes = _build(tmp_path).nodes
+        assert "defined_by" not in nodes["geo.h::Area"]
+        assert "defined_by" not in nodes["geo.h::Area2"]
+
+    def test_the_whole_namespace_counts(self, tmp_path: Path) -> None:
+        (tmp_path / "left.h").write_text("namespace left::api { int run(); }\n")
+        (tmp_path / "right.h").write_text("namespace right::api { int run(); int stop(); }\n")
+        (tmp_path / "right.cpp").write_text(
+            '#include "left.h"\n#include "right.h"\nint right::api::run() { return 1; }\n'
+            "namespace right { int api::stop() { return 2; } }\n"
+        )
+        nodes = _build(tmp_path).nodes
+        assert "defined_by" not in nodes["left.h::run"]
+        assert nodes["right.h::run"]["defined_by"] == "right.cpp::api::run"
+        assert nodes["right.h::stop"]["defined_by"] == "right.cpp::api::stop"
+
+    def test_the_body_has_to_see_the_header(self, tmp_path: Path) -> None:
+        (tmp_path / "geo.h").write_text("namespace geo { int Area(); int Side(); }\n")
+        (tmp_path / "all.h").write_text('#include "geo.h"\n')
+        (tmp_path / "far.cpp").write_text("int geo::Area() { return 1; }\n")
+        (tmp_path / "near.cpp").write_text('#include "all.h"\nint geo::Side() { return 1; }\n')
+        nodes = _build(tmp_path).nodes
+        assert "defined_by" not in nodes["geo.h::Area"]
+        assert nodes["geo.h::Side"]["defined_by"] == "near.cpp::geo::Side"
+
+    def test_a_type_elsewhere_with_the_name_of_the_namespace_does_not_matter(self, tmp_path: Path) -> None:
+        (tmp_path / "geo.h").write_text("namespace geo { int Area(); }\n")
+        (tmp_path / "geo.cpp").write_text('#include "geo.h"\nint geo::Area() { return 1; }\n')
+        (tmp_path / "vendor.cpp").write_text("namespace vendor { struct geo {}; }\n")
+        assert _build(tmp_path).nodes["geo.h::Area"]["defined_by"] == "geo.cpp::geo::Area"
+
+    def test_a_using_behind_the_body_does_not_count(self, tmp_path: Path) -> None:
+        (tmp_path / "a.h").write_text("namespace a::inner { int f(); int g(); }\n")
+        (tmp_path / "b.h").write_text("namespace b::inner { int f(); int g(); }\n")
+        (tmp_path / "all.cpp").write_text(
+            '#include "a.h"\n#include "b.h"\nusing namespace a;\nint inner::f() { return 1; }\n'
+            "using namespace b;\nnamespace own = b::inner;\nint own::g() { return 1; }\n"
+        )
+        nodes = _build(tmp_path).nodes
+        assert nodes["a.h::f"]["defined_by"] == "all.cpp::inner::f"
+        assert "defined_by" not in nodes["b.h::f"]
+        assert nodes["b.h::g"]["defined_by"] == "all.cpp::own::g"
+
+    @pytest.mark.parametrize("bodies", [("uart",), ("gpio",), ("gpio", "uart")])
+    def test_two_functions_with_one_id_stay_open(self, tmp_path: Path, bodies: tuple[str, ...]) -> None:
+        (tmp_path / "drv.h").write_text(
+            "namespace gpio { int init(int); }\nnamespace uart { int init(int); }\n"
+        )
+        (tmp_path / "use.cpp").write_text(
+            '#include "drv.h"\nint g() { return gpio::init(1); }\nint u() { return uart::init(1); }\n'
+        )
+        for space in bodies:
+            (tmp_path / f"{space}.cpp").write_text(f'#include "drv.h"\nint {space}::init(int a) {{ return a; }}\n')
+        graph = _build(tmp_path)
+        assert "defined_by" not in graph.nodes["drv.h::init"]
+        for caller, space in (("g", "gpio"), ("u", "uart")):
+            wanted = f"{space}.cpp::{space}::init" if space in bodies else "drv.h::init"
+            assert graph.has_edge(f"use.cpp::{caller}", wanted)
+            other = "uart" if space == "gpio" else "gpio"
+            assert not graph.has_edge(f"use.cpp::{caller}", f"{other}.cpp::{other}::init")
+
+    def test_a_body_in_a_test_does_not_count_beside_the_shipped_one(self, tmp_path: Path) -> None:
+        (tmp_path / "tests").mkdir()
+        (tmp_path / "p.h").write_text("namespace p { int look(int); }\n")
+        (tmp_path / "p1.cpp").write_text('#include "p.h"\nint p::look(int a) { return 1; }\n')
+        (tmp_path / "tests/stub.cpp").write_text('#include "../p.h"\nint p::look(int a) { return 2; }\n')
+        assert _build(tmp_path).nodes["p.h::look"]["defined_by"] == "p1.cpp::p::look"
+
+    def test_the_namespace_is_named_in_another_way(self, tmp_path: Path) -> None:
+        (tmp_path / "geo.h").write_text(
+            "namespace outer::inner { int used(); int aliased(); int both(); }\n"
+        )
+        (tmp_path / "apart.h").write_text("namespace apart::inner { int used(); }\n")
+        (tmp_path / "geo.cpp").write_text(
+            '#include "geo.h"\n#include "apart.h"\nusing namespace outer;\n'
+            "namespace deep = outer::inner;\n"
+            "int inner::used() { return 1; }\nint deep::aliased() { return 1; }\n"
+            "namespace outer { namespace in = inner; int in::both() { return 1; } }\n"
+            "void g() { using namespace apart; }\n"
+        )
+        nodes = _build(tmp_path).nodes
+        assert nodes["geo.h::used"]["defined_by"] == "geo.cpp::inner::used"
+        assert nodes["geo.h::aliased"]["defined_by"] == "geo.cpp::deep::aliased"
+        assert nodes["geo.h::both"]["defined_by"] == "geo.cpp::in::both"
+        assert "defined_by" not in nodes["apart.h::used"]

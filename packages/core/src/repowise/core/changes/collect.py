@@ -870,6 +870,7 @@ async def _decisions(session: Any, repo_id: str, paths: list[str]) -> list[dict[
     from sqlalchemy import select
 
     from repowise.core.persistence.crud.authority import accepted_decision_ids
+    from repowise.core.persistence.crud.decision_private import servable_rows
     from repowise.core.persistence.models import DecisionNodeLink, DecisionRecord
 
     if not paths:
@@ -887,6 +888,7 @@ async def _decisions(session: Any, repo_id: str, paths: list[str]) -> list[dict[
                 DecisionNodeLink.repository_id == repo_id,
                 DecisionNodeLink.link_type == "file",
                 DecisionNodeLink.node_id.in_(paths),
+                await servable_rows(session),
             )
         )
     ).all()

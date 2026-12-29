@@ -15,10 +15,16 @@ from repowise.core.blas_threads import limit_blas_threads
 limit_blas_threads()
 
 # ruff: noqa: E402 — the BLAS pin above is only effective before these run.
+from repowise.core.programs import look_outside_the_working_folder
+
+# Also for a server that uvicorn starts, which imports no CLI.
+look_outside_the_working_folder()
+
 import logging
 import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -119,7 +125,11 @@ def _build_embedder():
     name, _source = resolve_embedder_name(detect=False)
     if name in list_embedders() and name != DEFAULT_EMBEDDER:
         try:
-            return get_embedder(name, **embedder_kwargs(name))
+            # ``repowise serve`` runs from the repo it serves, whose settings
+            # name the endpoint the index was written through.
+            cwd = Path.cwd()
+            repo_path = cwd if (cwd / ".repowise").is_dir() else None
+            return get_embedder(name, **embedder_kwargs(name, repo_path))
         except Exception as exc:
             logger.warning(
                 "embedder.fallback_keyless: %s could not be built (%s: %s); serving without semantic search",

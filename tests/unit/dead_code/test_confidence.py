@@ -1,4 +1,4 @@
-"""Unit tests for DeadCodeAnalyzer."""
+"""The date of the last commit is a fact about a file, not evidence for or against it."""
 
 from __future__ import annotations
 
@@ -6,80 +6,30 @@ from datetime import timedelta
 
 import pytest
 
-from repowise.core.analysis.dead_code import (
-    DeadCodeAnalyzer,
-)
-from tests.unit.dead_code._helpers import _build_graph, _now, _old_date
+from repowise.core.analysis.dead_code import DeadCodeAnalyzer
+from repowise.core.analysis.dead_code.risk_factors import LIST_FLOOR, WEAK_DOUBT_CONFIDENCE
+from tests.unit.dead_code._helpers import _build_graph, _now
+
+_RECENT = {"commit_count_90d": 3, "last_commit_at": _now() - timedelta(days=10), "age_days": 100}
+_STALE = {"commit_count_90d": 0, "last_commit_at": _now() - timedelta(days=700), "age_days": 730}
 
 
-def test_confidence_low_for_recent_files():
-    """Unreachable file with commit_count_90d > 0 should have confidence 0.4."""
-    g = _build_graph(
-        nodes={
-            "pkg/recent.py": {
-                "is_entry_point": False,
-                "is_test": False,
-                "is_api_contract": False,
-                "symbol_count": 5,
-                "symbols": [],
-            },
-        },
+@pytest.mark.parametrize("git_row", [_RECENT, _STALE, {}, None])
+def test_age_never_moves_a_finding(git_row):
+    symbol = {"name": "gone", "kind": "function", "visibility": "public"}
+    symbol |= {"start_line": 1, "end_line": 2, "language": "python"}
+    files = {"pkg/lone.py": {}, "pkg/used.py": {"is_entry_point": True}}
+    graph = _build_graph(
+        nodes={path: {"language": "python", "symbols": [symbol], **data} for path, data in files.items()}
     )
-
-    git_meta = {
-        "pkg/recent.py": {
-            "commit_count_90d": 3,
-            "last_commit_at": _now() - timedelta(days=10),
-            "age_days": 100,
-            "primary_owner_name": "dev@example.com",
-        },
+    git_meta = {} if git_row is None else dict.fromkeys(files, git_row)
+    report = DeadCodeAnalyzer(graph, git_meta_map=git_meta).analyze({"min_confidence": 0.0})
+    scored = {(str(f.kind), f.file_path): f.confidence for f in report.findings}
+    assert scored == {
+        ("unreachable_file", "pkg/lone.py"): WEAK_DOUBT_CONFIDENCE,
+        ("unused_export", "pkg/lone.py"): WEAK_DOUBT_CONFIDENCE,
     }
-
-    analyzer = DeadCodeAnalyzer(g, git_meta_map=git_meta)
-    report = analyzer.analyze(
-        {
-            "detect_unused_exports": False,
-            "detect_zombie_packages": False,
-            "min_confidence": 0.0,
-        }
-    )
-
-    findings = [f for f in report.findings if f.file_path == "pkg/recent.py"]
-    assert len(findings) == 1
-    assert findings[0].confidence == pytest.approx(0.4)
-
-
-def test_confidence_high_for_stale_unreachable():
-    """Unreachable file with no commits in 90d and last commit > 6 months ago -> confidence 1.0."""
-    g = _build_graph(
-        nodes={
-            "pkg/stale.py": {
-                "is_entry_point": False,
-                "is_test": False,
-                "is_api_contract": False,
-                "symbol_count": 5,
-                "symbols": [],
-            },
-        },
-    )
-
-    git_meta = {
-        "pkg/stale.py": {
-            "commit_count_90d": 0,
-            "last_commit_at": _old_date(days=365),
-            "age_days": 730,
-            "primary_owner_name": "dev@example.com",
-        },
-    }
-
-    analyzer = DeadCodeAnalyzer(g, git_meta_map=git_meta)
-    report = analyzer.analyze(
-        {
-            "detect_unused_exports": False,
-            "detect_zombie_packages": False,
-        }
-    )
-
-    findings = [f for f in report.findings if f.file_path == "pkg/stale.py"]
-    assert len(findings) == 1
-    assert findings[0].confidence == pytest.approx(1.0)
+    assert scored["unreachable_file", "pkg/lone.py"] >= LIST_FLOOR
+    file = next(f for f in report.findings if f.symbol_name is None)
+    assert file.age_days == (git_row or {}).get("age_days")
+    assert not any("commit" in line or "git" in line for line in file.evidence)

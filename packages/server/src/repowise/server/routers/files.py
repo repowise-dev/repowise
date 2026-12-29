@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.dead_code.serving import is_safe, serve_findings
+from repowise.core.analysis.dead_code.serving import is_safe, serve_findings, split_listed
 from repowise.core.analysis.finding_registry import excluded_types, split_gated
 from repowise.core.analysis.health.aggregation import NLOC_NULL_REASON
 from repowise.core.analysis.health.marks import counts_in_score
@@ -621,6 +621,9 @@ async def file_detail(
         .scalars()
         .all()
     )
+    listed, _need_a_look = split_listed(
+        serve_findings(dead_rows, **cross_repo_cut_inputs(request, repo_id))
+    )
     dead_code = [
         {
             "id": f.id,
@@ -631,7 +634,7 @@ async def file_detail(
             "lines": f.lines,
             "safe_to_delete": is_safe(f),
         }
-        for f in serve_findings(dead_rows, **cross_repo_cut_inputs(request, repo_id))
+        for f in listed
     ]
 
     document_symbols = await load_document_symbols(session, repo_id, repo.local_path, file_path)

@@ -24,5 +24,6 @@
       "text": "class AuthService:"
     }
   ],
-  "complete": true
+  "complete": true,
+  "not_searched": "private files (.env, keys, secrets)"
 }

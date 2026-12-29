@@ -240,6 +240,39 @@ def has_dependency_importer(graph: Any, path: str) -> bool:
     )
 
 
+def _is_exempt(path: str, node_data: Mapping[str, Any], rescues: ReachabilityRescues) -> bool:
+    """Whether *path* is never judged for what it is, which does not say that anything uses it."""
+    return (
+        # Workspace-driven never-flag, set by language warmups that read the build
+        # manifest (Gradle non-``main`` source sets, Cargo ``[[example]]`` targets).
+        bool(node_data.get("is_never_flag"))
+        # Convention globs: shell scripts invoked by name, framework file-system
+        # routes, migration scripts. Reached from outside the import graph the same
+        # way an entry point is, so this belongs to the question, not to the
+        # analyzer that used to own the matcher.
+        or never_flag_path(path, rescues.repo_root)
+        or path in rescues.whitelist
+        # BARREL_FILENAMES entries are strictly lowercase matching standard file-system
+        # conventions (e.g. index.ts, __init__.py, mod.rs).
+        or PurePosixPath(path).name in BARREL_FILENAMES
+    )
+
+
+def _is_root(node_data: Mapping[str, Any]) -> bool:
+    """Whether a file is an entry point, framework-instantiated or a published API contract."""
+    return is_reachability_root(node_data) or bool(node_data.get("is_api_contract"))
+
+
+def is_only_exempt(path: str, graph: Any, rescues: ReachabilityRescues) -> bool:
+    """Whether :func:`is_file_reachable` answers for *path* without any sign that it is used."""
+    data = graph.nodes[path]
+    return (
+        not _is_root(data)
+        and not has_dependency_importer(graph, path)
+        and _is_exempt(path, data, rescues)
+    )
+
+
 def is_file_reachable(
     path: str,
     graph: Any,
@@ -263,25 +296,9 @@ def is_file_reachable(
     # Conventional entry points, framework-instantiated files and published
     # API contracts are reached from outside the graph. Nothing imports
     # ``main.py`` either.
-    if is_reachability_root(node_data):
+    if _is_root(node_data) or _is_exempt(path, node_data, rescues):
         return True
-    if node_data.get("is_api_contract", False):
-        return True
-    # Workspace-driven never-flag, set by language warmups that read the build
-    # manifest (Gradle non-``main`` source sets, Cargo ``[[example]]`` targets).
-    if node_data.get("is_never_flag", False):
-        return True
-    # Convention globs: shell scripts invoked by name, framework file-system
-    # routes, migration scripts. Reached from outside the import graph the same
-    # way an entry point is, so this belongs to the question, not to the
-    # analyzer that used to own the matcher.
-    if never_flag_path(path, rescues.repo_root):
-        return True
-    if path in rescues.whitelist or path in rescues.meta_registered_files:
-        return True
-    # BARREL_FILENAMES entries are strictly lowercase matching standard file-system conventions
-    # (e.g. index.ts, __init__.py, mod.rs).
-    if PurePosixPath(path).name in BARREL_FILENAMES:
+    if path in rescues.meta_registered_files:
         return True
     # Bundler ``resolve.alias`` targets are reached through the aliased package
     # name; only the config names them by path.

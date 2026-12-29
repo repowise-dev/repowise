@@ -90,6 +90,17 @@ def test_zuul_routes_in_a_config_server_file_belong_to_the_app_it_names() -> Non
 # ---------------------------------------------------------------------------
 
 
+def test_an_empty_property_does_not_take_the_next_line() -> None:
+    text = (
+        "spring.cloud.gateway.routes[0].id=\n"
+        "spring.cloud.gateway.routes[0].uri=lb://billing\n"
+        "spring.cloud.gateway.routes[0].predicates[0]=Path=/bill/**\n"
+    )
+    assert _read("src/main/resources/application.properties", text) == [
+        ("billing", Route("/bill", "/bill"))
+    ]
+
+
 def test_properties_long_form_and_path_filters() -> None:
     text = "\n".join(
         [

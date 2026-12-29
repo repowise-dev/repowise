@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from rich.markup import escape
+
 from repowise.cli.helpers import (
     console,
     find_workspace_root,
@@ -15,6 +17,7 @@ from repowise.cli.helpers import (
 )
 from repowise.core.docs_mode import DocsMode, resolve_docs_mode
 from repowise.core.index_scope import fast_to_full_command
+from repowise.core.redaction import redact_secrets
 
 if TYPE_CHECKING:
     from repowise.core.workspace.config import WorkspaceConfig
@@ -254,7 +257,8 @@ def _resolve_docs_provider(
         )
     except Exception as exc:
         console.print(
-            f"  [yellow]Provider unavailable ({exc}); building documentation from code.[/yellow]"
+            f"  [yellow]Provider unavailable ({escape(redact_secrets(str(exc)))}); building documentation from code.[/yellow]",
+            soft_wrap=True,
         )
         return None
     console.print(

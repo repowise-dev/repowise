@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from repowise.core.redaction import redact_secrets
+
 from ...persistence.vector_store import EmbedOutcome, embed_item, embed_pages
 from ...pipeline.phase_timing import timed
 from ..context_assembler import FilePageContext
@@ -831,12 +833,14 @@ class _GenerationRun:
                         self.gen.failed_page_ids.append(page_id)
                         if self.job_system is not None and self.job_id is not None:
                             with timed(self.timings, "generation.checkpoint"):
-                                self.job_system.fail_page(self.job_id, page_id, str(exc))
+                                self.job_system.fail_page(
+                                    self.job_id, page_id, redact_secrets(str(exc))
+                                )
                         log.error(
                             "page_generation_failed",
                             page_id=page_id,
                             level=level,
-                            error=str(exc),
+                            error=redact_secrets(str(exc)),
                         )
                         if self.render_budget is not None and self.on_warning is not None:
                             self.on_warning(f"Template page {page_id} failed: {exc}")

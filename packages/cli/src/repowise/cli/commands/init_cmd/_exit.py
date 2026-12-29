@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import shlex
-from typing import NoReturn
+from typing import Any, NoReturn
 
 from rich.markup import escape
 
@@ -124,6 +124,14 @@ def warning_kinds(warnings: list[str]) -> str:
             }
         )
     )
+
+
+def add_warning_gap(run: Any, count: int, doing: str) -> None:
+    """Count a step's warnings, already in ``run.run_warnings``, as work the run could not do."""
+    from repowise.cli.platform import telemetry
+
+    run.gaps.append(f"{count:,} warning(s) while {doing} (see above)")
+    telemetry.add_command_outcome(warning_kinds=warning_kinds(run.run_warnings))
 
 
 #: Up to this many failed pages are named one by one in the fix command.

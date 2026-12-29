@@ -5,6 +5,10 @@ A JavaScript or TypeScript file named like a custom test (``core/stream/charStre
 Vitest specifies ``test.include``, and Jest specifies ``testMatch`` and ``testRegex``.
 The traverser and test selection ask :meth:`JsTestRoots.collects`.
 
+Node's own runner and AVA find tests by file name and need no config, so a ``package.json``
+script that runs one stands in for it: ``test.js`` beside ``"test": "node --test"`` is a test.
+Ceiling: the files a script names itself (``node --test checks/*.js``) are not read.
+
 Pure: callers hand in config text (or the already-parsed ``package.json`` dictionary),
 so ingestion reads each config once during the walk it already makes and passes the
 resulting roots into classification.
@@ -33,6 +37,7 @@ or dynamic configs (containing spreads, variables, imports, or function calls) r
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 from collections.abc import Iterable, Mapping
@@ -79,6 +84,13 @@ JEST_CONFIG_NAMES: tuple[str, ...] = (
 
 JS_TEST_CONFIG_NAMES: frozenset[str] = frozenset(VITEST_CONFIG_NAMES + JEST_CONFIG_NAMES)
 
+# What the runners that need no config collect by default, less the names that read as
+# tests already (``*.test.js``, ``*_test.js``, a ``test/`` folder).
+# https://nodejs.org/api/test.html#running-tests-from-the-command-line
+_NODE_TEST_NAMES = "**/{test,test-*,*-test}.{js,cjs,mjs,ts,cts,mts}"
+# https://github.com/avajs/ava/blob/main/docs/05-command-line.md
+_AVA_TEST_NAMES = "{test,src/test,source/test,**/test-*}.{js,mjs}"
+
 _JS_CONFIG_PRECEDENCE: dict[str, int] = {
     name: rank for rank, name in enumerate(VITEST_CONFIG_NAMES + JEST_CONFIG_NAMES)
 }
@@ -93,7 +105,7 @@ class _JsCollection:
 
 @dataclass(frozen=True, slots=True)
 class JsTestRoots:
-    """Test collection patterns for each directory holding a Vitest or Jest config."""
+    """Test collection patterns for each directory holding a config, or a script that is one."""
 
     by_dir: Mapping[str, tuple[_JsCollection, ...]] = field(default_factory=dict)
     unreadable: frozenset[str] = frozenset()
@@ -608,6 +620,67 @@ def _vitest_json_options(data: object) -> dict[str, Any] | None:
     return {"projects": tuple(projects)}
 
 
+_COMMAND_END = re.compile(r"&&|\|\||[;|&\n]")
+# Options of ``node`` and ``tsx`` whose value may be the next word, as test scripts use them.
+# One left out only reads as a script's name, which leaves the folder without an opinion.
+_NODE_VALUE_OPTIONS = frozenset(
+    {
+        "-C", "--conditions", "-r", "--require", "--import", "--loader", "--experimental-loader",
+        "--experimental-default-type", "--env-file", "--env-file-if-exists", "--tsconfig",
+        "--disable-warning", "--unhandled-rejections", "--watch-path", "--test-concurrency",
+        "--test-coverage-branches", "--test-coverage-exclude", "--test-coverage-functions",
+        "--test-coverage-include", "--test-coverage-lines", "--test-global-setup",
+        "--test-isolation", "--experimental-test-isolation", "--test-name-pattern",
+        "--test-random-seed", "--test-reporter", "--test-reporter-destination",
+        "--test-rerun-failures", "--test-shard", "--test-skip-pattern", "--test-timeout",
+    }
+)  # fmt: skip
+
+
+def _runs_node_test(words: list[str]) -> bool:
+    """Whether *words* run ``node --test``, not a script given a ``--test`` of its own."""
+    start = next((i for i, word in enumerate(words) if word in ("node", "tsx")), len(words))
+    for before, word in itertools.pairwise(words[start:]):
+        if word == "--test":
+            return True
+        if not word.startswith("-") and before not in _NODE_VALUE_OPTIONS:
+            return False
+    return False
+
+
+def _script_test_names(scripts: object) -> tuple[str, ...]:
+    """The default names of the config-free runners a ``package.json``'s *scripts* run."""
+    if not isinstance(scripts, Mapping):
+        return ()
+    commands = [
+        [word.strip("'\"") for word in command.split()]
+        for script in scripts.values()
+        if isinstance(script, str)
+        for command in _COMMAND_END.split(script)
+    ]
+    names = []
+    if any(map(_runs_node_test, commands)):
+        names.append(_NODE_TEST_NAMES)
+    if any("ava" in words for words in commands):
+        names.append(_AVA_TEST_NAMES)
+    return tuple(names)
+
+
+def _package_config(data: object) -> tuple[bool, dict[str, Any] | None]:
+    """A ``package.json``'s ``jest`` key, and the names its scripts' runners collect."""
+    if not isinstance(data, Mapping):
+        return False, None
+    names = _script_test_names(data.get("scripts"))
+    script = {"script_names": names} if names else {}
+    if "jest" not in data:
+        return bool(script), script or None
+    jest = _jest_json_options(data["jest"])
+    if jest is None:
+        # The scripts still name their tests where the Jest key does not.
+        return True, {**script, "unread": True} if script else None
+    return True, {**jest, **script}
+
+
 def _json_config(name: str, text: str) -> tuple[bool, dict[str, Any] | None]:
     try:
         data = json.loads(text.removeprefix("\ufeff"))
@@ -615,9 +688,7 @@ def _json_config(name: str, text: str) -> tuple[bool, dict[str, Any] | None]:
         # A manifest that does not parse may still hold a Jest config.
         return name != "package.json" or '"jest"' in text, None
     if name == "package.json":
-        if not isinstance(data, Mapping) or "jest" not in data:
-            return False, None
-        return True, _jest_json_options(data["jest"])
+        return _package_config(data)
     if name == "vitest.workspace.json":
         return True, _vitest_json_options(data)
     return True, _jest_json_options(data)
@@ -656,25 +727,46 @@ def _collection(options: Mapping[str, Any]) -> _JsCollection:
     )
 
 
+def _folder(path: str) -> str:
+    parent = str(PurePosixPath(path).parent)
+    return "" if parent == "." else parent
+
+
+def _script_collections(
+    configs: Iterable[tuple[str, Mapping[str, Any] | None]],
+) -> dict[str, tuple[_JsCollection, ...]]:
+    """What the scripts of each folder's ``package.json`` collect."""
+    return {
+        _folder(path): (_JsCollection(options["script_names"]),)
+        for path, options in configs
+        if options and "script_names" in options
+    }
+
+
 def js_test_roots(configs: Iterable[tuple[str, Mapping[str, Any] | None]]) -> JsTestRoots:
     """Build roots from configs, including unknown configs that shadow ancestors.
 
     A folder may hold one config per runner: each collects on its own.
     """
+    configs = list(configs)
     chosen: dict[tuple[str, bool], tuple[int, Mapping[str, Any] | None]] = {}
     for path, options in configs:
-        p = PurePosixPath(path)
-        key = ("" if str(p.parent) == "." else str(p.parent), p.name in JEST_CONFIG_NAMES)
-        rank = _JS_CONFIG_PRECEDENCE.get(p.name, len(_JS_CONFIG_PRECEDENCE))
+        name = PurePosixPath(path).name
+        key = (_folder(path), name in JEST_CONFIG_NAMES)
+        rank = _JS_CONFIG_PRECEDENCE.get(name, len(_JS_CONFIG_PRECEDENCE))
         if key not in chosen or rank < chosen[key][0]:
             chosen[key] = (rank, options)
-    by_dir: dict[str, tuple[_JsCollection, ...]] = {}
+    by_dir = _script_collections(configs)
     for (key, _jest), (_rank, options) in chosen.items():
         if options is not None:
             # Vitest ignores the root's own ``include`` once it lists projects.
             projects = options.get("projects", (options,))
             by_dir[key] = (*by_dir.get(key, ()), *map(_collection, projects))
-    unread = frozenset(key for (key, _jest), (_rank, options) in chosen.items() if options is None)
+    unread = frozenset(
+        key
+        for (key, _jest), (_rank, options) in chosen.items()
+        if options is None or "unread" in options
+    )
     return JsTestRoots(by_dir, unread)
 
 

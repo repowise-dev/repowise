@@ -77,6 +77,7 @@ async def test_analysis_writes_then_decision_chain_in_pinned_order(monkeypatch):
         "snapshot_health_from_store",
         "unretire_auto_superseded",
         *["purge_proposed_decisions_by_source"] * len(RETIRED_SOURCES),
+        "purge_private_decisions",
         "reconcile_source_ranks",
         "reconcile_decision_confidence",
         "apply_id_migration",
@@ -105,6 +106,7 @@ async def test_each_decision_repair_is_isolated_from_the_others(monkeypatch):
         {
             "unretire_auto_superseded",
             "purge_proposed_decisions_by_source",
+            "purge_private_decisions",
             "reconcile_source_ranks",
             "reconcile_decision_confidence",
             "apply_id_migration",
@@ -127,6 +129,7 @@ async def test_each_decision_repair_is_isolated_from_the_others(monkeypatch):
         "unretire_auto_superseded",
         # The purge loop shares one try: the first failure ends the loop.
         "purge_proposed_decisions_by_source",
+        "purge_private_decisions",
         "reconcile_source_ranks",
         "reconcile_decision_confidence",
         "apply_id_migration",

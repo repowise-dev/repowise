@@ -30,7 +30,12 @@ from repowise.core.persistence.crud import construction_edges, get_graph_nodes_b
 from repowise.core.persistence.models import GraphEdge, GraphNode
 from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server._budget import cap_collection
-from repowise.server.mcp_server._edit_sites import attach_call_text, first_call_line
+from repowise.server.mcp_server._edit_sites import (
+    CALL_LINE_FIELDS,
+    attach_call_text,
+    call_line_fields,
+    drop_call_line,
+)
 from repowise.server.mcp_server._graph_files import graph_file_tests
 from repowise.server.mcp_server._helpers import (
     fetch_allowed_edges,
@@ -40,7 +45,7 @@ from repowise.server.mcp_server._helpers import (
     read_repo_file_text,
 )
 from repowise.server.mcp_server._line_hits import _files_holding
-from repowise.server.mcp_server._query_shape import _unmistakably_code
+from repowise.server.mcp_server._query_shape import _has_code_extension, _unmistakably_code
 from repowise.server.mcp_server._wrapper_callers import (
     MIN_CALL_CONFIDENCE,
     files_importing,
@@ -148,13 +153,13 @@ def is_caller_question(question: str, question_ids: set[str]) -> bool:
     """Whether the question asks who calls, triggers or depends on something."""
     if _CALLER_QUESTION.search(question):
         return True
-    return bool(_named_ids(question_ids)) and bool(_NAMED_CALLER_QUESTION.search(question))
+    return bool(_named_ids(question_ids, question)) and bool(_NAMED_CALLER_QUESTION.search(question))
 
 
 def may_ask_for_callers(question: str, question_ids: set[str]) -> bool:
     """A caller question, or one asking who starts a named symbol as a job."""
     return is_caller_question(question, question_ids) or (
-        bool(_named_ids(question_ids)) and bool(_START_QUESTION.search(question))
+        bool(_named_ids(question_ids, question)) and bool(_START_QUESTION.search(question))
     )
 
 
@@ -163,20 +168,78 @@ def is_impact_question(question: str, question_ids: set[str]) -> bool:
     if is_caller_question(question, question_ids) or _IMPACT_QUESTION.search(question):
         return True
     weak = _WEAK_IMPACT_QUESTION.search(question)
-    return bool(weak) and bool(weak.group("pronoun") or _named_ids(question_ids))
+    return bool(weak) and bool(weak.group("pronoun") or _named_ids(question_ids, question))
 
 
-def _named_ids(question_ids: set[str]) -> list[str]:
-    """Code-shaped identifiers; a bare leaf yields to the qualified form naming it."""
+#: A name as a question writes it: ``run``, ``Foo.run``, ``Foo::run``, ``src/a.rs::Foo::run``.
+#: Never tried from inside a run of punctuation, or a long one takes quadratic time.
+_WRITTEN_NAME = re.compile(r"(?<![./\\-])[\w./\\-]*\w(?:::[A-Za-z_]\w*)*")
+_SIGNATURE = re.compile(r"\([^()]*\)")
+#: Scopes that name no type or module of their own.
+_RELATIVE_SCOPES = frozenset({"crate", "self", "super", "Self", "static", "parent"})
+
+
+def _named_ids(question_ids: set[str], question: str) -> list[str]:
+    """Code-shaped identifiers the question asks about, ``A::b`` as ``A.b``.
+
+    A bare leaf yields to the qualified form naming it. So do its qualifier and the types
+    in its signature, unless the question also names them apart: "who calls Foo.run" does
+    not ask who calls ``Foo``.
+    """
     ids = {q for q in question_ids if _unmistakably_code(q)}
+    qualified: set[str] = set()
+    apart: set[str] = set()
+    pos = 0
+    while match := _WRITTEN_NAME.search(question, pos):
+        pos = match.end()
+        name = _scoped_name(match[0])
+        if "." in name and ("::" in match[0] or name in ids):
+            qualified.add(name)
+            if signature := _SIGNATURE.match(question, pos):
+                pos = signature.end()
+        else:
+            apart.update(re.findall(r"\w+", name))
+    if qualified:
+        ids = (ids & apart) | qualified
     leaves = {q.rsplit(".", 1)[-1] for q in ids if "." in q}
     return sorted(q for q in ids if "." in q or q not in leaves)
+
+
+def _scoped_name(written: str) -> str:
+    """``A::b`` as ``A.b``: a file in front as its module, a PHP namespace or relative scope dropped."""
+    head, *names = written.split("::")
+    if not names:
+        return written
+    if _has_code_extension(head):
+        module = head.rpartition(".")[0].replace("\\", "/").removeprefix("./").strip("/")
+        return ".".join([*module.split("/"), *names])
+    names.insert(0, re.split(r"[\\/]", head)[-1])
+    while len(names) > 1 and names[0] in _RELATIVE_SCOPES:
+        del names[0]
+    return ".".join(names)
+
+
+def _scope(node: GraphNode) -> str:
+    """Everything the node's name stands in, folders first: ``src.daemon.Daemon``."""
+    path, _, local = node.node_id.partition("::")
+    module = path.rpartition(".")[0] or path
+    return ".".join([module.replace("/", "."), *local.replace("::", ".").split(".")[:-1]]).lower()
+
+
+def _in_scope(defs: list[GraphNode], qualifier: str) -> list[GraphNode]:
+    """The *defs* that *qualifier* (``Foo`` in ``Foo.run``) names the parent or module of.
+
+    Those whose scope ends in all of a longer one (``billing.Client``), where there are any.
+    """
+    defs = [n for n in defs if _qualifier_matches(n, qualifier)]
+    whole = f".{qualifier.lower()}"
+    return [n for n in defs if f".{_scope(n)}".endswith(whole)] or defs
 
 
 def _qualifier_matches(node: GraphNode, qualifier: str) -> bool:
     """Whether ``qualifier`` (``Foo`` in ``Foo.run``) names the node's parent or module."""
     want = qualifier.rsplit(".", 1)[-1].lower()
-    local = node.node_id.split("::", 1)[-1]
+    local = node.node_id.split("::", 1)[-1].replace("::", ".")
     parents = {
         *(part.lower() for part in (node.qualified_name or "").split(".")[:-1]),
         *(part.lower() for part in local.split(".")[:-1]),
@@ -222,7 +285,7 @@ async def _named_targets(
         # A qualifier that matches no definition drops the name rather than
         # widening it to every same-named symbol.
         if qualifier:
-            defs = [n for n in defs if _qualifier_matches(n, qualifier)]
+            defs = _in_scope(defs, qualifier)
         if 0 < len(defs) <= _MAX_DEFS_PER_NAME:
             out.extend(n for n in sorted(defs, key=lambda n: n.node_id) if n not in out)
     return out[:_MAX_TARGETS]
@@ -318,7 +381,7 @@ def caller_row(
     line: int | None,
     target: str,
     edge_type: str,
-    call_line: int | None = None,
+    called_at: dict[str, int] | None = None,
     *,
     guess: bool = False,
 ) -> dict:
@@ -326,8 +389,7 @@ def caller_row(
     # A module-level caller sits at line 0, which names no line to open.
     if line:
         row["line"] = line
-    if call_line:
-        row["call_line"] = call_line
+    row |= called_at or {}
     row["target"] = target
     row["edge_type"] = edge_type
     if guess:
@@ -428,7 +490,7 @@ def _construction_rows(
             src.start_line if src else None,
             e.target_node_id,
             "calls",
-            first_call_line(e.call_lines_json),
+            call_line_fields(e.call_lines_json),
             guess=is_guess(e.resolution_origin, e.source_node_id),
         )
         row["via"] = constructs_label(e.target_node_id)
@@ -466,7 +528,7 @@ async def caller_evidence(
     """
     if not may_ask_for_callers(question, question_ids):
         return NO_EVIDENCE
-    named = _named_ids(question_ids)
+    named = _named_ids(question_ids, question)
     flags = await graph_file_tests(session, repo_id)
     targets = (
         await _named_targets(session, repo_id, named, question, exclude_spec, flags)
@@ -527,7 +589,7 @@ async def caller_evidence(
                     src.start_line if src else None,
                     target.node_id,
                     e.edge_type,
-                    first_call_line(e.call_lines_json),
+                    call_line_fields(e.call_lines_json),
                     guess=is_guess(e.resolution_origin, e.source_node_id),
                 )
             )
@@ -550,7 +612,7 @@ async def caller_evidence(
                 h.get("line"),
                 target.node_id,
                 h.get("edge_type") or "imports",
-                h.get("call_line"),
+                {key: h[key] for key in CALL_LINE_FIELDS if key in h},
                 guess=bool(h.get("guess")),
             )
             if h.get("wholesale"):
@@ -578,7 +640,7 @@ async def caller_evidence(
     await attach_call_text(repo_root, rows[:_MAX_ROWS])
     # Unserved rows are never checked against the live file.
     for row in rows[_MAX_ROWS:]:
-        row.pop("call_line", None)
+        drop_call_line(row)
     unresolved = ("", 0)
     if written_in is not None:
         name = targets[0].name
@@ -759,14 +821,38 @@ def short_id(symbol_id: str) -> str:
     return symbol_id.split("::")[-1] if "::" in symbol_id else symbol_id
 
 
-def _phrase(row: dict) -> str:
-    return _statement(row) + guess_note(row)
+def _target_names(rows: list[dict]) -> dict[str, str]:
+    """What to call each target the rows hold beside another of its name.
+
+    Its class and name where that tells it apart (``Client.send``), else its name and file.
+    """
+    named: dict[str, set[str]] = {}
+    for row in rows:
+        named.setdefault(short_id(row["target"]), set()).add(row["target"])
+    out: dict[str, str] = {}
+    for name, targets in named.items():
+        if len(targets) < 2:
+            continue
+        owned = {t: ".".join(t.split("::")[1:]) for t in targets}
+        files = {t: t.split("::")[0] for t in targets}
+        stems = Counter(PurePosixPath(f).name for f in files.values())
+        for t in targets:
+            base = PurePosixPath(files[t]).name
+            alone = "." in owned[t] and list(owned.values()).count(owned[t]) == 1
+            out[t] = owned[t] if alone else f"{name} in {base if stems[base] == 1 else files[t]}"
+    return out
 
 
-def _statement(row: dict) -> str:
+def _phrase(row: dict, names: dict[str, str]) -> str:
+    return _statement(row, names) + guess_note(row)
+
+
+def _statement(row: dict, names: dict[str, str]) -> str:
     line = row.get("call_line") or row.get("line")
     where = f"{row['file']}:{line}" if line is not None else row["file"]
-    target = short_id(row["target"])
+    if more := row.get("call_lines_total", 1) - 1:
+        where += f" and {more} more line{'s' if more > 1 else ''}"
+    target = names.get(row["target"]) or short_id(row["target"])
     wrapper = row.get("via_wrapper")
     # A same-named caller or wrapper would read "X calls X"; the file tells them apart.
     if target in (short_id(row["caller"]), short_id(wrapper or "")):
@@ -791,25 +877,40 @@ def _statement(row: dict) -> str:
         )
     if row.get("via"):
         # A construction row: ``constructs Foo``.
-        return f"{short_id(row['caller'])} ({where}) {row['via']}"
+        built = f"constructs {names[row['target']]}" if row["target"] in names else row["via"]
+        return f"{short_id(row['caller'])} ({where}) {built}"
     return f"{short_id(row['caller'])} ({where}) calls {target}"
 
 
 def caller_lines(rows: list[dict]) -> list[str]:
     """One plain sentence per caller row, production rows first as served."""
-    return [_phrase(r) + (" [test]" if r.get("test") else "") for r in rows[:_MAX_ROWS]]
+    names = _target_names(rows)
+    return [_phrase(r, names) + (" [test]" if r.get("test") else "") for r in rows[:_MAX_ROWS]]
 
 
 def caller_sentence(rows: list[dict]) -> str | None:
-    """The keyless ``answer`` lead: production rows, then the counts of test rows."""
+    """The keyless ``answer`` lead: production rows, then the counts of the rest and of test rows."""
     production = [r for r in rows if not r.get("test")]
+    names = _target_names(rows)
     tests = Counter(
-        kind for _, kind in {(r["caller"], r["edge_type"]) for r in rows if r.get("test")}
+        (kind, name)
+        for _, kind, name in {
+            (r["caller"], r["edge_type"], names.get(r["target"], "")) for r in rows if r.get("test")
+        }
     )
-    parts = [_phrase(r) for r in production[:_MAX_ROWS]]
-    if calls := tests["calls"]:
-        parts.append(f"{calls} test caller{'s' if calls != 1 else ''}")
-    if starts := tests["starts_job"]:
+    parts = [_phrase(r, names) for r in production[:_MAX_ROWS]]
+    if (more := len(production) - _MAX_ROWS) > 0:
+        # Each target's callers are read up to a cap.
+        floor = "at least " if len(rows) >= _MAX_DIRECT else ""
+        parts.append(f"{floor}{more} more not listed")
+    for (kind, name), calls in sorted(tests.items()):
+        if kind == "calls":
+            of = f" of {name}" if name else ""
+            parts.append(f"{calls} test caller{'s' if calls != 1 else ''}{of}")
+    # Counted once however many of the jobs a test queues.
+    if starts := len(
+        {r["caller"] for r in rows if r.get("test") and r["edge_type"] == "starts_job"}
+    ):
         parts.append(f"{starts} test{'s that queue' if starts != 1 else ' that queues'} the job")
     if not parts:
         return None

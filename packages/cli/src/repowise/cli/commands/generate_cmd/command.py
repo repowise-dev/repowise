@@ -45,6 +45,7 @@ from repowise.core.decision_lanes import set_pending_decision_lanes
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.generation.page_selection import PageSelectionIntent
 from repowise.core.pipeline.incremental.prune import PRUNE_HOLD_MESSAGE, PRUNE_REFUSED_AT
+from repowise.core.redaction import redact_secrets
 from repowise.core.repo_config import config_dependency_fingerprints, move_config_fingerprints
 from repowise.core.settings.model import flag
 
@@ -788,7 +789,7 @@ def _reembed_after_upgrade(repo_path: Path, embedder_name: str) -> None:
         # empty, so repeating it as "{exc}" would print a blank line instead.
         console.print(tail)
     except Exception as exc:
-        console.print(f"[yellow]Re-embedding failed:[/yellow] {exc}\n{tail}")
+        console.print(f"[yellow]Re-embedding failed:[/yellow] {redact_secrets(str(exc))}\n{tail}")
 
 
 def _write_state(

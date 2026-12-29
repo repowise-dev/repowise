@@ -40,6 +40,7 @@ from repowise.core.pipeline import persist_pipeline_result, run_pipeline
 from repowise.core.pipeline.index_persistence import publish_index_persistence
 from repowise.core.pipeline.modes import OrchestratorMode
 from repowise.core.providers.llm.resolve import background_model_allowed
+from repowise.core.redaction import redact_secrets
 from repowise.core.repo_config import create_repowise_dir
 from repowise.core.update_lock import release_update_lock, try_acquire_update_lock
 from repowise.server.job_events import JobEventBuffer, create_event_buffer
@@ -526,7 +527,7 @@ async def _execute_claimed_job(job: GenerationJob, app_state: Any, session_facto
             error_message="Cancelled by user" if cancel_token.cancelled else "Worker cancelled",
         )
     except Exception as exc:
-        logger.exception("job_failed", job_id=job_id, error=str(exc))
+        logger.exception("job_failed", job_id=job_id, error=redact_secrets(str(exc)))
         await _finalize_job_status(
             app_state, session_factory, progress, job_id, status="failed", **_failure_fields(exc)
         )
@@ -619,10 +620,10 @@ def _resolve_llm_client(spec: _JobSpec) -> tuple[Any, str | None]:
     except Exception as exc:
         from repowise.core.extras import MissingExtraError
 
-        logger.warning("no_provider_configured", error=str(exc))
+        logger.warning("no_provider_configured", error=redact_secrets(str(exc)))
         if isinstance(exc, MissingExtraError):
-            return None, str(exc)  # already names the install command
-        return None, f"no provider configured: {exc}"
+            return None, redact_secrets(str(exc))  # already names the install command
+        return None, f"no provider configured: {redact_secrets(str(exc))}"
 
 
 async def _run_scoped_generation(run: _JobRun) -> None:

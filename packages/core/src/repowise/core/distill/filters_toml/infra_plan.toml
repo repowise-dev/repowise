@@ -30,16 +30,14 @@ match_output = [
 # Allowlist: keep only the rows that carry decisions. Everything unlisted is
 # dropped unless it is an error line, which the engine re-keeps regardless.
 keep_lines_matching = [
-  "^\\s*# \\S+ will be ",            # terraform per-resource action headers
-  "^Plan: \\d+ to add",             # the change summary
+  "^\\s*# .+ (?:will|must be|has moved to) ",  # terraform per-resource action headers
+  "^Plan: \\d+ to ",                # the change summary
   "^Changes to Outputs:",           # output diffs follow this header
   "^(?:Apply|Destroy) complete!",   # apply/destroy result
   "^Note: ",                        # terraform advisory notes
   "^[│╷╵]",                         # the box around an error or a warning
   "has changed|has been (?:added|removed|changed)",  # helm-diff resource headers
 ]
-
-on_empty = "plan: no changes"
 
 # ---- inline tests ------------------------------------------------------------
 
@@ -90,6 +88,42 @@ Plan: 1 to add, 1 to change, 0 to destroy.
 expected = """  # aws_instance.web will be created
   # aws_s3_bucket.data will be updated in-place
 Plan: 1 to add, 1 to change, 0 to destroy."""
+
+[[tests.infra_plan]]
+name = "keeps replaced, moved and forgotten resources, and an import count"
+input = """
+Terraform will perform the following actions:
+
+  # aws_db_instance.main must be replaced
+-/+ resource "aws_db_instance" "main" {
+      ~ engine = "mysql" -> "postgres" # forces replacement
+    }
+
+  # aws_instance.web is tainted, so must be replaced
+-/+ resource "aws_instance" "web" {
+      ~ id = "i-0abc" -> (known after apply)
+    }
+
+  # aws_s3_bucket.logs["eu west"] will be destroyed
+  - resource "aws_s3_bucket" "logs" {
+      - id = "logs" -> null
+    }
+
+  # aws_vpc.a has moved to aws_vpc.b
+    resource "aws_vpc" "b" {
+        id = "vpc-0abc"
+    }
+
+  # aws_subnet.a will no longer be managed by Terraform, but will not be destroyed
+
+Plan: 1 to import, 2 to add, 0 to change, 3 to destroy.
+"""
+expected = """  # aws_db_instance.main must be replaced
+  # aws_instance.web is tainted, so must be replaced
+  # aws_s3_bucket.logs["eu west"] will be destroyed
+  # aws_vpc.a has moved to aws_vpc.b
+  # aws_subnet.a will no longer be managed by Terraform, but will not be destroyed
+Plan: 1 to import, 2 to add, 0 to change, 3 to destroy."""
 
 [[tests.infra_plan]]
 name = "error line survives keep-only allowlist"

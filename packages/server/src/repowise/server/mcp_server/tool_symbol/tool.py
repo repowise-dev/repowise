@@ -15,6 +15,7 @@ from repowise.server.mcp_server._helpers import (
     _get_exclude_spec,
     _get_repo,
     _unsupported_repo_all,
+    private_file_error,
 )
 from repowise.server.mcp_server._meta import build_meta as _build_meta
 from repowise.server.mcp_server._references import (
@@ -195,6 +196,17 @@ async def get_symbol(
     # After routing: resolving a repo-less call marks the default as the one that answered.
     ctx = await _pkg._resolve_repo_context(repo)
     symbol_id = _repo_relative_id(symbol_id, ctx.path)
+    if private := private_file_error(symbol_id):
+        from repowise.server.mcp_server._savings.interaction import error_reply
+
+        return error_reply(
+            "not_found",
+            {
+                "symbol_id": symbol_id,
+                "error": private,
+                "_meta": _build_meta(timing_ms=_elapsed_ms(t0)),
+            },
+        )
     # A "path:line" id reads as the symbol holding that line, or the lines around it.
     symbol_id = await _line_id_target(symbol_id, ctx) or symbol_id
     ranged = await _range_id_read(symbol_id, context_lines, ctx, t0)

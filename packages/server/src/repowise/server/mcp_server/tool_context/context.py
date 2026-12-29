@@ -90,6 +90,7 @@ from repowise.server.mcp_server._changes import change_cards, is_change_target, 
 from repowise.server.mcp_server._components import component_cards, is_component_target
 from repowise.server.mcp_server._episodes import enrich_episode_counts as _enrich_episodes
 from repowise.server.mcp_server._helpers import (
+    _cross_repo_cut,
     _get_exclude_spec,
     _get_repo,
     _resolve_repo_context,
@@ -114,6 +115,7 @@ from repowise.server.mcp_server.tool_context.enrichment import attach_doc_refere
 from repowise.server.mcp_server.tool_context.errors import attach_errors
 from repowise.server.mcp_server.tool_context.measured import MEASURED_TARGET, attach_measured
 from repowise.server.mcp_server.tool_context.targets import _resolve_one_target
+from repowise.server.repo_paths import stored_target
 
 _log = logging.getLogger("repowise.mcp.context")
 
@@ -179,6 +181,8 @@ async def get_context(
             ),
         )
     ctx = await _resolve_repo_context(repo)
+    stored = {t: stored_target(t, ctx.path) for t in targets}
+    targets = list(dict.fromkeys(stored.values()))
     collector = OmissionCollector("get_context", repo_root=ctx.path)
     include_set = _wanted(include, symptom, rename_to, ignored)
     exclude_spec = _get_exclude_spec(ctx.path)
@@ -249,7 +253,20 @@ async def get_context(
     attach_ignored_arguments(response, ignored)
     collector.attach(response)
     await asyncio.to_thread(_declare_replaced_reads, response, ctx.path)
+    _key_as_written(response, stored)
     return response
+
+
+def _key_as_written(response: dict[str, Any], stored: dict[str, str]) -> None:
+    """Key each card by the caller's spelling of its target; *stored* maps that to the card's."""
+    spellings: dict[str, list[str]] = {}
+    for written, target in stored.items():
+        spellings.setdefault(target, []).append(written)
+    response["targets"] = {
+        written: card
+        for target, card in response["targets"].items()
+        for written in spellings.get(target, [target])
+    }
 
 
 async def _context_by_repo(
@@ -532,6 +549,7 @@ async def _component_cards(
             repo_root=ctx.path,
             exclude_spec=exclude_spec,
             ownership=ownership,
+            cut=_cross_repo_cut(ctx.alias),
         )
     except Exception as exc:
         return {t: exc for t in targets}

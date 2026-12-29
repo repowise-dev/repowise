@@ -146,6 +146,7 @@ def test_page_totals_leave_out_document_sections(tmp_path: Path, monkeypatch) ->
     repowise_dir = tmp_path / ".repowise"
     repowise_dir.mkdir()
     (repowise_dir / "wiki.db").write_bytes(b"")
+    (repowise_dir / "state.json").write_text(json.dumps({"total_pages": 10}))
 
     async def _pages(_path):
         return {"file_page": 7, "module_page": 3, "document_section": 60}, 0

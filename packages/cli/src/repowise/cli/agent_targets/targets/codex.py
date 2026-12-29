@@ -430,7 +430,9 @@ def write_server(repo_path: Path, spec: ServerSpec) -> tuple[str, FileWrite]:
     # TypeError. This function is on init's path with no try around it, so the
     # difference is a ClickException naming the file against a traceback
     # mid-run.
-    merged = {**spec.merge_base(stored), **spec.entry}
+    from ..formats.server_entry import merge_server_entry
+
+    merged = merge_server_entry(spec.merge_base(stored), spec.entry, keep_command=True)
     # ``env_vars`` is a list both sides write to, so the user's names are kept
     # ahead of ours instead of being replaced by them.
     stored_vars = stored.get("env_vars")

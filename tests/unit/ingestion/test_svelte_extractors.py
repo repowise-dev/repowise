@@ -92,6 +92,21 @@ class TestImports:
         assert fmt.imported_names == ["fmt"]
         assert [b.local_name for b in fmt.bindings] == ["fmt"]
 
+    def test_import_in_an_await_head(self, parser) -> None:
+        src = b"""<script>
+  import Plain from './Plain.svelte';
+</script>
+<Plain />
+{#await import('./Chart.svelte') then { default: Chart }}
+  <Chart data={[1]} />
+{/await}
+"""
+        result = parser.parse_file(_file(), src)
+        assert [(i.module_path, i.is_relative) for i in result.imports] == [
+            ("./Plain.svelte", True),
+            ("./Chart.svelte", True),
+        ]
+
 
 class TestCalls:
     def test_script_calls_are_extracted(self, parsed) -> None:

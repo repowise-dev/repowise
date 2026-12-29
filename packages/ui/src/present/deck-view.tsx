@@ -138,7 +138,7 @@ function SourceLink({ slide, onOpenPage }: { slide: PresentSlide; onOpenPage: Op
 }
 
 function SlideContent({ slide, onOpenPage }: { slide: PresentSlide; onOpenPage: OpenPage }) {
-  const diagram = slide.mermaid ? <MermaidDiagram chart={slide.mermaid} securityLevel="loose" /> : null;
+  const diagram = slide.mermaid ? <MermaidDiagram chart={slide.mermaid} /> : null;
   const heading = (
     <h2
       className={cn(

@@ -18,6 +18,7 @@
     ".": "./src/index.ts",
     "./styles.css": "./styles/globals.css",
     "./brand": "./src/brand.ts",
+    "./view-icons": "./src/view-icons.ts",
     "./graph": "./src/graph/index.ts",
     "./graph/context": "./src/graph/context.ts",
     "./graph/edge-provenance": "./src/graph/edge-provenance.ts",

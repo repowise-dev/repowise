@@ -183,6 +183,7 @@ async def prune_deleted_files(
     timings: PhaseTimings | None,
     pruned: set[str] | None = None,
     left_index: set[str] | None = None,
+    outside_links: set[str] | None = None,
     held: HeldPrune | None = None,
 ) -> None:
     """Drop file-scoped rows for deleted files, then rebuild the queues built from them.
@@ -198,7 +199,7 @@ async def prune_deleted_files(
     sources); they fail every liveness test, and edges deleted with them are
     not rebuilt afterwards. A graph that cannot be read skips the prune.
 
-    *left_index* and *held* are passed through: see prune_deleted_file_rows.
+    *left_index*, *outside_links* and *held* are passed through: see prune_deleted_file_rows.
     """
     pruned_count = 0
     try:
@@ -217,6 +218,7 @@ async def prune_deleted_files(
                 live_hint=live_hint,
                 pruned=pruned,
                 left_index=left_index,
+                outside_links=outside_links,
                 held=held,
             )
         if pruned_count:

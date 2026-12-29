@@ -5,11 +5,13 @@ import type {
   MeasuredRun,
 } from "@repowise-dev/types/runtime-evidence";
 
-import { formatPercent } from "../../lib/format";
+import { formatPercent, formatRelativeTimeOrNull } from "../../lib/format";
+import { InfoTip } from "../../shared/info-tip";
 import { ProportionBar } from "../../shared/proportion-bar";
 import { AiPromptButton } from "../ai-prompt-button";
 import { buildRichProfilePrompt } from "../ai-prompts/runtime-evidence-prompts";
 import { MICRO } from "../tokens";
+import { plural, workloadClassLabel } from "./measured-format";
 import {
   changeMark,
   changeText,
@@ -51,10 +53,10 @@ const SPLIT_INK = {
 } as const;
 
 const SPLIT_LABEL = {
-  repo: "Repo code",
+  repo: "Your code",
   library: "Libraries",
   wait: "Waiting",
-  unattributed: "Unattributed",
+  unattributed: "Unknown",
 } as const;
 
 /**
@@ -92,7 +94,7 @@ export function SplitBar({
     <ProportionBar
       segments={segments}
       sort={false}
-      size="sm"
+      size="md"
       legend={legend}
       label={label}
     />
@@ -163,8 +165,7 @@ export function WindowClaim({ claim, className = "" }: { claim: string | undefin
 
 /**
  * `summary` is the open run's header; `measured` its ranked basis when it
- * ranks. `heading` shows the block's own title and names the run, for when
- * no strip sits above to name it.
+ * ranks. `heading` shows the block's own title, for when none sits above.
  */
 export function RunOverview({
   summary,
@@ -188,21 +189,28 @@ export function RunOverview({
   const causes = lowSignalCauses(summary, measured);
   const total = seconds != null ? secondsText(seconds) : null;
   const where = positionText(summary, runs, reference);
+  const about = [
+    workloadClassLabel(summary.class),
+    summary.tool,
+    measured?.samples != null ? plural(measured.samples, "sample") : null,
+    where,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const measuredAt = formatRelativeTimeOrNull(measured?.measured_at ?? null, "");
   return (
     <div className="space-y-3" data-run-overview={summary.run_id}>
       {heading ? <p className={MICRO}>Runtime evidence</p> : null}
       <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-[var(--color-text-secondary)]">
-        {heading ? (
-          <code className="font-mono text-[var(--color-text-primary)]">
-            {summary.workload}
-          </code>
-        ) : null}
         {total ? (
-          <span className="font-mono tabular-nums text-[var(--color-text-primary)]">
+          <span className="text-2xl font-semibold tabular-nums text-[var(--color-text-primary)]">
             {total}
             {summary.value_kind === "wall" ? " wall" : ""}
           </span>
         ) : null}
+        <code className="font-mono text-[13px] text-[var(--color-text-primary)]">{summary.workload}</code>
+        {measuredAt ? <span>measured {measuredAt}</span> : null}
+        {!heading && about ? <InfoTip content={about} label="About this run" /> : null}
         {change ? (
           <span className="font-mono text-xs tabular-nums">
             {changeText(change, summary.unit)} vs the previous run
@@ -219,7 +227,7 @@ export function RunOverview({
       </p>
       {heading ? <WindowClaim claim={summary.window?.claim} /> : null}
       {shares ? (
-        <div className="max-w-2xl">
+        <div>
           <SplitBar
             shares={shares}
             seconds={seconds}

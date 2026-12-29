@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from repowise.cli.commands.doctor_cmd import _render, doctor_command, repo_checks
+from repowise.cli.commands.doctor_cmd import doctor_command, repo_checks
 from repowise.cli.commands.doctor_cmd._checks import core, integrations, providers
 from repowise.cli.commands.doctor_cmd._types import _check
 from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
@@ -153,9 +153,6 @@ def env(monkeypatch) -> dict:
     )
     monkeypatch.setattr(
         integrations, "_agent_calls_check", lambda _p: _check("<calls>", True, "", check_id="calls")
-    )
-    monkeypatch.setattr(
-        _render, "_advise_claude_md_stamp", lambda *_a: st["printed"].append("<stamp>")
     )
     monkeypatch.setattr("repowise.cli.platform.credentials.load", lambda: None)
     monkeypatch.setattr(
@@ -349,9 +346,10 @@ def test_stale_pages_row(env, monkeypatch, tmp_path) -> None:
 
     monkeypatch.setattr(providers, "_stale_page_counts", _stale)
     repo = asyncio.run(_build(tmp_path))
-    ok, detail = _by_name(_rows(repo))["Stale pages"]
-    assert ok is False
-    assert detail.startswith("2 stale")
+    _, rows = repo_checks._run_repo_checks(repo, repair=False, fmt="json")
+    row = next(r for r in rows if r.id == "stale-pages")
+    assert (row.ok, row.level) == (True, "warn")
+    assert row.detail.startswith("2 stale")
 
 
 def test_expired_and_cached_hosted_identity(env, monkeypatch, tmp_path) -> None:
@@ -408,17 +406,17 @@ def mock_embedder(monkeypatch) -> None:
     monkeypatch.setattr("repowise.cli.providers.build_embedder", lambda _n, _p=None: MockEmbedder())
 
 
-def test_table_healthy_prints_table_stamp_then_pass(env, tmp_path) -> None:
+def test_table_healthy_prints_table_then_pass(env, tmp_path) -> None:
     repo = asyncio.run(_build(tmp_path))
     ok, _ = repo_checks._run_repo_checks(repo, repair=False)
     assert ok is True
     # The fixture's store predates a capability, so the store-format row warns;
     # a warn still passes and is counted on the summary line.
     texts = _texts(env)
-    assert texts[:2] == ["<table>", "<stamp>"]
-    assert "All checks passed" not in texts[2]
-    assert "1 warning worth a look" in texts[2] and "nothing failed" in texts[2]
-    assert len(texts) == 3
+    assert texts[0] == "<table>"
+    assert "All checks passed" not in texts[1]
+    assert "1 warning worth a look" in texts[1] and "nothing failed" in texts[1]
+    assert len(texts) == 2
 
 
 def test_repair_with_nothing_to_do(env, tmp_path) -> None:
@@ -450,7 +448,6 @@ def test_repair_fixes_fts_and_vector_drift(env, mock_embedder, tmp_path) -> None
     assert len(env["mcp"]) == 1
     assert _texts(env) == [
         "<table>",
-        "<stamp>",
         FAILED,
         "\n[bold]Repairing store mismatches...[/bold]",
         # FTS: 1 orphan + 1 missing; vector: 1 missing + 1 orphan.
@@ -470,11 +467,11 @@ def test_repair_reports_stale_after_store_repair(env, monkeypatch, tmp_path) -> 
 
     monkeypatch.setattr(providers, "_stale_page_counts", _stale)
     repo = asyncio.run(_build(tmp_path, fts=(KEPT, GHOST)))
-    assert _repair(repo) is False
+    assert _repair(repo) is True
     out = _texts(env)
     assert out[-5] == "[bold green]Repaired 1 entries.[/bold green]"
     assert out[-4].startswith("[yellow]1 stale")
-    assert out[-3:] == ["", "<table>", FAILED]
+    assert out[-3:] == ["", "<table>", "[warn]2 warnings worth a look[/warn], nothing failed."]
 
 
 def test_fts_upgrade_failure_does_not_stop_repair(env, monkeypatch, tmp_path) -> None:

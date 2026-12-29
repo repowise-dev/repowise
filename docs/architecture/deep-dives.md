@@ -20,7 +20,7 @@ This document covers systems that are referenced but not fully explained in [ARC
 
 Every codebase accumulates files and functions that nothing uses anymore. A refactor removes the last caller of `old_parser.py` but nobody deletes the file. Over months, these dead files pile up — increasing maintenance burden, confusing new developers, and inflating CI times.
 
-Repowise's dead code analyzer finds these automatically using **pure graph traversal + git metadata**. No LLM calls. Runs in under 10 seconds.
+Repowise's dead code analyzer finds these automatically using **graph traversal and a scan of the indexed text**. No LLM calls. Runs in under 10 seconds.
 
 ### The four detection strategies
 
@@ -100,39 +100,25 @@ Functions decorated with framework-specific route/endpoint decorators are never 
 
 **Layer 2c — Dynamic import detection:**
 
-Files in the same package as `importlib.import_module()` or `__import__()` calls automatically receive a reduced confidence score (capped at 0.4), since they may be loaded dynamically at runtime.
+Files in the same package as `importlib.import_module()` or `__import__()` calls say so in their evidence and are capped at 0.6, since they may be loaded dynamically at runtime.
 
-**Layer 3 — Confidence scoring with git metadata:**
+**Layer 3 — What speaks against it:**
 
-This is where it gets interesting. A file with zero importers might be dead, or it might be actively used via dynamic loading. Git history helps distinguish:
+A file with zero importers might be dead, or something the graph does not see might use it. So each unreachable file starts at 0.6 and every doubt lowers it to 0.4, where the default list leaves it out and counts it as "needs a look":
 
 ```
-if no_commits_in_90_days AND last_commit_over_364_days_ago:
-    confidence = 1.0     # Almost certainly dead — untouched for a year+
-
-elif no_commits_in_90_days AND last_commit_over_179_days_ago:
-    confidence = 0.9
-
-elif no_commits_in_90_days AND last_commit_over_89_days_ago:
-    confidence = 0.8
-
-elif no_commits_in_90_days AND file_under_30_days_old:
-    confidence = 0.55    # Recently created — may be work in progress
-
-elif no_commits_in_90_days:
-    confidence = 0.7     # No recent activity, and no commit date to age it by
-
-else:  # has recent commits
-    confidence = 0.4     # Suspicious but uncertain
-    reasoning: Nobody imports it BUT someone is actively changing it
-              (maybe dynamically loaded, maybe a script run manually)
+its path, or a file name only it has, is written in another file
+its name is written in another file that is not prose, in any casing
+nothing in its folder is reached either (two or more files; not Go)
+something in it carries an unknown attribute, annotation or decorator
+its language is one whose references we do not resolve well enough
 ```
 
-The rungs are an evidence scale, not tier boundaries. The high/medium tier cuts
-are `SAFE_CONFIDENCE_THRESHOLD` and `RISK_CAP_CONFIDENCE` in
-`core/analysis/dead_code/risk_factors.py`, which every comparison reads by name.
+Each doubt adds an evidence line. `DOUBT_CONFIDENCE` in
+`core/analysis/dead_code/risk_factors.py` holds the ceiling of every doubt, and
+the tier cuts are in the same file.
 
-**Intuition:** If a file is truly dead, it stops receiving commits. Active files — even dynamically loaded ones — still get bug fixes and updates. The combination of in_degree=0 (structural signal) and no-recent-commits (behavioral signal) gives high confidence.
+**Why not the age:** a loaded asset is written once and then correct forever, and a dead file can be touched by every mass edit. The date of the last commit is shown as a fact and does not move the confidence.
 
 **safe_to_delete computation:**
 
@@ -270,11 +256,11 @@ packages/
 ```
 DeadCodeAnalyzer.analyze()
     │
-    ├── _detect_unreachable_files()    → findings with confidence + safe_to_delete
+    ├── UnreachableFilePass           → findings with confidence + safe_to_delete
     ├── _detect_unused_exports()       → findings with confidence + safe_to_delete
     ├── _detect_zombie_packages()      → findings at 0.5 confidence, never safe
     │
-    ▼ apply min_confidence filter (default 0.4)
+    ▼ apply min_confidence filter (stored floor 0.4)
     │
     ▼ persist to dead_code_findings table
     │
@@ -287,8 +273,8 @@ DeadCodeAnalyzer.analyze()
 
 | Tier | Confidence | Action |
 |------|-----------|--------|
-| **High** (>= 0.8) | Almost certainly dead | Start here. Safe quick wins. |
-| **Medium** (0.5 - 0.8) | Probably dead | Review with team before deleting. |
+| **High** (>= 0.7) | Almost certainly dead | Start here. Safe quick wins. |
+| **Medium** (0.5 - 0.7) | Probably dead | Review with team before deleting. |
 | **Low** (< 0.5) | Suspicious | Investigate — might be dynamic loading. |
 
 ### Incremental dead code analysis
@@ -297,7 +283,7 @@ DeadCodeAnalyzer.analyze()
 
 Scoping the detectors to the changed files is not available here, because dead code is a cross-file property: removing the last import of a module makes *that module* dead, and the module is not in the change set. An earlier `analyze_partial()` filtered the repo-wide report down to the changed files before persisting it, and the effect was that any file a change had made dead — or brought back to life — kept its previous verdict until someone re-indexed from scratch.
 
-What the update path does have to be careful about is confidence, which is scored per file from git metadata. An update re-indexes git metadata for the changed files only, and a file with no metadata is indistinguishable from a file with no commits, so it would score 0.7 however actively it is committed to. The analyzer is therefore also handed the persisted per-file git fields, and the report carries `authoritative_paths`: the set of files it was actually able to score. Persistence replaces findings for those files and leaves every other file's stored verdict alone, so a partial or failed metadata read narrows what gets written rather than overwriting the index with guesses.
+What the update path does have to be careful about is the git facts a finding carries (owner, last commit, age). An update re-indexes git metadata for the changed files only, so the analyzer is also handed the persisted per-file git fields, and the report carries `authoritative_paths`: the set of files whose facts it knows. Persistence replaces findings for those files and leaves every other stored row alone, so a failed metadata read narrows what gets written rather than emptying those facts.
 
 ---
 
