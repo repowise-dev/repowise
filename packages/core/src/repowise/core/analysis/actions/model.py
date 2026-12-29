@@ -66,6 +66,7 @@ ActionRule = Literal[
     "decisions_unchecked",
     "docs_model_ready",
     "provider_missing",
+    "provider_unkeyed",
     "provider_none",
 ]
 ACTION_RULES: tuple[str, ...] = get_args(ActionRule)
@@ -107,6 +108,7 @@ RULE_RUNG: dict[str, int] = {
     # index with no pages yet builds them from code, with no key.
     "docs_model_ready": RUNGS["depth"],
     "provider_missing": RUNGS["depth"],
+    "provider_unkeyed": RUNGS["depth"],
     "provider_none": RUNGS["depth"],
     "coverage_found": RUNGS["coverage"],
     "coverage_missing": RUNGS["coverage"],
@@ -129,6 +131,7 @@ RULE_VIEW: dict[str, str | None] = {
     "sync_hook_missing": None,
     "docs_model_ready": "repo.docs",
     "provider_missing": "repo.chat",
+    "provider_unkeyed": "repo.chat",
     "provider_none": "repo.chat",
     "coverage_found": "repo.tests",
     "coverage_missing": "repo.tests",
@@ -153,6 +156,7 @@ RULE_VIEW: dict[str, str | None] = {
 RULE_PAYOFF: dict[str, str] = {
     "docs_model_ready": "Add a model to write how and why into every page.",
     "provider_missing": "Set a provider to get written answers, not only code.",
+    "provider_unkeyed": "Add a key for the configured provider to get written answers.",
     "provider_none": "Set up a model to get answers that explain how and why.",
     "coverage_found": "Add the report on disk to see what is tested, not guessed.",
     "coverage_missing": "Add a coverage report to see what is tested, not guessed.",

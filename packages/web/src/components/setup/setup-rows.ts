@@ -481,13 +481,13 @@ function modelRow(s: SetupResponse, o: DeriveOptions): SetupRow {
   const readyAsDetail = readyLine !== null && s.model_available && !s.model.active_provider;
   // The rung's served step names the command `repowise next` gives for it
   // (set a provider when nothing here can write); generate is the fallback.
-  const step = (["docs_model_ready", "provider_missing", "provider_none"] as const)
+  const step = (["docs_model_ready", "provider_missing", "provider_unkeyed", "provider_none"] as const)
     .map((rule) => setupStep(s, rule))
     .find((a) => a?.command);
   const command = step?.command ?? "repowise generate";
   return {
     id: "model",
-    anchors: ["docs_model_ready", "provider_missing", "provider_none"],
+    anchors: ["docs_model_ready", "provider_missing", "provider_unkeyed", "provider_none"],
     tone: "model",
     status,
     title: msg("model.title"),

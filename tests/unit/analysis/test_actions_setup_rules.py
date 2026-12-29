@@ -195,6 +195,23 @@ def test_provider_none_offers_answers_when_nothing_can_write_them() -> None:
     assert rules.provider_none(FRESH).status == "evaluated"
 
 
+def test_provider_unkeyed_fires_when_configured_provider_has_no_key() -> None:
+    action = _fired(replace(FRESH, provider_unkeyed="anthropic"))["provider_unkeyed"]
+    assert "anthropic" in action.title
+    assert "anthropic" in action.impact and "ask first" in action.impact
+    assert action.command == "repowise config explain provider"
+    assert action.done_when == "An API key for anthropic is set."
+    assert [(w.label, w.value) for w in action.why] == [
+        ("configured provider", "anthropic (no key found)")
+    ]
+    assert RULE_RUNG["provider_unkeyed"] == RUNGS["depth"]
+    assert RUNGS["depth"] not in LADDER_RUNGS
+    assert RULE_VIEW["provider_unkeyed"] == "repo.chat"
+
+    assert "provider_unkeyed" not in _fired(FRESH)
+    assert rules.provider_unkeyed(FRESH).status == "evaluated"
+
+
 def test_a_found_report_or_profile_replaces_the_stored_ask() -> None:
     stored = rule_actions(RepoFacts(anchor=None))
     stored["actions"] += [
@@ -380,6 +397,7 @@ def test_zero_steps_with_an_unread_fact_is_not_completed(unread: dict) -> None:
     ("model", "rule"),
     [
         ({"provider_none": True}, "provider_none"),
+        ({"provider_unkeyed": "anthropic"}, "provider_unkeyed"),
         ({"free_route": ("claude-code", "Claude Code", "uses your plan")}, "provider_missing"),
         (
             {"model_source": ("anthropic", "ANTHROPIC_API_KEY", "repowise generate")},
