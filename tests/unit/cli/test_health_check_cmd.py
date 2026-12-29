@@ -8,8 +8,8 @@ import pytest
 from click.testing import CliRunner
 
 from repowise.cli.commands.health_cmd import health_command
+from tests.unit._cli_runner import split_runner
 from tests.unit.change_health.conftest import Repo, git, python_complex
-from tests.unit.cli.test_format_json_rollout import _split_runner
 
 SIMPLE = "def ok():\n    return 1\n"
 
@@ -23,7 +23,7 @@ def repo(tmp_path) -> Repo:
 
 
 def check(repo: Repo, *args: str, env=None):
-    return _split_runner().invoke(
+    return split_runner().invoke(
         health_command,
         ["check", "main...HEAD", "--path", str(repo.path), *args],
         env=env or {},
@@ -95,7 +95,7 @@ def test_sarif_and_gitlab_are_valid_documents(repo):
 
 
 def test_unknown_revision_exits_two(repo):
-    result = _split_runner().invoke(
+    result = split_runner().invoke(
         health_command, ["check", "nope...HEAD", "--path", str(repo.path), "--format", "json"]
     )
     assert result.exit_code == 2

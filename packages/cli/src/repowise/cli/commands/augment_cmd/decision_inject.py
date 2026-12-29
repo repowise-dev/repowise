@@ -37,6 +37,7 @@ import re
 import sqlite3
 from pathlib import Path
 
+from repowise.core.analysis.decisions.provenance import holds_private_text
 from repowise.core.co_change import parse_partners
 
 # --- SessionStart tunables -------------------------------------------------
@@ -185,9 +186,11 @@ def _git_lines(repo_path: Path, *args: str) -> list[str] | None:
     try:
         # A status past the timeout is stopped, never killed holding the index lock.
         out = run_git_bounded(
-            ["git", "--no-optional-locks", *args],
+            # A path with a non-ASCII byte prints quoted by default, a name no file has.
+            ["git", "--no-optional-locks", "-c", "core.quotepath=off", *args],
             cwd=str(repo_path),
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             stdin=subprocess.DEVNULL,
         )
@@ -195,7 +198,7 @@ def _git_lines(repo_path: Path, *args: str) -> list[str] | None:
         return None
     if out.returncode != 0:
         return None
-    return [ln for ln in out.stdout.splitlines() if ln.strip()]
+    return [ln for ln in out.stdout.split("\n") if ln.strip()]
 
 
 def _dirty_files_and_branch(repo_path: Path) -> tuple[list[str], str]:
@@ -439,7 +442,7 @@ def _load_decisions(conn: sqlite3.Connection, where: str) -> list[dict]:
             + kind
             + ", "
             + ("COALESCE(scope_basis, '')" if _has_column(conn, "scope_basis") else "''")
-            + " FROM decision_records WHERE "
+            + ", evidence_file FROM decision_records WHERE "
             + where
         ).fetchall()
     except sqlite3.Error:
@@ -458,6 +461,7 @@ def _load_decisions(conn: sqlite3.Connection, where: str) -> list[dict]:
             "links": [],
         }
         for r in rows
+        if not holds_private_text(r[6], r[9])
     ]
     if not decisions:
         return []
@@ -757,7 +761,7 @@ def _governing_decisions(conn: sqlite3.Connection, rel: str) -> list[dict]:
             "COALESCE(d.staleness_score, 0) ASC, COALESCE(d.confidence, 0) DESC, d.id",
             (rel,),
         ):
-            if row[0] not in seen:
+            if row[0] not in seen and not holds_private_text(*row[-2:]):
                 seen.add(row[0])
                 decision = _governing_row(row)
                 if decision is not None:
@@ -785,7 +789,9 @@ def _currency_inputs(conn: sqlite3.Connection) -> str:
             f"AND a.action NOT IN ({marks}) ORDER BY a.seq DESC LIMIT 1)"
         )
     have = _table_columns(conn, "decision_records")
-    return ", ".join([stored, *(f"d.{c}" if c in have else "NULL" for c in _CURRENCY_COLUMNS)])
+    # The last two say whether the row may be shown at all.
+    columns = (*_CURRENCY_COLUMNS, "source", "evidence_file")
+    return ", ".join([stored, *(f"d.{c}" if c in have else "NULL" for c in columns)])
 
 
 def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:

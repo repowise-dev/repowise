@@ -54,9 +54,11 @@ def _text(node: Node) -> str:
 
 
 def _walk(node: Node) -> Iterator[Node]:
-    yield node
-    for child in node.named_children:
-        yield from _walk(child)
+    pending = [node]
+    while pending:
+        node = pending.pop()
+        yield node
+        pending.extend(reversed(node.named_children))
 
 
 def _strings(node: Node, skip: Node | None = None) -> list[str]:

@@ -12,18 +12,18 @@ interrupted move leaves the old tables as they were.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
-import structlog
 from sqlalchemy import Connection, inspect, text
 from sqlalchemy.exc import DBAPIError
 
 from repowise.core.persistence.sql import begin_immediate, lock_schema
 
-log = structlog.get_logger(__name__)
+log = logging.getLogger(__name__)
 
 _PAGES = "wiki_pages"
 _VERSIONS = "wiki_page_versions"
@@ -91,7 +91,7 @@ def rekey_pages(connection: Connection) -> bool:
             )
         dropped = _delete_unowned_versions(connection)
         _swap_key(connection, _PER_REPOSITORY)
-    log.info("page_key_moved", shared_store=shared, versions_without_page_dropped=dropped)
+    log.info("pages keyed by repository: shared_store=%s versions_dropped=%d", shared, dropped)
     return True
 
 

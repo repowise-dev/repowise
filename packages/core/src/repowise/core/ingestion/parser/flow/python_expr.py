@@ -10,6 +10,7 @@ from tree_sitter import Parser
 from ...type_engine.facts import Expr
 from ...type_engine.limits import MAX_NESTING
 from ..grammars import _get_language
+from .chains import DefinedChainReader
 from .definitions import State, Unit, ref
 from .python_scope import Scope
 
@@ -64,8 +65,11 @@ def path_of(node: Any) -> str | None:
     return None
 
 
-class ExpressionReader:
+class ExpressionReader(DefinedChainReader):
     """Reads the expressions of one unit where they stand, in the state there."""
+
+    CALL = "call"
+    LINKS = frozenset({"call", "attribute", "subscript"})
 
     def __init__(self, unit: Unit, scope: Scope) -> None:
         self.unit = unit
@@ -253,6 +257,9 @@ class ExpressionReader:
         self.unit.sites.setdefault(name.start_byte, (name.start_point[0] + 1, expr))
 
     def _read_call(self, node: Any) -> Expr:
+        return self.chained(node)
+
+    def one_call(self, node: Any) -> Expr:
         callee = node.child_by_field_name("function")
         written = node.child_by_field_name("arguments")
         if callee.type == "identifier":

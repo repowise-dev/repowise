@@ -30,6 +30,7 @@ from sqlalchemy import select
 from repowise.core.analysis.decisions.lifecycle import is_governing
 from repowise.core.analysis.decisions.scope import binds_to_paths
 from repowise.core.persistence.crud.authority import decision_currencies
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import DecisionRecord, GitMetadata
 
@@ -159,6 +160,7 @@ async def fetch_relevant_decisions(
             select(DecisionRecord).where(
                 DecisionRecord.repository_id == repo_id,
                 DecisionRecord.status.in_(("active", "proposed")),
+                await servable_rows(session),
             )
         )
         all_decisions = list(res.scalars().all())

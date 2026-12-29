@@ -159,6 +159,100 @@ def test_a_call_that_names_no_table_gives_nothing(tmp_path: Path, code: str) -> 
     assert _uses(tmp_path, {**_MODELS, "app/Services/S.php": _QUERY_FILE % code}) == set()
 
 
+@pytest.mark.parametrize(
+    ("code", "uses"),
+    [
+        ("return Post::query()->join('genres', 'a', '=', 'b')->get();",
+         {("posts", "select"), ("genres", "join")}),
+        ("return Post::join('genres', 'a', '=', 'b')->get();",
+         {("posts", "select"), ("genres", "join")}),
+        ("return Post::where('a', 1)->leftJoin(\"genres\", 'a', '=', 'b')->count();",
+         {("posts", "select"), ("genres", "join")}),
+        ("return Post::query()->rightJoin('genres', 'a', '=', 'b')->first();",
+         {("posts", "select"), ("genres", "join")}),
+        ("return Post::query()->crossJoin('genres')->get();",
+         {("posts", "select"), ("genres", "join")}),
+        ("return Post::query()->join('genre_song as gs', 'a', '=', 'b')->get();",
+         {("posts", "select"), ("genre_song", "join")}),
+        ("return Post::query()->join('genre_song AS gs', 'a', '=', 'b')->get();",
+         {("posts", "select"), ("genre_song", "join")}),
+        ("return Post::query()->join('music.genres', 'a', '=', 'b')->get();",
+         {("posts", "select"), ("music.genres", "join")}),
+        ("return Post::query()->join('genres', function ($j) { $j->on('a', 'b'); })->get();",
+         {("posts", "select"), ("genres", "join")}),
+        ("return Post::join('genres', 'a', 'b')->leftJoin('labels', 'c', 'd')->get();",
+         {("posts", "select"), ("genres", "join"), ("labels", "join")}),
+        ("return Post::join('posts as parent', 'a', '=', 'b')->get();",
+         {("posts", "select"), ("posts", "join")}),
+        ("Post::query()->join('genres', 'a', '=', 'b')->update($rows);",
+         {("posts", "update"), ("genres", "join")}),
+        ("Post::query()->join('genres', 'a', '=', 'b')->delete();",
+         {("posts", "delete"), ("genres", "join")}),
+        ("return Post::popular()->join('genres', 'a', '=', 'b')->get();",
+         {("posts", "select"), ("genres", "join")}),
+        ("$q = Post::query(); $q->join('genres', 'a', '=', 'b'); $q->delete();",
+         {("posts", "delete"), ("genres", "join")}),
+        ("$q = Post::join('genres', 'a', '=', 'b'); return $q->get();",
+         {("posts", "select"), ("genres", "join")}),
+    ],
+)  # fmt: skip
+def test_a_query_joins_the_tables_it_names(
+    tmp_path: Path, code: str, uses: set[tuple[str, str]]
+) -> None:
+    assert _uses(tmp_path, {**_MODELS, "app/Services/S.php": _QUERY_FILE % code}) == uses
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "join($table, 'a', '=', 'b')->get()",
+        "join(\"genres_$id\", 'a', '=', 'b')->get()",
+        "join(\"{$table}\", 'a', '=', 'b')->get()",
+        "join('genres_' . $id, 'a', '=', 'b')->get()",
+        "join(DB::raw('genres'), 'a', '=', 'b')->get()",
+        "join($id ? 'genres' : 'labels', 'a', '=', 'b')->get()",
+        "joinSub($rows, 'genres', 'a', '=', 'b')->get()",
+        "joinSub('select 1', 'genres', 'a', '=', 'b')->get()",
+        "leftJoinSub($rows, 'genres', 'a', '=', 'b')->get()",
+        "get()->join(', ')",
+        "get()->join('genres')",
+        "get()->join('genres', 'labels')",
+        "pluck('name')->join('genres', 'labels')",
+        "where('a', \"->join('genres', 'b')\")->get()",
+        "where('a', 1) /* ->join('genres', 'b') */ ->get()",
+    ],
+)
+def test_a_join_that_names_no_table_gives_nothing(tmp_path: Path, call: str) -> None:
+    code = _QUERY_FILE % f"return Post::query()->{call};"
+    assert _uses(tmp_path, {**_MODELS, "app/Services/S.php": code}) == {("posts", "select")}
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "return Thing::query()->join('genres', 'a', '=', 'b')->get();",
+        "return Post::stats()->join('genres', 'labels');",
+        "return $post->join('genres', 'a', '=', 'b');",
+        "return $other->join('genres', 'a', '=', 'b')->get();",
+    ],
+)
+def test_a_join_outside_a_models_query_gives_nothing(tmp_path: Path, code: str) -> None:
+    assert _uses(tmp_path, {**_MODELS, "app/Services/S.php": _QUERY_FILE % code}) == set()
+
+
+def test_a_join_is_found_on_its_own_line(tmp_path: Path) -> None:
+    code = "return Post::query()\n->join('genres', 'a', '=', 'b')\n->get();"
+    for path, text in {**_MODELS, "app/Services/S.php": _QUERY_FILE % code}.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text, encoding="utf-8")
+    lines = {
+        c.contract_id: c.line
+        for c in DataExtractor().extract(tmp_path, "shop", None)
+        if c.role == "consumer"
+    }
+    assert lines == {"data::posts": 8, "data::genres": 9}
+
+
 def test_a_table_named_in_a_comment_is_not_the_models(tmp_path: Path) -> None:
     model = _IMPORT + "class Song extends Model {\n    // protected $table = 'old_songs';\n"
     model += "    # protected $table = 'old_songs';\n}\n"
@@ -239,6 +333,8 @@ def test_a_pivot_is_named_in_the_singular(tmp_path: Path) -> None:
         "fn($a)=>",
         "$a=",
         "class A ",
+        "P::join('a',1)->",
+        "->join('a',1)",
     ],
 )
 def test_a_hostile_file_is_read_in_time(text: str) -> None:

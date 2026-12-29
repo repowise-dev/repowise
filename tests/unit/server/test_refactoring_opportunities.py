@@ -1353,7 +1353,7 @@ async def test_the_directive_names_no_test_file_when_only_tests_have_work(client
     directive = rollup["directive"]
     assert directive["status"] == "clear"
     assert directive["reason"] == "only_test_file_opportunities"
-    assert directive["opportunities_total"] == 1
+    assert directive["opportunities_total"] == rollup["summary"]["opportunities_total"] == 1
 
 
 # ---------------------------------------------------------------------------

@@ -1,33 +1,19 @@
 import { SEVERITY_LABEL, type Severity } from "./tokens";
 
-/** Dot colour per severity. Literal class strings so Tailwind's scanner keeps them. */
-const SEVERITY_DOT: Record<Severity, string> = {
-  critical: "bg-[var(--color-error)]",
-  high: "bg-[var(--color-warning)]",
-  medium: "bg-[var(--color-caution)]",
-  low: "bg-[var(--color-text-tertiary)]",
-};
-
-const SEVERITY_TEXT: Record<Severity, string> = {
-  critical: "text-[var(--color-error)]",
-  high: "text-[var(--color-warning)]",
-  medium: "text-[var(--color-caution)]",
-  low: "text-[var(--color-text-tertiary)]",
+/** Colour for the two severities that ask for attention. Literal class strings so Tailwind's scanner keeps them. */
+const LOUD: Partial<Record<Severity, { text: string; dot: string }>> = {
+  critical: { text: "text-[var(--color-error)]", dot: "bg-[var(--color-error)]" },
+  high: { text: "text-[var(--color-warning)]", dot: "bg-[var(--color-warning)]" },
 };
 
 /**
- * A finding's severity, as a dot and a word rather than a filled pill.
+ * A finding's severity in words, never a filled pill. Critical and high carry
+ * a dot and a colour; medium and low are plain grey, because most rows are
+ * one of them and a mark on every row says nothing.
  *
- * `SEVERITY_CHIP` renders a tinted ground plus a border plus coloured text:
- * three ways of saying one thing, on a token that appears several times per row
- * in lists that are already dense. In a findings list that is most of the ink on
- * screen, and the grounds tile into stripes that read as more important than the
- * marker names beside them.
- *
- * The word stays. Colour alone is not the name of a state, and "critical" and
- * "high" are red and amber, which is exactly the pair that colour-blind readers
- * cannot separate. `compact` drops the word to the dot plus a screen-reader
- * label, for rows too tight to carry it.
+ * The word stays: colour alone is not the name of a state, and red and amber
+ * are the pair colour-blind readers cannot separate. `compact` drops it to a
+ * screen-reader label where the dot can stand for it, so not for medium and low.
  */
 export function SeverityMark({
   severity,
@@ -41,17 +27,15 @@ export function SeverityMark({
   label?: string | undefined;
   className?: string;
 }) {
+  const loud = LOUD[severity];
   return (
     <span
       className={`inline-flex shrink-0 items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.12em] ${
-        SEVERITY_TEXT[severity]
+        loud?.text ?? "text-[var(--color-text-tertiary)]"
       } ${className ?? ""}`}
     >
-      <span
-        className={`h-1.5 w-1.5 shrink-0 rounded-full ${SEVERITY_DOT[severity]}`}
-        aria-hidden
-      />
-      <span className={compact ? "sr-only" : undefined}>{label ?? SEVERITY_LABEL[severity]}</span>
+      {loud ? <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${loud.dot}`} aria-hidden /> : null}
+      <span className={compact && loud ? "sr-only" : undefined}>{label ?? SEVERITY_LABEL[severity]}</span>
     </span>
   );
 }

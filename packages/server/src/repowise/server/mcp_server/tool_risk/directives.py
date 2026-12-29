@@ -18,11 +18,12 @@ from repowise.core.analysis.test_selection import (
 )
 from repowise.core.co_change import MIN_CO_CHANGE_SUPPORT
 from repowise.core.persistence.crud.authority import decision_currencies
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.decision_graph import list_conflict_edges
 from repowise.core.persistence.models import DecisionNodeLink, DecisionRecord
-from repowise.core.test_paths import is_test_path
 from repowise.core.test_runners.packages import is_js_test
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server import _state
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._helpers import (
@@ -444,6 +445,7 @@ async def _governance_directive(ctx: Any, changed_files: list[str]) -> list[dict
                         .where(
                             DecisionNodeLink.repository_id == _gr_repo_id,
                             DecisionNodeLink.node_id.in_(changed_files),
+                            await servable_rows(_gr_session),
                         )
                     )
                 ).all()
@@ -514,6 +516,7 @@ class ChangeTests:
     roots: Any = None
     status: str = "selected"
     message: str = ""
+    flags: FileTestFlags = field(default_factory=FileTestFlags)
 
 
 def _tests_to_update(
@@ -532,11 +535,13 @@ def _tests_to_update(
     file reaches tests through runner wiring, not an import, and is not a test.
     """
     selection = tests.selection
+    checkout_tests = frozenset(selection.known_tests) if selection is not None else frozenset()
     runnable = (
         [
             t
             for t in selection.test_files
-            if selected_by_change(selection, t) and is_runnable_test(t, tests.roots)
+            if selected_by_change(selection, t)
+            and (is_runnable_test(t, tests.roots) or t in checkout_tests)
         ]
         if selection is not None
         else []
@@ -565,7 +570,7 @@ def _tests_to_update(
         filter_path_list(runnable, exclude_spec),
         importers,
         filter_path_list(co_changed, exclude_spec),
-        lambda path: path not in known and is_js_test(path) and is_test_path(path),
+        lambda path: path not in known and is_js_test(path) and tests.flags.is_test(path),
     )
 
 

@@ -16,6 +16,7 @@ import {
   Activity,
   BookOpen,
   ChevronRight,
+  ClipboardCopy,
   GitBranch,
   Layers,
   RefreshCw,
@@ -27,6 +28,7 @@ import {
 import { EmptyState } from "@repowise-dev/ui/shared";
 import { Segmented } from "@repowise-dev/ui/shared/segmented";
 import { Button } from "@repowise-dev/ui/ui";
+import { buildSetupAiPrompt } from "@repowise-dev/ui/health/ai-prompt-builder";
 import { healthMark } from "@repowise-dev/ui/health/tokens";
 import { formatScore } from "@repowise-dev/types/health";
 import type {
@@ -133,6 +135,19 @@ export function App({ host, repo, refreshToken }: ViewProps<"home">) {
     load();
   }, [load, refreshToken]);
 
+  // On its own: the answer can take seconds, and the rest of Home does not wait.
+  const [agentMissing, setAgentMissing] = useState(false);
+  useEffect(() => {
+    let current = true;
+    host.api
+      .agentMissing()
+      .catch(() => false)
+      .then((missing) => current && setAgentMissing(missing));
+    return () => {
+      current = false;
+    };
+  }, [host, refreshToken]);
+
   // The host acks update completion whether it succeeded or failed; a success
   // also lands as a refresh, so this reload mostly re-reads the fresh cache.
   useEffect(
@@ -161,8 +176,12 @@ export function App({ host, repo, refreshToken }: ViewProps<"home">) {
       />
       <NextSteps
         summary={summary}
+        agentMissing={agentMissing}
         defaultBranch={repo.defaultBranch}
         onOpen={(view) => host.openView(view)}
+        onConnectAgent={() =>
+          host.copyText(connectPrompt(repo.name), "Prompt copied. Paste it into your coding agent.")
+        }
       />
       <nav aria-label="Dashboards" className="flex flex-col">
         <p className={`${MICRO_LABEL} px-1 pb-1.5`}>Dashboards</p>
@@ -393,16 +412,21 @@ function Freshness({
 
 /**
  * What to look at next, each row phrased as the question its dashboard
- * answers. Two rows at most; the full list follows.
+ * answers. Two rows at most; the full list follows. While no agent is set up
+ * to read the index, a row to connect one comes before them.
  */
 function NextSteps({
   summary,
+  agentMissing,
   defaultBranch,
   onOpen,
+  onConnectAgent,
 }: {
   summary: HomeSummary | null;
+  agentMissing: boolean;
   defaultBranch: string | null;
   onOpen: (view: PanelViewId) => void;
+  onConnectAgent: () => void;
 }) {
   // The Review panel takes its comparison base from the change list, so this
   // row names none.
@@ -429,29 +453,63 @@ function NextSteps({
       className="flex flex-col border-t border-[var(--color-border-default)] pt-3"
     >
       <p className={`${MICRO_LABEL} px-1 pb-1.5`}>Next</p>
+      {agentMissing ? (
+        <NextStep
+          title="Connect your agent"
+          detail="Copy a prompt that adds the Repowise tools"
+          icon={ClipboardCopy}
+          onClick={onConnectAgent}
+        />
+      ) : null}
       {steps.map((step) => (
-        <button
+        <NextStep
           key={step.title}
-          type="button"
+          title={step.title}
+          detail={step.detail}
+          icon={ChevronRight}
           onClick={() => onOpen(step.view)}
-          className="flex w-full items-center gap-2 rounded-md px-1 py-1.5 text-left transition-colors hover:bg-[var(--color-bg-wash-hover)]"
-        >
-          <span className="min-w-0 flex-1">
-            <span className="block text-xs font-medium text-[var(--color-text-primary)]">
-              {step.title}
-            </span>
-            <span className="block truncate text-xs text-[var(--color-text-tertiary)]">
-              {step.detail}
-            </span>
-          </span>
-          <ChevronRight
-            className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]"
-            aria-hidden
-          />
-        </button>
+        />
       ))}
     </section>
   );
+}
+
+function NextStep({
+  title,
+  detail,
+  icon: Icon,
+  onClick,
+}: {
+  title: string;
+  detail: string;
+  /** What a click does: opens a view, or copies a prompt. */
+  icon: ComponentType<{ className?: string }>;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex w-full items-center gap-2 rounded-md px-1 py-1.5 text-left transition-colors hover:bg-[var(--color-bg-wash-hover)]"
+    >
+      <span className="min-w-0 flex-1">
+        <span className="block text-xs font-medium text-[var(--color-text-primary)]">{title}</span>
+        <span className="block truncate text-xs text-[var(--color-text-tertiary)]">{detail}</span>
+      </span>
+      <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--color-text-tertiary)]" aria-hidden />
+    </button>
+  );
+}
+
+/** The prompt that has the agent register the MCP server for the editors and agents installed here. */
+function connectPrompt(repoName: string): string {
+  return buildSetupAiPrompt({
+    repoName,
+    title: "Coding agent",
+    state: "No coding agent is connected to repowise.",
+    command: "repowise agents add",
+    verify: "doctor",
+  });
 }
 
 function DestinationRow({

@@ -22,6 +22,7 @@ from typing import Any
 
 import structlog
 
+from repowise.core.code_origin import forget_linguist_rules
 from repowise.core.ingestion.git_indexer._constants import _DEFAULT_COMMIT_LIMIT
 from repowise.core.pipeline.modes import OrchestratorMode
 from repowise.core.pipeline.progress import ProgressCallback
@@ -94,7 +95,7 @@ class PipelineResult:
     """``DeadCodeReport`` or None."""
 
     decision_report: Any | None
-    """``DecisionExtractionReport`` or None."""
+    """``DecisionExtractionReport`` or None (failed, or see ``decisions_deferred``)."""
 
     # Generation (None when generate_docs=False)
     generated_pages: list[Any] | None
@@ -179,6 +180,13 @@ class PipelineResult:
     on incremental no-KG paths, which preserves degradation honesty (a fallback
     run never wipes curated pages it could not reproduce)."""
 
+    decisions_deferred: bool = False
+    """True when ``defer_decisions`` left decision extraction to the caller."""
+
+    decisions_read: str | None = None
+    """On a resumed run, the fingerprint of the input a model already read decisions
+    from and saved; the caller compares it with the input of this run."""
+
     issue_links: tuple[Any, ...] = ()
     """``FetchedIssueLinks`` passed to ``run_pipeline`` and counted in its git
     walk; ``persist_pipeline_result`` stores them. Empty for every caller that
@@ -233,6 +241,8 @@ async def run_pipeline(
     coverage_report_paths: list[Path] | None = None,
     derive_environment_facts: bool = False,
     issue_links: Sequence[Any] = (),
+    require_files: bool = False,
+    defer_decisions: bool = False,
 ) -> PipelineResult:
     """Run the repowise indexing/analysis/generation pipeline.
 
@@ -291,6 +301,17 @@ async def run_pipeline(
         checkpoint and never stores these links, so pass them only to a run
         without one, as a host indexing a fresh checkout does.
 
+    require_files:
+        Raise ``NothingToIndexError`` right after the walk when it finds no file to
+        index, before anything is written. Off by default: a workspace member or a
+        hosted repo may be empty now and get its files later.
+
+    defer_decisions:
+        Leave decision extraction to the caller, who runs
+        :func:`repowise.core.pipeline.deferred_decisions.extract_deferred_decisions`
+        when ``PipelineResult.decisions_deferred`` is set. For a host that must show a
+        price before the first model call.
+
     Returns
     -------
     PipelineResult
@@ -331,6 +352,8 @@ async def run_pipeline(
         resume_controller=resume_controller,
         coverage_report_paths=coverage_report_paths,
         issue_links=tuple(issue_links),
+        require_files=require_files,
+        defer_decisions=defer_decisions,
     )
 
     # The stage modules import this module, so they load here, at the call:
@@ -340,6 +363,7 @@ async def run_pipeline(
     from ._run.index import run_index_phase
     from .held_routes import hold_routes_of_run
 
+    forget_linguist_rules()
     checkpointer = await start_checkpointer(job_store, repo_path)
     try:
         await run_index_phase(run)
@@ -349,6 +373,8 @@ async def run_pipeline(
         await run_generation_phase(run)
         await trace_execution_flows(run)
     finally:
+        if run.clone_scan is not None:
+            run.clone_scan.stop()
         if checkpointer is not None:
             await checkpointer.aclose()
     return _build_result(run)
@@ -375,6 +401,8 @@ def _build_result(run: PipelineRun) -> PipelineResult:
         dead_code_report=run.dead_code_report,
         dead_code_failed=run.dead_code_failed,
         decision_report=run.decision_report,
+        decisions_deferred=run.decisions_deferred,
+        decisions_read=run.decisions_read,
         health_report=run.health_report,
         doc_drift_report=run.doc_drift_report,
         execution_flow_report=run.execution_flow_report,

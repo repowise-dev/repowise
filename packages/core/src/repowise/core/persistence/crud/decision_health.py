@@ -19,6 +19,7 @@ from repowise.core.analysis.finding_registry import MAP_HELD_ORIGINS, stored_ori
 from repowise.core.code_origin import unscored_origin
 
 from ..models import DecisionRecord, GitMetadata, HealthFileMetric, Repository
+from .decision_private import servable_rows
 from .decision_staleness import is_stale
 
 
@@ -49,6 +50,7 @@ async def get_decision_health_summary(
     result = await session.execute(
         select(DecisionRecord).where(
             DecisionRecord.repository_id == repository_id,
+            await servable_rows(session),
         )
     )
     all_decisions = list(result.scalars().all())

@@ -24,11 +24,21 @@ Everything Repowise knows about your repository, created at the repo root by
 └── .env                 # API keys (gitignored automatically)
 ```
 
-`.repowise/` is a local cache that `init` can rebuild. Add it to your
-`.gitignore` if you like (Repowise does not edit that file). Only
-[`decisions.yaml`](#repowisedecisionsyaml) is meant to be committed. The secrets
-`.env` and `events.key` are ignored by `.repowise/.gitignore`, so they stay out
-of git even where `.repowise/` is committed.
+The index is a local cache that `init` can rebuild, and Repowise keeps it out of
+git: `init` writes `.repowise/.gitignore`, which ignores everything in the
+folder, the secrets `.env` and `events.key` included, except the files a team
+shares:
+
+- `config.yaml`, `components.yaml`, `teams.yaml`, `policies.yaml`,
+  `health-rules.json`
+- [`decisions.yaml`](#repowisedecisionsyaml) and `security-dismissals.yaml`
+- your own wiki styles under `styles/`
+
+Commit the ones you want to share, or add `.repowise/` to the root `.gitignore`
+to share none. A repository whose own rules already ignore the index gets no
+`.repowise/.gitignore`. An index made by an earlier version gets it on its next
+`init` or `update`. One you edited is left as it is, and a file git already
+tracks stays tracked.
 
 ## `config.yaml`
 
@@ -77,7 +87,7 @@ mcp: {tools: ["+get_execution_flows", "-get_dead_code"]}
 <!-- BEGIN GENERATED settings:config-yaml (python scripts/gen_config_docs.py) -->
 | Key | Default | Values | What it does | Env var |
 |-----|---------|--------|--------------|---------|
-| `provider` | unset |  | Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others). Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present. | `REPOWISE_PROVIDER` (when the file is unset) |
+| `provider` | unset |  | Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others). Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present (answers and runs that cannot ask leave a key they only find unused). | `REPOWISE_PROVIDER` (when the file is unset) |
 | `model` | unset |  | The model id to use with the provider. Unset: the saved global choice (provider_config.json), then REPOWISE_MODEL, then the provider's default model. | `REPOWISE_MODEL` (when the file is unset) |
 | `reasoning` | `auto` | `auto`, `off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | How much the model thinks before writing. | `REPOWISE_REASONING` (wins over the file) |
 | `max_tokens` | `16384` | > 0 | Most output tokens for one generated page. |  |
@@ -142,7 +152,7 @@ Applies to documentation generation on reasoning-capable chat models.
   vLLM or SGLang servers and send `reasoning.effort=none` to OpenRouter.
 - `minimal` to `max` request that effort where the model supports it.
 - A provider or model that cannot honour an explicit mode fails before any
-  API call.
+  API call. The Claude Code and OpenCode CLIs warn and ignore it instead.
 
 ### `max_tokens`
 
@@ -671,8 +681,7 @@ rules:
 | `gate`, `with` | Wrap `security`, `coverage`, `doc_drift` or `health` with that command's options. |
 
 - Conditions: `attribution`, `agent_tier` (1, 2 or 3), `reaching_tests`
-  (`missing` or `present`), `contract_break`, `decision_crossed`,
-  `bus_factor_below`. No risk-score condition.
+  (`missing` or `present`), `decision_crossed`, `bus_factor_below`. No risk-score condition.
 - A rule whose evidence is missing (no index, attribution off) never fires.
 - A name, tag or criticality no component has gets a warning with the closest
   name, and does not change the exit code. Without an index, or with a catalog
@@ -1149,14 +1158,14 @@ export ANTHROPIC_API_KEY="sk-ant-..."
 repowise init --provider anthropic --model claude-haiku-5-5
 ```
 
-Models: `claude-haiku-5-5` (default, fastest, cheapest), `claude-sonnet-5-5`
-(best balance), `claude-opus-5-5` (highest quality, higher cost).
+Models: `claude-haiku-5-5` (default, fastest, cheapest), `claude-sonnet-5-6`
+(best balance), `claude-opus-5-6` (highest quality, higher cost).
 
 ### OpenAI (GPT)
 
 ```bash
 export OPENAI_API_KEY="sk-..."
-repowise init --provider openai --model gpt-5.6-luna
+repowise init --provider openai --model gpt-6-luna
 ```
 
 An OpenAI-compatible Qwen3 endpoint on vLLM or SGLang:
@@ -1192,6 +1201,8 @@ Select model: ag/gemini-3.7-flash-medium
 - The endpoint goes in the gitignored `.repowise/.env`, and the key too once
   you confirm (never with `--no-save-key`). `config.yaml` gets
   `provider: openai` and the model id.
+- An address the repo's `.repowise/.env` already holds is used after you say
+  yes to it. Enter alone does not confirm it.
 - Scripted runs (`--yes`, CI, non-TTY) use environment variables and
   `--provider openai`.
 
@@ -1263,8 +1274,8 @@ installed:
 
 | Installed with | Command run |
 |---|---|
-| `uv tool install repowise` | `uv pip install --python <repowise's python> "litellm>=1.90.7,<2"` |
-| `pipx install repowise`, or pip in a virtualenv or conda env | `<python> -m pip install "litellm>=1.90.7,<2"`, with repowise's own interpreter |
+| `uv tool install repowise` | `uv pip install --python <repowise's python> "litellm>=1.101.3,<2"` |
+| `pipx install repowise`, or pip in a virtualenv or conda env | `<python> -P -m pip install "litellm>=1.101.3,<2"`, with repowise's own interpreter |
 
 A source checkout, a system-managed Python, a read-only environment, `--yes`
 runs, the MCP server and the web UI print the command instead of installing.
@@ -1320,6 +1331,13 @@ model and base URL the same way; first match wins:
 4. `REPOWISE_PROVIDER` / `REPOWISE_MODEL` and the provider's `*_BASE_URL` variable
 5. API key env vars: `ANTHROPIC_API_KEY` → `OPENAI_API_KEY` → `OPENROUTER_API_KEY` → `OLLAMA_BASE_URL` → `GEMINI_API_KEY` → `DEEPSEEK_API_KEY` → `KIMI_API_KEY` → `EDENAI_API_KEY`
 
+- `init` uses a provider from step 5 only with `--prose`. `update --full` does
+  the same with `--yes` or no terminal, where `--provider` turns the model on.
+  An ordinary `update` of pages a model wrote uses such a key too.
+  Change summaries, briefing texts and the server's sync jobs use such a key
+  only when that provider already wrote the repo's documentation.
+  `ask` and `get_answer` follow the same rule, and also use a key saved in
+  `.repowise/.env` or in the server's Settings.
 - A model picked in the web UI is written to the repo's `config.yaml`, so the
   CLI uses it too.
 - A first index writes `provider` and `model` to the repo's `config.yaml` only
@@ -1330,15 +1348,44 @@ model and base URL the same way; first match wins:
   `provider: openai` with `openai: {base_url: http://localhost:1234/v1}`.
   Loopback URLs need no key. Page material is sized for a 16384-token window,
   so start the server with at least that context or set `context_window`.
-- Because `config.yaml` may be committed, a non-local base URL there is used
-  only after you confirm it on this machine, with or without a key, since the
-  requests carry the repo's code. Confirm it by running
-  `repowise config set <provider>.base_url <url>` in a terminal, or by saving
-  it in Settings. Run from a script or an agent with no console, that command
-  writes the value without confirming it.
-  A key in the repo's own `.repowise/.env` needs no confirmation, unless that
-  file links to another one. A base URL from your shell or the web UI's
-  global default is yours already and needs none.
+- Because `config.yaml` and `.repowise/.env` may be committed, a base URL in
+  either is used only after you confirm it once on this machine, wherever the
+  key is kept, and without a key too, since the requests carry the repo's code.
+  A loopback URL and the provider's own API over https need no confirmation.
+  - Confirm any other by running `repowise config set <provider>.base_url <url>`
+    in a terminal, with **Trust this URL** in Settings, or by answering yes when
+    `init`, `update` or `generate` asks in a terminal. They ask about the
+    address of the model they write with, not one only the embedder uses. A URL you type in
+    Settings or at `init`'s prompt is confirmed by that.
+  - `--yes` and runs without a console ask nothing: they send nothing there
+    and print the command. That command, run without a console, writes the value
+    without confirming it.
+  - In CI, set the provider's variable, such as `OPENAI_BASE_URL`, in the job's
+    environment. That replaces a URL in `.repowise/.env` and confirms the same
+    URL in `config.yaml`.
+  - A base URL from your shell or the web UI's global default is yours already
+    and needs no confirmation.
+- On a server with an API key or tokens, one rule decides who sets a provider's
+  address, in the web UI and through the API alike. Clearing one is open to
+  every caller that may change the repository.
+  - A credential for the whole server may set it while the provider has no key.
+    Keys saved in Settings then go there. A key from the environment or a
+    `.env` goes there once you run `repowise config set <provider>.base_url <url>`
+    on the server's machine. A loopback address and the provider's own API need
+    no such step.
+  - A token with `repos` may not set one.
+  - Addresses confirmed earlier stay in use. They are listed per repository
+    under `trusted_base_urls` in `~/.repowise/provider_config.json`; remove one
+    there to be asked again.
+- An exported variable wins over the repo's `.repowise/.env`. In a workspace
+  command the primary repo's file comes last: a member with no address of its
+  own uses the primary's gateway, with the key saved beside it, once you
+  confirmed that address for the primary.
+- LiteLLM's backends, the provider SDKs and the agent CLIs read addresses of
+  their own (`AZURE_API_BASE`, `OPENAI_API_BASE`, `*_ENDPOINT` and the like).
+  From `.repowise/.env` only a local or confirmed one reaches them, and repowise
+  prints a line naming the ones it skips. Export them in your shell. A gateway
+  saved there as `OPENAI_BASE_URL` serves the `openai` provider, not an agent CLI.
 - The repo's Settings page sets all of this, and Test connection checks a
   base URL before saving.
 
@@ -1397,7 +1444,7 @@ then `mock`. `reindex` skips a `mock` pin when a real embedder is found.
 - The `openai`, `ollama` and `edenai` embedders read the same
   `<provider>: {base_url: ...}` block in `config.yaml` as the LLM provider, ahead
   of the provider's `*_BASE_URL` variable. The same confirmation applies, so
-  a non-local URL there is used only after you confirm it, keyless embedders
+  a non-local URL there or in `.repowise/.env` is used only after you confirm it, keyless embedders
   such as `ollama` included. An `openai.base_url` set for a chat-only local server therefore
   moves the `openai` embedder there too. Pick another embedder in that case.
 
@@ -1432,7 +1479,8 @@ repowise reindex --embedder litellm
 ```
 
 Vertex takes `vertex_ai/text-embedding-004` with `VERTEXAI_PROJECT` and
-`VERTEXAI_LOCATION`. `LITELLM_API_BASE` and `LITELLM_API_KEY` apply only to
+`VERTEXAI_LOCATION`. `LITELLM_BASE_URL` is another name for `LITELLM_API_BASE`
+and wins when both are set in the same place. `LITELLM_API_BASE` and `LITELLM_API_KEY` apply only to
 a `litellm_proxy/` model, so the gateway key never reaches a cloud API.
 Cohere models get `search_query` or `search_document` as their input type.
 
@@ -1501,7 +1549,7 @@ and carries on.
 <!-- BEGIN GENERATED settings:env-generation (python scripts/gen_config_docs.py) -->
 | Variable | Default | Values | What it does | Config key |
 |----------|---------|--------|--------------|------------|
-| `REPOWISE_PROVIDER` | unset |  | Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others). Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present. | `provider` (the file wins) |
+| `REPOWISE_PROVIDER` | unset |  | Which model service writes docs and answers (anthropic, openai, gemini, ollama, claude_cli and others). Unset: the saved global choice (provider_config.json), then REPOWISE_PROVIDER, then the first provider whose API key is present (answers and runs that cannot ask leave a key they only find unused). | `provider` (the file wins) |
 | `REPOWISE_MODEL` | unset |  | The model id to use with the provider. Unset: the saved global choice (provider_config.json), then REPOWISE_MODEL, then the provider's default model. | `model` (the file wins) |
 | `REPOWISE_REASONING` | `auto` | `auto`, `off`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | How much the model thinks before writing. | `reasoning` (this wins) |
 | `REPOWISE_EMBEDDER` | unset |  | Which embedding service powers semantic search: openai, gemini, ollama, fastembed (the local-embed extra), openrouter, edenai, litellm (Bedrock, Azure OpenAI, Vertex or a gateway; the litellm extra), a plugin's, or mock for none. Unset: the first embedder whose API key is present, then the embedder in ~/.repowise/config.yaml, then mock. | `embedder` (this wins) |
@@ -1529,7 +1577,7 @@ and carries on.
   override exceeds the model's native width.
 - `REPOWISE_EMBEDDING_TIMEOUT` unset: 10 seconds, and for `ollama` 30 seconds
   plus 2 ms per input character. Raise it for a slow local endpoint, where a
-  timed-out batch shows as `N/N items failed to embed`.
+  timed-out batch shows as `Embedding failed for N page(s)` with a timeout error.
 - The first vector query after a start can take much longer than later ones.
   Raise `REPOWISE_VECTOR_SEARCH_TIMEOUT_S` on a slow disk or large wiki. A
   timeout drops semantic results with a warning and keeps full-text hits.
@@ -1569,7 +1617,8 @@ and carries on.
 <!-- END GENERATED settings:env-indexing -->
 
 `REPOWISE_PARSE_WORKERS` defaults to the CPU count, at most 8. Each worker
-holds about 50 MB, and more than 8 is not measurably faster.
+holds about 50 MB, and more than 8 is not measurably faster. A run with little
+to parse, such as most updates, starts with fewer.
 
 #### Grammars offline
 
@@ -1759,7 +1808,8 @@ OPENBLAS_NUM_THREADS=4 repowise init   # 4 BLAS threads instead of 1
 
 ### Cache integrity key
 
-repowise integrity-checks its on-disk caches with a machine-local key.
+repowise integrity-checks its on-disk caches with a machine-local key. Both
+variables are read from the process environment only, never from a `.env` file.
 
 | Variable | Description |
 |----------|-------------|
@@ -1865,11 +1915,38 @@ export REPOWISE_POSTGRES_COMMAND_TIMEOUT=600   # optional, seconds
   these startup parameters (for example with PgBouncer's
   `ignore_startup_parameters`). Repowise does not detect poolers.
 
+### One database for a workspace
+
+On a server, every repo of a [workspace](../scale/WORKSPACES.md) can live in one database. With `REPOWISE_DB_URL` set, the workspace MCP server reads every member from that database instead of each repo's `.repowise/wiki.db`, matched by checkout path. A member not indexed yet answers "not indexed" until its first index lands, with no restart. Repositories with the same file paths each keep their own pages, versions and notes.
+
+Put the workspace file in a directory above the checkouts, index each checkout with the same `REPOWISE_DB_URL`, and start the server in the default repo:
+
+```yaml
+# /srv/repowise/.repowise-workspace.yaml
+version: 1
+default_repo: app
+repos:
+  - {path: repos/app, alias: app}
+  - {path: docs-mirror, alias: docs}
+```
+
+```bash
+export REPOWISE_DB_URL=postgresql+asyncpg://repowise:secret@db:5432/repowise
+repowise init /srv/repowise/repos/app --no-prose --yes --no-editor-setup
+repowise init /srv/repowise/docs-mirror --no-prose --yes --no-editor-setup
+repowise mcp /srv/repowise/repos/app --transport streamable-http --host 0.0.0.0
+```
+
+A running server picks up what `repowise update --workspace` writes from another process or container, with no restart. Restart it after you add a repository to the workspace.
+
+Scoped tokens hold per repo. A token whose `repos` lists `app` reaches `app`, is refused on `docs`, and gets answers that leave out other members' files. `repo="all"`, workspace chat, the workspace-wide MCP tools, the workspace pages and the `GET /api/workspace` routes need a token that lists every member. Syncing or removing a member through `/api/workspace` needs a token without `repos`. What happens when members
+change is in [architecture/workspace.md](../architecture/workspace.md#serving-a-workspace-that-another-process-updates).
+
 ## Workspace config (`.repowise-workspace.yaml`)
 
 A multi-repo [workspace](../scale/WORKSPACES.md) is configured at its root.
 Beside the repo list it takes `repos[].tags`, `conformance:`, and a
-`contracts:` block that tunes cross-repo contract detection.
+`contracts:` block that tunes cross-repo contract detection ([every key](WORKSPACE_CONTRACTS.md#the-contracts-settings)).
 
 For explicit cross-repo dependencies, including a C/C++ repo using sibling headers, see [manual links](../scale/WORKSPACES.md#manual-links) and their [contract type to edge kind mapping](WORKSPACE_CONTRACTS.md#how-a-contract-and-a-link-were-made).
 
@@ -1914,7 +1991,8 @@ conformance:
 
 Rules apply only to structural edges (HTTP, gRPC, socket, event, package, db),
 never to behavioral co-change. A `source` or `target` that matches no service
-gets a warning with the closest name, and does not change the exit code. One
+gets a warning with the closest name, on the Conformance view too, and does not
+change the exit code. One
 that uses a service's folder name from 0.65 still applies to
 that service, with the new name in the warning
 ([more](../scale/WORKSPACES.md#architecture-conformance)). While the last workspace update left a repo unread, no name is called missing and the

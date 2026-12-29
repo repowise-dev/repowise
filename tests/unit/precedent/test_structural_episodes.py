@@ -7,6 +7,7 @@ must produce nothing rather than a partial answer.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -266,8 +267,8 @@ class TestFormatterDrift:
     ) -> None:
         repo = _repo(tmp_path)
         monkeypatch.setattr(
-            "repowise.core.precedent.structural._ruff_executable",
-            lambda _root: (_ for _ in ()).throw(AssertionError("must not resolve")),
+            "repowise.core.precedent.structural.find_program",
+            lambda _name: (_ for _ in ()).throw(AssertionError("must not resolve")),
         )
         episodes = derive_structural_episodes(repo, _traverser(repo), allow_formatter_check=True)
         assert KIND_FORMATTER_DRIFT not in _kinds(episodes)
@@ -275,7 +276,7 @@ class TestFormatterDrift:
     def test_drift_is_reported_with_the_true_count(self, tmp_path: Path, monkeypatch) -> None:
         repo = self._declaring_repo(tmp_path)
         monkeypatch.setattr(
-            "repowise.core.precedent.structural._ruff_executable", lambda _root: "ruff"
+            "repowise.core.precedent.structural.find_program", lambda _name: "ruff"
         )
         monkeypatch.setattr(
             subprocess,
@@ -291,6 +292,28 @@ class TestFormatterDrift:
         assert "2 files" in drift.body
         assert "ruff format --check ." in drift.evidence
         assert "2 files would be reformatted" in drift.evidence
+
+    def test_the_formatter_comes_from_path_and_leaves_no_cache(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        repo = self._declaring_repo(tmp_path)
+        tools = tmp_path / "tools"
+        name = "ruff.exe" if os.name == "nt" else "ruff"
+        for folder in (repo, repo / ".venv" / "Scripts", repo / ".venv" / "bin", tools):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / name).touch(mode=0o755)
+        monkeypatch.chdir(repo)
+        monkeypatch.setenv("PATH", str(tools))
+        ran: list[list[str]] = []
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            lambda argv, **_k: ran.append(argv) or SimpleNamespace(returncode=0, stdout=""),
+        )
+        derive_structural_episodes(repo, _traverser(repo), allow_formatter_check=True)
+        [check] = [argv for argv in ran if "format" in argv]
+        assert os.path.samefile(check[0], tools / name)
+        assert "--no-cache" in check
 
     def test_a_repo_that_formats_with_something_else_is_silent(
         self, tmp_path: Path, monkeypatch
@@ -335,7 +358,7 @@ class TestFormatterDrift:
             "repos:\n  - hooks:\n      - id: ruff-format\n", encoding="utf-8"
         )
         monkeypatch.setattr(
-            "repowise.core.precedent.structural._ruff_executable", lambda _root: "ruff"
+            "repowise.core.precedent.structural.find_program", lambda _name: "ruff"
         )
         monkeypatch.setattr(
             subprocess,
@@ -350,7 +373,7 @@ class TestFormatterDrift:
     def test_clean_tree_produces_no_episode(self, tmp_path: Path, monkeypatch) -> None:
         repo = self._declaring_repo(tmp_path)
         monkeypatch.setattr(
-            "repowise.core.precedent.structural._ruff_executable", lambda _root: "ruff"
+            "repowise.core.precedent.structural.find_program", lambda _name: "ruff"
         )
         monkeypatch.setattr(
             subprocess,
@@ -364,7 +387,7 @@ class TestFormatterDrift:
         """An exceeded budget must produce nothing, never a partial count."""
         repo = self._declaring_repo(tmp_path)
         monkeypatch.setattr(
-            "repowise.core.precedent.structural._ruff_executable", lambda _root: "ruff"
+            "repowise.core.precedent.structural.find_program", lambda _name: "ruff"
         )
 
         def _timeout(*_a, **_k):
@@ -377,7 +400,7 @@ class TestFormatterDrift:
     def test_crash_produces_no_episode(self, tmp_path: Path, monkeypatch) -> None:
         repo = self._declaring_repo(tmp_path)
         monkeypatch.setattr(
-            "repowise.core.precedent.structural._ruff_executable", lambda _root: "ruff"
+            "repowise.core.precedent.structural.find_program", lambda _name: "ruff"
         )
         monkeypatch.setattr(
             subprocess,

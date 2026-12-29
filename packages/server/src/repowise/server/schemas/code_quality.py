@@ -100,7 +100,12 @@ class DeadCodePatchRequest(BaseModel):
 
 
 class DeadCodeSummaryResponse(BaseModel):
+    #: The default list; the counts below cover it too.
     total_findings: int
+    #: Stored findings the default list leaves out, because something speaks
+    #: for a use. ``min_confidence=0.4`` on the list endpoint adds them.
+    need_a_look: int = 0
+    #: ``{high, medium, low}``: high and medium are the list, low is ``need_a_look``.
     confidence_summary: dict
     deletable_lines: int
     #: Deletion-ready findings, the ones ``deletable_lines`` sums.
@@ -118,6 +123,8 @@ class DeadCodeSummaryResponse(BaseModel):
     judged_languages: list[str] = []
     #: Production files in languages no pass judges, ``{language: files}``.
     not_judged: dict[str, int] = {}
+    #: Which kinds were judged and what no pass judges, in words.
+    coverage: str | None = None
 
 
 class SecurityFindingResponse(BaseModel):

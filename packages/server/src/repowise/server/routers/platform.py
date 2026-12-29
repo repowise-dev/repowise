@@ -73,6 +73,7 @@ def _run_publish(local_path: str) -> dict:
     """Run the CLI and return its JSON answer, or an ``error`` outcome."""
     argv = [
         sys.executable,
+        "-P",
         "-m",
         "repowise.cli.main",
         "publish",

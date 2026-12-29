@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
+import time
 from types import SimpleNamespace
 
 import pytest
 
+from repowise.server.mcp_server._answer_pipeline import begin_leg_record, retrieval_legs
 from repowise.server.mcp_server.tool_answer import clauses, value_lines
 
 
@@ -63,6 +65,92 @@ def test_evidence_counts_question_words_in_a_line_or_name() -> None:
     assert value_lines._evidence(nouns, "_safe_fts_search") == {"fts", "search"}
 
 
+_APP = "def settings():\n    return dict(max_facet_size=30)\n"
+_NO_VALUE = "def settings():\n    return {}\n"
+_PAD = "a();" * 600
+# Every word of the question, each in another statement than the number.
+_SCATTERED = f"function f() {{ facet(); size(); editor(); {_PAD} return {{maxDepth: 9}}; }}\n"
+_GENERATED = "src/__generated__/limits.js"
+
+
+def _one_line(value: str) -> str:
+    return f"function f() {{ {_PAD} {value}; {_PAD} }}\n"
+
+
+async def _led(factory, session, repo_id, tmp_path, app, path, text) -> list[dict]:
+    from repowise.core.persistence.models import WikiSymbol
+
+    _git_repo(tmp_path, {"pkg/app.py": app, path: text})
+    rows = (("pkg/app.py", "settings", 2), (path, "f", text.count("\n")))
+    for file_path, name, end in rows:
+        session.add(
+            WikiSymbol(
+                repository_id=repo_id,
+                file_path=file_path,
+                symbol_id=f"{file_path}::{name}",
+                name=name,
+                qualified_name=name,
+                kind="function",
+                signature=name,
+                start_line=1,
+                end_line=end,
+                language="python" if file_path.endswith(".py") else "javascript",
+            )
+        )
+    await session.flush()
+    ctx = SimpleNamespace(path=str(tmp_path), session_factory=factory)
+    hits = [{"target_path": "docs.py", "score": 1.0}]
+    question = "What is the max facet size of the editor?"
+    hits = await value_lines.value_line_anchor_hits(ctx, session, repo_id, question, set(), hits)
+    return hits
+
+
+@pytest.mark.parametrize(
+    ("app", "path", "text", "leads"),
+    [
+        (_APP, "static/editor.min.js", _SCATTERED, "pkg/app.py"),
+        (_NO_VALUE, "static/editor.min.js", _SCATTERED, "docs.py"),
+        # The only place that sets the value leads, generated or not.
+        (_NO_VALUE, _GENERATED, _one_line("return {maxFacetSize: 9}"), _GENERATED),
+    ],
+    ids=["own-code", "no-value", "generated"],
+)
+async def test_a_minified_line_counts_the_words_beside_its_number(
+    factory, session, repo_id, tmp_path, app, path, text, leads
+) -> None:
+    hits = await _led(factory, session, repo_id, tmp_path, app, path, text)
+    assert hits[0]["target_path"] == leads
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "return {maxFacetSize: 9000}",
+        "maxFacetSize: number = 9000",
+        '"maxFacetSize": {"type": "integer", "default": 9000}',
+        f"maxFacetDepth = 9; {_PAD} maxFacetSize = 9000",
+        f"facet.size = {{{'x: y, ' * 20}max: 9000}}",
+        f"maxFacetSize = {' ' * 200}9000",
+    ],
+    ids=["plain", "annotated", "nested", "second", "name-before", "aligned"],
+)
+def test_the_words_beside_a_number_of_a_minified_line_count(value) -> None:
+    text = _one_line(f"maxDepth = 1; {_PAD} {value}; {_PAD} maxAge = 2")
+    found = value_lines._minified_evidence(["facet", "size", "editor"], ["max"], text)
+    assert found == {"facet", "size"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["max" * 30_000, "max:a " * 20_000, "max" + " " * 200_000],
+    ids=["letters", "words", "spaces"],
+)
+def test_a_long_line_without_a_number_is_searched_in_linear_time(text) -> None:
+    started = time.perf_counter()
+    assert value_lines._minified_evidence(["facet"], ["max"], text) == set()
+    assert time.perf_counter() - started < 5
+
+
 def test_a_question_without_a_value_word_is_untouched() -> None:
     hits = [{"target_path": "a.py", "score": 3.0}]
     ctx = SimpleNamespace(path="/nowhere")
@@ -94,7 +182,7 @@ def test_a_later_clause_file_joins_below_the_top_three(monkeypatch) -> None:
     clause_hit = {"target_path": "resolve.py", "page_type": "file_page", "score": 9.0}
 
     async def top(clause, ctx, scope, exclude_spec):
-        return clause_hit
+        return clause_hit, {}
 
     monkeypatch.setattr(clauses, "_clause_top", top)
     q = "How does update rebuild the graph, and does it re-resolve imports and calls?"
@@ -147,7 +235,7 @@ def test_cover_clauses_marks_the_clause_file_it_served(monkeypatch) -> None:
     hits = [{"target_path": f"f{i}.py", "score": 5.0 - i} for i in range(5)]
 
     async def top(clause, ctx, scope, exclude_spec):
-        return {"target_path": "f1.py", "page_type": "file_page"}
+        return {"target_path": "f1.py", "page_type": "file_page"}, {}
 
     monkeypatch.setattr(clauses, "_clause_top", top)
     q = "How does update rebuild the graph, and does it re-resolve imports and calls?"
@@ -156,16 +244,40 @@ def test_cover_clauses_marks_the_clause_file_it_served(monkeypatch) -> None:
     assert out[1]["_clause"] == "does it re-resolve imports and calls"
 
 
-def test_a_failed_clause_retrieval_costs_only_that_clause(monkeypatch) -> None:
+@pytest.mark.parametrize("failure", [None, "whole", "later"])
+async def test_answer_reports_fts_failure_in_either_part(setup_mcp, fts, monkeypatch, failure):
+    from repowise.server.mcp_server import get_answer
+
+    question = "How does login check the password, and where are user rows stored in the database?"
+    later = clauses.split_clauses(question)[1]
+    search = fts.search
+    seen = set()
+
+    async def flaky(query, *args, **kwargs):
+        part = "later" if query == later else "whole"
+        seen.add(part)
+        if part == failure:
+            raise RuntimeError("search failed")
+        return await search(query, *args, **kwargs)
+
+    monkeypatch.setattr(fts, "search", flaky)
+    result = await get_answer(question=question)
+    assert seen == {"whole", "later"}
+    assert result["_meta"].get("retrieval_degraded", []) == (["fts"] if failure else [])
+
+
+async def test_a_failed_clause_retrieval_costs_only_that_clause(monkeypatch) -> None:
     hits = [{"target_path": f"f{i}.py", "score": 5.0 - i} for i in range(5)]
 
     async def top(clause, ctx, scope, exclude_spec):
         if "aliases" in clause:
             raise RuntimeError("leg down")
-        return {"target_path": "flags.py", "page_type": "file_page"}
+        return {"target_path": "flags.py", "page_type": "file_page"}, {}
 
     monkeypatch.setattr(clauses, "_clause_top", top)
     q = "How does cobra pick a subcommand, how are flags parsed, and how are aliases matched?"
-    out = asyncio.run(clauses.cover_clauses(q, hits, None, scope=None, exclude_spec=None))
+    begin_leg_record()
+    out = await clauses.cover_clauses(q, hits, None, scope=None, exclude_spec=None)
+    assert retrieval_legs() == {"clause": "error"}
     assert out[3]["target_path"] == "flags.py"
     assert out[3]["_clause"] == "how are flags parsed"

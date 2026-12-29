@@ -22,10 +22,11 @@
 import { useId, useMemo, useState } from "react";
 import useSWR from "swr";
 import { toast } from "sonner";
-import type {
-  DeadCodeFinding,
-  DeadCodeStatus,
-  DeadCodeSummary,
+import {
+  DEAD_CODE_CONFIDENCE,
+  type DeadCodeFinding,
+  type DeadCodeStatus,
+  type DeadCodeSummary,
 } from "@repowise-dev/types/dead-code";
 
 import { Button } from "../ui/button";
@@ -80,6 +81,28 @@ function RetryCard({
   );
 }
 
+/** One quiet line under the list: how many findings it leaves out, and the way to them. */
+function NeedALookLine({
+  count,
+  shown,
+  onToggle,
+  labels,
+}: {
+  count: number;
+  shown: boolean;
+  onToggle: () => void;
+  labels: DeadCodeLedeLabels;
+}) {
+  return (
+    <p className="mt-3 flex flex-wrap items-center gap-x-2 text-xs text-[var(--color-text-tertiary)]">
+      <span>{shown ? labels.needALookHint : labels.needALook(count)}</span>
+      <Button size="sm" variant="link" className="h-6 px-0 text-xs" onClick={onToggle}>
+        {shown ? labels.hideNeedALook : labels.showNeedALook}
+      </Button>
+    </p>
+  );
+}
+
 export function DeadCodeView({
   adapter,
   ledeLabels,
@@ -95,6 +118,8 @@ export function DeadCodeView({
   const [promptIds, setPromptIds] = useState<string[] | null>(null);
   /** Which slice the findings table shows; the lede and the list stay open-only. */
   const [statusFilter, setStatusFilter] = useState<DeadCodeStatus>("open");
+  /** Whether the open list also holds the findings the default list only counts. */
+  const [withNeedALook, setWithNeedALook] = useState(false);
   // Optimistic row state lives here, not in the table: the list and the table
   // read one slice, so resolving a row (or undoing it) moves both together.
   const [overrides, setOverrides] = useState<Record<string, DeadCodeFinding>>({});
@@ -124,6 +149,18 @@ export function DeadCodeView({
     { revalidateOnFocus: false },
   );
 
+  // Its own page: behind a full first page the rest would never arrive.
+  const {
+    data: needALookFindings,
+    isLoading: loadingNeedALook,
+    error: needALookError,
+    mutate: mutateNeedALook,
+  } = useSWR<DeadCodeFinding[]>(
+    withNeedALook ? `dead-code-findings:${adapter.cacheKey}:need-a-look` : null,
+    () => adapter.listFindings({ limit: FINDINGS_LIMIT, tier: "low" }),
+    { revalidateOnFocus: false },
+  );
+
   // Reviewing an already-actioned finding is a second, narrower question than
   // "what can I delete", so it gets its own fetch and leaves the list and the
   // summary reading the open slice.
@@ -136,25 +173,40 @@ export function DeadCodeView({
     statusFilter === "open"
       ? null
       : `dead-code-findings:${adapter.cacheKey}:${statusFilter}`,
-    () => adapter.listFindings({ limit: FINDINGS_LIMIT, status: statusFilter }),
+    () =>
+      adapter.listFindings({
+        limit: FINDINGS_LIMIT,
+        status: statusFilter,
+        // A triaged finding stays reviewable whatever its confidence.
+        min_confidence: DEAD_CODE_CONFIDENCE.STORED,
+      }),
     { revalidateOnFocus: false },
   );
 
-  const fetched = useMemo(() => findings ?? [], [findings]);
+  const listed = useMemo(() => findings ?? [], [findings]);
+  const fetched = useMemo(
+    () => (withNeedALook ? [...listed, ...(needALookFindings ?? [])] : listed),
+    [listed, withNeedALook, needALookFindings],
+  );
   // The server hands back at most FINDINGS_LIMIT rows with no total, so a full
   // page means "there may be more" and the counts below have to be scoped.
-  const truncated = fetched.length >= FINDINGS_LIMIT;
+  const truncated =
+    listed.length >= FINDINGS_LIMIT ||
+    (withNeedALook && (needALookFindings?.length ?? 0) >= FINDINGS_LIMIT);
 
   const findingsList = useMemo(() => {
     const inPayload = new Set(fetched.map((f) => f.id));
     // A finding reopened from the review list is not in the open payload, but
     // it is open now and belongs in the list. Refetching instead would race the
     // optimistic override that is masking it.
-    const reopened = Object.values(overrides).filter((f) => !inPayload.has(f.id));
+    const reopened = Object.values(overrides).filter(
+      (f) =>
+        !inPayload.has(f.id) && (withNeedALook || f.confidence >= DEAD_CODE_CONFIDENCE.MEDIUM),
+    );
     return [...fetched.map((f) => overrides[f.id] ?? f), ...reopened].filter(
       (f) => f.status === "open",
     );
-  }, [fetched, overrides]);
+  }, [fetched, overrides, withNeedALook]);
   const safeFindings = useMemo(
     () => findingsList.filter((f) => f.safe_to_delete),
     [findingsList],
@@ -169,9 +221,13 @@ export function DeadCodeView({
       .filter((f) => f.status === statusFilter);
   }, [statusFilter, findingsList, reviewFindings, overrides]);
 
-  const tableLoading = statusFilter === "open" ? loadingFindings : loadingReview;
-  const tableError = statusFilter === "open" ? findingsError : reviewError;
-  const retryTable = () => void (statusFilter === "open" ? mutateFindings() : mutateReview());
+  const tableLoading =
+    statusFilter === "open" ? loadingFindings || loadingNeedALook : loadingReview;
+  const tableError = statusFilter === "open" ? (findingsError ?? needALookError) : reviewError;
+  const retryTable = () =>
+    void (statusFilter === "open"
+      ? Promise.all([mutateFindings(), mutateNeedALook()])
+      : mutateReview());
   // The review fetch is capped the same way, and there is no server-side total
   // for a non-open status, so the hint can only say the count is a first page.
   const reviewTruncated = (reviewFindings?.length ?? 0) >= FINDINGS_LIMIT;
@@ -179,10 +235,12 @@ export function DeadCodeView({
   // Nothing open, per the summary and the payload. Keyed off the fetched
   // payload, not the locally filtered list: resolving the last row must not
   // swap the sections out, or undo would restore it into a remounted page.
+  const needALook = summary?.need_a_look ?? 0;
   const clean =
     statusFilter === "open" &&
     !findingsError &&
     fetched.length === 0 &&
+    needALook === 0 &&
     (summary?.total_findings ?? 0) === 0 &&
     (findings !== undefined || summary !== undefined);
   // A zero is clean only after a run. `null` is a host saying no run is
@@ -245,7 +303,7 @@ export function DeadCodeView({
       await adapter.waitForAnalysis(jobId);
       // The pass rewrites the findings, so local optimistic state is stale.
       setOverrides({});
-      await Promise.all([mutateSummary(), mutateFindings(), mutateReview()]);
+      await Promise.all([mutateSummary(), mutateFindings(), mutateNeedALook(), mutateReview()]);
       toast.success("Dead-code findings refreshed.");
     } catch (err) {
       toast.error(
@@ -345,12 +403,14 @@ export function DeadCodeView({
   );
 
   const openCount = findingsList.length;
+  const noneListed =
+    statusFilter === "open" && openCount === 0 && needALook > 0 && !withNeedALook;
   const sectionDescription = tableLoading
     ? "Loading…"
     : statusFilter !== "open"
       ? `${reviewTruncated ? "The first " : ""}${formatNumber(tableFindings.length)} ${DEAD_CODE_STATUS_LABELS[statusFilter].toLowerCase()} finding${tableFindings.length === 1 ? "" : "s"}. Reopen one to put it back on the open list.`
       : truncated && summary
-        ? `Showing the first ${formatNumber(openCount)} of ${formatNumber(summary.total_findings)} open findings. Every action can be undone for six seconds.`
+        ? `Showing the first ${formatNumber(openCount)} of ${formatNumber(summary.total_findings + (withNeedALook ? needALook : 0))} open findings. Every action can be undone for six seconds.`
         : "Resolve, acknowledge or mark a false positive. Every action can be undone for six seconds.";
 
   return (
@@ -455,6 +515,13 @@ export function DeadCodeView({
             />
           ) : tableLoading && tableFindings.length === 0 ? (
             <Skeleton className="h-40 w-full rounded-lg" />
+          ) : noneListed ? (
+            // Findings are stored, so an empty list is no all-clear.
+            <EmptyState
+              title={fetched.length > 0 ? "Every listed finding is resolved or set aside" : lede.noneListed}
+              description={`${lede.needALook(needALook)}${lede.separator}${lede.needALookHint}`}
+              action={{ label: lede.showNeedALook, onClick: () => setWithNeedALook(true) }}
+            />
           ) : statusFilter === "open" && openCount === 0 && fetched.length > 0 && !truncated ? (
             // Every row in the payload was actioned on this page. The section
             // stays mounted so Undo can put a row straight back.
@@ -487,6 +554,14 @@ export function DeadCodeView({
                 isLoading={tableLoading}
               />
             </>
+          )}
+          {statusFilter === "open" && needALook > 0 && openCount > 0 && !tableError && (
+            <NeedALookLine
+              count={needALook}
+              shown={withNeedALook}
+              onToggle={() => setWithNeedALook((on) => !on)}
+              labels={lede}
+            />
           )}
         </OverviewSection>
       )}

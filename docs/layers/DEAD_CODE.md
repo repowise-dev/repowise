@@ -22,10 +22,10 @@ repowise dead-code --kind unused_export --format json
 ```
  Kind              File / Symbol            Confidence  Ready?  Lines  Reason
  unused_export     formatLegacyDate               100%    ✓       14  Public symbol 'formatLegacyDate' has no importers
- unreachable_file  src/legacy/parser.ts           100%    ✗      212  File has no importers (in_degree=0)
- unreachable_file  config/feature_flags.py         40%    ✗       31  File has no importers (in_degree=0)
+ unreachable_file  src/legacy/parser.ts            60%    ✗      212  File has no importers (in_degree=0)
+ unreachable_file  config/feature_flags.py         60%    ✗       31  File has no importers (in_degree=0)
 
-Cleanup-candidate lines: 14 · findings by confidence: high 2, medium 1
+Cleanup-candidate lines: 14 · findings by confidence: high 1, medium 2
 ```
 
 From an agent, `get_dead_code()` or `get_dead_code(tier="high", safe_only=True)`.
@@ -41,26 +41,37 @@ In the dashboard, open **Code Health**, then the **Dead code** tab.
 | `unused_export` | A public, top-level symbol that no import, call, inheritance or type reference reaches. | Yes |
 | `zombie_package` | A top-level package that no other package in the repository imports or declares as a build dependency. | Yes |
 | `unused_method` | A C# method, private ones included, whose every user is itself unused. | Yes |
-| `unused_internal` | A private or underscore-prefixed symbol that nothing calls. | No, opt in |
+| `unused_internal` | A private or underscore-prefixed symbol that nothing calls. | No, command line only |
 
 Methods, fields, properties and enum members are never reported as unused
 exports, because they are reached through their container. Apex methods are
 the exception, see [Salesforce Apex](#salesforce-apex). C# methods have a kind
 of their own, see [C# methods](#c-methods). `unused_internal`
-is withheld from the dashboard and default MCP responses because its precision
-is below the publishing bar ([Accuracy and limits](#accuracy-and-limits)). Ask
-for it with `--include-internals` or `include_internals=True`.
+is withheld from the dashboard and from MCP responses because its precision
+is below the publishing bar ([Accuracy and limits](#accuracy-and-limits)).
+`repowise dead-code --include-internals` lists it. `include_internals=True` on
+the MCP tool does not, and `summary.withheld_types` counts what was held back.
 
 ### Confidence
 
 Confidence runs from `0.0` to `1.0` and measures how strong the evidence for
 deadness is. It starts from a base value and can only be lowered.
 
-The base depends on the kind of finding. For an unreachable file it depends on
-git history: a file with recent commits starts low, a file untouched for a year
-starts at the top. A runtime loader nearby, a path that looks like config, or
-the name written somewhere else in the repository then caps the score. Each cap
-adds an evidence line saying why. The exact numbers are in
+The base depends on the kind of finding, and a whole file never has more than
+`0.6`. Whatever speaks against a finding then lowers it, and adds an evidence
+line saying why:
+
+- **It needs a look (`0.4`)** when its name or path is written in another file
+  or its name cannot be searched for (`db`, `my tool`), when nothing in its folder
+  is reached, when it carries a mark something may look for, or when it is in a
+  language whose references we do not resolve well enough (PHP, Ruby, Swift and
+  those without full import support). An unused export also needs a look when its whole file does for its path, folder or marks.
+- **It stays listed at `0.6`** when a runtime loader is nearby or its path looks
+  like config, a script or a served asset, or when only its own file writes its
+  name again, in a comment or an export list that keeps the name. A string there
+  is a real doubt: it may register the name or look it up.
+
+How long ago a file was changed does not count, in either direction. The exact numbers are in
 [unreachable files](../architecture/dead-code.md#unreachable-files) and
 [unused exports](../architecture/dead-code.md#unused-exports).
 
@@ -69,13 +80,19 @@ adds an evidence line saying why. The exact numbers are in
 | Tier | Confidence | Meaning |
 |------|-----------|---------|
 | High | `>= 0.7` | No references found. Strong cleanup candidate. |
-| Medium | `0.4` to `0.7` | Likely unused, but something indirect may reach it. Review first. |
-| Low | `< 0.4` | Plausibly used at runtime (dynamic loading, reflection, published API). Investigate first. |
+| Medium | `0.5` to `0.7` | Likely unused, but something indirect may reach it. Review first. |
+| Low | `< 0.5` | Needs a look: it may still be used (dynamic loading, reflection, published API). Investigate first. |
 
 The CLI, the dashboard and `get_dead_code` use the same tier floors and the
 same [cross-repo cut](#workspaces), so a finding lands in the same tier on
-each. The default `min_confidence` is `0.4` everywhere, which hides the low
-tier unless you ask for it.
+each.
+
+Every list and every count holds the high and medium tiers. The stored rest is
+one number beside it, `N more need a look`, and `need_a_look` in the summaries
+of the API and `get_dead_code`. `--min-confidence 0.4` (or `min_confidence=0.4`)
+lists everything stored, and the dashboard opens it with **Show them**. The two
+numbers always add up to what is stored, in the CLI, the dashboard, the reports
+and MCP alike.
 
 ### `safe_to_delete`
 
@@ -91,7 +108,11 @@ evidence line.
   a JS framework loads from (Next.js, Nuxt, Astro and others).
 - **It is docs or example code**, which a docs build can include by path.
 - **Its own file uses it**, so only the `export` is unneeded.
-- **The graph is weak there:** import support for the language is not full, or
+- **It carries a mark we do not know to be harmless.** Something may look for an
+  attribute, annotation or decorator on it or on one of its members, such as a
+  route, a plugin or a serializer. Such a finding needs a look.
+- **The graph is weak there:** import support for the language is not full, the
+  language is PHP, Ruby or Swift, or
   more than half of its call edges are name matches.
 
 A file that a page, template or config names by path is not reported at all.
@@ -135,9 +156,9 @@ never as zero findings.
 
 ### Empty results
 
-An empty report means no finding cleared the confidence floor, not that the
-repository has no dead code. The CLI prints how many findings were hidden
-below the floor. An index whose dead-code pass failed also reads as empty.
+An empty list means no finding was sure enough to list, not that the
+repository has no dead code. The CLI, the dashboard, the reports and `get_dead_code`
+say how many more need a look. An index whose dead-code pass failed also reads as empty.
 Pass `--min-confidence 0.0` to compute live.
 
 ### False positives and dynamic code
@@ -181,8 +202,8 @@ is built.
 ## Tuning and suppressing
 
 - **Confidence floor.** `--min-confidence` (CLI) or `min_confidence` (MCP).
-  The index stores findings at `0.4` and above, so the CLI computes a fresh
-  analysis below that floor.
+  The default is `0.5`. The index stores findings at `0.4` and above: `0.4`
+  lists all of them, and below it the CLI computes a fresh analysis.
 - **Scope.** `--kind`, `--no-unreachable`, `--no-unused-exports`,
   `--include-internals`, `--no-include-zombie-packages`. Passing `--kind`
   overrides the individual toggles.
@@ -217,9 +238,13 @@ There is no allowlist file for dead-code findings. Use the dashboard status.
   covers them.
 - Public methods and fields are not judged by any pass, except Apex methods and
   [C# methods](#c-methods).
-  Outside TypeScript and JavaScript the same holds for public constants.
-  `get_dead_code` says so in `coverage`, and `repowise dead-code` and the
-  assessment report print the same line.
+  Outside TypeScript, JavaScript and ArkTS the same holds for public constants.
+- Type aliases (TypeScript `export type X = ...`), Java, Kotlin and Scala
+  interfaces, the exports of an entry-point file, and Rust items in a file
+  another file declares with `mod` are not judged either.
+- `get_dead_code` says what is not judged in `coverage`, and
+  `repowise dead-code`, the assessment report and the REST summary give the
+  same line.
 - Languages marked `dead_code_exempt` are not judged at all (see
   [Languages no pass judges](#languages-no-pass-judges)).
 - The name search that caps unused exports counts a name written only in a
@@ -260,7 +285,7 @@ and no Apex finding is deletion-ready. The rules are in
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--min-confidence FLOAT` | `0.4` | Minimum confidence. Below `0.4` the analysis runs live. |
+| `--min-confidence FLOAT` | `0.5` | Minimum confidence to list. `0.4` adds what needs a look. Below `0.4` the analysis runs live. |
 | `--safe-only` | off | Only deletion-ready findings. |
 | `--kind KIND` | all | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method` or `zombie_package`. Overrides the toggles below. |
 | `--format` | `table` | `table`, `json` or `md`. |

@@ -118,7 +118,7 @@ def test_a_custom_reader_stays_in_process(tmp_path: Path, monkeypatch):
     def _fail(*args, **kwargs):
         raise AssertionError("a custom reader must not reach the spawned worker")
 
-    monkeypatch.setattr(isolation.multiprocessing, "get_context", _fail)
+    monkeypatch.setattr(isolation, "spawn_context", _fail)
 
     body = "\n".join(f"value_{index} = source_{index} + 1" for index in range(30))
     first = tmp_path / "a.py"
@@ -144,13 +144,13 @@ def test_the_default_reader_still_isolates(tmp_path: Path, monkeypatch):
     from repowise.core.analysis.health.source_reader import disk_source_reader
 
     spawned: list[bool] = []
-    real = isolation.multiprocessing.get_context
+    real = isolation.spawn_context
 
     def _record(*args, **kwargs):
         spawned.append(True)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(isolation.multiprocessing, "get_context", _record)
+    monkeypatch.setattr(isolation, "spawn_context", _record)
 
     body = "\n".join(f"value_{index} = source_{index} + 1" for index in range(30))
     first = tmp_path / "a.py"
@@ -195,7 +195,7 @@ def test_an_update_splice_stays_in_process_and_matches_a_full_scan(
     def _fail(*args, **kwargs):
         raise AssertionError("a spliceable update must not spawn a worker")
 
-    monkeypatch.setattr(isolation.multiprocessing, "get_context", _fail)
+    monkeypatch.setattr(isolation, "spawn_context", _fail)
     files[2].write_text("unique = 0\n")
     report = isolation.detect_clones_with_isolation(
         parsed,
@@ -214,11 +214,11 @@ def test_an_update_splice_stays_in_process_and_matches_a_full_scan(
 
 def _record_spawns(isolation, monkeypatch) -> list[bool]:
     """The ``splice`` argument of every worker spawned, in order."""
-    real_get_context = isolation.multiprocessing.get_context
+    real_get_context = isolation.spawn_context
     splice_args: list[bool] = []
 
-    def _recording_context(method):
-        context = real_get_context(method)
+    def _recording_context():
+        context = real_get_context()
 
         class _Context:
             Pipe = staticmethod(context.Pipe)
@@ -230,7 +230,7 @@ def _record_spawns(isolation, monkeypatch) -> list[bool]:
 
         return _Context()
 
-    monkeypatch.setattr(isolation.multiprocessing, "get_context", _recording_context)
+    monkeypatch.setattr(isolation, "spawn_context", _recording_context)
     return splice_args
 
 

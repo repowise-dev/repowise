@@ -15,9 +15,10 @@ is not guessed, so its platforms stay to the usual checks.
 from __future__ import annotations
 
 import ast
-import json
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
+
+from repowise.core.config_text import load_json
 
 from ...pyparse import parse_python
 from ..source_text import source_bytes
@@ -67,7 +68,8 @@ def platform_names(tree: ast.Module) -> list[str] | None:
 
 def _manifest(init_abs_path: str) -> dict[str, Any] | None:
     try:
-        data = json.loads((Path(init_abs_path).parent / _MANIFEST).read_text(encoding="utf-8"))
+        path = Path(init_abs_path).parent / _MANIFEST
+        data = load_json(path.read_text(encoding="utf-8"), path)
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or not isinstance(data.get("domain"), str):

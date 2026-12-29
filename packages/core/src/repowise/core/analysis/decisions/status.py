@@ -27,6 +27,7 @@ from repowise.core.persistence.crud.authority import (
     count_decisions_by_lane,
     record_blockers,
 )
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.models import (
     DecisionCandidateMeta,
     DecisionRecord,
@@ -89,6 +90,7 @@ async def _per_source(
                     DecisionRecord.status.notin_(sorted(RETIRED_STATUSES)),
                     DecisionRecord.id.in_(accepted),
                 ),
+                await servable_rows(session),
             )
         )
     ).all()
@@ -130,6 +132,7 @@ async def _review(session: AsyncSession, repository_id: str) -> dict[str, Any]:
             .where(
                 DecisionRecord.repository_id == repository_id,
                 candidate_predicate(),
+                await servable_rows(session),
             )
         )
     ).all()

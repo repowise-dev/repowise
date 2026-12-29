@@ -6,6 +6,7 @@ emitting EXTENDS/IMPLEMENTS, ``reads``, and ``calls`` edges respectively.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
@@ -63,6 +64,13 @@ _BINDING_REFERENCE_KINDS = _BARE_REFERENCE_KINDS | {"variable", "constant"}
 #: partial-class passes below serve both. Call resolution and receiver typing
 #: stay per-language and are deliberately not gated on this.
 _DOTNET_LANGUAGES = frozenset({"csharp", "vbnet"})
+
+
+def _keep_line(lines: list[int], line: int) -> None:
+    """Put *line* in its place in the sorted *lines*, once."""
+    at = bisect_left(lines, line)
+    if at == len(lines) or lines[at] != line:
+        lines.insert(at, line)
 
 
 class ResolveMixin:
@@ -181,8 +189,10 @@ class ResolveMixin:
         statement, so cohesive packages otherwise produce zero edges
         between sibling files. Conservative text-level scan against the
         JVM workspace index (already built — cached on *ctx* — by the
-        import resolution phase).
+        import resolution phase). Imports that only a comment uses are
+        hinted first, off the same texts.
         """
+        from ..languages.jvm_comment_imports import mark_comment_only_imports
         from ..languages.jvm_same_package import (
             collect_jvm_source_texts,
             resolve_jvm_same_package_refs,
@@ -204,6 +214,7 @@ class ResolveMixin:
             texts = collect_jvm_source_texts(self._parsed_files, self._source_map)
             if scope is not None:
                 texts = {path: text for path, text in texts.items() if path in scope}
+            mark_comment_only_imports(self._graph, self._parsed_files, texts)
             added = resolve_jvm_same_package_refs(
                 self._graph, jvm_index, texts, build_units=self.build_units
             )
@@ -774,7 +785,18 @@ class ResolveMixin:
         early_references: dict[str, tuple[list[ResolvedCall], list[Failure]]] = {}
         if progress:
             progress.on_phase_start("graph.calls", len(files_with_calls))
-        for path, parsed in files_with_calls:
+        asked = [(p, pf) for p, pf in self._scoped_items(scope) if pf.calls or pf.references]
+        if scope is None:
+            resolver.hold_engines_for(
+                (path for path, _ in asked), later=(path for path, _ in sites or ())
+            )
+        for path, parsed in asked:
+            if not parsed.calls:
+                stamp_open_calls(self._graph, path, ())
+                early_references[path] = self._reference_candidates(resolver, path, parsed)
+                resolver.file_done(path)
+                check_cancelled()
+                continue
             external: list[ExternalCallSite] = []
             undecided = OpenCallLog()
             resolved = resolve_contained(
@@ -836,13 +858,10 @@ class ResolveMixin:
                 # wins, and the origin has to follow the confidence it
                 # explains.
                 lines = existing.setdefault("call_lines", [])
-                if rc.line not in lines:
-                    lines.append(rc.line)
-                    lines.sort()
+                _keep_line(lines, rc.line)
                 spawned = existing.setdefault("spawn_lines", []) if rc.spawned else None
-                if spawned is not None and rc.line not in spawned:
-                    spawned.append(rc.line)
-                    spawned.sort()
+                if spawned is not None:
+                    _keep_line(spawned, rc.line)
                 if rc.confidence > existing.get("confidence", 0):
                     existing["confidence"] = rc.confidence
                     existing["resolution_origin"] = rc.origin
@@ -853,6 +872,7 @@ class ResolveMixin:
                     existing["supplied_props"] = frozenset(ex_props | rc.supplied_props)
             if parsed.references:
                 early_references[path] = self._reference_candidates(resolver, path, parsed)
+            resolver.file_done(path)
             check_cancelled()
             if progress:
                 progress.on_item_done("graph.calls")
@@ -860,11 +880,9 @@ class ResolveMixin:
         called = {path for path, _ in files_with_calls}
         uncalled = [path for path, _ in self._scoped_items(scope) if path not in called]
         for path in uncalled:
-            stamp_open_calls(self._graph, path, ())
+            if path not in early_references:
+                stamp_open_calls(self._graph, path, ())
         self._add_external_refs(resolver, uncalled, external_sites)
-        for path, _ in self._scoped_items(scope):
-            if (row := resolver.engine_reads(path)) is not None:
-                self.engine_reads[path] = row
         # A check that raised leaves the record set short; stored, it is unstamped.
         self.external_calls_complete = resolver.external_call_failures == 0
         if not self.external_calls_complete:
@@ -880,6 +898,10 @@ class ResolveMixin:
         )
 
         self._add_reference_edges(resolver, scope, early_references)
+        # Taken when each file was done, its references included (``file_done``).
+        for path, _ in self._scoped_items(scope):
+            if (row := resolver.engine_reads(path)) is not None:
+                self.engine_reads[path] = row
         if registrations:
             # A body-only patch cannot change registrar identities or
             # decorators, so it keeps the snapshot's registration edges.

@@ -18,7 +18,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import re
+from collections import Counter
 from collections.abc import Collection, Iterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -32,7 +35,10 @@ from repowise.core.analysis.decisions.policy import (
     resolve_policy,
 )
 from repowise.core.analysis.decisions.scope import resolve_module_nodes
+from repowise.core.analysis.git_cli import _git
 from repowise.core.forges import detect_forge, get_forge
+from repowise.core.private_paths import is_private_path, servable_path
+from repowise.core.redaction import redact_secrets
 
 from .adr import (
     _ADR_STATUS_MAP,
@@ -283,6 +289,7 @@ class DecisionExtractor:
         self._source_map = source_map
         self._existing_pr_shas = set(existing_pr_shas) if existing_pr_shas is not None else None
         self._adr_binder: AdrFileBinder | None = None
+        self._failed_calls: Counter[str] = Counter()
 
     def _llm(self, source: str) -> Any | None:
         """The provider *source* may use, or None when its model stage is off.
@@ -342,6 +349,7 @@ class DecisionExtractor:
             llm_decisions = await self._structure_markers_via_llm(file_path, markers)
             self._attribute_to_markers(llm_decisions, file_path, markers, affected)
         except Exception:
+            self._failed_calls["inline_marker"] += 1
             logger.warning(
                 "decision_extractor.llm_structuring_failed",
                 file=file_path,
@@ -473,14 +481,16 @@ class DecisionExtractor:
 
             return extracted
 
-        return await _run_batches("git_archaeology", ranked, _GIT_BATCH, _process_batch)
+        return await _run_batches(
+            "git_archaeology", ranked, _GIT_BATCH, _process_batch, self._failed_calls
+        )
 
     def _git_archaeology_candidates(self) -> tuple[list[dict], dict[str, list[str]]]:
         """The commits git archaeology sends, strongest signal first, and their files."""
         if not self._git_meta_map:
             return [], {}
         commit_map, commit_files = signal_commits(self._git_meta_map)
-        ranked = sorted(commit_map.values(), key=lambda c: c["signal_count"], reverse=True)
+        ranked = sorted(commit_map.values(), key=lambda c: (-c["signal_count"], c["sha"]))
         return ranked[:_MAX_SIGNAL_COMMITS], commit_files
 
     # ------------------------------------------------------------------
@@ -540,7 +550,9 @@ class DecisionExtractor:
         return decisions
 
     def _read_adr(self, path: Path) -> tuple[str, str] | None:
-        """An ADR's repo-relative path and its first 50k chars, or None when unreadable."""
+        """An ADR's repo-relative path and its first 50k chars, or None when unreadable or private."""
+        if is_private_path(self._rel_path(path)):
+            return None
         try:
             content = path.read_text(encoding="utf-8", errors="replace")
         except (OSError, UnicodeDecodeError):
@@ -567,6 +579,7 @@ class DecisionExtractor:
                 d.affected_modules = self._infer_modules_from_text(d.title + " " + d.decision)
                 decisions.append(d)
         except Exception:
+            self._failed_calls["adr"] += 1
             logger.warning("decision_extractor.adr_llm_failed", file=rel)
         return decisions
 
@@ -657,7 +670,9 @@ class DecisionExtractor:
                 d.affected_modules = self._infer_modules(d.affected_files)
             return extracted
 
-        return await _run_batches("pr", ranked, _PR_BATCH, _process_batch)
+        return await _run_batches(
+            "pr", ranked, _PR_BATCH, _process_batch, self._failed_calls
+        )
 
     def _pr_body_candidates(self) -> tuple[list[dict], dict[str, list[str]]]:
         """The PR bodies the PR source sends, and the files each one touched."""
@@ -666,7 +681,7 @@ class DecisionExtractor:
         candidates, files_by_sha = pr_candidates(self._git_meta_map)
         ordered = sorted(
             candidates.values(),
-            key=lambda c: c.get("date", ""),
+            key=lambda c: (c.get("date", ""), c.get("sha", "")),
             reverse=True,
         )
         if self._existing_pr_shas:
@@ -713,7 +728,9 @@ class DecisionExtractor:
                 d.affected_modules = self._infer_modules([best_fp])
             return extracted
 
-        return await _run_batches("comment", snippets, _COMMENT_BATCH, _process_batch)
+        return await _run_batches(
+            "comment", snippets, _COMMENT_BATCH, _process_batch, self._failed_calls
+        )
 
     def _comment_snippets(self) -> list[tuple[str, str]]:
         """Leading rationale prose on the most central files, as ``(path, prose)``."""
@@ -726,8 +743,49 @@ class DecisionExtractor:
                 snippets.append((fp, prose))
         return snippets
 
+    def _marker_calls(self) -> int:
+        """Model calls for the inline markers: ``_MARKERS_PER_CALL`` of one file at a time."""
+        return sum(
+            -(-len(find_markers(rel_path, text)) // _MARKERS_PER_CALL)
+            for rel_path, text in self._iter_scan_targets(None)
+        )
+
+    def _unstructured_adrs(self) -> int:
+        """ADR files the parser cannot read, each of which takes one model call."""
+        loaded = (self._read_adr(path) for path in find_adr_files(self._repo_path))
+        return sum(
+            1 for adr in loaded if adr is not None and self._parse_adr(adr[1], adr[0]) is None
+        )
+
+    def input_fingerprint(self) -> str:
+        """Hash of everything the index sources read: the same value has nothing new to extract.
+
+        Conventions are counted on the whole graph, so with them on the commit counts too.
+        """
+        policy = self._policy
+        adrs = (self._read_adr(path) for path in find_adr_files(self._repo_path))
+        seen = [
+            policy
+            and [
+                (key, policy.source_enabled(key), policy.llm_allowed(key))
+                for key in (*INDEX_SOURCE_KEYS, "session", "session_discovery")
+            ],
+            sorted(c["sha"] for c in self._git_archaeology_candidates()[0]),
+            sorted(c["sha"] for c in self._pr_body_candidates()[0]),
+            sorted(self._comment_snippets()),
+            sorted(
+                (rel_path, m["line"], m["text"], m["context"])
+                for rel_path, text in self._iter_scan_targets(None)
+                for m in find_markers(rel_path, text)
+            ),
+            sorted(adr for adr in adrs if adr is not None),
+        ]
+        if policy is not None and policy.source_enabled("conventions"):
+            seen.append(_git(["rev-parse", "HEAD"], str(self._repo_path), check=False))
+        return hashlib.sha256(json.dumps(seen, default=str).encode()).hexdigest()
+
     def planned_model_calls(self, sources: Collection[str]) -> int:
-        """Upper bound on named model-only calls; makes no model or store calls.
+        """Upper bound on the named sources' model calls; makes no model or store calls.
 
         PR candidates narrow further on the first async mining call when no
         existing-PR set was supplied: that call loads the store's provenance.
@@ -737,6 +795,8 @@ class DecisionExtractor:
             "git_archaeology": lambda: (len(self._git_archaeology_candidates()[0]), _GIT_BATCH),
             "pr": lambda: (len(self._pr_body_candidates()[0]), _PR_BATCH),
             "comment": lambda: (len(self._comment_snippets()), _COMMENT_BATCH),
+            "inline_marker": lambda: (self._marker_calls(), 1),
+            "adr": lambda: (self._unstructured_adrs(), 1),
         }
         calls = 0
         for source in sources:
@@ -770,9 +830,10 @@ class DecisionExtractor:
             return []
         from repowise.core.ingestion.graph._metrics import without_non_code_edges
 
+        # Ties and float noise fall to the path, so a rebuilt graph picks the same files.
         # A README linking to every file, or a co-change partner, is not a dependency vote.
         scores = _centrality_scores(without_non_code_edges(self._graph))
-        ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+        ranked = sorted(scores.items(), key=lambda kv: (-round(kv[1], 12), kv[0]))
         out: list[str] = []
         for node, _score in ranked:
             if len(out) >= n:
@@ -839,6 +900,7 @@ class DecisionExtractor:
         """
 
         failures: dict[str, str] = {}
+        self._failed_calls.clear()
 
         async def _safe_source(name: str, coro_fn: Any) -> list[ExtractedDecision]:
             try:
@@ -849,8 +911,12 @@ class DecisionExtractor:
             except Exception as exc:
                 # Recorded as well as logged: the CLI pins core logging to
                 # ERROR, so the report is where a failed source shows up.
-                failures[name] = f"{type(exc).__name__}: {exc}"
-                logger.warning("decision_extractor.source_failed", source=name, error=str(exc))
+                failures[name] = f"{type(exc).__name__}: {redact_secrets(str(exc))}"
+                logger.warning(
+                    "decision_extractor.source_failed",
+                    source=name,
+                    error=redact_secrets(str(exc)),
+                )
                 return []
             finally:
                 if on_step:
@@ -900,6 +966,7 @@ class DecisionExtractor:
             decisions=decisions,
             by_source=by_source,
             failures=failures,
+            failed_calls=dict(+self._failed_calls),
         )
 
     # ------------------------------------------------------------------
@@ -918,9 +985,13 @@ class DecisionExtractor:
           No tree walk and no per-file read. Paths are POSIX (``FileInfo.path``),
           matching the graph node keys the neighbour lookup joins against.
         * the tree walk, for callers that pass no ``source_map``.
+
+        A private file is never read.
         """
         if restrict_to_files:
             for rel_path in restrict_to_files:
+                if is_private_path(rel_path):
+                    continue
                 text = self._read_source_text(rel_path)
                 if text is not None:
                     yield rel_path, text
@@ -928,6 +999,8 @@ class DecisionExtractor:
 
         if self._source_map is not None:
             for rel_path, source in self._source_map.items():
+                if is_private_path(rel_path):
+                    continue
                 yield rel_path, source.decode("utf-8", errors="replace")
             return
 
@@ -961,8 +1034,8 @@ class DecisionExtractor:
             source = self._source_map.get(rel_path)
             if source is not None:
                 return source.decode("utf-8", errors="replace")
-        abs_path = self._repo_path / rel_path
-        if not abs_path.is_file():
+        abs_path = servable_path(self._repo_path, rel_path)
+        if abs_path is None or not abs_path.is_file():
             return None
         try:
             return abs_path.read_text(encoding="utf-8", errors="replace")

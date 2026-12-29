@@ -4,6 +4,7 @@ import { SWRConfig } from "swr";
 import type { CoverageSummary, HealthCoverageResponse } from "@repowise-dev/types/health";
 import { CoverageLede } from "../../src/health/coverage-lede.js";
 import { CoverageView } from "../../src/health/coverage-view.js";
+import { coverageBand } from "../../src/health/tokens.js";
 import type { CodeHealthAdapter } from "../../src/health/code-health-adapter.js";
 
 const SUMMARY: CoverageSummary = {
@@ -51,6 +52,27 @@ describe("CoverageLede freshness", () => {
   });
 });
 
+describe("CoverageLede under a host's own notice", () => {
+  it("does not call the report out of date a second time", () => {
+    render(
+      <CoverageLede
+        summary={{ ...SUMMARY, freshness: { status: "stale", indexed_commit: "bbbbbbbb22" } }}
+        files={[]}
+        moduleCount={0}
+        staleShown
+      />,
+    );
+    expect(screen.queryByText("Measured at another commit.")).not.toBeInTheDocument();
+  });
+});
+
+describe("coverageBand", () => {
+  it("gives every band its own colour", () => {
+    expect(new Set([10, 40, 70, 90].map((pct) => coverageBand(pct).color)).size).toBe(4);
+    expect(coverageBand(70).color).not.toBe("var(--color-caution)");
+  });
+});
+
 describe("CoverageGap report-path diagnostic", () => {
   it("states how many report paths matched, with an example miss", async () => {
     const response: HealthCoverageResponse = {
@@ -84,5 +106,28 @@ describe("CoverageGap report-path diagnostic", () => {
 
     expect(await screen.findByText("2 of 5")).toBeInTheDocument();
     expect(screen.getByText("/ci/build/src/gone.py")).toBeInTheDocument();
+  });
+
+  it("leaves the out-of-date notice to the setup step when one is shown", async () => {
+    const adapter = {
+      cacheKey: "stale-test",
+      getCoverage: vi.fn().mockResolvedValue({
+        basis: "measured",
+        summary: { ...SUMMARY, freshness: { status: "stale", indexed_commit: "bbbbbbbb22" } },
+        files: [],
+        modules: [],
+        modules_total: 0,
+      }),
+      listFindings: vi.fn().mockResolvedValue([]),
+      navigate: vi.fn(),
+      fileHref: (p: string) => `/files/${p}`,
+    } as unknown as CodeHealthAdapter;
+    render(
+      <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <CoverageView adapter={adapter} setupStepShown />
+      </SWRConfig>,
+    );
+    expect(await screen.findByText("Line coverage")).toBeInTheDocument();
+    expect(screen.queryByText("Measured at another commit.")).not.toBeInTheDocument();
   });
 });

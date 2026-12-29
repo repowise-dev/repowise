@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import networkx as nx
+import pytest
 
 from repowise.core.ingestion.framework_edges import add_framework_edges
 from repowise.core.ingestion.framework_routes import (
@@ -266,6 +267,29 @@ class TestJaxRsRecognition:
         ]
         assert [p for _off, p in jaxrs_class_paths(source)] == ["/v1"]
 
+    def test_a_path_written_above_the_verb_is_its_sub_path(self) -> None:
+        source = (
+            "@Path(\"/v1\")\npublic class R {\n"
+            '  @GET\n  public R all() { return null; }\n'
+            '  @Path("/{id}")\n  @Produces({"text/plain"})\n  @GET\n  public R one() { return null; }\n'
+            '  // @Path("/old")\n  @POST\n  public R add() { return null; }\n'
+            "  @Path(Paths.NAME)\n  @PUT\n  public R named() { return null; }\n}\n"
+        )
+        assert [(r.verb, r.path) for r in jaxrs_routes(source)] == [
+            ("GET", ""),
+            ("GET", "/{id}"),
+            ("POST", ""),
+            ("PUT", None),
+        ]
+
+    def test_a_path_above_a_verb_stays_with_its_own_kotlin_function(self) -> None:
+        source = (
+            '@Path("/v1")\nclass R {\n'
+            '  @Path("/a")\n  @GET\n  fun a() = "a"\n'
+            '  @GET\n  @Path("/b")\n  fun b() = "b"\n}\n'
+        )
+        assert [(r.verb, r.path) for r in jaxrs_routes(source)] == [("GET", "/a"), ("GET", "/b")]
+
     def test_a_method_path_is_not_read_as_the_class_prefix(self) -> None:
         # Both are spelled `@Path`; only the declaration each one reaches apart.
         source = (
@@ -390,6 +414,69 @@ class TestRouterBindings:
 
 
 class TestRouterDslContracts:
+    @pytest.mark.parametrize("middleware", ["auth", "express.json()", "auth, limit({ max: 5 })"])
+    def test_a_router_mounted_behind_middleware_keeps_its_prefix(
+        self, tmp_path: Path, middleware: str
+    ) -> None:
+        (tmp_path / "app.js").write_text(
+            "const express = require('express');\n"
+            "const users = require('./users');\n"
+            "const app = express();\n"
+            "const carts = express.Router();\n"
+            "carts.get('/all', list);\n"
+            f"app.use('/users', {middleware}, users);\n"
+            f"app.use('/carts', {middleware}, carts);\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "users.js").write_text(
+            "const express = require('express');\n"
+            "const router = express.Router();\n"
+            "router.get('/me', me);\n"
+            "module.exports = router;\n",
+            encoding="utf-8",
+        )
+        assert set(_providers(tmp_path)) == {"http::GET::/users/me", "http::GET::/carts/all"}
+
+    @pytest.mark.parametrize(
+        ("rel_path", "source"),
+        [
+            (
+                "tests/users.test.js",
+                "const express = require('express');\n"
+                "const users = require('../users');\n"
+                "const app = express();\n"
+                "app.use('/', fakeAuth, users);\n",
+            ),
+            (
+                "docs.js",
+                "const users = require('./users');\n"
+                "const example = \"app.use('/doc', auth, users)\";\n",
+            ),
+        ],
+        ids=["test file", "string"],
+    )
+    def test_a_mount_behind_middleware_that_serves_nothing_keeps_the_real_prefix(
+        self, tmp_path: Path, rel_path: str, source: str
+    ) -> None:
+        (tmp_path / "app.js").write_text(
+            "const express = require('express');\n"
+            "const users = require('./users');\n"
+            "const app = express();\n"
+            "app.use('/users', users);\n",
+            encoding="utf-8",
+        )
+        (tmp_path / "users.js").write_text(
+            "const express = require('express');\n"
+            "const router = express.Router();\n"
+            "router.get('/me', me);\n"
+            "module.exports = router;\n",
+            encoding="utf-8",
+        )
+        other = tmp_path / rel_path
+        other.parent.mkdir(exist_ok=True)
+        other.write_text(source, encoding="utf-8")
+        assert set(_providers(tmp_path)) == {"http::GET::/users/me"}
+
     def test_a_hono_route_is_labelled_hono_not_express(self, tmp_path: Path) -> None:
         # `const api = new Hono()` was invisible: the contract layer only knew
         # Express bindings, so a route on any name but `app`/`router` was dropped.

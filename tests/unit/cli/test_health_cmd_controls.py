@@ -122,6 +122,15 @@ def test_the_trend_stays_quiet_when_no_control_was_passed() -> None:
     assert "do not apply to it" not in result.output
 
 
+def test_the_trend_without_an_index_says_so_and_creates_none(tmp_path: Path) -> None:
+    result = CliRunner().invoke(cli, ["health", str(tmp_path), "--trend"])
+    assert result.exit_code == 1
+    assert "has no repowise index" in result.output
+    assert "repowise init" in result.output
+    assert "--recompute" not in result.output
+    assert not (tmp_path / ".repowise").exists()
+
+
 def test_the_report_leads_with_fix_first() -> None:
     """Title, where, why, effort and the verify command, from the shared queue."""
     from repowise.cli.commands.health_cmd.summary import _render_fix_first

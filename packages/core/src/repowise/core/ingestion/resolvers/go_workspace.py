@@ -95,6 +95,8 @@ class GoPackageIndex:
 
     def package_for_file(self, file_path: str) -> GoPackage | None:
         """Return the package owning *file_path*, or None."""
+        if file_path.startswith("external:"):
+            return None  # A marker like external:strings has no repository parent.
         parent = PurePosixPath(file_path).parent.as_posix()
         if parent == ".":
             parent = ""

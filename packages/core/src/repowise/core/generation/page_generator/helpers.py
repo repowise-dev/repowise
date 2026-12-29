@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_delete
+from repowise.core.analysis.dead_code.serving import split_listed
 from repowise.core.analysis.decisions.scope import binds_to_paths
 from repowise.core.analysis.finding_registry import excluded_types, gate_for
 from repowise.core.ingestion.languages.registry import REGISTRY as _LANG_REGISTRY
@@ -121,7 +122,7 @@ def collapse_empty_duplicate_headings(content: str) -> str:
     return content
 
 
-def _is_infra_file(parsed: ParsedFile) -> bool:
+def is_infra_path(path: str, language: str, *, is_test: bool) -> bool:
     """Whether a file is documented as infrastructure rather than as code.
 
     The one definition selection, generation and the sweeps share. Build and
@@ -130,16 +131,20 @@ def _is_infra_file(parsed: ParsedFile) -> bool:
     for a file page, unless it is a container entrypoint: the script the
     deployment itself runs. Tests are never infrastructure.
     """
-    fi = parsed.file_info
-    if fi.is_test:
+    if is_test:
         return False
-    name = Path(fi.path).name
-    if fi.language == "shell":
+    name = Path(path).name
+    if language == "shell":
         # Ceiling: matched by name. A script a Dockerfile runs under another
         # name (``CMD ["./start.sh"]``) stays code; reading the Dockerfile's
         # ENTRYPOINT/CMD would catch it at the cost of a cross-file pass.
         return "entrypoint" in name.lower()
-    return fi.language in _INFRA_LANGUAGES or name in _INFRA_FILENAMES
+    return language in _INFRA_LANGUAGES or name in _INFRA_FILENAMES
+
+
+def _is_infra_file(parsed: ParsedFile) -> bool:
+    fi = parsed.file_info
+    return is_infra_path(fi.path, fi.language, is_test=fi.is_test)
 
 
 def is_code_file(parsed: ParsedFile) -> bool:
@@ -252,8 +257,8 @@ def _select_clone_representatives(
 def build_dead_code_map(dead_code_report: Any | None) -> dict[str, list[dict]]:
     """Index dead-code findings by file path for per-page lookup.
 
-    Kinds the finding-type registry withholds, and findings on a language it
-    gates for dead code, never reach a page prompt.
+    The default list only: kinds the finding-type registry withholds, findings on
+    a language it gates for dead code and those that need a look reach no page.
 
     Ceiling: the analyzer's own values, without the workspace's cross-repo cut;
     pages are generated per repository, before the workspace pass writes it.
@@ -261,7 +266,7 @@ def build_dead_code_map(dead_code_report: Any | None) -> dict[str, list[dict]]:
     dead_code_by_file: dict[str, list[dict]] = {}
     withheld = excluded_types()
     if dead_code_report is not None and getattr(dead_code_report, "findings", None):
-        for f in dead_code_report.findings:
+        for f in split_listed(dead_code_report.findings)[0]:
             if str(f.kind) in withheld or gate_for("dead_code", f.file_path, str(f.kind)):
                 continue
             dead_code_by_file.setdefault(f.file_path, []).append(

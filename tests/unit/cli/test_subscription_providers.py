@@ -33,7 +33,7 @@ def _no_keys(monkeypatch: Any, tmp_path: Path) -> None:
     for var in (*_KEYS, "REPOWISE_PROVIDER", "REPOWISE_CLAUDE_CLI_CONCURRENCY"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(tmp_path / "global"))
-    monkeypatch.setattr(ui, "_detect_ollama_status", lambda: False)
+    monkeypatch.setattr(ui, "_detect_ollama_status", lambda *_a: False)
     resolve.clear_cache()
 
 
@@ -151,7 +151,12 @@ def _run(**overrides: Any) -> SimpleNamespace:
         index_only=True,
         run_mode=overrides.pop("run_mode", "standard"),
     )
-    fields: dict[str, Any] = {"is_interactive": False, "config": {}, "no_provider": False}
+    fields: dict[str, Any] = {
+        "is_interactive": False,
+        "config": {},
+        "no_provider": False,
+        "unused_provider": None,
+    }
     return SimpleNamespace(opts=opts, **{**fields, **overrides})
 
 

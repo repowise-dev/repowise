@@ -7,7 +7,7 @@ import { Input } from "../ui/input";
 import { cn } from "../lib/cn";
 
 /**
- * Inline chip editor for the `affected_modules` + `affected_files` linkage
+ * Inline list editor for the `affected_modules` + `affected_files` linkage
  * on a decision. Presentational only — the parent owns persistence.
  *
  * The host wires `suggestions` (typically module_paths from
@@ -88,11 +88,11 @@ export function ModuleLinkEditor({
   return (
     <div
       className={cn(
-        "rounded-lg border border-[var(--color-border-default)] p-4 space-y-4",
+        "space-y-4",
         className,
       )}
     >
-      <div className="flex items-center justify-between">
+      <div className="space-y-1">
         <h3 className="text-sm font-medium text-[var(--color-text-secondary)]">
           Governance scope
         </h3>
@@ -105,7 +105,7 @@ export function ModuleLinkEditor({
       <Field
         icon={<Folder className="h-3.5 w-3.5" />}
         label="Modules"
-        chips={localModules}
+        paths={localModules}
         onRemove={(m) => setLocalModules(localModules.filter((x) => x !== m))}
         disabled={disabled || saving}
       >
@@ -155,7 +155,7 @@ export function ModuleLinkEditor({
       <Field
         icon={<FileText className="h-3.5 w-3.5" />}
         label="Files"
-        chips={localFiles}
+        paths={localFiles}
         onRemove={(f) => setLocalFiles(localFiles.filter((x) => x !== f))}
         disabled={disabled || saving}
       >
@@ -186,7 +186,7 @@ export function ModuleLinkEditor({
       </Field>
 
       {/* Footer actions */}
-      <div className="flex items-center justify-between gap-2 border-t border-[var(--color-border-default)] pt-3">
+      <div className="flex items-center justify-between gap-2 pt-1">
         <p className="text-xs text-[var(--color-text-tertiary)]">
           {dirty ? "Unsaved changes" : "All linkage saved."}
         </p>
@@ -217,44 +217,42 @@ export function ModuleLinkEditor({
 interface FieldProps {
   icon: React.ReactNode;
   label: string;
-  chips: string[];
+  paths: string[];
   onRemove: (value: string) => void;
   disabled?: boolean | undefined;
   children: React.ReactNode;
 }
 
-function Field({ icon, label, chips, onRemove, disabled, children }: FieldProps) {
+function Field({ icon, label, paths, onRemove, disabled, children }: FieldProps) {
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--color-text-secondary)]">
         {icon}
         <span>{label}</span>
         <span className="text-[var(--color-text-tertiary)] font-normal">
-          ({chips.length})
+          ({paths.length})
         </span>
       </div>
-      {chips.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {chips.map((c) => (
-            <span
+      {paths.length > 0 && (
+        <ul className="space-y-0.5">
+          {paths.map((c) => (
+            <li
               key={c}
-              className="inline-flex items-center gap-1 rounded-full border border-[var(--color-border-default)] bg-[var(--color-bg-elevated)] px-2 py-0.5 font-mono text-xs text-[var(--color-text-primary)]"
+              className="flex items-baseline gap-1.5 font-mono text-xs text-[var(--color-text-secondary)]"
             >
-              <span className="max-w-[260px] truncate" title={c}>
-                {c}
-              </span>
+              <span className="min-w-0 [overflow-wrap:anywhere]">{c}</span>
               <button
                 type="button"
                 onClick={() => onRemove(c)}
                 disabled={disabled}
-                className="rounded-full p-0.5 hover:bg-[var(--color-bg-wash-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="shrink-0 self-center rounded p-0.5 text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
                 aria-label={`Remove ${c}`}
               >
-                <X className="h-2.5 w-2.5" />
+                <X className="h-3 w-3" />
               </button>
-            </span>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
       {children}
     </div>

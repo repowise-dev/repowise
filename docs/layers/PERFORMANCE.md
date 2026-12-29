@@ -56,7 +56,14 @@ The loop and the I/O call do not have to be in the same function. Repowise
 follows the resolved call graph up to three hops and attaches the
 caller-to-sink path. Per-function linters cannot see that case. In Python, a
 comprehension or generator expression consumed where it is written counts as a
-loop for `io_in_loop`.
+loop for `io_in_loop`. A step that does not run on each turn is not followed: a
+Python function without parameters behind `functools` `cache` or `lru_cache`, and
+a TypeScript or JavaScript closure bound to a user event (`b.onclick = ...`,
+`addEventListener("click", ...)`).
+
+A loop that already walks its rows in batches (`batched(rows, 500)`,
+`rows.chunks(500)`) stays listed as expected work, and its finding reads "once
+per batch", not N+1. A loop inside the batch with one call per row is still N+1.
 
 An I/O call is recognised by the library its receiver was imported from. In
 Java, any call on a Spring Data repository or a MyBatis mapper inside a `for`

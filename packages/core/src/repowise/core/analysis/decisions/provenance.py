@@ -17,15 +17,19 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
+from repowise.core.private_paths import is_private_path
+
 __all__ = [
     "BODY_FIELDS",
     "LISTABLE_SOURCES",
     "MAX_SOURCE_RANK",
+    "NOT_READ_FROM_A_FILE",
     "PLACEHOLDER_SOURCES",
     "RETIRED_SOURCES",
     "SOURCE_RANK",
     "completeness",
     "compute_confidence",
+    "holds_private_text",
     "normalize_text",
     "rank_for_source",
     "verify_quote",
@@ -82,6 +86,27 @@ SOURCE_RANK: dict[str, int] = {
 }
 
 MAX_SOURCE_RANK: int = max(SOURCE_RANK.values())
+
+#: Sources whose text is somebody's words or a commit's. Their
+#: ``evidence_file`` says what the decision is about, not where it was read.
+NOT_READ_FROM_A_FILE = (
+    "cli",
+    "session",
+    "agent",
+    "pr",
+    "pr_review",
+    "commit",
+    "git_archaeology",
+)
+
+
+def holds_private_text(source: str | None, evidence_file: str | None) -> bool:
+    """Whether a row of *source* mined from *evidence_file* quotes a private file."""
+    return (
+        bool(evidence_file)
+        and source not in NOT_READ_FROM_A_FILE
+        and is_private_path(evidence_file)
+    )
 
 #: Sources that no longer extract, newest last. Their names stay in
 #: ``SOURCE_RANK`` so rows written before each removal still rank instead of

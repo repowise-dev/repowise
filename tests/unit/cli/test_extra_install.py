@@ -221,7 +221,7 @@ def test_update_yes_never_installs(
 
     monkeypatch.setattr(click, "confirm", lambda *_a, **_k: pytest.fail("asked"))
     with pytest.raises(click.ClickException):
-        resolve_provider_or_prompt("litellm", None, tmp_path, interactive=True, allow_install=False)
+        resolve_provider_or_prompt("litellm", None, tmp_path, interactive=True, ask=False)
     assert missing["runs"] == []
 
 

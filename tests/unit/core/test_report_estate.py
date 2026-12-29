@@ -68,7 +68,7 @@ def _workspace(root: Path, *, edges: bool = True, dangling: int = 1) -> Path:
     unmatched = [_unmatched("web", f"http::GET::/missing/{i}") for i in range(dangling)]
     unmatched += [
         _unmatched("web", "http::GET::/self", "internal_only"),
-        _unmatched("web", "http::GET::/v1/charges", path="pay.py"),
+        _unmatched("web", "http::GET::/v1/charges", "external_host", path="pay.py"),
     ]
     graph = SystemGraph(
         generated_at="2026-10-01T00:00:00+00:00",
@@ -248,15 +248,13 @@ async def test_dangling_calls_are_named_capped_and_counted(tmp_path):
     )
 
 
-def test_dangling_calls_read_the_in_service_split_either_way():
+def test_dangling_calls_mark_the_outside_hosts():
     from repowise.core.report.sections.estate_contracts import dangling_calls
 
     graph = SystemGraph(
         diagnostics=ExtractionDiagnostics(
             unmatched_consumers=[
                 _unmatched("a", "grpc::X/*"),
-                _unmatched("a", "grpc::X/*"),
-                _unmatched("a", "grpc::Y/*", "internal_only"),
                 _unmatched("a", "http::GET::/v1/charges", "external_host"),
             ]
         )
@@ -265,6 +263,28 @@ def test_dangling_calls_read_the_in_service_split_either_way():
     assert [(r["contract_id"], r["target"], r["external"]) for r in rows] == [
         ("grpc::X/*", None, False),
         ("http::GET::/v1/charges", None, True),
+    ]
+
+
+def test_the_same_path_to_an_outside_host_does_not_lend_its_line():
+    from repowise.core.report.sections.estate_contracts import dangling_calls
+
+    cid = "http::GET::/v1/x"
+    store = ContractStore(
+        contracts=[
+            _consumer("a", cid, line=3, external=True, host="api.example.com"),
+            _consumer("a", cid, line=9),
+        ]
+    )
+    graph = SystemGraph(
+        diagnostics=ExtractionDiagnostics(
+            unmatched_consumers=[_unmatched("a", cid, "external_host"), _unmatched("a", cid)]
+        )
+    )
+    rows = dangling_calls(graph, store)
+    assert [(r["line"], r["target"], r["external"]) for r in rows] == [
+        (3, "api.example.com", True),
+        (9, None, False),
     ]
 
 
@@ -301,7 +321,7 @@ def test_cli_estate_reads_the_stored_artifacts(tmp_path: Path, monkeypatch) -> N
     assert all(s["repo"] is None for s in doc["sections"])
     assert [r.get("indexed", True) for r in doc["repos"]] == [False] * 4  # no member is indexed
     md = CliRunner().invoke(cli, ["report", "estate", str(ws), "--sections", "estate-map"])
-    assert md.exit_code == 0 and "# Estate: ws" in md.output and "## Estate summary" not in md.output
+    assert md.exit_code == 0 and "# Workspace report: ws" in md.output and "## Workspace summary" not in md.output
 
 
 async def test_topic_calls_name_what_the_messaging_probe_missed(tmp_path):

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.workspace.extractors.http import HttpExtractor
 from repowise.core.workspace.extractors.http.rails_routes import (
     _current_base,
@@ -142,6 +144,113 @@ end
             "http::GET::/profile/settings",
         }
 
+    def test_a_resource_path_option_names_the_url_segment(self, tmp_path: Path) -> None:
+        # `path:` renames the URL segment, nested resources included; the
+        # resource name only picks the controller.
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  resources :photos, path: 'images', only: [:index, :show]
+  resource :profile, path: "me", only: :show
+  namespace :api do
+    resources :posts, path: :articles, only: :index do
+      resources :comments, only: :index
+    end
+  end
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {
+            "http::GET::/images",
+            "http::GET::/images/{param}",
+            "http::GET::/me",
+            "http::GET::/api/articles",
+            "http::GET::/api/articles/{param}/comments",
+        }
+
+    @pytest.mark.parametrize("path", ["", "/"])
+    def test_an_empty_path_option_leaves_the_resource_name(self, tmp_path: Path, path: str) -> None:
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            f"""Rails.application.routes.draw do
+  resources :photos, path: "{path}", only: [:index, :show]
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {
+            "http::GET::/photos",
+            "http::GET::/photos/{param}",
+        }
+
+    def test_a_path_option_inside_an_inline_block_is_not_the_outer_resources(
+        self, tmp_path: Path
+    ) -> None:
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  resources :posts, only: :index do resources :comments, path: "notes" end
+end
+""",
+        )
+        assert "http::GET::/posts" in _provider_ids(tmp_path)
+        assert "http::GET::/notes" not in _provider_ids(tmp_path)
+
+    def test_on_member_and_on_collection_routes_are_read(self, tmp_path: Path) -> None:
+        # `get :preview, on: :member` is a route of its own, not a `member`
+        # block; the line used to be taken for the block and dropped.
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  resources :posts, only: [] do
+    get :preview, on: :member
+    get :feed, on: :collection
+    get :archive, :on => :collection
+    get :history, :on => :member
+  end
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {
+            "http::GET::/posts/{param}/preview",
+            "http::GET::/posts/feed",
+            "http::GET::/posts/archive",
+            "http::GET::/posts/{param}/history",
+        }
+
+    def test_member_and_collection_routes_of_a_nested_resource_keep_the_parent(
+        self, tmp_path: Path
+    ) -> None:
+        # A member or collection route of `comments` nested in `posts` is
+        # served under /posts/:post_id/comments, not /comments.
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  namespace :api do
+    resources :posts, only: [] do
+      resources :comments, only: :index do
+        member do
+          post :like
+        end
+        collection do
+          get :search
+        end
+      end
+    end
+  end
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {
+            "http::GET::/api/posts/{param}/comments",
+            "http::POST::/api/posts/{param}/comments/{param}/like",
+            "http::GET::/api/posts/{param}/comments/search",
+        }
+
     def test_route_containing_draw_is_not_treated_as_draw_call(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
@@ -208,6 +317,66 @@ end
         contracts = [c for c in HttpExtractor().extract(tmp_path, "api") if c.role == "provider" and "/audit" in c.contract_id]
         assert len(contracts) == 1
         assert contracts[0].file_path == "config/routes.rb"
+
+    def _around(self, repo: Path, part: str) -> None:
+        body = f"  get '/first'\n{part}  get '/last'\n"
+        _write(repo, "config/routes.rb", f"Rails.application.routes.draw do\n{body}end\n")
+
+    @pytest.mark.parametrize(
+        "drawn",
+        [
+            {"a": "get '/a'\ndraw(:a)\n"},
+            {"a": "get '/a'\ndraw(:b)\n", "b": "draw(:a)\n"},
+            {"a": "get '/a'\nconcern :c do\n  draw(:a)\nend\nconcerns :c\n"},
+        ],
+    )
+    def test_a_file_that_draws_itself_is_read_once(
+        self, tmp_path: Path, drawn: dict[str, str]
+    ) -> None:
+        self._around(tmp_path, "  draw(:a)\n")
+        for name, text in drawn.items():
+            _write(tmp_path, f"config/routes/{name}.rb", text)
+        assert _provider_ids(tmp_path) == {f"http::GET::/{p}" for p in ("first", "a", "last")}
+
+    def test_a_file_drawn_in_two_scopes_gives_both(self, tmp_path: Path) -> None:
+        scopes = "".join(f"  namespace :{n} do\n    draw(:a)\n  end\n" for n in ("x", "y"))
+        self._around(tmp_path, scopes)
+        _write(tmp_path, "config/routes/a.rb", "get 'a'\n")
+        assert {"http::GET::/x/a", "http::GET::/y/a"} < _provider_ids(tmp_path)
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "concern :c do\n get 'q'\n concerns :c\nend\n",
+            "concern :c do\n get 'q'\n concerns :d\nend\nconcern :d do\n concerns :c\nend\n",
+            "concern :c do\n get 'q'\n resources :k, only: [], concerns: :c\nend\n",
+        ],
+    )
+    def test_a_concern_that_includes_itself_is_read_once(self, tmp_path: Path, body: str) -> None:
+        self._around(tmp_path, body + "resources :p, only: [], concerns: :c\n")
+        found = {f"http::GET::/{p}" for p in ("first", "p/{param}/q", "last")}
+        assert _provider_ids(tmp_path) == found
+
+    def test_a_drawn_file_in_another_encoding_is_read(self, tmp_path: Path) -> None:
+        self._around(tmp_path, "  draw(:a)\n")
+        _write(tmp_path, "config/routes/a.rb", "")
+        (tmp_path / "config/routes/a.rb").write_bytes("# caf\xe9\nget '/a'\n".encode("latin-1"))
+        assert _provider_ids(tmp_path) == {f"http::GET::/{p}" for p in ("first", "a", "last")}
+
+    def test_a_drawn_file_that_cannot_be_read_costs_only_itself(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._around(tmp_path, "  draw(:a)\n")
+        _write(tmp_path, "config/routes/a.rb", "get '/a'\n")
+        real = Path.read_text
+
+        def refuse(path: Path, *args: object, **kwargs: object) -> str:
+            if path.name == "a.rb":
+                raise PermissionError(path)
+            return real(path, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(Path, "read_text", refuse)
+        assert _provider_ids(tmp_path) == {"http::GET::/first", "http::GET::/last"}
 
     def test_scope_namespace_and_member_inline_end(self, tmp_path: Path) -> None:
         _write(

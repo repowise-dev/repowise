@@ -14,13 +14,13 @@ sibling repo by package *name*, not only by a relative path.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from repowise.core.config_text import load_json, load_xml
 from repowise.core.ingestion.composer import (
     COMPOSER_JSON,
     ComposerManifest,
@@ -125,7 +125,7 @@ class _ManifestIndex:
 
 def _read_json(path: Path) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return load_json(path.read_text(encoding="utf-8"), path)
     except (OSError, ValueError):
         return None
 
@@ -207,7 +207,7 @@ def _walk_project_manifests(
                 if any(part.lower() in _CSPROJ_SKIP_DIRS_LOWER for part in relative_dirs):
                     continue
                 try:
-                    index.trees[path] = ET.parse(path)
+                    index.trees[path] = ET.ElementTree(load_xml(path.read_bytes(), path))
                 except (ET.ParseError, OSError):
                     continue
                 csprojects.append(path)
@@ -430,8 +430,8 @@ def _scan_python(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
     Each project the repo ships is read: its ``pyproject.toml`` (PEP 621,
     optional dependencies, Poetry and its groups) and the ``requirements*.txt``
     beside it. Names compare in their PEP 503 spelling. A Poetry path
-    dependency or a uv path source resolves by that path alone, as an npm
-    ``file:`` spec does.
+    dependency, a uv path source or a requirements path install
+    (``-e ../api``) resolves by that path alone, as an npm ``file:`` spec does.
     """
     for rel_dir in index.python_by_repo.get(alias, ()):
         base = repo_path / rel_dir
@@ -443,6 +443,24 @@ def _scan_python(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
         for key, version, manifest in _python_requirements(base, repo_path):
             if key not in pathed:
                 yield _name_dep(index, alias, "pypi", key, version, manifest, "pip_package")
+        for manifest, ref in _requirements_path_refs(base, repo_path):
+            yield _path_dep(index, alias, base, ref, manifest, "pip_path")
+
+
+def _requirements_path_refs(base: Path, repo_path: Path) -> Iterator[tuple[str, str]]:
+    """``(manifest, ref)`` for every local path a requirements file installs."""
+    try:
+        filenames = sorted(f.name for f in base.iterdir() if f.is_file())
+    except OSError:
+        return
+    for filename in filenames:
+        if _is_requirements_manifest(filename):
+            yield from pypi.requirements_path_refs(base / filename, repo_path)
+
+
+def _is_requirements_manifest(filename: str) -> bool:
+    lower = filename.lower()
+    return lower.startswith("requirements") and lower.endswith(".txt")
 
 
 def _cmake_manifests(index: _ManifestIndex, alias: str, root: Path) -> Iterator[Path]:
@@ -482,7 +500,8 @@ def _scan_cargo(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
         return
     data = _load_toml(cargo_path)
     for section in ("dependencies", "dev-dependencies", "build-dependencies"):
-        for spec in data.get(section, {}).values():
+        table = data.get(section)
+        for spec in table.values() if isinstance(table, dict) else ():
             if isinstance(spec, dict) and "path" in spec:
                 yield _path_dep(index, alias, repo_path, spec["path"], "Cargo.toml", "cargo_path")
 
@@ -493,8 +512,8 @@ def _scan_go_mod(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
     if not go_mod.is_file():
         return
     try:
-        content = go_mod.read_text(encoding="utf-8")
-    except Exception:
+        content = go_mod.read_text(encoding="utf-8", errors="replace")
+    except OSError:
         return
     in_replace_block = False
     for line in content.splitlines():
@@ -507,8 +526,8 @@ def _scan_go_mod(index: _ManifestIndex, alias: str, repo_path: Path) -> _Deps:
             continue
         if stripped.startswith("replace ") or in_replace_block:
             parts = stripped.replace("replace ", "").split("=>")
-            if len(parts) == 2:
-                target_path = parts[1].strip().split()[0]  # first token after =>
+            if len(parts) == 2 and parts[1].strip():
+                target_path = parts[1].split()[0]  # first token after =>
                 if target_path.startswith("..") or target_path.startswith("./"):
                     yield _path_dep(index, alias, repo_path, target_path, "go.mod", "go_replace")
 

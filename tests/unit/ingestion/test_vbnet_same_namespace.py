@@ -9,8 +9,10 @@ Form.vb / Form.Designer.vb ``Partial Class`` split.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import ClassVar
 
 import networkx as nx
+import pytest
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.languages.vbnet_same_namespace import (
@@ -366,3 +368,126 @@ class TestUnicodeIdentifiers:
         }
         g = _graph_for(texts)
         assert resolve_vbnet_same_namespace_refs(g, None, texts, None) == 0
+
+
+class TestNamesOutsideCode:
+    """A name in a comment is no use of the type in code. #8580."""
+
+    _INVOICE: ClassVar[dict[str, str]] = {
+        "App/Invoice.vb": (
+            "Namespace Billing\n    Public Class Invoice\n"
+            "        Public Total As Integer\n    End Class\nEnd Namespace\n"
+        ),
+    }
+
+    def _edge(self, text: str) -> dict | None:
+        texts = {**self._INVOICE, "App/Cart.vb": text}
+        g = _graph_for(texts)
+        resolve_vbnet_same_namespace_refs(g, None, texts, None)
+        return g.get_edge_data("App/Cart.vb", "App/Invoice.vb")
+
+    def _cart(self, body: str) -> str:
+        return (
+            "Namespace Billing\n"
+            f"{body}"
+            "    Public Class Cart\n"
+            "        Public Count As Integer\n"
+            "    End Class\n"
+            "End Namespace\n"
+        )
+
+    def test_a_name_only_in_a_quote_comment_links_as_doc_comment(self) -> None:
+        edge = self._edge(self._cart("    ' Unlike Invoice, a cart has no number.\n"))
+        assert edge is not None and edge["hint_source"] == "doc_comment"
+
+    @pytest.mark.parametrize("keyword", ["REM", "Rem", "rem"])
+    def test_a_name_only_in_a_rem_comment_links_as_doc_comment(self, keyword: str) -> None:
+        edge = self._edge(self._cart(f"    {keyword} Unlike Invoice, a cart has no number.\n"))
+        assert edge is not None and edge["hint_source"] == "doc_comment"
+
+    def test_rem_is_a_word_not_a_prefix(self) -> None:
+        # REMEMBER must not open a comment; Invoice after it is still code.
+        edge = self._edge(
+            "Namespace Billing\n"
+            "    Public Class Cart\n"
+            "        Public Sub Run()\n"
+            "            REMEMBER Invoice\n"
+            "        End Sub\n"
+            "    End Class\n"
+            "End Namespace\n"
+        )
+        assert edge is not None and edge["hint_source"] == "same_namespace"
+
+    def test_a_name_only_in_a_doc_comment_links_as_doc_comment(self) -> None:
+        edge = self._edge(
+            self._cart("    ''' <summary>Unlike Invoice, a cart has no number.</summary>\n")
+        )
+        assert edge is not None and edge["hint_source"] == "doc_comment"
+
+    def test_an_apostrophe_in_a_string_opens_no_comment(self) -> None:
+        edge = self._edge(
+            "Namespace Billing\n"
+            "    Public Class Cart\n"
+            '        Public Note As String = "don\'t"\n'
+            "        Public Due As Invoice\n"
+            "    End Class\n"
+            "End Namespace\n"
+        )
+        assert edge is not None and edge["hint_source"] == "same_namespace"
+
+    def test_an_apostrophe_in_a_multiline_string_opens_no_comment(self) -> None:
+        edge = self._edge(
+            "Namespace Billing\n"
+            "    Public Class Cart\n"
+            '        Public Note As String = "first line\n'
+            'don\'t" : Public Due As Invoice\n'
+            "    End Class\n"
+            "End Namespace\n"
+        )
+        assert edge is not None and edge["hint_source"] == "same_namespace"
+
+    def test_escaped_quotes_in_a_string_open_no_comment(self) -> None:
+        edge = self._edge(
+            "Namespace Billing\n"
+            "    Public Class Cart\n"
+            '        Public Note As String = "He said ""don\'t"""\n'
+            "        Public Due As Invoice\n"
+            "    End Class\n"
+            "End Namespace\n"
+        )
+        assert edge is not None and edge["hint_source"] == "same_namespace"
+
+    def test_a_bracketed_rem_identifier_is_not_a_comment(self) -> None:
+        edge = self._edge(
+            "Namespace Billing\n"
+            "    Public Class Cart\n"
+            "        Public Sub Run()\n"
+            "            Dim [Rem] As Invoice\n"
+            "        End Sub\n"
+            "    End Class\n"
+            "End Namespace\n"
+        )
+        assert edge is not None and edge["hint_source"] == "same_namespace"
+
+    def test_a_rem_member_access_is_not_a_comment(self) -> None:
+        edge = self._edge(
+            "Namespace Billing\n"
+            "    Public Class Cart\n"
+            "        Public Sub Run()\n"
+            "            Dim due = obj.Rem : Dim x As Invoice\n"
+            "        End Sub\n"
+            "    End Class\n"
+            "End Namespace\n"
+        )
+        assert edge is not None and edge["hint_source"] == "same_namespace"
+
+    def test_a_name_in_code_keeps_its_hint_when_a_comment_repeats_it(self) -> None:
+        edge = self._edge(
+            "Namespace Billing\n"
+            "    ' an Invoice\n"
+            "    Public Class Cart\n"
+            "        Public Due As Invoice\n"
+            "    End Class\n"
+            "End Namespace\n"
+        )
+        assert edge is not None and edge["hint_source"] == "same_namespace"

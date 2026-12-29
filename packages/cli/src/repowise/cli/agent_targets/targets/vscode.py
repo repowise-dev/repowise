@@ -89,6 +89,25 @@ def mcp_config_path(repo_path: Path) -> Path:
     return repo_path / ".vscode" / "mcp.json"
 
 
+def written_command(repo_path: Path) -> object:
+    """The ``servers.repowise.command`` currently stored in the workspace file."""
+    entry = read_servers(mcp_config_path(repo_path), "servers").get("repowise")
+    return entry.get("command") if isinstance(entry, dict) else None
+
+
+def venv_warning(repo_path: Path) -> str | None:
+    """One line for a workspace config pinned to a virtualenv, else None."""
+    from ..formats.server_entry import pinned_in_venv
+
+    command = written_command(repo_path)
+    if not pinned_in_venv(command):
+        return None
+    return (
+        f".vscode/mcp.json pins an absolute path into a virtualenv: {command}. "
+        "If that venv is temporary, the MCP server will not start once it is removed."
+    )
+
+
 def extensions_config_path(repo_path: Path) -> Path:
     return repo_path / ".vscode" / "extensions.json"
 
@@ -122,7 +141,9 @@ def write_server(repo_path: Path, spec: ServerSpec) -> tuple[str, FileWrite]:
     """
     from ..formats.server_entry import write_json_servers
 
-    return write_json_servers(mcp_config_path(repo_path), "servers", spec, local_type="stdio")
+    return write_json_servers(
+        mcp_config_path(repo_path), "servers", spec, local_type="stdio", keep_command=True
+    )
 
 
 def write_mcp_config(repo_path: Path) -> FileWrite:
@@ -398,6 +419,10 @@ class VSCodeTarget:
         try:
             written = write_mcp_config(repo_path)
             result.record(written.path, written.action)
+            if written.action in (FileAction.CREATED, FileAction.UPDATED):
+                warning = venv_warning(repo_path)
+                if warning:
+                    result.note(warning)
         except RemoteServerEntryError:
             # Before the broader handler below, which it would otherwise reach
             # as a ``ValueError`` and be described as an unreadable file. It is

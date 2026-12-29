@@ -123,6 +123,34 @@ def store_holds_vectors(store_dir: Path) -> bool:
 
 #: Stores whose "run repowise reindex" notice this process already printed.
 _LEGACY_NOTICE_SHOWN: set[Path] = set()
+_KEPT_NOTICE_SHOWN: set[Path] = set()
+
+
+def say_vectors_kept(store_dir: Path, *, other_model: bool = False) -> None:
+    """Say, once per process, that this run leaves a real embedder's vectors as they are.
+
+    *other_model*: the run has an embedder, but not the one that wrote them.
+
+    On stderr: it fires below whichever command asked for a store, and that
+    command's stdout may be a JSON document.
+    """
+    from repowise.cli.helpers import err_console
+
+    if store_dir in _KEPT_NOTICE_SHOWN:
+        return
+    _KEPT_NOTICE_SHOWN.add(store_dir)
+    if other_model:
+        err_console.print(
+            "[yellow]Search vectors left unchanged:[/yellow] another embedding model wrote them, and "
+            "two models cannot be ranked together. Go back to that model, or run "
+            "[cyan]repowise reindex[/cyan] to embed every page with this one."
+        )
+        return
+    err_console.print(
+        "[yellow]Search vectors left unchanged:[/yellow] this run has no working embedder. Set its "
+        "API key, or name one with [cyan]repowise config set embedder <name>[/cyan]. The "
+        "next [cyan]repowise update[/cyan] then embeds the pages that changed."
+    )
 
 
 def legacy_store_notice(store_dir: Path) -> str | None:
@@ -198,9 +226,9 @@ def embed_failure_message(embedder: str | None, embed_failed_pages: int) -> str 
     if not embed_failed_pages or not embedder or embedder == "mock":
         return None
     return (
-        f"Embedding failed for {embed_failed_pages} page(s), so semantic search is "
-        "unavailable (full-text search still works). Fix the cause in the warning "
-        "above, then run: repowise reindex."
+        f"Embedding failed for {embed_failed_pages} page(s), so semantic search misses "
+        "them (full-text search still works). Fix the cause in the warning above, "
+        "then run: repowise update."
     )
 
 
@@ -291,24 +319,8 @@ def build_vector_store(repo_path: Path, embedder: Any, *, summaries: bool = Fals
             err_console.print(f"[yellow]{notice}[/yellow]", markup=True, highlight=False)
         return None
     if _mock_would_clobber(store_dir, embedder):
-        # Say it once, here, rather than in each caller: skipping silently is
-        # how someone ends up wondering why search went quiet. Worded as
-        # "not updating" rather than "skipped" because the generation phase
-        # substitutes a throwaway in-memory store for a None one, so this run
-        # does still embed; it just does not persist anywhere.
-        #
-        # stderr, not stdout: this fires two modules below whichever command
-        # asked for a store, so a command-level "divert notices in --format
-        # json" cannot reach it, and on stdout it would land inside the JSON
-        # document. Same defect that corrupted ``search --format json`` from
-        # ``build_embedder``; fixed at the source for the same reason.
-        from repowise.cli.helpers import err_console
-
-        err_console.print(
-            "[yellow]Search index left unchanged:[/yellow] this run has no real embedder, "
-            "and the\nexisting index was built with one. Kept it rather than overwrite it. "
-            "Set an\nembedder key and run [cyan]repowise reindex[/cyan] to refresh it."
-        )
+        # Said here, not in each caller: silence is how search goes quiet unnoticed.
+        say_vectors_kept(store_dir)
         return None
     if not summaries and not store_holds_vectors(store_dir) and not is_semantic_embedder(embedder):
         # The marker records what a keyless run's store used to tell later

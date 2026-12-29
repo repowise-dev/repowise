@@ -18,7 +18,9 @@ matched as given, since ``.`` and ``/`` are meaningful inside them.
 from __future__ import annotations
 
 import difflib
+import json
 import os
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sqlalchemy import func, or_, select
@@ -33,8 +35,9 @@ from repowise.core.ingestion.symbol_identity import (
     split_symbol_id,
     untyped_symbol_id,
 )
-from repowise.core.persistence.models import WikiSymbol
+from repowise.core.persistence.models import GraphNode, WikiSymbol
 from repowise.core.persistence.sql import LIKE_ESCAPE, escape_like
+from repowise.server._test_flags import FileTestFlags, file_test_flags
 
 # Separators used between name segments AFTER the file path.
 NAME_SEPARATORS = (".", "::", "/")
@@ -177,6 +180,41 @@ def is_header_declaration(path: str | None, kind: str | None, language: str | No
     )
 
 
+async def declared_bodies(session, repo_id: str, rows: Sequence[Any]) -> dict[str, str | None]:
+    """``{symbol id: id of its body}`` for the C/C++ header functions among *rows*, as the graph
+    paired them, None for one without a body elsewhere. Callers are kept on the body. An index
+    from before pairings were stored gives no entry."""
+    declared = {r.symbol_id for r in rows if is_header_declaration(r.file_path, r.kind, r.language)}
+    if not declared:
+        return {}
+    nodes = await session.execute(
+        select(GraphNode.node_id, GraphNode.community_meta_json).where(
+            GraphNode.repository_id == repo_id,
+            GraphNode.node_id.in_(declared),
+            GraphNode.community_meta_json.contains("defined_by"),
+        )
+    )
+    return {node_id: json.loads(meta)["defined_by"] for node_id, meta in nodes.all()}
+
+
+async def body_kinds(session, repo_id: str, rows: Sequence[Any]) -> dict[str, str]:
+    """``{symbol id: kind}`` for each body among *rows* that is stored as another kind than its
+    declaration: ``int a::f() { }`` is a method of ``a`` to a file that cannot tell what ``a`` is."""
+    bodies = {r.symbol_id: r.name for r in rows if r.language == "cpp" and r.kind == "method"}
+    if not bodies:
+        return {}
+    declared = await session.execute(
+        select(GraphNode.kind, GraphNode.community_meta_json).where(
+            GraphNode.repository_id == repo_id,
+            GraphNode.name.in_(set(bodies.values())),
+            GraphNode.kind == "function",
+            GraphNode.community_meta_json.contains("defined_by"),
+        )
+    )
+    kinds = {json.loads(meta)["defined_by"]: kind for kind, meta in declared.all()}
+    return {body: kinds[body] for body in bodies if body in kinds}
+
+
 def _is_python_inner(kind: str | None, language: str | None, parent_name: str | None) -> bool:
     """Whether a Python class or function sits inside another definition, or a
     method belongs to a class that a function defines (``make::Store``)."""
@@ -196,6 +234,7 @@ def symbol_rank_key(
     parent_name: str | None = None,
     centrality: float = 0.0,
     by_origin: bool = True,
+    is_test: bool | None = None,
 ) -> tuple:
     """Sort key (ascending) for symbols competing for one name, best first.
 
@@ -211,7 +250,7 @@ def symbol_rank_key(
     """
     match = _names_query(query, name, qualified_name)
     path = path or ""
-    not_production = path_origin(path) != "production"
+    not_production = path_origin(path, is_test=is_test) != "production"
     return (
         match is not True,
         match is None,
@@ -226,8 +265,23 @@ def symbol_rank_key(
     )
 
 
+async def order_indexed_candidates(
+    session, repo_id: str, rows: list[WikiSymbol], file_path: str | None, query: str | None
+) -> list[WikiSymbol]:
+    """Rank ambiguous definitions by the files that own them."""
+    if len(rows) <= 1:
+        return rows
+    flags = await file_test_flags(session, repo_id, (r.file_path for r in rows))
+    kinds = await body_kinds(session, repo_id, rows) if query else None
+    return order_candidates(rows, file_path, query, flags, kinds)
+
+
 def order_candidates(
-    rows: list[WikiSymbol], queried_file_path: str | None, query: str | None = None
+    rows: list[WikiSymbol],
+    queried_file_path: str | None,
+    query: str | None = None,
+    flags: FileTestFlags | None = None,
+    kinds: Mapping[str, str] | None = None,
 ) -> list[WikiSymbol]:
     """Deterministically order a candidate list, best match first.
 
@@ -240,7 +294,8 @@ def order_candidates(
     Ambiguous lookups (len > 1) are NOT collapsed here — the caller decides
     whether to serve every candidate or just the head. With *query* the whole
     list is in rank order; without, the remainder is ordered by source
-    position for readability.
+    position for readability. *kinds*: what a row ranks as, where that is not
+    its own kind (:func:`body_kinds`).
     """
     if len(rows) <= 1:
         return rows
@@ -252,10 +307,11 @@ def order_candidates(
                 query,
                 name=r.name,
                 qualified_name=r.qualified_name,
-                kind=r.kind,
+                kind=(kinds or {}).get(r.symbol_id, r.kind),
                 path=r.file_path,
                 language=r.language,
                 parent_name=r.parent_name,
+                is_test=flags.get(r.file_path) if flags else None,
             )
             if query
             else ()
@@ -318,7 +374,7 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         if base_symbol_id(row.symbol_id) in variants or untyped_symbol_id(row.symbol_id) in variants
     ]
     if rows:
-        return order_candidates(rows, file_path, name)
+        return await order_indexed_candidates(session, repo_id, rows, file_path, name)
 
     variants = name_variants(name)
 
@@ -333,7 +389,7 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         )
         rows = list(res.scalars().all())
         if rows:
-            return order_candidates(rows, file_path, name)
+            return await order_indexed_candidates(session, repo_id, rows, file_path, name)
 
         # 3. Match on (file_path, name) — last segment of qualified name.
         res = await session.execute(
@@ -345,7 +401,7 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         )
         rows = list(res.scalars().all())
         if rows:
-            return order_candidates(rows, file_path, name)
+            return await order_indexed_candidates(session, repo_id, rows, file_path, name)
 
     # 4. Suffix file-path match — the caller passed a bare filename or partial
     #    path ("answer.py::get_answer") instead of the full indexed path.
@@ -366,7 +422,7 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
         )
         rows = list(res.scalars().all())
         if rows:
-            return order_candidates(rows, file_path, name)
+            return await order_indexed_candidates(session, repo_id, rows, file_path, name)
 
     # 5. A qualified name with no file ("Client.send", "Command::Find"): the
     #    head is a class, not a path, so match the qualified_name tail
@@ -385,7 +441,8 @@ async def resolve_symbol_rows(session, repo_id: str, symbol_id: str) -> list[Wik
                 ),
             )
         )
-        return order_candidates(_exact_case_first(list(res.scalars().all()), dotted), None, dotted)
+        rows = _exact_case_first(list(res.scalars().all()), dotted)
+        return await order_indexed_candidates(session, repo_id, rows, None, dotted)
 
     return []
 

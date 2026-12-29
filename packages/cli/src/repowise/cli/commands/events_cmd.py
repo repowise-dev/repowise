@@ -49,7 +49,7 @@ async def _read(root: Path, since: datetime | None, kinds: tuple[str, ...], limi
     """``(events, snapshot runs stored)``, or ``None`` without an index."""
     from repowise.core.events.store import list_events, snapshot_run_count
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             return None
         session, repo_id = opened

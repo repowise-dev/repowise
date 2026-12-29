@@ -39,6 +39,8 @@ Four signals rank a component:
 - Public API removed or changed in a breaking way.
 - Changes a user would notice, when summaries exist.
 
+Above them come up to three **main stories**: the areas most of the changes worked on, such as "Workspace, 76 of 446 changes (17%)". An area is the scope the titles declare (`fix(workspace): ...`), or the folder when most titles declare none. When several changes in an area share a phrase, such as "resolve calls by type", the story names it. When no area stands out, or the window has fewer than 10 changes, no story is shown.
+
 After the top components come the shape of the code over the window and a **Might break for you** list of public functions, classes and other declarations that were removed or changed. Each row is `measured` or `uncertain`, and only measured rows are called breaking. The briefing also says how many changes it checked, so an empty list means nothing was found in those.
 
 It works with no model. If you have one configured, it also writes the briefing as prose, for a `plain` or a `technical` reader. The model never writes the "Shape of the code" or "Might break for you" sections.
@@ -134,8 +136,8 @@ With a model configured, each change also gets a short summary: a headline anyon
 
 - Summaries are written in the background after `repowise update`, for the newest 50 changes that have none. Each change is sent to the model once.
 - After a first `init`, they are written at the next update or when you first open the list in the dashboard.
-- `repowise costs` shows the spend under `change_summary`.
-- Nothing is sent with `changes.summaries: false`, with `REPOWISE_OFFLINE` set, or with no model configured.
+- `update` says how many model calls it leaves in the background and about what they cost, when the model has a known price. `repowise costs` shows the spend under `change_summary`.
+- Nothing is sent with `changes.summaries: false`, with `REPOWISE_OFFLINE` set, or with no model configured. An API key that is only found in the environment counts once a model has written the repo's documentation.
 
 ### The record and its in-toto export
 
