@@ -82,7 +82,9 @@ def test_generate_state_write_clears_the_lanes_that_ran(monkeypatch, tmp_path: P
     assert PENDING_DECISION_LANES_KEY not in load_state(tmp_path)
 
 
-def test_update_full_settles_the_lanes_its_run_reports(monkeypatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("pending", [(), ("pr",)])
+def test_update_full_settles_the_lanes_its_run_reports(monkeypatch, tmp_path: Path, pending) -> None:
+    buf = _capture(monkeypatch, upgrade_flow)
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init"], cwd=repo, capture_output=True, check=True)
@@ -95,19 +97,30 @@ def test_update_full_settles_the_lanes_its_run_reports(monkeypatch, tmp_path: Pa
     monkeypatch.setattr(upgrade_flow, "release_update_lock", lambda *a, **k: None)
 
     async def succeed(*_a, **_k):
-        return [], 0, {
+        return [SimpleNamespace()] if pending else [], 0, {
             "git_history_coverage": None,
             "file_pages": {"configured_cap": None},
             "search": {"full_text": "available", "semantic": "unavailable", "next_command": None},
             "embedding_error": None,
-            "decision_lanes_pending": (),
+            "decision_lanes_pending": pending,
+            "stub_fallbacks": 1 if pending else 0,
         }
 
     monkeypatch.setattr(upgrade_flow, "_run_upgrade", succeed)
     upgrade_flow.upgrade_to_full(
         repo, provider_name=None, model=None, reasoning=None, concurrency=1, yes=True
     )
-    assert PENDING_DECISION_LANES_KEY not in load_state(repo)
+    if pending:
+        assert load_state(repo)[PENDING_DECISION_LANES_KEY] == ["pr"]
+        assert "Upgrade complete with warnings" in buf.getvalue()
+        assert "0 documentation pages written" in buf.getvalue()
+        assert "1 page(s) could not be written" in buf.getvalue()
+        assert buf.getvalue().count("repowise generate") == 1
+        assert "Decision extraction incomplete for PRs." in buf.getvalue()
+        assert "repowise generate --unwritten --cascade none --dry-run" in buf.getvalue()
+    else:
+        assert PENDING_DECISION_LANES_KEY not in load_state(repo)
+        assert "Decision extraction incomplete" not in buf.getvalue()
 
 
 def _status(monkeypatch, tmp_path: Path, state: dict, *args: str):
@@ -193,7 +206,33 @@ async def test_a_lane_run_that_raises_keeps_every_lane_pending(monkeypatch) -> N
         None, "repo-1", Path("."), plan, provider=SimpleNamespace(), inputs=None
     )
     assert outcome.still_pending == LANES
-    assert "store locked" in buf.getvalue()
+    assert "store locked" not in buf.getvalue()
+    assert "0 found" not in buf.getvalue()
+    assert "Decision extraction failed for PRs, history and comments" in buf.getvalue()
+
+
+@pytest.mark.parametrize("pending,found", [((), 0), (("pr",), 2), (LANES, 0)])
+async def test_report_only_counts_completed_sources(monkeypatch, pending, found):
+    buf = _capture(monkeypatch, cli_lanes)
+
+    async def run(*args, **kwargs):
+        return DecisionLaneOutcome(found=found, still_pending=pending)
+
+    monkeypatch.setattr(cli_lanes, "run_decision_lanes", run)
+    await cli_lanes.run_and_report_lanes(
+        None, "repo", Path("."), DecisionLanePlan(LANES, calls=2), provider=MOCK, inputs=None
+    )
+    text = buf.getvalue()
+    if not pending:
+        assert "0 found" in text
+        assert "failed" not in text
+        return
+    assert "may be missing" in text
+    assert "remain pending" in text
+    assert "0 found" not in text
+    if pending == ("pr",):
+        assert "Decisions from history and comments: 2 found" in text
+        assert "failed for PRs." in text
 
 
 @pytest.mark.parametrize("provider", [None, MOCK], ids=["keyless", "priced"])
@@ -209,3 +248,79 @@ def test_a_dry_run_records_the_docs_plan_shown_with_or_without_a_price(
     plans = [PageTypePlan(page_type="module_page", count=3, level=0)]
     assert gate(plans, provider, tmp_path, yes=True, dry_run=True) is False
     assert docs_priced(tmp_path) is True
+
+
+@pytest.mark.parametrize(
+    "error, hint",
+    [
+        (TimeoutError, "timed out"),
+        (PermissionError, "Permission denied"),
+        (ConnectionError, "Connection failed"),
+    ],
+)
+async def test_lane_error_discloses_only_safe_category(monkeypatch, error, hint):
+    buf = _capture(monkeypatch, cli_lanes)
+
+    async def fail(*args, **kwargs):
+        raise error("sensitive exception detail")
+
+    monkeypatch.setattr(cli_lanes, "run_decision_lanes", fail)
+    result = await cli_lanes.run_and_report_lanes(
+        None, "repo", Path("."), DecisionLanePlan(LANES, calls=2), provider=MOCK, inputs=None
+    )
+    assert result.still_pending == LANES
+    assert hint in buf.getvalue()
+    assert "sensitive" not in buf.getvalue()
+
+
+async def test_real_lane_timeout_reaches_the_cli_without_a_progress_sink(monkeypatch, tmp_path):
+    import asyncio
+
+    from repowise.core.analysis.decision_extractor import DecisionExtractor
+    from repowise.core.pipeline.phases import analysis
+
+    async def stalled(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(DecisionExtractor, "extract_all", stalled)
+    monkeypatch.setattr(analysis, "DECISION_EXTRACTION_TIMEOUT_SECS", 0.01)
+    buf = _capture(monkeypatch, cli_lanes)
+    inputs = SimpleNamespace(
+        graph_builder=SimpleNamespace(graph=lambda: None),
+        git_meta_map={},
+        parsed_files=[],
+        source_map={},
+    )
+    result = await cli_lanes.run_and_report_lanes(
+        None, "repo", tmp_path, DecisionLanePlan(LANES, calls=2), provider=MOCK, inputs=inputs
+    )
+    assert result.still_pending == LANES
+    assert "timed out" in buf.getvalue()
+    assert "0 found" not in buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    "error, hint",
+    [(PermissionError, "Permission denied"), (ConnectionError, "Connection failed")],
+)
+async def test_extractor_failure_reaches_lane_reporting(monkeypatch, tmp_path, error, hint):
+    from repowise.core.analysis.decision_extractor import DecisionExtractor
+
+    async def fail(*args, **kwargs):
+        raise error("sensitive exception detail")
+
+    monkeypatch.setattr(DecisionExtractor, "extract_all", fail)
+    buf = _capture(monkeypatch, cli_lanes)
+    inputs = SimpleNamespace(
+        graph_builder=SimpleNamespace(graph=lambda: None),
+        git_meta_map={},
+        parsed_files=[],
+        source_map={},
+    )
+    result = await cli_lanes.run_and_report_lanes(
+        None, "repo", tmp_path, DecisionLanePlan(LANES, calls=2), provider=MOCK, inputs=inputs
+    )
+    assert result.still_pending == LANES
+    assert hint in buf.getvalue()
+    assert "sensitive" not in buf.getvalue()
+    assert "0 found" not in buf.getvalue()
