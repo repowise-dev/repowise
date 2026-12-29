@@ -29,7 +29,8 @@
 ; Class field holding a function: ``static create = (...) => {}``,
 ; ``handler = function () {}``. JavaScript's grammar calls it field_definition
 ; and names it ``property``, so the TypeScript pattern never reached it. Gated
-; on the value being a function, so ``count = 0`` mints no symbol.
+; on the value being a function, so ``count = 0`` mints no symbol. A value in
+; parentheses, ``handler = (() => {})``, counts too.
 (field_definition
   property: [(property_identifier) (private_property_identifier)] @symbol.name
   value: [
@@ -38,6 +39,13 @@
     (function_expression parameters: (formal_parameters) @symbol.params)
     (arrow_function)
     (function_expression)
+    (parenthesized_expression [
+      (arrow_function parameters: (formal_parameters) @symbol.params)
+      (arrow_function parameter: (identifier) @symbol.params)
+      (function_expression parameters: (formal_parameters) @symbol.params)
+      (arrow_function)
+      (function_expression)
+    ])
   ]
 ) @symbol.def
 

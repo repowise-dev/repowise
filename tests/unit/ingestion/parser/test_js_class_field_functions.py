@@ -19,6 +19,7 @@ class Thing {
   unparenthesized = x => x;
   #hidden = () => 3;
   loader = async (id) => id;
+  wrapped = ((evt) => track(evt));
   count = 0;
   items = [1, 2, 3];
 }
@@ -40,6 +41,7 @@ def test_function_fields_are_methods_of_the_class(parser: ASTParser) -> None:
         "unparenthesized": ("method", "unparenthesized(x)"),
         "#hidden": ("method", "#hidden()"),
         "loader": ("method", "loader(id)"),
+        "wrapped": ("method", "wrapped(evt)"),
     }
 
 
@@ -51,6 +53,11 @@ def test_async_arrow_field_is_async(parser: ASTParser) -> None:
 def test_call_inside_a_field_function_is_keyed_to_it(parser: ASTParser) -> None:
     (call,) = [c for c in _symbols(parser).calls if c.target_name == "save"]
     assert call.caller_symbol_id == "src/thing.js::Thing::handler"
+
+
+def test_call_inside_a_parenthesized_field_function_is_keyed_to_it(parser: ASTParser) -> None:
+    (call,) = [c for c in _symbols(parser).calls if c.target_name == "track"]
+    assert call.caller_symbol_id == "src/thing.js::Thing::wrapped"
 
 
 def test_jsx_file_agrees(parser: ASTParser) -> None:
