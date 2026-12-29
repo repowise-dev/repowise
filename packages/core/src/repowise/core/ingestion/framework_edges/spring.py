@@ -33,7 +33,9 @@ Expanded in Phase 4 of the JVM parity plan. The handler now covers:
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Callable, Iterable
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -516,22 +518,12 @@ def _add_spring_edges(
     return count
 
 
-def _symbol(parsed: Any, kind: str, name: str, line: int) -> Any:
-    return symbol_at((s for s in parsed.symbols if s.kind == kind and s.name == name), line)
-
-
-def _ends(
-    parsed_files: dict[str, Any],
-    path: str,
-    point: spring_beans.Point,
-    bean_path: str,
-    bean: spring_beans.Declaration,
-) -> tuple[Any, Any] | None:
-    # A constructor's parameter binds from the constructor, so a call of it reaches the bean method.
-    kind = "method" if point.constructor else "class"
-    source = _symbol(parsed_files[path], kind, point.cls, point.line)
-    target = _symbol(parsed_files[bean_path], "method", bean.method, bean.line)
-    return None if source is None or target is None else (source, target)
+def _declared_by(end: spring_beans.Point | spring_beans.Declaration) -> tuple[str, str]:
+    # The kind and name of the symbol of a point or of a bean method. A constructor's parameter
+    # binds from the constructor, so a call of it reaches the bean method.
+    if isinstance(end, spring_beans.Declaration):
+        return "method", end.method
+    return "method" if end.constructor else "class", end.cls
 
 
 def _add_bean_method_edges(
@@ -541,15 +533,19 @@ def _add_bean_method_edges(
     # are still read: the scan cache drops what a run does not use.
     call_resolver = getattr(ctx, "_call_resolver", None)
 
-    def same_type(
-        path: str, point: spring_beans.Point, bean_path: str, bean: spring_beans.Declaration
-    ) -> bool:
-        ends = _ends(parsed_files, path, point, bean_path, bean) if call_resolver else None
-        if ends is None:
-            return False
-        type_named = call_resolver().java_type_named
-        mine = type_named(path, ends[0].id, point.type)
-        return mine is not None and mine == type_named(bean_path, ends[1].id, bean.type)
+    @cache
+    def symbols(path: str) -> dict[tuple[str, str], list[Any]]:
+        by_name: dict[tuple[str, str], list[Any]] = defaultdict(list)
+        for symbol in parsed_files[path].symbols:
+            by_name[symbol.kind, symbol.name].append(symbol)
+        return by_name
+
+    def symbol_of(path: str, end: spring_beans.Point | spring_beans.Declaration) -> Any:
+        return symbol_at(symbols(path).get(_declared_by(end), ()), end.line)
+
+    def type_of(path: str, end: spring_beans.Point | spring_beans.Declaration) -> str | None:
+        symbol = symbol_of(path, end) if call_resolver else None
+        return symbol and call_resolver().java_type_named(path, symbol.id, end.type)
 
     texts = {
         path: source_text(path, parsed, ctx.source_map or {})
@@ -562,9 +558,11 @@ def _add_bean_method_edges(
     def cached(path: str, text: str) -> Any:
         return scans.lookup("spring_beans", parsed_files[path], lambda: spring_beans.read(text))
 
-    found = spring_beans.bindings(texts, same_type, tests, cached)
-    ends = filter(None, (_ends(parsed_files, *binding) for binding in found))
-    return sum(add_symbol_edge(graph, s.id, t.id, hint_source="spring_bean") for s, t in ends)
+    count = 0
+    for path, point, bean_path, bean in spring_beans.bindings(texts, type_of, tests, cached):
+        source, target = symbol_of(path, point), symbol_of(bean_path, bean)
+        count += add_symbol_edge(graph, source.id, target.id, hint_source="spring_bean")
+    return count
 
 
 class _SpringHandler:

@@ -39,6 +39,7 @@ from ..language_data import get_builtin_parents
 from ..models import CallSite, Symbol
 from ..resolvers.java import JavaImports, _is_static, bind_java_type_name, java_imports
 from ..resolvers.jvm_workspace import JvmWorkspaceIndex
+from ..return_types import signature_parameters
 from ..symbol_identity import file_of_symbol, make_symbol_id, outer_scope
 from ..type_names import bare_type_name, dotted_type_segments, strip_type_arguments, type_qualifier
 from ._shared import _FUNCTION_KINDS, _TYPE_KINDS
@@ -140,12 +141,37 @@ class JavaTypeVisibility:
         return one == other or other in index.same_package_files(one, (other,))
 
     def java_type_named(self, file_path: str, scope_id: str, written: str) -> str | None:
-        """The one type *written* means in *scope_id*: a repository type's id, else the
-        qualified name of a type outside the repository, or None."""
+        """The one type *written* means in *scope_id*, type arguments and arrays included.
+
+        Each name in it is read as a repository type's id, else as the qualified name of a
+        type outside the repository. None where a name is neither.
+        """
+        written = written.strip()
+        if written.endswith("[]"):
+            element = self.java_type_named(file_path, scope_id, written[:-2])
+            return element and f"{element}[]"
+        head = strip_type_arguments(written).strip()
+        if head != written:
+            # ``Outer<A>.Inner`` is not read.
+            if not (written.startswith(head) and written.endswith(">")):
+                return None
+            parts = [self.java_type_named(file_path, scope_id, head)]
+            for argument in signature_parameters(f"({written[len(head) :].strip()[1:-1]})") or ():
+                parts.append(self._java_type_argument(file_path, scope_id, argument))
+            return None if None in parts else f"{parts[0]}<{','.join(parts[1:])}>"
         if found := self._java_class_named(file_path, scope_id, written):
             return found[1]
         bound = self._java_external_type(file_path, scope_id, written)
         return bound and bound.fqn
+
+    def _java_type_argument(self, file_path: str, scope_id: str, written: str) -> str | None:
+        words = written.split()
+        if words[:1] != ["?"]:
+            return self.java_type_named(file_path, scope_id, written)
+        if len(words) == 1:
+            return "?"
+        bound = self.java_type_named(file_path, scope_id, " ".join(words[2:]))
+        return bound and f"? {words[1]} {bound}"
 
     def _java_class_named(
         self, file_path: str, scope_id: str, type_name: str
@@ -352,21 +378,36 @@ class JavaTypeVisibility:
         key = (file_path, caller_id)
         if key in cache:
             return cache[key]
-        spans = self._spans_for(file_path)
-        line = spans.get(caller_id, (0, 0))[0]
-        lines = self._text_of(file_path).splitlines()
-        names: set[str] = set()
-        for sym_id, (start, end) in spans.items():
-            symbol = self._symbols_by_id.get(sym_id)
-            if not (start <= line <= end and symbol is not None):
-                continue
-            if symbol.kind not in _TYPE_KINDS and symbol.kind not in _FUNCTION_KINDS:
-                continue
-            header = "\n".join(lines[start - 1 : end]).partition("{")[0]
-            names.update(_header_type_parameters(header))
-        frozen = frozenset(names)
+        line = self._spans_for(file_path).get(caller_id, (0, 0))[0]
+        frozen = frozenset(
+            name
+            for start, end, names in self._java_generic_spans(file_path)
+            if start <= line <= end
+            for name in names
+        )
         cache[key] = frozen
         return frozen
+
+    def _java_generic_spans(self, file_path: str) -> list[tuple[int, int, set[str]]]:
+        """``(start, end, type parameters)`` of each generic declaration of the file.
+
+        Read once per file: a file may be asked about each of its declarations.
+        """
+        cache = getattr(self, "_java_generic_spans_by_file", None)
+        if cache is None:
+            cache = self._java_generic_spans_by_file = {}
+        if file_path not in cache:
+            lines = self._text_of(file_path).splitlines()
+            found = cache[file_path] = []
+            for sym_id, (start, end) in self._spans_for(file_path).items():
+                symbol = self._symbols_by_id.get(sym_id)
+                kind = symbol.kind if symbol is not None else None
+                if kind not in _TYPE_KINDS and kind not in _FUNCTION_KINDS:
+                    continue
+                header = "\n".join(lines[start - 1 : end]).partition("{")[0]
+                if names := _header_type_parameters(header):
+                    found.append((start, end, names))
+        return cache[file_path]
 
     def _java_type_header(self, file_path: str, symbol: Symbol) -> str:
         """A type's declaration up to its body, or the signature a synthesised one carries."""

@@ -132,7 +132,8 @@ _REGISTRARS = {
 _SPRING_BEAN = {
     "Config.java": "import org.springframework.context.annotation.*;\n"
     '@Configuration class Config {\n  @Bean @Qualifier("a") Client a() { return null; }\n}\n',
-    "Use.java": '@Component class Use {\n  Use(@Qualifier("a") Client client) {}\n}\n',
+    "Use.java": "import org.springframework.context.annotation.*;\n"
+    '@Component class Use {\n  Use(@Qualifier("a") Client client) {}\n}\n',
 }
 
 
@@ -166,6 +167,8 @@ def test_a_config_edit_builds_the_call_resolver_only_where_an_edge_needs_it(
     assert patched.patch_plan.scope == ()
     assert patched.patch_plan.refresh
     assert bool(built) is needed
+    edges = patched.graph().edges(data=True)
+    assert any(d.get("hint_source") == "spring_bean" for *_, d in edges) is (files == _SPRING_BEAN)
     _assert_equals_full(tree, patched, tmp_path / "full")
 
 

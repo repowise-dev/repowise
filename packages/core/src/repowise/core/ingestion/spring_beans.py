@@ -4,15 +4,18 @@
 points, and :func:`bindings` the ``@Bean`` method Spring injects at each point of a repository.
 
 Ceilings. A point is a constructor parameter or an ``@Autowired`` or ``@Inject`` field with a
-literal ``@Qualifier`` or ``@Named`` value. Its bean is the one ``@Bean`` method of the repository
-that carries the value and has the point's type: ``@Primary``, the name of the point and a subtype
-choose none. ``@Resource``, setters, method parameters, the constructor Lombok makes and inherited
-fields are not read. An edge may be wrong:
+literal ``@Qualifier`` or ``@Named`` value. Its bean is the one ``@Bean`` method of the point's
+type among those of the repository that carry the value. ``@Primary``, the name of the point and
+a subtype choose none, and a carrier of an unknown type leaves none. No edge is drawn at a
+varargs point or a primitive one, between a raw type and a parameterized one, or from a
+configuration class's field to its own ``@Bean`` method. ``@Resource``, setters, method
+parameters, the constructor Lombok makes and inherited fields are not read. An edge may be wrong:
 
 - at a point Spring does not fill (of a class that is no bean or is abstract, of a constructor
   Spring does not use), whose bean the application leaves out (a profile,
   ``autowireCandidate = false``), or with a further annotation that is a qualifier;
 - at a point with two qualifiers, matched by one, where a bean that is not read carries both;
+- where a bean of a subtype of the point's type carries the label too;
 - where a bean that is not read carries the label: a class, a bean of a library, of a Kotlin,
   Groovy, Scala or XML file or registered in code, a name that is no plain string literal, an
   annotation of the repository that stands for ``@Bean`` or ``@Qualifier``, a part of a file the
@@ -20,12 +23,12 @@ fields are not read. An edge may be wrong:
   ``@``;
 - to a ``@Bean`` method of a class that nothing registers, of an anonymous or local class, or
   that a subclass overrides without ``@Bean``;
-- between types that differ only in the type arguments or the array of a repository type, or in
-  an array written after a field's name.
+- from a field whose array is written after its name, read as the element type.
 """
 
 from __future__ import annotations
 
+import itertools
 import re
 from collections import defaultdict
 from collections.abc import Callable, Container, Mapping
@@ -132,9 +135,30 @@ def read(text: str) -> tuple[tuple[Declaration, ...], tuple[Point, ...]]:
     return tuple(declarations), tuple(points)
 
 
+def _carriers(
+    found: Mapping[str, tuple[tuple[Declaration, ...], tuple[Point, ...]]],
+    type_of: Callable[[str, Declaration], str | None],
+    tests: Container[str],
+) -> dict[tuple[str, bool], dict[str | None, list[tuple[str, Declaration]]]]:
+    # By label and by whether the point is in a test file, as a bean of a test file is in no
+    # context of main code; then by the type of the bean. Only labels some point asks for.
+    asked = {(p.qualifier, path in tests) for path, (_, points) in found.items() for p in points}
+    carriers: dict[Any, dict[str | None, list[tuple[str, Declaration]]]] = {}
+    for path, (declarations, _) in found.items():
+        for declaration in declarations:
+            sides = {True, path in tests}
+            keys = [k for k in itertools.product(declaration.labels, sides) if k in asked]
+            if keys:
+                bean_type = type_of(path, declaration)
+                for key in keys:
+                    by_type = carriers.setdefault(key, defaultdict(list))
+                    by_type[bean_type].append((path, declaration))
+    return carriers
+
+
 def bindings(
     texts: Mapping[str, str],
-    same_type: Callable[[str, Point, str, Declaration], bool],
+    type_of: Callable[[str, Point | Declaration], str | None],
     tests: Container[str],
     read_file: Callable[[str, str], Any],
 ) -> list[tuple[str, Point, str, Declaration]]:
@@ -142,23 +166,21 @@ def bindings(
 
     Each answer is ``(path, point, path, bean)``.
 
-    *texts* are its Java files by path. *same_type* tells whether the type of a point and the type
-    of its bean method, as written, are one: ``(path, point, path, bean)``. *tests* are the paths
-    of its test files, *read_file* reads a file as :func:`read` does, such as from a cache.
+    *texts* are its Java files by path. *type_of* gives the type that a point or a bean method of
+    a file is declared with, or None where it is not known. *tests* are the paths of its test
+    files, *read_file* reads a file as :func:`read` does, such as from a cache.
     """
     found = {path: read_file(path, text) for path, text in texts.items() if _GATE_RE.search(text)}
-    # By label and by whether the point is in a test file: a bean of a test file is in no context
-    # of main code.
-    carriers: dict[tuple[str | None, bool], list[tuple[str, Declaration]]] = defaultdict(list)
-    for path, (declarations, _) in found.items():
-        for declaration in declarations:
-            for label in declaration.labels:
-                for from_test in {True, path in tests}:
-                    carriers[label, from_test].append((path, declaration))
+    # The types of a file are asked together: the caller's resolver holds one file at a time.
+    carriers = _carriers(found, type_of, tests)
     bound = []
     for path, (_, points) in found.items():
         for point in points:
-            candidates = carriers.get((point.qualifier, path in tests), ())
-            if len(candidates) == 1 and same_type(path, point, *candidates[0]):
-                bound.append((path, point, *candidates[0]))
+            by_type = carriers.get((point.qualifier, path in tests))
+            # A carrier of an unknown type may be one of the point's type.
+            if by_type is None or None in by_type:
+                continue
+            of_type = by_type.get(type_of(path, point), ())
+            if len(of_type) == 1:
+                bound.append((path, point, *of_type[0]))
     return bound
