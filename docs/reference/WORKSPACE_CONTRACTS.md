@@ -166,18 +166,9 @@ The prefixes and clients read for each framework, and calls whose wrapper hides 
 
 ## Code contracts of Maven modules
 
-A Maven module that deploys publishes its public Java types and their public members, and an import in another repo consumes them. Removing one that another repo imports is reported. A changed parameter is not, nor is the removal of one of several overloads. Gradle builds are not read.
+A Maven module that deploys publishes its public Java types and their public members, and an import or a Java call in another repo consumes them. Removing one that another repo imports or calls is reported. A changed parameter is not, nor is the removal of one of several overloads. Gradle builds are not read.
 
-Which modules count, and what is not published, is in [Maven code contracts](../architecture/workspace.md#maven-code-contracts).
-
-A Java call into such a module is a consumer too, of the public member it names, at its line, in the method that holds it, or the class for code outside a method. A link stays one per file, and lists these methods and classes in `consumer_symbol_ids`. A construction consumes the constructor, or the type where no constructor of it is an export. A call of a member the type does not declare (an inherited one, or `values()` of an enum) consumes nothing and is counted in `code_unresolved_calls`. A breaking change names each method or class that holds a call of the changed name, and each file whose import consumes it but that holds no call of it.
-
-Only the calls of [References into packages](../layers/LANGUAGE_SUPPORT.md#references-into-packages) count. Where the stored calls of a repo are incomplete or of another version, none of them is a consumer, and its imports still are. Its files that import a class of the module, and such a Kotlin or Scala file, are counted in `code_calls_unknown`; a file that imports only the whole package is not. The calls, like the imports, are those of the last index, so a file edited since keeps its old ones. A stored call is read as it is, so some calls consume the wrong member:
-
-- It holds no arguments. A call that selects an overload only a supertype declares (`send(1)`, where the type has `send(String)` and its supertype `send(int)`) is read as the type's own method.
-- Its type can be wrong where two things share a name: a parameter or local of a JDK type and a field, a local and a field read outside the local's block, a parameter and the field in `this.f.m()`, a local or member class (an inherited one too) and an imported one, an inherited field and a field of the enclosing class.
-- Of two methods, or a type and its method, that share a line, it names one for the calls of both.
-- The member is found by name alone. In a class with no constructor, a method with the name of the class is read as its constructor, and a call of an inherited method with the name of a member type as that type.
+Which modules count, what is not published, and what an import or a call consumes, are in [Maven code contracts](../architecture/workspace.md#maven-code-contracts).
 
 ## Service names
 
