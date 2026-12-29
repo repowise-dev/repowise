@@ -265,15 +265,55 @@ def test_stackprof_requires_exact_definitions_and_counts_recursion_once() -> Non
     assert not convert_profile(run, root="/app", symbols_by_file=symbols).document["symbols"]
 
 
-def test_stackprof_does_not_treat_a_singleton_scope_as_an_instance_method() -> None:
-    from repowise.core.frame_resolver import _ruby_definition_matches
+@pytest.mark.parametrize(("declaration", "function", "matches"), [
+    ("def add(x)", "Cart#add", True),
+    ("def self.add(x)", "Cart.add", True),
+    ("def add(x)", "Cart.add", False),
+    ("def self.add(x)", "Cart#add", False),
+    ("def other.add(x)", "Cart.add", False),
+    ("def remove(x)", "Cart#add", False),
+    ("def add(x)", "Other#add", False),
+    ("def add(", "Cart#add", False),
+    ("class << self; def add(x); end", "Cart#add", False),
+])
+def test_stackprof_checks_declared_receiver(declaration, function, matches) -> None:
+    from repowise.core.frame_resolver import _check_ruby_definition
 
-    lines = ["class Cart", "  class << self", "    def add(x)", "      x", "    end",
-             "  end", "end"]
+    rel = "lib/cart.rb"
+    symbol = replace(_sym(rel, "lib.cart.Cart.add", 2, 4), symbol_id=f"{rel}::Cart::add")
+    frame = ProfileFrame(rel, 2, "ruby", function=function, ruby_definition=True)
+    lines = ["class Cart", f"  {declaration}", "    x", "  end", "end"]
+    hit = (symbol, False)
+    assert _check_ruby_definition(frame, hit, lambda: lines) == (
+        hit if matches else "second_signal_mismatch"
+    )
+
+
+def test_stackprof_requires_an_unfolded_method_at_the_recorded_line() -> None:
+    from repowise.core.frame_resolver import _check_ruby_definition
+
     rel = "lib/cart.rb"
     symbol = replace(_sym(rel, "lib.cart.Cart.add", 3, 5), symbol_id=f"{rel}::Cart::add")
     frame = ProfileFrame(rel, 3, "ruby", function="Cart#add", ruby_definition=True)
-    assert not _ruby_definition_matches(frame, symbol, lines)
+    lines = ["class Cart", "  class << self", "    def add(x)", "      x", "    end",
+             "  end", "end"]
+    hit = (symbol, False)
+    mismatch = "second_signal_mismatch"
+    assert _check_ruby_definition(frame, hit, lambda: lines) == mismatch
+    assert _check_ruby_definition(frame, hit, lambda: None) == mismatch
+    assert _check_ruby_definition(frame, hit, lambda: lines[:2]) == mismatch
+    assert _check_ruby_definition(replace(frame, line=4), hit, lambda: lines) == mismatch
+    unowned = replace(symbol, symbol_id=f"{rel}::add")
+    assert _check_ruby_definition(frame, (unowned, False), lambda: lines) == mismatch
+
+    def unexpected_read():
+        pytest.fail("No source needed for this outcome")
+
+    assert _check_ruby_definition(frame, (None, False), unexpected_read) == mismatch
+    assert _check_ruby_definition(frame, (symbol, True), unexpected_read) == mismatch
+    assert _check_ruby_definition(frame, "no_span", unexpected_read) == "no_span"
+    ordinary = replace(frame, ruby_definition=False)
+    assert _check_ruby_definition(ordinary, hit, unexpected_read) == hit
 
 
 # Capture command and original root in tests/fixtures/evidence/stackprof/README.md.

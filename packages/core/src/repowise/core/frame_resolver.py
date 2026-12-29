@@ -693,11 +693,21 @@ def _resolve(
     outcome = _by_language(frame, rel, symbols, lines, executing)
     if isinstance(outcome, str):
         return outcome
-    if frame.ruby_definition and isinstance(outcome, tuple):
-        symbol, folded = outcome
-        if symbol is None or folded or not _ruby_definition_matches(frame, symbol, lines()):
-            return "second_signal_mismatch"
     return (rel, outcome) if on_disk is None else _unchanged_hit(rel, outcome, on_disk)
+
+
+def _check_ruby_definition(
+    frame: ProfileFrame,
+    outcome: _Hit | _Nested | SkipReason,
+    lines: Callable[[], list[str] | None],
+) -> _Hit | _Nested | SkipReason:
+    """Only StackProf requires an exact declaration in addition to the language match."""
+    if not frame.ruby_definition or not isinstance(outcome, tuple):
+        return outcome
+    symbol, folded = outcome
+    if symbol is None or folded or not _ruby_definition_matches(frame, symbol, lines()):
+        return "second_signal_mismatch"
+    return outcome
 
 
 def _ruby_definition_matches(
@@ -739,16 +749,22 @@ def _ruby_receiver(lines: list[str], row: int, name: str) -> str | None:
     identifier = method.child_by_field_name("name")
     if identifier is None or identifier.text != name.encode():
         return None
-    # In a class << self body even a plain def declares a singleton method.
-    scope = method.parent
-    while scope is not None:
-        if scope.type == "singleton_class":
-            return None
-        scope = scope.parent
+    if _inside_ruby_singleton_class(method):
+        return None
     if method.type == "method":
         return "#"
     obj = method.child_by_field_name("object")
     return "." if obj is not None and obj.type == "self" else None
+
+
+def _inside_ruby_singleton_class(method: Any) -> bool:
+    """In a class << self body even a plain def declares a singleton method."""
+    scope = method.parent
+    while scope is not None:
+        if scope.type == "singleton_class":
+            return True
+        scope = scope.parent
+    return False
 
 
 def _by_language(
@@ -776,7 +792,7 @@ def _by_language(
         outcome = _cpp(frame, symbols, lines)
     else:
         outcome = _python(frame, symbols, lines)
-    return outcome
+    return _check_ruby_definition(frame, outcome, lines)
 
 
 def _source_path(frame: ProfileFrame, paths: _PathMap) -> str | None:
