@@ -233,6 +233,9 @@ def ts_class_expression_name(node: Node, src: str) -> str | None:
     class expression.
     """
     declarator = node.parent
+    # ``const C = (class {..})``: the parentheses do not change the binding.
+    while declarator is not None and declarator.type == "parenthesized_expression":
+        declarator = declarator.parent
     if not is_ts_class_expression(node) or declarator is None or declarator.type != "variable_declarator":
         return None
     declaration = declarator.parent

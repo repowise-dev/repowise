@@ -22,6 +22,9 @@ const Store = class {
 export const Cache = class Inner {
   put(key, value) {}
 };
+const Wrapped = (class {
+  load() {}
+});
 function local() {
   const Hidden = class {
     peek() {}
@@ -46,5 +49,6 @@ def test_class_expression_methods_belong_to_the_binding(tmp_path: Path, name: st
     rows = {s.id: (s.kind, s.parent_name, s.start_line) for s in parsed.symbols}
     assert rows[f"{name}::Store::get"] == ("method", "Store", 2)
     assert rows[f"{name}::Cache::put"] == ("method", "Cache", 7)
+    assert rows[f"{name}::Wrapped::load"] == ("method", "Wrapped", 10)
     assert not any(s.name == "peek" for s in parsed.symbols)
     assert graph.nodes[f"{name}::Store::get"]["start_line"] == 2
