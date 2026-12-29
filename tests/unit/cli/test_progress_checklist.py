@@ -384,9 +384,33 @@ def test_new_generation_does_not_inherit_split_label_eta_or_model_count() -> Non
         cb.on_phase_start("generation", None)
         cb.on_item_done("generation")
         cb.on_phase_start("generation", 3)
-        [task] = [t for t in bar.tasks if t.visible]
-        assert task.completed == 1
+        [task] = bar.tasks
+        assert task.visible and task.completed == 1
         assert not task.fields.get("hide_eta")
         assert "structural" not in task.description
         cb.on_phase_done("generation")
     assert "Generating pages · 1 page" in _done_rows(buf)[-1]
+    assert sum("Writing overview" in row for row in _done_rows(buf)) == 1
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_generation_restart_drops_an_unfinished_model_row(terminal: bool) -> None:
+    console, buf = _console(terminal=terminal)
+    with make_progress(console) as bar:
+        cb = RichProgressCallback(bar, console)
+        cb.on_phase_start("generation", None)
+        cb.on_phase_start("generation.llm", 4)
+        cb.on_item_done("generation.llm")
+        cb.on_phase_start("generation", 3)  # Updating the total is not a restart.
+        assert "1/4 pages" in _render(bar)
+        cb.on_phase_failed("generation")
+
+        cb.on_phase_start("generation", 1)
+        assert "Writing overview" not in _render(bar)
+        cb.on_phase_done("generation.llm")  # No model pages in the new run.
+        cb.on_item_done("generation")
+        cb.on_phase_done("generation")
+        assert not any(task.visible for task in bar.tasks)
+    if not terminal:
+        [row] = _done_rows(buf)
+        assert "Generating pages · 1 page" in row

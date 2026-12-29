@@ -251,11 +251,14 @@ class RichProgressCallback:
         self._print_above_live(lambda: print_stage(self._progress.console, stage, total))
 
     def _prepare_generation(self, phase: str, begins: bool) -> None:
-        if begins and phase in ("generation", "generation.llm") and phase in self._tasks:
-            # A new generation must not inherit the previous split, ETA or counts.
-            self._progress.remove_task(self._tasks.pop(phase))
-        if begins and phase == "generation":
-            self._done_counts.pop("generation.llm", None)
+        if begins and phase in ("generation", "generation.llm"):
+            # A restart owns fresh rows, even if a previous subphase never finished.
+            for name in (phase, *_PHASE_PARTS.get(phase, ())):
+                task_id = self._tasks.pop(name, None)
+                if task_id is not None:
+                    self._progress.remove_task(task_id)
+                self._done.discard(name)
+                self._done_counts.pop(name, None)
         if phase == "generation.llm" and "generation" in self._tasks:
             # Infra pages run after model-written modules. The structural rate
             # cannot predict how long that gap will last.
