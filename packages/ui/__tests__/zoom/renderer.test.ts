@@ -55,7 +55,7 @@ function setup(onFocus?: () => void) {
     for (const f of run) f();
     return { drew: draws - before, shadows: (counts.get("set:shadowBlur") ?? 0) > 0 };
   };
-  return { renderer, tick, hovers, counts };
+  return { renderer, tick, hovers, counts, ctx };
 }
 
 describe("ZoomRenderer loop", () => {
@@ -172,6 +172,31 @@ describe("ZoomRenderer loop", () => {
     renderer.setHovered(null);
     tick();
     expect(hovers).toHaveLength(0);
+  });
+
+  it("keeps drawing plain cards when the paper image loads but cannot be decoded", () => {
+    const images: Array<{ onload?: () => void }> = [];
+    vi.stubGlobal("Image", function (this: { onload?: () => void }) {
+      images.push(this);
+    });
+    const { renderer, tick, counts, ctx } = setup();
+    const createPattern = vi.fn(() => {
+      throw new DOMException("The image is in the 'broken' state.", "InvalidStateError");
+    });
+    ctx.createPattern = createPattern;
+    tick();
+    const cards = counts.get("roundRect");
+    expect(cards).toBeGreaterThan(0);
+
+    images[0]!.onload!();
+    expect(tick().drew).toBe(1);
+    expect(counts.get("roundRect")).toBe(cards);
+
+    // A fly keeps its frames, and none of them tries the image again.
+    renderer.frameNode("l:0");
+    expect(tick().drew).toBe(1);
+    expect(frames).toHaveLength(1);
+    expect(createPattern).toHaveBeenCalledTimes(1);
   });
 
   it("does not reallocate the backing store when the size is unchanged", () => {
