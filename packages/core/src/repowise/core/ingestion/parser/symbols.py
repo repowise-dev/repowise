@@ -36,7 +36,14 @@ from ..lang_helpers import swift
 from ..lang_helpers.pascal import _inherit_pascal_declared_visibility, _pascal_visibility
 from ..lang_helpers.python import LOCAL, is_member, lexical_owner
 from ..lang_helpers.source_prep import cpp_class_head_macros
-from ..lang_helpers.ts_js import handed_out_owner, ts_assignment_owner, ts_assignment_runs_at_load
+from ..lang_helpers.ts_js import (
+    handed_out_owner,
+    is_ts_class_expression,
+    ts_assignment_owner,
+    ts_assignment_runs_at_load,
+    ts_class_expression_member,
+    ts_class_expression_name,
+)
 from ..language_configs import LanguageConfig
 from ..languages.perl_packages import (
     is_perl_lexical_sub,
@@ -232,7 +239,11 @@ def _nesting_parent(def_node: Node, config: LanguageConfig, src: str) -> str | N
     child, ancestor = def_node, def_node.parent
     while ancestor is not None:
         if ancestor.type in config.parent_class_types:
-            name = _parent_type_name(ancestor, src)
+            name = (
+                ts_class_expression_name(ancestor, src)
+                if is_ts_class_expression(ancestor)
+                else _parent_type_name(ancestor, src)
+            )
             if name is not None:
                 return "::".join([name, *reversed(segments)])
         else:
@@ -647,6 +658,8 @@ def _kind_and_end_line(
         keep_nested=(
             has_lexical_owner
             or in_anonymous_class(def_node, config.anonymous_class_types)
+            # ``const C = class { m() {} }``: the declaration is not a callable around ``m``.
+            or (language in _TS_JS_LANGUAGES and ts_class_expression_member(def_node, src))
             or (language == "cpp" and cpp_local_type_member(def_node, config.parent_class_types))
         ),
     )

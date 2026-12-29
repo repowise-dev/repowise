@@ -217,3 +217,40 @@ def ts_assignment_owner(assignment: Node, src: str) -> str | None:
     if target is None or target.type != "identifier":
         return None
     return node_text(target, src)
+
+
+def is_ts_class_expression(node: Node) -> bool:
+    """A TS/JS ``class {..}`` expression (Ruby's ``class`` node has no ``class_body``)."""
+    body = node.child_by_field_name("body") if node.type == "class" else None
+    return body is not None and body.type == "class_body"
+
+
+def ts_class_expression_name(node: Node, src: str) -> str | None:
+    """``C`` for the class expression in a module-level ``const C = class {..}``.
+
+    The class symbol is the binding, so its members are named under it (a
+    ``class X`` name of its own is local to the class). None for any other
+    class expression.
+    """
+    declarator = node.parent
+    if not is_ts_class_expression(node) or declarator is None or declarator.type != "variable_declarator":
+        return None
+    declaration = declarator.parent
+    scope = declaration.parent if declaration is not None else None
+    if scope is not None and scope.type == "export_statement":
+        scope = scope.parent
+    if declaration.type != "lexical_declaration" or scope is None or scope.type != "program":
+        return None
+    name = declarator.child_by_field_name("name")
+    return node_text(name, src) if name is not None and name.type == "identifier" else None
+
+
+def ts_class_expression_member(def_node: Node, src: str) -> bool:
+    """Is *def_node* a member of a class expression :func:`ts_class_expression_name` names?"""
+    body = def_node.parent
+    return (
+        body is not None
+        and body.type == "class_body"
+        and body.parent is not None
+        and ts_class_expression_name(body.parent, src) is not None
+    )
