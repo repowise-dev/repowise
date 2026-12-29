@@ -11,6 +11,7 @@ from repowise.core.ingestion.external_systems.maven_model import (
     MavenProject,
     load_maven_reactor,
 )
+from repowise.core.support_paths import is_test_or_example_path
 
 _STRUCTURAL_SCOPES = frozenset({"compile", "runtime"})
 
@@ -63,7 +64,7 @@ def _declared_reactor_projects(
     by_manifest = {project.manifest: project for project in projects}
     root = by_manifest.get("pom.xml")
     if root is None:
-        return projects
+        return tuple(p for p in projects if not is_test_or_example_path(p.manifest))
 
     selected: list[MavenProject] = []
     pending = [root.manifest]
