@@ -9,6 +9,7 @@ prints their done row above it (see :mod:`repowise.cli.ui.checklist`).
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Iterable
 from typing import Any
 
@@ -86,6 +87,11 @@ class ChecklistProgress(Progress):
         self.resume_command = resume_command
         self._closing = False
         super().__init__(*columns, **kwargs)
+        if sys.platform == "win32" and self.console.is_interactive and not self.console.is_jupyter:
+            from repowise.cli.ui._windows_progress import install_windows_render
+
+            # Rich 13 uses this renderer for refresh, messages and shutdown.
+            install_windows_render(self.live)
 
     def get_renderables(self) -> Iterable[RenderableType]:
         # The final frame stays on screen and is the only frame a pipe gets.
