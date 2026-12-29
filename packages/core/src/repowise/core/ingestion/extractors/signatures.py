@@ -175,7 +175,7 @@ def build_signature(
         )
         on = f" on {node_text(sobject, src)}" if sobject is not None else ""
         return f"trigger {name}{on} ({events})"
-    if node_type in ("method_definition", "method_signature"):
+    if node_type in ("method_definition", "method_signature", "abstract_method_signature"):
         # TypeScript/JavaScript class method
         return f"{name}{params_text}{_ret(('return_type',))}"
     if node_type == "method_elem":
