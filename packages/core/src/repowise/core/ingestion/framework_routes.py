@@ -451,7 +451,7 @@ _GO_METHOD_ARG = (
 _GO_METHOD_ARG_ROUTE_RE = re.compile(
     rf"(?<!\w)(?P<receiver>\w*)\s*\.\s*(?P<verb>Handle|MethodFunc|Method|Add)\s*(?P<paren>\()\s*"
     rf"{_GO_METHOD_ARG}\s*,\s*(?:{GO_PATH_LITERAL}|{_GO_PATH_CONCAT})"
-    r"\s*,\s*(?:(?P<handler>(?!(?:func|struct)\b)[A-Za-z_][\w.]*)\s*(?P<after>[,)({]))?"
+    r"\s*,(?!\s*\))\s*(?:(?P<handler>(?!(?:func|struct)\b)[A-Za-z_][\w.]*)\s*(?P<after>[,)({]))?"
 )
 
 # api := r.Group("/v1") — groups nest, so the parent is captured for transitive

@@ -446,9 +446,13 @@ const apiBase = "/v1"
 
 func register(r chi.Router, v url.Values) {
 	v.Add("POST", "/orders")
+	v.Add(
+		"POST",
+		"/orders",
+	)
 	r.Method("GET", apiBase + "/items", List)
 }
 """
     assert _provided(src) == [
-        ("http::GET::/v1/items", 12, "List"),
+        ("http::GET::/v1/items", 16, "List"),
     ]
