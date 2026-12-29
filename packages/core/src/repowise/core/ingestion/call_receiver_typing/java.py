@@ -139,6 +139,14 @@ class JavaTypeVisibility:
         index = self._get_jvm_index() or JvmWorkspaceIndex()  # with no index, no file has a package
         return one == other or other in index.same_package_files(one, (other,))
 
+    def java_type_named(self, file_path: str, scope_id: str, written: str) -> str | None:
+        """The one type *written* means in *scope_id*: a repository type's id, else the
+        qualified name of a type outside the repository, or None."""
+        if found := self._java_class_named(file_path, scope_id, written):
+            return found[1]
+        bound = self._java_external_type(file_path, scope_id, written)
+        return bound and bound.fqn
+
     def _java_class_named(
         self, file_path: str, scope_id: str, type_name: str
     ) -> tuple[str, str, str] | None:

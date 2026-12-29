@@ -1,41 +1,27 @@
 """The owner of Spring's beans and their injection.
 
-:func:`read` gives the ``@Bean`` methods of one Java file with their labels (a bean name, a
-``@Qualifier`` or ``@Named`` value) and its injection points, and :func:`bindings` the ``@Bean``
-method Spring injects at each point of a repository.
+:func:`read` gives the ``@Bean`` methods of one Java file with their labels and its injection
+points, and :func:`bindings` the ``@Bean`` method Spring injects at each point of a repository.
 
-Ceilings, by what the code looks like:
+Ceilings. A point is a constructor parameter or an ``@Autowired`` or ``@Inject`` field with a
+literal ``@Qualifier`` or ``@Named`` value. Its bean is the one ``@Bean`` method of the repository
+that carries the value and has the point's type: ``@Primary``, the name of the point and a subtype
+choose none. ``@Resource``, setters, method parameters, the constructor Lombok makes and inherited
+fields are not read. An edge may be wrong:
 
-- A point gets a bean only by a literal ``@Qualifier`` or ``@Named`` value that exactly one
-  ``@Bean`` method of the repository carries, one of the point's own type. A point with no
-  qualifier, ``@Primary``, the name of the point and a bean of a subtype give no bean.
-- The points read are the parameters of a constructor and the fields with ``@Autowired`` or
-  ``@Inject``. ``@Resource``, setters, the parameters of ``@Bean`` and ``@Autowired`` methods, the
-  constructor Lombok makes and inherited fields are not read.
-- A point that Spring does not fill may still get a bean: one of a class that is no bean of the
-  application or is abstract or of a constructor Spring does not use, and one whose bean the
-  application leaves out (a profile, ``autowireCandidate = false``). Another annotation at the
-  point is not read, though it may be a qualifier of the repository's own.
-- The type arguments of a type that the repository declares are not compared, and those of another
-  type are compared as written. An array of a type that the repository declares, and a field whose
-  array is written after its name, are read as the element type.
-- A ``@Bean`` method of an anonymous class or of a class declared in a method, which Spring does not
-  read, carries its label like any other.
-- Where a configuration overrides a ``@Bean`` method without ``@Bean``, the method given is the one
-  that carries ``@Bean``, not the override Spring calls.
-- A bean whose label is not read is ignored. Where it carries the label of a point, Spring does not
-  start, or chooses between the two beans (by ``@Primary``, by the name of the point, or as the
-  later of one bean name), and the bean given may be wrong. Such a bean is one whose name or
-  qualifier is no string literal (``@Bean(NAME)``), one that a Kotlin, Groovy, Scala or XML file
-  declares, a class (then wrong only where the ``@Bean`` method has the label as its qualifier, or
-  is left out of the application), one that the repository registers in code (``registerBean``, an
-  ``ImportBeanDefinitionRegistrar``, an ``ImportSelector``), one that gets ``@Bean`` or
-  ``@Qualifier`` through an annotation of the repository, and one that a library on the class path
-  declares.
-- A label is compared as written: one with an escape is another label than the text it stands for.
-- A bean is hidden, and the bean given may be wrong, in a part of a file that the Java grammar
-  cannot read, and in a file whose Spring annotations are all written with a space or a comment
-  after ``@``, which Java allows.
+- at a point Spring does not fill (of a class that is no bean or is abstract, of a constructor
+  Spring does not use), whose bean the application leaves out (a profile,
+  ``autowireCandidate = false``), or with a further annotation that is a qualifier;
+- at a point with two qualifiers, matched by one, where a bean that is not read carries both;
+- where a bean that is not read carries the label: a class, a bean of a library, of a Kotlin,
+  Groovy, Scala or XML file or registered in code, a name that is no plain string literal, an
+  annotation of the repository that stands for ``@Bean`` or ``@Qualifier``, a part of a file the
+  grammar cannot read, or a file that writes every annotation with a space or a comment after
+  ``@``;
+- to a ``@Bean`` method of a class that nothing registers, of an anonymous or local class, or
+  that a subclass overrides without ``@Bean``;
+- between types that differ only in the type arguments or the array of a repository type, or in
+  an array written after a field's name.
 """
 
 from __future__ import annotations
@@ -149,10 +135,12 @@ def read(text: str) -> tuple[tuple[Declaration, ...], tuple[Point, ...]]:
 def bindings(
     texts: Mapping[str, str],
     same_type: Callable[[str, Point, str, Declaration], bool],
-    tests: Container[str] = (),
-    read_file: Callable[[str, str], Any] = lambda _, text: read(text),
+    tests: Container[str],
+    read_file: Callable[[str, str], Any],
 ) -> list[tuple[str, Point, str, Declaration]]:
-    """The ``@Bean`` method Spring injects at each point of a repository: ``(path, point, path, bean)``.
+    """The ``@Bean`` method Spring injects at each point of a repository.
+
+    Each answer is ``(path, point, path, bean)``.
 
     *texts* are its Java files by path. *same_type* tells whether the type of a point and the type
     of its bean method, as written, are one: ``(path, point, path, bean)``. *tests* are the paths

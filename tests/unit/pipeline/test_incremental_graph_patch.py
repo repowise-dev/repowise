@@ -972,7 +972,8 @@ def test_a_patch_that_re_resolves_no_file_keeps_the_spring_bean_edge_with_no_cal
         tree,
         {
             "Config.java": head
-            + '@Configuration class Config {\n  @Bean @Qualifier("a") Client a() { return null; }\n}\n',
+            + "@Configuration class Config {\n"
+            + '  @Bean @Qualifier("a") Client a() { return null; }\n}\n',
             "Use.java": head
             + '@Component class Use {\n  Use(@Qualifier("a") Client client) {}\n}\n',
         },
@@ -990,7 +991,8 @@ def test_a_patch_that_re_resolves_no_file_keeps_the_spring_bean_edge_with_no_cal
 
     assert patched.patch_plan.scope == ()
     assert built == []
-    # A run drops the scans it does not use: the build after the patch reads a file whose scan is lost.
+    # A run drops the scans it does not use: the build after the patch reads a file whose scan
+    # is lost.
     build_repo_graph(tree, [], collect_sources=True)
     assert read == []
     _assert_equals_full(tree, patched, tmp_path / "beans-oracle")

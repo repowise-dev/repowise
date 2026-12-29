@@ -147,7 +147,8 @@ _SPRING_BEAN = {
 def test_a_config_edit_builds_the_call_resolver_only_where_an_edge_needs_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str], needed: bool
 ) -> None:
-    """A cleared config edit re-resolves no file; a registration or a bean edge needs the resolver."""
+    """A cleared config edit re-resolves no file; only a registration or a bean edge needs
+    the resolver then."""
     import repowise.core.ingestion.call_resolver as call_resolver
 
     tree = tmp_path / "repo"

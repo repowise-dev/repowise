@@ -46,8 +46,10 @@ _FILES = {
     "tests/api/conftest.py": "import pytest\n\n@pytest.fixture\ndef token():\n    return 't'\n",
     "tests/api/test_api.py": "def test_api(token, db):\n    assert token\n",
     "tests/test_migrate.py": "from app.db import migrate\n\ndef test_migrate():\n    migrate()\n",
-    "app/Config.java": 'import org.springframework.context.annotation.*;\n@Configuration class Config {\n  @Bean @Qualifier("a") Client a() { return null; }\n}\n',
-    "app/Use.java": 'import org.springframework.context.annotation.*;\n@Component class Use {\n  Use(@Qualifier("a") Client c) {}\n}\n',
+    "app/Config.java": "import org.springframework.context.annotation.*;\n"
+    '@Configuration class Config {\n  @Bean @Qualifier("a") Client a() { return null; }\n}\n',
+    "app/Use.java": "import org.springframework.context.annotation.*;\n"
+    '@Component class Use {\n  Use(@Qualifier("a") Client c) {}\n}\n',
 }
 # One test file changes; a helper an unchanged test already names appears.
 _EDITS = {
