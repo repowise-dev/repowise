@@ -51,6 +51,14 @@ def _c(
 GORM_FIRST = _c("gorm.io/gorm.(*DB).First", "library", 0.999, ("runtime.cgocall", "native", 0.99))
 
 
+def test_a_measured_share_under_one_percent_reads_as_less_than_one_percent() -> None:
+    from repowise.core.evidence.next_step import _pct
+
+    assert _pct(0.003) == "<1%"
+    assert _pct(0.0) == "0%"
+    assert _pct(0.01) == "1%"
+
+
 def test_stat_per_entry_in_a_directory_walk_names_scandir() -> None:
     row = _row(
         "cli/status_cmd.py::_index_storage_bytes",

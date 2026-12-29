@@ -26,7 +26,11 @@ Spring's declarative clients, Java or Kotlin, are read by their own dialect:
 an ``@FeignClient`` interface written with the controller annotations, and a
 Spring 6 ``@HttpExchange`` interface. Both are parsed by the Spring provider
 reader in ``ingestion.framework_routes``, so a client and the controller it
-calls read one grammar.
+calls read one grammar. A MicroProfile ``@RegisterRestClient`` interface and
+a Retrofit interface declare calls the same way, in the JAX-RS verb names;
+Retrofit puts the path inside the verb annotation itself. The base URL is
+set where the client is built, out of the interface file's sight, so each
+row is a path.
 
 A chain with no terminal verb is refused rather than defaulted to GET, and a URL
 that is a bare variable is refused unless the file assigns it a string literal
@@ -47,6 +51,7 @@ from repowise.core.ingestion.framework_routes import (
     jaxrs_routes,
     micronaut_annotations,
     microprofile_rest_clients,
+    retrofit_routes,
     spring_class_paths,
     spring_feign_clients,
     spring_route_prefixes,
@@ -670,4 +675,26 @@ class MicroProfileClientsDialect:
     def extract(self, ctx: ScanContext) -> list[Contract]:
         content = ctx.content
         rows = list(microprofile_client_calls(content, micronaut_annotations(content)))
+        return consumer_contracts(ctx, rows, JAVA_SYNTAX) if rows else []
+
+
+def retrofit_client_calls(content: str, annotations: set[int]) -> Iterator[ClientCallMatch]:
+    """Calls a Retrofit interface declares with ``retrofit2.http`` verb annotations."""
+    yield from _interface_rows(
+        retrofit_routes(content, annotations),
+        [],
+        lambda _offset: ("", ""),
+        client="retrofit",
+        unrestricted=None,
+    )
+
+
+class RetrofitClientsDialect:
+    name = "retrofit-clients"
+    extensions = JAVA | KOTLIN
+    requires = ("retrofit2.http",)
+
+    def extract(self, ctx: ScanContext) -> list[Contract]:
+        content = ctx.content
+        rows = list(retrofit_client_calls(content, micronaut_annotations(content)))
         return consumer_contracts(ctx, rows, JAVA_SYNTAX) if rows else []

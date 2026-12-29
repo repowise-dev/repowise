@@ -44,6 +44,12 @@ def _context(source: str, call: str = "work(") -> str:
         ("function run() {\n  return q(`\n    select\n      ${work(x)},\n    from t\n  `);\n}", "always"),
         ("function run() {\n  if (ok) {\n    q(`\n  select\n    ${work(x)}\n  `);\n  }\n}", "conditional"),
         ("function run() {\n  if (ok) q(`\n    select ${\n    work(x)}\n  `);\n}", "conditional"),
+        # A string above the call has an indent of its own.
+        ('def run():\n    if ok:\n        q = """\nselect *\nfor x\n"""\n        work(q)', "conditional"),
+        ('def run():\n    for x in y:\n        q("""\na\n""", """\nb\n""")\n        work()', "loop"),
+        ('def run():\n    q = """\n  if x:\n    a\n"""\n    work()', "always"),
+        ("func run() {\n\tif ok {\n\t\tq(`\nselect\n`)\n\t\twork()\n\t}\n}", "conditional"),
+        ('def run():\n    if f("""\na\n"""):\n        work()', "conditional"),
         ("fn run() {\n    let x = match m { Mode::A => work(), _ => 0 };\n}", "conditional"),
         ("int run() {\n    return switch (m) { case A -> work(); default -> 0; };\n}", "conditional"),
         ("int Run()\n{\n    return m switch { Mode.A => work(), _ => 0 };\n}", "conditional"),
@@ -113,11 +119,33 @@ def _context(source: str, call: str = "work(") -> str:
         # A quote mark in a comment, a string or a regex opens no string.
         ("function run() {\n  // a ` mark\n  for (const v of xs) {\n    work(v);\n  }\n}", "loop"),
         ("function run() {\n  s = s.replace(/`/g, '');\n  if (ok) {\n    work();\n  }\n}", "conditional"),
+        ("function run() {\n  a();// a ` mark\n  if (ok) {\n    b();// a ` mark\n    work();\n  }\n}", "conditional"),
+        ("function run() {\n  /* a ` mark\n  */\n  if (ok) {\n    /* a ` mark\n    */\n    work();\n  }\n}", "conditional"),
+        ("function run() {\n  if (s) {\n    return /`/.test(s);\n  }\n  for (x of s) {\n    a(`t`);\n    work();\n  }\n}", "loop"),
+        # An OCaml variant: a mark that never opens a string.
+        ("let run x =\n  let a = `Foo in\n  if x then\n    let b = `Bar in\n    work(a)", "conditional"),
         ("def run():\n    q = \"'''\"\n    for v in xs:\n        work(v)", "loop"),
     ],
 )
 def test_the_block_around_a_call_names_how_it_runs(source, context):
     assert _context(source) == context
+
+
+def test_an_escaped_backtick_ends_a_string_in_go_only():
+    script = "function run() {\n  if (ok) {\n    q(`Use \\`sql\\`\nselect 1\n`);\n    work();\n  }\n}"
+    assert _context(script) == "conditional"
+    go = """
+func run() {
+	if ok {
+		p(`\\`)
+		q(`
+select 1
+`)
+		work()
+	}
+}"""
+    lines = source_lines("go", go.strip().split("\n"))
+    assert call_context(lines, 7, 1, 2) == "conditional"
 
 
 def test_a_method_given_by_name_runs_as_the_callback():

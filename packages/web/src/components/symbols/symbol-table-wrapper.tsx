@@ -2,9 +2,9 @@
 
 import { useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { X } from "lucide-react";
 import useSWRInfinite from "swr/infinite";
 import { SymbolTable, type SymbolFilters } from "@repowise-dev/ui/symbols/symbol-table";
+import { ACTION_LINK } from "@repowise-dev/ui/shared/link-styles";
 import { SymbolDrawerWrapper } from "./symbol-drawer-wrapper";
 import { listSymbolsPage, type SymbolSortKey } from "@/lib/api/symbols";
 import { useDebounce } from "@/lib/hooks/use-debounce";
@@ -83,22 +83,15 @@ export function SymbolTableWrapper({ repoId }: Props) {
   return (
     <div className="space-y-6">
       {fileFilter && (
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-selection-border)] bg-[var(--color-selection-wash)] px-2.5 py-1 text-xs font-mono text-[var(--color-text-primary)]">
+        <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-[var(--color-text-tertiary)]">
+          <span className="font-mono text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
             {fileFilter}
-            <button
-              type="button"
-              onClick={() => setFileFilter(null)}
-              aria-label={t("clearFileFilter")}
-              className="hover:opacity-70"
-            >
-              <X className="h-3 w-3" />
-            </button>
           </span>
-          <span className="text-xs text-[var(--color-text-tertiary)]">
-            {t("fileOnly")}
-          </span>
-        </div>
+          <span>{t("fileOnly")}</span>
+          <button type="button" onClick={() => setFileFilter(null)} className={ACTION_LINK}>
+            {t("clearFileFilter")}
+          </button>
+        </p>
       )}
       <SymbolTable
         items={items}

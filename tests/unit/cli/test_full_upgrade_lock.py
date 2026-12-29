@@ -48,6 +48,7 @@ def _repo_with_state(tmp_path: Path) -> Path:
 def _stub_provider_and_upgrade(monkeypatch: pytest.MonkeyPatch) -> None:
     provider = SimpleNamespace(provider_name="openai", model_name="gpt-4o")
     monkeypatch.setattr(up_mod, "resolve_provider", lambda *a, **k: provider)
+    monkeypatch.setattr("repowise.cli.commands.init_cmd._provider.verify_provider", lambda *a: None)
 
     async def _stub_upgrade(*a: object, **k: object) -> tuple[list[str], int]:
         return (["p1", "p2"], 2)

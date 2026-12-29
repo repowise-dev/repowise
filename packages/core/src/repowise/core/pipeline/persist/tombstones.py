@@ -82,6 +82,31 @@ def tombstone_candidates(file_diffs: list[Any]) -> list[tuple[str, list[str]]]:
     return out
 
 
+async def outside_link_candidates(
+    session: Any, repo_id: str, outside_links: set[str]
+) -> list[tuple[str, list[str]]]:
+    """:func:`tombstone_candidates` for links that lead out of the repository.
+
+    Only those that still have a live page: no diff names them, so they come
+    back on every run, and marking one again would restart its retention.
+    """
+    if not outside_links:
+        return []
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import Page
+
+    live = await scalars_in(
+        session,
+        select(Page.target_path).where(
+            Page.repository_id == repo_id, Page.freshness_status != "tombstone"
+        ),
+        Page.target_path,
+        outside_links,
+    )
+    return [(path, []) for path in sorted(set(live))]
+
+
 async def mark_tombstone_pages(
     session: Any, repo_id: str, candidates: list[tuple[str, list[str]]]
 ) -> list[str]:
@@ -513,10 +538,53 @@ async def mark_deferred_pages(
         ids.update(
             pid
             for pid, _, target, meta in rows
-            if (target or "").split("::", 1)[0] in changed
-            or changed.intersection(page_metadata(meta).get("file_paths") or ())
+            # A document section is its file's own text, stored in this same run.
+            if not pid.startswith("document_section:")
+            and (
+                (target or "").split("::", 1)[0] in changed
+                or changed.intersection(page_metadata(meta).get("file_paths") or ())
+            )
         )
     return await _persist.mark_page_ids_stale(session, repo_id, ids)
+
+
+async def mark_pages_pending(
+    session: Any, repo_id: str, page_ids: Iterable[str] | None
+) -> list[str]:
+    """Mark the fresh pages among *page_ids* (None: all) stale while this run rewrites them.
+
+    Returns the ids it marked, for :func:`restore_pending_pages`.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import Page
+
+    fresh = select(Page.id).where(Page.repository_id == repo_id, Page.freshness_status == "fresh")
+    if page_ids is None:
+        ids = list(await session.scalars(fresh))
+    else:
+        ids = list(await scalars_in(session, fresh, Page.id, page_ids))
+    await _persist.mark_page_ids_stale(session, repo_id, ids)
+    return ids
+
+
+async def restore_pending_pages(session: Any, repo_id: str, page_ids: Iterable[str]) -> None:
+    """Undo :func:`mark_pages_pending` for the pages the run did not rewrite after all."""
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import Page
+
+    ids = list(page_ids)
+    for i in range(0, len(ids), _STALE_ID_CHUNK):
+        await session.execute(
+            update(Page)
+            .where(
+                Page.repository_id == repo_id,
+                Page.id.in_(ids[i : i + _STALE_ID_CHUNK]),
+                Page.freshness_status == "stale",
+            )
+            .values(freshness_status="fresh")
+        )
 
 
 def _is_expired(metadata_json: str | None, updated_at: datetime | None, cutoff: datetime) -> bool:

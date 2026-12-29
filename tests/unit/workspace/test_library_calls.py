@@ -16,12 +16,18 @@ from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 from repowise.core.workspace.contracts import Contract, run_contract_extraction
 from repowise.core.workspace.extractors.library_calls import (
     ResolvedCall,
+    budget,
     project,
     resolve_library_calls,
     values,
     with_resolved_calls,
 )
-from repowise.core.workspace.extractors.library_calls.expressions import Call, Expr, Module
+from repowise.core.workspace.extractors.library_calls.expressions import (
+    Call,
+    Expr,
+    Function,
+    Module,
+)
 from repowise.core.workspace.extractors.library_calls.python_reader import read_python
 from repowise.core.workspace.extractors.library_calls.templates import Template
 from repowise.core.workspace.repo_index import open_repo_index, open_workspace_index
@@ -799,6 +805,321 @@ class Ordered:
 def urljoin(*parts):
     return "/".join(part.strip("/") for part in parts)
 """,
+    "app/held.py": """
+import asyncio
+
+import requests
+from asgiref.sync import async_to_sync
+
+from app.config import API
+
+
+def _retry(send, url, **kwargs):
+    for _ in range(3):
+        return send(url, **kwargs)
+
+
+def handed(big):
+    _retry(requests.post, API + "/jobs")  # -> POST /v2/jobs
+    _retry(requests.Session, API + "/session")  # -> ?
+    send = requests.put if big else requests.patch
+    send(API + "/sized")  # -> * /v2/sized
+    _retry(getattr(requests, "delete"), API + "/jobs/1")  # -> DELETE /v2/jobs/1
+    _retry(print, API + "/printed")  # -> ?
+
+
+class Host:
+    def record(self, name):
+        return {"url": self.address(name), "name": name}
+
+    def address(self, name):
+        return f"https://{name}/api"
+
+    def fork(self):
+        self.send(self.record("a"))
+
+    def send(self, repo):
+        raise NotImplementedError
+
+
+class Mirror(Host):
+    def address(self, name):
+        return f"https://{name}/mirror/v2"
+
+    def send(self, repo):
+        requests.post(f"{repo['url']}/forks")  # -> ?
+        requests.post(repo.get("url") + "/forks")  # -> ?
+
+
+def of_a_record(row):
+    requests.get(f"{row['url']}/rows")  # -> GET /rows
+    requests.get(row["base_url"] + "/rows")  # -> GET /rows
+
+
+def of_records(port, prefix):
+    of_a_record({"url": load(), "base_url": load()})
+    of_a_record({"url": f"http://localhost:{port}/", "base_url": load()})
+    of_a_record({"url": f"http://{prefix}{port}:8000", "base_url": load()})
+
+
+def visit(row, left):
+    requests.get(f"{row['url']}/visit")  # -> ?
+    go_on(row, left)
+
+
+def go_on(row, left):
+    requests.get(f"{row['url']}/go-on")  # -> ?
+    visit(row, left - 1)
+
+
+def begin():
+    visit({"url": "https://v.example.com/api/v3"}, 3)
+
+
+def to_and_fro(row):
+    requests.get(f"{row['url']}/fro")  # -> GET /fro
+    back_again(row["url"])
+
+
+def back_again(row):
+    to_and_fro(row["url"])
+
+
+class Api:
+    def request(self, method, path):
+        send = getattr(requests, method.lower())
+        return send(API + path)
+
+    def run(self):
+        self.request("PUT", "/runs")  # -> PUT /v2/runs
+
+
+class Queue:
+    def run_sync(self, path, body=None):
+        return requests.post(API + path, json=body)
+
+    def fetch(self, path):
+        return requests.get(API + path)
+
+    def fill(self, pool):
+        path = "/own"
+        self.run_sync(path, {})  # -> POST /v2/own
+        pool.submit(self.fetch, "/fetched")  # -> GET /v2/fetched
+
+
+class Other:
+    def fetch(self, path):
+        return requests.delete(API + path)  # -> ?
+
+
+def two_of_a_name(pool, queue: Queue, other: Other):
+    # Which `fetch` gets which path is not stored.
+    pool.submit(queue.fetch, "/one")
+    pool.submit(other.fetch, "/two")
+
+
+def of_a_written_verb(kind):
+    verb = {"a": "POST", "b": "DELETE"}[kind]
+    requests.request(verb, API + "/verb")  # -> * /v2/verb
+
+
+def with_a_verb():
+    of_a_written_verb("a")
+
+
+def by_table(kind):
+    {"a": requests.get, "b": requests.put}[kind](API + "/tables")  # -> * /v2/tables
+
+
+def never_called(send):
+    return send(API + "/never")  # -> ?
+
+
+async def _load(verb, url):
+    return requests.request(verb.upper(), url)
+
+
+async def elsewhere(pool):
+    await asyncio.to_thread(requests.get, API + "/threads")  # -> GET /v2/threads
+    async_to_sync(_load)("get", API + "/sync")  # -> GET /v2/sync
+    pool.submit(_load, "post", url=API + "/pool")  # -> POST /v2/pool
+""",
+    "app/held_twice.py": """
+import json
+
+import httpx
+import requests
+
+from app.config import API
+from elsewhere import fetch
+
+
+def load(path):
+    return requests.get(API + path)
+
+
+def called_and_handed(pool):
+    load("/called")  # -> GET /v2/called
+    pool.submit(load, "/handed")  # -> GET /v2/handed
+    return [load("/one"), pool.submit(load, "/two")]  # -> GET /v2/one|/v2/two
+
+
+def of_another_object(pool, cache):
+    # `cache` has a `load` of its own.
+    pool.submit(load, "/in-order")  # -> GET /v2/in-order
+    pool.submit(cache.load, "/unknown")
+
+
+def and_a_callback(url, log):
+    log(url)
+    return requests.post(url)
+
+
+def with_a_callback():
+    and_a_callback(API + "/logged", print)  # -> POST /v2/logged
+
+
+def of_another_class(pool, bus, other: Cache):
+    first = First()
+    bus.on("x", first.fetch)
+    pool.submit(other.fetch, "/other")
+
+
+def of_a_name_used_twice(pool, jobs):
+    first = First()
+    first.fetch("/again")  # -> GET /v2/again
+    for first in jobs:
+        pool.submit(first.fetch, "/looped")
+
+
+def of_a_name_used_again_inside(pool, jobs):
+    first = First()
+    first.fetch("/outside")  # -> GET /v2/outside
+    return [pool.submit(first.fetch, "/inside") for first in jobs]
+
+
+def of_a_package(pool):
+    first = First()
+    first.fetch("/of-ours")  # -> GET /v2/of-ours
+    pool.submit(fetch, "/of-theirs")
+
+
+def beside_another_load(pool, text):
+    json.loads(text), json.load(text)
+    pool.submit(load, "/beside")  # -> GET /v2/beside
+
+
+class First:
+    def fetch(self, path):
+        return requests.get(API + path)
+
+
+class Second:
+    def fetch(self, path):
+        return requests.delete(API + path)  # -> ?
+
+
+def one_called_one_handed(pool):
+    first, second = First(), Second()
+    first.fetch("/first")  # -> GET /v2/first
+    pool.submit(second.fetch, "/second")
+
+
+def _send(send, url):
+    return send(url)
+
+
+def _pass_on(send, url):
+    return _send(send, url)
+
+
+def with_either_library():
+    _send(httpx.post, API + "/either")  # -> POST /v2/either
+    _send(requests.get, API + "/r")  # -> GET /v2/r
+    _pass_on(httpx.put, API + "/deep")  # -> PUT /v2/deep
+
+
+def with_a_variable():
+    send = requests.patch
+    _in_turn(send, API + "/in-turn")  # -> PATCH /v2/in-turn
+
+
+def _in_turn(send, url):
+    return send(url)
+
+
+def _by_name(name, url):
+    return getattr(requests, name)(url)
+
+
+def with_a_name():
+    _by_name("Session", API + "/session")  # -> ?
+    _by_name("post", API + "/named")  # -> POST /v2/named
+
+
+class Link:
+    def __init__(self, row):
+        self.url = row["url"] + "/x"
+        requests.get(row["url"] + "/first")  # -> ?
+
+    def copy(self):
+        return Link({"url": self.url})
+
+
+class LinkReadFirst:
+    def again(self):
+        requests.get(self.url + "/second")  # -> ?
+
+    def __init__(self, row):
+        self.url = row["url"] + "/x"
+        requests.get(row["url"] + "/first")  # -> ?
+
+    def copy(self):
+        return LinkReadFirst({"url": self.url})
+
+
+HOSTS = {"a": {"url": "http://a:80"}, "b": {"url": "http://b:80"}}
+
+
+def of_a_kind(kind):
+    host = HOSTS[kind]
+    requests.get(f"{host['url']}/kind")  # -> GET /kind
+
+
+def with_a_kind():
+    of_a_kind("a")
+
+
+class Local:
+    TEMPLATE = "http://{host}"
+
+    def plain(self):
+        return {"url": "http://localhost:1"}
+
+    def deep(self):
+        return {"url": "http://localhost:1"}
+
+    def made(self):
+        return {"url": self.TEMPLATE.format(host="h")}
+
+    def go(self):
+        requests.get(self.plain()["url"] + "/plain")  # -> GET /plain
+        requests.get(self.deep()["url"] + "/deep")  # -> ?
+        self.ask(self.made())
+
+    def ask(self, row):
+        requests.get(f"{row['url']}/made")  # -> ?
+
+
+class Remote(Local):
+    TEMPLATE = "http://{host}/api/v1"
+
+    def plain(self):
+        return {"url": "http://localhost:2"}
+
+    def deep(self):
+        return {"url": "http://localhost:2/api"}
+""",
 }
 
 
@@ -866,7 +1187,18 @@ async def test_a_setting_keeps_its_name_beside_its_default(resolved: list[Resolv
     assert [by_path["/v7/pay"].get(k) for k in keys] == ["BILLING_URL", "/v7", "localhost"]
 
 
-async def test_the_workspace_store_holds_the_resolved_calls(repo: Path) -> None:
+async def test_a_held_function_keeps_its_own_library(resolved: list[ResolvedCall]) -> None:
+    by_path = {c.contract.meta["path"]: c for c in resolved if c.contract}
+    assert [by_path[p].library_symbol for p in ("/v2/either", "/v2/r", "/v2/deep")] == [
+        "httpx.request",
+        "requests.request",
+        "httpx.request",
+    ]
+
+
+async def test_the_workspace_store_holds_the_resolved_calls(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     (repo.parent / "other" / ".repowise").mkdir(parents=True)  # a workspace has two repos
     config = WorkspaceConfig(
         version=1, repos=[RepoEntry(path=name, alias=name) for name in ("repo", "other")]
@@ -874,10 +1206,15 @@ async def test_the_workspace_store_holds_the_resolved_calls(repo: Path) -> None:
     index = await open_workspace_index(config, repo.parent)
     try:
         store = await run_contract_extraction(config, repo.parent, ["repo"], workspace_index=index)
+        monkeypatch.setattr(budget, "MAX_FILE_STEPS", 0)
+        cut = await run_contract_extraction(config, repo.parent, ["repo"], workspace_index=index)
     finally:
         await index.close()
     [call] = [c for c in store.contracts if c.contract_id == "http::GET::/api/v1/projects/all"]
     assert (call.file_path, call.origin, call.meta["hops"]) == ("app/uses_helper.py", "dataflow", 2)
+    assert "library_calls_cut_short" not in store.extraction_stats["repo"]
+    assert cut.extraction_stats["repo"]["library_calls_cut_short"] > 0
+    assert not [c for c in cut.contracts if c.origin == "dataflow" and "hops" in c.meta]
 
 
 def test_a_statement_too_deep_to_read_leaves_the_file_unread() -> None:
@@ -988,6 +1325,182 @@ async def test_a_file_or_a_call_that_fails_costs_no_other_call(
         r.getMessage() for r in caplog.records if r.name == "repowise.workspace.library_calls"
     ]
     assert any("bad.py" in m for m in logged) and any("b.py:5" in m for m in logged)
+
+
+async def _resolve_within(
+    steps: int, repo: Path, files: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> list[ResolvedCall]:
+    monkeypatch.setattr(budget, "MAX_FILE_STEPS", steps)
+    index = await open_repo_index("repo", repo)
+    assert index is not None
+    try:
+        return await resolve_library_calls("repo", index, files)
+    finally:
+        await index.close()
+
+
+async def test_a_file_that_takes_too_many_steps_leaves_every_call_of_the_repo_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {
+        "big.py": """import requests
+
+API = "https://a.example.com/api"
+
+
+def fetch(path):
+    if path.startswith("/"):
+        requests.get(API + path)
+    else:
+        requests.get(API + "/" + path)
+
+
+def save(path, new):
+    if new:
+        requests.post(API + path)
+    else:
+        requests.put(API + path)
+
+
+def go():
+    fetch("users/all")
+    save("/orders", None)
+""",
+        "small.py": """import requests
+
+
+def f():
+    requests.get("https://a.example.com/y")
+""",
+        "near.py": """import requests
+
+import far
+
+
+def near(path):
+    if path.startswith("/"):
+        requests.get("https://a.example.com/api" + path)
+    else:
+        far.far(path)
+
+
+def go():
+    near("teams/all")
+""",
+        "far.py": """import requests
+
+
+def far(path):
+    requests.get("https://a.example.com/api/" + path)
+"""
+        + "".join(
+            f"    requests.get('https://a.example.com/{i}/' + str(path) + '/x')\n" for i in range(9)
+        ),
+    }
+    for path, source in {**files, "requirements.txt": "requests\n"}.items():
+        (tmp_path / path).write_text(source, encoding="utf-8")
+    await index_repo_full(tmp_path)
+    whole = {"http::GET::/y", "http::GET::/api/users/all", "http::*::/api/orders"}
+    whole |= {"http::GET::/api/teams/all", *(f"http::GET::/{i}/teams/all/x" for i in range(9))}
+    seen = set()
+    for steps in (*range(0, 150, 3), 500_000):
+        resolved = await _resolve_within(steps, tmp_path, files, monkeypatch)
+        rows = {c.contract.contract_id for c in resolved if c.contract is not None}
+        cut = [(c.file_path, c.library_symbol) for c in resolved if c.cut_short]
+        # `near.py` without `far.py` would show `/apiteams/all`.
+        assert (rows, len(cut)) in ((whole, 0), (set(), 16))
+        seen.add(bool(cut))
+    assert rows == whole and seen == {True, False}
+
+
+async def test_a_client_made_in_many_places_is_read_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = """import requests
+
+
+class Api:
+    def __init__(self, base):
+        self.base = base
+
+    def _get(self, path):
+        return requests.get(self.base + path)
+"""
+    client += "".join(f"\n    def m{i}(self):\n        self._get('/r{i}')\n" for i in range(40))
+    uses = "".join(
+        f"\n\ndef v{i}():\n    Api('https://a.example.com/v1').m{i}()\n" for i in range(40)
+    )
+    # A helper in a vendored file is followed as any other is.
+    files = {
+        "third_party/client.py": client,
+        "app.py": f"from third_party.client import Api\n{uses}",
+    }
+    (tmp_path / "third_party").mkdir()
+    for path, source in {**files, "requirements.txt": "requests\n"}.items():
+        (tmp_path / path).write_text(source, encoding="utf-8")
+    await index_repo_full(tmp_path)
+    resolved = await _resolve_within(1000, tmp_path, files, monkeypatch)
+    rows = {c.contract.contract_id for c in resolved if c.contract is not None}
+    assert rows == {f"http::GET::/v1/r{i}" for i in range(40)}
+
+
+async def test_looking_through_the_values_of_a_name_takes_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ways = "".join(
+        f"    if n == {i}:\n        url = 'https://a.example.com/{i}'\n        requests.get(url)\n"
+        for i in range(60)
+    )
+    files = {"a.py": f"import requests\n\n\ndef f(n):\n    url = 'https://a.example.com/q'\n{ways}"}
+    (tmp_path / "a.py").write_text(files["a.py"], encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("requests\n", encoding="utf-8")
+    await index_repo_full(tmp_path)
+    # Without the 61 values that each call looks through, 400 steps would do.
+    for steps, is_cut in ((400, True), (500_000, False)):
+        resolved = await _resolve_within(steps, tmp_path, files, monkeypatch)
+        assert len(resolved) == 60
+        assert {c.cut_short for c in resolved} == {is_cut}
+
+
+async def test_each_caller_that_is_looked_at_takes_a_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sends = "".join(f"    requests.get(base + '/{i}')\n" for i in range(40))
+    callers = "".join(f"\n\ndef g{i}():\n    f('https://a.example.com')\n" for i in range(40))
+    files = {"a.py": f"import requests\n\n\ndef f(base):\n{sends}{callers}"}
+    (tmp_path / "a.py").write_text(files["a.py"], encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("requests\n", encoding="utf-8")
+    await index_repo_full(tmp_path)
+    # 40 requests look at 40 callers each.
+    resolved = await _resolve_within(1600, tmp_path, files, monkeypatch)
+    assert {c.cut_short for c in resolved} == {True}
+    resolved = await _resolve_within(500_000, tmp_path, files, monkeypatch)
+    assert {c.cut_short for c in resolved} == {False}
+
+
+async def test_each_function_a_caller_can_reach_takes_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = "".join(f"def u{i}():\n    return 'https://a.example.com/{i}'\n\n\n" for i in range(160))
+    sent = "".join(f"    requests.get(u{i}())\n" for i in range(160))
+    files = {"a.py": f"import requests\n\n\n{made}def f():\n{sent}"}
+    (tmp_path / "a.py").write_text(files["a.py"], encoding="utf-8")
+    (tmp_path / "requirements.txt").write_text("requests\n", encoding="utf-8")
+    await index_repo_full(tmp_path)
+    # Each call is looked up among the 160 functions `f` calls. Without that, 1,600 steps would do.
+    for steps, is_cut in ((2400, True), (500_000, False)):
+        resolved = await _resolve_within(steps, tmp_path, files, monkeypatch)
+        assert len(resolved) == 160
+        assert {c.cut_short for c in resolved} == {is_cut}
+
+
+def test_the_smallest_lookup_takes_a_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(budget, "MAX_FILE_STEPS", 3)
+    left, fn = budget.Budget(), Function("a.py", "f")
+    for _ in range(3):
+        assert left.reaching(fn, "url", 1) == ([], False)
+    with pytest.raises(budget.OutOfStepsError):
+        left.reaching(fn, "url", 1)
 
 
 async def test_no_index_resolves_nothing() -> None:

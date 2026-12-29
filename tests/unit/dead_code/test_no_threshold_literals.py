@@ -1,7 +1,7 @@
 """The dead-code tier boundaries are compared against constants, never literals.
 
-``SAFE_CONFIDENCE_THRESHOLD`` (0.7) and ``RISK_CAP_CONFIDENCE`` (0.4) own the
-high/medium boundaries. They were re-typed as bare literals in thirteen places
+``SAFE_CONFIDENCE_THRESHOLD`` (0.7), ``LIST_FLOOR`` (0.5) and
+``RISK_CAP_CONFIDENCE`` (0.4) own the boundaries. The first and last were re-typed as bare literals in thirteen places
 across three modules that all already imported from ``risk_factors``, or in one
 case named the constant in the very string beside the literal.
 
@@ -16,12 +16,6 @@ them while they still do.
 ``test_confidence_parity.py`` guards the TypeScript mirror, which cannot import
 from Python. This guards the Python side, where importing is available and so a
 literal is never the right answer.
-
-``get_dead_code`` brackets its own tiers at 0.8 / 0.5, not at these two, and
-that is deliberate — an agent acts on the answer with less review, so the bar
-is higher (``docs/layers/DEAD_CODE.md``). Those numbers are a different
-decision with a different owner and must not be folded into these constants;
-``tool_dead_code.py`` is guarded here only against the 0.7 / 0.4 pair.
 
 Ceiling: matched on source text, over a named file set. It catches the shapes
 that recurred — a comparison, a ``min()`` cap, or a ``min_confidence`` default
@@ -59,11 +53,12 @@ _GUARDED = [
     "cli/src/repowise/cli/commands/dead_code_cmd.py",
     "server/src/repowise/server/routers/dead_code.py",
     "server/src/repowise/server/mcp_server/tool_dead_code.py",
+    "server/src/repowise/server/mcp_server/_declared/tool_dead_code.py",
     "server/src/repowise/server/chat_tools.py",
 ]
 
 #: ``0.7``, ``0.70``, ``0.4``, ``0.400`` — the same number, spelled loosely.
-_N = r"0\.[47]0*"
+_N = r"0\.[457]0*"
 
 _BANNED = (
     # ``confidence >= 0.7``, ``0.4 <= f.confidence``, ``confidence < 0.4``
@@ -98,7 +93,7 @@ def test_no_bare_threshold_literal(relative: str) -> None:
     offenders = _offending_lines(path.read_text(encoding="utf-8"))
     assert not offenders, (
         f"{relative} compares against a dead-code confidence threshold by value. "
-        "Import SAFE_CONFIDENCE_THRESHOLD / RISK_CAP_CONFIDENCE from "
+        "Import SAFE_CONFIDENCE_THRESHOLD / LIST_FLOOR / RISK_CAP_CONFIDENCE from "
         "repowise.core.analysis.dead_code.risk_factors instead:\n  "
         + "\n  ".join(offenders)
     )
@@ -116,6 +111,7 @@ def test_no_bare_threshold_literal(relative: str) -> None:
         # Not removed by this change; the shape a consumer would regress *to*
         # if it stopped importing the constant for its signature default.
         "    min_confidence: float = 0.4,",
+        "    min_confidence: float | str = 0.5,",
         # Loose spellings of the same two numbers.
         "        safe = confidence >= 0.70",
         "            confidence = min(confidence, 0.400)",

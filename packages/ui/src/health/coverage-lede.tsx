@@ -1,15 +1,8 @@
 /**
  * The Coverage tab's opening read: one figure, the sentences that make it mean
- * something, and the operational facts as a hairline ribbon.
- *
- * It replaces five `MetricCard`s in a grid. Between them they carried the
- * headline percentage, two line counts, the report format and its ingest time
- * at identical weight behind five uppercase labels, which is the box-soup
- * failure: nothing leads, and the reader has to assemble the meaning from
- * five separate boxes. "88.9%" on its own also does not say whether that is
- * every file at 89 or most files at 100 with an untested corner, which is a
- * different problem with a different fix, so the band split under the figure
- * is part of the figure rather than another statistic.
+ * something, and the operational facts as a hairline ribbon. The band split
+ * sits under the figure because "88.9%" alone does not say whether that is
+ * every file at 89 or most at 100 with an untested corner.
  */
 
 import { useMemo } from "react";
@@ -37,17 +30,19 @@ export interface CoverageLedeProps {
   action?: ReactNode;
   /** One point per ingested report, oldest first, for the trend under the figure. */
   history?: CoverageHistoryPoint[] | undefined;
+  /** The host says above the view that the report is out of date, so the lede does not. */
+  staleShown?: boolean | undefined;
 }
 
 const MIN_TREND_POINTS = 3;
 
 /** Band order for the split bar: worst first, matching how the tables list. */
 const BANDS = [
-  { key: "thin", label: "Thin", max: 30, color: "var(--color-error)" },
-  { key: "partial", label: "Partial", max: 60, color: "var(--color-warning)" },
-  { key: "solid", label: "Solid", max: 80, color: "var(--color-caution)" },
-  { key: "strong", label: "Strong", max: 101, color: "var(--color-success)" },
-] as const;
+  { key: "thin", max: 30 },
+  { key: "partial", max: 60 },
+  { key: "solid", max: 80 },
+  { key: "strong", max: 101 },
+].map((b) => ({ ...b, ...coverageBand(b.max - 1) }));
 
 export function CoverageLede({
   summary,
@@ -55,6 +50,7 @@ export function CoverageLede({
   moduleCount,
   action,
   history,
+  staleShown = false,
 }: CoverageLedeProps) {
   const pct = summary.line_coverage_pct;
   const band = pct == null ? null : coverageBand(pct);
@@ -108,7 +104,7 @@ export function CoverageLede({
 
         <SourceNote summary={summary} />
 
-        <StaleNotice summary={summary} />
+        {staleShown ? null : <StaleNotice summary={summary} />}
       </PageLede>
 
       <StatRibbon stats={stats} />
@@ -191,10 +187,10 @@ function SourceNote({ summary }: { summary: CoverageSummary }) {
       output
       {summary.ingested_at ? `, ingested ${formatDateTime(summary.ingested_at)}` : ""}
       {summary.ingested_commit_sha ? ` at ${summary.ingested_commit_sha.slice(0, 8)}` : ""}
-      . Re-ingest after a test run to move these figures;{" "}
+      .
       {summary.branch_coverage_pct == null
-        ? "this report carries no branch data, so branch coverage is absent rather than zero."
-        : "branch coverage rides on the same report."}
+        ? " It carries no branch data, so branch coverage is absent rather than zero."
+        : ""}
     </p>
   );
 }
@@ -204,7 +200,7 @@ function StaleNotice({ summary }: { summary: CoverageSummary }) {
   if (summary.freshness?.status !== "stale") return null;
   return (
     <p className="mt-2.5">
-      <strong className="font-semibold text-[var(--color-warning)]">
+      <strong className="font-semibold text-[var(--color-text-primary)]">
         Measured at another commit.
       </strong>{" "}
       The report ran at{" "}

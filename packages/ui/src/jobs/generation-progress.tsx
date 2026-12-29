@@ -187,7 +187,7 @@ export function GenerationProgress({
             <p className="font-medium">Job hasn&apos;t started after {Math.round(elapsed / 1000)}s.</p>
             <p className="mt-0.5 text-[var(--color-text-secondary)]">
               The server may have crashed before the worker could pick it up. Cancel
-              this job and try again — if it keeps happening, check the server logs.
+              this job and try again. If it keeps happening, check the server logs.
             </p>
           </div>
         </div>
@@ -219,7 +219,7 @@ export function GenerationProgress({
           <span>Cost: ${actualCost.toFixed(4)}</span>
           {isRunning && (
             <span className="inline-flex items-center gap-0.5 rounded bg-[var(--color-model)]/15 px-1 py-px text-[10px] font-medium text-[var(--color-model)]">
-              <ActivityDot className="h-1.5 w-1.5" />
+              <ActivityDot className="h-1.5 w-1.5 bg-current" />
               live
             </span>
           )}

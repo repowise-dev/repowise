@@ -39,6 +39,9 @@ from repowise.core.persistence.models import GenerationJob
 from repowise.core.pipeline import persist_pipeline_result, run_pipeline
 from repowise.core.pipeline.index_persistence import publish_index_persistence
 from repowise.core.pipeline.modes import OrchestratorMode
+from repowise.core.providers.llm.resolve import background_model_allowed
+from repowise.core.redaction import redact_secrets
+from repowise.core.repo_config import create_repowise_dir
 from repowise.core.update_lock import release_update_lock, try_acquire_update_lock
 from repowise.server.job_events import JobEventBuffer, create_event_buffer
 
@@ -524,7 +527,7 @@ async def _execute_claimed_job(job: GenerationJob, app_state: Any, session_facto
             error_message="Cancelled by user" if cancel_token.cancelled else "Worker cancelled",
         )
     except Exception as exc:
-        logger.exception("job_failed", job_id=job_id, error=str(exc))
+        logger.exception("job_failed", job_id=job_id, error=redact_secrets(str(exc)))
         await _finalize_job_status(
             app_state, session_factory, progress, job_id, status="failed", **_failure_fields(exc)
         )
@@ -598,8 +601,9 @@ async def _resolve_job_vector_store(app_state: Any, spec: _JobSpec) -> Any:
 def _resolve_llm_client(spec: _JobSpec) -> tuple[Any, str | None]:
     """The job's chat provider, or ``None`` and why docs will be skipped.
 
-    Index-only jobs never ask for one. A job whose provider cannot be built
-    continues without it: ingestion and analysis still work.
+    Index-only jobs never ask for one. Nor does a sync, which a webhook or the
+    poll starts, when the only provider is a key nobody chose. A job whose
+    provider cannot be built continues without it: ingestion and analysis still work.
     """
     if spec.is_index_only:
         return None, None
@@ -608,17 +612,18 @@ def _resolve_llm_client(spec: _JobSpec) -> tuple[Any, str | None]:
 
         # The repo id reaches the UI picker's per-repo choice, which a
         # path-only resolve would skip for auto-detection.
-        return (
-            get_chat_provider_instance(repo_path=spec.repo_path, repo_id=spec.repo_id),
-            None,
-        )
+        client = get_chat_provider_instance(repo_path=spec.repo_path, repo_id=spec.repo_id)
+        # Asked second: the call above moves a choice from the legacy store to config.yaml.
+        if spec.mode == "sync" and not background_model_allowed(spec.repo_path):
+            return None, None
+        return client, None
     except Exception as exc:
         from repowise.core.extras import MissingExtraError
 
-        logger.warning("no_provider_configured", error=str(exc))
+        logger.warning("no_provider_configured", error=redact_secrets(str(exc)))
         if isinstance(exc, MissingExtraError):
-            return None, str(exc)  # already names the install command
-        return None, f"no provider configured: {exc}"
+            return None, redact_secrets(str(exc))  # already names the install command
+        return None, f"no provider configured: {redact_secrets(str(exc))}"
 
 
 async def _run_scoped_generation(run: _JobRun) -> None:
@@ -714,8 +719,9 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
         if owed:
             how = "Run a full resync" if run.llm_client else "Run `repowise update` in the checkout"
             run.progress.on_message("warning", f"{owed} {how} to rebuild this wiki.")
+    head = await asyncio.to_thread(_read_head_sha, Path(spec.repo_path))
     result = await _run_index_pipeline(run, docs)
-    incremental_pages = await _sync_incremental_pages(run, result)
+    incremental_pages = await _sync_incremental_pages(run, result, head)
     # Check again at the persistence boundary after the pipeline's read phase.
     await asyncio.to_thread(_refuse_older_analyzer, Path(spec.repo_path))
     swept_page_ids = await _persist_index_result(run, result, incremental_pages)
@@ -735,6 +741,7 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
     await _write_index_state(
         run,
         docs,
+        head=head,
         total_pages=len(all_pages),
         health_rescored=getattr(result, "health_report", None) is not None,
         wiki_rewritten=docs.llm and bool(all_pages) and not count_stub_fallbacks(all_pages),
@@ -761,7 +768,7 @@ async def _run_index_pipeline(run: _JobRun, docs: _DocsPlan) -> Any:
     if spec.is_initial_index:
         # First index of an API-registered repo: make sure the repo-local
         # data directory exists before the pipeline writes artifacts.
-        (Path(spec.repo_path) / ".repowise").mkdir(parents=True, exist_ok=True)
+        create_repowise_dir(spec.repo_path)
         if docs.deterministic:
             run.progress.on_message(
                 "info",
@@ -782,7 +789,7 @@ async def _run_index_pipeline(run: _JobRun, docs: _DocsPlan) -> Any:
     )
 
 
-async def _sync_incremental_pages(run: _JobRun, result: Any) -> list:
+async def _sync_incremental_pages(run: _JobRun, result: Any, head: str | None) -> list:
     """Incremental page regeneration for sync mode.
 
     Sync indexes without docs, then regenerates only the pages affected by
@@ -804,6 +811,7 @@ async def _sync_incremental_pages(run: _JobRun, result: Any) -> list:
         spec.config,
         run.progress,
         repo_wiki_style=spec.wiki_style,
+        head=head,
         vector_store=run.vector_store,
         prior_pages=prior_pages,
         session_factory=run.session_factory,
@@ -815,15 +823,26 @@ async def _persist_index_result(run: _JobRun, result: Any, incremental_pages: li
     """Write the pipeline result and any regenerated pages; return the swept page ids."""
     repo_id = run.spec.repo_id
     async with get_session(run.session_factory) as session:
-        swept_page_ids = await persist_pipeline_result(result, session, repo_id)
+        swept_page_ids = await persist_pipeline_result(
+            result, session, repo_id, progress=run.progress
+        )
 
         if incremental_pages:
+            from repowise.core.generation.related_pages import file_import_edges
             from repowise.core.persistence import upsert_pages_from_generated
+            from repowise.core.persistence.crud import backfill_related_pages
 
             await upsert_pages_from_generated(session, incremental_pages, repo_id)
 
-            # These pages land after persist_pipeline_result rebuilt the tree
-            # and carry no placement, so rebuild again.
+            # These pages land after persist_pipeline_result linked the wiki and
+            # rebuilt the tree: they know the links of their own run only and
+            # carry no placement, so do both again.
+            await backfill_related_pages(
+                session,
+                repo_id,
+                import_edges=file_import_edges(result.graph_builder),
+                pagerank=result.graph_builder.pagerank(),
+            )
             from repowise.core.pipeline.page_tree_sync import rebuild_page_tree
 
             await rebuild_page_tree(session, repo_id)
@@ -918,6 +937,7 @@ async def _write_index_state(
     run: _JobRun,
     docs: _DocsPlan,
     *,
+    head: str | None,
     total_pages: int,
     health_rescored: bool = False,
     wiki_rewritten: bool = False,
@@ -934,6 +954,7 @@ async def _write_index_state(
             await asyncio.to_thread(
                 _persist_initial_index_state,
                 Path(spec.repo_path),
+                head=head,
                 llm_client=run.llm_client,
                 docs_mode=docs.docs_mode,
                 docs_skip_reason=run.docs_skip_reason,
@@ -946,6 +967,7 @@ async def _write_index_state(
             await asyncio.to_thread(
                 _stamp_last_sync_commit,
                 Path(spec.repo_path),
+                head,
                 health_rescored=health_rescored,
                 wiki_rewritten=wiki_rewritten,
             )

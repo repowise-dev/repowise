@@ -15,6 +15,8 @@ import type {
   RegistrySetting,
   RegistrySuggestion,
 } from "./settings-registry-types";
+import { withInlineCode } from "../shared/inline-code";
+import { INLINE_LINK } from "../shared/link-styles";
 
 /** Why the control is disabled, or null when this page may change the setting. */
 function readOnlyReason(setting: RegistrySetting, labels: SettingsRegistryLabels): string | null {
@@ -162,7 +164,7 @@ function RowHint({
         {setting.key}
         {envName && ` · ${envName}`}
       </span>
-      {setting.description}
+      {withInlineCode(setting.description)}
       <RowMarks setting={setting} suggestion={suggestion} labels={labels} />
       {setting.problem && (
         <span role="note" className="mt-1 block text-[var(--color-warning)]">
@@ -178,7 +180,7 @@ function RowHint({
       {link && (
         <a
           href={link.href}
-          className="mt-1 block font-medium text-[var(--color-text-primary)] underline decoration-[var(--color-border-hover)] underline-offset-[3px] hover:decoration-[var(--color-text-primary)]"
+          className={`mt-1 block font-medium ${INLINE_LINK}`}
         >
           {link.label}
         </a>

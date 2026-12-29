@@ -86,6 +86,8 @@ def _file_row(setting: Setting, raw: Any, problem: str) -> tuple[DoctorCheck, st
         # key to reset, so the file is fixed by hand.
         return _row(setting.key, False, f"{masked(problem)} Fix it in {_FILE}."), None
     key = setting.key
+    if key == "mcp.tools" and (row := _tools_row(raw, problem, setting)):
+        return row, None
     detail = (
         f"{key}: {_shown(raw)} in {_FILE} is not valid: {_reason(setting, problem)}. "
         f"Accepts {requirement(setting)}. Run 'repowise config set {key} <value>' or "
@@ -95,6 +97,28 @@ def _file_row(setting: Setting, raw: Any, problem: str) -> tuple[DoctorCheck, st
     # the provider) re-resolves the whole block and can rewrite its neighbours.
     resettable = key if setting.writer in _ONE_KEY_WRITERS else None
     return _row(key, False, detail, fix=f"repowise config reset {key}"), resettable
+
+
+def _tools_row(raw: Any, problem: str, setting: Setting) -> DoctorCheck | None:
+    """A fail row for an ``mcp.tools`` that names a real tool or profile beside a wrong name.
+
+    The server keeps the names it knows, so a reset would drop a choice in use.
+    ``None`` when nothing in it is right.
+    """
+    from repowise.core.registry.tool_selection import normalize_override, unknown_tokens
+    from repowise.core.settings.views import set_command
+
+    wrong = unknown_tokens(raw)
+    kept = [t for t in normalize_override(raw) or () if t not in wrong]
+    if not kept:
+        return None
+    fix = set_command(setting.key, kept)
+    detail = (
+        f"{setting.key}: {_shown(raw)} in {_FILE} has a name no server lists: "
+        f"{_reason(setting, problem)}. The rest is in use. Put the name right, or run "
+        f"'{fix}' to leave it out"
+    )
+    return _row(setting.key, False, detail, fix=fix)
 
 
 def _env_row(setting: Setting, name: str, raw: str, problem: str) -> DoctorCheck:

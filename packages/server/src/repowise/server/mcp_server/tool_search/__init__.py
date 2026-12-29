@@ -1,8 +1,7 @@
 """MCP Tool 5: search_codebase, hybrid codebase search.
 
-``tool.py`` holds the registered tool; the sibling modules hold its stages.
-Importing the package registers the tool. Every name the single module had
-is re-exported here, and a stage calls a name tests patch through the package
+``tool.py`` answers the tool ``_declared`` lists; the sibling modules hold its
+stages. Every name the single module had is re-exported here, and a stage calls a name tests patch through the package
 (``_pkg.<name>``), never by bare name, or the patch stops reaching it.
 """
 
@@ -20,8 +19,6 @@ from repowise.core.persistence.models import (
 )
 from repowise.core.persistence.search import strip_leading_headings
 from repowise.core.providers.embedding import store_has_semantic_vectors
-from repowise.core.registry import ToolRecipe
-from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.core.test_paths import is_test_path, is_test_related_path
 from repowise.server.mcp_server._answer_pipeline import (
     _FILENAME_LEG_RRF_K,

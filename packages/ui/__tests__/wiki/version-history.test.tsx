@@ -27,7 +27,7 @@ describe("VersionHistory", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("renders the collapsed header with a versions count badge", () => {
+  it("renders the collapsed header with a version count", () => {
     render(
       <VersionHistory
         versions={[version]}
@@ -36,7 +36,7 @@ describe("VersionHistory", () => {
       />,
     );
     expect(screen.getByText(/version history/i)).toBeInTheDocument();
-    expect(screen.getByText(/1 versions/i)).toBeInTheDocument();
+    expect(screen.getByText("1 earlier version")).toBeInTheDocument();
   });
 
   it("expands to show the current and prior version rows", () => {

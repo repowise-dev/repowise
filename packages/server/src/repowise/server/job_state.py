@@ -53,14 +53,17 @@ def _save_state(repo_path: Path, state: dict) -> None:
 
 
 def _stamp_last_sync_commit(
-    repo_path: Path, *, health_rescored: bool = False, wiki_rewritten: bool = False
+    repo_path: Path,
+    head: str | None,
+    *,
+    health_rescored: bool = False,
+    wiki_rewritten: bool = False,
 ) -> None:
-    """Record the synced HEAD so CLI incremental updates know the baseline.
+    """Record *head*, read before the code was, so CLI incremental updates know the baseline.
 
     ``wiki_rewritten`` says the job wrote every page again, which settles any
     wiki rebuild an upgrade asked for.
     """
-    head = _read_head_sha(repo_path)
     if not head:
         return
     state = _load_state(repo_path)
@@ -121,6 +124,7 @@ def newer_health_analyzer(repo_path: Path) -> int | None:
 def _persist_initial_index_state(
     repo_path: Path,
     *,
+    head: str | None,
     llm_client: Any,
     docs_mode: DocsMode,
     docs_skip_reason: str | None,
@@ -136,7 +140,8 @@ def _persist_initial_index_state(
     config fingerprint) and a ``config.yaml`` recording the style the run
     used, and its provider/model when they are the repo's own rather than
     the shared default, so later CLI ``update`` runs and server jobs resolve
-    the same configuration.
+    the same configuration. *head* is HEAD as read before the code was: a
+    commit made during the job is left for the next update.
     """
     from repowise.core.ingestion.git_indexer import GIT_HISTORY_VERSION, GIT_HISTORY_VERSION_KEY
     from repowise.core.providers.llm.inherited_pin import PIN_REVIEWED_KEY
@@ -152,7 +157,6 @@ def _persist_initial_index_state(
 
     # ---- state.json ----
     state = _load_state(repo_path)
-    head = _read_head_sha(repo_path)
     if head:
         state["last_sync_commit"] = head
     state.update(docs_mode_state_fields(docs_mode))

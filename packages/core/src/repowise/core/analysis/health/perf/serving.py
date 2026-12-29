@@ -591,10 +591,11 @@ class PlanLink:
 
 def plan_link(row: Any, plan: Any | None, public_id: str | None = None) -> PlanLink:
     """The link for one opportunity row, given its stored plan row (if any)."""
-    if plan is None:
-        # The materialized state already distinguishes "no safe plan" from
-        # "a strategy exists but this index has no plan row".
-        state = field(row, "plan_state")
+    # The materialized state already distinguishes "no safe plan" from "a
+    # strategy exists but this index has no plan row", and it outranks the row:
+    # a plan someone decided stays stored after the analysis stops building it.
+    state = field(row, "plan_state")
+    if plan is None or state != "available":
         return PlanLink(state if state != "available" else "not_persisted")
     return PlanLink("available", row_id=str(field(plan, "id")), public_id=public_id)
 
@@ -726,7 +727,9 @@ def _decision_fields(row: Any, details: dict[str, Any]) -> dict[str, Any]:
     fix_strategy = field(row, "fix_strategy")
     plan = details.get("plan") or {}
     return {
-        "gain_text": gain_text(row, details.get("facets") or {}),
+        "gain_text": ALREADY_BATCHED
+        if details.get("actionability_reason") == "loop_already_chunked"
+        else gain_text(row, details.get("facets") or {}),
         "fix": None
         if fix_strategy is None
         else {
@@ -762,6 +765,10 @@ def _detail_fields(row: Any, details: dict[str, Any]) -> dict[str, Any]:
         "siblings": details.get("siblings", []),
         **plan_brief(details.get("plan")),
     }
+
+
+#: The gain of a loop that already walks its rows in batches.
+ALREADY_BATCHED = "none: the loop already makes one call per batch"
 
 
 def gain_text(row: Any, facets: dict[str, Any]) -> str:

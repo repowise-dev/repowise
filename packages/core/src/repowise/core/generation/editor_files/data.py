@@ -128,8 +128,7 @@ class KGTourStepSummary:
 @dataclass(frozen=True)
 class EditorFileData:
     repo_name: str
-    indexed_at: str  # date only: "2026-03-28"
-    indexed_commit: str  # short SHA of HEAD at index time, e.g. "a1b2c3d"
+    indexed_at: str  # date only: "2026-03-28"; for the API, never rendered into the file
     architecture_summary: str  # lead sentence of the repo_overview page
     key_modules: list[KeyModule] = field(default_factory=list)
     entry_points: list[str] = field(default_factory=list)
@@ -243,13 +242,13 @@ class EditorFileData:
 
 @dataclass(frozen=True)
 class WorkspaceRepoSummary:
-    """Per-repo summary row within a workspace CLAUDE.md."""
+    """Per-repo summary row within a workspace CLAUDE.md. A count is None when no index gave it."""
 
     alias: str
     is_primary: bool
-    file_count: int
-    symbol_count: int
-    hotspot_count: int
+    file_count: int | None
+    symbol_count: int | None
+    hotspot_count: int | None
     entry_points: list[str] = field(default_factory=list)
 
 

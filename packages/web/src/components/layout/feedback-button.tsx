@@ -98,7 +98,7 @@ export function FeedbackButton() {
         aria-label={t("feedback.title")}
         className="flex w-full items-center gap-2 rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] px-3 py-2 text-xs font-medium text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-border-hover)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)]"
       >
-        <MessageSquarePlus className="h-4 w-4 shrink-0 text-[var(--color-accent-primary)]" />
+        <MessageSquarePlus className="h-4 w-4 shrink-0 text-[var(--color-text-tertiary)]" />
         <span>{t("feedback.title")}</span>
       </button>
 

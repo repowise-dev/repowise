@@ -9,7 +9,7 @@ were no pages on that path to touch.
 Re-rendering costs nothing (no provider, no tokens), so the changed files'
 pages are re-rendered on every update, the same set the LLM path would
 regenerate. The work is deliberately narrow compared with
-``_persist_full_update``: no decision extraction, no decision evolution, no KG
+``full_persist.save_docs``: no decision extraction, no decision evolution, no KG
 enrichment. All three are prompting, and this path has no model.
 """
 
@@ -23,6 +23,7 @@ from repowise.cli.helpers import console, resolve_max_file_pages, run_async
 from repowise.core.persistence import (
     load_stale_structural_file_paths as load_stale_structural_file_paths,
 )
+from repowise.core.redaction import redact_secrets
 from repowise.core.settings.model import flag
 
 
@@ -78,6 +79,7 @@ async def _load_prior_page_ids(
     try:
         from sqlalchemy import select as sa_select
 
+        from repowise.core.generation.onboarding.slots import SLOT_HOW_IT_WORKS, target_path
         from repowise.core.generation.page_generator import PriorPage
         from repowise.core.persistence.crud import get_repository_by_path
         from repowise.core.persistence.models import Page
@@ -96,7 +98,15 @@ async def _load_prior_page_ids(
                 pid: PriorPage("", "", "", title=title or "", freshness_status=status or "")
                 for pid, _tp, title, status in rows
             }
-            wanted = [pid for pid, tp, *_ in rows if (tp or "").split("::", 1)[0] in content_paths]
+            # How It Works keeps what starts the code for a run that cannot list it.
+            content_paths = content_paths | {target_path(SLOT_HOW_IT_WORKS)}
+            wanted = [
+                pid
+                for pid, tp, *_ in rows
+                if (tp or "").split("::", 1)[0] in content_paths
+                # Their metadata says which routes they list.
+                or pid.startswith("api_contract:")
+            ]
             prior.update(await _prior_bodies(session, repo.id, wanted))
             return prior
     except Exception:
@@ -131,6 +141,7 @@ def regenerate_deterministic_pages(
     degraded: list[str],
     dead_code_report: Any = None,
     prior_page_ids: dict | None = None,
+    kg_data: dict | None = None,
     full_scope: bool = False,
     stats_out: dict[str, Any] | None = None,
     embed_during_generation: bool = True,
@@ -159,6 +170,7 @@ def regenerate_deterministic_pages(
         degraded=degraded,
         dead_code_report=dead_code_report,
         prior_page_ids=prior_page_ids,
+        kg_data=kg_data,
         degrade_label="Template page refresh",
         full_scope=full_scope,
         stats_out=stats_out,
@@ -175,11 +187,13 @@ def regenerate_deterministic_page_ids(
     repo_structure: Any,
     git_meta_map: dict,
     page_ids: set[str],
+    git_decay_map: dict[str, dict] | None = None,
     cfg: dict,
     concurrency: int,
     degraded: list[str],
     dead_code_report: Any = None,
     prior_page_ids: dict | None = None,
+    kg_data: dict | None = None,
     vector_store: Any = None,
     stats_out: dict[str, Any] | None = None,
     embed_during_generation: bool = True,
@@ -194,7 +208,13 @@ def regenerate_deterministic_page_ids(
     """
     if counting := page_ids & _history_page_ids():
         git_meta_map, page_ids = _with_repo_wide_git(
-            repo_path, git_meta_map, parsed_files, page_ids, counting, degraded
+            repo_path,
+            git_meta_map,
+            git_decay_map or {},
+            page_ids,
+            counting,
+            degraded,
+            exclude_patterns=cfg.get("exclude_patterns"),
         )
     if not page_ids:
         return []
@@ -212,6 +232,7 @@ def regenerate_deterministic_page_ids(
         degraded=degraded,
         dead_code_report=dead_code_report,
         prior_page_ids=prior_page_ids,
+        kg_data=kg_data,
         degrade_label="Structural page refresh",
         only_page_ids=page_ids,
         vector_store=vector_store,
@@ -230,26 +251,6 @@ def regenerate_deterministic_page_ids(
     return pages
 
 
-def _declared_systems(
-    repo_path: Path, page_ids: set[str] | None, degraded: list[str]
-) -> list[dict]:
-    """The declared dependencies, which the repository-wide pages tell its kind from.
-
-    *page_ids* are the pages to render, ``None`` for all of them.
-    """
-    if page_ids is not None and not any(
-        pid.partition(":")[0] in _REPO_WIDE_MODEL_TYPES for pid in page_ids
-    ):
-        return []
-    from repowise.core.ingestion.external_systems import external_system_rows
-
-    try:
-        return external_system_rows(repo_path)
-    except Exception as exc:
-        degraded.append(f"Declared dependencies: {exc}")
-        return []
-
-
 def _history_page_ids() -> set[str]:
     """The onboarding pages that count every file's history."""
     from repowise.core.generation.models import compute_page_id
@@ -262,23 +263,67 @@ def _history_page_ids() -> set[str]:
     }
 
 
+def repo_wide_git_meta(
+    repo_path: Path,
+    git_meta_map: dict,
+    git_decay_map: dict[str, dict],
+    exclude_patterns: list[str] | None,
+) -> dict | None:
+    """Every file's git row as a full index has it; ``None`` when the store is unreadable."""
+    from repowise.core.pipeline.incremental import as_full_index_git_rows
+
+    full = with_stored_git_meta(repo_path, git_meta_map, None)
+    if full is None:
+        return None
+    return as_full_index_git_rows(repo_path, full, git_meta_map, git_decay_map, exclude_patterns)
+
+
+def pages_with_moved_hotspots(run: Any) -> list[str]:
+    """Files outside the page plan whose page has a hotspot line this run makes wrong."""
+    from repowise.core.generation.selection.selector import file_page_eligible
+
+    from .persistence import _load_page_paths_and_hotspots
+
+    planned = set(run.affected.regenerate)
+    # An idle row carries a flag only when it moved; a full history read ranks every file.
+    flags = {
+        path: row["is_hotspot"]
+        for path, row in {**run.git_meta_map, **run.git_decay_map}.items()
+        if "is_hotspot" in row and path not in planned
+    }
+    if not flags:
+        return []
+    stored = run_async(_load_page_paths_and_hotspots(run.repo_path))
+    # Unknown pages: a page too many beats an old line no later update looks at.
+    paged, hot = stored or (flags.keys(), None)
+    return sorted(
+        path
+        for path, parsed in ((pf.file_info.path, pf) for pf in run.parsed_files)
+        if path in flags
+        and path in paged
+        and (hot is None or flags[path] != (path in hot))
+        # Without its flag a file with no symbols has no page: the persist retires it.
+        and file_page_eligible(parsed, is_hotspot=flags[path])
+    )
+
+
 def _with_repo_wide_git(
     repo_path: Path,
     git_meta_map: dict,
-    parsed_files: list,
+    git_decay_map: dict[str, dict],
     page_ids: set[str],
     counting: set[str],
     degraded: list[str],
+    *,
+    exclude_patterns: list[str] | None,
 ) -> tuple[dict, set[str]]:
     """Every file's git row, for the pages of *counting*, which count history repo-wide.
 
-    An update indexes git for its changed files only. Without the stored rows the
-    page would be built from that slice. Unreadable: those pages stay stale for
-    the next run.
+    Unreadable: those pages stay stale for the next run.
     """
-    full = with_stored_git_meta(repo_path, git_meta_map, [pf.file_info.path for pf in parsed_files])
-    if full is not None:
-        return full, page_ids
+    rows = repo_wide_git_meta(repo_path, git_meta_map, git_decay_map, exclude_patterns)
+    if rows is not None:
+        return rows, page_ids
     degraded.append("Onboarding page refresh: stored git history unreadable")
     return git_meta_map, page_ids - counting
 
@@ -297,6 +342,7 @@ def _render_pages(
     degraded: list[str],
     dead_code_report: Any,
     prior_page_ids: dict | None,
+    kg_data: dict | None,
     degrade_label: str,
     full_scope: bool = False,
     only_page_ids: set[str] | None = None,
@@ -311,7 +357,8 @@ def _render_pages(
 
     ``stats_out["embed_failed_pages"]`` accumulates the pages whose vectors
     failed to land, so the caller can fail the run instead of reporting a
-    healthy semantic index.
+    healthy semantic index. ``stats_out["unembedded"]`` says the run had no
+    store to embed them into.
 
     A configuration-driven rebuild embeds the finalized pages at persistence.
     It disables generation-time embedding to avoid embedding the same pages
@@ -364,12 +411,16 @@ def _render_pages(
         elif resolved_vector_store is None and embedder_name != "mock":
             from repowise.cli.providers import build_embedder, build_vector_store
 
+            from .owed_vectors import left_to_other_model
+
             try:
                 resolved_vector_store = build_vector_store(
                     repo_path, build_embedder(embedder_name, repo_path)
                 )
+                if left_to_other_model(repo_path, resolved_vector_store):
+                    resolved_vector_store = None
             except Exception as exc:  # embedding is optional; FTS still indexes
-                degraded.append(f"Page embedding: {exc}")
+                degraded.append(f"Page embedding: {redact_secrets(str(exc))}")
 
         generator = PageGenerator(
             TemplateProvider(),
@@ -397,20 +448,21 @@ def _render_pages(
                     git_meta_map=git_meta_map,
                     repo_path=repo_path,
                     dead_code_report=dead_code_report,
+                    kg_data=kg_data,
                     only_page_ids=only_page_ids,
-                    external_systems=(
-                        _declared_systems(repo_path, only_page_ids, degraded)
-                        if complete_context
-                        else None
-                    ),
                     # Without it a failed embed was logged and nothing else.
                     on_warning=degraded.append,
                 )
             )
         if stats_out is not None:
+            if embed_during_generation and resolved_vector_store is None:
+                stats_out["unembedded"] = True
             stats_out["embed_failed_pages"] = (
                 stats_out.get("embed_failed_pages", 0) + generator.embed_failed_pages
             )
+            refused = getattr(generator, "embed_refused_pages", 0)
+            if refused:
+                stats_out["embed_refused_pages"] = stats_out.get("embed_refused_pages", 0) + refused
             error_type = getattr(generator, "embed_error_type", None)
             if error_type and not stats_out.get("embed_error_type"):
                 stats_out["embed_error_type"] = error_type
@@ -654,38 +706,23 @@ async def _load_symbol_complexity(repo_path: Path) -> dict[str, int]:
         await engine.dispose()
 
 
-def with_stored_git_meta(repo_path: Path, git_meta_map: dict, paths: list[str]) -> dict | None:
-    """*git_meta_map* plus the stored git rows of the *paths* it lacks.
+def with_stored_git_meta(
+    repo_path: Path, git_meta_map: dict, paths: list[str] | None
+) -> dict | None:
+    """*git_meta_map* plus the stored git rows of the *paths* it lacks (``None``: every file's).
 
     An update re-indexes git for the changed files only, but re-renders their
     neighbours too. Without their stored rows those pages lose every
     history-driven section. Fresh rows win over stored ones. ``None`` when the
     store could not be read: rendering then would strip history it holds.
     """
-    missing = [p for p in dict.fromkeys(paths) if p not in git_meta_map]
-    if not missing:
+    missing = None if paths is None else [p for p in dict.fromkeys(paths) if p not in git_meta_map]
+    if missing == []:
         return git_meta_map
-    stored = run_async(_load_git_meta(repo_path, missing))
+    from repowise.core.pipeline.incremental import load_stored_git_rows
+
+    stored = run_async(load_stored_git_rows(repo_path, missing))
     return None if stored is None else {**stored, **git_meta_map}
-
-
-async def _load_git_meta(repo_path: Path, paths: list[str]) -> dict[str, dict] | None:
-    from sqlalchemy.exc import SQLAlchemyError
-
-    from repowise.cli.helpers import get_db_url_for_repo
-    from repowise.core.persistence import create_engine, create_session_factory, get_session
-    from repowise.core.persistence.crud import get_repository_by_path
-    from repowise.core.pipeline.resume.rehydrate import stored_git_meta_for
-
-    engine = create_engine(get_db_url_for_repo(repo_path))
-    try:
-        async with get_session(create_session_factory(engine)) as session:
-            repo = await get_repository_by_path(session, str(repo_path))
-            return None if repo is None else await stored_git_meta_for(session, repo.id, paths)
-    except (SQLAlchemyError, OSError):
-        return None
-    finally:
-        await engine.dispose()
 
 
 def load_spotlight_render_keys(repo_path: Path) -> dict[str, list[str]]:
@@ -758,8 +795,8 @@ def split_cascade_overflow(rows: list[Any], skipped_paths: list[str]) -> tuple[i
     """``(model_pages, structural_pages)`` that budget-skipped files decay.
 
     ``rows`` are ``(page_type, target_path, metadata_json)``. Mirrors the
-    ``none`` cascade the persist step applies: each file's page, the module,
-    flow and SCC pages that cover it, and the repo-wide pages. A model-free
+    ``none`` cascade the persist step applies: each file's page, the module
+    and flow pages that cover it, and the repo-wide pages. A model-free
     page counts as structural (``is_model_written``).
     """
     import json
@@ -818,7 +855,6 @@ async def _load_cascade_overflow_split(
                             "file_page",
                             "module_page",
                             "flow_page",
-                            "scc_page",
                             *_REPO_WIDE_MODEL_TYPES,
                         ]
                     ),

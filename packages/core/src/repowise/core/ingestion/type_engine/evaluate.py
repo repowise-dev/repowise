@@ -8,9 +8,10 @@ its own forms as ``_read_<form>``.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
-from typing import Any
+from sys import intern
+from typing import Any, NamedTuple
 
 from .facts import Expr
 from .index import Index, MemberInfo, TypeInfo
@@ -46,6 +47,16 @@ class LimitError(Exception):
     """The body took more steps than one may."""
 
 
+class Receiver(NamedTuple):
+    """The library type that a call is on."""
+
+    #: Its full name (``httpx.Client``).
+    type: str
+    #: How that is known: ``declared``, ``constructed``, ``returned`` by a function known to
+    #: make one, or ``inherited`` by a class of the repo.
+    known_by: str
+
+
 @dataclass(frozen=True, slots=True)
 class Answer:
     """What one site calls."""
@@ -60,9 +71,18 @@ class Answer:
     closed: bool = False
     #: The full names of the one callee outside the repo, where the language gives them.
     outside: tuple[str, ...] = ()
+    #: The library type it is called on, which says nothing about what is unknown.
+    receiver: Receiver | None = None
+    #: Whether a base that nobody read may have the member too, ahead of :attr:`symbols`.
+    past_unread: bool = False
+
+    def on(self, receiver: Receiver) -> Answer:
+        return replace(self, receiver=receiver)
 
 
 OUTSIDE = Answer()
+#: The name of the method that reads each form.
+_READERS: dict[str, str] = {}
 
 
 class Evaluator:
@@ -76,6 +96,8 @@ class Evaluator:
         self._recording = True
         self._steps = 0
         self._depth = 0
+        #: What the part before gave, of a chain read in parts.
+        self._last: Value = None
 
     # Made on first use: they point back here, so each one made waits for the collector.
 
@@ -108,10 +130,10 @@ class Evaluator:
         if self._depth >= MAX_DEPTH:
             return None
         self._depth += 1
+        # One text per form: Python finds a method faster by a name it has seen.
+        name = _READERS.get(expr[0]) or _READERS.setdefault(expr[0], intern(f"_read_{expr[0]}"))
         try:
-            reader: Callable[[Any, Scope, Type], Value] | None = getattr(
-                self, f"_read_{expr[0]}", None
-            )
+            reader: Callable[[Any, Scope, Type], Value] | None = getattr(self, name, None)
             if reader is None:
                 return self.lang.read(expr, env, self)
             return reader(expr, env, wanted)
@@ -177,6 +199,18 @@ class Evaluator:
 
     def _read_null(self, _expr: Any, _env: Scope, _wanted: Type) -> Value:
         return NULL
+
+    def _read_steps(self, expr: Any, env: Scope, wanted: Type) -> Value:
+        around = self._last
+        *before, end = expr[1]
+        for part in before:
+            self._last = self.read(part, env)
+        value = self.read(end, env, wanted)
+        self._last = around
+        return value
+
+    def _read_last(self, _expr: Any, _env: Scope, _wanted: Type) -> Value:
+        return self._last
 
     def _read_seq(self, expr: Any, env: Scope, _wanted: Type) -> Value:
         self.read_all(expr[1], env)

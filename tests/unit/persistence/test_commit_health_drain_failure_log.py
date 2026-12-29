@@ -7,6 +7,7 @@ from repowise.core.pipeline import commit_health_drain as drain_mod
 
 def test_failed_drain_logs_traceback(tmp_path, monkeypatch):
     (tmp_path / ".repowise").mkdir()
+    (tmp_path / ".repowise" / "wiki.db").touch()  # a job runs only for an index that is there
 
     async def boom(*_a, **_k):
         raise RuntimeError("scan exploded")

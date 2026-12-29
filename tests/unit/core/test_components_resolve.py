@@ -282,6 +282,7 @@ def test_rollup_folds_existing_per_file_facts():
         git_rows=git_rows,
         health_rows=health_rows,
         dead_rows=dead_rows,
+        dead_need_a_look=["c.py", "c.py", "elsewhere.py"],
         dead_code_ran=True,
     )
 
@@ -310,6 +311,7 @@ def test_rollup_folds_existing_per_file_facts():
     }
     dead = facts["dead_code"]
     assert (dead["findings"], dead["files_with_findings"], dead["lines"]) == (2, 1, 25)
+    assert dead["need_a_look"] == 2  # so a component with nothing listed is no all-clear
     assert dead["share_of_nloc"] == 0.05  # 25 / 500 production NLOC
     assert all("basis" in figure for figure in facts.values() if isinstance(figure, dict))
     assert "Ann" not in json.dumps(facts) and "ann@" not in json.dumps(facts)
@@ -361,6 +363,7 @@ def test_dead_code_that_never_ran_is_unavailable_not_zero():
         dead_rows=[], dead_code_ran=True,
     )
     assert (ran["dead_code"]["findings"], ran["dead_code"]["basis"]) == (0, "inferred")
+    assert "need_a_look" not in ran["dead_code"]
 
 
 def test_gated_languages_are_left_out_of_health_and_dead_code(monkeypatch):

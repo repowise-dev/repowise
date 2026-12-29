@@ -988,6 +988,15 @@ _PURE_WRAPPER_DECORATOR_ATTRS: frozenset[str] = frozenset(
     }
 )
 
+# Languages where having no importer is weak evidence. Every language whose import support is not
+# "full" (Elixir, Scala, F# and the regex-tier resolvers), plus three whose file edges miss common
+# live shapes: PHP computed includes (``require_once(__DIR__ . '/x.php')``), Ruby constants
+# Zeitwerk autoloads, and Swift same-module types. Nothing without an edge can lift it; a language
+# leaves this set when its resolver closes the gap.
+_WEAK_RESOLVER_LANGUAGES: frozenset[str] = frozenset(
+    tag for tag, tier in _LANG_REGISTRY.import_support_map().items() if tier != "full"
+) | {"php", "ruby", "swift"}
+
 # Languages whose idiom is a static holder class the call site never names,
 # because it names only the member (C# extension methods, VB.NET Modules). A
 # set so widening it is a deliberate act.
@@ -1324,6 +1333,17 @@ def never_flag_match(path: str, *, path_only: bool = True) -> bool:
         if bucket is not None and bucket.match(norm):
             return True
     return False
+
+
+def is_prose(path: str) -> bool:
+    """Whether *path* is an indexed text that writes a name without using it.
+
+    Not MDX, which renders components it never imports. Plain text and
+    reStructuredText are not indexed; the second is read for the names in it
+    (``_unread_texts``), so a change to it can move a finding.
+    """
+    suffix = os.path.splitext(path)[1].lower()
+    return suffix != ".mdx" and _LANG_REGISTRY.from_extension(suffix) in {"markdown", "asciidoc"}
 
 
 def never_flag_path(path: str, repo_root: os.PathLike[str] | None = None) -> bool:

@@ -28,8 +28,8 @@ import { ThemeToggle } from "@repowise-dev/ui/shared/theme-toggle";
 import { MiddleTruncate } from "@repowise-dev/ui/shared/middle-truncate";
 import { AddRepoDialog } from "@/components/repos/add-repo-dialog";
 import { NAV_ROW_ACTIVE, NAV_ROW_IDLE, NavGroupList } from "./nav-group-list";
+import { NewMark, useIsNewNavItem } from "./new-mark";
 import { VersionFooter } from "./version-footer";
-import { NewMark, useNavNewMark } from "./new-mark";
 import { FeedbackButton } from "./feedback-button";
 import { LanguageSwitcher } from "./language-switcher";
 import { useSidebarCollapsed } from "./use-sidebar-collapsed";
@@ -269,7 +269,7 @@ export function Sidebar({
                           </TooltipTrigger>
                           <TooltipContent side="right">
                             {repo.workspace_alias ?? repo.name}
-                            {" — "}
+                            {", "}
                             {isMissing ? ts("statusDirectoryMissing") : ts("statusNeedsIndexing")}
                           </TooltipContent>
                         </Tooltip>
@@ -577,11 +577,11 @@ function SidebarNavItem({
   description?: string;
 }) {
   const t = useTranslations("nav");
+  const ts = useTranslations("shell");
+  const isNew = useIsNewNavItem()(item);
   const label = t(item.labelKey);
   const Icon = item.icon;
-  const newMark = useNavNewMark(item.href, label, item.exact);
-  const { isNew } = newMark;
-  const ariaLabel = description ? `${newMark.ariaLabel}, ${description}` : newMark.ariaLabel;
+  const name = [label, description, isNew && ts("newMark")].filter(Boolean).join(", ");
 
   if (iconOnly) {
     return (
@@ -589,7 +589,7 @@ function SidebarNavItem({
         <TooltipTrigger asChild>
           <Link
             href={item.href}
-            aria-label={ariaLabel}
+            aria-label={name}
             className={cn(
               "relative flex items-center justify-center rounded-lg p-2.5 transition-colors",
               isActive ? NAV_ROW_ACTIVE : NAV_ROW_IDLE,
@@ -597,10 +597,12 @@ function SidebarNavItem({
           >
             <Icon className="h-[18px] w-[18px] shrink-0" />
             {badge}
-            {isNew && <NewMark dotOnly />}
+            {isNew && (
+              <span aria-hidden className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[var(--color-accent-primary)]" />
+            )}
           </Link>
         </TooltipTrigger>
-        <TooltipContent side="right">{description ? `${label}, ${description}` : label}</TooltipContent>
+        <TooltipContent side="right">{name}</TooltipContent>
       </Tooltip>
     );
   }

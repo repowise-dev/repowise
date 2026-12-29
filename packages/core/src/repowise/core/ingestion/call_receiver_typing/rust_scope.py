@@ -20,16 +20,18 @@ from ..type_engine.languages.rust.frontend import rust_engine
 
 if TYPE_CHECKING:
     from ..call_language_strategies import CallEngine
+    from ..type_engine.engine import TypeEngine
 
 
 _CRATE_ROOTS = frozenset({"lib.rs", "main.rs"})
 #: Where Cargo reads each file as a target.
 _TARGET_DIRS = frozenset({"benches", "bin", "examples", "tests"})
 _MOD_ITEM = re.compile(r"\bmod\s+(?:r#)?(\w+)\s*;$")
-_MACRO_CALL = re.compile(r"[\w:]+\s*!")
+#: Not the two that read a file as data: a test may name the file it is a module of.
+_MACRO_CALL = re.compile(r"(?!(?:[\w:]*::)?include_(?:str|bytes)\b)[\w:]+\s*!")
 
 
-def _declared_module(held: Import) -> str | None:
+def declared_module(held: Import) -> str | None:
     """The name of the module *held* declares, as a ``mod`` item or inside a macro
     (``cfg_net! { mod tcp; }``). None for any other import."""
     if held.is_module_declaration:
@@ -62,7 +64,7 @@ class RustCrates:
                 continue
             children = found[path] = {}
             for held in parsed.imports:
-                name, file = _declared_module(held), held.resolved_file
+                name, file = declared_module(held), held.resolved_file
                 if name and file in self._files and file not in children.get(name, ()):
                     children[name] = (*children.get(name, ()), file)
         return found
@@ -164,16 +166,24 @@ class RustCrates:
             pending += sorted(inner)
 
 
+def rust_call_engine(
+    files: Mapping[str, ParsedFile], source_of: Callable[[str, str], str | None]
+) -> TypeEngine:
+    """The engine that says what each name in the Rust of *files* calls or hands over.
+    *source_of* gives the source directory of the crate a name means in a file."""
+    return rust_engine(
+        library_header("rust", "rust.rs"),
+        (
+            (path, parsed.flow)
+            for path, parsed in files.items()
+            if parsed.file_info.language == "rust" and parsed.flow is not None
+        ),
+        RustCrates(files, source_of),
+    )
+
+
 class RustScopes:
     def _rust_engine(self) -> CallEngine:
         """The engine that answers every Rust call (``_LanguageCallStrategies.engine``)."""
         files: Mapping[str, ParsedFile] = self._parsed_files  # type: ignore[attr-defined]
-        return rust_engine(
-            library_header("rust", "rust.rs"),
-            (
-                (path, parsed.flow)
-                for path, parsed in files.items()
-                if parsed.file_info.language == "rust" and parsed.flow is not None
-            ),
-            RustCrates(files, self._rust_crate_source),  # type: ignore[attr-defined]
-        )
+        return rust_call_engine(files, self._rust_crate_source)  # type: ignore[attr-defined]

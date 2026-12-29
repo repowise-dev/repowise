@@ -277,6 +277,25 @@ test.describe("routes", () => {
     assert "beforeEach callback" in names
 
 
+def test_assigned_chained_test_suite_callback_preserves_suite_classification():
+    _require_language("javascript")
+    source = b"""
+const x = describe.only.each(rows)("g", () => { it("c", () => 1); });
+"""
+    fcx = walk_file("/tmp/suite.test.js", "javascript", source)
+    names = [fn.name for fn in fcx.functions]
+    assert "describe.only.each callback" not in names
+    assert "x.each callback" not in names
+    assert names == ["it callback"]
+
+
+def test_a_tagged_template_is_not_part_of_the_callback_name():
+    _require_language("javascript")
+    source = b"it.each`x | y\n${n} | ${rows.b}`('case', ({ x }) => x);"
+    names = [fn.name for fn in walk_file("/tmp/a.test.js", "javascript", source).functions]
+    assert names == ["it.each callback"]
+
+
 def test_a_chained_callee_names_its_callback_by_identifier_path():
     """A zod schema's ``superRefine`` callback was named after the whole
     ``z.object({...})`` expression, a name thousands of characters long."""
@@ -301,10 +320,50 @@ makeHandler<Entry[]>(config)((entry) => {{
 }});
 """.encode()
     names = [fn.name for fn in walk_file("/tmp/schema.ts", "typescript", source).functions]
-    assert "z.object.strict.superRefine callback" in names
+    assert "Schema.superRefine callback" in names
     assert "it.each callback" in names
     assert "makeHandler callback" in names
     assert all(len(name) <= 120 and "(" not in name for name in names)
+
+
+def test_commander_chain_callback_uses_binding_or_root_and_final_method():
+    """Long builder chains name their callback with root + final method,
+    preserving plain dotted callees."""
+    _require_language("typescript")
+    options = "\n".join(f'  .option("-o{i}", "option {i}")' for i in range(8))
+    source = f"""
+export const init = new Command()
+  .name("init")
+  .description("initialize")
+  .argument("<components...>")
+{options}
+  .action(async (components, opts) => {{
+    if (opts.o0) {{
+      return components.length;
+    }}
+    return 0;
+  }});
+
+new Command()
+  .name("status")
+  .option("-v", "verbose")
+  .action(async (opts) => {{
+    return opts.v ? 1 : 0;
+  }});
+
+const {{ ok }} = builder
+  .step(1)
+  .run(() => ok);
+
+ipcMain.handle("ping", () => "pong");
+this.on("ready", () => true);
+""".encode()
+    names = [fn.name for fn in walk_file("/tmp/init.ts", "typescript", source).functions]
+    assert "init.action callback" in names
+    assert "Command.action callback" in names
+    assert "builder.run callback" in names
+    assert "ipcMain.handle callback" in names
+    assert "this.on callback" in names
 
 
 def test_rust_flat_match_complexity():

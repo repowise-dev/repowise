@@ -1,15 +1,16 @@
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
+import { MICRO } from "@repowise-dev/ui/health/tokens";
 import { OverviewSection } from "@repowise-dev/ui/overview";
 import type { EvidenceItem } from "@repowise-dev/types/changes";
 import { apiAnchor, evidenceValueText } from "@/lib/changes";
 import { HashTargetScroll } from "./hash-target-scroll";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 type Row = Record<string, unknown>;
 
 const LINK =
-  "rounded-sm text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
-const HEAD = "text-[11px] font-medium uppercase tracking-wide text-[var(--color-text-tertiary)]";
+  `rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`;
 const MONO = "font-mono [overflow-wrap:anywhere]";
 
 /** The knowledge graph opened on one file; file ids are stable (`zm:F:<path>`). */
@@ -36,7 +37,7 @@ export function mapTargets(
 function Group({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="space-y-1">
-      <h3 className={HEAD}>{title}</h3>
+      <h3 className={MICRO}>{title}</h3>
       <ul className="space-y-0.5 text-xs text-[var(--color-text-secondary)]">{children}</ul>
     </div>
   );
@@ -170,7 +171,7 @@ async function OnTheMap({ repoId, targets }: { repoId: string; targets: { name: 
   const t = await getTranslations("views.changes");
   return (
     <div className="space-y-1">
-      <h3 className={HEAD}>{t("structureOnMap")}</h3>
+      <h3 className={MICRO}>{t("structureOnMap")}</h3>
       <p className="text-xs text-[var(--color-text-tertiary)]">{t("structureOnMapHint")}</p>
       <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
         {targets.map((c) => (

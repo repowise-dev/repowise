@@ -69,7 +69,8 @@ async def overview_summary(
     # Started first, so the savings ledger read (its own file, in a worker
     # thread) runs while the index queries below do instead of after them.
     savings = asyncio.ensure_future(sections.savings_block(repo.local_path))
-    stats = await sections.stat_strip(session, repo_id)
+    cut = cross_repo_cut_inputs(request, repo_id)
+    stats = await sections.stat_strip(session, repo_id, cut)
     mix = await sections.language_mix(session, repo_id)
     # Loaded once and shared by the KPI rollup, the defect-accuracy stat and
     # ``total_nloc``.
@@ -120,11 +121,10 @@ async def overview_summary(
         "health": await sections.health_block(session, repo_id, health_metrics, snapshot, repo),
         "languages": mix["languages"],
         "docs_config_languages": mix["docs_config_languages"],
-        **await sections.attention_block(
-            session, repo_id, cross_repo_cut_inputs(request, repo_id)
-        ),
+        **await sections.attention_block(session, repo_id, cut),
         "top_hotspots": await _top_hotspots(session, repo_id),
         "recent_decisions": await sections.recent_decisions(session, repo_id),
+        "how_it_works": await sections.how_it_works(session, repo_id),
         "savings": await savings,
         # The figures the explore cards and inventory share with their pages.
         "explore": await explore_counts(session, repo_id),

@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -20,9 +20,11 @@ import structlog
 from repowise.core.ingestion.git_indexer._constants import PRIOR_DEFECT_WINDOW_LABEL
 from repowise.core.ingestion.models import ParsedFile, RepoStructure
 from repowise.core.providers.llm.error_hints import describe_provider_error
+from repowise.core.redaction import redact_secrets
 
 from .. import onboarding as _onboarding
 from ..agent_digest import MODULE_SIGNALS_KEY, module_signals, split_questions
+from ..api_routes import API_ROUTES_KEY, ServedRoute, routes_digest
 from ..architecture_map import SystemMap
 from ..architecture_mermaid import (
     apply_names,
@@ -45,6 +47,7 @@ from ..models import (
     compute_source_hash,
 )
 from ..nav_titles import NAV_TITLE_KEY, split_nav_title
+from ..onboarding.starts import with_starts
 from ..overview_tables import (
     Capability,
     build_capability_table,
@@ -59,6 +62,7 @@ from ..report import ORIENTATION_PROSE_WORD_BUDGET
 from ..structural_labels import structural_page_title
 from ..styles.registry import DEFAULT_STYLE
 from .reuse import files_digest, group_material, model_reuse_key
+from .written_check import check_written
 
 log = structlog.get_logger(__name__)
 
@@ -131,7 +135,7 @@ def _stub_fallback(page: GeneratedPage, page_type: str, exc: Exception) -> Gener
     a reader. Stamping both meant a keyless wiki flagged every model-written
     page it had, which is all of them.
     """
-    page.metadata[STUB_FALLBACK_ERROR] = str(exc)[:500]
+    page.metadata[STUB_FALLBACK_ERROR] = redact_secrets(str(exc))[:500]
     hint = describe_provider_error(exc)
     if hint is not None:
         page.metadata[STUB_FALLBACK_HINT] = hint.as_dict()
@@ -140,7 +144,7 @@ def _stub_fallback(page: GeneratedPage, page_type: str, exc: Exception) -> Gener
         "page_generation.stub_fallback",
         page_type=page_type,
         target_path=page.target_path,
-        error=str(exc),
+        error=redact_secrets(str(exc)),
     )
     return page
 
@@ -436,8 +440,8 @@ class PerTypeGenerationMixin:
             page.digest = re.sub(r"\n{3,}", "\n\n", digest).strip()
             return page
 
-        if self._config.deterministic:
 
+        if self._config.deterministic:
             page = self._stub_module_page(ctx, page_target, title)
             return _stamp_concept(_with_digest(page))
         user_prompt = self._render("module_page.j2", ctx=ctx, word_budget=ctx.words)
@@ -503,32 +507,6 @@ class PerTypeGenerationMixin:
         )
         return _stamp_concept(_with_digest(page))
 
-    async def generate_scc_page(
-        self,
-        scc_id: str,
-        scc_files: list[str],
-        file_contexts: list[FilePageContext],
-        title: str | None = None,
-    ) -> GeneratedPage:
-        from ..concept_tree.naming import scc_where
-
-        ctx = self._assembler.assemble_scc_page(scc_id, scc_files, file_contexts)
-        members = sorted(scc_files)
-        # Titled by where the cycle is, not by the hash of its member list. The
-        # id keeps the hash, so nothing is redirected and no link breaks; only
-        # the words a reader and a search see change.
-        #
-        # The caller names the whole set at once, because uniqueness is a
-        # property of the set. This fallback is for a caller that has one
-        # cycle and no set — the name is still better than the hash, and the
-        # collision it cannot see is one two identical names would have had.
-        if not title:
-            where = scc_where(members)
-            title = structural_page_title(self._language, "scc_page", where or scc_id)
-        page = self._structural_scc_page(ctx, scc_id, title)
-        page.metadata["file_paths"] = members
-        return page
-
     async def generate_repo_overview(
         self,
         repo_structure: RepoStructure,
@@ -545,9 +523,14 @@ class PerTypeGenerationMixin:
         parsed_files: list[ParsedFile] | None = None,
         capabilities: Sequence[Capability] = (),
         material: Any = None,
+        introduction: Any = None,
         structural_only: bool = False,
+        page_titles: Collection[str] = (),
     ) -> GeneratedPage:
-        """Write the front page; *structural_only* renders the keyless page this run."""
+        """Write the front page; *structural_only* renders the keyless page this run.
+
+        *page_titles* are the stored pages it may name besides those in its prompt.
+        """
         ctx = self._assembler.assemble_repo_overview(
             repo_structure,
             pagerank,
@@ -567,7 +550,7 @@ class PerTypeGenerationMixin:
         prior_names = dict(prior.metadata).get(SYSTEM_MAP_NAMES) if prior else None
         if self._config.deterministic or structural_only:
             stub = self._stub_repo_overview(
-                ctx, repo_name, f"Repository Overview: {repo_name}", repo_git_summary
+                ctx, repo_name, f"Repository Overview: {repo_name}", repo_git_summary, introduction
             )
             # Stored names survive a keyless render, for the next keyed one to reuse.
             page = _with_system_map(
@@ -604,7 +587,7 @@ class PerTypeGenerationMixin:
             )
         except Exception as exc:
             stub = self._stub_repo_overview(
-                ctx, repo_name, f"Repository Overview: {repo_name}", repo_git_summary
+                ctx, repo_name, f"Repository Overview: {repo_name}", repo_git_summary, introduction
             )
             page = _with_system_map(
                 _with_package_table(
@@ -621,6 +604,9 @@ class PerTypeGenerationMixin:
         # A fresh reply carries the names block; a reused one takes the names
         # the stored page kept.
         prose, names = split_names(response.content)
+        prose = check_written(
+            prose, user_prompt, evidence.included, page_titles
+        )
         response = replace(response, content=prose)
         names = names or prior_names
         overview_grounding_evidence: dict[str, str] = {}
@@ -666,13 +652,17 @@ class PerTypeGenerationMixin:
         self,
         parsed: ParsedFile,
         source_bytes: bytes,
+        routes: Sequence[ServedRoute] = (),
     ) -> GeneratedPage:
-        ctx = self._assembler.assemble_api_contract(parsed, source_bytes)
-        return self._structural_api_contract(
+        ctx = self._assembler.assemble_api_contract(parsed, source_bytes, routes)
+        page = self._structural_api_contract(
             ctx,
             parsed.file_info.path,
             structural_page_title(self._language, "api_contract", parsed.file_info.path),
         )
+        if routes:
+            page.metadata[API_ROUTES_KEY] = routes_digest(routes)
+        return page
 
     async def generate_onboarding_page(
         self,
@@ -694,6 +684,8 @@ class PerTypeGenerationMixin:
         page = await self._onboarding_page(spec, signals, ctx)
         if page is not None and hasattr(ctx, "page_metadata"):
             page.metadata.update(ctx.page_metadata())
+        if page is not None and hasattr(ctx, "finish"):
+            page.content = ctx.finish(page.content)
         if page is not None and (next_title or "\nNext: **" in page.content):
             page.content = _onboarding.with_next_link(page.content, next_title)
         return page
@@ -783,6 +775,17 @@ class PerTypeGenerationMixin:
             stub = self._stub_onboarding_page(spec, ctx, target)
             page = _stub_fallback(stub, "onboarding", exc)
             return self._attach_source_evidence(page, page_key, evidence)
+        own = response.content
+        if hasattr(ctx, "finish"):
+            # Not the model's, and it would hide the reading list a stored page ends with.
+            own = with_starts(own, "")
+        written = check_written(
+            own,
+            user_prompt,
+            evidence.included,
+            signals.page_titles,
+        )
+        response = replace(response, content=written)
         # Grounding post-check: strip ungrounded path/symbol citations from the
         # output. Runs on fresh AND reused content (``response.content`` carries
         # the prior page's bytes on a cache hit), so an existing user's cached

@@ -28,6 +28,7 @@ from repowise.core.workspace.contracts import (
 )
 from repowise.core.workspace.diagnostics import build_diagnostics
 from repowise.core.workspace.extractors.http import HttpExtractor
+from repowise.core.workspace.extractors.http.rust_axum import RustAxumDialect
 
 from ._repo_index import make_repo_index
 
@@ -57,6 +58,81 @@ def _contract(line: int | None, *, role="provider", path="app/api.py") -> Contra
         confidence=0.85,
         line=line,
         meta={"framework": "fastapi"},
+    )
+
+
+def _java_symbol(
+    name: str,
+    qualified: str,
+    *,
+    path: str,
+    kind: str = "method",
+    start: int = 1,
+    end: int = 1,
+    symbol_id: str | None = None,
+) -> Symbol:
+    return Symbol(
+        id=symbol_id or f"{path}::{name}",
+        name=name,
+        qualified_name=qualified,
+        kind=kind,
+        signature=f"{kind} {name}",
+        start_line=start,
+        end_line=end,
+        docstring=None,
+        visibility="public",
+    )
+
+
+def _mapper_symbols(
+    package: str,
+    methods: tuple[str, ...] = ("findOrder", "cancel"),
+    *,
+    interface: str = "OrderMapper",
+    source_root: str = "",
+) -> dict[str, list[Symbol]]:
+    """The rows ingestion holds for a JVM mapper interface: the type and its methods.
+
+    Ingestion qualifies a JVM symbol by its file's path, whose directories are
+    the package, so the interface's qualified name ends with *package* and a
+    method's with the interface's own name twice (path and type).
+    """
+    rel = f"{package.replace('.', '/')}/{interface}.java"
+    path = f"{source_root}/{rel}" if source_root else rel
+    module = path.removesuffix(".java").replace("/", ".")
+    owner = f"{module}.{interface}"
+    rows = [
+        _java_symbol(interface, owner, path=path, kind="interface", start=3, end=3 + len(methods))
+    ]
+    seen: dict[str, int] = {}
+    for i, m in enumerate(methods):
+        n = seen.get(m, 0)
+        seen[m] = n + 1
+        # An overload repeats the name; its id may not repeat.
+        symbol_id = f"{path}::{m}" if n == 0 else f"{path}::{m}({n})"
+        rows.append(
+            _java_symbol(m, f"{owner}.{m}", path=path, start=4 + i, end=4 + i, symbol_id=symbol_id)
+        )
+    return {path: rows}
+
+
+def _mybatis_row(namespace: str | None = None, statement: str | None = None) -> Contract:
+    """A data consumer row as the MyBatis dialect emits it from a mapper XML."""
+    meta: dict[str, str] = {"table": "orders", "verb": "select", "client": "mybatis"}
+    if namespace:
+        meta["namespace"] = namespace
+    if statement:
+        meta["id"] = statement
+    return Contract(
+        repo="backend",
+        contract_id="data::orders",
+        contract_type="data",
+        role="consumer",
+        file_path="src/main/resources/OrderMapper.xml",
+        symbol_name="mybatis:select orders",
+        confidence=0.85,
+        line=3,
+        meta=meta,
     )
 
 
@@ -238,6 +314,99 @@ class TestBindSymbolIds:
         try:
             counts = bind_symbol_ids([_contract(2)], index)
             assert counts == {}
+        finally:
+            await index.close()
+
+
+class TestBindMyBatisStatements:
+    """A MyBatis XML statement binds to the mapper method that runs it.
+
+    The XML has no parsed symbols, so line binding finds nothing there; the
+    mapper element's ``namespace`` names the interface by its full name,
+    package included, and the statement's ``id`` the method on it.
+    """
+
+    async def test_a_statement_binds_to_the_method_its_id_names(self, tmp_path: Path) -> None:
+        index = await make_repo_index(tmp_path, _mapper_symbols("com.shop.mapper"))
+        try:
+            rows = [
+                _mybatis_row("com.shop.mapper.OrderMapper", "findOrder"),
+                _mybatis_row("com.shop.mapper.OrderMapper", "cancel"),
+            ]
+            bind_symbol_ids(rows, index)
+            assert [r.symbol_id for r in rows] == [
+                "com/shop/mapper/OrderMapper.java::findOrder",
+                "com/shop/mapper/OrderMapper.java::cancel",
+            ]
+        finally:
+            await index.close()
+
+    async def test_an_unknown_namespace_stays_unbound(self, tmp_path: Path) -> None:
+        index = await make_repo_index(tmp_path, _mapper_symbols("com.shop.mapper"))
+        try:
+            row = _mybatis_row("com.shop.mappers.OrderMapper", "findOrder")
+            counts = bind_symbol_ids([row], index)
+            assert row.symbol_id is None
+            assert counts == {"identity_unindexed_consumer": 1}
+        finally:
+            await index.close()
+
+    async def test_an_overloaded_method_stays_unbound(self, tmp_path: Path) -> None:
+        index = await make_repo_index(
+            tmp_path, _mapper_symbols("com.shop.mapper", ("findOrder", "findOrder", "cancel"))
+        )
+        try:
+            row = _mybatis_row("com.shop.mapper.OrderMapper", "findOrder")
+            bind_symbol_ids([row], index)
+            assert row.symbol_id is None
+        finally:
+            await index.close()
+
+    async def test_two_mappers_with_the_same_simple_name_bind_by_the_full_name(
+        self, tmp_path: Path
+    ) -> None:
+        index = await make_repo_index(
+            tmp_path, {**_mapper_symbols("com.a.mapper"), **_mapper_symbols("com.b.mapper")}
+        )
+        try:
+            rows = [
+                _mybatis_row("com.a.mapper.OrderMapper", "findOrder"),
+                _mybatis_row("com.b.mapper.OrderMapper", "findOrder"),
+            ]
+            bind_symbol_ids(rows, index)
+            assert rows[0].symbol_id == "com/a/mapper/OrderMapper.java::findOrder"
+            assert rows[1].symbol_id == "com/b/mapper/OrderMapper.java::findOrder"
+        finally:
+            await index.close()
+
+    async def test_a_partial_package_suffix_does_not_bind(self, tmp_path: Path) -> None:
+        index = await make_repo_index(tmp_path, _mapper_symbols("com.shop.mapper"))
+        try:
+            row = _mybatis_row("shop.mapper.OrderMapper", "findOrder")
+            bind_symbol_ids([row], index)
+            assert row.symbol_id is None
+        finally:
+            await index.close()
+
+    async def test_a_source_root_prefix_still_binds_the_full_package(self, tmp_path: Path) -> None:
+        index = await make_repo_index(
+            tmp_path, _mapper_symbols("com.shop.mapper", source_root="src/main/java")
+        )
+        try:
+            row = _mybatis_row("com.shop.mapper.OrderMapper", "findOrder")
+            bind_symbol_ids([row], index)
+            assert row.symbol_id == "src/main/java/com/shop/mapper/OrderMapper.java::findOrder"
+        finally:
+            await index.close()
+
+    async def test_a_bare_namespace_does_not_bind_to_a_packaged_mapper(
+        self, tmp_path: Path
+    ) -> None:
+        index = await make_repo_index(tmp_path, _mapper_symbols("com.shop.mapper"))
+        try:
+            row = _mybatis_row("OrderMapper", "findOrder")
+            bind_symbol_ids([row], index)
+            assert row.symbol_id is None
         finally:
             await index.close()
 
@@ -480,3 +649,35 @@ def test_only_an_inline_handler_has_lines(
     (tmp_path / "a.ts").write_text(f"const app = express();\n{route}\n", encoding="utf-8")
     [row] = HttpExtractor().extract(tmp_path)
     assert row.meta.get("handler_lines") == lines
+
+
+async def test_a_repo_with_an_unreadable_file_keeps_its_other_contracts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mount pass that raises costs one file, not the repo or the one beside it."""
+    collect = RustAxumDialect.collect_mounts
+
+    def fails_on_one(self, ctx):
+        if ctx.rel_path.endswith("deep.rs"):
+            raise RecursionError
+        return collect(self, ctx)
+
+    monkeypatch.setattr(RustAxumDialect, "collect_mounts", fails_on_one)
+    route = 'fn app() -> Router { Router::new().route("/ok", get(ok)) }\n'
+    files = {
+        "broken/src/deep.rs": 'fn app() -> Router { Router::new().nest("/a", users()) }\n',
+        "broken/src/ok.rs": route,
+        "healthy/src/ok.rs": route,
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+        (tmp_path / rel.partition("/")[0] / ".repowise").mkdir(exist_ok=True)
+    config = WorkspaceConfig(
+        repos=[RepoEntry(path=name, alias=name) for name in ("broken", "healthy")]
+    )
+    store = await run_contract_extraction(config, tmp_path, [])
+    assert {(c.repo, c.contract_id) for c in store.contracts} == {
+        ("broken", "http::GET::/ok"),
+        ("healthy", "http::GET::/ok"),
+    }

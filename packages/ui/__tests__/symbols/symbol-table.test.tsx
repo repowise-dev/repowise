@@ -129,9 +129,9 @@ describe("SymbolTable bug-fix signal", () => {
     return onFiltersChange;
   }
 
-  it("chips a symbol that bug fixes have landed in", () => {
+  it("names the fixes on a symbol that bug fixes have landed in", () => {
     renderTable([sym({ fix_count: 3 })]);
-    expect(screen.getByText("3 fixes")).toBeTruthy();
+    expect(screen.getByText(/3 fixes$/)).toBeTruthy();
   });
 
   it("says nothing for a symbol nobody has had to fix", () => {
@@ -148,6 +148,7 @@ describe("SymbolTable bug-fix signal", () => {
 
   it("toggles the symbol-level bug-fixed facet", () => {
     const onFiltersChange = renderTable([sym()]);
+    fireEvent.click(screen.getByRole("button", { name: /^Filter/ }));
     fireEvent.click(screen.getByRole("button", { name: /Bug-fixed/ }));
     expect(onFiltersChange).toHaveBeenCalledWith(
       expect.objectContaining({ bugFixed: true }),

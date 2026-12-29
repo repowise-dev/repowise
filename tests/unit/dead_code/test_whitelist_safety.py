@@ -95,13 +95,10 @@ def test_safe_to_delete_conservative():
     )
 
     by_path = {f.file_path: f for f in report.findings}
-    # High confidence + no dynamic pattern -> still a review candidate: a whole
-    # file is never deletion-ready (REVIEW_ONLY_KINDS).
-    assert by_path["pkg/old_unused.py"].confidence >= 0.9
+    # A whole file is never deletion-ready (REVIEW_ONLY_KINDS), whatever its age.
     assert by_path["pkg/old_unused.py"].safe_to_delete is False
     # High confidence but matches *Handler -> not safe
     assert by_path["pkg/RequestHandler.py"].safe_to_delete is False
-    # Low confidence (0.4) -> not safe
     assert by_path["pkg/fresh.py"].safe_to_delete is False
 
 

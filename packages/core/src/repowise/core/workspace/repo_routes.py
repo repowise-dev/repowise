@@ -35,7 +35,7 @@ from repowise.core.build_units.services import NO_SERVICES, RepoServices, load_r
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
-    from repowise.core.workspace.extractors.http.file_reads import RouteReads
+    from repowise.core.workspace.extractors.http.file_reads import CallReads, MountsOnly, RouteReads
     from repowise.core.workspace.repo_index import RepoIndex
 
 _log = logging.getLogger("repowise.workspace.repo_routes")
@@ -79,6 +79,9 @@ class HeldRoutes:
     fingerprint: str
     #: What the read leaves for the repo's contracts, saved with the rows.
     reads: RouteReads | None = None
+    #: What each file mounts for its client calls, saved with *reads* for the repo's contracts:
+    #: filled by whoever reads the calls of this run first. None when an earlier run left some.
+    calls: CallReads | None = None
     #: False when an update found nothing that can move a route, and these are the stored rows.
     fresh: bool = True
     #: :meth:`RepoIndex.fingerprint` of the index a run read against.
@@ -134,10 +137,13 @@ def _route_config() -> Any:
     )
 
 
-def routes_fingerprint(repo_path: Path, services: RepoServices = NO_SERVICES) -> str:
+def routes_fingerprint(
+    repo_path: Path, services: RepoServices = NO_SERVICES, graph: str | None = None
+) -> str:
     """What the stored rows were read with: extractor versions, the analyzer's for its code
-    origins, the repo's excludes and services."""
-    from repowise.core.analysis.health.engine import HEALTH_ANALYZER_VERSION
+    origins, the repo's excludes and services, and the code that built the *graph* their
+    handlers were found in (``graph_fingerprint()`` of it)."""
+    from repowise.core.analysis.health.version import HEALTH_ANALYZER_VERSION
 
     from .contracts import CONTRACTS_VERSION
     from .repo_contracts import _repo_exclude_patterns
@@ -149,6 +155,7 @@ def routes_fingerprint(repo_path: Path, services: RepoServices = NO_SERVICES) ->
             HEALTH_ANALYZER_VERSION,
             _repo_exclude_patterns(repo_path),
             services.fingerprint(),
+            graph,
         ]
     ).encode()
     return hashlib.sha256(raw).hexdigest()[:16]
@@ -159,9 +166,9 @@ def routes_relevant(paths: Iterable[str]) -> bool:
 
     ``.gitattributes`` can: it marks folders vendored or generated.
     """
-    from .repo_contracts import _relevance
+    from .repo_contracts import _Relevance
 
-    relevant = _relevance(_route_config())
+    relevant = _Relevance(_route_config())
     return any(PurePosixPath(p).name == ".gitattributes" or relevant(p) for p in paths)
 
 
@@ -220,6 +227,35 @@ def _reads_for_contracts(repo_path: Path, *, reuse: bool) -> RouteReads | None:
         RouteReads(repo_path / ".repowise", reuse=reuse)
         if in_repo_contracts_on(repo_path)
         else None
+    )
+
+
+def _calls_for_contracts(repo_path: Path) -> CallReads | None:
+    """Where a full index leaves what it reads of the client calls, when the repo's contracts
+    will read them next and no earlier run left them more."""
+    from .config import in_repo_contracts_on
+    from .extractors.http.file_reads import CallReads
+
+    cache_dir = repo_path / ".repowise"
+    if not in_repo_contracts_on(repo_path) or (cache_dir / CallReads.filename).exists():
+        return None
+    return CallReads(cache_dir)
+
+
+def shared_mounts(
+    repo_path: Path, held: HeldRoutes | None
+) -> tuple[MountsOnly, MountsOnly] | tuple[None, None]:
+    """The route and call mounts of each file as this run read them, or else the last one,
+    for another read of the same files; nothing for a repo that keeps no contracts."""
+    from .config import in_repo_contracts_on
+    from .extractors.http.file_reads import CallReads, MountsOnly, RouteReads
+
+    if not in_repo_contracts_on(repo_path):
+        return None, None
+    cache_dir = repo_path / ".repowise"
+    return (
+        MountsOnly((held and held.reads) or RouteReads(cache_dir)),
+        MountsOnly((held and held.calls) or CallReads(cache_dir)),
     )
 
 
@@ -291,6 +327,7 @@ async def refresh_route_table(
     changed_paths: Iterable[str] | None = None,
     held: Mapping[str, bytes | None] | None = None,
     read: HeldRoutes | None = None,
+    graph: str | None = None,
 ) -> int | None:
     """Re-read *repo_path*'s routes into ``http_routes``; returns the rows written.
 
@@ -304,18 +341,24 @@ async def refresh_route_table(
     :func:`read_routes`'s. *read* is what this run already read, from the files and
     symbols it stores: its rows are written with no second read, unless the services,
     excludes, symbols or edges they were read with are not the stored ones.
+    *graph* names the code that built the graph, for a run that just stored one. A
+    caller without one leaves it out: the store then says, so that rows read while a
+    rebuild is still owed are read again after it.
     """
     from repowise.core.persistence.crud.http_routes import (
         replace_http_routes,
         stamp_routes_fingerprint,
     )
+    from repowise.core.pipeline.persist.graph import graph_code_in_store
 
     repo_path = Path(repo_path)
     if not repo_path.is_dir():
         return None
     try:
         services = await _stored_services(session, repo_id)
-        fingerprint = routes_fingerprint(repo_path, services)
+        fingerprint = routes_fingerprint(
+            repo_path, services, graph or await graph_code_in_store(session, repo_id, repo_path)
+        )
         index = None
         if read is not None:
             index = await _load_index(session, repo_id, repo_path)
@@ -334,6 +377,8 @@ async def refresh_route_table(
             return None
         if read.reads is not None:
             await asyncio.to_thread(read.reads.save)
+        if read.calls is not None:
+            await asyncio.to_thread(read.calls.save)
     except Exception as exc:
         _log.warning("route table not refreshed: %r", exc)
         async with session.begin_nested():
@@ -360,5 +405,6 @@ __all__ = [
     "routes_fingerprint",
     "routes_from_contracts",
     "routes_relevant",
+    "shared_mounts",
     "update_skips",
 ]

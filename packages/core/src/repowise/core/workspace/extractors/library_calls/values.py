@@ -13,7 +13,8 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from itertools import islice, product
 
-from ..http.python_libraries import PYTHON_HTTP_LIBRARIES
+from ..http.client_calls import VERBS
+from ..http.python_libraries import PYTHON_HTTP_LIBRARIES, PYTHON_VERB_MODULES
 from .choices import go_together
 from .expressions import (
     Assigned,
@@ -104,7 +105,15 @@ class Container:
     frame: Frame
 
 
-Value = Template | Library | Client | Instance | Container | Class | Module
+@dataclass(frozen=True)
+class Sender:
+    """A library function by its verb: ``getattr(requests, method)``."""
+
+    library: str
+    verb: Template
+
+
+Value = Template | Sender | Library | Client | Instance | Container | Class | Module
 
 
 @dataclass(frozen=True, eq=False)
@@ -148,6 +157,27 @@ def _has_affix(template: Template, affix: str, *, at_start: bool) -> bool | None
     return end.startswith(affix) if at_start else end.endswith(affix)
 
 
+def in_any_case(expr: Expr) -> Expr:
+    """*expr* without a change of its case, which a verb is read without."""
+    match expr:
+        case Call(callee=Member(of=of, name="lower" | "upper"), args=()):
+            return of
+    return expr
+
+
+def _may_have_a_path(address: Template) -> bool:
+    """Whether *address* has more than a host. One unknown part alone is passed on, not written."""
+    if UNSETTLED in address:
+        return True
+    pieces = written_out(address)
+    if len(pieces) == 1 and not isinstance(pieces[0], str):
+        return False
+    text = "".join(p if isinstance(p, str) else "{}" for p in pieces)
+    rest = (text.partition("://")[2] or text).rstrip("/")
+    # Two unknown parts are a host and a path, but not in front of a port.
+    return "/" in rest or "{}{}" in rest.rpartition(":")[2]
+
+
 def _whole(template: Template) -> str | None:
     """The text *template* is when all of it is written."""
     written = [p for p in template if isinstance(p, str)]
@@ -164,10 +194,14 @@ class Values:
 
     def __init__(self, project: Project) -> None:
         self._project = project
+        self._budget = project.budget
         self._steps = 0
         # Attribute values being read: `self.url += "/x"` reads the ones before it.
         self._open: set[int] = set()
         self._overridden: dict[tuple[Class, str], bool] = {}
+        # A parameter -> whether a caller gives it a record with an address that has a path.
+        self._handed: dict[tuple[Function, str], bool] = {}
+        self._walking = False  # whether that is being found out
         # A file that a class of another one extends -> each of its classes -> what extends it.
         self._extended: dict[str, dict[Class, list[Class]]] = {}
 
@@ -180,8 +214,27 @@ class Values:
     def texts(self, expr: Expr, frame: Frame) -> list[Template]:
         return list(dict.fromkeys(text_of(v) for v in self.read(expr, frame)))
 
+    def senders(self, expr: Expr, frame: Frame) -> list[Template]:
+        """The library functions that send a request *expr* can be: ``requests.get``.
+
+        Also a parameter that may be one, marked as called.
+        """
+        out: list[Template] = []
+        for value in self.read(expr, frame):
+            match value:
+                case Sender(library, verb) if (_whole(verb) or "get").lower() in VERBS:
+                    out.append(merged((f"{library}.", *verb)))
+                case Library(dotted=dotted):
+                    library, _, name = dotted.rpartition(".")
+                    if library in PYTHON_VERB_MODULES and name in VERBS:
+                        out.append((dotted,))
+                case (Param() as piece,):
+                    out.append((replace(piece, called=True),))
+        return list(dict.fromkeys(out))
+
     def _of(self, expr: Expr, frame: Frame, depth: int) -> list[Value]:
         self._steps += 1
+        self._budget.spend()
         if depth > _MAX_DEPTH or self._steps > _MAX_STEPS:
             return [(UNSETTLED,)]
         found = dict.fromkeys(islice(self._read(expr, frame, depth + 1), _MAX_STEPS))
@@ -221,7 +274,7 @@ class Values:
                 return [Container(expr, frame)]
             case Member(of=of, name=name):
                 if of == This():
-                    live, settled = frame.fn.reaching(f".{name}", frame.line)
+                    live, settled = self._budget.reaching(frame.fn, f".{name}", frame.line)
                     if settled and not self._may_be_set_by_a_call(frame, name, live):
                         at = [(a.value, replace(frame, line=a.line)) for a in live]
                         return self._one_of(at, depth) or [(Hole(name),)]
@@ -262,6 +315,7 @@ class Values:
                 texts = [t for t in texts if any(t)] or texts
             options.append(texts)
         for chosen in self.together([(part, frame) for part in parts], options):
+            self._budget.spend()
             yield merged(piece for template in chosen for piece in template)
 
     def together(
@@ -310,12 +364,15 @@ class Values:
             return value.call is None
         return isinstance(value, tuple) and value != (UNSETTLED,) and is_unknown(value)
 
-    @staticmethod
-    def _may_be_set_by_a_call(frame: Frame, name: str, live: list[Assigned]) -> bool:
+    def _may_be_set_by_a_call(self, frame: Frame, name: str, live: list[Assigned]) -> bool:
         """Whether a method that runs between *live* and *frame* may give *name* another value."""
         fn = frame.fn
         fields = fn.owner.fields.get(name, ()) if fn.owner is not None else ()
+        self._budget.spend(len(fields) // 32)
         setters = {g.fn.name for g in fields if g.fn is not None and g.fn is not fn}
+        if not setters:
+            return False
+        self._budget.spend(len(fn.calls) // 16)
         since = min((a.line for a in live), default=0)
         return any(
             isinstance(c.callee, Member)
@@ -382,7 +439,7 @@ class Values:
         owners = self._of(of, frame, depth)
         tables = [t for t in owners if isinstance(t, Container)]
         if not tables:
-            return [(Hole(name),)]
+            return [(UNSETTLED if self._is_built_address(of, name, frame, depth) else Hole(name),)]
         found = self._templates(key, frame, depth)
         if any(self._is_param(t) and self._is_written_by_callers(t[0]) for t in found):
             return [(UNSETTLED,)]
@@ -393,6 +450,79 @@ class Values:
             for x in self._entries(t, keys, depth)
             for v in self._of(x, t.frame, depth)
         ]
+
+    def _is_built_address(self, record: Expr, key: str, frame: Frame, depth: int) -> bool:
+        """Whether *key* is an address with a path that code of this repo writes into *record*.
+
+        The path would be lost: ``f"{repo['url']}/forks"``. A key like ``base_url`` says that
+        it has none.
+        """
+        if key != "url" or self._walking:
+            return False
+        before = self._steps, self._open
+        self._walking, self._open = True, set()
+        try:
+            records = self._of(record, frame, depth)
+            return self._writes_a_path(records, key) or any(
+                self._is_handed_a_path(p, key) for p in self._params(records)
+            )
+        finally:
+            self._walking = False
+            self._steps, self._open = before
+
+    def _params(self, values: list[Value]) -> list[Param]:
+        return [v[0] for v in values if self._is_param(v) and not v[0].own]
+
+    def _writes_a_path(self, records: list[Value], key: str) -> bool:
+        return any(
+            _may_have_a_path(text)
+            for record in records
+            if isinstance(record, Container)
+            for x in self._entries(record, [key], 0)
+            for text in self._templates(x, record.frame, 0)
+        )
+
+    def _is_handed_a_path(self, param: Param, key: str) -> bool:
+        """Whether the callers of *param*'s function, however far up, write one into *param*."""
+        waiting = [param]
+        # Each parameter met, and the one it is passed on to.
+        passed_to: dict[tuple[Function, str], tuple[Function, str] | None]
+        passed_to = {(param.fn, param.name): None}
+        for p in waiting:  # grows by the parameters that the callers pass on
+            at = p.fn, p.name
+            known = self._handed.get(at)
+            for records in self._given_by_callers(p) if known is None else ():
+                known = known or self._writes_a_path(records, key)
+                for q in self._params(records):
+                    if (q.fn, q.name) not in passed_to:
+                        passed_to[q.fn, q.name] = at
+                        waiting.append(q)
+            if known:
+                reached: tuple[Function, str] | None = at
+                while reached is not None:
+                    self._handed[reached] = True
+                    reached = passed_to[reached]
+                return True
+        self._handed |= dict.fromkeys(passed_to, False)
+        return False
+
+    def _given_by_callers(self, param: Param) -> Iterator[list[Value]]:
+        for fn in self._declared(param.fn):
+            for caller, call in self._project.callers(fn):
+                given = fn.bind(call).get(param.name)
+                if given is not None:
+                    self._steps = 0
+                    yield self._of(given, Frame(caller, call.lines[0]), 0)
+
+    def _declared(self, fn: Function) -> list[Function]:
+        """*fn*, and the methods of the classes above that it stands in for."""
+        out, classes = [fn], [fn.owner] if fn.owner is not None else []
+        for cls in classes:  # grows by the bases of each
+            if len(classes) < _MAX_DEPTH:
+                classes += [c for c in self._bases(cls) if c not in classes]
+            if fn.name in cls.methods and cls.methods[fn.name] is not fn:
+                out.append(cls.methods[fn.name])
+        return out
 
     def _is_written_by_callers(self, param: Param) -> bool:
         """Whether a call writes a text for *param*: each call then picks an entry of its own.
@@ -450,7 +580,7 @@ class Values:
     def _local(self, name: str, frame: Frame, depth: int) -> list[Value]:
         """What the local or parameter *name* of *frame*'s function is."""
         fn, args, this = frame.fn, frame.args, frame.this
-        live, settled = fn.reaching(name, frame.line)
+        live, settled = self._budget.reaching(fn, name, frame.line)
         out = self._one_of(((a.value, Frame(fn, a.line, args, this)) for a in live), depth)
         if settled:
             return out or [(Hole(name),)]
@@ -467,7 +597,7 @@ class Values:
     def _global(self, module: Module, name: str, depth: int) -> Iterable[Value]:
         """What *name* is at the top of *module*."""
         if name in module.top.assigned:
-            live, _ = module.top.reaching(name, _END)
+            live, _ = self._budget.reaching(module.top, name, _END)
             found = self._one_of(((a.value, Frame(module.top, a.line)) for a in live), depth)
             return found or [(Hole(name),)]
         if name in module.classes:
@@ -505,6 +635,7 @@ class Values:
     def forget(self) -> None:
         """Drop what is kept between reads: one that failed may have left half of it."""
         self._overridden.clear()
+        self._handed.clear()
         self._extended.clear()
 
     def _is_overridden(self, cls: Class, name: str) -> bool:
@@ -564,7 +695,7 @@ class Values:
         fn = next((m for m in cls.methods.values() if m.constructs), None)
         if fn is None:
             return given
-        live, settled = fn.reaching(f".{name}", _END)
+        live, settled = self._budget.reaching(fn, f".{name}", _END)
         kept = {id(a.value) for a in live}
         return [g for g in given if (id(g.value) in kept if g.fn is fn else g.fn or not settled)]
 
@@ -599,6 +730,8 @@ class Values:
     # -- Calls -------------------------------------------------------------
 
     def _call(self, call: Call, frame: Frame, depth: int) -> Iterable[Value]:
+        if call.makes is not None and not self._project.callees(frame.fn, call):
+            return self._call(call.makes, frame, depth)
         receiver = call.callee.of if isinstance(call.callee, Member) else None
         if receiver is not None and call.name in FORMATS:
             return self._format(call, receiver, frame, depth)
@@ -644,6 +777,11 @@ class Values:
                 safe = "/" if call.name == "quote" else ""
             texts = self._templates(call.args[0], frame, depth)
             return [quoted(t, safe) if safe is not None else (Hole("quoted"),) for t in texts]
+        if call.name == "getattr" and len(call.args) > 1:
+            of = [v.dotted for v in self._of(call.args[0], frame, depth) if isinstance(v, Library)]
+            if library := next((x for x in of if x in PYTHON_VERB_MODULES), None):
+                verbs = self._templates(in_any_case(call.args[1]), frame, depth)
+                return [Sender(library, verb) for verb in verbs]
         if call.name == "urljoin" and len(call.args) == 2:
             bases, paths = (self._templates(a, frame, depth) for a in call.args)
             pairs = self.together([(a, frame) for a in call.args], [bases, paths])
@@ -672,8 +810,20 @@ class Values:
             if above:
                 if fn.owner is frame.fn.owner:
                     return [(UNSETTLED,)]
-            elif this is not None and (fn := self._method(this, fn)) is None:
-                return [(UNSETTLED,)]
+            elif this is not None and (own := self._method(this, fn)) is not None:
+                fn = own
+            elif this is not None:
+                # Which one runs is not known, but one of them may be what writes the path.
+                all_of_them = self._versions(this.cls, fn) if self._walking else ()
+                return [
+                    v for g in all_of_them for v in self._given_back(g, call, this, frame, depth)
+                ] or [(UNSETTLED,)]
+        return self._given_back(fn, call, this, frame, depth)
+
+    def _given_back(
+        self, fn: Function, call: Call, this: Instance | None, frame: Frame, depth: int
+    ) -> list[Value]:
+        """What *fn* returns for the arguments of *call*, written in *frame*."""
         defaults = {name: value for name, value in fn.params.items() if value is not None}
         args = {k: (v, Frame(fn)) for k, v in defaults.items()}
         args |= {k: (v, frame) for k, v in fn.bind(call).items()}
@@ -720,6 +870,15 @@ class Values:
             cls = next(iter(self._bases(cls)), None)
         return cls.methods[fn.name] if cls is not None and fn.name in cls.methods else fn
 
+    def _versions(self, cls: Class, fn: Function) -> list[Function]:
+        """*fn* and what the subclasses of *cls* have in its place."""
+        out, classes = [fn], [cls]
+        for c in classes:  # grows by the subclasses of each
+            classes += [s for s in self._subclasses(c) if s not in classes]
+            if fn.name in c.methods and c.methods[fn.name] not in out:
+                out.append(c.methods[fn.name])
+        return out
+
     def _edited(self, call: Call, receiver: Expr | None, frame: Frame, depth: int) -> list[Value]:
         """What a method of a text or a table gives back; nothing for any other method."""
         if receiver is None:
@@ -749,9 +908,15 @@ class Values:
 
     def _looked_up(self, call: Call, of: Expr, frame: Frame, depth: int) -> list[Value]:
         """``table.get(key, other)`` and ``table.values()``."""
-        tables = [t for t in self._of(of, frame, depth) if isinstance(t, Container)]
+        owners = self._of(of, frame, depth)
+        tables = [t for t in owners if isinstance(t, Container)]
         if not tables:
-            return []
+            built = any(
+                self._is_built_address(of, k.text, frame, depth)
+                for k in call.args[:1]
+                if isinstance(k, Text)
+            )
+            return [(UNSETTLED,)] if built else []
         if call.name == "values":
             return [
                 Container(Table(tuple((None, value) for _, value in t.table.entries)), t.frame)
@@ -769,4 +934,6 @@ class Values:
                 case (str() as text,):
                     yield from self._joined(slots(call, text), frame, depth)
                 case _:
-                    yield (UNSETTLED if UNSETTLED in template else Hole("format"),)
+                    # What a template that is not known makes may well have a path.
+                    open_ended = self._walking or UNSETTLED in template
+                    yield (UNSETTLED if open_ended else Hole("format"),)

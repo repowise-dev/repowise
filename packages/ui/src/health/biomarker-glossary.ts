@@ -74,7 +74,7 @@ export const BIOMARKER_GLOSSARY: Record<string, BiomarkerInfo> = {
     label: BIOMARKER_LABELS.brain_method,
     category: "structural_complexity",
     description:
-      "A function that knows too much — high cyclomatic complexity, many parameters, and deep nesting all at once. Hard to test, easy to break. Advisory: its complexity and size findings already cost this file points, so it costs none of its own.",
+      "A function that knows too much: high cyclomatic complexity, many parameters, and deep nesting all at once. Hard to test, easy to break. Advisory: its complexity and size findings already cost this file points, so it costs none of its own.",
   },
   nested_complexity: {
     label: BIOMARKER_LABELS.nested_complexity,
@@ -110,7 +110,7 @@ export const BIOMARKER_GLOSSARY: Record<string, BiomarkerInfo> = {
     label: BIOMARKER_LABELS.dry_violation,
     category: "duplication",
     description:
-      "Code blocks duplicated across files. Ranked by co-change frequency — clones that move together are most worth consolidating. Scored in TypeScript; elsewhere advisory, costing the file no points.",
+      "Code blocks duplicated across files. Ranked by co-change frequency: clones that move together are most worth consolidating. Scored in TypeScript; elsewhere advisory, costing the file no points.",
   },
   untested_hotspot: {
     label: BIOMARKER_LABELS.untested_hotspot,
@@ -134,19 +134,19 @@ export const BIOMARKER_GLOSSARY: Record<string, BiomarkerInfo> = {
     label: BIOMARKER_LABELS.coverage_gradient,
     category: "test_coverage_gradient",
     description:
-      "A continuous coverage penalty proportional to the uncovered fraction — keeps the score sensitive to coverage even on well-tested files where the binary gates never fire.",
+      "A continuous coverage penalty proportional to the uncovered fraction. It keeps the score sensitive to coverage even on well-tested files where the binary gates never fire.",
   },
   developer_congestion: {
     label: BIOMARKER_LABELS.developer_congestion,
     category: "organizational",
     description:
-      "Multiple authors editing the same file frequently — a coordination cost signal. Often points to an unclear module boundary.",
+      "Multiple authors editing the same file frequently: a coordination cost signal. Often points to an unclear module boundary.",
   },
   knowledge_loss: {
     label: BIOMARKER_LABELS.knowledge_loss,
     category: "organizational",
     description:
-      "Files whose primary author has reduced or stopped contributing — a bus-factor warning.",
+      "Files whose primary author has reduced or stopped contributing: a bus-factor warning.",
   },
   hidden_coupling: {
     label: BIOMARKER_LABELS.hidden_coupling,
@@ -176,7 +176,7 @@ export const BIOMARKER_GLOSSARY: Record<string, BiomarkerInfo> = {
     label: BIOMARKER_LABELS.low_cohesion,
     category: "structural_complexity",
     description:
-      "A class whose methods split into multiple disconnected groups (LCOM4 > 1). The groups share a namespace but not a responsibility — usually two classes living in one. Advisory: it costs this file no points.",
+      "A class whose methods split into multiple disconnected groups (LCOM4 > 1). The groups share a namespace but not a responsibility: usually two classes living in one. Advisory: it costs this file no points.",
   },
   god_class: {
     label: BIOMARKER_LABELS.god_class,
@@ -188,7 +188,7 @@ export const BIOMARKER_GLOSSARY: Record<string, BiomarkerInfo> = {
     label: BIOMARKER_LABELS.ownership_risk,
     category: "organizational",
     description:
-      "Many minor contributors with no dominant owner. Fragmented ownership is a calibrated defect predictor — nobody holds the full picture of the file.",
+      "Several people each made a small share of the commits, or no author made a large share. Ownership spread like this is a calibrated defect predictor.",
   },
   churn_risk: {
     label: BIOMARKER_LABELS.churn_risk,
@@ -212,13 +212,13 @@ export const BIOMARKER_GLOSSARY: Record<string, BiomarkerInfo> = {
     label: BIOMARKER_LABELS.prior_defect,
     category: "organizational",
     description:
-      "Bug-fix commits touched this file repeatedly in the recent window. Recent defect history is the most cost-effective predictor of further defects.",
+      "At least one bug-fix commit touched this file in the recent window. Recent defect history is the most cost-effective predictor of further defects.",
   },
   large_assertion_block: {
     label: BIOMARKER_LABELS.large_assertion_block,
     category: "test_quality",
     description:
-      "A test function running a long unbroken run of assertions. When one fails, the rest never execute — split into focused cases.",
+      "A test function running a long unbroken run of assertions. When one fails, the rest never execute. Split into focused cases.",
   },
   assertion_free_test: {
     label: BIOMARKER_LABELS.assertion_free_test,
@@ -266,7 +266,7 @@ export const BIOMARKER_GLOSSARY: Record<string, BiomarkerInfo> = {
     label: BIOMARKER_LABELS.io_in_loop,
     category: "performance",
     description:
-      "A database call, network request, filesystem read, or subprocess spawn that runs once per loop iteration. On a database boundary this is the classic N+1 query; elsewhere it is an I/O call inside a loop. Detected across function boundaries via the call graph, resolved to a classified I/O boundary. A static performance RISK (high precision, low recall), not measured runtime.",
+      "A database call, network request, filesystem read, or subprocess spawn that runs once per loop iteration. On a database boundary this is the classic N+1 query, unless the loop already works in batches; elsewhere it is an I/O call inside a loop. Detected across function boundaries via the call graph, resolved to a classified I/O boundary. A static performance RISK (high precision, low recall), not measured runtime.",
   },
   string_concat_in_loop: {
     label: BIOMARKER_LABELS.string_concat_in_loop,
@@ -290,13 +290,13 @@ export const BIOMARKER_GLOSSARY: Record<string, BiomarkerInfo> = {
     label: BIOMARKER_LABELS.defer_in_loop,
     category: "performance",
     description:
-      "A Go `defer` inside a loop runs when the enclosing function returns, not at the end of the iteration, so a resource opened-and-deferred each iteration stays held until the function exits — the classic file-handle / *sql.Rows leak. Close it in the loop body, or wrap the body in its own function so the defer fires per iteration.",
+      "A Go `defer` inside a loop runs when the enclosing function returns, not at the end of the iteration, so a resource opened-and-deferred each iteration stays held until the function exits: the classic file-handle / *sql.Rows leak. Close it in the loop body, or wrap the body in its own function so the defer fires per iteration.",
   },
   resource_construction_in_loop: {
     label: BIOMARKER_LABELS.resource_construction_in_loop,
     category: "performance",
     description:
-      "A heavy I/O client or connection (sqlite3.connect, httpx.Client, boto3.client, new PrismaClient, sql.Open) constructed every loop iteration instead of once. Opens a fresh connection/pool per iteration — connection churn and, for HttpClient, socket exhaustion. Hoist and reuse a single instance.",
+      "A heavy I/O client or connection (sqlite3.connect, httpx.Client, boto3.client, new PrismaClient, sql.Open) constructed every loop iteration instead of once. Opens a fresh connection/pool per iteration: connection churn and, for HttpClient, socket exhaustion. Hoist and reuse a single instance.",
   },
   lock_in_loop: {
     label: BIOMARKER_LABELS.lock_in_loop,
@@ -332,7 +332,7 @@ export const BIOMARKER_GLOSSARY: Record<string, BiomarkerInfo> = {
     label: BIOMARKER_LABELS.nested_loop_with_io,
     category: "performance",
     description:
-      "A database / network / filesystem / subprocess call in the inner body of a nested loop — O(n·m) round-trips, the quadratic cousin of I/O-in-loop. The nesting raises confidence it is real, so it surfaces alongside io_in_loop. Batch the inner query or restructure the loops.",
+      "A database / network / filesystem / subprocess call in the inner body of a nested loop: O(n·m) round-trips, the quadratic cousin of I/O-in-loop. The nesting raises confidence it is real, so it surfaces alongside io_in_loop. Batch the inner query, unless its loop already works in batches, or restructure the loops.",
   },
   hot_path_sync_io: {
     label: BIOMARKER_LABELS.hot_path_sync_io,
@@ -350,7 +350,7 @@ export const BIOMARKER_GLOSSARY: Record<string, BiomarkerInfo> = {
     label: BIOMARKER_LABELS.nested_loop_quadratic,
     category: "performance",
     description:
-      "A data-dependent loop nested inside another (O(n^2)) in a hot, central function. Advisory / informational — surfaced only where centrality ranking says it is worth a look; check the inner bound or use a set/map lookup if it is a search.",
+      "A data-dependent loop nested inside another (O(n^2)) in a hot, central function. Advisory / informational: surfaced only where centrality ranking says it is worth a look; check the inner bound or use a set/map lookup if it is a search.",
   },
   list_insert_zero_in_loop: {
     label: BIOMARKER_LABELS.list_insert_zero_in_loop,

@@ -18,7 +18,7 @@ import click
 from rich.table import Table
 
 from repowise.cli._setup import configure_cli_logging
-from repowise.cli.errors import reasoned_error
+from repowise.cli.errors import no_index_error, reasoned_error
 from repowise.cli.helpers import (
     console,
     err_console,
@@ -484,11 +484,8 @@ def _load_report(repo_path: Path, opts: _Options) -> tuple[Any, set[str], dict[s
         )
     stored = _load_stored_report(repo_path)
     if stored is None:
-        raise reasoned_error(
-            f"{repo_path} has no repowise index, here or in a folder above it. Run "
-            "`repowise init` at the repository root, or pass --recompute to analyze "
-            "without an index.",
-            reason="no_index",
+        raise no_index_error(
+            repo_path, otherwise="pass --recompute to analyze without an index"
         )
     return stored
 
@@ -925,12 +922,20 @@ def _recompute_report(
     try:
         from repowise.core.ingestion.git_indexer import GitIndexer
         from repowise.core.issues.sync import stored_tracker_fixes
+        from repowise.core.pipeline.phases.git import label_co_change_structure
 
-        tracker_fixes = run_async(stored_tracker_fixes(repo_path))
-        _, metadata_list = run_async(
-            GitIndexer(repo_path, tracker_fixes=tracker_fixes).index_repo("")
+        # The history window and the co-change labels the index scores with.
+        cfg = load_config(repo_path)
+        indexer = GitIndexer(
+            repo_path,
+            commit_limit=cfg.get("commit_limit"),
+            follow_renames=cfg.get("follow_renames", False),
+            exclude_patterns=cfg.get("exclude_patterns") or None,
+            tracker_fixes=run_async(stored_tracker_fixes(repo_path)),
         )
+        _, metadata_list = run_async(indexer.index_repo(""))
         git_meta_map = {m["file_path"]: m for m in metadata_list}
+        label_co_change_structure(graph_builder, git_meta_map)
     except Exception:
         pass
 

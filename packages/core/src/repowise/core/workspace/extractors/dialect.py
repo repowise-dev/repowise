@@ -17,7 +17,7 @@ becomes an endpoint, a queue or a table.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from repowise.core.workspace.origins import ContractOrigin, origin_confidence
 
@@ -33,6 +33,8 @@ if TYPE_CHECKING:
     from .calls import CallShape
 
 _log = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 
 class ContractDialect(Protocol):
@@ -86,23 +88,37 @@ def without_comments(contracts: list[Contract], ctx: ScanContext) -> list[Contra
     return [c for c in contracts if not ctx.comment_only_line(c.line)]
 
 
-def run_dialect(dialect: ContractDialect, ctx: ScanContext) -> list[Contract]:
-    """The contracts *dialect* reads in *ctx*, gated and with commented-out matches dropped.
+def read_or_skip(
+    dialect: ContractDialect, read: Callable[[ScanContext], _T], ctx: ScanContext
+) -> _T | None:
+    """What *dialect*'s *read* makes of *ctx*'s file; None, logged, when it raises.
 
-    A dialect that fails on one file gives no contracts for that file only:
-    the failure is logged and the run reads the other files.
+    One file a dialect fails on never costs the run the other files.
     """
-    if not runs_on(dialect, ctx):
-        return []
     try:
-        found = dialect.extract(ctx)
+        return read(ctx)
     except Exception:
         _log.warning(
             "%s dialect failed on %s; skipped that file", dialect.name, ctx.rel_path, exc_info=True
         )
         ctx.note_failure()
+        return None
+
+
+def _finished(repo_pass: RepoPass) -> list[Contract]:
+    """What *repo_pass* names at the end of a run, or nothing, logged, when it raises."""
+    try:
+        return repo_pass.finish()
+    except Exception:
+        _log.warning("%s failed to finish its repo", type(repo_pass).__name__, exc_info=True)
         return []
-    return without_comments(found, ctx)
+
+
+def run_dialect(dialect: ContractDialect, ctx: ScanContext) -> list[Contract]:
+    """The contracts *dialect* reads in *ctx*, gated and with commented-out matches dropped."""
+    if not runs_on(dialect, ctx):
+        return []
+    return without_comments(read_or_skip(dialect, dialect.extract, ctx) or [], ctx)
 
 
 class RepoPass(Protocol):
@@ -230,7 +246,7 @@ class DialectExtractor:
                 if repo_pass is None:
                     found.extend(run_dialect(dialect, ctx))
                 elif runs_on(dialect, ctx):
-                    repo_pass.scan(ctx)
+                    read_or_skip(dialect, repo_pass.scan, ctx)
                     passed[rel_path] = ctx
             contracts.extend(found if self.identity is None else dedupe(found, self.identity))
             unresolved += ctx.unresolved_calls
@@ -238,7 +254,8 @@ class DialectExtractor:
             stats[self.unresolved_stat] = stats.get(self.unresolved_stat, 0) + unresolved
         for repo_pass in passes.values():
             found = [
-                c for c in repo_pass.finish()
+                c
+                for c in _finished(repo_pass)
                 if c.file_path not in passed or not passed[c.file_path].comment_only_line(c.line)
             ]
             # Every identity names the file, so a whole-repo dedupe is per file.
@@ -254,6 +271,7 @@ __all__ = [
     "build_contract",
     "dedupe",
     "file_identity",
+    "read_or_skip",
     "rows_gate",
     "run_dialect",
     "runs_on",

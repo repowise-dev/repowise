@@ -22,6 +22,10 @@ _PARAM_CONSTRAINT_RE = re.compile(r"(\{[A-Za-z_]\w*):(?:[^{}]|\{(?:[^{}]|\{[^{}]
 # Express 4 `:id(\d+)`, `:slug([a-z-]+)`: a parameter's inline regex.
 _EXPRESS_PARAM_REGEX_RE = re.compile(r"(:\w+)\((?:[^()]|\([^()]*\))*\)")
 
+# Express 5 `/users{/:id}`, `/:file{.:ext}`, `/assets{/*path}`: an optional
+# group opens with a separator and holds a `:name` or `*name` parameter.
+_EXPRESS_OPTIONAL_GROUP_RE = re.compile(r"\{([/.-][^{}]*[:*][A-Za-z_][^{}]*)\}")
+
 
 def normalize_http_path(path: str) -> str:
     """Normalize an HTTP path for matching.
@@ -35,9 +39,12 @@ def normalize_http_path(path: str) -> str:
 
     An optional route parameter (ASP.NET and Laravel ``{id?}``,
     ``{id:int?}``) loses its ``?`` first, so the query-string cut does not
-    end the path inside the brace.
+    end the path inside the brace. An Express 5 optional group
+    (``/users{/:id}``) loses its braces the same way, so it reads as the
+    segment it wraps rather than leaving a stray ``}`` behind.
     """
-    s = _OPTIONAL_PARAM_RE.sub(r"{\1}", path.strip())
+    s = _EXPRESS_OPTIONAL_GROUP_RE.sub(r"\1", path.strip())
+    s = _OPTIONAL_PARAM_RE.sub(r"{\1}", s)
     # A parameter's pattern may hold `?` (`:id(\d?)`), so it is removed before
     # the query-string cut. ASP.NET route constraints: `{id:int}` /
     # `{slug:regex(\d+)}` — strip the ``:type`` portion so the next
@@ -360,3 +367,38 @@ def consumer_meta(
     if host_prefix:
         meta["host_prefix"] = host_prefix
     return meta
+
+
+# Common API mount / version path prefixes. When exact matching fails, the
+# candidate pass strips these leading segments (plus unresolved base ``{param}``
+# segments) from both provider and consumer paths so a consumer that hits
+# ``/api/v1/users`` can still link to a provider mounted at ``/users`` (or vice
+# versa). Such links are emitted as lower-confidence ``candidate`` matches
+# (:attr:`LinkStrategy.PREFIX_STRIPPED`).
+#
+# Kept deliberately small: only segments that are almost never real resource
+# names. Words like ``internal``/``public``/``gateway`` are excluded because
+# they double as legitimate route segments and would conflate unrelated routes.
+MOUNT_PREFIX_SEGMENTS = frozenset({"api", "rest"})
+VERSION_SEGMENT_RE = re.compile(r"^v\d+$")
+
+
+def candidate_http_path(path: str) -> str:
+    """Reduce an HTTP path to its mount-agnostic core for candidate matching.
+
+    Strips leading unresolved base ``{param}`` segments and known mount/version
+    prefixes so routes that differ only by an API mount or version prefix
+    collapse to the same key:
+
+    - ``/api/v1/users`` → ``/users``
+    - ``/{param}/resource`` → ``/resource``
+    - ``/v1/resource`` → ``/resource``
+    """
+    segments = [s for s in path.split("/") if s]
+    while segments and (
+        segments[0] == "{param}"
+        or segments[0] in MOUNT_PREFIX_SEGMENTS
+        or VERSION_SEGMENT_RE.match(segments[0])
+    ):
+        segments.pop(0)
+    return "/" + "/".join(segments)

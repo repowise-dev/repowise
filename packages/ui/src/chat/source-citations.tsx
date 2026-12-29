@@ -273,18 +273,17 @@ export function SourceCitations({
         <span className="tabular-nums">Sources · {sources.length}</span>
         <ChevronRight aria-hidden className="h-3 w-3 transition-transform group-open/cites:rotate-90 motion-reduce:transition-none" />
       </summary>
-      {/* Links, not chips: each goes somewhere, so the accent is earned on
-          hover. Titles wrap rather than truncate. */}
+      {/* Links, not chips: secondary ink that firms up on hover. Titles wrap rather than truncate. */}
       <ul className="flex flex-col gap-1 pb-1 pt-1">
         {sources.map((source) => (
           <li key={source.id}>
             <a
               href={buildHref ? buildHref(source) : defaultBuildHref(source, prefix)}
-              className="group flex min-h-8 w-full min-w-0 flex-wrap items-baseline gap-x-2 rounded-md py-1 text-xs text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-accent-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+              className="group flex min-h-8 w-full min-w-0 flex-wrap items-baseline gap-x-2 rounded-md py-1 text-xs text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
             >
               <SourceIcon
                 pageType={source.pageType}
-                className="h-3.5 w-3.5 shrink-0 self-center text-[var(--color-text-tertiary)] group-hover:text-[var(--color-accent-primary)] transition-colors"
+                className="h-3.5 w-3.5 shrink-0 self-center text-[var(--color-text-tertiary)] group-hover:text-[var(--color-text-primary)] transition-colors"
               />
               <span className="min-w-0 [overflow-wrap:anywhere]">{source.title}</span>
               {source.targetPath && source.targetPath !== source.title && (

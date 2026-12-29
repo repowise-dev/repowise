@@ -7,6 +7,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from repowise.core.redaction import redact_secrets
 from repowise.core.registry import ToolEntry
 from repowise.server.auth import (
     Principal,
@@ -167,7 +168,7 @@ async def execute_entry(
         _scope_repo_arg(entry, scoped_arguments, repo, pinned)
         if (
             principal is not None
-            and principal.repo_scope is not None
+            and restricted
             and reads_every_repo(entry.name, scoped_arguments)
             and not await may_read_workspace(principal)
         ):
@@ -178,7 +179,10 @@ async def execute_entry(
         return make_json_serializable(await entry.fn(**scoped_arguments))
     except Exception as exc:
         logger.exception("Tool execution failed: %s", entry.name)
-        return {"error": f"{type(exc).__name__}: {exc}", "error_code": "tool_failed"}
+        return {
+            "error": f"{type(exc).__name__}: {redact_secrets(str(exc))}",
+            "error_code": "tool_failed",
+        }
     finally:
         current_principal.reset(reset)
 

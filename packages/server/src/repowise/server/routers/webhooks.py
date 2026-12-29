@@ -33,7 +33,7 @@ router = APIRouter(prefix="/api/webhooks", tags=["webhooks"])
 # credential (HMAC signature / shared token), never a bearer, so the rule is:
 # - secret configured: the verified signature is the principal (all repos);
 # - no secret, open local server: the local principal, as before;
-# - no secret otherwise: a valid bearer (API key or scoped token) is accepted,
+# - no secret otherwise: a valid bearer without a tool limit is accepted,
 #   and without one the 403 is unchanged.
 # The principal must have the matched repo in scope before a sync job is
 # created. Secrets are read per-request (not cached at import) so env changes
@@ -52,7 +52,10 @@ async def _unsigned_principal(request: Request) -> Principal | None:
         return LOCAL_PRINCIPAL  # local caller, dev mode
     auth = request.headers.get("Authorization", "")
     if auth.startswith("Bearer "):
-        return await get_authenticator().verify_token(auth[7:])
+        principal = await get_authenticator().verify_token(auth[7:])
+        # As on the REST routes: a token limited to tools runs those tools only.
+        if principal is not None and principal.tool_scope is None:
+            return principal
     return None
 
 
@@ -99,7 +102,7 @@ async def _verify_github_signature(
     When the secret is not configured:
     - Local callers (loopback / no network exposure) are accepted — dev
       convenience, matching the posture of ``verify_api_key`` in deps.py.
-    - A caller with a valid bearer credential is accepted as that principal.
+    - A caller whose valid bearer has no tool limit is accepted as that principal.
     - Anyone else is rejected with 403 (fail-closed).
     """
     secret = os.environ.get("REPOWISE_GITHUB_WEBHOOK_SECRET", "")
@@ -138,7 +141,7 @@ async def _verify_gitlab_token(request: Request, token_header: str) -> Principal
 
     When the token is not configured:
     - Local callers are accepted (dev convenience).
-    - A caller with a valid bearer credential is accepted as that principal.
+    - A caller whose valid bearer has no tool limit is accepted as that principal.
     - Anyone else is rejected with 403 (fail-closed).
     """
     configured = os.environ.get("REPOWISE_GITLAB_WEBHOOK_TOKEN", "")
@@ -179,7 +182,7 @@ async def _verify_gitea_signature(
 
     When the secret is not configured:
     - Local callers are accepted (dev convenience).
-    - A caller with a valid bearer credential is accepted as that principal.
+    - A caller whose valid bearer has no tool limit is accepted as that principal.
     - Anyone else is rejected with 403 (fail-closed).
     """
     secret = os.environ.get("REPOWISE_GITEA_WEBHOOK_SECRET", "")

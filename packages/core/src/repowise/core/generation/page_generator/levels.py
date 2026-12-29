@@ -21,7 +21,9 @@ from repowise.core.ingestion.package_roots import package_roots_from_paths
 
 from ...analysis.public_api import _Resolver, compute_public_api
 from .. import onboarding as _onboarding
+from ..api_routes import served_routes
 from ..concept_tree.grouping import package_file_counts
+from ..concept_tree.naming import sibling_dirs
 from ..context_assembler import FilePageContext
 from ..models import compute_page_id
 from ..page_tree import is_module_head, nearest_head
@@ -34,6 +36,7 @@ from .helpers import (
 )
 
 if TYPE_CHECKING:
+    from ...cost_estimator.types import ModuleSize
     from ..concept_tree.vocabulary import HouseTerm
     from .orchestrate import _GenerationRun
 
@@ -49,10 +52,15 @@ def build_level01_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
         for p in run.parsed_files
         if p.file_info.is_api_contract and p.file_info.path in run.sel_api_paths
     ]
+    served = served_routes(run.graph_builder) or {}
     level0 = [
         (
             compute_page_id("api_contract", p.file_info.path),
-            gen.generate_api_contract(p, run.source_map.get(p.file_info.path, b"")),
+            gen.generate_api_contract(
+                p,
+                run.source_map.get(p.file_info.path, b""),
+                served.get(p.file_info.path, ()),
+            ),
         )
         for p in api_files
         if run._emit(compute_page_id("api_contract", p.file_info.path))
@@ -240,50 +248,6 @@ async def build_level2_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     return coros
 
 
-def _scc_titles(scc_groups: list[Any], language: str | None = None) -> dict[str, str]:
-    """``scc id -> title``, unique across the run's cycles.
-
-    Names are computed here rather than per page because uniqueness is a
-    property of the set: several cycles through one subsystem all describe
-    themselves the same way — three of this repository's seventeen are
-    "Ingestion Resolvers" — and two identical rows in the tree are
-    indistinguishable to a reader.
-
-    Resolved over the whole set even when the run emits a subset, so a scoped
-    run gives a cycle the same name a full one does.
-    """
-    from ..concept_tree.naming import disambiguate_titles, scc_where
-    from ..structural_labels import resolve_structural_labels
-
-    kind = resolve_structural_labels(language)["circular_dependency"]
-    pairs: list[tuple[str, str]] = []
-    for scc_id, scc_files in scc_groups:
-        where = scc_where(sorted(scc_files))
-        pairs.append((f"{kind}: {where}" if where else kind, scc_id))
-    # Ties break on the cycle's own id, which is a hash of its members, so the
-    # discriminator is stable for an unchanged cycle.
-    titles = disambiguate_titles(pairs)
-    return {
-        scc_id: (title if title != kind else f"{kind}: {scc_id}")
-        for title, (_t, scc_id) in zip(titles, pairs, strict=True)
-    }
-
-
-def build_level3_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
-    """Level 3 (scc_page), allow-set filtered."""
-    gen = run.gen
-    coros: list[tuple[str, Any]] = []
-    titles = _scc_titles(list(run.sel_scc_groups), gen._language)
-    for scc_id, scc_files in run.sel_scc_groups:
-        fc_list = [run.file_page_contexts[f] for f in scc_files if f in run.file_page_contexts]
-        pid = compute_page_id("scc_page", scc_id)
-        if run._emit(pid):
-            coros.append(
-                (pid, gen.generate_scc_page(scc_id, scc_files, fc_list, title=titles.get(scc_id)))
-            )
-    return coros
-
-
 def _heads(groups: list[Any]) -> set[str]:
     """The groups other module pages nest under, by the rule the page tree uses."""
     return {
@@ -312,6 +276,9 @@ _MIN_PARTS = 4
 #: names other code imports from the part.
 _PART_SUMMARY_CHARS = 450
 _PART_NAMES = 3
+#: Folders listed for a part gathered from several beside each other: its path
+#: names only one of them.
+_PART_FOLDERS = 8
 
 
 def _part_pages(rollup: Any, groups: list[Any], heads: set[str]) -> list[Any]:
@@ -356,7 +323,18 @@ def _part_rows(run: _GenerationRun, rollup: Any, heads: set[str]) -> list[dict]:
         row = {"title": g.display, "path": g.key, "files": len(files)}
         summary = _part_summary(run, g.key)
         names = _imported_names(run.graph, files)
-        rows.append({**row, **({"summary": summary} if summary else {}), **({"names": names} if names else {})})
+        folders = [folder or "(repository root)" for folder, _ in sibling_dirs(g.key, files)]
+        if folders:
+            row["folders"] = folders[:_PART_FOLDERS]
+        if len(folders) > _PART_FOLDERS:
+            row["more_folders"] = len(folders) - _PART_FOLDERS
+        rows.append(
+            {
+                **row,
+                **({"summary": summary} if summary else {}),
+                **({"names": names} if names else {}),
+            }
+        )
     return rows
 
 
@@ -388,12 +366,37 @@ def written_module_groups(groups: list[Any], file_has_material: dict[str, bool])
     this, so the plan and the run skip the same groups.
     """
     heads = _heads(groups)
-    written = []
+    return [mg for mg in groups if _is_written(mg, groups, heads, file_has_material)]
+
+
+def _is_written(
+    group: Any, groups: list[Any], heads: set[str], file_has_material: dict[str, bool]
+) -> bool:
+    flags = [file_has_material[fp] for fp in _group_material(group) if fp in file_has_material]
+    return bool(flags) and not _is_empty_module(flags, _has_parts(group, groups, heads))
+
+
+def written_module_sizes(
+    groups: list[Any], file_has_material: dict[str, bool], size_bytes: dict[str, int]
+) -> list[ModuleSize]:
+    from repowise.core.cost_estimator.types import ModuleSize
+
+    heads = _heads(groups)
+    sizes = []
     for mg in groups:
-        flags = [file_has_material[fp] for fp in _group_material(mg) if fp in file_has_material]
-        if flags and not _is_empty_module(flags, _has_parts(mg, groups, heads)):
-            written.append(mg)
-    return written
+        if not _is_written(mg, groups, heads, file_has_material):
+            continue
+        files = [fp for fp in _group_material(mg) if fp in file_has_material]
+        roots = tuple(g.key.rstrip("/") + "/" for g in _part_pages(mg, groups, heads) if g.key)
+        own = [fp for fp in files if not fp.startswith(roots)] if roots else files
+        sizes.append(
+            ModuleSize(
+                files=len(files),
+                own_files=len(own),
+                own_source_bytes=sum(size_bytes.get(fp, 0) for fp in own),
+            )
+        )
+    return sizes
 
 
 def module_waves(groups: list[Any]) -> list[list[Any]]:
@@ -434,7 +437,9 @@ def _repo_indexes(run: _GenerationRun) -> tuple[dict[str, Any], set[str], _Resol
     )
 
 
-def build_level4_coros(run: _GenerationRun, groups: list[Any] | None = None) -> list[tuple[str, Any]]:
+def build_level4_coros(
+    run: _GenerationRun, groups: list[Any] | None = None
+) -> list[tuple[str, Any]]:
     """Level 4 (module_page) for *groups* (default: every selected group), allow-set filtered."""
     gen = run.gen
     coros: list[tuple[str, Any]] = []
@@ -460,7 +465,9 @@ def build_level4_coros(run: _GenerationRun, groups: list[Any] | None = None) -> 
             continue
         is_rollup = bool(getattr(mg, "is_rollup", False))
         parts = _part_rows(run, mg, heads)
-        if _is_empty_module([bool(fc.symbols or fc.dependencies) for fc in fcs], is_rollup or bool(parts)):
+        if _is_empty_module(
+            [bool(fc.symbols or fc.dependencies) for fc in fcs], is_rollup or bool(parts)
+        ):
             log.info("module_page.skipped_empty", target_path=mg.key, members=len(material))
             continue
         coros.append(
@@ -645,6 +652,7 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     used to sit on a page of its own that described the same repository at the
     same altitude; that page retired and its id redirects here.
     """
+    from ..onboarding.introduction import introduction
     from ..overview_tables import select_capabilities
     from .system_map import build_run_system_map
 
@@ -701,11 +709,14 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
                     # directory the walker skipped reads as zero rather than
                     # going unmentioned.
                     parsed_files=run.parsed_files,
+                    page_titles=run.kept_titles(),
                     capabilities=capabilities,
                     # What a first-time reader needs: the README, the commands
                     # and walkthroughs, the parts. Only a model writes from it,
                     # so a keyless run does not build it.
                     material=material,
+                    # The page without a model quotes the README on what it is.
+                    introduction=introduction(_doc_sources(run)),
                     # Material that failed to build is not an empty repository:
                     # the page renders structurally and stays unwritten.
                     structural_only=unavailable,
@@ -715,7 +726,9 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     return coros
 
 
-async def _material_or_unavailable(run: _GenerationRun, capabilities: list[Any]) -> tuple[Any, bool]:
+async def _material_or_unavailable(
+    run: _GenerationRun, capabilities: list[Any]
+) -> tuple[Any, bool]:
     """``(material, failed)``: none on a keyless run, and a failure said as one."""
     if getattr(getattr(run.gen, "_config", None), "deterministic", False):
         return None, False
@@ -724,7 +737,9 @@ async def _material_or_unavailable(run: _GenerationRun, capabilities: list[Any])
 
 
 def _has_written_overview(gen: Any, repo_name: str) -> bool:
-    prior = (getattr(gen, "_prior_pages", {}) or {}).get(compute_page_id("repo_overview", repo_name))
+    prior = (getattr(gen, "_prior_pages", {}) or {}).get(
+        compute_page_id("repo_overview", repo_name)
+    )
     return prior is not None and getattr(prior, "provider_name", "") != "template"
 
 
@@ -884,8 +899,14 @@ def _present_slots(gen: Any, specs: list[Any], contexts: dict[str, Any]) -> set[
 
 async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
     """The shared inputs of the onboarding pages this run writes."""
+    from ...run_origins import RunOrigins
+    from ..onboarding.starts import run_starts
     from .front_page import run_journeys, top_parts
 
+    page_id = compute_page_id(
+        "onboarding", _onboarding.target_path(_onboarding.SLOT_HOW_IT_WORKS)
+    )
+    prior = (getattr(run.gen, "_prior_pages", None) or {}).get(page_id)
     kg_layers: tuple[dict, ...] = ()
     kg_tour_steps: tuple[dict, ...] = ()
     if run.kg_ctx and run.kg_ctx.available:
@@ -910,7 +931,6 @@ async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
         pagerank=run.pagerank,
         betweenness=run.betweenness,
         community=run.community,
-        sccs=tuple(run.sccs),
         git_meta_map=run.git_meta_map,
         dead_code_by_file=run.dead_code_by_file,
         decisions_all=tuple(run.decisions_all),
@@ -923,5 +943,20 @@ async def _onboarding_signals(run: _GenerationRun, specs: list[Any]) -> Any:
         journeys=tuple(run_journeys(run)),
         flow_plans=tuple(run.titled_flow_plans()),
         parts=parts,
+        repo_path=Path(run.repo_path) if run.repo_path else None,
+        origins=(
+            RunOrigins(Path(run.repo_path), run.parsed_files, run.source_map)
+            if run.repo_path
+            else {}
+        ),
         surfaces=_surfaces(run),
+        starts=tuple(
+            run_starts(
+                run.graph_builder,
+                run.parsed_files,
+                prior.metadata if prior else {},
+                run.titled_flow_plans(),
+            )
+        ),
+        page_titles=tuple(run.kept_titles()),
     )

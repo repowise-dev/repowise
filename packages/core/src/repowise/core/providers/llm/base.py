@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from repowise.core.reasoning import ReasoningMode, normalize_reasoning
+from repowise.core.redaction import redact_secrets
 
 CacheSegment = Literal["system", "user_prefix"]
 ModelOptionSource = Literal["api", "local", "fallback"]
@@ -435,7 +436,8 @@ class ProviderError(Exception):
     ) -> None:
         self.provider = provider
         self.status_code = status_code
-        super().__init__(f"[{provider}] {message}")
+        # Vendors quote the key or the URL they were sent, and this text is stored and logged.
+        super().__init__(f"[{provider}] {redact_secrets(message)}")
 
 
 class RateLimitError(ProviderError):

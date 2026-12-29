@@ -17,6 +17,7 @@ from rich.text import Text
 from repowise.cli.ui.brand import BRAND_STYLE, OK, WARN
 from repowise.cli.ui.plan_screen.render import render_plan_body
 from repowise.cli.ui.plan_screen.state import (
+    ALREADY_INDEXED,
     PlanState,
     RunShape,
     eta_phrase,
@@ -163,6 +164,8 @@ def render_workspace_plan(console: Console, state: WorkspacePlanState) -> None:
         highlight=False,
     )
     console.print(f"  [dim]{escape(str(state.root))}[/dim]", highlight=False)
+    if state.plan.already_indexed:
+        console.print(f"  {ALREADY_INDEXED}", highlight=False)
     console.print(f"  {_eta_line(state)}", highlight=False)
     console.print()
     console.print(Padding(repo_table(state), (0, 0, 0, 2)), highlight=False)

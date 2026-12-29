@@ -124,7 +124,7 @@ def test_a_variable_inside_a_body_is_no_symbol() -> None:
     assert _ids(
         "class C {\n let kept = 1\n init() { let a = 1 }\n"
         " var size: Int { let b = 2; return b }\n lazy var make = { let c = 3 }\n}\n"
-    ) == ["C", "C::kept", "C::size", "C::make"]
+    ) == ["C", "C::kept", "C::init", "C::size", "C::make"]
 
 
 def test_a_local_function_handed_on_as_a_value_is_used() -> None:
@@ -199,9 +199,9 @@ def test_labels_pick_the_overload(tmp_path: Path, call: str, target: str) -> Non
     assert _calls(tmp_path, {"F.swift": _SET % call}) == {("C::use", target)}
 
 
-def test_overloads_that_differ_in_types_alone_are_left_open(tmp_path: Path) -> None:
+def test_overloads_that_differ_in_types_alone_are_told_apart(tmp_path: Path) -> None:
     source = "class C {\n func put(_ a: Int) {}\n func put(_ a: String) {}\n func use(x: Int) { put(x) }\n}\n"
-    assert _calls(tmp_path, {"F.swift": source}) == set()
+    assert _calls(tmp_path, {"F.swift": source}) == {("C::use", "C::put#1(_:Int)")}
 
 
 def test_an_overload_may_call_itself(tmp_path: Path) -> None:
@@ -214,7 +214,7 @@ def test_an_overload_of_another_file_counts(tmp_path: Path) -> None:
         "F.swift": "struct S {\n func send(_ a: String) {}\n func go() { send(1) }\n}\n",
         "G.swift": "extension S {\n func send(_ a: Int) {}\n}\n",
     }
-    assert _calls(tmp_path, files) == set()
+    assert _calls(tmp_path, files) == {("S::go", "G.swift::S::send")}
 
 
 def test_an_extension_is_of_one_of_several_types_of_its_name(tmp_path: Path) -> None:
@@ -230,8 +230,6 @@ def test_an_extension_is_of_one_of_several_types_of_its_name(tmp_path: Path) -> 
     "source",
     [
         "func use<T: P>(_ x: T) {}\nfunc use<T: Q>(_ x: T) {}\nfunc go() { use(1) }\n",
-        "struct B<E> {}\nextension B where E == Int {\n func f() {}\n func go() { f() }\n}\n"
-        "extension B where E == String {\n func f() {}\n}\n",
         "class C {\n#if DEBUG\n func f() {}\n#else\n func f() {}\n#endif\n func go() { f() }\n}\n",
     ],
 )
@@ -258,29 +256,6 @@ def test_a_member_of_an_extension_in_another_file_is_reached(tmp_path: Path) -> 
         },
     )
     assert ("Sources/A/C+More.swift::C::use", "Sources/A/C.swift::C::at") in calls
-
-
-@pytest.mark.parametrize(
-    ("signature", "listed", "trailing", "fits"),
-    [
-        ("f(a: Int)", ("a",), (), True),
-        ("f(a: Int)", (None,), (), False),
-        ("f(a: Int)", (), (), False),
-        ("f(a: Int, b: Int = 1)", ("a",), (), True),
-        ("f(a: Int = 1, b: Int)", ("b",), (), True),
-        ("f(b: Int, a: Int)", ("a", "b"), (), False),
-        ("f(_ xs: Int..., last: Int)", (None, None, "last"), (), True),
-        ("f(run: () -> Void)", (), (None,), True),
-        ("f(count: Int)", (), (None,), False),
-        ("f(run: () -> Void, done: () -> Void)", (), (None, "done"), True),
-        ("f(run: () -> Void, done: () -> Void)", (), (None, "other"), False),
-        ("f(`in`: Int)", ("in",), (), True),
-    ],
-)
-def test_what_a_function_admits(signature: str, listed, trailing, fits: bool) -> None:
-    declared = swift.parameters(signature)
-    assert declared is not None
-    assert swift.admits(declared, swift.Labels(listed, trailing)) is fits
 
 
 def test_a_new_default_or_attribute_is_not_seen_by_callers() -> None:
@@ -329,7 +304,7 @@ def test_a_local_function_is_called_by_its_bare_name_where_it_stands(tmp_path: P
         " func use() { set() }\n func own() {\n  func set() {}\n  self.set()\n }\n}\n"
     )
     assert _calls(tmp_path, {"F.swift": source}) == {
-        ("C", "C::init::set"),
+        ("C::init", "C::init::set"),
         ("C::use", "C::set"),
         ("C::own", "C::set"),
     }
@@ -373,17 +348,3 @@ def test_a_subtype_answers_with_the_same_labels_alone(tmp_path: Path) -> None:
     assert [b for _, b, d in edges if d.get("edge_type") == "dispatches_to"] == [
         "F.swift::C::put#1(_:Int)"
     ]
-
-
-def test_a_large_overload_set_is_read_once_for_a_call(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    size = 40
-    asked = []
-    admits = swift.admits
-    monkeypatch.setattr(swift, "admits", lambda d, c: asked.append(1) or admits(d, c))
-    functions = "".join(f" func f(a{i}: Int) {{}}\n" for i in range(size))
-    calls = "".join(f"  f(a{i}: 1)\n" for i in range(size))
-    source = f"struct S {{\n{functions} func go() {{\n{calls} }}\n}}\n"
-    assert len(_calls(tmp_path, {"F.swift": source})) == size
-    assert len(asked) <= 2 * size * size

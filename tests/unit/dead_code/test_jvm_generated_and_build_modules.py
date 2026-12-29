@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
-from repowise.core.analysis.dead_code.published_api import PUBLISHED_API_CONFIDENCE
+from repowise.core.analysis.dead_code.risk_factors import DOUBT_CONFIDENCE, Doubt
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
 _JAVA = "src/main/java/org/sample"
@@ -126,7 +126,7 @@ def test_a_module_only_a_test_configuration_depends_on_is_no_zombie(report) -> N
 
 def test_a_published_module_is_kept_below_the_floor(report) -> None:
     (finding,) = [f for f in report.findings if f.file_path == "sdk"]
-    assert finding.confidence == PUBLISHED_API_CONFIDENCE
+    assert finding.confidence == DOUBT_CONFIDENCE[Doubt.PUBLISHED_API]
     assert not finding.safe_to_delete
     assert any("published package 'sdk'" in line for line in finding.evidence)
 

@@ -14,7 +14,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from repowise.cli.helpers import console, get_db_url_for_repo
+from repowise.cli.helpers import (
+    console,
+    cross_repo_cut_inputs,
+    find_workspace_root,
+    get_db_url_for_repo,
+)
 
 #: What we write next to the user's own workspace.dsl.
 FRAGMENT_FILENAME = "repowise-model.dsl"
@@ -86,7 +91,12 @@ async def _build(repo_path: Path, *, include_components: bool):
             repo = await get_repository_by_path(session, str(repo_path))
             if repo is None:
                 return None
-            return await build_model(session, repo.id, include_components=include_components)
+            return await build_model(
+                session,
+                repo.id,
+                include_components=include_components,
+                cut=cross_repo_cut_inputs(repo_path, find_workspace_root(repo_path)),
+            )
     except OperationalError:
         return None
     finally:

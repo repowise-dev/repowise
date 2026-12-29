@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from click.testing import CliRunner
 
 from repowise.cli.main import cli
@@ -41,6 +42,26 @@ def test_misspelt_subcommand_gets_did_you_mean() -> None:
 
 def test_misspelt_root_command_matches_lazy_commands() -> None:
     assert _error("statsu").endswith("Did you mean status?")
+
+
+@pytest.mark.parametrize("name", ["get_answer", "get-answer"])
+def test_an_mcp_tool_name_names_the_command_that_does_the_same(name: str) -> None:
+    line = _error(name, "where is routing")
+    assert line.endswith("It is an MCP tool, which your agent calls. In the shell use: repowise ask")
+
+
+def test_an_mcp_tool_without_a_command_says_so() -> None:
+    assert _error("get_overview").endswith("No command does the same.")
+
+
+def test_every_command_named_for_a_tool_exists() -> None:
+    from repowise.cli.commands._tool_adapters import TOOL_TO_COMMAND
+
+    for command in TOOL_TO_COMMAND.values():
+        name, *options = [word for word in command.split()[1:] if word[0] != "<"]
+        result = CliRunner().invoke(cli, [name, *[o for o in options if o[0] != "-"], "--help"])
+        assert result.exit_code == 0, command
+        assert all(option in result.output for option in options), command
 
 
 def test_several_values_after_one_repeatable_option(tmp_path, monkeypatch) -> None:

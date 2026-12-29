@@ -47,6 +47,8 @@ class StoodOut:
     lowest_file: str | None = None
     lowest_score: float | None = None
     dead_unreachable: int | None = None
+    #: Unreachable files the default dead-code list leaves out.
+    dead_need_a_look: int = 0
     #: Findings of any kind that pass the deletion gate (a whole file never does).
     dead_safe: int | None = None
     hotspot_file: str | None = None
@@ -67,6 +69,7 @@ class StoodOut:
         if self.dead_unreachable is not None:
             dead = {
                 "unreachable_files": self.dead_unreachable,
+                "unreachable_files_need_a_look": self.dead_need_a_look,
                 "findings_safe_to_delete": self.dead_safe,
             }
         hotspot = None
@@ -215,6 +218,8 @@ def _dead_value(s: StoodOut) -> str:
         value = f"{s.dead_unreachable:,} {noun} nothing reaches"
     else:
         value = "no unreachable files"
+    if n := s.dead_need_a_look:
+        value += f", {n:,} more {'file needs' if n == 1 else 'files need'} a look"
     if s.dead_safe:
         value += f", {_n(s.dead_safe, 'finding')} safe to delete"
     return value
@@ -404,13 +409,17 @@ def restart_text(restart: list[str], connected: list[str] | None = None) -> str:
     return text
 
 
+#: How to check the connection, said with the first question.
+WORKS = "if it calls a repowise tool, the connection works"
+
+
 def ask_lines(prompt: str) -> list[RenderableType]:
     """The one question to ask once the agent has the tools; nothing without one."""
     if not prompt:
         return []
     return [
         Text(""),
-        line("[bold]Then ask your agent[/bold]"),
+        line(f"[bold]Then ask your agent[/bold] [dim]({WORKS})[/dim]"),
         line(f'[dim]"{escape(prompt)}"[/dim]', indent=4),
     ]
 
@@ -425,7 +434,9 @@ def _agent_wired(setup: Any) -> bool:
 def _connect_action(setup: Any, prompt: str) -> str:
     """Connect-stage wording: ask a wired agent, or connect one and then ask it."""
     if _agent_wired(setup):
-        return "Ask your agent" if prompt else "Use your agent with the repowise tools"
+        if prompt:
+            return f"Ask your agent [dim]({WORKS})[/dim]"
+        return "Use your agent with the repowise tools"
     command = f"[bold]{escape(_connect_command(setup))}[/bold]"
     return f"{command} connects your coding agent" + ("; then ask it" if prompt else "")
 

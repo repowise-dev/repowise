@@ -159,12 +159,13 @@ class _Trace:
 
     def __init__(self, reader: PythonReader) -> None:
         self._reader = reader
-        self._seen: set[int] = set()
+        #: By ``id()``. Held, for the id of what is gone may be given again.
+        self._seen: dict[int, Any] = {}
 
     def of(self, expr: Any, env: Frame, depth: int) -> Loader | None:
         if not expr or depth > _MAX_DEPTH or id(expr) in self._seen:
             return None
-        self._seen.add(id(expr))
+        self._seen[id(expr)] = expr
         if expr[0] == "slice":
             return self.of(expr[2], Frame(env.at, expr[1]), depth + 1)
         if expr[0] == "call":

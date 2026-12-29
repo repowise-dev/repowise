@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["can_mask", "drop_jvm_comments", "mask_source"]
+__all__ = ["can_mask", "drop_bracketed", "drop_jvm_comments", "mask_source", "split_jvm_comments"]
 
-_JS_LIKE = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs"})
+_JS_LIKE = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cts", ".cjs"})
 
 # A ``/`` opens a regex literal (rather than dividing) when the previous
 # significant character cannot end an expression. The standard heuristic, and
@@ -31,8 +31,9 @@ _PY_STRING_RUN = re.compile(r"[^\\'\"]+")
 _JS_CODE_RUN = re.compile(r"[^/'\"`<]+")
 _JS_NESTED_RUN = re.compile(r"[^/'\"`<>{}]+")
 _JS_STRING_RUN = re.compile(r"[^\\'\"`$\n]+")
-# A regex literal after its opening ``/``: up to its end, or to the end of the line.
-_JS_REGEX_REST = re.compile(r"(?:[^\\/\n]+|\\[\s\S]?)*/?")
+# A regex literal after its opening ``/``: up to its end, or to the end of the line. A ``/``
+# in a character class (``/[\\/]+$/``) does not end it.
+_JS_REGEX_REST = re.compile(r"(?:[^\\/\[\n]+|\\[\s\S]?|\[(?:[^\\\]\n]+|\\.)*\]?)*/?")
 _NOT_NEWLINE = re.compile(r"[^\n]")
 
 
@@ -48,6 +49,12 @@ _JVM_TOKEN = re.compile(
 def drop_jvm_comments(text: str) -> str:
     """Java, Kotlin or Scala *text* with a space for each comment; offsets move, strings stay."""
     return _JVM_TOKEN.sub(lambda m: " " if m[0][0] == "/" else m[0], text)
+
+
+def split_jvm_comments(text: str) -> tuple[str, str]:
+    """The code of a Java, Kotlin or Scala *text* and its comments, one below the other."""
+    comments = [m[0] for m in _JVM_TOKEN.finditer(text) if m[0][0] == "/"]
+    return drop_jvm_comments(text), "\n".join(comments)
 
 
 def _blanked(text: str, spans: list[tuple[int, int]]) -> str:
@@ -241,3 +248,24 @@ def mask_source(text: str, suffix: str, *, strings: bool = False) -> str:
         prev_sig = ch
         i += 1
     return _blanked(text, spans)
+
+
+def drop_bracketed(text: str, opening: str, closing: str) -> str:
+    """*text* without its balanced *opening*..*closing* pairs and what they hold.
+
+    A bracket without a partner stays. One pass, however deep the nesting.
+    """
+    kept: list[str] = []
+    opened: list[int] = []  # where in *kept* each open bracket stands
+    at = 0
+    for bracket in re.finditer(f"[{re.escape(opening + closing)}]", text):
+        kept.append(text[at : bracket.start()])
+        at = bracket.end()
+        if bracket.group() == closing and opened:
+            del kept[opened.pop() :]
+            continue
+        if bracket.group() == opening:
+            opened.append(len(kept))
+        kept.append(bracket.group())
+    kept.append(text[at:])
+    return "".join(kept)

@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import networkx as nx
+import pytest
 
+from repowise.core.ingestion.models import FileInfo
+from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.resolvers.context import ResolverContext
 from repowise.core.ingestion.resolvers.rust import (
     _crate_root_file,
+    _items,
     resolve_rust_import,
 )
 from repowise.core.ingestion.resolvers.rust_workspace import (
@@ -704,11 +709,20 @@ class TestBinTargetDiscovery:
         assert foo.bin_paths == ()
 
 
-def _parsed_with_imports(import_specs: list[tuple[str, bool, list[str]]]):
-    """Fake ParsedFile carrying Import-shaped objects (module_path, is_reexport, names)."""
+def _parsed_with_imports(
+    import_specs: list[tuple[str, bool, list[str]]], declares: tuple[tuple[str, ...], ...] = ()
+):
+    """Fake ParsedFile carrying Import-shaped objects (module_path, is_reexport, names)
+    and the ``(kind, name)`` symbols it *declares*, public unless a visibility follows."""
     from types import SimpleNamespace
 
     return SimpleNamespace(
+        symbols=[
+            SimpleNamespace(
+                kind=kind, name=name, parent_name=None, visibility=(*visibility, "public")[0]
+            )
+            for kind, name, *visibility in declares
+        ],
         imports=[
             SimpleNamespace(module_path=mp, is_reexport=rx, imported_names=names)
             for mp, rx, names in import_specs
@@ -790,6 +804,120 @@ class TestPubUseReexportFollowing:
         }
         got = resolve_rust_import("crate::Anything", "src/app.rs", ctx)
         assert got == "src/prelude.rs"
+
+    @staticmethod
+    def _two_globs(tmp_path: Path, root=(), ci=(), prepare=(), prepare_uses=()) -> str | None:
+        """What ``crate::Prepare`` is when ``main.rs`` globs ``ci`` and then ``prepare``."""
+        ctx = _ctx(tmp_path, ["src/main.rs", "src/ci.rs", "src/prepare.rs", "src/test.rs"])
+        globs = [("ci::*", True, ["*"]), ("prepare::*", True, ["*"])]
+        ctx.parsed_files = {
+            "src/main.rs": _parsed_with_imports(globs, root),
+            "src/ci.rs": _parsed_with_imports([], ci),
+            "src/prepare.rs": _parsed_with_imports(list(prepare_uses), prepare),
+            "src/test.rs": _parsed_with_imports([]),
+        }
+        return resolve_rust_import("crate::Prepare", "src/test.rs", ctx)
+
+    def test_of_two_globs_the_module_declaring_the_name_is_taken(self, tmp_path: Path) -> None:
+        got = self._two_globs(tmp_path, ci=[("struct", "CI")], prepare=[("trait", "Prepare")])
+        assert got == "src/prepare.rs"
+
+    def test_an_impl_of_the_name_does_not_declare_it(self, tmp_path: Path) -> None:
+        got = self._two_globs(tmp_path, ci=[("impl", "Prepare")], prepare=[("trait", "Prepare")])
+        assert got == "src/prepare.rs"
+
+    def test_a_globbed_module_can_reexport_the_name(self, tmp_path: Path) -> None:
+        got = self._two_globs(tmp_path, prepare_uses=[("inner::Prepare", True, ["Prepare"])])
+        assert got == "src/prepare.rs"
+
+    def test_a_glob_brings_no_private_item(self, tmp_path: Path) -> None:
+        got = self._two_globs(
+            tmp_path, ci=[("struct", "Prepare", "private")], prepare=[("trait", "Prepare")]
+        )
+        assert got == "src/prepare.rs"
+
+    def test_a_name_no_glob_is_known_to_hold_goes_to_the_root(self, tmp_path: Path) -> None:
+        assert self._two_globs(tmp_path) == "src/main.rs"
+
+    def test_a_glob_of_another_crate_may_hold_the_name(self, tmp_path: Path) -> None:
+        # lib.rs: pub use rects::*; pub use glam::*; the module declares no Vec3.
+        ctx = _ctx(tmp_path, ["src/lib.rs", "src/rects.rs", "src/app.rs"])
+        ctx.parsed_files = {
+            "src/lib.rs": _parsed_with_imports([("rects::*", True, ["*"]), ("glam::*", True, ["*"])]),
+            "src/rects.rs": _parsed_with_imports([], (("struct", "Rect"),)),
+            "src/app.rs": _parsed_with_imports([]),
+        }
+        assert resolve_rust_import("crate::Vec3", "src/app.rs", ctx) == "src/lib.rs"
+        assert resolve_rust_import("crate::Rect", "src/app.rs", ctx) == "src/rects.rs"
+
+    @pytest.mark.parametrize("glob", ["self::*", "crate::*"])
+    def test_a_glob_of_the_root_itself_is_not_another_crate(
+        self, tmp_path: Path, glob: str
+    ) -> None:
+        # lib.rs: pub use a::*; pub mod prelude { pub use super::*; }
+        ctx = _ctx(tmp_path, ["src/lib.rs", "src/a.rs", "src/app.rs"])
+        ctx.parsed_files = {
+            "src/lib.rs": _parsed_with_imports([("a::*", True, ["*"]), (glob, True, ["*"])]),
+            "src/a.rs": _parsed_with_imports([]),
+            "src/app.rs": _parsed_with_imports([]),
+        }
+        assert resolve_rust_import("crate::Made", "src/app.rs", ctx) == "src/a.rs"
+
+    def test_fields_and_variants_are_not_items(self) -> None:
+        source = (
+            "pub struct App { pub spawn: bool }\n"
+            "pub enum Kind { Run { stop: u8 }, Idle }\n"
+            "pub fn start() {}\npub const LIMIT: u8 = 1;\npub static NAME: u8 = 1;\n"
+        )
+        info = FileInfo(
+            path="src/lib.rs",
+            abs_path="/repo/src/lib.rs",
+            language="rust",
+            size_bytes=len(source),
+            git_hash="",
+            last_modified=datetime.now(),
+            is_test=False,
+            is_config=False,
+            is_api_contract=False,
+            is_entry_point=False,
+        )
+        parsed = ASTParser().parse_file(info, source.encode())
+        names = ("App", "spawn", "Kind", "Run", "stop", "Idle", "start", "LIMIT", "NAME")
+        assert [n for n in names if _items(parsed, n)] == ["App", "Kind", "start", "LIMIT", "NAME"]
+
+    def test_a_reexport_of_the_root_itself_is_passed_over(self, tmp_path: Path) -> None:
+        # lib.rs: pub use shader::*; pub mod prelude { pub use crate::Shader; }
+        ctx = _ctx(tmp_path, ["src/lib.rs", "src/shader.rs", "src/app.rs"])
+        root = [("crate::Shader", True, ["Shader"]), ("shader::*", True, ["*"])]
+        ctx.parsed_files = {
+            "src/lib.rs": _parsed_with_imports(root),
+            "src/shader.rs": _parsed_with_imports([], (("struct", "Shader"),)),
+            "src/app.rs": _parsed_with_imports([]),
+        }
+        assert resolve_rust_import("crate::Shader", "src/app.rs", ctx) == "src/shader.rs"
+
+    def test_a_glob_of_the_root_names_the_root(self, tmp_path: Path) -> None:
+        ctx = _ctx(tmp_path, ["src/lib.rs", "src/a.rs", "src/app.rs"])
+        ctx.parsed_files = {
+            "src/lib.rs": _parsed_with_imports([("a::*", True, ["*"])]),
+            **{p: _parsed_with_imports([]) for p in ("src/a.rs", "src/app.rs")},
+        }
+        assert resolve_rust_import("crate::*", "src/app.rs", ctx) == "src/lib.rs"
+
+    def test_an_item_of_the_root_hides_a_globbed_one(self, tmp_path: Path) -> None:
+        got = self._two_globs(
+            tmp_path, root=[("struct", "Prepare")], prepare=[("trait", "Prepare")]
+        )
+        assert got == "src/main.rs"
+
+    def test_a_reexport_by_name_comes_before_an_earlier_glob(self, tmp_path: Path) -> None:
+        ctx = _ctx(tmp_path, ["src/lib.rs", "src/a.rs", "src/b.rs", "src/app.rs"])
+        root = [("a::*", True, ["*"]), ("b::Item", True, ["Item"])]
+        ctx.parsed_files = {
+            "src/lib.rs": _parsed_with_imports(root),
+            **{p: _parsed_with_imports([]) for p in ("src/a.rs", "src/b.rs", "src/app.rs")},
+        }
+        assert resolve_rust_import("crate::Item", "src/app.rs", ctx) == "src/b.rs"
 
     def test_non_reexport_use_not_followed(self, tmp_path: Path) -> None:
         # A plain (non-pub) use in lib.rs is not part of the crate's API: the

@@ -46,6 +46,8 @@ class Param:
     own: bool = False
     #: ``urljoin`` puts it after a base, whose own path it may replace.
     joined: bool = False
+    #: *fn* calls it: it is a function, and stands for the verb it sends.
+    called: bool = False
     #: What the code does to the passed text, first to last. *unset* has it done already.
     edits: tuple[Edit, ...] = ()
 

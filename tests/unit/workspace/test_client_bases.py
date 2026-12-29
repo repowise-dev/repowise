@@ -401,8 +401,8 @@ def test_a_wrapper_prefix_not_applied_to_unrelated_import(tmp_path: Path) -> Non
         for c in HttpExtractor().extract(repo, "web")
         if c.role == "consumer"
     }
-    assert ("wrapper", "/users") in paths
-    assert ("wrapper", "/api/users") not in paths
+    assert ("apiGet", "/users") in paths
+    assert ("apiGet", "/api/users") not in paths
 
 
 def test_wrapper_prefix_not_leaked_across_same_named_modules_in_different_dirs(
@@ -427,9 +427,9 @@ def test_wrapper_prefix_not_leaked_across_same_named_modules_in_different_dirs(
         for c in HttpExtractor().extract(repo, "web")
         if c.role == "consumer"
     }
-    assert ("wrapper", "/api/items") in paths
-    assert ("wrapper", "/users") in paths
-    assert ("wrapper", "/api/users") not in paths
+    assert ("apiGet", "/api/items") in paths
+    assert ("apiGet", "/users") in paths
+    assert ("apiGet", "/api/users") not in paths
 
 
 def test_default_import_does_not_take_named_export_prefix(tmp_path: Path) -> None:

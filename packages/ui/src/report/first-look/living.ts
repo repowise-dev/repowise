@@ -81,8 +81,8 @@ export function sectionLayout(key: string): SectionLayout {
   }
 }
 
-/** Sections small enough to sit side by side on a wide screen. */
-export const PAIRED: readonly [string, string] = ["tests", "hygiene"];
+/** The narrow column on a wide screen: short lists and standing facts. The tables keep the wide one. */
+export const ASIDE: ReadonlySet<string> = new Set(["tests", "docs", "decisions", "hygiene", "ownership"]);
 
 /** A number from an item's facts, or null when core did not record one. */
 export function factNumber(item: FirstLookLivingItem, key: string): number | null {
@@ -90,8 +90,8 @@ export function factNumber(item: FirstLookLivingItem, key: string): number | nul
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
-/** The status pill an item shows, if any: new beats open, and open shows nothing. */
-export function pillOf(item: FirstLookLivingItem): FirstLookItemStatus | "new" | null {
+/** The status word an item shows, if any: new beats open, and open shows nothing. */
+export function statusOf(item: FirstLookLivingItem): FirstLookItemStatus | "new" | null {
   if (item.status !== "open") return item.status;
   return item.change === "new" ? "new" : null;
 }

@@ -25,6 +25,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import chain, takewhile
 from typing import NamedTuple
 
 #: Verbs the contract layer records as an HTTP method. A consumer that sees a
@@ -48,6 +49,11 @@ class RouteMatch:
     handler_call: bool = False
     #: Where *handler* starts, for a reader of what that call wraps.
     handler_offset: int | None = None
+    #: The prefix of the ``Group`` calls between *receiver* and this call on one
+    #: chain (``r.Group("/z").POST``); ``None`` when one of them cannot be read.
+    chain_prefix: str | None = ""
+    #: The method of the class *handler* that serves the route, when the call says it.
+    action: str | None = None
 
 
 @dataclass(frozen=True)
@@ -495,6 +501,44 @@ def _go_pattern(verb: str, path: str) -> tuple[str, str]:
     return verb, _GO_WILDCARD_RE.sub(r"{\1}", path).replace("{$}", "")
 
 
+# The links a route chain is read through: what returns the router it is called
+# on (gin's `Use`, chi's `With`, a registration) or a `Group` under it.
+_GO_LINK = (
+    rf"\s*\.\s*(?P<link>Group|Route|Use|With|{_GO_VERBS}|Get|Post|Put|Delete|Patch|Head|Options)"
+    r"\s*(?P<paren>\()"
+)
+_GO_CHAIN_HEAD_RE = re.compile(rf"(?<!\w)(?P<root>\w+){_GO_LINK}")
+_GO_CHAIN_LINK_RE = re.compile(_GO_LINK)
+_GO_GROUP_ARG_RE = re.compile(r"""\s*(?:(?P<q>["`])(?P<prefix>[^"`]*)(?P=q)\s*[,)]|func\b|\))""")
+
+
+def compose_chain(prefix: str, segment: str) -> str:
+    """*segment* under *prefix*; either may be empty."""
+    return prefix.rstrip("/") + "/" + segment.lstrip("/") if segment else prefix
+
+
+def go_chains(content: str) -> dict[int, tuple[str, str | None]]:
+    """``(receiver, prefix)`` of every call further along a router chain, keyed
+    by the offset of its ``(``. ``Group`` and ``Route`` add to the prefix."""
+    out: dict[int, tuple[str, str | None]] = {}
+    for head in _GO_CHAIN_HEAD_RE.finditer(content):
+        link: re.Match[str] | None = head
+        prefix: str | None = ""
+        while link is not None:
+            paren = link.start("paren")
+            if link is not head:
+                out[paren] = (head.group("root"), prefix)
+            close = go_match_paren(content, paren)
+            if close < 0:
+                break
+            following = _GO_CHAIN_LINK_RE.match(content, close + 1)
+            if following is not None and link.group("link") in ("Group", "Route") and prefix is not None:
+                arg = _GO_GROUP_ARG_RE.match(content, paren + 1)
+                prefix = None if arg is None else compose_chain(prefix, arg.group("prefix") or "")
+            link = following
+    return out
+
+
 def go_route_matches(pattern: re.Pattern[str], content: str) -> Iterator[RouteMatch]:
     """The :class:`RouteMatch` rows of a :func:`go_route_pattern` over *content*.
 
@@ -503,6 +547,7 @@ def go_route_matches(pattern: re.Pattern[str], content: str) -> Iterator[RouteMa
     row per verb.
     """
     chained = "Methods(" in content
+    chains = go_chains(content)
     for m in pattern.finditer(content):
         verb, path = m.group("verb").upper(), m.group("path")
         verbs: tuple[str, ...] = (verb,)
@@ -512,11 +557,15 @@ def go_route_matches(pattern: re.Pattern[str], content: str) -> Iterator[RouteMa
                 verbs = (verb,)
             if verb in GO_VERBLESS and chained:
                 verbs = _trailing_methods(content, m.start("paren")) or verbs
+        receiver, chain_prefix = _opt(m.group("receiver")), ""
+        if receiver is None:
+            receiver, chain_prefix = chains.get(m.start("paren"), (None, ""))
         for one in verbs:
             yield RouteMatch(
                 verb=one,
                 path=path,
-                receiver=_opt(m.group("receiver")),
+                receiver=receiver,
+                chain_prefix=chain_prefix,
                 handler=m.group("handler"),
                 offset=m.start(),
                 paren_offset=m.start("paren"),
@@ -607,6 +656,11 @@ _LARAVEL_HANDLER_RE = re.compile(
     r"\[\s*(?P<array>[\w\\]+)\s*::\s*class"
     r"""|["'](?P<legacy>[\w\\]+)@\w+["']"""
     r"|(?P<cls>[\w\\]+)\s*::\s*class"
+)
+# The whole handler argument, when it is `[C::class, 'method']` or `C::class`.
+_LARAVEL_ACTION_RE = re.compile(
+    r"""\s*(?:\[\s*[\w\\]+\s*::\s*class\s*,\s*["'](?P<method>\w+)["']\s*,?\s*\]"""
+    r"|[\w\\]+\s*::\s*class)\s*,?\s*"
 )
 
 
@@ -851,11 +905,18 @@ def _resource_routes(
             yield RouteMatch("RESOURCE", None, None, handler, offset, call.paren)
             continue
         collection, member = _resource_paths(name, shallow)
-        for _action, verbs, suffix, on_member in actions:
+        for action, verbs, suffix, on_member in actions:
             path = _join_segments([*segments, (member if on_member else collection) + suffix])
             for verb in verbs:
                 yield RouteMatch(
-                    verb, None if path is None else f"/{path}", None, handler, offset, call.paren
+                    verb,
+                    None if path is None else f"/{path}",
+                    None,
+                    handler,
+                    offset,
+                    call.paren,
+                    # A group's `controller(...)` never serves a resource.
+                    action=action if cls else None,
                 )
 
 
@@ -887,15 +948,17 @@ def _verb_routes(
     # Only past the path argument: it can itself contain `X::class` or a quoted
     # 'word@word', neither of which is the handler
     # (`Route::get(trans('Contact@us'), [PageController::class, ...])`).
-    handler: str | None = None
+    handler = action = None
     if len(spans) > 1:
         m = _LARAVEL_HANDLER_RE.search(args, spans[1][0])
         if m:
             handler = m.group("array") or m.group("legacy") or m.group("cls")
+            if whole := _LARAVEL_ACTION_RE.fullmatch(args, spans[1][0]):
+                action = whole.group("method") or "__invoke"
         elif _literal(args[slice(*spans[1])]) is not None:
             handler = controller  # a bare method name, inside `controller(...)`
     for verb in verbs:
-        yield RouteMatch(verb, path, None, handler, offset, call.paren)
+        yield RouteMatch(verb, path, None, handler, offset, call.paren, action=action)
 
 
 def laravel_routes(content: str, prefix: str = "") -> Iterator[RouteMatch]:
@@ -914,8 +977,9 @@ def laravel_routes(content: str, prefix: str = "") -> Iterator[RouteMatch]:
     routinely a concatenation containing a call of its own, which a scan to the
     next comma reads wrongly and a scan to the next paren stops short of.
 
-    ``handler`` is the controller class only; the member name the array form
-    also carries is dropped, since the graph consumer links to the class's file.
+    ``handler`` is the controller class, which the graph consumer links to.
+    ``action`` is its method: the one the array form names, ``__invoke`` for a
+    bare class, and the resource action a route stands for.
     """
     scan = _laravel_scan(content)
     for offset, calls, at in scan.routes:
@@ -1001,21 +1065,57 @@ def laravel_route_prefix(rel_path: str, declared: Mapping[str, str | None]) -> s
 
 
 # ---------------------------------------------------------------------------
-# Rust — axum
+# Rust — axum and actix
 # ---------------------------------------------------------------------------
 
-# The head of `.route("/path", <method router>)`.
-_AXUM_ROUTE_HEAD_RE = re.compile(
-    r"""\.\s*route\s*(?P<paren>\()\s*(?P<q>["'])(?P<path>[^"']+)(?P=q)\s*,"""
+# The head of `.route("/path", <method router>)`, axum's and actix's alike.
+_RUST_ROUTE_HEAD_RE = re.compile(
+    r"""\.\s*route\s*(?P<paren>\()\s*(?P<q>["'])(?P<path>[^"']*)(?P=q)\s*,"""
 )
 
+# One named function as a call's only argument: `list`, `users::list::<Store>`. A
+# closure matches with no `handler`.
+_RUST_HANDLER = r"\s*(?:(?P<handler>(?:::)?\w+(?:::\w+)*)(?:::<[^()]*>)?\s*,?\s*\))?"
+
 # A verb inside the method-router argument. `on` names no literal verb
-# (`on(MethodFilter::GET, h)`); the contract consumer drops it. Requiring the
-# closing paren is what makes a `get(|| async {...})` closure yield no handler.
+# (`on(MethodFilter::GET, h)`); the contract consumer drops it. A verb called
+# with nothing is actix's builder (`web::get().to(h)`), which axum has no use for.
 _AXUM_METHOD_RE = re.compile(
-    r"\b(?P<verb>get|post|put|delete|patch|head|options|trace|on)\s*\("
-    r"\s*(?:(?P<handler>[\w:]+)\s*\))?"
+    rf"\b(?P<verb>get|post|put|delete|patch|head|options|trace|on)\s*\((?!\s*\)){_RUST_HANDLER}"
 )
+_ACTIX_METHOD_RE = re.compile(r"\b(?P<verb>get|post|put|delete|patch|head|trace)\s*\(\s*\)")
+# `web::resource("/path").route(web::get().to(h))`: the path stands in the resource.
+_ACTIX_RESOURCE_ROUTE_RE = re.compile(
+    rf"\.\s*route\s*(?P<paren>\()(?=\s*(?:web\s*::\s*)?{_ACTIX_METHOD_RE.pattern})"
+)
+_ACTIX_TO_RE = re.compile(rf"\.\s*to\s*\({_RUST_HANDLER}")
+
+
+def _rust_route_calls(
+    content: str, head_re: re.Pattern[str] = _RUST_ROUTE_HEAD_RE
+) -> Iterator[tuple[re.Match[str], str]]:
+    """Each ``.route("/path", ...)`` head, with the text of the arguments after the path."""
+    for head in head_re.finditer(content):
+        close = match_paren(content, head.start("paren"), quotes='"')
+        if close != -1:  # truncated call; scanning to EOF would credit it every verb
+            yield head, content[head.end() : close]
+
+
+def _rust_route(
+    head: re.Match[str], verb: str, call: re.Match[str] | None
+) -> RouteMatch:
+    """The route of *head*, served by the ``handler`` that *call*, a match in the text
+    after *head*, names."""
+    handler = call.group("handler") if call else None
+    return RouteMatch(
+        verb=verb.upper(),
+        path=head.groupdict().get("path"),
+        receiver=None,
+        handler=handler,
+        offset=head.start(),
+        paren_offset=head.start("paren"),
+        handler_offset=head.end() + call.start("handler") if call and handler else None,
+    )
 
 
 def axum_routes(content: str) -> Iterator[RouteMatch]:
@@ -1025,11 +1125,7 @@ def axum_routes(content: str) -> Iterator[RouteMatch]:
     yields several matches sharing a path and an offset. The verb scan is bounded
     by the route call's own parens, so a multi-line route is still read.
     """
-    for head in _AXUM_ROUTE_HEAD_RE.finditer(content):
-        close = match_paren(content, head.start("paren"), quotes='"')
-        if close == -1:
-            continue  # truncated call; scanning to EOF would credit it every verb
-        region = content[head.end() : close]
+    for head, region in _rust_route_calls(content):
         # Only verbs the method router itself chains. A verb nested in another
         # call's arguments is not one: `get(h).with_state(state.options())`
         # would otherwise fabricate an OPTIONS route.
@@ -1039,14 +1135,24 @@ def axum_routes(content: str) -> Iterator[RouteMatch]:
             m = _AXUM_METHOD_RE.match(region, i)
             if m is None:
                 continue
-            yield RouteMatch(
-                verb=m.group("verb").upper(),
-                path=head.group("path"),
-                receiver=None,
-                handler=m.group("handler"),
-                offset=head.start(),
-                paren_offset=head.start("paren"),
-            )
+            yield _rust_route(head, m.group("verb"), m)
+
+
+def actix_routes(content: str) -> Iterator[RouteMatch]:
+    """Actix ``.route("/path", web::get().to(handler))`` registrations in *content*, and
+    a resource's ``.route(web::get().to(handler))``, whose ``path`` is None."""
+    calls = chain(_rust_route_calls(content), _rust_route_calls(content, _ACTIX_RESOURCE_ROUTE_RE))
+    for head, region in calls:
+        verb = to = None
+        for i, _c, depth in scan_code(region, quotes='"'):
+            if depth != 0:
+                continue
+            if verb is None:
+                verb = _ACTIX_METHOD_RE.match(region, i)
+            elif to := _ACTIX_TO_RE.match(region, i):
+                break
+        if verb is not None:
+            yield _rust_route(head, verb.group("verb"), to)
 
 
 # ---------------------------------------------------------------------------
@@ -1354,6 +1460,9 @@ _JAXRS_VERB_RE = re.compile(rf"@(?P<verb>{_JAXRS_VERBS})\b")
 # Any `@Path(...)`, literal or not.
 _JAXRS_PATH_OPEN_RE = re.compile(r"@Path\s*\(")
 
+# Annotations in a row, their arguments left out.
+_ANNOTATION_RUN_RE = re.compile(r"(?:@[\w.]+|[\s()])*")
+
 # A MicroProfile REST client: a JAX-RS interface whose routes are calls out.
 _MICROPROFILE_CLIENT_RE = re.compile(r"@RegisterRestClient\b")
 
@@ -1392,6 +1501,12 @@ def jaxrs_class_paths(content: str) -> list[tuple[int, str]]:
     return out
 
 
+def _only_annotations(content: str, start: int, end: int) -> bool:
+    """Whether *content* holds nothing but annotations and comments from *start* to *end*."""
+    code = takewhile(lambda at: at[0] < end, _jvm_code(content, start))
+    return _ANNOTATION_RUN_RE.fullmatch("".join(c for _, c, depth in code if depth == 0)) is not None
+
+
 def jaxrs_routes(content: str) -> Iterator[RouteMatch]:
     """Verb-annotated resource methods in *content*.
 
@@ -1399,10 +1514,21 @@ def jaxrs_routes(content: str) -> Iterator[RouteMatch]:
     ``None`` when it names one this cannot read (a constant); the class prefix
     is stitched on by the consumer, the only side that knows how to compose one.
     """
+    annotations = micronaut_annotations(content)
+    paths = [m for m in _JAXRS_PATH_OPEN_RE.finditer(content) if m.start() in annotations]
     for m in _JAXRS_VERB_RE.finditer(content):
         end = _jaxrs_decl_end(content, m.start())
-        sub = _JAXRS_PATH_RE.search(content, m.end(), end)
-        if sub is None and _JAXRS_PATH_OPEN_RE.search(content, m.end(), end):
+        above = next((p.start() for p in reversed(paths) if p.start() < m.start()), None)
+        if (
+            above is not None
+            and _jaxrs_decl_end(content, above) == end
+            and _only_annotations(content, above, m.start())
+        ):
+            sub = _JAXRS_PATH_RE.match(content, above)
+            path = sub.group("path") if sub else None
+        elif (sub := _JAXRS_PATH_RE.search(content, m.end(), end)) is None and (
+            _JAXRS_PATH_OPEN_RE.search(content, m.end(), end)
+        ):
             path = None
         else:
             path = sub.group("path") if sub else ""
@@ -2194,6 +2320,70 @@ def microprofile_rest_clients(
             literal = _JAXRS_PATH_RE.match(content, m.start())
             paths[_jaxrs_decl_end(content, m.start())] = literal.group("path") if literal else None
     return [(start, end, args, paths.get(start, "")) for start, end, args in clients]
+
+
+# A Retrofit interface declares calls out with the JAX-RS verb names, but the
+# path rides inside the verb annotation (`@GET("users/{id}")`) and `@Path`
+# names a parameter, so the JAX-RS reader takes the parameter for the route.
+# Which verb names are Retrofit's is settled by the imports: a simple name is
+# imported once, so `@GET` in a file importing `retrofit2.http.GET` cannot be
+# Jakarta's, and a resource beside the client keeps the verbs it imported
+# from Jakarta.
+_RETROFIT_VERBS = ("GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS")
+_RETROFIT_IMPORT_RE = re.compile(
+    r"^[^\S\n]*import\s+retrofit2\.http\.(\w+|\*)(?:\s+as\s+(\w+))?\s*;?[^\S\n]*$",
+    re.MULTILINE,
+)
+# An explicit import of a verb name wins over the wildcard beside it.
+_OTHER_VERB_IMPORT_RE = re.compile(
+    rf"^[^\S\n]*import\s+(?!retrofit2\.http\.)[\w.]+\.({'|'.join(_RETROFIT_VERBS)})\s*;?[^\S\n]*$",
+    re.MULTILINE,
+)
+_RETROFIT_PATH_RE = re.compile(r"""\(\s*(?:value\s*=\s*)?["'](?P<path>[^"']*)["']\s*\)""")
+
+
+def _retrofit_annotation_names(content: str) -> dict[str, str]:
+    """Annotation name -> verb, for the verb names *content* imports from Retrofit."""
+    names: dict[str, str] = {}
+    for m in _RETROFIT_IMPORT_RE.finditer(content):
+        imported, alias = m.group(1), m.group(2)
+        if imported == "*":
+            taken = set(_OTHER_VERB_IMPORT_RE.findall(content))
+            names.update({verb: verb for verb in _RETROFIT_VERBS if verb not in taken})
+        elif imported in _RETROFIT_VERBS:
+            names[alias or imported] = imported
+    return names
+
+
+def retrofit_routes(
+    content: str, annotations: set[int] | None = None
+) -> Iterator[RouteMatch]:
+    """Calls a Retrofit interface in *content* declares, verb and path in one annotation.
+
+    Only verb names imported from ``retrofit2.http`` (or written fully
+    qualified) are read. ``path`` is ``None`` when the argument is not one
+    literal, and for a bare verb, whose URL arrives in an ``@Url`` parameter.
+    """
+    if "retrofit2.http" not in content:
+        return
+    names = _retrofit_annotation_names(content)
+    qualified = rf"retrofit2\.http\.(?P<qualified>{'|'.join(_RETROFIT_VERBS)})"
+    simple = rf"(?P<simple>{'|'.join(map(re.escape, names))})" if names else None
+    pattern = re.compile(rf"@(?:{qualified}|{simple})\b" if simple else rf"@{qualified}\b")
+    code = micronaut_annotations(content) if annotations is None else annotations
+    for m in pattern.finditer(content):
+        if m.start() not in code:
+            continue
+        args = _spring_args(content, m.end())
+        literal = _RETROFIT_PATH_RE.fullmatch(args) if args else None
+        yield RouteMatch(
+            verb=m.group("qualified") or names[m.group("simple")],
+            path=literal.group("path") if literal else None,
+            receiver=None,
+            handler=None,
+            offset=m.start(),
+            paren_offset=m.start(),
+        )
 
 
 def _client_types(

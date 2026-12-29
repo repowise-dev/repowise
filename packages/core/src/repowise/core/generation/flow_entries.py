@@ -14,8 +14,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
-from repowise.core.entries.model import CLI, ROUTE, Entry
+from repowise.core.entries.model import CLI, PROGRAM, ROUTE, Entry
 from repowise.core.fs_walk import walk_repo
+from repowise.core.fsutils import link_leaves
 from repowise.core.support_paths import DOC_EXTENSIONS
 
 _DOC_DIRS = ("docs", "doc", "documentation")
@@ -40,8 +41,9 @@ class DocSection:
         return f"{self.path}:{self.start}-{self.end}"
 
 
-def _is_root_doc(p: Path) -> bool:
-    return p.is_file() and p.suffix.lower() in _SECTION_EXTS and p.stem.lower() in ("readme", "contributing")
+def _is_root_doc(p: Path, root: Path) -> bool:
+    named = p.suffix.lower() in _SECTION_EXTS and p.stem.lower() in ("readme", "contributing")
+    return named and p.is_file() and not link_leaves(p, root)
 
 
 def _is_doc_page(name: str) -> bool:
@@ -50,22 +52,26 @@ def _is_doc_page(name: str) -> bool:
 
 
 def _walk_docs(root: Path, base: Path) -> Iterable[str]:
-    for dirpath, dirnames, filenames in walk_repo(base):
+    for dirpath, dirnames, filenames in walk_repo(base, prune=lambda d: link_leaves(d, root)):
         dirnames[:] = sorted(
             d for d in dirnames if d.lower() not in _SKIP_DOC_DIRS and not d.startswith(".")
         )
         rel = dirpath.relative_to(root).as_posix()
-        yield from (f"{rel}/{f}" for f in sorted(filenames) if _is_doc_page(f))
+        yield from (
+            f"{rel}/{f}"
+            for f in sorted(filenames)
+            if _is_doc_page(f) and not link_leaves(dirpath / f, root)
+        )
 
 
 def doc_files(root: Path) -> list[str]:
     """The root README and CONTRIBUTING (or ``.github``'s) plus every page under a docs dir."""
-    out = [p.name for p in sorted(root.iterdir()) if _is_root_doc(p)]
+    out = [p.name for p in sorted(root.iterdir()) if _is_root_doc(p, root)]
     github = root / ".github"
-    if github.is_dir():
-        out += [f".github/{p.name}" for p in sorted(github.iterdir()) if _is_root_doc(p)]
+    if github.is_dir() and not link_leaves(github, root):
+        out += [f".github/{p.name}" for p in sorted(github.iterdir()) if _is_root_doc(p, root)]
     for top in _DOC_DIRS:
-        if (root / top).is_dir():
+        if (root / top).is_dir() and not link_leaves(root / top, root):
             out += _walk_docs(root, root / top)
     # Ceiling: a docs tree past this many pages is sampled in path order.
     return out[:_MAX_DOC_FILES]
@@ -143,15 +149,25 @@ def doc_sections(repo_root: Path | str | None) -> tuple[DocSection, ...]:
     return _sections_cached(str(root), tuple(stamp))
 
 
+# A path parameter as docs write it: ``{id}``, ``:id``, ``<id>``.
+_PARAMETER = r"(?:\{[^{}/]+\}|:\w+|<[^<>/]+>)"
+
+
+def route_path(name: str) -> str:
+    """The path of a route's name: ``/orders`` of ``GET /orders``."""
+    return name.rpartition(" ")[2]
+
+
 def mention_pattern(entry: Entry) -> re.Pattern[str]:
     """How a doc's code names *entry* the way a user types or calls it."""
-    public = entry.public
-    if entry.kind == CLI:
+    public = entry.name
+    if entry.kind in (PROGRAM, CLI):
         return re.compile(rf"^{re.escape(public)}(\s|$)")
     if entry.kind == ROUTE:
-        # The whole path, not the tail of a longer one: a router-relative
-        # ``/{id}`` must not match every ``/api/items/{id}`` in the docs.
-        return re.compile(rf"(?<![\w/{{}}-]){re.escape(public)}(?![\w/{{}}-])")
+        # The whole path, not the tail of a longer one: ``/{param}`` must not
+        # match every ``/api/items/{id}`` in the docs. Docs name the parameter.
+        path = re.escape(route_path(public)).replace(re.escape("{param}"), _PARAMETER)
+        return re.compile(rf"(?<![\w/{{}}-]){path}(?![\w/{{}}-])")
     if "." in public:
         method = re.escape(public.rsplit(".", 1)[1])
         return re.compile(rf"(^|\.){method}(\(|$)|^{re.escape(public)}")

@@ -17,6 +17,7 @@ from itertools import takewhile
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
+from .patterns import _SQL_OPENING
 from .sink_specs import SINK_SPECS, SinkSpec
 from .sink_tree import Piece, SourceTree, children
 
@@ -39,11 +40,7 @@ _SQL_TEXT = re.compile(
 )
 # That string put together: added to, or holding an interpolation or format slot.
 _BUILT_TEXT = re.compile(r"""["'][^"]*(?:"{1,3}\s*\+|[{%])""")
-_STATEMENT = re.compile(
-    r"\s*\(?\s*(?:SELECT\b.*\bFROM|INSERT\s+INTO|UPDATE\b.*\bSET|DELETE\s+FROM|MERGE\s+INTO"
-    r"|REPLACE\s+INTO|WITH\b.*\bSELECT|EXEC(?:UTE)?\s|CALL\s)",
-    re.I | re.S,
-)
+_STATEMENT = re.compile(rf"{_SQL_OPENING}|\s*\(?\s*(?:EXEC(?:UTE)?\s|CALL\s)", re.I | re.S)
 # Where a bound parameter belongs: after a comparison, or in a list of values.
 _COMPARED = re.compile(r"(?:[=<>]|\b(?:LIKE|ILIKE|BETWEEN))\s*\(?\s*\Z", re.I)
 _QUOTED = re.compile(r"(?:[=<>(,|+]|\b(?:LIKE|ILIKE|BETWEEN|AND|SELECT))\s*N?'%*\Z", re.I)
@@ -84,11 +81,12 @@ def _value_type(tree: SourceTree, node: Node) -> str:
     return bound.type if bound is not None else ""
 
 
-def _may_hold_text(tree: SourceTree, node: Node) -> bool:
+def _may_hold_text(tree: SourceTree, node: Node, read: frozenset[int] = frozenset()) -> bool:
     """Whether *node*, of no known type, can be text from outside.
 
     An enum member, a type's own member (``Tables.Users``), an escaped value and
-    a number by its name cannot.
+    a number by its name cannot. *read* holds the variables on the way here: one
+    set from itself is of no known text.
     """
     if node.type == "identifier":
         bound = tree.binding(node, tree.text(node))
@@ -96,17 +94,19 @@ def _may_hold_text(tree: SourceTree, node: Node) -> bool:
             return bound is not None
         # ``var``: what its first value is. A loop's variable is an element.
         value = bound.value if bound.node.type == "variable_declarator" else None
+        if bound.node.id in read:
+            return False
         return (
             bound.type == "var"
             and value is not None
             and value.type != "identifier"
-            and _may_hold_text(tree, value)
+            and _may_hold_text(tree, value, read | {bound.node.id})
         )
     if node.type in tree.spec.calls:
         receiver, name = tree.callee(node)
         if name in ("toString", "ToString", "trim", "Trim", "toLowerCase", "ToLower") and receiver:
             return _value_type(tree, receiver) not in tree.spec.inert_types and _may_hold_text(
-                tree, receiver
+                tree, receiver, read
             )
         return receiver is not None and not _SAFE_CALL.search(name)
     if node.type in tree.spec.members:

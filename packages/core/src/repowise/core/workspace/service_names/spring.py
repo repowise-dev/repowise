@@ -15,7 +15,7 @@ from typing import Any
 from .base import Claim, ServiceNameSource, SourceFile
 from .yaml_docs import MAVEN_RE, load_maven_docs
 
-_PROPERTY_RE = re.compile(r"^\s*spring\.application\.name\s*[=:]\s*(\S+)\s*$", re.MULTILINE)
+_PROPERTY_RE = re.compile(r"^\s*spring\.application\.name\s*[=:][ \t]*(\S+)\s*$", re.MULTILINE)
 
 
 def _yaml_name(doc: Any) -> Any:

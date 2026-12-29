@@ -127,3 +127,91 @@ def test_a_test_schema_does_not_make_a_qualified_reader_ambiguous() -> None:
     fixture = _row("wiki", "provider", "tests/schema.sql", schema="create")
     reader = _row("report", "consumer", "query.py", table="core.users")
     assert _links(OTHER, fixture, reader) == {("report/query.py", "shop/migrations/1.sql")}
+
+
+def _owner(repo: str, *tables: str, models: tuple[str, ...]) -> list[Contract]:
+    """*repo* migrating *tables* and modelling *models*."""
+    return [
+        *(_row(repo, "provider", "migrations/1.py", table=t, schema="create") for t in tables),
+        *(_row(repo, "provider", "models.py", table=t) for t in models),
+    ]
+
+
+def test_a_repo_that_creates_most_of_its_tables_does_not_depend_on_a_same_named_one() -> None:
+    # The migration creating `users` was not read (it goes through a helper).
+    wiki = _owner("wiki", "pages", "links", models=("pages", "links", "users"))
+    query = _row("wiki", "consumer", "query.py")
+    assert _links(OTHER, *wiki, query) == set()
+    altered = _row("wiki", "provider", "migrations/2.py", schema="alter")
+    assert _links(OTHER, *wiki, altered, query) == set()
+
+
+@pytest.mark.parametrize("also", [(), ("users",)], ids=["alone", "beside a service with its own"])
+def test_a_service_does_not_get_its_database_from_another_of_its_repo(also) -> None:
+    api = [
+        _row("wiki", "provider", path, "api", table=t, **meta)
+        for path, meta, tables in (
+            ("api/1.sql", {"schema": "create"}, ("pages", "links")),
+            ("api/models.py", {}, ("pages", "links", *also)),
+        )
+        for t in tables
+    ]
+    reporter = [
+        _row("wiki", "provider", "reporter/models.py", "reporter"),
+        _row("wiki", "consumer", "reporter/query.py", "reporter"),
+    ]
+    to_shop = {lk for lk in _links(OTHER, *api, *reporter) if lk[1].startswith("shop/")}
+    assert to_shop == {
+        ("wiki/reporter/models.py", "shop/migrations/1.sql"),
+        ("wiki/reporter/query.py", "shop/migrations/1.sql"),
+    }
+
+
+@pytest.mark.parametrize("folder", ["examples/demo", "vendor/lib"])
+def test_the_tables_of_an_example_do_not_make_a_database(folder: str) -> None:
+    demo = [
+        _row("wiki", "provider", f"{folder}/{path}", table=t, **meta)
+        for t in ("todo", "item")
+        for path, meta in (("1.sql", {"schema": "create"}), ("models.py", {}))
+    ]
+    model = _row("wiki", "provider", "models.py")
+    assert _links(OTHER, *demo, model) == {("wiki/models.py", "shop/migrations/1.sql")}
+
+
+def test_a_repo_that_creates_few_of_its_tables_shares_anothers() -> None:
+    shop = [_row("shop", "provider", "migrations/1.sql", table=t, schema="create") for t in "abc"]
+
+    def shared(rows: list[Contract]) -> list[tuple[str, str, str]]:
+        links = match_contracts([*shop, *rows])
+        return sorted((lk.consumer_repo, lk.contract_id, lk.provider_repo) for lk in links)
+
+    wiki = _owner("wiki", "pages", models=("pages", "a", "b", "c"))
+    assert shared(wiki) == [("wiki", f"data::{t}", "shop") for t in "abc"]
+    # Half is not most of them.
+    half = _owner("wiki", "pages", "links", models=("pages", "links", "a", "b"))
+    assert shared(half) == [("wiki", f"data::{t}", "shop") for t in "ab"]
+
+
+def test_a_table_only_another_repo_declares_is_still_read_there() -> None:
+    wiki = _owner("wiki", "pages", "links", models=("pages", "links"))
+    assert _links(OTHER, *wiki, _row("wiki", "consumer", "query.py")) == {
+        ("wiki/query.py", "shop/migrations/1.sql")
+    }
+
+
+def test_a_model_still_reaches_the_schema_another_service_of_its_repo_creates() -> None:
+    own = [
+        _row("wiki", "provider", "db/1.sql", "db", table=t, schema="create")
+        for t in ("users", "pages")
+    ]
+    models = [_row("wiki", "provider", "api/m.py", "api", table=t) for t in ("users", "pages")]
+    assert _links(OTHER, *own, *models) == {("wiki/api/m.py", "wiki/db/1.sql")}
+
+
+def test_the_tables_only_tests_create_do_not_make_a_database() -> None:
+    fixtures = [
+        _row("wiki", "provider", "tests/schema.sql", table=t, schema="create")
+        for t in ("pages", "links")
+    ]
+    models = _owner("wiki", models=("pages", "links", "users"))
+    assert _links(OTHER, *fixtures, *models) == {("wiki/models.py", "shop/migrations/1.sql")}

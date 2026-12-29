@@ -169,6 +169,10 @@ def _run_api(
     if lock_path:
         _lock._write_serve_lock(lock_path, host=host, port=port, ui_port=ui_port)
 
+    if workers > 1:
+        from repowise.core.programs import spawn_context
+
+        spawn_context()  # uvicorn starts its workers through multiprocessing
     replaced = _stop_like_ctrl_c()
     try:
         uvicorn.run(

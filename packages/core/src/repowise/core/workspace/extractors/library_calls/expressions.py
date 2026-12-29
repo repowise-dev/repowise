@@ -8,7 +8,9 @@ own: ``startswith``, ``rstrip``, ``slice``, ``get``, ``values``.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from bisect import bisect_right
+from collections import defaultdict
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 
@@ -97,12 +99,18 @@ class Unread:
 
 @dataclass(frozen=True, eq=False, slots=True)
 class Call:
-    """A call; *lines* are the first and last it is written on."""
+    """A call; *lines* are the first and last it is written on.
+
+    *handed*: the callee is given to something that calls it, ``to_thread(callee, *args)``.
+    *makes* is that call on the one it is given to, when that gives back what it returns.
+    """
 
     callee: Expr
     args: tuple[Expr, ...]
     keywords: dict[str, Expr]
     lines: tuple[int, int]
+    handed: bool = False
+    makes: Call | None = None
 
     @property
     def name(self) -> str:
@@ -213,6 +221,8 @@ class Function:
     imports: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     #: It makes an object of *owner*: ``__init__``, ``constructor``.
     constructs: bool = False
+    #: The lines where :meth:`block` changes, with what it is from each one on.
+    _blocks: tuple[list[int], list[Block]] | None = None
 
     def bind(self, call: Call) -> dict[str, Expr]:
         """The argument *call* gives each parameter it names, or may give in a ``*`` or ``**``."""
@@ -234,41 +244,60 @@ class Function:
         return out
 
     def block(self, line: int) -> Block:
-        return tuple(
-            (b, a)
-            for b, branch in enumerate(self.branches)
-            for a, arm in enumerate(branch.arms)
-            if arm.start <= line <= arm.end
-        )
+        """The arms around *line*. Asked for once the whole function is read."""
+        if self._blocks is None:
+            self._blocks = self._read_blocks()
+        starts, blocks = self._blocks
+        return blocks[bisect_right(starts, line)]
 
-    def reaching(self, name: str, line: int) -> tuple[list[Assigned], bool]:
+    def _read_blocks(self) -> tuple[list[int], list[Block]]:
+        changes: dict[int, set[tuple[int, int]]] = defaultdict(set)
+        for b, branch in enumerate(self.branches):
+            for a, arm in enumerate(branch.arms):
+                if arm.start <= arm.end:
+                    changes[arm.start] ^= {(b, a)}
+                    changes[arm.end + 1] ^= {(b, a)}
+        starts, blocks, around = sorted(changes), [()], set[tuple[int, int]]()
+        for line in starts:
+            around ^= changes[line]
+            blocks.append(tuple(sorted(around)))
+        return starts, blocks
+
+    def reaching(
+        self, name: str, line: int, spend: Callable[[int], None]
+    ) -> tuple[list[Assigned], bool]:
         """What *name* can hold at *line*, last assignment first, and whether it always holds one.
 
         An assignment ends the ones before it in its own arm, and those before
-        the branch once every arm that goes on has one.
+        the branch once every arm that goes on has one. *spend* is told of the arms gone through.
         """
         here, out = self.block(line), list[Assigned]()
+        inside = dict(here)
         read = Member(This(), name[1:]) if name.startswith(".") else Name(name)
         settled: set[Block] = set()
         for a in reversed(self.assigned.get(name, ())):
             before = a.line < line or (a.line == line and read not in within(a.value))
             at = self.block(a.line)
-            if not before or not self._leads(at, here):
+            spend(10 + len(at))
+            if not before or not self._leads(at, inside):
                 continue
+            spend(len(at) * len(at) // 5)
             if any(at[:n] in settled for n in range(len(at) + 1)):
                 continue
             out.append(a)
             settled.add(at)
-            while at and at[-1] not in here and self._covered(at, settled):
+            while at and at[-1] not in here:
+                spend(len(at) + len(self.branches[at[-1][0]].arms))
+                if not self._covered(at, settled):
+                    break
                 at = at[:-1]
                 settled.add(at)
             if at == here[: len(at)]:
                 return out, True
         return out, False
 
-    def _leads(self, at: Block, here: Block) -> bool:
-        """Whether code in *at* can run before code in *here*, further down."""
-        inside = dict(here)
+    def _leads(self, at: Block, inside: dict[int, int]) -> bool:
+        """Whether code in *at* can run before code further down, in the arms *inside*."""
         return all(
             inside[b] == a if b in inside else not self.branches[b].arms[a].leaves for b, a in at
         )

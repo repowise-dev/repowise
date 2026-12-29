@@ -61,7 +61,7 @@ export function OverviewSection({
   const body = (
     <>
       {description && (
-        <p className="max-w-[62ch] text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
+        <p className="max-w-[72ch] text-xs leading-relaxed text-[var(--color-text-tertiary)] [text-wrap:pretty]">
           {description}
         </p>
       )}
@@ -117,7 +117,7 @@ export function SectionLink({
   return (
     <A
       href={href}
-      className="whitespace-nowrap text-xs font-medium text-[var(--color-accent-primary)] hover:underline"
+      className="whitespace-nowrap text-xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] hover:underline"
     >
       {children} <span aria-hidden>→</span>
     </A>

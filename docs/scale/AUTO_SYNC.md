@@ -1,7 +1,17 @@
 # Keeping the index fresh
 
-repowise answers from its index, so the index should follow your code. Pick the
-method that fits your setup; they can be combined.
+repowise answers from its index, so the index should follow your code. On your
+own machine there is usually nothing to do: `repowise init` installs git hooks
+that update the index after each commit. Check them with:
+
+```bash
+repowise hook status
+```
+
+To catch up by hand at any time, run `repowise update`.
+
+For uncommitted work or a shared server, pick another method. They can be
+combined.
 
 | Method | Best for | Requires server? |
 |--------|----------|-----------------|
@@ -97,8 +107,9 @@ With `REPOWISE_GITHUB_WEBHOOK_SECRET` set, every request must carry a valid
 HMAC-SHA256 signature in `X-Hub-Signature-256`. A missing `sha256=` prefix or a
 mismatched signature gets `401 Unauthorized`.
 
-Without the secret, the server accepts only local (loopback) callers and
-rejects everything else with `403 Forbidden`. That keeps `repowise serve`
+Without the secret, a server with no key and no tokens file accepts only local
+(loopback) callers. With either, a delivery needs a bearer: the key, or a token
+without `tools`. Every other caller gets `403 Forbidden`. That keeps `repowise serve`
 usable for local testing, but it is not safe for a server reachable from the
 internet. Set the secret before exposing the server.
 
@@ -122,8 +133,8 @@ In your GitLab project, open **Settings > Webhooks**:
 
 With `REPOWISE_GITLAB_WEBHOOK_TOKEN` set, the server compares it with the
 `X-Gitlab-Token` header in constant time and rejects a mismatch with
-`401 Unauthorized`. Without the token, only local callers are accepted and every
-other caller gets `403 Forbidden`, as with GitHub.
+`401 Unauthorized`. Without the token, the same callers are accepted as with
+GitHub, and every other caller gets `403 Forbidden`.
 
 ---
 
@@ -149,8 +160,9 @@ In your repository, open **Settings > Webhooks > Add Webhook > Gitea**
 With `REPOWISE_GITEA_WEBHOOK_SECRET` set, every request must carry a valid
 HMAC-SHA256 digest of the raw body in `X-Gitea-Signature` or
 `X-Forgejo-Signature`, as **bare lowercase hex with no `sha256=` prefix**. A
-prefixed value or a mismatch gets `401 Unauthorized`. Without the secret, only
-local callers are accepted and every other caller gets `403 Forbidden`.
+prefixed value or a mismatch gets `401 Unauthorized`. Without the secret, the
+same callers are accepted as with GitHub, and every other caller gets
+`403 Forbidden`.
 
 A Gitea or Forgejo hook pointed at `/api/webhooks/github` also works, and is
 recorded as a GitHub event.
@@ -252,22 +264,22 @@ configured, decision extraction can call the model during a sync. Set
 
 ## Concurrent updates
 
-One update runs at a time. A second update that finds the lock held records
-its commit and exits, and the running update rolls forward to it. A lock left
-by a crashed update is cleared.
+One update runs at a time. A second one records its commit and exits, and the
+running update rolls forward to it. This also holds between containers or
+machines that share the index volume.
 
-The lock also holds between containers or machines that share the index volume,
-such as a server and an indexing worker. The holder touches the lock file every
-15 seconds. A lock from another container or machine stands until the touches
-stop for two minutes. On the same machine, a crashed holder's lock is cleared at
-once.
+`repowise update` looks for such a commit when it ends and runs again for it, once
+per commit, and in a workspace for each repository that has one. The second run
+follows the same docs settings as any update, so it can call the model.
 
-| File | Purpose |
-|------|---------|
-| `.repowise/.update.lock` | Held by the running update. A workspace update uses `.repowise-workspace/.update.lock` |
-| `.repowise/.update.queued` | Written by the post-commit hook so agent hooks stop reporting a stale wiki right away |
-| `.repowise/.update.pending` | The newest commit, left for the running update to process before it exits |
-| `.repowise/.update.log` | Output of background updates, capped at 256 KB |
+You never need to clear a lock by hand. A crashed update's lock is cleared at
+once on the same machine, and after two minutes without a sign of life from
+another one. The output of background updates is in `.repowise/.update.log`.
+
+The other files are `.update.lock` (held by the running update, in
+`.repowise-workspace/` for a workspace update), `.update.pending` (the newest
+commit left to process) and `.update.queued` (tells agent hooks an update is on
+its way).
 
 ---
 
@@ -306,7 +318,8 @@ the prefix: GitHub's `X-Hub-Signature-256` needs the `sha256=` prefix, while
 Gitea's and Forgejo's `X-Gitea-Signature` must not have one.
 
 **Webhook returns 403**: no secret or token is set, and the request came from a
-non-local caller. Set `REPOWISE_GITHUB_WEBHOOK_SECRET`,
+non-local caller or, on a server with a key or a tokens file, without a bearer
+that is accepted. Set `REPOWISE_GITHUB_WEBHOOK_SECRET`,
 `REPOWISE_GITLAB_WEBHOOK_TOKEN` or `REPOWISE_GITEA_WEBHOOK_SECRET`, restart the
 server, and redeliver the payload.
 

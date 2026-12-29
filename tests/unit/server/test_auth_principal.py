@@ -269,6 +269,35 @@ async def test_webhook_scoped_token_out_of_scope(client, session_factory, tokens
         assert (await session.execute(select(GenerationJob))).first() is None
 
 
+@pytest.mark.parametrize("forge", ["github", "gitlab", "gitea"])
+@pytest.mark.parametrize(
+    ("limits", "status"), [({}, 200), ({"tools": ["get_answer"]}, 403)], ids=["whole", "tools"]
+)
+async def test_webhook_bearer_is_a_token_without_tools(
+    client, session_factory, tokens_file, monkeypatch, forge, limits, status
+) -> None:
+    for name in ("GITHUB_WEBHOOK_SECRET", "GITLAB_WEBHOOK_TOKEN", "GITEA_WEBHOOK_SECRET"):
+        monkeypatch.delenv(f"REPOWISE_{name}", raising=False)
+    await _add_repo(session_factory, "alpha", "https://github.com/org/alpha")
+    _write_tokens(tokens_file, {"id": "ci", "sha256": hash_token(SCOPED), **limits})
+    push = {**_PUSH, "project": {"web_url": _PUSH["repository"]["clone_url"]}}
+    headers = {
+        "Content-Type": "application/json",
+        "X-GitHub-Event": "push",
+        "X-Gitlab-Event": "Push Hook",
+        "X-Gitea-Event": "push",
+        "Authorization": f"Bearer {SCOPED}",
+    }
+    with patch("repowise.server.routers.webhooks._launch_webhook_job"):
+        resp = await client.post(
+            f"/api/webhooks/{forge}", content=json.dumps(push), headers=headers
+        )
+    assert resp.status_code == status
+    async with session_factory() as session:
+        job = (await session.execute(select(GenerationJob))).first()
+    assert (job is not None) == (status == 200)
+
+
 async def test_webhook_signed_delivery_needs_no_bearer(client, monkeypatch, shared_key) -> None:
     import hashlib
     import hmac

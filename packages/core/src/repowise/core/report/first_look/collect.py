@@ -124,6 +124,8 @@ async def collect_first_look(
     cost: float | None = None,
     now: datetime | None = None,
     unavailable: Mapping[str, str] | None = None,
+    facts: Any | None = None,
+    cross_repo: Mapping[str, Any] | None = None,
 ) -> FirstLookReport:
     """The canonical report for *repository_id*, from what the index stores.
 
@@ -135,8 +137,12 @@ async def collect_first_look(
     (a host that never persisted them). Those sections are not collected and
     are listed under ``unavailable`` with that reason, as a section that could
     not be read is, so "Do these first" is picked over the rest.
+    *facts* are the index's facts, for a caller that already read them.
+    *cross_repo* is :attr:`~.context.FirstLookContext.cross_repo`.
     """
-    ctx = await load_context(session, repository_id, repo_root)
+    ctx = await load_context(
+        session, repository_id, repo_root, facts=facts, cross_repo=cross_repo
+    )
     collected, missing = await collect_sections(ctx, skip=unavailable or ())
     unavailable = {**missing, **(unavailable or {})}
     blocks = tuple(

@@ -21,11 +21,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from repowise.core.analysis.communities import has_community
 from repowise.core.generation.models import compute_page_id
 from repowise.core.ids import framework_asset_path
+from repowise.core.ingestion.cohesion import NON_USE_HINTS, is_written_import
 from repowise.core.ingestion.models import (
     NON_DEPENDENCY_EDGE_TYPES,
     SYMBOL_USE_EDGE_TYPES,
 )
-from repowise.core.ingestion.resolution_basis import supports_claim
+from repowise.core.ingestion.resolution_basis import is_guess, supports_claim
 from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_id
 from repowise.core.persistence.crud import get_page
 from repowise.core.persistence.crud.tombstoned_pages import TOMBSTONE, file_backed_page
@@ -52,6 +53,7 @@ from repowise.server.mcp_server._index_state import index_state_key
 from repowise.server.mcp_server._references import path_identity, symbol_identity
 from repowise.server.mcp_server._symbol_facts import symbol_card_facts
 from repowise.server.mcp_server._symbol_lookup import (
+    declared_bodies,
     is_header_declaration,
     match_note,
     spotlight_owners,
@@ -331,7 +333,7 @@ def _full_file_symbols(
 
 
 async def _file_importers_and_community(card: CardState, docs: dict[str, Any]) -> None:
-    """``imported_by`` and the file's community, on the full (non-compact) card."""
+    """``imported_by``, ``also_used_by`` and the file's community, on the full (non-compact) card."""
     # Non-reference edges (e.g. co-change) are excluded, or a file that merely
     # changes alongside this one reads as an importer.
     res = await card.session.execute(
@@ -341,11 +343,20 @@ async def _file_importers_and_community(card: CardState, docs: dict[str, Any]) -
             GraphEdge.edge_type.notin_(NON_DEPENDENCY_EDGE_TYPES),
         )
     )
-    importers = res.scalars().all()
-    docs["imported_by"] = filter_path_list(
-        [framework_asset_path(e.source_node_id) or e.source_node_id for e in importers],
-        card.query.exclude_spec,
-    )
+    # Ordered sets. A file with both kinds of link counts as an importer only.
+    importers: dict[str, None] = {}
+    users: dict[str, None] = {}
+    for e in res.scalars().all():
+        path = framework_asset_path(e.source_node_id) or e.source_node_id
+        if is_written_import(e.edge_type, e.hint_source):
+            importers[path] = None
+        elif e.hint_source not in NON_USE_HINTS:
+            users[path] = None
+    docs["imported_by"] = filter_path_list(list(importers), card.query.exclude_spec)
+    # Uses the source does not write as an import: a type of the same package, a framework link.
+    others = [p for p in users if p not in importers]
+    if others := filter_path_list(others, card.query.exclude_spec):
+        docs["also_used_by"] = others
     # Community info (compact=False only, ~80 bytes)
     res = await card.session.execute(
         select(GraphNode).where(
@@ -534,18 +545,21 @@ async def _match_fields(card: CardState, sym: Any, matches: int, docs: dict[str,
     declaration's ``definition``."""
     if note := match_note(card.query.target, sym, matches):
         docs["match_note"] = note
-    if is_header_declaration(sym.file_path, sym.kind, sym.language) and (
-        definition := await _source_definition(card, sym)
-    ):
+    if not is_header_declaration(sym.file_path, sym.kind, sym.language):
+        return
+    pairing = await declared_bodies(card.session, card.repo_id, [sym])
+    if sym.symbol_id not in pairing:
+        definition = await _definition_by_name(card, sym)
+    elif definition := pairing[sym.symbol_id]:
+        spec = card.query.exclude_spec
+        definition = None if is_excluded(file_of_symbol(definition), spec) else symbol_identity(definition)
+    if definition:
         docs["definition"] = definition
 
 
-async def _source_definition(card: CardState, sym: Any) -> str | None:
-    """The id of the C/C++ source definition a header declaration *sym* names.
-
-    The call graph attaches callers to the definition, so the declaration's own
-    callers read empty; this points at the symbol that holds them.
-    """
+async def _definition_by_name(card: CardState, sym: Any) -> str | None:
+    """The id of the one C/C++ source definition with the name of the header declaration *sym*,
+    for an index from before its pairings were stored."""
     res = await card.session.execute(
         select(WikiSymbol.symbol_id, WikiSymbol.file_path, WikiSymbol.kind, WikiSymbol.language)
         .where(
@@ -654,8 +668,9 @@ def _nested_under(line: str, depth: int) -> bool:
 
 async def _symbol_user_files(
     card: CardState, sym: Any, sym_node_id: Any
-) -> tuple[set[str], set[str]]:
-    """Files that use the symbol, and its same-file callers.
+) -> tuple[set[str], set[str], set[str]]:
+    """Files that use the symbol, its same-file callers, and those of the two whose
+    every use is a guess.
 
     Keyed on the symbol's node id (a ``calls`` edge targets ``path::Name``;
     the file path would answer "who imports the file"). A positive edge
@@ -683,6 +698,7 @@ async def _symbol_user_files(
     # An id the graph no longer holds still names its file, so fall back to
     # the path half rather than dropping a real user.
     user_files: set[str] = set()
+    known: set[str] = set()
     # A same-file caller is a real use, but naming the file already being read
     # spends a capped row; ``callers`` has it at symbol grain. Counted first,
     # by the confidence floor include=["callers"] serves (a recursive call is
@@ -693,13 +709,15 @@ async def _symbol_user_files(
             continue
         path = file_path or file_of_symbol(source_node_id)
         user_files.add(path)
+        if not is_guess(origin, source_node_id):
+            known |= {path, source_node_id}
         if (
             path == sym.file_path
             and source_node_id != sym_node_id
             and (confidence or 0) >= _MIN_CALL_CONFIDENCE
         ):
             same_file_users.add(source_node_id)
-    return user_files, same_file_users
+    return user_files, same_file_users, (user_files | same_file_users) - known
 
 
 async def _file_ranks(card: CardState, user_files: set[str]) -> dict[str, float]:
@@ -725,15 +743,18 @@ async def _file_ranks(card: CardState, user_files: set[str]) -> dict[str, float]
 
 async def _symbol_used_by(card: CardState, sym: Any, docs: dict[str, Any]) -> None:
     """Files that use the symbol. The cap drops rows silently, so which survive
-    matters: rank by source-file PageRank, path breaking ties."""
+    matters: rank by source-file PageRank, path breaking ties, guesses last.
+    ``used_by_guessed`` counts the served files at the end whose every use is a guess."""
     sym_node_id = getattr(sym, "symbol_id", None) or getattr(sym, "node_id", None)
-    user_files, same_file_users = await _symbol_user_files(card, sym, sym_node_id)
+    user_files, same_file_users, guessed = await _symbol_user_files(card, sym, sym_node_id)
     user_files.discard(sym.file_path)
     # Before exclusion: an excluded user elsewhere is still a user.
     other_file_users = bool(user_files)
     best_rank = await _file_ranks(card, user_files)
     used_by = filter_path_list(
-        sorted(best_rank, key=lambda p: (-best_rank[p], p)), card.query.exclude_spec
+        # A guess after every known user, so the cap drops guesses first.
+        sorted(best_rank, key=lambda p: (p in guessed, -best_rank[p], p)),
+        card.query.exclude_spec,
     )
     target = card.target
     cap_collection(
@@ -744,11 +765,15 @@ async def _symbol_used_by(card: CardState, sym: Any, docs: dict[str, Any]) -> No
         card.query.collector,
         label=f"{target} :: docs.used_by beyond cap={_MAX_USED_BY}",
     )
+    if last := sum(p in guessed for p in docs.get("used_by") or ()):
+        docs["used_by_guessed"] = last
     # No users found says nothing on its own until the reader knows how much
     # of this language's call graph the resolver actually bound. Same-file
     # users make the zero a fact about other files instead.
     if not docs.get("used_by") and same_file_users and not other_file_users:
-        docs["used_by_basis"] = same_file_basis(len(same_file_users))
+        docs["used_by_basis"] = same_file_basis(
+            len(same_file_users), len(same_file_users & guessed)
+        )
     elif not docs.get("used_by"):
         docs["used_by_basis"] = await call_resolution_basis(
             card.session,

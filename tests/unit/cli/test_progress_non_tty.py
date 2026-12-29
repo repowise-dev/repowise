@@ -27,6 +27,7 @@ from rich.progress import Progress, TextColumn
 
 from repowise.cli.ui.progress import RichProgressCallback
 from repowise.core.pipeline.progress import emit_warning
+from tests.unit._cli_runner import split_runner
 
 
 def _non_tty_console() -> tuple[Console, io.StringIO]:
@@ -97,7 +98,6 @@ def test_degraded_run_is_recorded_in_state_json(tmp_path: Path, monkeypatch) -> 
     from repowise.cli.commands.init_cmd import persistence
 
     (tmp_path / ".repowise").mkdir(parents=True)
-    monkeypatch.setattr(persistence, "get_head_commit", lambda _p: "abc123")
     monkeypatch.setattr(persistence, "run_async", lambda _c: 7)
     monkeypatch.setattr(persistence, "stamp_offered_slots", lambda *a, **k: None)
     monkeypatch.setattr(persistence, "config_fingerprint", lambda _p: "fp")
@@ -114,6 +114,7 @@ def test_degraded_run_is_recorded_in_state_json(tmp_path: Path, monkeypatch) -> 
         health_report = None
 
     persistence.save_full_state_and_config(
+        indexed_commit="abc123",
         repo_path=tmp_path,
         result=_Result(),
         provider=_Provider(),
@@ -135,7 +136,6 @@ def test_a_clean_run_records_no_degraded_key(tmp_path: Path, monkeypatch) -> Non
     from repowise.cli.commands.init_cmd import persistence
 
     (tmp_path / ".repowise").mkdir(parents=True)
-    monkeypatch.setattr(persistence, "get_head_commit", lambda _p: "abc123")
     monkeypatch.setattr(persistence, "run_async", lambda _c: 7)
     monkeypatch.setattr(persistence, "stamp_offered_slots", lambda *a, **k: None)
     monkeypatch.setattr(persistence, "config_fingerprint", lambda _p: "fp")
@@ -152,6 +152,7 @@ def test_a_clean_run_records_no_degraded_key(tmp_path: Path, monkeypatch) -> Non
         health_report = None
 
     persistence.save_full_state_and_config(
+        indexed_commit="abc123",
         repo_path=tmp_path,
         result=_Result(),
         provider=_Provider(),
@@ -179,7 +180,6 @@ def test_a_clean_rerun_clears_a_previous_runs_degradation(tmp_path: Path, monkey
     from repowise.cli.commands.init_cmd import persistence
 
     (tmp_path / ".repowise").mkdir(parents=True)
-    monkeypatch.setattr(persistence, "get_head_commit", lambda _p: "abc123")
     monkeypatch.setattr(persistence, "run_async", lambda _c: 7)
     monkeypatch.setattr(persistence, "stamp_offered_slots", lambda *a, **k: None)
     monkeypatch.setattr(persistence, "config_fingerprint", lambda _p: "fp")
@@ -197,6 +197,7 @@ def test_a_clean_rerun_clears_a_previous_runs_degradation(tmp_path: Path, monkey
 
     def _save(degraded: list[str]) -> dict:
         persistence.save_full_state_and_config(
+            indexed_commit="abc123",
             repo_path=tmp_path,
             result=_Result(),
             provider=_Provider(),
@@ -481,8 +482,6 @@ def test_init_progress_json_on_tty_emits_only_json_lines(tmp_path: Path, monkeyp
     """``repowise init --progress json`` on a TTY never opens the plan screen."""
     import sys
 
-    from click.testing import CliRunner
-
     from repowise.cli.commands.init_cmd import _questions
     from repowise.cli.commands.init_cmd.command import init_command
 
@@ -490,13 +489,14 @@ def test_init_progress_json_on_tty_emits_only_json_lines(tmp_path: Path, monkeyp
 
     monkeypatch.setenv("REPOWISE_OFFLINE", "1")
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("repowise.cli._stdio._windows_console", lambda stream: True)
     monkeypatch.setattr(
         _questions,
         "_ask_questions",
         lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("plan screen must not open")),
     )
 
-    runner = CliRunner(mix_stderr=False)
+    runner = split_runner()
     result = runner.invoke(
         init_command,
         [str(tmp_path), "--progress", "json", "--no-editor-setup", "--no-workspace"],

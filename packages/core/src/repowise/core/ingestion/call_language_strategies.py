@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
 from .call_inheritance import _EXTERNAL_PREFIX
-from .call_overload_selection import C_LINKAGE_LANGUAGES, _overload_phase, is_cpp_header
+from .call_overload_selection import _overload_phase
 from .call_receiver_typing import (
     _BODY_TYPE_CACHE_ENTRIES,
     _FUNCTION_KINDS,
@@ -23,6 +23,7 @@ from .call_receiver_typing import (
 from .extractors.tcl import tcl_scope
 from .lang_helpers.preproc_twins import defined_under_condition, macros_an_include_replaces
 from .language_data import get_builtin_calls
+from .languages.families import C_LINKAGE_LANGUAGES
 from .languages.perl_packages import PerlImport, PerlPackageIndex
 from .languages.receiver_types import dart_named_constructors
 from .languages.tcl_sources import TclSourceIndex
@@ -32,18 +33,17 @@ from .resolved_call import ResolvedCall
 from .resolvers.jvm_gradle import (
     SourceSetGraph,
     build_source_set_graph,
-    declaration_rank,
-    source_set_dir,
 )
 from .resolvers.perl import is_perl_pragma
 from .return_types import signature_parameter_range
 from .source_text import source_bytes
-from .symbol_identity import outer_scope
+from .symbol_identity import may_define, outer_scope
 from .type_engine.stored_reads import READS_KEPT
 from .type_names import bare_type_name, dotted_type_segments
 
 if TYPE_CHECKING:
     from .resolvers.rust_workspace import CargoWorkspaceIndex
+    from .type_engine.evaluate import Receiver
 
 
 class CallEngine(Protocol):
@@ -62,8 +62,17 @@ class CallEngine(Protocol):
         """The full names of what *call* runs outside the repo, none where not known."""
         ...
 
-    def rests_on(self, file_path: str) -> tuple[tuple[Any, ...], ...]:
-        """The keys of the declarations what was answered for the file rests on."""
+    def receiver(self, file_path: str, call: CallSite) -> Receiver | None:
+        """The library type of what *call* is on, None where not known."""
+        ...
+
+    def take_reads(self, file_path: str) -> tuple[tuple[Any, ...], ...]:
+        """The keys of the declarations what was answered for the file rests on. Given once:
+        the engine forgets them."""
+        ...
+
+    def close(self) -> None:
+        """Free what the engine holds. Nothing can be asked from here on."""
         ...
 
 
@@ -80,9 +89,7 @@ class _LanguageCallStrategies:
     Strategies are named rather than bound so a probe can substitute one.
 
     ``member_bare_fallback`` lets a member or chained call nothing claimed fall
-    back to the bare-name tiers; ``chain_bare_fallback`` withholds that from a
-    call chained on another call (``a.b().c()``) alone, which is resolved by
-    its inner call's return type or not at all. ``inherited_typed_receiver`` lets a typed
+    back to the bare-name tiers. ``inherited_typed_receiver`` lets a typed
     receiver whose type lacks the method answer with the one ancestor that
     declares it; ``inherited_fields`` lets a receiver be typed from a field an
     ancestor declares. ``member_exclusive`` makes ``member`` the only answer to
@@ -100,7 +107,6 @@ class _LanguageCallStrategies:
     member: tuple[str, ...] = ()
     member_fallback: tuple[str, ...] = ()
     member_bare_fallback: bool = True
-    chain_bare_fallback: bool = True
     inherited_typed_receiver: bool = False
     inherited_fields: bool = False
     member_exclusive: bool = False
@@ -117,10 +123,6 @@ _NO_LANGUAGE_STRATEGIES = _LanguageCallStrategies()
 _BUILD_ROOT_LANGUAGES = frozenset({"dart", "java", "kotlin", "scala", "swift"})
 
 _TYPED_RECEIVER = ("_resolve_typed_receiver",)
-
-# Kotlin Multiplatform's common declaration.
-_EXPECT = "expect"
-
 
 _FRIEND = re.compile(r"\bfriend\b")
 
@@ -212,6 +214,8 @@ def _tcl_pick(
         if ids:
             return None
     return None
+
+
 def member_head_flags(lines: list[str], symbol: Symbol) -> tuple[bool, bool]:
     """How a C++ member function's first line reads: ``(outside its class, qualified)``.
 
@@ -243,10 +247,6 @@ def _is_unqualified(call: CallSite) -> bool:
     return not (call.receiver_name or call.receiver_call is not None or call.scope_name)
 
 
-def _is_std_scope(scope: str) -> bool:
-    return scope == "std" or scope.startswith("std::")
-
-
 def _is_free_function(symbol: Symbol | None) -> bool:
     """A function outside every class, not a macro body (``TEST_F``) that may sit in one."""
     return (
@@ -256,18 +256,6 @@ def _is_free_function(symbol: Symbol | None) -> bool:
         and not symbol.name.isupper()
     )
 
-
-# C++ reaches the typed fallback and registers no `member` strategy, so an
-# `obj->m()` is looked for in the caller's own file, in what it includes, and
-# then in the global pair index. `c` shares this object and is excluded a layer
-# up instead: it is absent from `_LANGUAGE_PATTERNS`, and a struct declares no
-# method for the pair index to hold. A field a base class declares types a
-# receiver as an own one does (``lexer_.ReadToken()`` in a derived parser).
-_CPP_STRATEGIES = _LanguageCallStrategies(
-    free=("_resolve_cpp_scoped_call", "_resolve_cpp_included_call", "_resolve_cpp_same_target"),
-    member_fallback=_TYPED_RECEIVER,
-    inherited_fields=True,
-)
 
 # Rust's crate-root strategy is deliberately absent: it runs for every language
 # today, and gating it here would drop crate-name receivers in mixed repos.
@@ -279,16 +267,7 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
         member=("_resolve_go_package_call", "_resolve_go_package_var_call"),
         member_fallback=_TYPED_RECEIVER,
     ),
-    # A Java member call never reaches the bare-name tiers: measured on jsoup
-    # and gson, they bound such calls at 0.38 site precision.
-    "java": _LanguageCallStrategies(
-        free=("_resolve_java_same_package_unique",),
-        member=("_resolve_java_member_type_call", "_resolve_jvm_receiver_same_package"),
-        member_fallback=_TYPED_RECEIVER,
-        member_bare_fallback=False,
-        inherited_typed_receiver=True,
-        inherited_fields=True,
-    ),
+    "java": _LanguageCallStrategies(inherited_fields=True, engine="_java_engine"),
     "kotlin": _LanguageCallStrategies(engine="_kotlin_engine"),
     "csharp": _LanguageCallStrategies(
         inherited_fields=True,
@@ -297,13 +276,13 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     "php": _LanguageCallStrategies(engine="_php_engine"),
     "python": _LanguageCallStrategies(engine="_python_engine"),
     "gdscript": _LanguageCallStrategies(engine="_gdscript_engine"),
-    # Swift and Dart register the fallback: neither has a package tier of its
-    # own, so a typed receiver is looked for in the caller's file, in what the
-    # file imports, and then in the global pair index. A Dart chained call is
-    # resolved by its inner call's return type or not at all: on pub its bare
-    # name bound `File(p).statSync()` and `.then()` to repo functions. The
-    # flag reaches chains only, since no Dart member call has a bare twin.
-    "swift": _LanguageCallStrategies(member_fallback=_TYPED_RECEIVER),
+    "swift": _LanguageCallStrategies(engine="_swift_engine"),
+    # Dart has no package tier of its own, so a typed receiver is looked for in
+    # the caller's file, in what the file imports, and then in the global pair
+    # index. A chained call is resolved by its inner call's return type or not
+    # at all: on pub its bare name bound `File(p).statSync()` and `.then()` to
+    # repo functions. The flag reaches chains only, since no Dart member call
+    # has a bare twin.
     "dart": _LanguageCallStrategies(
         constructor=("_resolve_dart_named_constructor",),
         member_fallback=_TYPED_RECEIVER,
@@ -314,8 +293,11 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     "javascript": _LanguageCallStrategies(engine="_typescript_engine"),
     # The type engine answers every Rust call: paths, methods and chains.
     "rust": _LanguageCallStrategies(engine="_rust_engine", follows_barrels=False),
-    "cpp": _CPP_STRATEGIES,
-    "c": _CPP_STRATEGIES,
+    # The type engine answers every C++ call, those of a C repo's headers too.
+    "cpp": _LanguageCallStrategies(engine="_cpp_engine", follows_barrels=False),
+    "c": _LanguageCallStrategies(
+        free=("_resolve_cpp_included_call", "_resolve_cpp_same_target")
+    ),
     # Pascal types a field, parameter or local (``FToast: TToast``); a typed
     # receiver whose class lacks the method answers with the ancestor that
     # declares it, and a field may be declared by an ancestor too.
@@ -375,6 +357,9 @@ class LanguageStrategiesMixin:
 
     def _init_workspace_indexes(self, repo_path: str | None, jvm_index: Any = None) -> None:
         self._engines: dict[str, CallEngine] = {}  # by builder name, made on first use
+        #: The engine to let go once a file is done, see :meth:`hold_engines_for`.
+        self._engine_ends: dict[str, str] = {}
+        self._engine_reads: dict[str, tuple[tuple[Any, ...], ...]] = {}
 
         # Rust cross-crate resolution
         self._repo_path = repo_path
@@ -386,9 +371,6 @@ class LanguageStrategiesMixin:
         # built" from "built but unavailable" (no repo_path / no go files).
         self._go_index: Any = None
         self._go_index_built = False
-
-        # Whether any symbol is a Kotlin Multiplatform ``expect``; None until asked.
-        self._has_expect: bool | None = None
 
         # Kotlin Multiplatform source-set dependencies; None until asked.
         self._source_set_graph: SourceSetGraph | None = None
@@ -411,6 +393,9 @@ class LanguageStrategiesMixin:
         # Rails / Zeitwerk autoload index (lazy RailsIndex; None outside Rails)
         self._rails_index: Any = None
         self._rails_index_built = False
+
+        # Names Ruby files declare as constants, built on first use.
+        self._ruby_constants: frozenset[str] | None = None
 
         # C/C++ same-target resolution (lazy CppWorkspaceIndex)
         self._cpp_index: Any = None
@@ -493,12 +478,33 @@ class LanguageStrategiesMixin:
             self._engines[name] = getattr(self, name)()
         return self._engines[name]
 
+    def hold_engines_for(self, paths: Iterable[str], later: Iterable[str]) -> None:
+        """Keep each engine until the last file of its language in *paths*, the files
+        resolved from here on in order, is done, and to the end where one of *later*
+        needs it. An engine holds every declaration of its language, so two languages of
+        a repo need not be in memory together."""
+        kept = {self._strategies_for(path).engine for path in later}
+        last = {self._strategies_for(path).engine: path for path in paths}
+        self._engine_ends = {path: name for name, path in last.items() if name and name not in kept}
+
+    def file_done(self, file_path: str) -> None:
+        """Take note of what the answers of *file_path* rest on, and let its engine go if
+        no other file needs it."""
+        if self._parsed_files[file_path].file_info.language in READS_KEPT:
+            engine = self._engine_for(file_path)
+            if engine is not None:
+                self._engine_reads[file_path] = engine.take_reads(file_path)
+        ended = self._engine_ends.pop(file_path, None)
+        if ended is not None and (engine := self._engines.pop(ended, None)) is not None:
+            engine.close()
+
     def engine_reads(self, file_path: str) -> tuple[tuple[Any, ...], ...] | None:
         """What a file resolved here rests on, None where no update reads that."""
         if self._parsed_files[file_path].file_info.language not in READS_KEPT:
             return None
-        engine = self._engine_for(file_path)
-        return engine.rests_on(file_path) if engine is not None else None
+        if self._strategies_for(file_path).engine is None:
+            return None
+        return self._engine_reads.get(file_path, ())
 
     def _get_perl_index(self) -> PerlPackageIndex:
         """Lazily read every Perl file's packages and parents, as the analysed revision has them."""
@@ -580,7 +586,7 @@ class LanguageStrategiesMixin:
         if own is not None:
             # The caller's package owns the name, so no import can: a call to
             # the caller itself is recursion, or nothing.
-            if self._refuses_recursion(own, caller_id, call):
+            if self._refuses_recursion(own, caller_id):
                 return None
             origin = "enclosing_class" if package else "same_file"
             return ResolvedCall(caller_id, own, 0.95, call.line, origin)
@@ -711,7 +717,7 @@ class LanguageStrategiesMixin:
                 return None
             if sym_id is None:
                 continue
-            if self._refuses_recursion(sym_id, caller_id, call):
+            if self._refuses_recursion(sym_id, caller_id):
                 return None
             own = depth == 0 and not dispatch.is_super
             origin = dispatch.origin if own else dispatch.inherited_origin
@@ -740,6 +746,11 @@ class LanguageStrategiesMixin:
 
         self._cpp_index = build_cpp_workspace_index(_Ctx(self._repo_path, self._parsed_files))
         return self._cpp_index
+
+    def _cpp_precompiled(self, file_path: str) -> tuple[str, ...]:
+        """The repo's headers that the build puts in front of the C++ source *file_path*."""
+        index = self._get_cpp_index()
+        return index.precompiled_headers.get(file_path, ()) if index is not None else ()
 
     def _resolve_tcl_command(
         self,
@@ -795,7 +806,7 @@ class LanguageStrategiesMixin:
             # Tcl only looks further when the command is absent here; two
             # candidates it cannot tell apart leave the call unresolved.
             hit = _tcl_pick(found, file_path, sourced, _tcl_origins(namespace))
-            if hit is None or self._refuses_recursion(hit[0], caller_id, call):
+            if hit is None or self._refuses_recursion(hit[0], caller_id):
                 return None
             sym_id, origin = hit
             own = namespace is not None and namespace == current and call.scope_name is None
@@ -836,198 +847,17 @@ class LanguageStrategiesMixin:
             self._tcl_procs = dict(procs)
         return self._tcl_procs
 
-    def _resolve_cpp_scoped_call(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-    ) -> ResolvedCall | None:
-        """Resolve ``Qualifier::name()`` against the class the qualifier names.
-
-        The qualifier is written at the call site, so this infers nothing: the
-        repository either declares ``Qualifier::name`` or it does not.
-
-        It declines rather than refusing when the pair is unknown, because a
-        qualifier may equally name a NAMESPACE and C++ namespaces are recorded
-        on no symbol -- so absence here is not evidence of anything.
-        """
-        scope = call.scope_name
-        if not scope:
-            return None
-        candidates = self._global_methods.get((scope, call.target_name))
-        if not candidates:
-            return None
-        # A class name is not repository-unique. Prefer a declaration this file
-        # actually includes; failing that accept a repo-wide unique one, and
-        # otherwise leave it, because the qualifier has not settled which.
-        imported = self._import_targets.get(file_path, ())
-        preferred = [
-            sym_id for f, sym_id in candidates if f == file_path or f in imported
-        ]
-        # A header's declaration and the .cc's definition are ONE symbol, and a
-        # translation unit routinely sees both, so count them after the pairing
-        # redirect or every paired method reads as ambiguous.
-        if len(self._collapse_declarations(preferred)) == 1:
-            sym_id = preferred[0]
-        elif len(self._collapse_declarations([c[1] for c in candidates])) == 1:
-            sym_id = candidates[0][1]
-        else:
-            return None
-        # The qualifier names the caller's own class: recursion, when nothing else answers to the id.
-        if self._refuses_recursion(sym_id, caller_id, call):
-            return None
-        return ResolvedCall(caller_id, sym_id, 0.93, call.line, "scoped_name")
-
     def _cpp_names_no_repo_member(self, file_path: str, call: CallSite, callee_id: str) -> bool:
-        """Can a receiver-less C/C++ call not mean *callee_id*, whatever its name?
+        """Is *callee_id* a C++ member function, which a bare call in C cannot reach?
 
-        ``std::find(..)`` is the standard library's, never a repo symbol that
-        shares the name. A bare ``count(..)`` in a function outside every class
-        cannot reach a member function either: with no ``this`` and no
-        qualifier, only a free function or a ``using namespace`` import answers.
-        Nor can one in a member function of a class that neither is, derives
-        from nor nests in the callee's class. A constructor is still reached
-        (``Slice(s)``). A caller named in capitals is a macro body (``TEST_F``),
-        which may sit inside a class, and a caller that is not a function may
-        be a class whose member bodies the parse folded in, so both are left alone.
-
-        A qualifier no repository type answers to names a namespace or a
-        library class, never the callee's class: ``detail::compare(..)`` is no
-        member ``compare``, nor a ``friend`` defined in a class body, which
-        only argument lookup finds.
+        A C "member" caller is a macro the parse misread, and is left alone.
         """
-        if self._language_of(file_path) not in ("c", "cpp"):
+        if self._language_of(file_path) != "c" or call.receiver_call is not None:
             return False
-        scope = call.scope_name or ""
-        if _is_std_scope(scope):
-            return True
-        if call.receiver_call is not None:
-            return False
-        callee = self._symbols_by_id.get(callee_id)
         caller = self._symbols_by_id.get(call.caller_symbol_id or "")
-        if scope:
-            return self._cpp_qualifier_misses_member(scope, callee)
-        if not self._is_cpp_member_function(callee):
-            return False
-        assert callee is not None
-        if _is_free_function(caller):
-            return True
-        # C has no member functions: a C "member" caller is a macro the parse misread.
-        if self._language_of(file_path) != "cpp" or not _is_member_function(caller):
-            return False
-        return not self._cpp_class_reaches(
-            file_path, caller, bare_type_name(callee.parent_name or "")
+        return _is_free_function(caller) and self._is_cpp_member_function(
+            self._symbols_by_id.get(callee_id)
         )
-
-    def _cpp_chain_is_guess(self, file_path: str, call: CallSite, callee_id: str) -> bool:
-        """Is *callee_id* only a name match for a C++ call on a returned value (``a().m()``)?
-
-        Such a call reaches the bare-name tiers when the inner call's return
-        type is unknown. ``m`` is then a member of that unknown type: never a
-        free function, and not *callee_id*'s class when another repository
-        class declares a member ``m`` too. Picking one of those is a guess, so
-        the call is left edgeless. Ceiling: a name one repository class
-        declares still binds, even when the value is a library type's.
-        """
-        if call.receiver_call is None or self._language_of(file_path) != "cpp":
-            return False
-        callee = self._symbols_by_id.get(callee_id)
-        if callee is None or callee.kind != "method" or not callee.parent_name:
-            return True
-        return len(self._cpp_member_owners_of(call.target_name)) > 1
-
-    def _cpp_member_owners_of(self, name: str) -> frozenset[str]:
-        """The repository C++ classes that may declare a member function *name*, as type ids.
-
-        The method index keys a member on its class's bare name, so every class
-        of that name counts: ``a::Rule`` and ``b::Rule`` are two owners.
-        """
-        if self._cpp_member_owners is None:
-            owners: dict[str, set[str]] = {}
-            for (parent, method), entries in self._global_methods.items():
-                if any(self._is_cpp_class_method(sym_id) for _, sym_id in entries):
-                    owners.setdefault(method, set()).update(
-                        identity[0]
-                        for _, identity, _ in self._declared_types_named(bare_type_name(parent))
-                    )
-            self._cpp_member_owners = {k: frozenset(v) for k, v in owners.items()}
-        return self._cpp_member_owners.get(name, frozenset())
-
-    def _cpp_typed_chain(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-        type_name: str,
-        found: tuple[str, str] | None,
-        inner_callee: str | None,
-    ) -> tuple[bool, ResolvedCall | None]:
-        """A C++ chain on a value of known type *type_name*, as ``(handled, edge)``.
-
-        It binds the method the class of that name declares or, lacking one,
-        the one method its ancestors declare. A method found only
-        repository-wide binds when the includes reach that class (see
-        ``_cpp_chain_type``). It is refused where that class, whose whole
-        lineage the repository holds, neither declares nor inherits the method.
-        Anything else is left to the bare-name tiers.
-        """
-        chain_type = self._cpp_chain_type(type_name, file_path, inner_callee)
-        if chain_type is None:
-            return False, None
-        type_id, reached, unique = chain_type
-        # *found* was looked up by bare name: with a same-named rival it may be the rival's.
-        found = found if unique else None
-        if found is not None and found[1] != "global":
-            return True, self._return_typed_call(caller_id, found[0], found[1], call.line)
-        # A repository-wide *found* may be another class's (a caller-side alias): ask the class.
-        member = self._cpp_chain_member(type_id, call, caller_id)
-        if reached and member is not None:
-            return True, self._return_typed_call(caller_id, member, "import", call.line)
-        is_class = self._symbols_by_id[type_id].kind in ("class", "struct")
-        return member is None and is_class and self._lineage_is_in_repo(type_id), None
-
-    def _cpp_chain_member(self, type_id: str, call: CallSite, caller_id: str) -> str | None:
-        """*type_id*'s own method of *call*'s name, else the one its ancestors declare."""
-        own = self._declares(type_id, call.target_name)
-        if own is not None or self._symbols_by_id[type_id].kind not in ("class", "struct"):
-            return own
-        # A base's declaration hides the one further up a single-inheritance chain.
-        return self._ancestor_method(type_id, call.target_name, caller_id, class_chain_first=True)
-
-    def _is_cpp_class_method(self, sym_id: str) -> bool:
-        """A C++ member function, not a constructor, of a class the repository declares."""
-        symbol = self._symbols_by_id.get(sym_id)
-        if symbol is None or symbol.language != "cpp" or symbol.kind != "method":
-            return False
-        parent = bare_type_name(symbol.parent_name or "")
-        return symbol.name != parent and bool(self._declared_types_named(parent))
-
-    def _cpp_class_reaches(self, file_path: str, caller: Symbol | None, owner: str) -> bool:
-        """May a bare call in member *caller* name a member of class *owner*?
-
-        Yes when the caller's class is *owner*, derives from it or nests in it,
-        and whenever that class or a base on its way up is unsettled.
-        """
-        assert caller is not None
-        _, class_id = self._field_owner(file_path, caller.id, "cpp")
-        if getattr(self._symbols_by_id.get(class_id), "kind", None) not in _TYPE_KINDS:
-            return True
-        ancestors = self._ancestors_of(class_id)
-        names = set(self._cpp_scope_names(class_id))
-        names.update(self._symbols_by_id[a].name for a in ancestors)
-        for type_id in (class_id, *ancestors):
-            bases = self._declared_bases(type_id)
-            if bases is None:
-                return True
-            names.update(bare_type_name(base.removeprefix(_EXTERNAL_PREFIX)) for base in bases)
-        return owner in names
-
-    def _cpp_scope_names(self, class_id: str) -> Iterator[str]:
-        """The bare names of *class_id* and every class it nests in."""
-        scope = class_id
-        while "::" in scope:
-            yield bare_type_name(scope)
-            scope = outer_scope(scope)
 
     def _cpp_free_rival(
         self, file_path: str, call: CallSite, caller_id: str
@@ -1035,15 +865,8 @@ class LanguageStrategiesMixin:
         """The one free function of the call's name the caller's file or its includes declare.
 
         Asked when the flat tiers answered a call with a member it cannot
-        reach, since that member may have hidden a free one there. A qualified
-        call takes one only from a namespace its qualifier names.
-        Ceiling: an unqualified call does not check namespaces, so a free
-        function in a namespace the caller never opens still answers, as in
-        the flat tiers.
+        reach, since that member may have hidden a free one there.
         """
-        scope = call.scope_name
-        if _is_std_scope(scope or ""):
-            return None
         reachable = self._cpp_reachable_named(file_path, call)
         if len(reachable) != 1 or caller_id in reachable:
             return None
@@ -1062,8 +885,8 @@ class LanguageStrategiesMixin:
         An object macro or a function pointer answers a call as a function does,
         so each counts as a rival of a function of that name.
         """
-        name, scope = call.target_name, call.scope_name
-        key = (file_path, name, scope)
+        name = call.target_name
+        key = (file_path, name)
         known = self._cpp_reachable.get(key)
         if known is not None:
             return known
@@ -1072,7 +895,7 @@ class LanguageStrategiesMixin:
         found: dict[str, str] = {}
         for path in sorted(paths & reach):
             sym_id = self._file_top_level.get(path, {}).get(name)
-            if not sym_id or (scope and not self._cpp_in_namespace(sym_id, bare_type_name(scope))):
+            if not sym_id:
                 continue
             (settled,) = self._collapse_declarations([sym_id])
             # Read off the definition: ``struct buf`` and a prototype ``buf()`` beside it share an id.
@@ -1096,8 +919,6 @@ class LanguageStrategiesMixin:
             return None
         hit = self._cpp_free_rival(file_path, call, caller_id)
         if hit is None or not self._cpp_includes_declaration(file_path, call.target_name):
-            return None
-        if self._names_own_member(file_path, call, caller_id):
             return None
         defines = self._c_macro_definitions().get(call.target_name, ())
         if len(defines) > 1:
@@ -1131,11 +952,8 @@ class LanguageStrategiesMixin:
     def _cpp_includes_declaration(self, file_path: str, name: str) -> bool:
         """Does a written ``#include`` lead *file_path* to a declaration of *name*?
 
-        A type it uses widens the include closure too, and is no include. A
-        header may take names from the units that include it, so its closure stands.
+        A type it uses widens the include closure too, and is no include.
         """
-        if is_cpp_header(file_path, self._language_of(file_path)):
-            return True
         key = (file_path, name)
         known = self._cpp_declared_in_includes.get(key)
         if known is None:
@@ -1149,11 +967,11 @@ class LanguageStrategiesMixin:
         return known
 
     def _names_c_library(self, file_path: str, call: CallSite) -> bool:
-        """Is C or C++ *call* written with a name the language's own library has (``free(p)``)?"""
+        """Is C *call* written with a name the language's own library has (``free(p)``)?"""
         if not _is_unqualified(call):
             return False
         language = self._language_of(file_path)
-        return language in ("c", "cpp") and call.target_name in get_builtin_calls(language)
+        return language == "c" and call.target_name in get_builtin_calls(language)
 
     def _c_library_name_call(
         self, file_path: str, call: CallSite
@@ -1169,35 +987,13 @@ class LanguageStrategiesMixin:
             file_path, call, caller_id
         ):
             return None, None
-        if self._names_own_member(file_path, call, caller_id):
-            member, why = self._tiered_call(file_path, call)
-            own = member is not None and self._symbols_by_id[member.callee_id].parent_name
-            return (member, why) if own else (None, None)
         hit = self._resolve_cpp_included_call(file_path, call, caller_id)
         if hit is None or not self._cpp_sees_namespace_of(hit.callee_id, (file_path, call.line)):
             return None, None
         if self._c_conditional_macro(hit.callee_id):
             return None, Undecided("unresolved", (hit.callee_id,))
-        return self._settle_callee(hit, call), None
-
-    def _names_own_member(self, file_path: str, call: CallSite, caller_id: str) -> bool:
-        """Does the C++ caller's class, or a base of it, declare the bare name *call* writes?
-
-        Such a member hides every function the includes bring, body or not,
-        unless the call writes ``::name(..)``.
-        """
-        caller = self._symbols_by_id.get(caller_id)  # none for a file's top-level code
-        if caller is None or not caller.parent_name or self._language_of(file_path) != "cpp":
-            return False
-        _, class_id = self._field_owner(file_path, caller_id, "cpp")
-        if class_id is None:
-            return False
-        around = (class_id, *self._ancestors_of(class_id))
-        if all(self._declares(c, call.target_name) is None for c in around):
-            return False
-        lines = self._text_of(file_path).splitlines()[call.line - 1 : call.line]
-        qualified = re.compile(rf"(?<![\w>])::\s*{re.escape(call.target_name)}\s*\(")
-        return not any(qualified.search(line) for line in lines)
+        settled = self._settle_callee(hit, call)
+        return self._at_linked_body(file_path, settled) if settled else (None, None)
 
     def _c_conditional_macro(self, sym_id: str) -> bool:
         """Is *sym_id* a macro whose ``#define`` stands in an ``#if`` arm?"""
@@ -1229,6 +1025,36 @@ class LanguageStrategiesMixin:
             return ()
         return tuple(sorted(self._cpp_reachable_named(file_path, call)))
 
+    def _at_linked_body(
+        self, file_path: str, settled: ResolvedCall
+    ) -> tuple[ResolvedCall | None, Undecided | None]:
+        """*settled* at the one body a C or C++ prototype is linked with, open where it
+        may be linked with several."""
+        bodies = self._competing_definitions(file_path, settled.callee_id)
+        if len(bodies) > 1:
+            return None, Undecided("unresolved", bodies)
+        return replace(settled, callee_id=bodies[0]) if bodies else settled, None
+
+    def _engine_callee(self, file_path: str, hit: ResolvedCall) -> ResolvedCall | None:
+        """An engine's *hit* at the body that runs, None where only a build says which."""
+        if self._language_of(file_path) != "cpp":
+            return self._function_body(hit)
+        linked, _ = self._at_linked_body(file_path, hit)
+        # Two programs have a body each: the declaration is what both would call.
+        found = self._redirect_to_definition(linked) if linked is not None else hit
+        if found is None or self._c_left_to_an_include(file_path, found.callee_id):
+            return None
+        # ``#ifdef _WIN32 / #define snprintf sprintf_s``: elsewhere it is the library's.
+        library = self._symbols_by_id[found.callee_id].name in get_builtin_calls("c")
+        return None if library and self._c_conditional_macro(found.callee_id) else found
+
+    def _left_to_a_build(self, file_path: str, hits: tuple[ResolvedCall, ...]) -> Undecided | None:
+        """The bodies behind the one C++ declaration in *hits*, where only a build says which."""
+        if len(hits) != 1 or self._language_of(file_path) != "cpp":
+            return None
+        bodies = self._competing_definitions(file_path, hits[0].callee_id)
+        return Undecided("unresolved", bodies) if len(bodies) > 1 else None
+
     def _competing_definitions(self, file_path: str, callee_id: str) -> tuple[str, ...]:
         """The bodies C or C++ prototype *callee_id* may be linked with, when it has several.
 
@@ -1237,17 +1063,17 @@ class LanguageStrategiesMixin:
         A test's stand-in is linked with that test alone, so other code never
         means it, which may leave one body.
         """
-        tested = self._is_test_code(file_path)
-        known = self._c_prototype_bodies.get((callee_id, tested))
+        build = self._cpp_build(file_path)
+        known = self._c_prototype_bodies.get((callee_id, build))
         if known is not None:
             return known
         bodies = self._linked_bodies(callee_id)
         if len(bodies) < 2:
             bodies = set()
-        elif not tested:
-            shipped = {b for b in bodies if not self._is_test_code(self._symbol_paths_by_id[b])}
+        else:
+            shipped = {b for b in bodies if not self._built_apart(file_path, self._symbol_paths_by_id[b])}
             bodies = shipped or bodies
-        found = self._c_prototype_bodies[callee_id, tested] = tuple(sorted(bodies))
+        found = self._c_prototype_bodies[callee_id, build] = tuple(sorted(bodies))
         return found
 
     def _linked_bodies(self, callee_id: str) -> set[str]:
@@ -1268,84 +1094,8 @@ class LanguageStrategiesMixin:
             and body.parent_name is None
             and not body.is_declaration
             and body.language in C_LINKAGE_LANGUAGES
+            and may_define(declared, body)
         }
-
-    def _cpp_namespace_function(
-        self, file_path: str, call: CallSite, caller_id: str, hit: ResolvedCall | None
-    ) -> ResolvedCall | None:
-        """The function namespace-qualified *call* means: *hit* unless that namespace holds another.
-
-        ``detail::compare(..)`` inside a member ``compare`` reads to the flat
-        tiers as recursion, and inside a free ``vformat_to`` as that function.
-        A hit the namespace's blocks do not hold stays when they hold no single
-        rival, since a block a macro opens is no symbol.
-        """
-        if hit is not None and self._cpp_in_namespace(
-            hit.callee_id, bare_type_name(call.scope_name or "")
-        ):
-            return hit
-        return self._cpp_free_rival(file_path, call, caller_id) or hit
-
-    def _cpp_names_repo_namespace(self, file_path: str, call: CallSite) -> bool:
-        """Does C++ *call*'s qualifier name a repository namespace and no type?"""
-        scope = call.scope_name
-        if not scope or self._language_of(file_path) != "cpp" or self._cpp_names_type(scope):
-            return False
-        return bool(self._cpp_namespaces_named(bare_type_name(scope)))
-
-    def _cpp_qualifier_misses_member(self, scope: str, callee: Symbol | None) -> bool:
-        """Is *callee* a member or in-class friend a qualifier naming no type cannot reach?"""
-        return (
-            _is_member_function(callee)
-            and bool(self._declared_types_named(bare_type_name(callee.parent_name or "")))
-            and not self._cpp_names_type(scope)
-        )
-
-    def _cpp_names_type(self, scope: str) -> bool:
-        """Does qualifier *scope* name a repository class, struct, enum or type alias?"""
-        name = bare_type_name(scope)
-        return bool(self._declared_types_named(name)) or any(
-            self._symbols_by_id[sym_id].kind == "type_alias"
-            for sym_id in self._global_symbols.get(name, ())
-        )
-
-    def _cpp_namespaces_named(self, name: str) -> dict[str, tuple[tuple[int, int], ...]]:
-        """``{file: ((start, end), ..)}`` of the C++ namespace blocks the repository opens as *name*.
-
-        Read from the parsed symbols: the blocks one file reopens share an id.
-        Ceiling: a block is matched by its own name, so ``a::detail`` and
-        ``b::detail`` are one namespace here.
-        """
-        blocks = self._cpp_namespace_blocks.get(name)
-        if blocks is None:
-            paths = {
-                self._symbol_paths_by_id[sym_id] for sym_id in self._global_symbols.get(name, ())
-            }
-            blocks = {}
-            for path in paths:
-                spans = tuple(
-                    (symbol.start_line, symbol.end_line)
-                    for symbol in getattr(self._parsed_files.get(path), "symbols", ())
-                    if symbol.name == name and symbol.kind == "module" and symbol.language == "cpp"
-                )
-                if spans:
-                    blocks[path] = spans
-            self._cpp_namespace_blocks[name] = blocks
-        return blocks
-
-    def _cpp_in_namespace(self, sym_id: str, namespace: str) -> bool:
-        """Is function *sym_id* declared in namespace *namespace*, in a block or as ``namespace::f``?
-
-        Ceiling: a block a macro opens (``BEGIN_NAMESPACE``) is no symbol.
-        """
-        symbol = self._symbols_by_id.get(sym_id)
-        if symbol is None:
-            return False
-        if symbol.parent_name and bare_type_name(symbol.parent_name) == namespace:
-            return True
-        path = self._symbol_paths_by_id.get(sym_id, "")
-        spans = self._cpp_namespaces_named(namespace).get(path, ())
-        return any(start <= symbol.start_line <= end for start, end in spans)
 
     def _is_cpp_member_function(self, symbol: Symbol | None) -> bool:
         """Is *symbol* a member function a bare call from outside its class cannot reach?
@@ -1449,14 +1199,6 @@ class LanguageStrategiesMixin:
             )
         return seen
 
-    def _same_package_siblings(self, index: Any, file_path: str) -> list[str]:
-        """*file_path*'s JVM package siblings within its own build."""
-        return [
-            sibling
-            for sibling in index.same_package_files(file_path)
-            if self._in_reach_of_build(file_path, sibling)
-        ]
-
     def _get_jvm_index(self) -> Any:
         """Lazily build the JvmWorkspaceIndex (or None if unavailable)."""
         if self._jvm_index_built:
@@ -1478,58 +1220,6 @@ class LanguageStrategiesMixin:
         self._jvm_index = build_jvm_workspace_index(_Ctx(self._repo_path, self._parsed_files))
         return self._jvm_index
 
-    def _resolve_java_same_package_unique(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-    ) -> ResolvedCall | None:
-        """A bare call to a symbol one same-package sibling declares, with no import.
-
-        Refused where two declare it, since a Java bare name is no package
-        lookup: it is a static import, an inherited member, or a member call
-        whose receiver the grammar dropped. Refusing is not deleting: the chain
-        continues into the import tiers.
-        """
-        index = self._get_jvm_index()
-        if index is None:
-            return None
-        found = (
-            (sibling, sym_id)
-            for sibling in self._same_package_siblings(index, file_path)
-            if (sym_id := self._package_symbol(sibling, call.target_name, caller_id)) is not None
-        )
-        # Two siblings declare it and nothing here can tell them apart.
-        first, second = next(found, None), next(found, None)
-        sym_id = first[1] if first is not None and second is None else None
-        if sym_id is None:
-            return None
-        return ResolvedCall(caller_id, sym_id, 0.90, call.line, "same_package")
-
-    def _most_visible(self, file_path: str, found: Iterator[tuple[str, str]]) -> str | None:
-        """The first of *found*'s ``(file, symbol id)`` declarations *file_path* sees most directly.
-
-        A Kotlin Multiplatform name has one declaration per source set; see
-        ``declaration_rank``. *found* is read lazily: the first declaration
-        answers when no rank can tell them apart, and one in the caller's own
-        source set ends the search. A declaration in a source set the caller
-        cannot see is skipped.
-        """
-        if source_set_dir(file_path) is None and not self._repo_declares_expect():
-            return next(found, (None, None))[1]
-        graph = self._get_source_set_graph()
-        best: str | None = None
-        best_rank: int | None = None
-        for path, sym_id in found:
-            rank = declaration_rank(file_path, path, self._is_expect(sym_id), graph)
-            if rank is None:
-                continue
-            if rank == 0:
-                return sym_id
-            if best_rank is None or rank < best_rank:
-                best, best_rank = sym_id, rank
-        return best
-
     def _get_source_set_graph(self) -> SourceSetGraph:
         """The repository's Kotlin Multiplatform source-set dependencies. Built once."""
         if self._source_set_graph is None:
@@ -1539,95 +1229,6 @@ class LanguageStrategiesMixin:
                 self._parsed_files, Path(self._repo_path) if self._repo_path else None
             )
         return self._source_set_graph
-
-    def _is_expect(self, sym_id: str) -> bool:
-        """Is *sym_id* an ``expect`` declaration, or a member of an ``expect`` type?"""
-        symbol = self._symbols_by_id[sym_id]
-        if _EXPECT in symbol.modifiers:
-            return True
-        if symbol.parent_name is None:
-            return False
-        owner = self._symbols_by_id.get(self._caller_class_id(sym_id))
-        return owner is not None and _EXPECT in owner.modifiers
-
-    def _repo_declares_expect(self) -> bool:
-        """Does any repository symbol carry ``expect``? Asked once."""
-        if self._has_expect is None:
-            self._has_expect = any(_EXPECT in s.modifiers for s in self._symbols_by_id.values())
-        return self._has_expect
-
-    def _package_symbol(self, sibling: str, name: str, caller_id: str) -> str | None:
-        """What *name* means in *sibling* to a bare call from another package file.
-
-        The package shares top-level names, not members: a data class's
-        synthesized ``copy`` or a ViewModel's ``onClick`` is reached through a
-        receiver, an ancestor or a scope function, never by the package alone.
-        A nested type and a constructor (named for its class) are not members.
-        A member indexed last under the name hides no top-level symbol of it.
-        """
-        sym_id = self._file_symbols.get(sibling, {}).get(name)
-        if sym_id is None:
-            return None
-        symbol = self._symbols_by_id[sym_id]
-        parent = symbol.parent_name
-        if parent is not None and symbol.name != parent and symbol.kind not in _TYPE_KINDS:
-            sym_id = self._file_top_level.get(sibling, {}).get(name)
-        return None if sym_id == caller_id or sym_id in self._non_callable_ids else sym_id
-
-    def _resolve_jvm_receiver_same_package(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-    ) -> ResolvedCall | None:
-        """Resolve ``Receiver.method()`` where the receiver is a package sibling.
-
-        JVM files in the same package see each other's types with no import,
-        so the receiver may name a class declared in any sibling file.
-        """
-        key = (call.receiver_name or "", call.target_name)
-        if key not in self._global_methods:
-            return None
-        index = self._get_jvm_index()
-        if index is None:
-            return None
-        found = (
-            (sibling, sym_id)
-            for sibling in self._same_package_siblings(index, file_path)
-            if (sym_id := self._file_methods.get(sibling, {}).get(key)) is not None
-        )
-        sym_id = self._most_visible(file_path, found)
-        if sym_id is None:
-            return None
-        return ResolvedCall(caller_id, sym_id, 0.90, call.line, "receiver_same_package")
-
-    def _resolve_java_member_type_call(
-        self,
-        file_path: str,
-        call: CallSite,
-        caller_id: str,
-    ) -> ResolvedCall | None:
-        """``Outer.Inner.method()``: the method of the type the whole path names.
-
-        The path is read as Java reads it from the caller, so the ``Inner`` of
-        another imported type that also nests one is never taken, and a type
-        that lacks the method answers nothing. A path naming no repository
-        type (an enum constant, an external type) is resolved as its
-        receiver-less copy was before the grammar captured the path.
-        """
-        receiver = call.receiver_name or ""
-        if "." not in receiver or not receiver[:1].isupper():
-            return None
-        type_id = self._java_written_type(file_path, caller_id, receiver)
-        if type_id is None:
-            return self._free_call_tiers(file_path, replace(call, receiver_name=None), caller_id)
-        found = self._java_member_target(file_path, call, caller_id, type_id)
-        if found is None:
-            return None
-        sym_id, scope = found
-        # ``receiver_same_file`` / ``_same_package`` / ``_import``: the type is written here.
-        confidence = {"same_file": 0.93, "same_package": 0.90}.get(scope, 0.88)
-        return ResolvedCall(caller_id, sym_id, confidence, call.line, f"receiver_{scope}")
 
     def _resolve_go_package_call(
         self,
@@ -1680,12 +1281,13 @@ class LanguageStrategiesMixin:
         if pkg is None:
             return None
         clause = pkg.file_heads.get(file_path, (None,))[0]
+        table = self._file_top_level if self._go_bare_call(file_path, call) else self._file_symbols
         for sibling in pkg.files:
             if sibling == file_path:
                 continue
             if clause and pkg.file_heads.get(sibling, (clause,))[0] != clause:
                 continue
-            syms = self._file_symbols.get(sibling, {})
+            syms = table.get(sibling, {})
             sym_id = syms.get(call.target_name)
             if sym_id is not None and sym_id != caller_id:
                 return ResolvedCall(caller_id, sym_id, 0.90, call.line, "same_package")
@@ -1829,6 +1431,20 @@ class LanguageStrategiesMixin:
         pattern = rf"((?:::)?(?:[A-Z]\w*::)*{receiver})\s*\.\s*{re.escape(call.target_name)}\b"
         m = re.search(pattern, text)
         return m.group(1) if m else (call.receiver_name or "")
+
+    def _ruby_constant_is_external(self, file_path: str, call: CallSite) -> bool:
+        """Is ``File.join``'s receiver a constant no Ruby file of the repo declares?"""
+        receiver = call.receiver_name or ""
+        if not receiver[:1].isupper() or self._language_of(file_path) != "ruby":
+            return False
+        if self._ruby_constants is None:
+            ruby = [s for s in self._symbols_by_id.values() if s.language == "ruby"]
+            # An assigned constant is ``constant`` or ``variable`` by its casing.
+            declared = {s.name for s in ruby if s.kind in ("class", "module", "constant", "variable")}
+            # ``class ::File`` is no symbol of its own; only its methods name it.
+            owners = {s.parent_name.rpartition("::")[2] for s in ruby if s.parent_name}
+            self._ruby_constants = frozenset(declared | owners)
+        return receiver not in self._ruby_constants
 
     def _resolve_ruby_conventional_receiver(
         self,

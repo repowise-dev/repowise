@@ -6,8 +6,11 @@ from repowise.core.analysis.dead_code import (
     DeadCodeAnalyzer,
     DeadCodeKind,
 )
-from repowise.core.analysis.dead_code.name_occurrences import UNVERIFIED_INTERNAL_CONFIDENCE
-from repowise.core.analysis.dead_code.risk_factors import RISK_CAP_CONFIDENCE
+from repowise.core.analysis.dead_code.risk_factors import (
+    DOUBT_CONFIDENCE,
+    RISK_CAP_CONFIDENCE,
+    Doubt,
+)
 from tests.unit.dead_code._helpers import _build_graph
 
 
@@ -606,8 +609,8 @@ def test_recursive_only_function_stays_reported():
 def test_unknown_span_is_kept_but_hidden_below_the_review_floor():
     source = "def _helper():\n    pass\n"
     found = _internals_over("pkg/util.py", source, [{"name": "_helper"}])
-    assert found["_helper"].confidence == UNVERIFIED_INTERNAL_CONFIDENCE
-    assert UNVERIFIED_INTERNAL_CONFIDENCE < RISK_CAP_CONFIDENCE
+    assert found["_helper"].confidence == DOUBT_CONFIDENCE[Doubt.OWN_FILE_UNCHECKED]
+    assert DOUBT_CONFIDENCE[Doubt.OWN_FILE_UNCHECKED] < RISK_CAP_CONFIDENCE
     assert "unverified" in found["_helper"].evidence[-1]
 
 

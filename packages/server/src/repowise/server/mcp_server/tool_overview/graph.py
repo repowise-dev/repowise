@@ -230,6 +230,7 @@ def _build_commands(repo_root: Any, package_roots: list[str]) -> dict[str, dict[
         if len(out) - ("." in out) >= _COMMAND_PACKAGES or not package:
             continue
         found = detect_build_commands(base / package)
-        if set(found) - set(root):
+        # "test (python)" is the same task as "test".
+        if {t.removesuffix(" (python)") for t in found} - set(root):
             out[package] = found
     return out

@@ -5,6 +5,7 @@ import { RecentWins, type RecentWinsCopy } from "@repowise-dev/ui/commits/recent
 import { fileEntityPath } from "@repowise-dev/ui/shared/entity";
 import type { HistoryFilterValue } from "@repowise-dev/ui/commits/history-filters";
 import type { PeriodHealthSummaryResponse, WinsResponse } from "@repowise-dev/types/history";
+import { formatScore } from "@repowise-dev/types/health";
 import { effectiveWindow } from "@/lib/commit-filters";
 
 async function ledeCopy(): Promise<PeriodLedeCopy> {
@@ -35,7 +36,7 @@ async function winsCopy(): Promise<RecentWinsCopy> {
     filesLabel: t("filesLabel"),
     filesUnit: t("filesUnit"),
     filesWhy: (path, before, after) =>
-      t("filesWhy", { path, before: before.toFixed(1), after: after.toFixed(1) }),
+      t("filesWhy", { path, before: formatScore(before), after: formatScore(after) }),
     refactorsLabel: t("refactorsLabel"),
     refactorsUnit: t("refactorsUnit"),
     refactorsWhy: (symbol, before, after) =>

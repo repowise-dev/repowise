@@ -21,6 +21,7 @@ from repowise.core.analysis.dead_code.file_reachability import (
     ReachabilityRescues,
     is_file_reachable,
 )
+from repowise.core.analysis.dead_code.passes.unreachable_files import UnreachableFilePass
 from repowise.core.ingestion.resolvers.dotnet.index import build_index
 from repowise.core.ingestion.resolvers.dotnet.msbuild import parse_csproj
 
@@ -254,7 +255,7 @@ def test_analyzer_reports_only_the_unnamed_file(tmp_path: Path) -> None:
         repo_root=tmp_path,
         dotnet_index=build_index(tmp_path),
     )
-    flagged = {f.file_path for f in analyzer._detect_unreachable_files(set())}
+    flagged = {path for path, _ in UnreachableFilePass(analyzer).candidates(set())}
     assert "App/Unused.cs" in flagged
     assert "App/Used.cs" not in flagged
 
