@@ -39,11 +39,11 @@ What counts as published, per ecosystem:
   logic signs or names a release plugin), every production project of the root build that is no app
   publishes, as the release may be set up by a plugin from elsewhere.
   A war, a Spring Boot or an ``application`` module is an app. A Maven module
-  whose poms skip ``maven-deploy-plugin`` does not count, unless they hold what
-  can undo the skip: an ``<execution>``, a ``combine`` attribute, a profile,
-  nexus-staging or central-publishing, but no other upload plugin. A plugin is
-  matched by ``artifactId`` alone. ``maven.deploy.skip`` true in its own pom
-  decides alone. Not seen: what ``.mvn/maven.config`` or a parent pom outside the
+  whose poms skip ``maven-deploy-plugin`` does not count unless the workspace
+  file lists it, or they hold what can undo the skip: an ``<execution>``, a
+  ``combine`` attribute, a profile, nexus-staging or central-publishing, but no
+  other upload plugin. A plugin is matched by ``artifactId`` alone.
+  ``maven.deploy.skip`` true in its own pom is undone by the list only. Not seen: what ``.mvn/maven.config`` or a parent pom outside the
   repository sets or undoes, and a skip named only in a parent that is no module.
 - Python: a ``pyproject.toml`` with a ``[project]`` name and a
   ``[build-system]``, not marked unpackaged or private, and not a Django site.
