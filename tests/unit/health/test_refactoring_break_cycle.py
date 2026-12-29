@@ -454,3 +454,23 @@ def test_a_renamed_kotlin_import_is_read_under_its_new_name():
     [suggestion] = BreakCycleDetector().detect(ctx)
 
     assert len(suggestion.plan["equal_cuts"]) == 1
+
+
+def test_code_after_an_import_on_the_same_line_is_a_use():
+    g = _named_graph({("a/A.java", "b/B.java"): ["B"], ("b/B.java", "a/A.java"): ["A"]})
+    sources = {
+        "a/A.java": ["import b.B;", "class A { B b; }"],
+        "b/B.java": ["package b;", "import a.A; class B { A dependency; }"],
+    }
+    ctx = RefactoringContext(
+        file_path="a/A.java",
+        language="java",
+        nloc=10,
+        graph=g,
+        file_scc=("a/A.java", "b/B.java"),
+        read_lines=sources.get,
+    )
+
+    [suggestion] = BreakCycleDetector().detect(ctx)
+
+    assert len(suggestion.plan["equal_cuts"]) == 1

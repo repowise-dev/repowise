@@ -179,7 +179,11 @@ def _doc_only(
     code = _STRING_OR_COMMENT.sub(lambda m: m.group(1) or " ", "\n".join(lines))
     imports, used = [], []
     for line in code.split("\n"):
-        (imports if line.lstrip().startswith("import ") else used).append(line)
+        # ``import a.A; class B { A a; }``: what follows the semicolon is code.
+        while line.lstrip().startswith("import "):
+            head, _, line = line.partition(";")
+            imports.append(head)
+        used.append(line)
     # Kotlin's ``import a.B as C``: the code reads the alias.
     for name in list(names):
         names += re.findall(rf"\b{re.escape(name)}\s+as\s+(\w+)", "\n".join(imports))
