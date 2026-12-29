@@ -4,16 +4,18 @@
 ``_FUNC_DEF_RE.finditer`` returns — same spans, same captured names, in
 the same order — on every C++ shape we can think of, including the
 catastrophic-backtracking inputs that motivated the windowing and the
-``noexcept`` argument hole that forces the full-text fallback.
+``noexcept`` argument that may hold a delimiter.
 """
 
 from __future__ import annotations
 
+import random
+
 import pytest
 
+from repowise.core.ingestion.dynamic_hints import cpp
 from repowise.core.ingestion.dynamic_hints.cpp import (
     _FUNC_DEF_RE,
-    _NOEXCEPT_HOLE_RE,
     _iter_func_defs,
 )
 
@@ -73,7 +75,7 @@ CORPUS = {
     ),
     "noexcept_hole_semicolon": (
         # ';' BEFORE the first ')' after 'noexcept(' — the only shape where
-        # a match could span a delimiter; must trigger the fallback.
+        # a match can span a delimiter.
         "bool weird(Info info) noexcept(a; b) {\n    return false;\n}\n"
     ),
     "noexcept_hole_brace": (
@@ -107,12 +109,6 @@ def test_windowed_matches_reference(label: str) -> None:
     assert _windowed(text) == _reference(text)
 
 
-def test_noexcept_hole_takes_fallback_path() -> None:
-    text = CORPUS["noexcept_hole_semicolon"]
-    assert _NOEXCEPT_HOLE_RE.search(text) is not None
-    assert _windowed(text) == _reference(text)
-
-
 def test_concatenated_corpus_matches_reference() -> None:
     # One big file mixing every shape; exercises window bookkeeping
     # across many delimiters and the pos advancement after each match.
@@ -135,3 +131,58 @@ def test_pathological_run_is_fast_and_equivalent() -> None:
     elapsed = time.monotonic() - t0
     assert got == _reference(text)
     assert elapsed < 1.0
+
+
+_PIECES = (
+    "f", "X::", "int ", "\n", " ", "(", ")", ") ", "{", "}", ";", "const ", "noexcept",
+    "noexcept(", "override ", "-> T ", "::", "<", ",", "*", "#", "\\\n", "1a", "=", "T{}",
+    "g(int x) {", "\nvoid h()", " noexcept(T{}) {",
+)  # fmt: skip
+
+
+def test_random_texts_match_reference() -> None:
+    rng = random.Random(0)
+    for _ in range(5000):
+        text = "".join(rng.choices(_PIECES, k=rng.randint(3, 22)))
+        assert _windowed(text) == _reference(text), text
+
+
+class _Recorder:
+    """The definition pattern, noting the span of text each use of it may read."""
+
+    def __init__(self) -> None:
+        self.spans: list[tuple[int, int]] = []
+
+    def match(self, text: str, pos: int, end: int):
+        self.spans.append((pos, end))
+        return _FUNC_DEF_RE.match(text, pos, end)
+
+    def search(self, text: str, pos: int, end: int):
+        self.spans.append((pos, end))
+        return _FUNC_DEF_RE.search(text, pos, end)
+
+
+def test_a_header_of_macros_is_not_searched_with_the_pattern(monkeypatch) -> None:
+    # Thousands of ``name(...)`` with no ``;`` or brace between them are one window.
+    macros = "".join(f"#define CALL_{i}(a, b)    IMPL_{i}(a, b)\n" for i in range(3000))
+    recorder = _Recorder()
+    monkeypatch.setattr(cpp, "_FUNC_DEF_RE", recorder)
+
+    assert _windowed(macros + "struct Table {\n") == []
+    assert recorder.spans == []
+
+    text = macros + "#endif\nvoid run(int x) {\n"
+    start = text.index("\nvoid run") + 1
+    assert _windowed(text) == [(start, len(text) - 1, "run")]
+    assert recorder.spans == [(start, len(text) - 1)]
+
+
+def test_a_brace_in_noexcept_does_not_bring_the_search_back(monkeypatch) -> None:
+    macros = "".join(f"CALL_{i}(a, b)\n" for i in range(3000))
+    odd = "void odd() noexcept(T{}) {"
+    recorder = _Recorder()
+    monkeypatch.setattr(cpp, "_FUNC_DEF_RE", recorder)
+
+    text = odd + "}\n" + macros + "static_assert(noexcept(T{}));"
+    assert _windowed(text) == [(0, len(odd), "odd")]
+    assert recorder.spans == [(0, len(odd))]

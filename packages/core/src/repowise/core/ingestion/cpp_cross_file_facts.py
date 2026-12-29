@@ -2,8 +2,7 @@
 
 The call resolver reads a few facts straight from a C/C++ file's source while
 it resolves *other* files: whether a member declaration is pure virtual
-(``= 0``), the type parameters of a class template, the ``using``/``typedef``
-aliases an includer follows, and how a member function's first line is written
+(``= 0``), the ``using``/``typedef`` aliases an includer follows, and how a member function's first line is written
 (``friend``, a ``#define``, ``Owner::name``), how often a macro is defined,
 whether it calls the function it is named after, whether another ``#if`` arm
 leaves it to a library's header, and whether a library name is defined under an
@@ -20,7 +19,7 @@ import re
 from collections import Counter
 from typing import Any
 
-from .call_receiver_typing._shared import _FUNCTION_KINDS, _TYPE_KINDS
+from .call_receiver_typing._shared import _FUNCTION_KINDS
 from .lang_helpers.preproc_twins import (
     defined_under_condition,
     macro_calls_itself,
@@ -50,17 +49,13 @@ def cpp_cross_file_facts(parsed: Any, text: str) -> Facts | None:
     """
     if parsed.file_info.language not in _C_LANGUAGES:
         return None
-    from .call_cpp_class_scope import template_parameters
     from .call_language_strategies import member_head_flags
     from .call_receiver_typing.cpp import _is_pure
 
     lines = text.splitlines()
     facts: set[tuple[str, str]] = set()
     for sym in parsed.symbols:
-        if sym.kind in _TYPE_KINDS:
-            params = sorted(template_parameters(lines, parsed.symbols, sym.id, sym.name))
-            facts.add((sym.name, f"template {sym.id} {params}"))
-        elif sym.parent_name and sym.kind in _FUNCTION_KINDS:
+        if sym.parent_name and sym.kind in _FUNCTION_KINDS:
             if sym.is_declaration:
                 facts.add((sym.name, f"pure {sym.id} {_is_pure(lines, sym)}"))
             facts.add((sym.name, f"head {sym.id} {member_head_flags(lines, sym)}"))

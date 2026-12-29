@@ -77,10 +77,12 @@ cannot show that prompt, so there only commands that run without one are rewritt
 command asks too when it does any of these:
 
 - names a path outside the repo
+- changes folder with a pattern, a flag or a plain name while `CDPATH` is set
+- holds a variable, or a glob or braces that could reach outside the repo or add a flag
 - runs through an environment prefix, a path or a wrapper (`FOO=1 git log`, `npx tsc`)
 - redirects to a file
 - carries a flag that writes or runs a program (`git diff --ext-diff`, `rg --pre`,
-  `find -fprint`)
+  `find -fprint`), or follows links (`grep -R`, `find -L`, `rg -L`, `tree -l`)
 
 These are never rewritten:
 
@@ -90,10 +92,10 @@ These are never rewritten:
 - PowerShell-native constructs (cmdlets, `& "path"`, backtick continuations)
   and PowerShell aliases such as `ls`, `cat` and `find`
 - commands in repos with no `.repowise/` in the folder or above it
-- on Windows, any command containing `|`, `&`, `;`, `<`, `>` or a backtick
+- in PowerShell, any command containing `|`, `&`, `;`, `<`, `>` or a backtick
 - any shape the hook does not recognize
 
-On macOS and Linux a chain (`&&`, `||`, `;`) or pipeline is rewritten as one
+In Bash, Git Bash on Windows included, a chain (`&&`, `||`, `;`) or pipeline is rewritten as one
 quoted command when every part is recognized, inert (`cd`, `echo`), a read-only
 `cat`/`sed`/`wc`/`sort`, or a stdin filter after a pipe. A chain runs without a
 prompt only when every part does, so `git status && pytest` asks unless you
@@ -126,7 +128,7 @@ install that wrote it when it is not.
   compaction in the summary.
 - `env.ENABLE_TOOL_SEARCH=true` is set in `~/.claude/settings.json` so MCP tool
   schemas load on demand. A value you already set, including `false`, is left
-  alone.
+  alone. `repowise uninstall` removes it if `init` added it.
 - `repowise init --no-editor-setup` (or `REPOWISE_SKIP_EDITOR_SETUP=1`) writes
   none of the Claude Code entries above and skips MCP registration.
 

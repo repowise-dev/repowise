@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import select
 
 from repowise.core.persistence.crud import accepted_predicate
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.models import DecisionEdge, DecisionRecord
 from repowise.server.mcp_server._helpers import decision_is_excluded
 
@@ -30,7 +31,9 @@ async def _build_recent_reversals(session: Any, repository: Any) -> list[dict[st
         {e.src_decision_id for e in supersede_edges} | {e.dst_decision_id for e in supersede_edges}
     )
     edge_recs_res = await session.execute(
-        select(DecisionRecord).where(DecisionRecord.id.in_(all_edge_ids))
+        select(DecisionRecord).where(
+            DecisionRecord.id.in_(all_edge_ids), await servable_rows(session)
+        )
     )
     edge_recs = {r.id: r for r in edge_recs_res.scalars().all()}
     recent_reversals: list[dict[str, Any]] = []
@@ -74,6 +77,7 @@ async def _build_key_decisions(
                 DecisionRecord.repository_id == repository.id,
                 DecisionRecord.status == "active",
                 accepted_predicate(),
+                await servable_rows(session),
             )
             .order_by(DecisionRecord.confidence.desc())
             .limit(25)

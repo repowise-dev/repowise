@@ -86,6 +86,33 @@ def test_a_lambda_brings_the_receiver_its_function_declares(body: str, expected:
     assert _one(_HTML + f"fun f() {{ {body} }}") == {"1": expected}
 
 
+_BUILT_BY_A_LAMBDA = """
+class Client(setup: () -> Unit) {
+    fun get() {}
+    fun build(): Built = Built()
+}
+class Built {
+    fun get() {}
+}
+class Foo {
+    fun get() {}
+}
+fun <T> remember(make: () -> T): T = make()
+"""
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ('val c = Client {\n        println("}")\n    }\n    c.«1»get()', "Client.get"),
+        ("val c = Client { }.build()\n    c.«1»get()", "Built.get"),
+        ("val c = remember { Foo() }\n    c.«1»get()", "Foo.get"),
+    ],
+)
+def test_a_value_built_by_a_call_with_only_a_lambda_has_its_type(body: str, expected: str) -> None:
+    assert _one(_BUILT_BY_A_LAMBDA + f"fun f() {{\n    {body}\n}}") == {"1": expected}
+
+
 def test_a_lambda_of_an_unread_function_reaches_no_member_by_its_name() -> None:
     found = _one("import lib.build\n" + _HTML + 'fun f() { build { «1»close(); «2»cell("a") } }')
     assert found == {"1": "close", "2": "?receiver"}
@@ -748,7 +775,7 @@ def test_a_name_is_worked_out_again_for_a_file_that_was_read() -> None:
     resolver = CallResolver(_parsed(files), {path: set() for path in files})
     engine = resolver._engine_for("app/a.kt")
     engine.answers("app/a.kt")
-    kinds = {(key[0], key[1]) for key in engine.index._answers._known}
+    kinds = {(key[0], key[1]) for key in engine.index._answers.settled}
     assert not kinds & {("kt scope", "app/a.kt"), ("kt named", "app/a.kt")}
 
 

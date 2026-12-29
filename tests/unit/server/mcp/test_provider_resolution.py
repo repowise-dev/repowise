@@ -1,11 +1,4 @@
-"""get_answer provider resolution: intent precedence and keyless fall-through.
-
-Regression coverage for the silent retrieval-only degradation: an index
-whose state.json recorded a provider from a months-old build, in an env
-that only carried a different provider's key, resolved to None and ran
-get_answer without synthesis — no error, no fallback, even though a usable
-key was sitting in the environment.
-"""
+"""get_answer provider resolution: a model set up for repowise is used, a key only found is not."""
 
 from __future__ import annotations
 
@@ -13,12 +6,18 @@ import json as _json
 
 import pytest
 
+from repowise.core.providers.llm.resolve import clear_cache
 from repowise.server.mcp_server.tool_answer import synthesis as synthesis_module
-from repowise.server.mcp_server.tool_answer.synthesis import _resolve_provider_for_answer
+from repowise.server.mcp_server.tool_answer.synthesis import (
+    _resolve_provider_for_answer,
+    _unused_key_note,
+)
 
 
 @pytest.fixture(autouse=True)
-def _clean_env(monkeypatch):
+def _clean_env(monkeypatch, tmp_path_factory):
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(tmp_path_factory.mktemp("user-config")))
+    clear_cache()
     for var in (
         "REPOWISE_PROVIDER",
         "REPOWISE_DOC_MODEL",
@@ -30,6 +29,9 @@ def _clean_env(monkeypatch):
         "GOOGLE_API_KEY",
         "DEEPSEEK_API_KEY",
         "KIMI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "EDENAI_API_KEY",
+        "LITELLM_API_KEY",
         "OLLAMA_BASE_URL",
         "OPENAI_BASE_URL",
     ):
@@ -93,10 +95,10 @@ def test_reasoning_is_loaded_from_repo_config(tmp_path):
     assert synthesis_module._resolve_reasoning_for_answer(repo) == "low"
 
 
-def test_keyless_persisted_provider_falls_back_to_available_key(tmp_path, monkeypatch):
-    """gemini configured, only OPENAI_API_KEY present -> openai provider, not None."""
+def test_a_provider_without_its_key_falls_back_to_one_set_up_for_repowise(tmp_path):
+    """gemini configured without a key, an openai key saved in .repowise/.env."""
     repo = _write_repo(tmp_path, config={"provider": "gemini", "model": "gemini-3.1-flash"})
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    (repo / ".repowise" / ".env").write_text("OPENAI_API_KEY=sk-test", encoding="utf-8")
     provider = _resolve_provider_for_answer(repo)
     assert provider is not None
     assert getattr(provider, "provider_name", "") == "openai"
@@ -192,11 +194,89 @@ def test_autodetect_does_not_pick_a_keyless_provider_out_of_thin_air(tmp_path):
     assert _resolve_provider_for_answer(repo) is None
 
 
-def test_openrouter_key_alone_now_resolves(tmp_path, monkeypatch):
-    """Auto-detection skipped openrouter entirely, so those users got no synthesis."""
+@pytest.mark.parametrize(
+    ("variable", "provider"),
+    [
+        ("OPENAI_API_KEY", "openai"),
+        ("OPENROUTER_API_KEY", "openrouter"),
+        ("OLLAMA_BASE_URL", "ollama"),
+    ],
+)
+def test_a_key_only_found_is_named_and_not_used(tmp_path, monkeypatch, variable, provider):
     repo = _write_repo(tmp_path)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setenv(variable, "http://localhost:11434" if "URL" in variable else "sk-test")
+    seen = _record_get_provider(monkeypatch)
+
+    assert _resolve_provider_for_answer(repo) is None
+    assert seen == {}
+    monkeypatch.chdir(repo)
+    assert _unused_key_note(repo) == (
+        f"Found {variable}. Not used, because no model was chosen. "
+        f"To use it: `repowise config set provider {provider}`"
+    )
+
+
+@pytest.mark.parametrize("cwd", [".", "repo/nested"], ids=["outside", "below"])
+def test_the_note_names_the_repo_unless_run_at_its_root(tmp_path, monkeypatch, cwd):
+    # A folder below the root can be an indexed repo of its own.
+    repo = _write_repo(tmp_path / "repo")
+    (repo / "nested").mkdir()
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.chdir(tmp_path / cwd)
+
+    note = _unused_key_note(repo)
+    assert f"--path {repo.as_posix()}" in note.replace("'", "")
+    assert "sk-test" not in note
+
+
+def test_a_found_key_does_not_stand_in_for_the_chosen_provider(tmp_path, monkeypatch):
+    repo = _write_repo(tmp_path, config={"provider": "gemini"})
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+    assert _resolve_provider_for_answer(repo) is None
+    assert (
+        "Found OPENAI_API_KEY. Not used, because gemini is the chosen provider and is "
+        "not ready to use."
+    ) in _unused_key_note(repo)
+
+
+@pytest.mark.parametrize("set_up", ["repo_env", "key_store", "global_default", "env", "doc_model", "wiki"])
+def test_every_way_to_set_a_model_up_answers(tmp_path, monkeypatch, set_up):
+    import os
+    from pathlib import Path
+
+    store = Path(os.environ["REPOWISE_CONFIG_DIR"]) / "provider_config.json"
+    state = {"docs_mode": "llm", "provider": "openai"} if set_up == "wiki" else None
+    repo = _write_repo(tmp_path, state=state)
+    if set_up == "repo_env":
+        (repo / ".repowise" / ".env").write_text("OPENAI_API_KEY=sk-test", encoding="utf-8")
+    elif set_up == "key_store":
+        store.write_text('{"keys": {"openai": "sk-test"}}', encoding="utf-8")
+    else:
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    if set_up == "global_default":
+        store.write_text('{"active_provider": "openai"}', encoding="utf-8")
+    elif set_up == "env":
+        monkeypatch.setenv("REPOWISE_PROVIDER", "openai")
+    elif set_up == "doc_model":
+        monkeypatch.setenv("REPOWISE_DOC_MODEL", "gpt-5.4")
     seen = _record_get_provider(monkeypatch)
 
     assert _resolve_provider_for_answer(repo) is not None
-    assert seen["name"] == "openrouter"
+    assert seen["name"] == "openai"
+    assert _unused_key_note(repo) is None
+
+
+def test_a_key_saved_for_the_repo_counts_when_the_shell_exports_one_too(tmp_path, monkeypatch):
+    repo = _write_repo(tmp_path)
+    (repo / ".repowise" / ".env").write_text("OPENAI_API_KEY=sk-test", encoding="utf-8")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-other")
+
+    assert _resolve_provider_for_answer(repo) is not None
+
+
+def test_a_wiki_another_provider_wrote_does_not_allow_a_found_key(tmp_path, monkeypatch):
+    repo = _write_repo(tmp_path, state={"docs_mode": "llm", "provider": "anthropic"})
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+    assert _resolve_provider_for_answer(repo) is None

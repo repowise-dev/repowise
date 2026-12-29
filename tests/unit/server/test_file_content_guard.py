@@ -222,3 +222,31 @@ async def test_refuses_traversal_outside_the_root(
     )
     assert resp.status_code == 400
     assert "nope" not in resp.text
+
+
+@pytest.mark.asyncio
+async def test_env_templates_are_served_and_links_judged_by_target(
+    client: AsyncClient, app, tmp_path: Path
+) -> None:
+    repo = await create_test_repo(client, tmp_path)
+    root = Path(repo["local_path"])
+    (root / ".env").write_text("MODE_NAME=root-value\n")
+    templates = (".env.example", ".env.sample", ".env.template")
+    for name in templates:
+        (root / name).write_text("MODE_NAME=choose-one\n")
+    refused = [".env::$DATA", ".env."]
+    try:
+        (root / "notes.txt").symlink_to(root / ".env")
+        refused.append("notes.txt")
+    except OSError:
+        pass  # this user cannot create symlinks
+    for path in (*templates, *refused):
+        await _index_file(app.state.session_factory, repo["id"], path)
+
+    url = f"/api/repos/{repo['id']}/file-content"
+    for path in templates:
+        resp = await client.get(url, params={"file_path": path})
+        assert (resp.status_code, resp.text) == (200, "MODE_NAME=choose-one\n"), path
+    for path in refused:
+        resp = await client.get(url, params={"file_path": path})
+        assert resp.status_code == 400, path

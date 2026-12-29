@@ -162,11 +162,13 @@ def test_test_run_survives_resolve_and_junk_reads_as_unknown() -> None:
 
 class TestGenerateRestampsScope:
     def _write(self, monkeypatch, state: dict, remaining: int) -> dict:
-        monkeypatch.setattr(generate_cmd, "get_head_commit", lambda _p: "head")
         monkeypatch.setattr(generate_cmd, "save_state", lambda _p, _s: None)
         monkeypatch.setattr(generate_cmd, "load_config", lambda _p: {})
         outcome = SimpleNamespace(
-            total_pages=28, remaining_template_pages=remaining, generated_pages=[]
+            total_pages=28,
+            remaining_template_pages=remaining,
+            has_model_page=True,
+            generated_pages=[SimpleNamespace(page_id="module_page:a", metadata={})],
         )
         provider = SimpleNamespace(provider_name="mock", model_name="mock-1")
         generate_cmd._write_state(Path("."), state, provider, outcome, embedder="mock")
@@ -263,9 +265,12 @@ class TestInitTestRun:
         from repowise.cli.helpers import load_state, save_state
 
         save_state(tmp_path, {"index_scope": {"test_run": not test_run}})
-        run = SimpleNamespace(repo_path=tmp_path, opts=SimpleNamespace(test_run=test_run))
-        _finish._stamp_test_run(run)
-        assert resolve_index_scope(load_state(tmp_path))["test_run"] is test_run
+        opts = SimpleNamespace(test_run=test_run)
+        run = SimpleNamespace(repo_path=tmp_path, opts=opts, decisions_read="input")
+        _finish._stamp_model_run(run)
+        state = load_state(tmp_path)
+        assert resolve_index_scope(state)["test_run"] is test_run
+        assert state["decisions_read"] == "input"
 
 
 class TestRescorePending:

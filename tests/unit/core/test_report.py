@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from repowise.core.changes.evidence import EVIDENCE_SCHEMA_VERSION
 from repowise.core.report.model import ReportContext, Section, check, report_sections
 
 _NOW = datetime(2026, 10, 1, tzinfo=UTC)
@@ -482,7 +483,7 @@ async def test_outcomes_are_left_out_until_a_checklist_kept_them(ctx):
             # A kept checklist as the store writes it; the section reads it as every reader does.
             "evidence_json": json.dumps(
                 {
-                    "schema_version": 1,
+                    "schema_version": EVIDENCE_SCHEMA_VERSION,
                     "generated_at": "2026-10-14T00:00:00+00:00",
                     "items": [
                         {"label": "Outcomes since merge", "basis": "declared", "source": "git history", **i}
@@ -733,6 +734,8 @@ def test_html_is_self_contained_and_escaped():
         assert forbidden not in page
     assert "&lt;b&gt;bold&lt;/b&gt;" in page and "<b>bold</b>" not in page
     assert "@media print" in page
+    assert "@media (prefers-color-scheme: dark)" in page
+    assert "color-scheme: dark" in page
 
 
 # ---------------------------------------------------------------------------
@@ -855,6 +858,31 @@ async def test_hotspots_leave_out_test_code_and_name_files_outside_components(ct
     rows = items["hotspots:api"]["data"]["count"] + items["hotspots:web"]["data"]["count"]
     assert items["hotspots"]["data"]["count"] == rows == 3
     assert items["hotspots"]["reason"] == "3 hotspot file(s) across 2 component(s)"
+
+
+async def test_the_whole_repository_is_folded_from_the_components_reads(ctx, monkeypatch):
+    from repowise.core.components import store
+    from repowise.core.persistence.models import GraphNode, HealthFileMetric
+
+    # A file in no component counts for the whole repository alone.
+    here = {"repository_id": ctx.repository_id}
+    ctx.session.add(GraphNode(**here, node_id="main.py", node_type="file"))
+    ctx.session.add(HealthFileMetric(**here, file_path="main.py", score=2.0, nloc=100))
+    await ctx.session.flush()
+    fold, batches = store.component_rollups, []
+
+    async def counted(session, repo_id, files, tests, **kwargs):
+        batches.append(files)
+        return await fold(session, repo_id, files, tests, **kwargs)
+
+    monkeypatch.setattr(store, "component_rollups", counted)
+    rolled = await ctx.rollups()
+    [batch] = batches
+    tests = (await ctx.components()).test_files
+    for name, paths in batch.items():
+        alone = await fold(ctx.session, ctx.repository_id, {"one": paths}, tests)
+        assert rolled[name] == alone["one"]
+    assert [name for name, paths in batch.items() if "main.py" in paths] == [None]
 
 
 async def test_hotspot_headline_says_how_many_sit_in_components(ctx):

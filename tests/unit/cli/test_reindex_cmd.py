@@ -176,130 +176,6 @@ async def test_reindex_aborts_when_every_item_failed(
     assert exc_info.value.message.endswith("Next: repowise reindex")
 
 
-def test_batch_recovery_keeps_a_refused_dimension_setting_terminal() -> None:
-    """Control: a refused width stays terminal for the whole batch (issue #5738).
-
-    httpx keeps the status on ``.response``, which ``_is_input_specific_error``
-    does not read, so this held before the refusal became a ``ValueError`` too.
-    """
-    import httpx
-
-    request = httpx.Request("POST", "http://localhost:11434/api/embed")
-    refusal = httpx.HTTPStatusError(
-        "400", request=request, response=httpx.Response(400, request=request)
-    )
-    exc = ValueError("Ollama refused dimensions=3072 ...")
-    exc.__cause__ = refusal
-    items = [(f"p{i}", "text", {}) for i in range(4)]
-
-    successful, retry_items, terminal = reindex_cmd._batch_recovery_plan(exc, items)
-
-    assert successful == 0
-    assert retry_items == []
-    assert [item for item, _stage, _exc in terminal] == items
-
-
-def test_batch_recovery_retries_only_failed_input_chunk() -> None:
-    from repowise.core.persistence.vector_store import BatchChunkFailure, BatchEmbeddingError
-
-    class _BadRequest(Exception):
-        status_code = 400
-
-    items = [(f"p{i}", "text", {}) for i in range(32)]
-    cause = _BadRequest("one input is invalid")
-    exc = BatchEmbeddingError(
-        failures=[BatchChunkFailure(tuple(items[16:]), "embedding", cause)],
-        total_items=len(items),
-    )
-
-    successful, retry_items, terminal = reindex_cmd._batch_recovery_plan(exc, items)
-
-    assert successful == 16
-    assert retry_items == items[16:]
-    assert terminal == []
-
-
-@pytest.mark.parametrize("status_code", [429, 500, 503])
-def test_batch_recovery_does_not_fan_out_provider_failure(status_code: int) -> None:
-    from repowise.core.persistence.vector_store import BatchChunkFailure, BatchEmbeddingError
-
-    class _ProviderError(Exception):
-        pass
-
-    items = [(f"p{i}", "text", {}) for i in range(32)]
-    cause = _ProviderError("provider unavailable")
-    cause.status_code = status_code  # type: ignore[attr-defined]
-    exc = BatchEmbeddingError(
-        failures=[BatchChunkFailure(tuple(items[:16]), "embedding", cause)],
-        total_items=len(items),
-    )
-
-    successful, retry_items, terminal = reindex_cmd._batch_recovery_plan(exc, items)
-
-    assert successful == 16
-    assert retry_items == []
-    assert [item[0][0] for item in terminal] == [f"p{i}" for i in range(16)]
-
-
-def test_batch_recovery_never_reembeds_persistence_failure() -> None:
-    from repowise.core.persistence.vector_store import BatchChunkFailure, BatchEmbeddingError
-
-    items = [(f"p{i}", "text", {}) for i in range(16)]
-    cause = RuntimeError("vector store write failed")
-    exc = BatchEmbeddingError(
-        failures=[BatchChunkFailure(tuple(items), "persistence", cause)],
-        total_items=len(items),
-    )
-
-    successful, retry_items, terminal = reindex_cmd._batch_recovery_plan(exc, items)
-
-    assert successful == 0
-    assert retry_items == []
-    assert len(terminal) == len(items)
-    assert {stage for _item, stage, _exc in terminal} == {"persistence"}
-
-
-async def test_single_recovery_adaptively_truncates_confirmed_oversized_input() -> None:
-    from repowise.core.persistence.vector_store._base import EMBED_TEXT_MAX_CHARS
-
-    class _TooLong(Exception):
-        status_code = 400
-
-    class _Store:
-        def __init__(self) -> None:
-            self.text_lengths: list[int] = []
-
-        async def embed_and_upsert(self, _page_id: str, text: str, _metadata: dict) -> None:
-            self.text_lengths.append(len(text))
-            if len(text) > EMBED_TEXT_MAX_CHARS // 2:
-                raise _TooLong("maximum input length is 8192 tokens")
-
-    store = _Store()
-    await reindex_cmd._embed_one_with_input_recovery(
-        store,
-        ("oversized", "x" * (EMBED_TEXT_MAX_CHARS * 3), {}),
-    )
-
-    assert store.text_lengths == [EMBED_TEXT_MAX_CHARS, EMBED_TEXT_MAX_CHARS // 2]
-
-
-async def test_single_recovery_does_not_retry_other_bad_requests() -> None:
-    class _BadRequest(Exception):
-        status_code = 400
-
-    class _Store:
-        calls = 0
-
-        async def embed_and_upsert(self, _page_id: str, _text: str, _metadata: dict) -> None:
-            self.calls += 1
-            raise _BadRequest("invalid dimensions")
-
-    store = _Store()
-    with pytest.raises(_BadRequest, match="invalid dimensions"):
-        await reindex_cmd._embed_one_with_input_recovery(store, ("bad", "text", {}))
-    assert store.calls == 1
-
-
 async def test_reindex_auto_honours_the_repo_pinned_embedder(
     monkeypatch,
     tmp_path: Path,
@@ -1056,6 +932,12 @@ async def test_empty_store_marks_semantic_unavailable(tmp_path, monkeypatch, bat
 )
 async def test_model_switch_keeps_only_committed_batches(tmp_path, monkeypatch, outcomes, circuit):
     from repowise.cli.helpers import load_config, load_state
+    from repowise.core.persistence.vector_store import (
+        DEBT_FILENAME,
+        EmbeddingDebt,
+        read_debt,
+        write_debt,
+    )
     from repowise.core.persistence.vector_store.numpy_store import (
         NumpyVectorStore,
         read_vector_manifest,
@@ -1063,8 +945,11 @@ async def test_model_switch_keeps_only_committed_batches(tmp_path, monkeypatch, 
 
     directory = await _prepare_model_switch(tmp_path, monkeypatch, outcomes)
     if circuit:
+        debt = directory.parent / DEBT_FILENAME
+        write_debt(debt, EmbeddingDebt(failed=frozenset({"file_page:not-reached.py"})))
         with pytest.raises(click.ClickException, match="two consecutive batches"):
             await reindex_cmd._reindex(tmp_path, "ollama", batch_size=1)
+        assert "file_page:not-reached.py" in read_debt(debt).failed
     else:
         await reindex_cmd._reindex(tmp_path, "ollama", batch_size=1)
 

@@ -199,6 +199,6 @@ def test_declining_the_cost_names_generate_for_the_pages_built_from_code(monkeyp
     buf = io.StringIO()
     monkeypatch.setattr(_generate, "console", Console(file=buf, width=200))
     monkeypatch.setattr(_generate, "_render_template_wiki", lambda *_a, **_k: None)
-    run = SimpleNamespace(prior_docs_mode=None, gaps=[], cost_declined=False)
+    run = SimpleNamespace(gaps=[], cost_declined=False, go_on_without_model=lambda: False)
     _generate._after_cost_declined(run)
     assert "Run repowise generate to write it with a model later." in buf.getvalue()

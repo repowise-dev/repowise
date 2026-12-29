@@ -1,11 +1,10 @@
-"""Git age cannot lift an unreachable file past what the graph could have seen.
+"""An unreachable file is no stronger than what the graph could have seen.
 
 From the 25 Nov hosted audit: an Elixir controller the router names
 (``get "/health", HealthController, :check``), a PHP file reached by a computed
 ``require_once``, a C++ header five files include through an unresolved
 ``<rw_mingw.hpp>``, and a Rails service class untouched for years all came out
-at 0.9 to 1.0 on git age alone. Each fixture is parsed by the real pipeline and
-every file is given the same stale history, so only the ceiling separates them.
+as almost surely dead. Each fixture is parsed by the real pipeline.
 """
 
 from __future__ import annotations
@@ -15,11 +14,14 @@ from pathlib import Path
 import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
-from repowise.core.analysis.dead_code.passes.unreachable_files import (
-    UNPROVEN_FILE_CONFIDENCE,
+from repowise.core.analysis.dead_code.risk_factors import (
+    DOUBT_CONFIDENCE,
+    WEAK_DOUBT_CONFIDENCE,
+    Doubt,
 )
 from repowise.core.pipeline.incremental import build_repo_graph
-from tests.unit.dead_code._helpers import _old_date
+
+UNPROVEN_FILE_CONFIDENCE = DOUBT_CONFIDENCE[Doubt.WEAK_LANGUAGE]
 
 
 def _confidences(root: Path, files: dict[str, str]) -> dict[str, float]:
@@ -31,10 +33,8 @@ def _confidences(root: Path, files: dict[str, str]) -> dict[str, float]:
         root, [], collect_sources=True, read_only=True
     )
     graph = builder.graph()
-    stale = {"commit_count_90d": 0, "last_commit_at": _old_date(900), "age_days": 1200}
     analyzer = DeadCodeAnalyzer(
         graph,
-        {node: dict(stale) for node, data in graph.nodes(data=True) if data.get("node_type") != "symbol"},
         parsed_files=builder._parsed_files,
         source_map=source_map,
         repo_root=root,
@@ -93,7 +93,7 @@ def test_php_computed_includes_never_pass_the_ceiling(tmp_path):
         assert found[path] <= UNPROVEN_FILE_CONFIDENCE, path
 
 
-def test_cpp_header_production_code_names_is_capped_and_a_silent_one_is_not(tmp_path):
+def test_cpp_header_code_names_is_capped_and_one_only_a_doc_names_is_not(tmp_path):
     found = _confidences(
         tmp_path,
         {
@@ -106,18 +106,17 @@ def test_cpp_header_production_code_names_is_capped_and_a_silent_one_is_not(tmp_
                 "#pragma once\n#ifdef __MINGW32__\n#define RW_MINGW_COMPAT 1\n#endif\n"
             ),
             "rwengine/legacy/orphan_math.hpp": "#pragma once\n#define ORPHAN_MATH_SCALE 3\n",
-            # A test or a doc naming a header is not production code using it.
-            "tests/orphan_math_test.cpp": "// orphan_math is checked by hand\nint t() { return 0; }\n",
+            # A doc writes a name without using it.
             "docs/notes.md": "orphan_math is kept for the old build.\n",
-            # Nor is another unreachable file naming it.
-            "rwengine/stats/orphan_stats.cpp": "// scaled by orphan_math\nint s() { return 1; }\n",
         },
     )
-    assert found["rwengine/compat/rw_mingw.hpp"] == pytest.approx(UNPROVEN_FILE_CONFIDENCE)
-    assert found["rwengine/legacy/orphan_math.hpp"] == pytest.approx(1.0)
+    assert found["rwengine/compat/rw_mingw.hpp"] == pytest.approx(
+        DOUBT_CONFIDENCE[Doubt.FILE_NAMED]
+    )
+    assert found["rwengine/legacy/orphan_math.hpp"] == pytest.approx(WEAK_DOUBT_CONFIDENCE)
 
 
-def test_rails_file_untouched_for_years_stays_below_high(tmp_path):
+def test_rails_file_stays_below_the_list(tmp_path):
     found = _confidences(
         tmp_path,
         {

@@ -26,7 +26,12 @@ export function toFriendlyMessage(
     return "Could not reach the server. Check that it is running and try again.";
   }
   if (ABORT_RE.test(raw)) return "The request was cancelled.";
-  // Drop a leaked error-class prefix; the message itself is usually usable.
-  const cleaned = raw.replace(/^(?:[A-Z][a-zA-Z]*Error|Error):\s*/, "").trim();
+  // Drop an error-class or status prefix; the message itself is usually usable.
+  const cleaned = raw.replace(/^(?:[A-Z][a-zA-Z]*Error|Error|API error \d+):\s*/, "").trim();
   return cleaned || fallback;
+}
+
+/** Whether a request failed because the server has no such thing (HTTP 404). */
+export function isNotFound(error: unknown): boolean {
+  return (error as { status?: unknown } | null | undefined)?.status === 404;
 }

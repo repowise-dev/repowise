@@ -12,6 +12,7 @@ from repowise.core.persistence.crud import (
     update_job_status,
 )
 from repowise.core.persistence.database import get_session
+from repowise.core.redaction import redact_secrets
 
 if TYPE_CHECKING:
     from repowise.server.job_executor import JobProgressCallback
@@ -75,7 +76,7 @@ def _failure_fields(exc: BaseException) -> dict[str, Any]:
 
     hint = describe_provider_error(exc)
     if hint is None:
-        return {"error_message": str(exc)[:500], "provider_issue": None}
+        return {"error_message": redact_secrets(str(exc))[:500], "provider_issue": None}
     return {"error_message": hint.message, "provider_issue": hint.as_dict()}
 
 

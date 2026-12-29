@@ -15,7 +15,6 @@ from repowise.cli.commands._page_freshness import stale_page_count
 from repowise.cli.commands.doctor_cmd import repo_checks
 from repowise.cli.helpers import CommandTarget
 from repowise.core.persistence import (
-    get_stale_update_targets,
     load_stale_structural_file_paths,
     load_stale_update_targets,
 )
@@ -107,49 +106,6 @@ def test_load_stale_structural_file_paths(tmp_path: Path) -> None:
     assert stale == ["bar.py"]
 
 
-def test_stale_cycle_is_an_exact_update_target_not_a_file_path(tmp_path: Path) -> None:
-    """A stale SCC wakes update without being mistaken for a source path."""
-    from repowise.core.persistence import (
-        create_engine,
-        create_session_factory,
-        get_session,
-        upsert_page,
-        upsert_repository,
-    )
-
-    repo_path, _ = asyncio.run(_setup_repo_with_pages(tmp_path, []))
-
-    async def _add_stale_cycle_page() -> tuple[list[str], set[str]]:
-        engine = create_engine(f"sqlite+aiosqlite:///{repo_path / '.repowise' / 'wiki.db'}")
-        sf = create_session_factory(engine)
-        async with get_session(sf) as session:
-            repo = await upsert_repository(session, name="test_repo", local_path=str(repo_path))
-            await upsert_page(
-                session,
-                page_id="scc_page:scc-current",
-                repository_id=repo.id,
-                page_type="scc_page",
-                title="Cycle: current",
-                content="# cycle\n",
-                summary="Summary",
-                target_path="scc-current",
-                source_hash="hash",
-                model_name="mock",
-                provider_name="mock",
-                freshness_status="stale",
-            )
-            await session.commit()
-            targets = await get_stale_update_targets(session, repo.id)
-        await engine.dispose()
-        return targets
-
-    paths, page_ids = asyncio.run(_add_stale_cycle_page())
-    assert paths == []
-    assert page_ids == {"scc_page:scc-current"}
-    assert load_stale_structural_file_paths(repo_path) == []
-    assert load_stale_update_targets(repo_path) == ([], {"scc_page:scc-current"})
-
-
 def test_load_stale_structural_file_paths_spotlight(tmp_path: Path) -> None:
     """load_stale_structural_file_paths extracts file path from symbol_spotlight target_path."""
     repo_path, _ = asyncio.run(_setup_repo_with_pages(tmp_path, ["spotlight.py"]))
@@ -194,7 +150,7 @@ def test_doctor_detects_stale_pages_and_clears_after_reconciliation(tmp_path: Pa
     # 1. Doctor initially reports stale pages
     _, checks = repo_checks._run_repo_checks(repo_path, repair=False, fmt="quiet")
     stale_check = next(c for c in checks if c.name == "Stale pages")
-    assert stale_check.ok is False
+    assert stale_check.level == "warn"
     assert stale_check.detail.startswith("2 stale")
     assert "2 structural" in stale_check.detail
     assert "repowise update --full" in stale_check.detail
@@ -356,7 +312,7 @@ def test_a_stale_model_free_page_is_structural_everywhere(tmp_path: Path) -> Non
     assert asyncio.run(stale_page_count(repo_path, model_written=False)) == 1
     assert load_stale_update_targets(repo_path) == ([], {"onboarding:app"})
     detail = _stale_pages_row(repo_path).detail
-    assert detail.startswith("1 stale (1 structural)")
+    assert detail.startswith("1 stale (1 structural): content no longer matches")
     assert "pricing" not in detail
 
     # A model wrote this one: update must not render a stub over its prose.
@@ -448,7 +404,7 @@ def test_doctor_stale_guidance_names_each_owner() -> None:
         {
             "module_page": 4,
             "onboarding": 1,
-            "scc_page": 2,
+            "infra_page": 2,
             "file_page": 3,
         },
         "llm",

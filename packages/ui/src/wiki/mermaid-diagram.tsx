@@ -1,5 +1,6 @@
 "use client";
 
+import { cn } from "../lib/cn";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Download, Maximize2, X, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
 import { resolveToken, useThemeVersion } from "../shared/use-theme-tokens";
@@ -7,17 +8,10 @@ import { toFriendlyMessage } from "../lib/errors";
 import { Skeleton } from "../ui/skeleton";
 import { estimateDiagramSize, orientForColumn, type DiagramSize } from "./mermaid-size";
 
-type MermaidSecurityLevel = "strict" | "loose";
-
 interface MermaidDiagramProps {
   chart: string;
-  /**
-   * Mermaid's HTML/script sandbox level. Defaults to "strict" (the safe
-   * choice) so untrusted, LLM-authored content — e.g. rendered inline in
-   * chat — can't inject markup. The wiki renderer opts into "loose" for
-   * richer HTML labels in trusted, pipeline-generated diagrams.
-   */
-  securityLevel?: MermaidSecurityLevel;
+  /** Sit on the page between two hairlines instead of in a card. */
+  flush?: boolean;
 }
 
 /**
@@ -124,12 +118,10 @@ let mermaidSignature = "";
 const drawnSizes = new Map<string, DiagramSize>();
 const MAX_DRAWN = 200;
 
-async function ensureMermaid(securityLevel: MermaidSecurityLevel) {
+async function ensureMermaid() {
   const { default: mermaid } = await import("mermaid");
   const config = mermaidThemeConfig();
-  // mermaid.initialize is global/singleton, so the security level is folded
-  // into the signature: a strict→loose (or palette) change reconfigures it.
-  const signature = JSON.stringify([config.themeVariables, config.themeCSS, securityLevel]);
+  const signature = JSON.stringify([config.themeVariables, config.themeCSS]);
   // Re-initialize when the resolved palette changes (i.e. on theme switch);
   // mermaid.initialize is global, so a new signature reconfigures it in place.
   if (signature !== mermaidSignature) {
@@ -155,18 +147,32 @@ async function ensureMermaid(securityLevel: MermaidSecurityLevel) {
       state: { useMaxWidth: false },
       class: { useMaxWidth: false },
       er: { useMaxWidth: false },
-      securityLevel,
+      securityLevel: "strict",
     });
     mermaidSignature = signature;
   }
   return mermaid;
 }
 
-function useMermaidRender(
-  chart: string,
-  target: HTMLDivElement | null,
-  securityLevel: MermaidSecurityLevel,
-) {
+/**
+ * Mermaid hands links back percent-decoded and without a target. A page id is
+ * encoded again, since a "#" or "+" in it would cut or change it, and a web
+ * link opens in a new tab like the links in the text around the diagram.
+ */
+function finishLinks(svg: SVGSVGElement): void {
+  for (const link of svg.querySelectorAll("a")) {
+    const name = link.hasAttribute("xlink:href") ? "xlink:href" : "href";
+    const href = link.getAttribute(name) ?? "";
+    if (href.startsWith("?page=")) {
+      link.setAttribute(name, `?page=${encodeURIComponent(href.slice("?page=".length))}`);
+    } else if (/^(https?:)?\/\//i.test(href)) {
+      link.setAttribute("target", "_blank");
+      link.setAttribute("rel", "noopener noreferrer");
+    }
+  }
+}
+
+function useMermaidRender(chart: string, target: HTMLDivElement | null) {
   const [error, setError] = useState<string | null>(null);
   // Bumped after every successful render so consumers (fit-to-viewport in the
   // dialog) can react once the SVG actually exists.
@@ -177,7 +183,7 @@ function useMermaidRender(
     if (!target) return;
     let cancelled = false;
     setError(null);
-    ensureMermaid(securityLevel).then((mermaid) => {
+    ensureMermaid().then((mermaid) => {
       const id = `mermaid-${Math.random().toString(36).slice(2)}`;
       mermaid
         .render(id, chart)
@@ -190,6 +196,7 @@ function useMermaidRender(
             // false). Stripping them collapses the SVG to zero width inside
             // content-sized containers — the old "blank maximize dialog" bug.
             svgEl.style.display = "block";
+            finishLinks(svgEl);
           }
           const size = svgNaturalSize(target);
           if (size) {
@@ -207,7 +214,7 @@ function useMermaidRender(
     return () => {
       cancelled = true;
     };
-  }, [chart, target, themeVersion, securityLevel]);
+  }, [chart, target, themeVersion]);
 
   return { error, renderTick };
 }
@@ -282,7 +289,7 @@ function downloadSvg(container: HTMLDivElement | null): void {
 }
 
 const ICON_BUTTON =
-  "p-1.5 rounded text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent-primary)] disabled:opacity-40";
+  "p-1.5 rounded text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] disabled:opacity-40";
 
 /** Copy the Mermaid source and download the drawn SVG, with native browser APIs. */
 function DiagramActions({ chart, container }: { chart: string; container: HTMLDivElement | null }) {
@@ -337,11 +344,9 @@ function DiagramActions({ chart, container }: { chart: string; container: HTMLDi
 
 function MaximizedDialog({
   chart,
-  securityLevel,
   onClose,
 }: {
   chart: string;
-  securityLevel: MermaidSecurityLevel;
   onClose: () => void;
 }) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
@@ -349,7 +354,7 @@ function MaximizedDialog({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{ startX: number; startY: number; panX: number; panY: number } | null>(null);
-  const { error, renderTick } = useMermaidRender(chart, container, securityLevel);
+  const { error, renderTick } = useMermaidRender(chart, container);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -494,14 +499,17 @@ function MaximizedDialog({
 /** `p-4` on the frame, both sides — the width a diagram cannot use. */
 const FRAME_PADDING = 32;
 
-export function MermaidDiagram({ chart: source, securityLevel = "strict" }: MermaidDiagramProps) {
+/** Below this the 15px node labels come out under 10px. */
+const READABLE_SCALE = 0.65;
+
+export function MermaidDiagram({ chart: source, flush = false }: MermaidDiagramProps) {
   const chart = useMemo(() => orientForColumn(source), [source]);
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const [maximized, setMaximized] = useState(false);
   const frameRef = useRef<HTMLDivElement | null>(null);
   // `height` is null for an SVG that states no size: it shows unscaled.
   const [fit, setFit] = useState<{ scale: number; height: number | null } | null>(null);
-  const { error, renderTick } = useMermaidRender(chart, container, securityLevel);
+  const { error, renderTick } = useMermaidRender(chart, container);
   const reserve = useMemo(() => drawnSizes.get(chart) ?? estimateDiagramSize(chart), [chart]);
   // A new chart holds its own space until it is drawn, not the last one's fit.
   useEffect(() => setFit(null), [chart]);
@@ -542,11 +550,27 @@ export function MermaidDiagram({ chart: source, securityLevel = "strict" }: Merm
     <>
       <figure
         ref={frameRef}
-        className="group relative my-4 rounded-lg border border-[var(--color-border-default)] bg-[var(--color-bg-surface)]"
+        className={cn(
+          "group relative border-[var(--color-border-default)]",
+          flush
+            ? // The label grounds inside the drawing read `surface`; here the page is the ground.
+              "mt-9 mb-6 border-y [--color-bg-surface:var(--color-bg-root)]"
+            : "my-4 rounded-lg border bg-[var(--color-bg-surface)]",
+        )}
       >
         {/* Hidden until the diagram is hovered or a button is focused, and
             always shown where there is no hover (touch). */}
-        <div className="absolute top-2 right-2 z-10 flex items-center gap-0.5 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-surface)]/80 backdrop-blur p-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity">
+        <div
+          className={cn(
+            "absolute z-10 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity",
+            flush
+              ? // In the space above the rule, so it never covers a box of the drawing.
+                "right-0 bottom-full"
+              : "top-2 right-2 rounded-md border border-[var(--color-border-default)] bg-[var(--color-bg-surface)]/80 p-0.5 backdrop-blur",
+            // Too small to read in the column: the way to full size stays in sight.
+            fit && fit.scale < READABLE_SCALE && "opacity-100",
+          )}
+        >
           <DiagramActions chart={chart} container={container} />
           <button
             type="button"
@@ -592,7 +616,6 @@ export function MermaidDiagram({ chart: source, securityLevel = "strict" }: Merm
       {maximized && (
         <MaximizedDialog
           chart={chart}
-          securityLevel={securityLevel}
           onClose={() => setMaximized(false)}
         />
       )}

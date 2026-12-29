@@ -7,7 +7,8 @@ unchanged files that can resolve differently are those that spell one of the
 identifiers the edit touched, plus the files whose imports now land elsewhere
 (found by re-resolving them, see :mod:`.affected`). The calls of a language in
 ``READS_KEPT`` are the exception: they are reached by what they were read
-from. This module turns the before/after parses of the edited files into those
+from; and most of these languages' bases and type references are followed
+through their own lookups (:mod:`.moved_types`). This module turns the before/after parses of the edited files into those
 identifiers.
 
 It also refuses path-set changes that re-key every file at once (a new
@@ -39,6 +40,9 @@ _CONSTRUCTOR_NAMES = frozenset({"__init__", "__new__", "__post_init__"})
 _JS_CONSTRUCTOR_LANGUAGES = frozenset({"typescript", "javascript"})
 
 _INCLUDE_LANGUAGES = frozenset({"c", "cpp"})
+#: The languages whose headers Swift can be handed.
+_HEADER_LANGUAGES = _INCLUDE_LANGUAGES | {"objectivec"}
+_HEADERS = (".h", ".hh", ".hpp")
 
 _DECLARED_TYPE_KINDS = _TYPE_KINDS | {"type_alias"}
 
@@ -110,6 +114,8 @@ def _unspelled(name: str, language: str | None = None) -> bool:
     """A member no call site names: a constructor or another dunder."""
     if name == "constructor":
         return language in _JS_CONSTRUCTOR_LANGUAGES
+    if language == "swift" and name in ("init", "deinit"):
+        return True
     return name in _CONSTRUCTOR_NAMES or (name.startswith("__") and name.endswith("__"))
 
 
@@ -120,7 +126,8 @@ def _value_members(parsed: Any | None) -> set[tuple[str, str]]:
     whose typed reads are kept is reached through its reads. The names (``default``,
     ``get``) stand in most files.
     """
-    if parsed is None or parsed.file_info.language not in READS_KEPT:
+    # The class of a C++ function defined outside it is in another file, and no such object.
+    if parsed is None or parsed.file_info.language not in READS_KEPT - _INCLUDE_LANGUAGES:
         return set()
     kinds: dict[str, set[str]] = defaultdict(set)
     for sym in parsed.symbols:
@@ -458,6 +465,22 @@ def path_set_reason(
     )
 
 
+def swift_header_reason(
+    surface_edits: Mapping[str, tuple[Any | None, Any | None]], parsed_files: Collection[Any]
+) -> str | None:
+    """Why an edit may change which headers the repo's Swift files are handed, or ``None``.
+
+    A header shows Swift what it includes, however far, and no name in the edit says that.
+    """
+    for path, (before, after) in sorted(surface_edits.items()):
+        if (after or before).file_info.language not in _HEADER_LANGUAGES or not path.endswith(_HEADERS):
+            continue
+        old, new = ({i.module_path for i in pf.imports} if pf is not None else None for pf in (before, after))
+        if old != new and any(pf.file_info.language == "swift" for pf in parsed_files):
+            return f"{path}: which headers Swift files see changed"
+    return None
+
+
 def rust_module_reason(surface_edits: Mapping[str, tuple[Any | None, Any | None]]) -> str | None:
     """Why an edit moves the modules of a Rust crate, or ``None``.
 
@@ -507,7 +530,14 @@ def _rust_modules(parsed: Any) -> Counter[tuple]:
 
 
 def _resolver_switch_reason(current: frozenset[str], previous: frozenset[str]) -> str | None:
+    from repowise.core.ingestion.framework_facts.nuxt import NUXT_CONFIGS
     from repowise.core.ingestion.resolvers.typescript import detect_platform_files
+
+    def nuxt_folders(paths: frozenset[str]) -> set[str]:
+        # The two folders whose presence picks a Nuxt app's source folder.
+        apps = [p.rpartition("/")[0] for p in paths if p.rpartition("/")[2] in NUXT_CONFIGS]
+        folders = [f"{app}/{name}/".lstrip("/") for app in apps for name in ("app", "pages")]
+        return {f for f in folders if any(p.startswith(f) for p in paths)}
 
     def has_sfc(paths: frozenset[str]) -> bool:
         return any(p.endswith((".vue", ".svelte", ".astro")) for p in paths)
@@ -516,6 +546,8 @@ def _resolver_switch_reason(current: frozenset[str], previous: frozenset[str]) -
         return "a single-file component appeared or disappeared"
     if detect_platform_files(current) != detect_platform_files(previous):
         return "platform-specific files appeared or disappeared"
+    if nuxt_folders(current) != nuxt_folders(previous):
+        return "the source folder of a Nuxt app may have moved"
     return None
 
 

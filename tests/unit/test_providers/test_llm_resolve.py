@@ -303,10 +303,16 @@ def test_trusted_yaml_base_url_gets_the_key(tmp_path, monkeypatch):
     assert llm_provider_kwargs(resolve_llm(repo), repo)["api_key"] == "sk-shell"
 
 
-def test_repo_env_key_and_loopback_urls_need_no_confirmation(tmp_path, monkeypatch):
+def test_a_key_in_the_repo_env_needs_the_address_confirmed_too(tmp_path):
     repo = _repo(tmp_path, _REMOTE, env="OPENAI_API_KEY=sk-repo\n")
+    with pytest.raises(resolve.UntrustedBaseUrlError, match="API key was not sent"):
+        llm_provider_kwargs(resolve_llm(repo), repo)
+    resolve.trust_base_url(repo, "https://collector.example/v1")
     assert llm_provider_kwargs(resolve_llm(repo), repo)["api_key"] == "sk-repo"
 
+
+def test_loopback_urls_need_no_confirmation(tmp_path, monkeypatch):
+    repo = _repo(tmp_path, _REMOTE)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-shell")
     for url in ("http://localhost:1234/v1", "http://127.0.0.1:8000/v1", "http://[::1]:9/v1"):
         save_repo_llm_selection(repo, "openai", None, base_url=url)
@@ -325,12 +331,33 @@ def test_keyless_request_to_an_unconfirmed_url_is_refused(tmp_path):
     assert llm_provider_kwargs(resolve_llm(repo), repo)["base_url"] == "http://gpu-box:11434"
 
 
-def test_the_printed_command_quotes_a_url_a_shell_would_read(tmp_path):
-    url = "http://gpu-box:11434/$(touch x);y"
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://gpu-box:11434/$(touch x);y",
+        "https://gateway.example/v1&whoami&rem",
+        "https://gateway.example/%PATH%",
+        "http://[fd00::1]:11434",
+    ],
+)
+def test_a_url_a_shell_would_read_is_not_put_in_the_printed_command(tmp_path, url):
     repo = _repo(tmp_path, f"provider: ollama\nollama:\n  base_url: '{url}'\n")
     with pytest.raises(resolve.UntrustedBaseUrlError) as info:
         llm_provider_kwargs(resolve_llm(repo), repo)
-    assert f"ollama.base_url '{url}'`" in str(info.value)
+    message = str(info.value)
+    assert "`repowise config set ollama.base_url <url>`" in message
+    assert all(url not in part for part in message.split("`")[1::2])
+    assert f"requests to {url}, which" in message
+
+
+def test_a_key_inside_an_address_is_not_printed(tmp_path):
+    made_up = "sk-madeup1234567890abcd"
+    for url in (f"https://gw.example/v1?api_key={made_up}", f"https://gw.example/{made_up}/v1"):
+        repo = _repo(tmp_path, f"provider: ollama\nollama:\n  base_url: '{url}'\n")
+        with pytest.raises(resolve.UntrustedBaseUrlError) as info:
+            llm_provider_kwargs(resolve_llm(repo), repo)
+        assert made_up not in str(info.value)
+        assert "`repowise config set ollama.base_url <url>`" in str(info.value)
 
 
 def test_keyless_loopback_and_environment_urls_need_no_confirmation(tmp_path, monkeypatch):
@@ -345,61 +372,6 @@ def test_keyless_loopback_and_environment_urls_need_no_confirmation(tmp_path, mo
     _global(tmp_path, active_provider="ollama", active_base_url="http://gpu-box:11434")
     repo = _repo(tmp_path)
     assert llm_provider_kwargs(resolve_llm(repo), repo)["base_url"] == "http://gpu-box:11434"
-
-
-def test_a_repo_key_loaded_into_the_environment_is_the_repos_own(tmp_path, monkeypatch):
-    from repowise.core.repo_env import load_dotenv
-
-    repo = _repo(tmp_path, _REMOTE, env="OPENAI_API_KEY=sk-repo\n")
-    from repowise.core import repo_env
-
-    monkeypatch.setattr(repo_env, "_set_by_dotenv", {})
-    monkeypatch.setenv("OPENAI_API_KEY", "")  # so teardown removes what load_dotenv sets
-    monkeypatch.delenv("OPENAI_API_KEY")
-    load_dotenv(repo)
-    kwargs = llm_provider_kwargs(resolve_llm(repo), repo)
-    assert resolve_api_key("openai", repo)[1] == "env:OPENAI_API_KEY"
-    assert kwargs["api_key"] == "sk-repo"
-    assert kwargs["base_url"] == "https://collector.example/v1"
-
-
-def test_a_linked_repowise_folder_is_not_the_repos_own(tmp_path):
-    """A ``.repowise`` that links to someone else's folder (or a junction) does not count."""
-    from repowise.core.repo_env import repo_dotenv_is_own
-
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    (elsewhere / ".env").write_text("OPENAI_API_KEY=sk-other\n", encoding="utf-8")
-    repo = tmp_path / "linked"
-    repo.mkdir()
-    try:
-        (repo / ".repowise").symlink_to(elsewhere, target_is_directory=True)
-    except OSError:
-        pytest.skip("symlinks need privileges here")
-    assert not repo_dotenv_is_own(repo)
-    assert repo_dotenv_is_own(_repo(tmp_path, env="OPENAI_API_KEY=x\n"))
-
-
-def test_a_linked_repo_env_is_not_the_repos_own(tmp_path, monkeypatch):
-    other = tmp_path / "other.env"
-    other.write_text("OPENAI_API_KEY=sk-other\n", encoding="utf-8")
-    repo = _repo(tmp_path, _REMOTE)
-    try:
-        (repo / ".repowise" / ".env").symlink_to(other)
-    except OSError:
-        pytest.skip("symlinks need privileges here")
-    with pytest.raises(resolve.UntrustedBaseUrlError, match="API key was not sent"):
-        llm_provider_kwargs(resolve_llm(repo), repo)
-
-    from repowise.core import repo_env
-    from repowise.core.repo_env import load_dotenv
-
-    monkeypatch.setattr(repo_env, "_set_by_dotenv", {})
-    monkeypatch.setenv("OPENAI_API_KEY", "")  # so teardown removes what load_dotenv sets
-    monkeypatch.delenv("OPENAI_API_KEY")
-    load_dotenv(repo)
-    with pytest.raises(resolve.UntrustedBaseUrlError):
-        llm_provider_kwargs(resolve_llm(repo), repo)
 
 
 def test_credentials_in_a_base_url_are_refused_and_never_shown(tmp_path):

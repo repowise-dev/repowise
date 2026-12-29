@@ -87,3 +87,5 @@ class DecisionExtractionReport:
     # contributes zero decisions, so this is what tells an outage from an
     # empty repo.
     failures: dict[str, str] = field(default_factory=dict)
+    # {source name: count} of model calls that failed inside a source which went on.
+    failed_calls: dict[str, int] = field(default_factory=dict)

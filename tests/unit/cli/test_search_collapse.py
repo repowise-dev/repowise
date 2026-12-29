@@ -23,12 +23,12 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from click.testing import CliRunner
 
 from repowise.cli.commands import _tool_adapters as _ta
 from repowise.cli.commands.risk_cmd import project_risk, risk_command
-from repowise.cli.commands.search_cmd import project, search_command
+from repowise.cli.commands.search_cmd import _fuse_lines, project, search_command
 from repowise.server.mcp_server.tool_search import _grep_hint_for
+from tests.unit._cli_runner import split_runner
 
 # --------------------------------------------------------------------------
 # Payloads shaped like the real tools build them
@@ -93,8 +93,8 @@ SYMBOL_MISS_PAYLOAD = {
     "mode": "symbol",
     "exact_match": False,
     "note": (
-        "No indexed symbol exactly matches 'reslove_width'. The results are fuzzy "
-        "neighbours ranked by token overlap — confirm a hit names what you meant."
+        "No indexed symbol is named 'reslove_width', so no symbol is returned for it. "
+        "Recheck the spelling, or search a shorter part of the name."
     ),
     # Taken from the server rather than hand-written: a fixture that spells the
     # hint itself is one more copy of a wording the tools keep in one place, and
@@ -254,7 +254,7 @@ def _init_git_repo(repo: Path) -> None:
 def _invoke(monkeypatch, command, args, repo, payload, calls=None, expect_exit=0):
     """``risk`` takes its repo as ``--path``; it has no ``--no-workspace``."""
     monkeypatch.setattr(_ta, "run", _spy_run(payload, calls if calls is not None else []))
-    result = CliRunner(mix_stderr=False).invoke(command, [*args, "--path", str(repo)])
+    result = split_runner().invoke(command, [*args, "--path", str(repo)])
     assert result.exit_code == expect_exit, result.output + (result.stderr or "")
     return result
 
@@ -262,7 +262,7 @@ def _invoke(monkeypatch, command, args, repo, payload, calls=None, expect_exit=0
 def _search(monkeypatch, args, repo, payload, calls=None, expect_exit=0):
     """``search`` takes its repo as a trailing positional, not ``--path``."""
     monkeypatch.setattr(_ta, "run", _spy_run(payload, calls if calls is not None else []))
-    result = CliRunner(mix_stderr=False).invoke(
+    result = split_runner().invoke(
         search_command, [*args, str(repo), "--no-workspace"]
     )
     assert result.exit_code == expect_exit, result.output + (result.stderr or "")
@@ -417,7 +417,7 @@ def test_search_reaches_the_tool_with_the_mapped_mode(monkeypatch, repo, request
         return CONCEPT_PAYLOAD
 
     monkeypatch.setattr(_ta, "run", _run)
-    result = CliRunner(mix_stderr=False).invoke(
+    result = split_runner().invoke(
         search_command, ["width", "--mode", requested, str(repo), "--no-workspace"]
     )
     assert result.exit_code == 0, result.output
@@ -436,7 +436,7 @@ def test_search_defaults_to_auto_mode(monkeypatch, repo):
         return CONCEPT_PAYLOAD
 
     monkeypatch.setattr(_ta, "run", _run)
-    result = CliRunner(mix_stderr=False).invoke(
+    result = split_runner().invoke(
         search_command, ["width", str(repo), "--no-workspace"]
     )
     assert result.exit_code == 0, result.output
@@ -513,7 +513,7 @@ def test_search_identifier_resolves_to_symbol_with_lines_and_prose_to_concept(mo
     monkeypatch.setattr(_ta, "run", _run)
 
     # Identifier query with no --mode routes to symbol and carries lines
-    res_ident = CliRunner(mix_stderr=False).invoke(
+    res_ident = split_runner().invoke(
         search_command, ["persist_result", str(repo), "--no-workspace", "--format", "json"]
     )
     assert res_ident.exit_code == 0
@@ -523,7 +523,7 @@ def test_search_identifier_resolves_to_symbol_with_lines_and_prose_to_concept(mo
     assert data_ident["lines"][0]["line"] == 134
 
     # Prose query with no --mode routes to concept
-    res_prose = CliRunner(mix_stderr=False).invoke(
+    res_prose = split_runner().invoke(
         search_command,
         ["how does cost calibration work", str(repo), "--no-workspace", "--format", "json"],
     )
@@ -546,7 +546,7 @@ def test_the_table_path_prints_the_note_and_the_grep_hint(monkeypatch, repo):
     a trimmed projection, and the one a projection test cannot see."""
     result = _search(monkeypatch, ["reslove_width", "--mode", "symbol"], repo,
                      SYMBOL_MISS_PAYLOAD)
-    assert "No indexed symbol exactly matches" in result.output
+    assert "No indexed symbol is named" in result.output
     assert "Retry with" in result.output
 
 
@@ -589,12 +589,12 @@ def test_hybrid_renders_both_shapes(monkeypatch, repo):
 
 def test_json_emits_one_parseable_document(monkeypatch, repo):
     result = _search(monkeypatch, ["width", "--format", "json"], repo, CONCEPT_PAYLOAD)
-    assert json.loads(result.output)["results"][0]["path"].endswith("output.py")
+    assert json.loads(result.stdout)["results"][0]["path"].endswith("output.py")
 
 
 def test_full_emits_the_raw_tool_dict(monkeypatch, repo):
     result = _search(monkeypatch, ["width", "--full"], repo, CONCEPT_PAYLOAD)
-    payload = json.loads(result.output)
+    payload = json.loads(result.stdout)
     assert payload["results"][0]["page_id"] == PAGE_HIT["page_id"]
     assert payload["_meta"]["timing_ms"] == 12.5
 
@@ -605,27 +605,27 @@ def test_an_error_payload_emits_a_document_and_exits_one(monkeypatch, repo):
     payload = {"error": "no index yet", "remedy": "Run 'repowise init'."}
     result = _search(monkeypatch, ["width", "--format", "json"], repo, payload,
                      expect_exit=1)
-    assert json.loads(result.output)["error"] == "no index yet"
+    assert json.loads(result.stdout)["error"] == "no index yet"
 
 
 def test_full_also_exits_one_on_an_error(monkeypatch, repo):
     """``--full`` is exactly the spelling a script reaches for."""
     result = _search(monkeypatch, ["width", "--full"], repo, {"error": "no index yet"},
                      expect_exit=1)
-    assert json.loads(result.output)["error"] == "no index yet"
+    assert json.loads(result.stdout)["error"] == "no index yet"
 
 
 def test_no_results_still_emits_a_document_and_says_so(monkeypatch, repo):
     result = _search(monkeypatch, ["zzz", "--format", "json"], repo, {"results": []})
-    assert json.loads(result.output) == {"query": "zzz", "mode": "concept", "results": []}
+    assert json.loads(result.stdout) == {"query": "zzz", "mode": "concept", "results": []}
 
 
 def test_an_unindexed_repo_emits_a_document(monkeypatch, tmp_path):
-    result = CliRunner(mix_stderr=False).invoke(
+    result = split_runner().invoke(
         search_command, ["q", str(tmp_path), "--no-workspace", "--format", "json"]
     )
     assert result.exit_code == 0
-    assert json.loads(result.output) == {"query": "q", "mode": "concept", "results": []}
+    assert json.loads(result.stdout) == {"query": "q", "mode": "concept", "results": []}
 
 
 # --------------------------------------------------------------------------
@@ -689,6 +689,42 @@ def test_the_fan_out_tags_every_row_with_its_repo(monkeypatch, tmp_path, capsys)
         "api",
         "web",
     ]
+
+
+def _word_replies() -> tuple[dict, dict, dict]:
+    """One word's reply from a repo with symbols, one with only pages, one with nothing."""
+    symbols = {"results": [dict(SYMBOL_HIT)], "mode": "symbol", "exact_match": False, "note": "other symbols"}
+    pages = {"results": [_hit("b.py", 9.0)], "mode": "concept", "fallback": True, "exact_match": False, "note": "pages"}
+    nothing = {"results": [], "mode": "symbol", "exact_match": False, "note": "nothing"}
+    return symbols, pages, nothing
+
+
+def test_the_fan_out_leaves_out_pages_when_a_repo_has_symbols(monkeypatch, tmp_path, capsys):
+    symbols, pages, nothing = _word_replies()
+    _fan(monkeypatch, tmp_path, {"a": nothing, "b": pages, "c": symbols}, fmt="json")
+
+    out = json.loads(capsys.readouterr().out)
+    assert [(r["type"], r["repo"]) for r in out["results"]] == [("symbol", "c")]
+    assert (out["mode"], out["note"]) == ("symbol", "other symbols")
+
+
+def test_the_fan_out_keeps_an_ordinary_concept_reply_beside_symbols(monkeypatch, tmp_path, capsys):
+    """``class Article`` is a symbol search only where ``Article`` is indexed. Elsewhere it
+    is an ordinary concept search, which names no mode, and its pages stay in."""
+    symbols, _, _ = _word_replies()
+    _fan(monkeypatch, tmp_path, {"a": symbols, "b": {"results": [_hit("b.py", 9.0)]}}, fmt="json")
+
+    rows = json.loads(capsys.readouterr().out)["results"]
+    assert {r["repo"] for r in rows} == {"a", "b"}
+
+
+def test_the_fan_out_shows_pages_when_no_repo_has_symbols(monkeypatch, tmp_path, capsys):
+    _, pages, nothing = _word_replies()
+    _fan(monkeypatch, tmp_path, {"a": nothing, "b": pages}, fmt="json")
+
+    out = json.loads(capsys.readouterr().out)
+    assert [(r["type"], r["repo"]) for r in out["results"]] == [("page", "b")]
+    assert (out["mode"], out["note"]) == ("concept", "pages")
 
 
 def test_the_fan_out_honours_the_limit_across_repos(monkeypatch, tmp_path, capsys):
@@ -929,7 +965,7 @@ def test_risk_without_a_target_still_scores_a_revspec(monkeypatch, repo):
         "repowise.cli.commands.risk_cmd.change.score_live_change",
         lambda *a, **k: called.append(a) or (_ for _ in ()).throw(RuntimeError("boom")),
     )
-    result = CliRunner(mix_stderr=False).invoke(risk_command, ["HEAD", "--path", str(repo)])
+    result = split_runner().invoke(risk_command, ["HEAD", "--path", str(repo)])
     assert called, "a bare `repowise risk` must still reach the change scorer"
     assert result.exit_code != 0  # our own boom
 
@@ -1008,14 +1044,14 @@ def test_risk_names_a_target_the_tool_returned_no_card_for(monkeypatch, repo):
 def test_risk_target_json_is_one_document(monkeypatch, repo):
     result = _invoke(monkeypatch, risk_command, ["--target", "a.py", "--format", "json"],
                      repo, RISK_PAYLOAD)
-    targets = json.loads(result.output)["targets"]
+    targets = json.loads(result.stdout)["targets"]
     assert list(targets) == ["packages/core/src/repowise/core/pipeline/persist.py"]
 
 
 def test_risk_target_error_exits_one(monkeypatch, repo):
     result = _invoke(monkeypatch, risk_command, ["--target", "a.py", "--format", "json"],
                      repo, {"error": "no index yet"}, expect_exit=1)
-    assert json.loads(result.output)["error"] == "no index yet"
+    assert json.loads(result.stdout)["error"] == "no index yet"
 
 
 def test_risk_projection_keeps_the_reviewers_and_the_blast_block():
@@ -1057,12 +1093,12 @@ def test_risk_full_on_a_revspec_is_json_not_a_table(monkeypatch, repo):
         "repowise.cli.commands.risk_cmd.change.score_live_change",
         lambda *a, **k: _FakeChangeResult(),
     )
-    result = CliRunner(mix_stderr=False).invoke(
+    result = split_runner().invoke(
         risk_command, ["HEAD", "--path", str(repo), "--full", "--baseline", "0"]
     )
     assert result.exit_code == 0, result.output + (result.stderr or "")
     # The fixture repo has no index, so the tests block says so beside the score.
-    out = json.loads(result.output)
+    out = json.loads(result.stdout)
     assert out["risk"] == 4.2
     assert out["impacted_tests"]["status"] == "no_index"
     assert ChangeRiskResult is not None  # import is the contract this leans on
@@ -1096,7 +1132,7 @@ class _FakeChangeResult:
 def test_changed_file_without_a_target_is_a_usage_error(monkeypatch, repo):
     """It is a modifier on ``--target``, and silently scoring HEAD instead
     would answer a question nobody asked."""
-    result = CliRunner(mix_stderr=False).invoke(
+    result = split_runner().invoke(
         risk_command, ["--changed-file", "a.py", "--path", str(repo)]
     )
     assert result.exit_code == 2
@@ -1309,3 +1345,9 @@ def test_costs_all_names_skipped_repos_by_alias(monkeypatch, tmp_path):
     assert skipped, said
     assert "api-2" in skipped[0]
     assert "api," not in skipped[0]
+
+
+def test_the_projection_keeps_what_a_line_search_does_not_search():
+    payload = {"lines": [], "complete": True, "not_searched": "private files"}
+    assert project(payload, "MODE_NAME", multi=False)["not_searched"] == "private files"
+    assert _fuse_lines([payload, payload], "MODE_NAME")["not_searched"] == "private files"

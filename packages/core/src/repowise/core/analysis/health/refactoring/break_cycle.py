@@ -14,7 +14,8 @@ already encodes (computed once by the engine and threaded in as
 so we use the classic greedy feedback-arc-set heuristic: order the nodes to
 minimise backward edges, then the backward edges are the arcs to remove. It
 is deterministic (sorted tie-breaks) and near-optimal on the small, dense
-components real import cycles form.
+components real import cycles form. Where one link is enough, the one that
+imports the fewest names is taken, and any other as light is named beside it.
 
 A cycle spans files, so — like Extract Helper — the suggestion is emitted
 only from the **canonical anchor** (the lexicographically smallest member),
@@ -23,7 +24,9 @@ so one cycle yields one suggestion, not one per file.
 
 from __future__ import annotations
 
-from ....ingestion.cycles import cycle_edges
+from typing import Any
+
+from ....ingestion.cycles import between_folders, cycle_edges
 from .models import RefactoringContext, RefactoringSuggestion
 from .registry import RefactoringDetector, register
 
@@ -36,13 +39,11 @@ from .registry import RefactoringDetector, register
 _MAX_CYCLE_FILES = 20
 _MAX_CUT_EDGES = 4
 
-# Languages that compile files referencing each other in one pass, so a cycle
-# whose files all sit in one directory (a JVM package, a C# folder that is
-# conventionally one namespace, a Rust module directory) is real but idiomatic:
-# a class and its builder, two entities that point at each other. It is still
-# reported, at low confidence and labelled as such, not as a cut to make.
-_SAME_DIRECTORY_IDIOM_LANGUAGES = frozenset({"java", "kotlin", "scala", "csharp", "rust"})
-_IDIOM_LABEL = "same directory, idiomatic"
+# A link is worth naming by what it imports while the names are this few.
+_MAX_NAMES_SHOWN = 3
+# Other links as light as the one named: a hint, not the whole ring.
+_MAX_EQUAL_CUTS = 3
+_INSIDE_LABEL = "inside one folder"
 
 
 def _greedy_mfas(members: tuple[str, ...], edges: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -102,21 +103,65 @@ def _greedy_mfas(members: tuple[str, ...], edges: list[tuple[str, str]]) -> list
     return sorted(set(cut))
 
 
-def _split_path(path: str) -> tuple[str, str]:
-    """``(directory, basename)`` of a repo path, either separator."""
-    head, _, tail = path.replace("\\", "/").rpartition("/")
-    return head, tail
-
-
 def _basename(path: str) -> str:
-    return _split_path(path)[1]
+    return path.replace("\\", "/").rpartition("/")[2]
 
 
-def _same_directory_idiom(language: str, members: tuple[str, ...]) -> bool:
-    """Whether every member sits in one directory of an idiom language."""
-    if language not in _SAME_DIRECTORY_IDIOM_LANGUAGES:
-        return False
-    return len({_split_path(m)[0] for m in members}) == 1
+def _cut_edge(graph: Any, u: str, v: str) -> dict[str, Any]:
+    """The link as the plan stores it, with what it imports when that is a short list."""
+    names = _names(graph, u, v)
+    named: dict[str, Any] = {}
+    if len(names) > _MAX_NAMES_SHOWN:
+        named = {"name_count": len(names)}
+    elif names:
+        named = {"names": names}
+    return {"from": u, "to": v, **named}
+
+
+def _offered(graph: Any, path: str) -> set[str]:
+    """The names *path* defines or passes on, ``export * from`` followed to its files."""
+    offered: set[str] = set()
+    files = [path]
+    for file in files:  # grows while it runs
+        for _, target, data in graph.out_edges(file, data=True):
+            if data.get("edge_type") == "defines":
+                offered.add(graph.nodes[target].get("name"))
+                continue
+            names = data.get("imported_names") or ()
+            offered.update(names)
+            if "*" in names and target not in files:
+                files.append(target)
+    return offered
+
+
+def _names(graph: Any, u: str, v: str) -> list[str]:
+    """What the link imports; empty when that is the whole module.
+
+    ``import pkg.config`` stores the module's own name, which says nothing of
+    how much of it is used, so only names the imported file offers count.
+    """
+    names = list(graph[u][v].get("imported_names") or ())
+    return names if "*" not in names and _offered(graph, v).issuperset(names) else []
+
+
+def _weight(graph: Any, u: str, v: str) -> tuple[bool, int]:
+    """How much hangs on the link; a whole-module import comes last."""
+    names = _names(graph, u, v)
+    return (not names, len(names))
+
+
+def _lightest_cuts(
+    graph: Any, members: tuple[str, ...], edges: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """The links that each open the loop alone and import the fewest names, sorted.
+
+    Empty when no single link opens it.
+    """
+    alone = [e for e in edges if not _greedy_mfas(members, [x for x in edges if x != e])]
+    if not alone:
+        return []
+    least = min(_weight(graph, *e) for e in alone)
+    return [e for e in alone if _weight(graph, *e) == least]
 
 
 @register
@@ -141,16 +186,21 @@ class BreakCycleDetector(RefactoringDetector):
         edges = cycle_edges(ctx.graph, members)
         if not edges:
             return []
-        cut = _greedy_mfas(members, edges)
+        lightest = _lightest_cuts(ctx.graph, members, edges)
+        cut = lightest[:1] or _greedy_mfas(members, edges)
         if not cut or len(cut) > _MAX_CUT_EDGES:
             return []
 
         size = len(members)
-        plan = {
+        plan: dict[str, Any] = {
             "cycle": list(members),
-            "cut_edges": [{"from": u, "to": v} for u, v in cut],
+            "cut_edges": [_cut_edge(ctx.graph, u, v) for u, v in cut],
         }
-        evidence = {
+        if len(lightest) > 1:
+            plan["equal_cuts"] = [
+                {"from": u, "to": v} for u, v in lightest[1 : _MAX_EQUAL_CUTS + 1]
+            ]
+        evidence: dict[str, Any] = {
             "cycle_size": size,
             "edge_count": len(edges),
             "cut_count": len(cut),
@@ -160,10 +210,12 @@ class BreakCycleDetector(RefactoringDetector):
         # break; a sprawling component with many back-edges is murkier.
         confidence = "high" if len(cut) == 1 and size <= 4 else "medium"
         label = f"cycle[{size}]"
-        if _same_directory_idiom(ctx.language, members):
+        if not between_folders(members):
+            # Few of these are worth a change: a package and its own modules, a
+            # class and its builder. Still reported, never as a cut to make.
             confidence = "low"
-            plan["idiom"] = evidence["idiom"] = "same_directory"
-            label = f"{label} ({_IDIOM_LABEL})"
+            plan["inside_folder"] = evidence["inside_folder"] = True
+            label = f"{label} ({_INSIDE_LABEL})"
         cut_label = ", ".join(f"{_basename(u)}->{_basename(v)}" for u, v in cut)
         return [
             RefactoringSuggestion(

@@ -6,6 +6,7 @@ Also serves the SFC tags (svelte, vue, astro), whose script blocks parse as TS.
 from __future__ import annotations
 
 import posixpath
+import re
 
 from tree_sitter import Node
 
@@ -107,6 +108,85 @@ def _meta_glob_import(stmt_node: Node, module_node: Node, raw: str, src: str) ->
     ]
 
 
+_PATH_START = ("./", "../", "/")
+
+
+def _template_paths(node: Node) -> tuple[str, ...]:
+    """The paths a template can mean, with ``*`` for each ``${}``; none when it names no folder.
+
+    Webpack's inline loaders end in ``!``, which a file name or a query may hold
+    too. So what follows the last one is read, and also the path as written,
+    unless only what follows starts like a path (``./``, ``../``, ``/``).
+    """
+    text, start = node.text or b"", node.start_byte
+    parts, at = [], 1
+    for hole in (c for c in node.named_children if c.type == "template_substitution"):
+        parts.append(text[at : hole.start_byte - start])
+        at = hole.end_byte - start
+    parts.append(text[at:-1])
+    if any(c in part for part in parts for c in b"*{}\\"):
+        return ()
+    whole = b"\0".join(parts).decode("utf-8", "replace")
+    resource = whole.rpartition("!")[2]
+    paths = [resource]
+    if whole.startswith(_PATH_START) or not (whole[:1] == "!" or resource.startswith(_PATH_START)):
+        paths.append(whole)
+    return tuple(dict.fromkeys(p for text in paths if (p := _hole_path(text))))
+
+
+def _hole_path(path: str) -> str | None:
+    """*path* without its query (``?v=${stamp}``) and with ``*`` for each hole.
+
+    A hole stands for one path segment or a part of one. ``None`` for a URL,
+    and for a path with a hole that does not start with a written folder, as it
+    would match any file.
+    """
+    path = path.partition("?")[0]
+    if ":" in path.partition("/")[0]:
+        return None  # a URL
+    if "\0" in path and not path.partition("\0")[0].rpartition("/")[0]:
+        return None
+    return re.sub("\0+", "*", path) or None
+
+
+def _dynamic_import(
+    stmt_node: Node, module_node: Node, module_text: str, raw: str, src: str
+) -> list[Import]:
+    """``import('./mod')`` binds a module namespace at runtime, so it is a
+    wildcard, which keeps the target's exports live. The names it is
+    destructured into still bind, for call resolution, unless the path is
+    computed: no one file declares them then."""
+    if module_node.type == "template_string":
+        paths = _template_paths(module_node)
+        if not paths:
+            return []
+        path = paths[-1]
+        if len(paths) > 1 or "*" in path:
+            return [
+                GlobImport(
+                    raw_statement=raw,
+                    module_path=path,
+                    imported_names=["*"],
+                    is_relative=path.startswith("."),
+                    resolved_file=None,
+                    glob_patterns=paths,
+                    computed=True,
+                )
+            ]
+        module_text = path
+    return [
+        Import(
+            raw_statement=raw,
+            module_path=module_text,
+            imported_names=["*"],
+            is_relative=module_text.startswith("."),
+            resolved_file=None,
+            bindings=dynamic_import_bindings(stmt_node, src),
+            is_reexport=False,
+        )
+    ]
+
+
 def _cjs_imports(stmt_node: Node, raw: str, src: str) -> list[Import]:
     """CommonJS: every ``require()`` in the statement, re-exports marked.
 
@@ -148,20 +228,7 @@ def _ts_js_statement(
             )
         ]
     if _is_dynamic_esm_import(stmt_node):
-        # ``import('./mod')`` binds a module namespace at runtime, so it is a
-        # wildcard, which keeps the target's exports live. The names it is
-        # destructured into still bind, for call resolution.
-        return [
-            Import(
-                raw_statement=raw,
-                module_path=module_text,
-                imported_names=["*"],
-                is_relative=module_text.startswith("."),
-                resolved_file=None,
-                bindings=dynamic_import_bindings(stmt_node, src),
-                is_reexport=False,
-            )
-        ]
+        return _dynamic_import(stmt_node, module_node, module_text, raw, src)
     if language in _CJS_LANGUAGES and stmt_node.type in _CJS_STATEMENTS:
         return _cjs_imports(stmt_node, raw, src)
     return [_generic_import(stmt_node, module_text, raw, language, src)]

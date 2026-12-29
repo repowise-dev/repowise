@@ -11,7 +11,6 @@ from tree_sitter import Node
 
 from ..extractors import node_text
 from ..extractors.tcl import is_tcl_package_operand, is_tcl_switch_arm, tcl_call_namespace
-from ..lang_helpers import swift
 from ..lang_helpers.python import definition_time_scopes, is_local_definition
 from ..language_configs import LanguageConfig
 from ..models import TS_JS_LANGUAGES, CallReceiver, CallSite, FileInfo, Symbol
@@ -22,23 +21,14 @@ from ..parser_helpers import (
     _cpp_explicit_template_call,
     _elixir_call_is_definitional,
     _find_enclosing_symbol,
-    _innermost_by_line,
     _objc_call_is_block_variable,
     _objc_message_selector,
     _overload_arguments,
 )
 from ..python_tasks import is_fire_and_forget
+from .enclosing import Enclosing
 
 _node_text = node_text
-
-# ``this.field`` and ``a.b.c``, a path of names the resolver walks field by field.
-_JAVA_OWN_FIELD = re.compile(r"(?:this|super)\.([A-Za-z_$][\w$]*)")
-_JAVA_FIELD_PATH = re.compile(r"[a-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+")
-# ``Outer.Inner``: capitalised names, each after the first holding a lower-case
-# letter, so ``X.CONST`` is not one. Same shape as the java.scm member-type pattern.
-_JAVA_MEMBER_TYPE_PATH = re.compile(
-    r"[A-Z][A-Za-z0-9_]*(?:\.[A-Z][A-Za-z0-9_]*[a-z][A-Za-z0-9_]*)+"
-)
 
 def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
     """Describe an inner call captured as another call's receiver.
@@ -50,12 +40,6 @@ def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
 
     if node.type == "identifier":
         return _dart_call_receiver(node, src)
-    if (
-        node.type == "call_expression"
-        and node.child_by_field_name("function") is None
-        and node.child_by_field_name("arguments") is None
-    ):
-        return _swift_call_receiver(node, src)
     arguments = node.child_by_field_name("arguments")
     argument_count = _count_arguments(arguments) if arguments is not None else None
 
@@ -78,97 +62,10 @@ def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
     receiver_name = None
     if receiver is not None and receiver.type in ("identifier", "this", "self", "scoped_identifier"):
         receiver_name = _node_text(receiver, src).strip() or None
+    elif receiver is not None and receiver.type == "selector_expression":
+        # Go ``h.store.New().Run()``: without ``h.store`` the inner call reads as a bare ``New()``.
+        receiver_name = _receiver_text("go", receiver, src)
     return CallReceiver(target_name, receiver_name, argument_count)
-
-
-def _java_chain_receiver(node: Node, inner: CallReceiver, src: str) -> CallReceiver:
-    """*inner* with the receiver java.scm captures for the same call outside a chain.
-
-    ``Outer.Inner.m()``, ``new Foo().m()``, ``((Foo) x).m()``, ``this.field.m()``
-    and ``a.b.m()``. Either way the call is marked as one on an expression.
-    """
-    obj = node.child_by_field_name("object")
-    if obj is None:
-        return inner
-    name = None
-    if obj.type == "field_access":
-        path = "".join(_node_text(obj, src).split())
-        own_field = _JAVA_OWN_FIELD.fullmatch(path)
-        if own_field:
-            name = own_field.group(1)
-        elif _JAVA_MEMBER_TYPE_PATH.fullmatch(path) or _JAVA_FIELD_PATH.fullmatch(path):
-            name = path
-    else:
-        name = _java_written_object_type(obj, src)
-    return replace(inner, receiver_name=name, unnamed_object=True)
-
-
-def _java_written_object_type(obj: Node, src: str) -> str | None:
-    """The class ``new Foo<T>()``, ``new Outer.Inner()`` or ``((Foo) x)`` writes, as a receiver name."""
-    if obj.type == "parenthesized_expression" and obj.named_children:
-        obj = obj.named_children[0]
-        if obj.type != "cast_expression" or len(obj.children_by_field_name("type")) != 1:
-            return None
-    elif obj.type != "object_creation_expression":
-        return None
-    written = obj.child_by_field_name("type")
-    if written is not None and written.type == "generic_type":
-        written = written.named_children[0]
-    if written is None:
-        return None
-    name = "".join(_node_text(written, src).split())
-    if written.type == "type_identifier" or _JAVA_MEMBER_TYPE_PATH.fullmatch(name):
-        return name
-    return None
-
-
-def _swift_call_receiver(call: Node, src: str) -> CallReceiver | None:
-    """Describe a Swift call captured as another call's receiver."""
-    named = call.named_children
-    callee = named[0] if named else None
-    suffix = next((child for child in named if child.type == "call_suffix"), None)
-    if callee is None or suffix is None:
-        return None
-    count = _swift_suffix_arg_count(suffix)
-    if count is None:
-        return None
-
-    if callee.type == "simple_identifier":
-        return CallReceiver(_node_text(callee, src).strip(), None, count)
-    if callee.type != "navigation_expression" or len(callee.named_children) != 2:
-        return None
-
-    receiver, nav_suffix = callee.named_children
-    target = next((c for c in nav_suffix.named_children if c.type == "simple_identifier"), None)
-    if target is None:
-        return None
-    receiver_name = _swift_receiver_name(receiver, src)
-    if receiver.type != "call_expression" and receiver_name is None:
-        return None
-    return CallReceiver(_node_text(target, src).strip(), receiver_name, count)
-
-
-def _swift_suffix_arg_count(suffix: Node) -> int | None:
-    """Argument count for a Swift ``call_suffix``, or ``None`` for a ``[...]`` subscript."""
-    value_args = next((c for c in suffix.named_children if c.type == "value_arguments"), None)
-    if value_args is not None:
-        if any(c.type == "[" for c in value_args.children):
-            return None
-        return _count_arguments(value_args)
-    if any(c.type == "lambda_literal" for c in suffix.named_children):
-        return 1
-    return None
-
-
-def _swift_receiver_name(receiver: Node, src: str) -> str | None:
-    """Receiver text for a Swift inner call, or ``None`` when chained or unsupported."""
-    if receiver.type == "call_expression":
-        return None
-    if receiver.type in ("simple_identifier", "self_expression"):
-        return _node_text(receiver, src).strip() or None
-    if receiver.type == "navigation_expression":
-        return _receiver_text("swift", receiver, src)
-    return None
 
 
 def _function_target(function: Node) -> tuple[Node | None, Node | None]:
@@ -277,7 +174,6 @@ _PATH_RECEIVERS = frozenset(
         ("apex", "field_access"),
         ("java", "field_access"),
         ("csharp", "member_access_expression"),
-        ("swift", "navigation_expression"),
     }
 )
 _DOTTED_PATH = re.compile(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+")
@@ -406,21 +302,13 @@ def _extract_calls(
     file_info: FileInfo,
     src: str,
     symbols: list[Symbol],
+    enclosing: Enclosing,
 ) -> list[CallSite]:
     """Extract function/method call sites from the AST."""
     from ..language_data import get_builtin_calls
 
     call_builtins = get_builtin_calls(file_info.language)
 
-    symbol_ranges = sorted(
-        # The body of a class in a function runs as part of that function.
-        [
-            (s.start_line, s.end_line, s.id)
-            for s in symbols
-            if not is_local_definition(s) or (s.kind != "class" and s.language not in TS_JS_LANGUAGES)
-        ],
-        key=lambda t: (t[0], -t[1]),
-    )
     nested = [
         (s.start_line, s.end_line)
         for s in symbols
@@ -429,11 +317,9 @@ def _extract_calls(
 
     # Each call as ``(site, call)``; see ``_fold_receiverless_twins``.
     calls: list[tuple[tuple[int, int, str], CallSite]] = []
-    scopes = _Scopes(symbol_ranges, _innermost_by_line(symbol_ranges), nested)
+    scopes = _Scopes(enclosing, nested)
     for capture_dict in matches:
         if "call.site" not in capture_dict:
-            continue
-        if file_info.language == "swift" and swift.runs_optional_closure(capture_dict["call.site"][0]):
             continue
         found = _call_from_match(
             capture_dict, config, file_info.language, src, call_builtins, scopes
@@ -444,11 +330,9 @@ def _extract_calls(
 
 
 class _Scopes(NamedTuple):
-    """The symbols of a file by their lines, to find the one a call is made in."""
+    """The symbols of a file, to find the one a call is made in."""
 
-    ranges: list[tuple[int, int, str]]
-    #: The innermost symbol of each line.
-    innermost: list[str | None]
+    enclosing: Enclosing
     #: The lines of the Python functions and classes inside a function.
     nested: list[tuple[int, int]]
 
@@ -457,9 +341,9 @@ class _Scopes(NamedTuple):
         if any(start <= line <= end for start, end in self.nested):
             defining = definition_time_scopes(site_node)
             if defining:
-                spans = [span for span in self.ranges if span[:2] not in defining]
+                spans = [span for span in self.enclosing.lines if span[:2] not in defining]
                 return _find_enclosing_symbol(line, spans)
-        return self.innermost[line] if line < len(self.innermost) else None
+        return self.enclosing.around(site_node)
 
 
 def _call_from_match(
@@ -511,11 +395,6 @@ def _call_from_match(
     receiver_call = (
         _call_receiver_from_node(receiver_call_nodes[0], src) if receiver_call_nodes else None
     )
-    if language == "java" and receiver_call is not None and receiver_call.receiver_name is None:
-        receiver_call = _java_chain_receiver(receiver_call_nodes[0], receiver_call, src)
-    if receiver_call_nodes and receiver_call is None and language == "swift":
-        # Avoid resolving an unsupported chained call by its bare name.
-        return None
     scope_nodes = capture_dict.get("call.scope", [])
     line = site_node.start_point[0] + 1
     has_object = _OBJECT_TESTS.get(language)
@@ -537,10 +416,11 @@ def _call_from_match(
         receiver_call=receiver_call,
         start_byte=target_nodes[0].start_byte,
         argument_types=_written_types(language, site_node, arguments, src),
-        argument_names=_argument_names(arguments, src, language) if arguments else None,
-        scope_name=_node_text(scope_nodes[0], src).strip() if scope_nodes else (perl_scope or qualifier),
+        argument_names=_argument_names(arguments, src) if arguments else None,
+        scope_name=(
+            _written_scope(scope_nodes[0], language, src) if scope_nodes else (perl_scope or qualifier)
+        ),
         namespace=tcl_namespace,
-        argument_labels=swift.call_labels(arg_nodes[0].parent) if language == "swift" and arg_nodes else None,
         edge_type=("references" if site_node.type in config.reference_call_node_types else "calls"),
         supplied_props=_jsx_supplied_props(site_node, src),
         # Ceiling: schedulers matched by name, the task followed within its
@@ -551,6 +431,19 @@ def _call_from_match(
         is_construction=site_node.type in config.construction_call_node_types,
     )
     return (site_node.start_byte, site_node.end_byte, target_name), call
+
+
+def _written_scope(scope: Node, language: str, src: str) -> str:
+    """The qualifier next to the called name, with ``std::`` kept where a C++ one starts there.
+
+    ``chrono`` alone, of ``std::chrono::duration_cast<T>(d)``, could be a repository's namespace.
+    """
+    text = _node_text(scope, src).strip()
+    outer = scope.parent.parent if language == "cpp" and scope.parent is not None else None
+    if outer is None or outer.type != "qualified_identifier":
+        return text
+    first = outer.child_by_field_name("scope")
+    return f"std::{text}" if first is not None and _node_text(first, src).strip() == "std" else text
 
 
 def _perl_call_names(
@@ -673,7 +566,6 @@ _OBJECT_TESTS: dict[str, Callable[[Node], bool]] = {
     "java": _java_object_is_unnamed,
     "csharp": _csharp_call_has_object,
     "rust": _rust_call_has_object,
-    "swift": swift.is_implicit_member,
 }
 
 

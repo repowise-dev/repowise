@@ -206,7 +206,7 @@ class ExternalCallsMixin:
         on = engine.receiver(file_path, call)
         if on is None:
             return None
-        module = self._module_of_type(file_path, ecosystem, on.type)
+        module = self._module_of_type(file_path, on.type)
         if self._names_repo_code(ecosystem, module):
             return None
         if ecosystem == "npm" and self._mocked_away(file_path, module):
@@ -225,7 +225,7 @@ class ExternalCallsMixin:
             binding=on.known_by,
         )
 
-    def _module_of_type(self, file_path: str, ecosystem: str, name: str) -> str:
+    def _module_of_type(self, file_path: str, name: str) -> str:
         """The import specifier in a type's full name (``pg`` in ``pg.Pool``): one this file
         imports, else what stands before the first part written like a type."""
         imported = [
@@ -380,7 +380,7 @@ class ExternalCallsMixin:
                 return None
             attributes = []
         source = binding.source_file or ""
-        if not source.startswith(_EXTERNAL_PREFIX) or binding.member_of:
+        if not source.startswith(_EXTERNAL_PREFIX):
             return None
         return binding, attributes
 

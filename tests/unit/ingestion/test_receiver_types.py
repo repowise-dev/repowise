@@ -20,7 +20,6 @@ from repowise.core.ingestion.languages.receiver_types import (
     scan_declarations,
     types_by_class,
     types_in_span,
-    unwrapped_names_in_span,
 )
 
 
@@ -320,12 +319,6 @@ class TestKotlinRefusals:
         lowercase-anchored is all that separates the two."""
         assert declared_types("class Server : BaseServer() { }", "kotlin") == {}
 
-    def test_kotlin_reaches_class_scope(self) -> None:
-        """Unlike Python's, a Kotlin property is named with no qualifier, so a
-        class-scope declaration can answer for a bare receiver. It earned 56 of
-        ktor's 1,349 gained edges — small, and measured rather than assumed."""
-        assert "kotlin" in IMPLICIT_FIELD_LANGUAGES
-
     def test_a_class_scope_property_is_a_field(self) -> None:
         source = (
             "class C {\n    private val logger: Logger = make()\n"
@@ -419,116 +412,6 @@ class TestKotlinFieldScope:
     def test_an_uninitialised_property_is_a_field(self) -> None:
         source = "abstract class Repo {\n    abstract val api: Api\n}"
         assert fields(source, "kotlin", [])["api"] == "Api"
-
-
-class TestSwiftShapes:
-    """Swift annotates after the name, and one shape reaches 88% of it.
-
-    Measured over swift-nio and Alamofire: 4,001 single-name parameters, 2,876
-    stored properties, 2,104 `var`s, 1,356 underscore-label parameters, 1,304
-    `let`s and 736 two-name-label parameters are all `name: Type`.
-    """
-
-    def test_a_typed_let(self) -> None:
-        body = "func run() {\n    let ctx: ChannelContext = loop.context\n}"
-        assert declared_types(body, "swift")["ctx"] == "ChannelContext"
-
-    def test_a_typed_var(self) -> None:
-        body = "func run() {\n    var channel: ServerChannel = make()\n}"
-        assert declared_types(body, "swift")["channel"] == "ServerChannel"
-
-    def test_a_plain_parameter(self) -> None:
-        body = "func handle(request: HTTPRequest) { request.body() }"
-        assert declared_types(body, "swift")["request"] == "HTTPRequest"
-
-    def test_an_underscore_label_names_the_second_identifier(self) -> None:
-        body = "func handle(_ request: HTTPRequest) { request.body() }"
-        assert declared_types(body, "swift")["request"] == "HTTPRequest"
-
-    def test_a_two_name_label_names_the_second_identifier(self) -> None:
-        """The declared name is `loop`, not `on`. A pattern anchored at `(` or
-        `,` takes the label and is wrong 736 times over the two repos; taking
-        the identifier adjacent to the colon is right in all three spellings
-        with no branch on any of them."""
-        body = "func handle(on loop: EventLoop) { loop.execute() }"
-        types = declared_types(body, "swift")
-        assert types["loop"] == "EventLoop"
-        assert "on" not in types
-
-    def test_a_construction(self) -> None:
-        body = "func run() {\n    let body = ResponseBody(request)\n}"
-        assert declared_types(body, "swift")["body"] == "ResponseBody"
-
-    def test_an_opaque_type_keeps_its_type(self) -> None:
-        """`some Foo` is a `Foo` at the call site, as `any Foo` is."""
-        body = "func run() {\n    let opaque: some Renderer = make()\n}"
-        assert declared_types(body, "swift")["opaque"] == "Renderer"
-
-    def test_an_optional_keeps_its_type(self) -> None:
-        body = "func run() {\n    var channel: ServerChannel? = nil\n}"
-        assert declared_types(body, "swift")["channel"] == "ServerChannel"
-
-    def test_an_implicitly_unwrapped_optional_keeps_its_type(self) -> None:
-        body = "func run() {\n    let session: Session! = current\n}"
-        assert declared_types(body, "swift")["session"] == "Session"
-
-
-class TestSwiftRefusals:
-    def test_an_array_types_nothing(self) -> None:
-        """The value is an Array of Header, not a Header. The type token starts
-        with `[`, so it matches nothing rather than matching wrongly."""
-        body = "func run() {\n    let items: [Header] = request.headers\n}"
-        assert "items" not in declared_types(body, "swift")
-
-    def test_a_dictionary_types_nothing(self) -> None:
-        """`]` is kept out of the closer set precisely so the inner `k: V` of a
-        dictionary type cannot close on it."""
-        body = "func run() {\n    let lookup: [String: Header] = request.map\n}"
-        assert declared_types(body, "swift") == {}
-
-    def test_a_factory_call_is_not_a_construction(self) -> None:
-        body = "func run() {\n    let cache = Store.shared(request)\n}"
-        assert "cache" not in declared_types(body, "swift")
-
-    def test_a_chained_construction_types_nothing(self) -> None:
-        body = "func run() {\n    let x = Builder().build()\n}"
-        assert declared_types(body, "swift") == {}
-
-    def test_a_doc_comment_parameter_is_not_a_declaration(self) -> None:
-        """swift-nio carries 18,722 `///` lines and 331 `- Parameter Name:`
-        ones, which read exactly like `name: Type`. `///` starts with `//`, so
-        one line-comment pattern covers them; Swift needs no block strip, since
-        genuine `/* */` runs are 15 in swift-nio and 2 in Alamofire."""
-        body = "/// - Parameter Handler: the RequestHandler to use\nfunc run() { }"
-        assert declared_types(body, "swift") == {}
-
-    def test_an_initialiser_parameter_is_not_a_field(self) -> None:
-        """It sits at type scope and closes on `=` exactly as a stored property
-        does, and it is a parameter. The captured keyword is what refuses it."""
-        source = (
-            "class C {\n    init(timeout: Duration = .seconds(5)) { }\n"
-            "    func run() { timeout.tick() }\n}"
-        )
-        assert "timeout" not in fields(source, "swift", [(2, 2), (3, 3)])
-
-    def test_a_stored_property_is_a_field(self) -> None:
-        source = (
-            "class C {\n    private let logger: Logger = Logger()\n"
-            "    func run() {\n        logger.debug()\n    }\n}"
-        )
-        assert fields(source, "swift", [(3, 5)])["logger"] == "Logger"
-
-    def test_an_init_assigned_stored_property_is_a_field(self) -> None:
-        """`let api: Api` has no initialiser; `init` assigns it, so it ends its line."""
-        source = (
-            "final class Repo {\n    private let api: Api\n"
-            "    init(api: Api) { self.api = api }\n    func run() { api.get() }\n}"
-        )
-        assert fields(source, "swift", [(4, 4)]) == {"api": "Api"}
-
-    def test_a_computed_property_is_a_field(self) -> None:
-        source = "class C {\n    var store: Store { Store.shared }\n}"
-        assert fields(source, "swift", [])["store"] == "Store"
 
 
 class TestDartShapes:
@@ -776,22 +659,6 @@ class TestGoFields:
         assert go_fields("type C[T any] struct{ A *Api }") == {"A": "Api"}
 
 
-class TestKotlinTrailingLambda:
-    """A property built by a constructor whose only argument is a lambda (#3761)."""
-
-    def test_a_constructor_with_only_a_trailing_lambda(self) -> None:
-        body = 'fun f() {\n    val c = Client {\n        println("}")\n    }\n    c.get()\n}'
-        assert declared_types(body, "kotlin")["c"] == "Client"
-
-    def test_a_constructor_lambda_followed_by_a_chain_is_not_a_construction(self) -> None:
-        body = "fun f() {\n    val c = Client { }.build()\n}"
-        assert "c" not in declared_types(body, "kotlin")
-
-    def test_a_lowercase_lambda_only_call_is_not_a_construction(self) -> None:
-        body = "fun f() {\n    val x = remember { Foo() }\n}"
-        assert "x" not in declared_types(body, "kotlin")
-
-
 class TestGoCallAssignments:
     """``x := f(..)``: the call the resolver reads a return type from."""
 
@@ -835,14 +702,12 @@ class TestGoCallAssignments:
         assert scan_call_assignments("x := f()\n", "java") == ()
 
 
-class TestSwiftDartCallAssignments:
-    """``let x = try f(..)``, ``final x = await f(..);``."""
+class TestDartCallAssignments:
+    """``final x = await f(..);``."""
 
     @pytest.mark.parametrize(
         ("language", "statement", "expected"),
         [
-            ("swift", "let r = try await make()", CallAssignment(2, "r", None, "make")),
-            ("swift", "var r = try? A.make()", CallAssignment(2, "r", "A", "make")),
             (
                 "dart",
                 "final r = await make(\n    ')');",
@@ -860,8 +725,6 @@ class TestSwiftDartCallAssignments:
     @pytest.mark.parametrize(
         ("language", "statement"),
         [
-            ("swift", "let r = make()\n    .other()"),
-            ("swift", "let r = make()\n    as! Other"),
             ("dart", "final r = make()\n    .other();"),
             ("dart", "final r = make()\n    ..other();"),
             ("java", "var r = make()\n    .other();"),
@@ -871,41 +734,6 @@ class TestSwiftDartCallAssignments:
         self, language: str, statement: str
     ) -> None:
         assert scan_call_assignments(f"f() {{\n  {statement}\n}}", language) == ()
-
-    def test_a_new_statement_on_the_next_line_keeps_the_call(self) -> None:
-        body = "f() {\n  let r = make()\n  r.load()\n}"
-        assert scan_call_assignments(body, "swift") == (CallAssignment(2, "r", None, "make"),)
-
-    @pytest.mark.parametrize(
-        ("statement", "expected"),
-        [
-            ("if let r = findRepo() {", CallAssignment(2, "r", None, "findRepo")),
-            ("if var r = findRepo() {", CallAssignment(2, "r", None, "findRepo")),
-            ("guard let r = findRepo() else { return }", CallAssignment(2, "r", None, "findRepo")),
-            ("while let r = findRepo() {", CallAssignment(2, "r", None, "findRepo")),
-        ],
-    )
-    def test_swift_optional_binding(self, statement: str, expected: CallAssignment) -> None:
-        body = f"f() {{\n  {statement}\n}}"
-        assert scan_call_assignments(body, "swift") == (expected,)
-
-    def test_swift_optional_binding_multiple_clauses(self) -> None:
-        body = "f() {\n  if let o = makeRepo(), let r = findRepo() {\n  }\n}"
-        assert scan_call_assignments(body, "swift") == (
-            CallAssignment(2, "o", None, "makeRepo"),
-            CallAssignment(2, "r", None, "findRepo"),
-        )
-
-    @pytest.mark.parametrize(
-        "statement",
-        [
-            "let r = makeRepo() { Other() }",
-            "if case let .some(r) = findRepo() {",
-        ],
-    )
-    def test_swift_call_without_a_binding_is_refused(self, statement: str) -> None:
-        body = f"f() {{\n  {statement}\n}}"
-        assert scan_call_assignments(body, "swift") == ()
 
 
 class TestClassScope:
@@ -973,14 +801,12 @@ def test_the_language_set_is_what_the_patterns_declare() -> None:
     """Excluding a language means removing its shapes, not gating a caller."""
     assert set(RECEIVER_TYPE_LANGUAGES) == {
         "apex",
-        "cpp",
         "csharp",
         "dart",
         "go",
         "java",
         "kotlin",
         "pascal",
-        "swift",
     }
 
 
@@ -999,177 +825,8 @@ def test_an_empty_body_is_not_an_error(language: str) -> None:
     assert declared_types("", language) == {}
 
 
-def unwrapped(body: str) -> frozenset[str]:
-    """The names in *body* whose type came from inside a wrapper."""
-    return unwrapped_names_in_span(scan_declarations(body, "cpp"), 1, 10_000)
-
-
-class TestCppDeclarations:
-    """The C family's shape with ``::``, a pointer star, and lowercase heads."""
-
-    @pytest.mark.parametrize(
-        ("body", "expected"),
-        [
-            ("Slice key = x;", {"key": "Slice"}),
-            ("Status s;", {"s": "Status"}),
-            ("DB* db;", {"db": "DB"}),
-            ("DB *db;", {"db": "DB"}),
-            ("Options& opt = o;", {"opt": "Options"}),
-            ("const Options& opt = o;", {"opt": "Options"}),
-            ("leveldb::Slice key;", {"key": "Slice"}),
-            ("void f(Slice key, DB* db);", {"key": "Slice", "db": "DB"}),
-            ("Row scratch{1};", {"scratch": "Row"}),
-        ],
-    )
-    def test_the_shapes_it_reads(self, body: str, expected: dict[str, str]) -> None:
-        assert declared_types(body, "cpp") == expected
-
-    @pytest.mark.parametrize(
-        ("body", "expected"),
-        [
-            ("Iterator* const iter_;", {"iter_": "Iterator"}),
-            ("Context *const ctx_;", {"ctx_": "Context"}),
-            ("class Pool* pool_;", {"pool_": "Pool"}),
-            ("const Poly* prev, *poly, *next;", {"prev": "Poly", "poly": "Poly", "next": "Poly"}),
-            ("Node* a = nullptr, *b = f(1, 2), c;", {"a": "Node", "b": "Node", "c": "Node"}),
-        ],
-    )
-    def test_the_field_and_declarator_forms_it_reads(
-        self, body: str, expected: dict[str, str]
-    ) -> None:
-        assert declared_types(body, "cpp") == expected
-
-    @pytest.mark.parametrize(
-        ("body", "expected"),
-        [
-            ("void f(Slice key, int n);", {"key": "Slice"}),
-            ("Slice a, b(3);", {"a": "Slice"}),
-            ("Slice a, b) {", {"a": "Slice"}),
-            ("x = y < z, w;", {}),
-            ('Label a = "x, q;";', {"a": "Label"}),
-            ("typedef Foo a, b;", {"a": "Foo"}),
-            ("total = a * b, c;", {"b": "a"}),
-            ("Foo a{1}, b;", {"a": "Foo"}),
-            ("Peer * factor, item;", {"factor": "Peer"}),
-            ("Peer* a = make<int, item == 0>(), *b;", {"a": "Peer"}),
-        ],
-    )
-    def test_a_list_that_ends_no_declaration_adds_no_later_name(
-        self, body: str, expected: dict[str, str]
-    ) -> None:
-        """Only a list closed by ``;`` declares its later names."""
-        assert declared_types(body, "cpp") == expected
-
-    def test_a_later_declarator_of_a_field_list_is_a_field(self) -> None:
-        source = "class Host {\n  Peer a, *b;\n};\n"
-        assert {(d.name, d.closer) for d in scan_declarations(source, "cpp")} == {
-            ("a", ";"),
-            ("b", ";"),
-        }
-
-    def test_a_method_declaration_is_not_a_variable(self) -> None:
-        """The commonest line in a C++ header, and the reason ``(`` cannot close.
-
-        ``Status doIt(int x);`` reads as a ``doIt`` of type ``Status`` under any
-        closer set that admits the bracket, and a header is mostly these.
-        """
-        assert declared_types("Status doIt(int x);", "cpp") == {}
-
-    @pytest.mark.parametrize(
-        ("body", "expected"),
-        [
-            ("BtRequestMessage msg(0, 16);", {"msg": "BtRequestMessage"}),
-            ("EdgeEnv env(this, EdgeEnv::kShellEscape);", {"env": "EdgeEnv"}),
-            ("GraphViz graph(&state_,\n    &disk_);", {"graph": "GraphViz"}),
-            ("for (Cursor it(str); it.ok(); it.next()) {}", {"it": "Cursor"}),
-            ("for (Node* node : nodes) {}", {"node": "Node"}),
-            ("for (const Edge& edge : edges) {}", {"edge": "Edge"}),
-            ("auto peer = new Peer(1, 2);", {"peer": "Peer"}),
-            ("auto* peer = new Peer;", {"peer": "Peer"}),
-            ("auto spec = Spec{1};", {"spec": "Spec"}),
-            ("auto buf = detail::counting_buffer<>();", {"buf": "counting_buffer"}),
-            ("auto rule = std::unique_ptr<Rule>(new Rule(name));", {"rule": "Rule"}),
-        ],
-    )
-    def test_a_constructed_local_is_typed(self, body: str, expected: dict[str, str]) -> None:
-        assert declared_types(body, "cpp") == expected
-
-    @pytest.mark.parametrize(
-        "body",
-        [
-            "Peer make(Config);",
-            "Peer make(const Config&);",
-            "Peer make(int);",
-            "Peer make();",
-            "Peer make(config) {",
-            "Peer make(x) const;",
-            "return a * b(c);",
-            "for (auto* node : nodes) {}",
-            "auto peer = makePeer(1);",
-            "auto peer = makePeer();",
-            "auto spec = Spec(s).Clone();",
-            "auto spec = Spec{1}.Clone();",
-            "auto peer = new Peer(1)\n  ->Next();",
-        ],
-    )
-    def test_a_function_declaration_or_call_is_not_a_construction(self, body: str) -> None:
-        """``T name(..)`` also declares a function, and ``auto x = f(..)`` is typed by ``f``."""
-        assert declared_types(body, "cpp") == {}
-
-    def test_auto_names_no_type(self) -> None:
-        assert declared_types("auto it = m.begin();", "cpp") == {}
-
-    @pytest.mark.parametrize("keyword", ["struct", "class", "namespace", "union", "enum"])
-    def test_a_keyword_head_is_not_a_type(self, keyword: str) -> None:
-        assert declared_types(f"{keyword} foo {{", "cpp") == {}
-
-    def test_a_builtin_is_refused(self) -> None:
-        assert declared_types("int count = 0;", "cpp") == {}
-
-    def test_a_comment_declares_nothing(self) -> None:
-        source = "// Slice key is the thing;\n/* Status s; */\nDB* db;"
-        assert declared_types(source, "cpp") == {"db": "DB"}
-
-
-class TestCppWrapperUnwrapping:
-    """``shared_ptr<Foo> p`` is a ``Foo`` at every call its arrow can reach."""
-
-    def test_a_smart_pointer_yields_what_it_holds(self) -> None:
-        assert declared_types("std::shared_ptr<Request> req;", "cpp") == {"req": "Request"}
-        assert unwrapped("std::shared_ptr<Request> req;") == {"req"}
-
-    def test_a_deleter_is_not_what_the_arrow_reaches(self) -> None:
-        assert declared_types("std::unique_ptr<Peer, D> peer;", "cpp") == {"peer": "Peer"}
-
-    def test_a_container_keeps_its_head(self) -> None:
-        """The control the unwrap has to fail: ``v.size()`` is not ``Entry::size``."""
-        assert declared_types("std::vector<Entry> items;", "cpp") == {"items": "vector"}
-        assert unwrapped("std::vector<Entry> items;") == frozenset()
-
-    def test_a_repo_wrapper_is_not_assumed_to_forward(self) -> None:
-        """Whether ``SharedHandle``'s arrow forwards is not written here."""
-        assert declared_types("SharedHandle<Thing> h;", "cpp") == {"h": "SharedHandle"}
-        assert unwrapped("SharedHandle<Thing> h;") == frozenset()
-
-    def test_weak_ptr_forwards_nowhere(self) -> None:
-        assert unwrapped("std::weak_ptr<Thing> w;") == frozenset()
-
-    def test_another_language_keeps_the_generic_head(self) -> None:
-        """The unwrap is C++ only: a Kotlin ``Column<T>`` really is a ``Column``."""
-        assert declared_types("val c: Column<Thing> = x", "kotlin") == {"c": "Column"}
-
-
-def test_cpp_is_a_field_language() -> None:
-    """C++ names a field bare, and declares it in a header away from the call.
-
-    An out-of-line body reads its fields from the class its includes declare
-    (``CppFieldOwners._field_owner``), so class scope answers for it too.
-    """
-    assert "cpp" in IMPLICIT_FIELD_LANGUAGES
-
-
 def test_c_has_no_shapes_of_its_own() -> None:
-    """``c`` shares the C++ call strategies and is excluded here instead.
+    """``c`` has its call strategies and is excluded here instead.
 
     A struct declares no method, so the pair index the fallback ends in can
     hold nothing for it.

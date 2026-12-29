@@ -16,7 +16,6 @@ from repowise.core.generation.context_assembler import (
     ContextAssembler,
     FilePageContext,
     InfraPageContext,
-    SccPageContext,
     SymbolSpotlightContext,
 )
 from repowise.core.generation.models import GenerationConfig
@@ -544,17 +543,6 @@ def _symbol_ctx() -> SymbolSpotlightContext:
     )
 
 
-def _scc_ctx() -> SccPageContext:
-    return SccPageContext(
-        scc_id="scc-001",
-        files=["src/a.py", "src/b.py"],
-        cycle_description="",
-        total_symbols=2,
-        member_symbols=[{"file_path": "src/a.py", "symbols": [{"name": "f", "signature": ""}]}],
-        cross_imports=[{"from": "src/a.py", "to": "src/b.py"}],
-    )
-
-
 def test_file_page_renders_german_headings_and_prose(german_generator):
     ctx = _file_ctx()
     page = german_generator._structural_page(
@@ -627,32 +615,6 @@ def test_infra_and_api_contract_pages_render_german(german_generator):
     assert "## Operationen" in api.content
     assert "## Typen" in api.content
     assert "1 aufrufbare Operation und 1 Typ" in api.content
-
-
-def test_scc_page_renders_german(german_generator):
-    page = german_generator._structural_scc_page(
-        _scc_ctx(), "scc-001", structural_page_title("de", "scc_page", "scc-001")
-    )
-
-    assert page.title == "Statischer Importzyklus: scc-001"
-    assert "**Zyklus-ID:** `scc-001`" in page.content
-    assert "## Dateien im Zyklus" in page.content
-    assert "## Die Schleife" in page.content
-    assert "**Symbole insgesamt im Zyklus:** 2" in page.content
-
-
-def test_scc_page_starts_at_its_heading(generator):
-    """A stray newline ahead of the heading is stripped after the page was
-    already streamed to the store, so every SCC page was written twice and
-    archived a version nobody made."""
-    from repowise.core.generation.mermaid_safety import sanitize_pages
-
-    page = generator._structural_scc_page(
-        _scc_ctx(), "scc-001", structural_page_title("en", "scc_page", "scc-001")
-    )
-
-    assert page.content.startswith("# ")
-    assert sanitize_pages([page]) == 0
 
 
 def test_an_unsupported_language_renders_exactly_what_english_does(generator, klingon_generator):

@@ -525,7 +525,7 @@ def _degrees(
 
 
 async def _load_enrichment(
-    session: AsyncSession, repo_id: str
+    session: AsyncSession, repo_id: str, cut: dict | None
 ) -> tuple[dict[str, _GitFacts], set[str], dict[str, str]]:
     """Git metadata by path, unreachable files, and wiki page summaries by target."""
     # Only the columns ``_git_fields`` reads: a full row carries the authors,
@@ -541,7 +541,7 @@ async def _load_enrichment(
     )
     git_by_path = {row[0]: _GitFacts(*row) for row in git_result}
 
-    dead_files = await dead_file_paths(session, repo_id)
+    dead_files = await dead_file_paths(session, repo_id, cut)
 
     page_result = await session.execute(
         select(Page.target_path, Page.summary).where(
@@ -762,7 +762,10 @@ async def build_architecture_view(
     session: AsyncSession,
     repo_id: str,
     include_symbols: bool = False,
+    cut: dict | None = None,
 ) -> ArchitectureView:
+    """The architecture view; *cut* is the dead-code cross-repo cut's inputs
+    (``deps.cross_repo_cut_inputs``)."""
     from . import load_repo
 
     repo = await load_repo(session, repo_id)
@@ -785,7 +788,7 @@ async def build_architecture_view(
     in_degree, out_degree = _degrees(view_edges)
 
     externals = await _external_views(session, repo_id)
-    git_by_path, dead_files, page_map = await _load_enrichment(session, repo_id)
+    git_by_path, dead_files, page_map = await _load_enrichment(session, repo_id, cut)
     pr_pcts = _percentile_ranks([n.pagerank for n in all_nodes])
     raw_layers, kg = await _raw_layers(session, repo, repo_id, node_id_set, file_nodes)
     facts = _NodeFacts(

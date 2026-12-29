@@ -250,10 +250,12 @@ def _cpp_sql(literal: str) -> str:
 
 # A literal must contain one of these verb shapes to be treated as SQL at all.
 # ``UPDATE`` alone matches prose ("update the settings"), so it requires its
-# ``SET`` companion; ``SELECT`` requires ``FROM``.
+# ``SET`` companion; ``SELECT`` requires ``FROM``. ``INSERT OR`` takes SQLite's five
+# conflict words only, as "insert or update into list" is prose.
+_INSERT_INTO = r"\bINSERT\s+(?:(?:OR\s+(?:ROLLBACK|ABORT|FAIL|IGNORE|REPLACE)|IGNORE)\s+)?INTO\s"
 _SQL_VERB_RE = re.compile(
     r"\bSELECT\s[\s\S]+?\sFROM\s"
-    r"|\bINSERT\s+INTO\s"
+    rf"|{_INSERT_INTO}"
     r"|\bUPDATE\s+\S+\s+SET\s"
     r"|\bDELETE\s+FROM\s"
     r"|\bMERGE\s+INTO\s",
@@ -272,7 +274,7 @@ _TABLE_TOKEN = r'([A-Za-z_"\[`][\w."\[\]`$]*)'
 _VERB_TABLE_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("select", re.compile(r"\bFROM\s+" + _TABLE_TOKEN, re.IGNORECASE)),
     ("join", re.compile(r"\bJOIN\s+" + _TABLE_TOKEN, re.IGNORECASE)),
-    ("insert", re.compile(r"\bINSERT\s+INTO\s+" + _TABLE_TOKEN, re.IGNORECASE)),
+    ("insert", re.compile(_INSERT_INTO + r"\s*" + _TABLE_TOKEN, re.IGNORECASE)),
     # ``ON DUPLICATE KEY UPDATE c = ...`` and ``DO UPDATE SET`` name no table.
     (
         "update",
@@ -283,6 +285,40 @@ _VERB_TABLE_RES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("delete", re.compile(r"\bDELETE\s+FROM\s+" + _TABLE_TOKEN, re.IGNORECASE)),
 )
 _WRITE_VERBS = frozenset({"insert", "update", "delete"})
+
+# ``FETCH [direction] FROM <cursor>`` names a cursor, not a table, though the FROM
+# capture above reads it as one (``DECLARE c CURSOR FOR ...`` then ``FETCH NEXT FROM
+# c``). The capture is skipped where it starts at the FROM of such a clause and names
+# a cursor the literal declares. A table that shares a cursor's name is still read
+# where a query reads it. T-SQL's ``FROM GLOBAL <cursor>`` is read the same way. A
+# ``@variable`` cursor never matches the table token. FETCH is reserved in T-SQL,
+# MySQL and PostgreSQL, so no column carries the name unquoted; PostgreSQL's ``MOVE``
+# is not reserved (``SELECT id, move FROM orders``) and is left out.
+_CURSOR_NAME = r'(?P<name>"[^"]+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_]\w*)'
+_CURSOR_DECLARE_RE = re.compile(
+    r"\bDECLARE\s+" + _CURSOR_NAME + r"(?:\s+(?:BINARY|ASENSITIVE|INSENSITIVE|NO|SCROLL))*"
+    r"\s+CURSOR\b",
+    re.IGNORECASE,
+)
+_CURSOR_FETCH_RE = re.compile(
+    r"\bFETCH"
+    r"(?:\s+(?:NEXT|PRIOR|FIRST|LAST|ABSOLUTE|RELATIVE|FORWARD|BACKWARD|ALL|[-+]?\d+|@\w+))*"
+    r"\s+(?P<kw>FROM|IN)\s+(?:GLOBAL\s+)?" + _CURSOR_NAME + r"(?![\w.])",
+    re.IGNORECASE,
+)
+
+
+def _cursor_fetches(literal: str) -> set[int]:
+    """The offsets of the FROM in each ``FETCH ... FROM <cursor>`` of a cursor *literal* declares."""
+    cursors = {strip_quotes(m["name"]).lower() for m in _CURSOR_DECLARE_RE.finditer(literal)}
+    if not cursors:
+        return set()
+    return {
+        m.start("kw")
+        for m in _CURSOR_FETCH_RE.finditer(literal)
+        if strip_quotes(m["name"]).lower() in cursors
+    }
+
 
 # Identifier-shaped tokens a naive FROM/JOIN capture can grab instead of a
 # table name: SQL keywords (``FROM (SELECT``) and English stopwords from prose
@@ -835,8 +871,11 @@ class SqlStringsDialect:
         """Table names by pattern, for a literal that does not parse."""
         found: list[tuple[str, str]] = []
         scopes = _cte_scopes(literal)
+        cursor_fetches = _cursor_fetches(literal)
         for verb, pattern in _VERB_TABLE_RES:
             for m in pattern.finditer(literal):
+                if m.start() in cursor_fetches:
+                    continue
                 name = m.group(1)
                 if name is None or _is_cut(literal, m.end(1)):
                     continue

@@ -17,7 +17,9 @@ from typing import Any
 import click
 
 from repowise.cli.helpers import (
+    cross_repo_cut_inputs,
     err_console,
+    find_workspace_root,
     repo_index_session,
     resolve_command_target,
     run_async,
@@ -109,12 +111,18 @@ def _rewrite_with_model(root: Path, yes: bool) -> bool:
     provider._cost_tracker = tracker
 
     async def write() -> Any:
-        async with repo_index_session(root) as opened:
+        async with repo_index_session(root, required=True) as opened:
             if opened is None:
                 raise click.ClickException(f"No index for {root}. Run `repowise init` there first.")
             session, repo_id = opened
             return await write_first_look(
-                session, repo_id, root, provider=provider, settings=settings, app_url=_web_url(root)
+                session,
+                repo_id,
+                root,
+                provider=provider,
+                settings=settings,
+                app_url=_web_url(root),
+                cross_repo=_cross_repo(root),
             )
 
     try:
@@ -130,6 +138,11 @@ def _rewrite_with_model(root: Path, yes: bool) -> bool:
     return True
 
 
+def _cross_repo(root: Path) -> dict[str, Any]:
+    """The dead-code cross-repo cut's inputs, as the assessment report reads them."""
+    return cross_repo_cut_inputs(root, find_workspace_root(root))
+
+
 _WRITING = "[dim]No repo report yet; writing it from the index.[/dim]"
 
 
@@ -141,7 +154,9 @@ async def _report(session: Any, repo_id: str, root: Path, web: str | None) -> An
     report = await load_baseline(session, repo_id, root)
     if report is None:
         err_console.print(_WRITING)
-        report = await write_first_look(session, repo_id, root, app_url=web)
+        report = await write_first_look(
+            session, repo_id, root, app_url=web, cross_repo=_cross_repo(root)
+        )
     return report
 
 
@@ -201,22 +216,31 @@ async def _run(root: Path, fmt: str, since_last: bool, prompt: bool = False) -> 
     from repowise.core.report.first_look.write import RENDERED, render_document
     from repowise.core.report.render import render_json, report_renderers
 
-    async with repo_index_session(root) as opened:
+    async with repo_index_session(root, required=True) as opened:
         if opened is None:
             raise click.ClickException(f"No index for {root}. Run `repowise init` there first.")
         session, repo_id = opened
         web = _web_url(root)
         if since_last:
             report = await _report(session, repo_id, root, web)
-            found = await staleness(session, repo_id, report, root)
+            found = await staleness(
+                session, repo_id, report, root, cross_repo=_cross_repo(root)
+            )
             if fmt == "json":
                 return render_json(found.to_json())
             return _since_last_text(report, found)
         if await load_baseline(session, repo_id, root) is None:
             err_console.print(_WRITING)
-        living = await build_living(session, repo_id, root, store_missing=True, app_url=web)
+        living = await build_living(
+            session,
+            repo_id,
+            root,
+            store_missing=True,
+            app_url=web,
+            cross_repo=_cross_repo(root),
+        )
         if prompt:
-            # The prompt the web page's "Hand to agent" copies: open items only.
+            # The prompt the web page's "Copy prompt" copies: open items only.
             statuses = {i: s.status for i, s in living.statuses.items()}
             return render_report_prompt(living.report, statuses=statuses) + "\n"
         # The HTML page holds each item's prompt; the Markdown and JSON exports none.

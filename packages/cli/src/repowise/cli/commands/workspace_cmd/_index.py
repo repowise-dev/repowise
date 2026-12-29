@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from rich.markup import escape
+
 from repowise.cli.helpers import (
     console,
     find_workspace_root,
@@ -15,6 +17,7 @@ from repowise.cli.helpers import (
 )
 from repowise.core.docs_mode import DocsMode, resolve_docs_mode
 from repowise.core.index_scope import fast_to_full_command
+from repowise.core.redaction import redact_secrets
 
 if TYPE_CHECKING:
     from repowise.core.workspace.config import WorkspaceConfig
@@ -143,8 +146,8 @@ def _run_index_for_repo(
     docs = _RepoDocs(docs_mode=docs_mode, skip_reason=docs_skip_reason)
     _document_added_repo(repo_path, ctx, index, docs)
     _save_added_repo_config(repo_path, ctx, primary_cfg)
-    head, state = _save_added_repo_state(repo_path, ctx, index, docs)
-    _record_in_workspace(ws_root, ws_config, alias, head, repo_path)
+    state = _save_added_repo_state(repo_path, ctx, index, docs)
+    _record_in_workspace(ws_root, ws_config, alias, index.indexed_commit, repo_path)
     _note_missing_docs(alias, state, docs.skip_reason)
 
 
@@ -254,7 +257,8 @@ def _resolve_docs_provider(
         )
     except Exception as exc:
         console.print(
-            f"  [yellow]Provider unavailable ({exc}); building documentation from code.[/yellow]"
+            f"  [yellow]Provider unavailable ({escape(redact_secrets(str(exc)))}); building documentation from code.[/yellow]",
+            soft_wrap=True,
         )
         return None
     console.print(
@@ -273,10 +277,12 @@ def _index_added_repo(repo_path: Path, alias: str, ctx: Any) -> Any:
     decisions here, so the index carries no provider.
     """
     from repowise.cli.commands.init_cmd.workspace import _RepoIndex
+    from repowise.cli.helpers import get_head_commit
     from repowise.core.pipeline import PhaseTimingRecorder
     from repowise.core.pipeline.full_index import index_repo_full
 
     recorder = PhaseTimingRecorder()
+    indexed_commit = get_head_commit(repo_path)
     try:
         result = run_async(
             index_repo_full(
@@ -290,7 +296,9 @@ def _index_added_repo(repo_path: Path, alias: str, ctx: Any) -> Any:
         warn(f"Indexing failed for '{alias}': {exc}")
         return None
     console.print(f"  [green]✓[/green] {result.file_count} files, {result.symbol_count:,} symbols")
-    return _RepoIndex(result=result, callback=recorder, provider=None)
+    return _RepoIndex(
+        result=result, callback=recorder, provider=None, indexed_commit=indexed_commit
+    )
 
 
 def _added_repo_ctx(
@@ -338,23 +346,20 @@ def _added_repo_ctx(
     )
 
 
-def _save_added_repo_state(
-    repo_path: Path, ctx: Any, index: Any, docs: Any
-) -> tuple[str | None, dict]:
-    """Write the state workspace init writes for a repo; returns ``(head, state)``.
+def _save_added_repo_state(repo_path: Path, ctx: Any, index: Any, docs: Any) -> dict:
+    """Write and return the state workspace init writes for a repo.
 
     Called after the add's config writes, which the config fingerprint reads.
     """
     from repowise.cli.commands.init_cmd.persistence import stamp_fresh_index
     from repowise.cli.commands.init_cmd.workspace import _repo_state
-    from repowise.cli.helpers import get_head_commit, save_state
+    from repowise.cli.helpers import save_state
 
-    head = get_head_commit(repo_path)
-    state = _repo_state(head, repo_path, ctx, index, docs, [])
+    state = _repo_state(repo_path, ctx, index, docs, [])
     stamp_fresh_index(state, repo_path, index.result)
     # Freshly full-indexed, so stamp the terminal store format.
     save_state(repo_path, state, full_index=True)
-    return head, state
+    return state
 
 
 def _record_in_workspace(

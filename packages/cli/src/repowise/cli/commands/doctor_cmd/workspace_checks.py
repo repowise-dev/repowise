@@ -4,40 +4,30 @@ from __future__ import annotations
 
 from pathlib import Path as _DoctorPath
 
+from rich.markup import escape
 from rich.table import Table
 
 from repowise.cli.helpers import console
 
 
-def _run_workspace_checks(
-    ws_root: _DoctorPath,
-    ws_config,
-    *,
-    repair: bool,
-    fmt: str = "table",
-) -> list[str]:
-    """Run workspace-level validation. Returns a list of issue strings.
+def _print_rows(rows: list[tuple[str, str, str]], title: str) -> None:
+    table = Table(title=title)
+    table.add_column("Repo", style="cyan")
+    table.add_column("Status")
+    table.add_column("Detail")
+    for row in rows:
+        table.add_row(*row)
+    console.print(table)
 
-    Covers:
-      - Per-entry directory existence & ``.git`` presence.
-      - State drift between ``WorkspaceConfig.last_commit_at_index`` and
-        each repo's ``.repowise/state.json``.
-      - MCP server registration (best-effort detection in claude config).
-      - ``--repair``: sync the workspace config from disk and drop dead
-        workspace entries (with a notice), reporting any change to the
-        primary (default) repo. A member whose ``state.json`` is missing is
-        flagged with the ``repowise update`` command that rebuilds it,
-        rather than rebuilt here. Skipped when ``fmt != "table"``; callers
-        must not pass ``repair=True`` with a non-table format.
-    """
-    from repowise.core.workspace.update import (
-        read_state_commit,
-        sync_workspace_state_from_disk,
-    )
+
+def _check_entries(
+    ws_root: _DoctorPath, ws_config
+) -> tuple[list[tuple[str, str, str]], list[str], list[str], list[tuple[str, str]]]:
+    """``(table rows, issues, dead aliases, (alias, path) without a state.json)``."""
+    from repowise.core.workspace.update import read_state_commit
 
     rows: list[tuple[str, str, str]] = []
     issues: list[str] = []
-
     dead_entries: list[str] = []
     missing_state: list[tuple[str, str]] = []
     for entry in ws_config.repos:
@@ -86,15 +76,44 @@ def _run_workspace_checks(
             missing_state.append((entry.alias, entry.path))
         else:
             rows.append((entry.alias, "[green]OK[/green]", entry.path))
+    # No issue: which outside members are here differs per machine, and the run named them.
+    rows.extend(
+        (escape(m.entry.alias), "[yellow]SKIPPED[/yellow]", escape(m.entry.path))
+        for m in ws_config.left_out
+    )
 
+    return rows, issues, dead_entries, missing_state
+
+
+def _run_workspace_checks(
+    ws_root: _DoctorPath,
+    ws_config,
+    *,
+    repair: bool,
+    fmt: str = "table",
+) -> list[str]:
+    """Run workspace-level validation. Returns the issue strings.
+
+    After a repair, the issues that are left.
+
+    Covers:
+      - Per-entry directory existence & ``.git`` presence.
+      - State drift between ``WorkspaceConfig.last_commit_at_index`` and
+        each repo's ``.repowise/state.json``.
+      - MCP server registration (best-effort detection in claude config).
+      - ``--repair``: sync the workspace config from disk and drop dead
+        workspace entries (with a notice), reporting any change to the
+        primary (default) repo. A member whose ``state.json`` is missing is
+        flagged with the ``repowise update`` command that rebuilds it,
+        rather than rebuilt here. Skipped when ``fmt != "table"``; callers
+        must not pass ``repair=True`` with a non-table format.
+    """
+    from repowise.core.workspace.config import WorkspaceConfig
+    from repowise.core.workspace.update import sync_workspace_state_from_disk
+
+    rows, issues, dead_entries, missing_state = _check_entries(ws_root, ws_config)
     if fmt == "table":
-        table = Table(title="repowise Workspace Doctor")
-        table.add_column("Repo", style="cyan")
-        table.add_column("Status")
-        table.add_column("Detail")
-        for r in rows:
-            table.add_row(*r)
-        console.print(table)
+        _print_rows(rows, "repowise Workspace Doctor")
 
         # MCP server registration: best-effort, advisory only.
         _check_mcp_registered(ws_root)
@@ -128,6 +147,12 @@ def _run_workspace_checks(
             )
         if not changed and not dead_entries and not missing_state:
             console.print("[green]No workspace-level repairs needed.[/green]")
+        if changed or dead_entries:
+            before = rows
+            rows, issues, _, _ = _check_entries(ws_root, WorkspaceConfig.load(ws_root))
+            moved = [r for r in rows if r not in before or "OK" not in r[1]]
+            if moved:
+                _print_rows(moved, "After the repair")
 
     return issues
 

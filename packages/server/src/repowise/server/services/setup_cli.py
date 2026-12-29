@@ -56,7 +56,7 @@ class CliRun:
 
 def run_cli(args: list[str], *, cwd: Path, timeout: float) -> CliRun:
     """``repowise <args>`` in *cwd*. Never raises."""
-    argv = [sys.executable, "-m", "repowise.cli.main", *args]
+    argv = [sys.executable, "-P", "-m", "repowise.cli.main", *args]
     try:
         proc = subprocess.run(
             argv,

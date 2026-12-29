@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import posixpath
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -18,6 +18,8 @@ from .ts_workspace import _vitest_glob_to_regex, resolve_via_workspaces
 if TYPE_CHECKING:
     from tree_sitter import Node
 
+    from ..models import GlobImport
+
 # Metro (React Native) platform extensions, in sorted order so the candidates
 # generated from them are deterministic.
 PLATFORM_SEGMENTS: tuple[str, ...] = ("android", "ios", "native", "web")
@@ -25,6 +27,14 @@ _PLATFORM_FILE_EXTS: tuple[str, ...] = (".ts", ".tsx", ".mts", ".cts", ".js", ".
 _PLATFORM_SUFFIXES: tuple[str, ...] = tuple(
     f".{platform}{ext}" for platform in PLATFORM_SEGMENTS for ext in _PLATFORM_FILE_EXTS
 )
+
+
+_MODULE_EXTS: tuple[str, ...] = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx")
+_SFC_EXTS: tuple[str, ...] = (".vue", ".svelte", ".astro")
+# What a specifier may leave out, in probe order: the extension (``./Foo`` is
+# ``Foo.vue``), then the directory index.
+_PROBED = (*_MODULE_EXTS, *(f"/index{ext}" for ext in _MODULE_EXTS))
+_PROBED_WITH_SFC = (*_PROBED, *_SFC_EXTS, *(f"/index{ext}" for ext in _SFC_EXTS))
 
 
 def detect_platform_files(paths: Iterable[str]) -> bool:
@@ -70,8 +80,8 @@ def _strip_query(module_path: str) -> str:
     return head if sep and head else module_path
 
 
-def _resolve_relative(module_path: str, importer_path: str, ctx: ResolverContext) -> str | None:
-    """Resolve a relative specifier (``./x``, ``../x``) to a file in the repository."""
+def relative_candidates(module_path: str, importer_path: str, *, sfc: bool) -> Iterator[str]:
+    """Every path a relative specifier (``./x``, ``../x``) can name, in probe order."""
     importer_dir = Path(importer_path).parent
     # Join + normalize via posixpath so ``../../helper/html`` collapses
     # against the importer's directory. ``pathlib`` doesn't normalize
@@ -79,45 +89,17 @@ def _resolve_relative(module_path: str, importer_path: str, ctx: ResolverContext
     # step, every cross-directory relative import silently fails to
     # resolve and reads as an external dep.
     base_posix = posixpath.normpath(posixpath.join(importer_dir.as_posix(), module_path))
-    if base_posix in ctx.path_set:
-        return base_posix
-    exts: tuple[str, ...] = (
-        ".ts",
-        ".tsx",
-        ".mts",
-        ".cts",
-        ".js",
-        ".jsx",
-        "/index.ts",
-        "/index.tsx",
-        "/index.mts",
-        "/index.cts",
-        "/index.js",
-        "/index.jsx",
-    )
-    if ctx.has_sfc_files:
-        # Both the bare file (``./Foo`` -> ``Foo.vue``) and the directory
-        # index (``./components/TodoList`` -> ``.../TodoList/index.vue``).
-        # The index forms were missing here while ``/index.ts`` and
-        # ``/index.js`` were present, so a directory-index component
-        # resolved to nothing and read as unreachable — the same gap
-        # ``subpath_imports`` already handles via ``/index.svelte``.
-        exts = (
-            *exts,
-            ".vue",
-            ".svelte",
-            ".astro",
-            "/index.vue",
-            "/index.svelte",
-            "/index.astro",
-        )
-    for ext in exts:
-        candidate = base_posix + ext
-        if candidate in ctx.path_set:
-            return candidate
+    yield base_posix
+    for ext in _PROBED_WITH_SFC if sfc else _PROBED:
+        yield base_posix + ext
     # An extension the compiler emits names the source file
     # (``./foo.js`` is ``./foo.ts``): the one rule of the alias resolver.
-    for candidate in source_names_of_written(base_posix):
+    yield from source_names_of_written(base_posix)
+
+
+def _resolve_relative(module_path: str, importer_path: str, ctx: ResolverContext) -> str | None:
+    """Resolve a relative specifier to a file in the repository."""
+    for candidate in relative_candidates(module_path, importer_path, sfc=ctx.has_sfc_files):
         if candidate in ctx.path_set:
             return candidate
     return None
@@ -209,12 +191,10 @@ def resolve_ts_js_import_all(
         posixpath.join(Path(importer_path).parent.as_posix(), module_path)
     )
     platform_targets: set[str] = set()
-    for platform in PLATFORM_SEGMENTS:
-        for ext in _PLATFORM_FILE_EXTS:
-            for stem in (base_posix, f"{base_posix}/index"):
-                candidate = f"{stem}.{platform}{ext}"
-                if candidate in ctx.path_set:
-                    platform_targets.add(candidate)
+    for suffix in _PLATFORM_SUFFIXES:
+        for stem in (base_posix, f"{base_posix}/index"):
+            if stem + suffix in ctx.path_set:
+                platform_targets.add(stem + suffix)
     platform_targets.discard(single or "")
     targets.extend(sorted(platform_targets))
     return tuple(targets)
@@ -253,6 +233,25 @@ def resolve_ts_js_glob(
     matched -= removed
     matched.discard(importer_path)
     return tuple(sorted(matched))
+
+
+def resolve_template_path(
+    imp: GlobImport, importer_path: str, ctx: ResolverContext
+) -> tuple[str, ...]:
+    """Every indexed file a template path may load, sorted.
+
+    The path is read each way an import may spell a file: as written, without
+    its extension, and with the one the compiler emits. A relative one also
+    names Metro's platform files, as in :func:`resolve_ts_js_import_all`.
+    """
+    globs: list[str] = []
+    for pattern in imp.glob_patterns:
+        platform = _PLATFORM_SUFFIXES if ctx.has_platform_files and pattern.startswith(".") else ()
+        exts = "{" + ",".join(_MODULE_EXTS + _SFC_EXTS + platform) + "}"
+        globs += (pattern, f"{pattern}/index{exts}", *source_names_of_written(pattern))
+        if not pattern.endswith("*"):
+            globs.append(f"{pattern}{exts}")
+    return resolve_ts_js_glob(tuple(globs), importer_path, ctx)
 
 
 def _glob_files(

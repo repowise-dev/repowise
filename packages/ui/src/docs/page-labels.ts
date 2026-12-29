@@ -1,10 +1,7 @@
 // Display labels for wiki pages — replace raw graph ids with derived names.
 //
-// Generation titles carry raw graph ids ("Module: community-207",
-// "Static Import Cycle: scc-103"). The human-readable names live on the page
-// itself — module titles already carry the derived path, and SCC members are
-// listed in the cycle description — so labels are derived client-side instead
-// of leaking ids. metadata.derived_label, when present, always wins
+// Generation titles can carry raw graph ids ("Module: community-207"), so the
+// label is derived client-side instead of leaking one. metadata.derived_label, when present, always wins
 // (future-proofing for generation-side labels).
 //
 // This lives apart from the tree component because the breadcrumb trail
@@ -13,35 +10,10 @@
 
 import type { DocPageSummary } from "@repowise-dev/types/docs";
 
-export const RAW_GRAPH_ID = /^(?:community|scc)[-_\s]?\d+$/i;
-
-export function sccDisplayLabel(page: DocPageSummary): string {
-  // The label is parsed out of the body, so a row fetched without one has
-  // nothing to derive from and keeps its title. Callers that render cycle
-  // pages in a list fetch those rows in full for this reason.
-  if (!page.content) return page.title;
-  // Cycle members appear back-ticked in the generated description; prefer
-  // the "Files Involved" section when present so prose mentions don't leak in.
-  const involved = page.content.split(/^##\s+Files Involved\s*$/im)[1];
-  const section = involved ? involved.split(/^##\s/m)[0] ?? involved : page.content;
-  const paths = [...section.matchAll(/`([^`\s]+\/[^`\s]+)`/g)].map((m) => m[1]!);
-  if (paths.length === 0) return page.title;
-
-  // Common directory of the members, shown as its last two segments —
-  // "Cycle: generation/page_generator" reads better than "scc-103".
-  let common = (paths[0] ?? "").split("/").slice(0, -1);
-  for (const p of paths.slice(1)) {
-    const parts = p.split("/").slice(0, -1);
-    let i = 0;
-    while (i < common.length && i < parts.length && common[i] === parts[i]) i++;
-    common = common.slice(0, i);
-  }
-  const dir = common.slice(-2).join("/");
-  return dir ? `Cycle: ${dir}` : page.title;
-}
+export const RAW_GRAPH_ID = /^community[-_\s]?\d+$/i;
 
 // Page types whose target_path is a real file. Everything else is named by its
-// title (or, for module / layer / cycle pages, the label derived from it): an
+// title (or, for module / layer pages, the label derived from it): an
 // overview's path is the repo name and an onboarding page's is a slot, and
 // neither reads as a row label.
 const PATH_NAMED_TYPES = new Set(["file_page", "api_contract", "infra_page"]);
@@ -83,7 +55,6 @@ export function displayLabel(page: DocPageSummary): string {
     const fallback = page.target_path.split("/").pop() ?? page.target_path;
     return RAW_GRAPH_ID.test(fallback) ? page.title : fallback;
   }
-  if (page.page_type === "scc_page") return sccDisplayLabel(page);
   if (page.page_type === "layer_page") return page.title.replace(/^Layer:\s*/i, "");
   return page.title;
 }

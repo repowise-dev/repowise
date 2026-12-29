@@ -149,7 +149,6 @@ def _signals(
         pagerank=pr,
         betweenness={p: 0.0 for p in paths},
         community=com,
-        sccs=(),
         git_meta_map=git_meta,
         dead_code_by_file={},
         decisions_all=decisions,

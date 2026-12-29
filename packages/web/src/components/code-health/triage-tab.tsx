@@ -14,6 +14,7 @@
 
 import { useCallback, useMemo, type ReactNode } from "react";
 import useSWR from "swr";
+import { useTranslations } from "next-intl";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   TriageView,
@@ -133,7 +134,14 @@ export function TriageTab({
   // The map holds tests, docs examples, build, vendored and generated files
   // out by default (the server names the set); `include` brings some back.
   const hold = { hold: "map" as const, include };
-  const railLabels = useAreaRailLabels();
+  const t = useTranslations("views.codeHealth.areaRail");
+  const labels = useAreaRailLabels();
+  // The score above counts every file, the map production code: two figures
+  // for one repository, so the map says why while both are at their default.
+  const railLabels =
+    (scope ?? "all") === "all" && include.length === 0
+      ? { ...labels, mapDescription: `${labels.mapDescription} ${t("mapProductionNote")}` }
+      : labels;
   const churn = useChurnExtras(id, overlay === "churn");
 
   const prefix = `/repos/${id}`;

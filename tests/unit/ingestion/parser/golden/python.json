@@ -1392,7 +1392,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": true,
         "scopes": null,
         "line": 8
       },
@@ -1422,7 +1421,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": true,
         "scopes": null,
         "line": 9
       },
@@ -1452,7 +1450,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": true,
         "scopes": null,
         "line": 10
       },
@@ -1482,7 +1479,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": true,
         "scopes": null,
         "line": 12
       },
@@ -1512,7 +1508,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": true,
         "scopes": null,
         "line": 13
       },
@@ -1542,7 +1537,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 14
       }
@@ -1718,8 +1712,7 @@
         "receiver_call": {
           "target_name": "execute",
           "receiver_name": "session",
-          "argument_count": 1,
-          "unnamed_object": false
+          "argument_count": 1
         },
         "start_byte": 1457,
         "scope_name": null,
@@ -1813,8 +1806,7 @@
         "receiver_call": {
           "target_name": "select",
           "receiver_name": null,
-          "argument_count": 1,
-          "unnamed_object": false
+          "argument_count": 1
         },
         "start_byte": 1838,
         "scope_name": null,
@@ -1872,8 +1864,7 @@
         "receiver_call": {
           "target_name": "open",
           "receiver_name": null,
-          "argument_count": 1,
-          "unnamed_object": false
+          "argument_count": 1
         },
         "start_byte": 2228,
         "scope_name": null,
@@ -2190,7 +2181,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 1
       },
@@ -2220,7 +2210,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 2
       },
@@ -2250,7 +2239,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 4
       }

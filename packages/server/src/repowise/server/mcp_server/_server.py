@@ -21,6 +21,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from repowise.core.damaged_index import damaged_index
 from repowise.core.persistence.database import (
     create_engine,
     get_configured_db_url,
@@ -205,6 +206,7 @@ def _resolve_embedder():
     MockEmbedder is the intended default and is **not** flagged as degraded.
     """
     from repowise.core.providers.embedding import get_embedder
+    from repowise.core.providers.llm.resolve import UntrustedBaseUrlError
 
     name = _configured_embedder_name()
 
@@ -229,7 +231,9 @@ def _resolve_embedder():
             "irrelevant."
         )
         remediation = _EMBEDDER_REMEDIATION.get(name)
-        if remediation:
+        if isinstance(exc, UntrustedBaseUrlError):  # its message names the command to run
+            reason += " Then restart the MCP server."
+        elif remediation:
             reason += f" To fix: {remediation}, then restart the MCP server."
         _log.error(reason, exc_info=True)
         _state._embedder_status = {
@@ -271,6 +275,8 @@ def _share_lifespan(server: Any) -> None:
     while the state it publishes is process-wide. Share one underlying
     lifespan per event loop so one session cannot tear down another's state.
     """
+    from repowise.server.mcp_server import _tool_loading
+
     original = server.lifespan
     managers: weakref.WeakKeyDictionary[Any, dict[str, Any]] = weakref.WeakKeyDictionary()
 
@@ -311,6 +317,9 @@ def _share_lifespan(server: Any) -> None:
                 async with manager["lock"]:
                     manager["active"] -= 1
                     if manager["active"] == 0:
+                        # Here, not in the lifespan: that skips its own
+                        # teardown when a broken pipe ends the session.
+                        _tool_loading.stop()
                         context = manager["context"]
                         manager["context"] = None
                         manager["state"] = None
@@ -866,10 +875,15 @@ class _RepowiseMCP(FastMCP):
         return [t for t in tools if listed(t.name)]
 
     async def call_tool(self, name: str, arguments: dict[str, Any]):  # type: ignore[override]
-        from repowise.server.mcp_server import _argument_shapes, _tool_selection, _warmup
-        from repowise.server.mcp_server._enrichment import reload_if_changed
+        from repowise.server.mcp_server import _tool_loading, _warmup
 
         _warmup.call_started()
+        # Before the imports below: one the worker is running would hold this thread.
+        await _tool_loading.ready()
+
+        from repowise.server.mcp_server import _argument_shapes, _tool_selection
+        from repowise.server.mcp_server._enrichment import reload_if_changed
+
         tool = self._tool_manager.get_tool(name)
         if tool is not None and isinstance(arguments, dict):
             arguments = _argument_shapes.normalize(
@@ -978,17 +992,22 @@ _client_instructions: Callable[[str], str] | None = None
 _PER_TOOL_INSTRUCTION_CLIENTS = frozenset({"codex"})
 
 
-def _select_surface(repo_path: str | None, tools: str | list[str] | None) -> set[str]:
+def _select_surface(
+    repo_path: str | None, tools: str | list[str] | None, *, defer: bool = False
+) -> set[str]:
     """Trim *mcp* to the selected surface and set the instructions it sends.
 
     The boot text names the boot surface. A session's own text names only the
     tools its client is listed (:func:`session_tool_names`), so a client given
-    the core profile is not told to call a tool it never sees.
+    the core profile is not told to call a tool it never sees. *defer* is
+    ``ensure_surface``'s.
     """
     global _client_instructions
     from repowise.server.mcp_server import _tool_selection
 
-    enabled = _tool_selection.apply_tool_selection(mcp, repo_path=repo_path, override=tools)
+    enabled = _tool_selection.apply_tool_selection(
+        mcp, repo_path=repo_path, override=tools, defer=defer
+    )
     workspace = bool(_tool_selection._selected_surface and _tool_selection._selected_surface[0])
     repo_line = decisions_line(repo_path)
     indexed = _has_index(repo_path, workspace=workspace)
@@ -1151,9 +1170,10 @@ class _ClientSession(ServerSession):
             isinstance(notification.root, mcp_types.InitializedNotification)
             and self._init_options.server_name == mcp.name
         ):
-            from repowise.server.mcp_server import _warmup
+            from repowise.server.mcp_server import _tool_loading, _warmup
 
             _warmup.start()
+            _tool_loading.start()
 
 
 # The low-level server builds each session from this module name; there is no
@@ -1293,7 +1313,8 @@ def _leaf_to_raise(leaves: list[BaseException]) -> BaseException:
     """The leaf that says what ended the run.
 
     An interrupt first, so Ctrl-C is still a stop whatever else failed beside
-    it. Then the first error that is not a hang-up, then any error. A
+    it. Then a damaged index, the only error with recovery steps to show. Then
+    the first error that is not a hang-up, then any error. A
     SystemExit, a cancellation or a broken pipe that rode along beside a real
     error is not the explanation: raised first, it filed the crash under the
     group's wrapper class, or as a closed pipe. A group with none of these
@@ -1301,6 +1322,7 @@ def _leaf_to_raise(leaves: list[BaseException]) -> BaseException:
     """
     ranked = (
         lambda leaf: isinstance(leaf, KeyboardInterrupt),
+        lambda leaf: damaged_index(leaf) is not None,
         lambda leaf: isinstance(leaf, Exception) and not is_client_closure(leaf),
         lambda leaf: isinstance(leaf, Exception),
     )
@@ -1325,7 +1347,9 @@ def _raise_group_leaf(
     for leaf in found:
         # A cancelled run is how a client-initiated shutdown looks, not a fault.
         if isinstance(leaf, Exception):
-            _log.error("MCP server (%s) stopped: %r", transport, leaf, exc_info=leaf)
+            # A damaged index is named with its way out by the caller: no traceback.
+            trace = None if damaged_index(leaf) else leaf
+            _log.error("MCP server (%s) stopped: %r", transport, leaf, exc_info=trace)
     first = _leaf_to_raise(found)
     log_outcome(SERVER_FAULT, transport, type(first).__name__)
     # Best effort: a leaf class with __slots__ refuses the attribute, and the
@@ -1437,8 +1461,10 @@ def run_mcp(
     try:
         _state._repo_path = repo_path
         _state._force_single_repo = not workspace_mode
-        # Selection imports and attaches only the tools it can enable.
-        _select_surface(repo_path, tools)
+        # Selection imports and attaches only the tools it can enable. A stdio
+        # client may not wait for a slow start, so there the code that answers
+        # the default tools loads once the client is initialized.
+        _select_surface(repo_path, tools, defer=transport not in ("sse", "streamable-http"))
     except BaseExceptionGroup as group:
         _raise_group_leaf(group, transport)
 

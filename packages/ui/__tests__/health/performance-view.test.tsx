@@ -38,13 +38,22 @@ function expand(panel: HTMLElement, name: string | RegExp) {
 }
 
 describe("PerformanceView queue", () => {
-  it("leads with the scope's own count and accounts for what the scope leaves out", async () => {
+  it("leads with the scope's own count, and names each other count once", async () => {
     render(<PerformanceView adapter={adapter()} />);
     expect(await screen.findByText("changes worth making now")).toBeTruthy();
-    expect(screen.getByText(/All in src\./)).toBeTruthy();
-    // Every hidden cause is named, with a link to the scope that lists it.
-    expect(screen.getByRole("button", { name: "3 more production causes are not ready to act on" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "3 are outside production code" })).toBeTruthy();
+    // The scope control carries the other counts; no sentence repeats them.
+    expect(screen.queryByText(/outside production code/)).toBeNull();
+    expect(screen.queryByText(/to investigate before acting/)).toBeNull();
+  });
+
+  it("names the causes to investigate, and opens production on them", async () => {
+    const load = vi.fn(async () => page({ scopes: { now: 7, production: 10, all: 13, investigate: 1 } }));
+    render(<PerformanceView adapter={adapter({ getPerformanceOpportunities: load })} />);
+    fireEvent.click(await screen.findByRole("button", { name: "1 more to investigate before acting" }));
+    await waitFor(() =>
+      expect(load).toHaveBeenLastCalledWith(expect.objectContaining({ context: "production", actionability: "all" })),
+    );
+    expect(screen.getByText("1 to investigate before acting")).toBeTruthy();
   });
 
   it("offers one scope control, counted by the server", async () => {
@@ -57,7 +66,7 @@ describe("PerformanceView queue", () => {
     expect(screen.queryByRole("tab", { name: /Tooling/ })).toBeNull();
   });
 
-  it("asks for each scope's causes, and moves to a scope from its sentence", async () => {
+  it("asks for each scope's causes, and moves to a scope from the control", async () => {
     const load = vi.fn(async () => page());
     render(<PerformanceView adapter={adapter({ getPerformanceOpportunities: load })} />);
     await rows();
@@ -68,7 +77,7 @@ describe("PerformanceView queue", () => {
       limit: 100,
       offset: 0,
     });
-    fireEvent.click(screen.getByRole("button", { name: "3 are outside production code" }));
+    fireEvent.click(screen.getByRole("radio", { name: /Everything 13/ }));
     await waitFor(() =>
       expect(load).toHaveBeenLastCalledWith(
         expect.objectContaining({ context: "all", actionability: "all", proof: "all", role: "all" }),
@@ -88,12 +97,12 @@ describe("PerformanceView queue", () => {
     );
   });
 
-  it("keeps the narrowing filters behind More filters and shows each active one as a chip", async () => {
+  it("keeps the narrowing filters behind Filter and shows each active one as a chip", async () => {
     const load = vi.fn(async () => page());
     render(<PerformanceView adapter={adapter({ getPerformanceOpportunities: load })} />);
     await rows();
     expect(screen.queryByLabelText("Boundary")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /More filters/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Filter/ }));
     const boundary = screen.getByLabelText("Boundary");
     expect(within(boundary).getByRole("option", { name: "Database (4)" })).toBeTruthy();
     // Actionability has one control, the bar, not a second select here.
@@ -113,7 +122,7 @@ describe("PerformanceView queue", () => {
   it("states a facet with one value instead of offering a control that cannot narrow", async () => {
     render(<PerformanceView adapter={adapter()} />);
     await rows();
-    fireEvent.click(screen.getByRole("button", { name: /More filters/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Filter/ }));
     expect(screen.queryByLabelText("Evidence confidence")).toBeNull();
     // Label and value only; counts belong to a select's options.
     expect(screen.getByText(/Evidence confidence:/)).toBeTruthy();
@@ -169,7 +178,6 @@ describe("PerformanceView queue", () => {
       "pkg/a, 5 causes",
       "pkg/c, 4 causes",
     ]);
-    expect(screen.getByText(/Across 3 areas, led by pkg\/b\./)).toBeTruthy();
     // pkg/c has no loaded cause, so its card asks for its own top three.
     await waitFor(() =>
       expect(load).toHaveBeenCalledWith(expect.objectContaining({ area: "pkg/c", limit: 3 })),
@@ -200,14 +208,6 @@ describe("PerformanceView queue", () => {
       expect(load).toHaveBeenLastCalledWith(expect.objectContaining({ area: "src" })),
     );
     expect(await screen.findByRole("button", { name: "Remove filter Area: src" })).toBeTruthy();
-  });
-
-  it("says the accounting sentence once, never a hidden second copy", async () => {
-    render(<PerformanceView adapter={adapter()} />);
-    await rows();
-    const text = document.body.textContent ?? "";
-    expect(text.split("are outside production code").length - 1).toBe(1);
-    expect(document.querySelectorAll(".sr-only p, p.sr-only").length).toBe(0);
   });
 
   it("leads each row with the fix, its gain, effort and safety, and the agent prompt", async () => {
@@ -353,7 +353,7 @@ describe("PerformanceView states", () => {
     expect(await screen.findByText("Add runtime evidence to rank by measured time")).toBeTruthy();
     expect(screen.getByText(".benchmarks/run.json")).toBeTruthy();
     expect(screen.queryByText(/No performance changes/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toContain("repowise evidence setup --format json");
     expect(screen.getByText("repowise evidence setup")).toBeTruthy();
@@ -381,7 +381,7 @@ describe("PerformanceView states", () => {
     expect(await screen.findByText("Add runtime evidence to rank by measured time")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Read the setup guide" })).toBeTruthy();
     expect(screen.queryByText("repowise evidence setup")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toBe("Add the evidence upload workflow.");
   });
@@ -397,7 +397,7 @@ describe("PerformanceView states", () => {
       />,
     );
     expect(await screen.findByText("Ranked by code shape.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     expect(writeText.mock.calls[0]![0]).toBe("Add the evidence upload workflow.");
   });
@@ -447,7 +447,7 @@ describe("PerformanceView states", () => {
     expect(screen.queryByText("Add runtime evidence to rank by measured time")).toBeNull();
   });
 
-  it("names the scope of a good state and folds the left-out reasons into its sentence", async () => {
+  it("names the scope of a good state and offers the left-out reasons", async () => {
     const load = vi.fn(async () =>
       page({
         items: [],
@@ -462,8 +462,7 @@ describe("PerformanceView states", () => {
       }),
     );
     render(<PerformanceView adapter={adapter({ getPerformanceOpportunities: load })} />);
-    expect(await screen.findByRole("button", { name: "5 more production causes are not ready to act on" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Why left out?" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Why left out?" }));
     expect(screen.queryByRole("button", { name: /run rarely/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "loop size unknown" }));
     await waitFor(() =>
@@ -492,7 +491,7 @@ describe("PerformanceView states", () => {
     );
     render(<PerformanceView adapter={adapter({ getPerformanceOpportunities: load })} />);
     await rows();
-    fireEvent.click(screen.getByRole("button", { name: /More filters/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Filter/ }));
     fireEvent.change(screen.getByLabelText("Boundary"), { target: { value: "db" } });
     expect(await screen.findByText("No opportunities match these filters")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
@@ -1368,7 +1367,7 @@ describe("PerformanceView accessibility", () => {
   it("names every filter control and the row overflow", async () => {
     render(<PerformanceView adapter={adapter()} />);
     await rows();
-    fireEvent.click(screen.getByRole("button", { name: /More filters/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Filter/ }));
     expect(screen.getByLabelText("Boundary")).toBeTruthy();
     expect(screen.getByRole("radiogroup", { name: "Actionability" })).toBeTruthy();
     expect(screen.getAllByRole("button", { name: /More actions for/ }).length).toBeGreaterThan(0);

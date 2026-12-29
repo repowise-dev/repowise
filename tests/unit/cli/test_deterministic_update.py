@@ -100,7 +100,7 @@ def test_exact_structural_refresh_uses_full_context_without_model(
         graph_builder=object(),
         repo_structure=object(),
         git_meta_map={},
-        page_ids={"scc_page:scc-current"},
+        page_ids={"flow_page:a.py::run"},
         cfg={},
         concurrency=2,
         degraded=[],
@@ -112,7 +112,7 @@ def test_exact_structural_refresh_uses_full_context_without_model(
     assert captured["config"]["file_pages_only"] is False
     assert captured["parsed"] == parsed
     assert captured["source"] == source
-    assert captured["only_page_ids"] == {"scc_page:scc-current"}
+    assert captured["only_page_ids"] == {"flow_page:a.py::run"}
 
 
 _LANDSCAPE = "onboarding:onboarding/active_landscape"
@@ -222,7 +222,6 @@ def test_deterministic_refresh_preserves_saved_file_page_choice(
                     betweenness=betweenness,
                     community=community,
                     community_info=None,
-                    sccs=[],
                     git_meta_map=None,
                     config=self.config,
                 )

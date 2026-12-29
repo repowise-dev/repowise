@@ -117,6 +117,33 @@ export function getBacklinks(
   return raw.filter(isBacklink);
 }
 
+/** Pages that prose calls by title. The others are titled by a path or a heading
+ *  ("Privacy"), which bold text matches by accident. */
+const NAMED_PAGE_TYPES = new Set(["module_page", "flow_page", "repo_overview", "architecture_diagram", "onboarding"]);
+
+/**
+ * A link for the title of every other page, for the names in bold on *page*.
+ *
+ * The backend stores these when it writes a page, so a page written before that,
+ * or before the page it names, has none. A title that two
+ * of the named pages share gets no link. A document section of the same title does
+ * not count: written prose means the wiki's page, not a heading in the README.
+ */
+export function linksByTitle(
+  page: { id: string; page_type: string },
+  pages: readonly { id: string; page_type: string; title: string }[],
+): WikiLinkRef[] {
+  // A document section is the repository's own prose, so its bold words are not page names.
+  if (page.page_type === "document_section") return [];
+  const byTitle = new Map<string, string | null>();
+  for (const { id, page_type, title } of pages) {
+    if (title && NAMED_PAGE_TYPES.has(page_type)) byTitle.set(title, byTitle.has(title) ? null : id);
+  }
+  return [...byTitle].flatMap(([anchor, id]) =>
+    id && id !== page.id ? [{ anchor, target_page_id: id, kind: "page" as const }] : [],
+  );
+}
+
 /**
  * Build a lookup: anchor → target_page_id for fast O(1) rewrite inside
  * the MDX preprocessor. Multiple anchors mapping to the same target are

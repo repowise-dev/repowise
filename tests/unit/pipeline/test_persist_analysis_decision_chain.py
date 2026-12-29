@@ -35,7 +35,6 @@ def _install_analysis_writers(rec: StepRecorder) -> None:
         "replace_doc_drift_guarded",
         "save_coverage_files",
         "replace_git_function_blame_for_files",
-        "set_repo_function_mod_p80",
     ):
         rec.patch(crud, name)
     rec.patch(persist, "_analyzed_commit", ret="abc123")
@@ -52,7 +51,6 @@ def _result() -> SimpleNamespace:
             coverage_files=["src/a.py"],
             coverage_format="lcov",
             function_blame_rows=[{"symbol_id": "src/a.py::f"}],
-            repo_function_mod_p80=3,
         ),
         decision_report=SimpleNamespace(decisions=[_Decision()]),
         vector_store=object(),
@@ -76,10 +74,10 @@ async def test_analysis_writes_then_decision_chain_in_pinned_order(monkeypatch):
         "save_full_health_report",
         "save_coverage_files",
         "replace_git_function_blame_for_files",
-        "set_repo_function_mod_p80",
         "snapshot_health_from_store",
         "unretire_auto_superseded",
         *["purge_proposed_decisions_by_source"] * len(RETIRED_SOURCES),
+        "purge_private_decisions",
         "reconcile_source_ranks",
         "reconcile_decision_confidence",
         "apply_id_migration",
@@ -108,6 +106,7 @@ async def test_each_decision_repair_is_isolated_from_the_others(monkeypatch):
         {
             "unretire_auto_superseded",
             "purge_proposed_decisions_by_source",
+            "purge_private_decisions",
             "reconcile_source_ranks",
             "reconcile_decision_confidence",
             "apply_id_migration",
@@ -130,6 +129,7 @@ async def test_each_decision_repair_is_isolated_from_the_others(monkeypatch):
         "unretire_auto_superseded",
         # The purge loop shares one try: the first failure ends the loop.
         "purge_proposed_decisions_by_source",
+        "purge_private_decisions",
         "reconcile_source_ranks",
         "reconcile_decision_confidence",
         "apply_id_migration",

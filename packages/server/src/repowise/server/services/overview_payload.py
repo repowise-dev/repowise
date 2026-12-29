@@ -95,8 +95,9 @@ async def docs_split(session: AsyncSession, repo_id: str) -> dict:
     }
 
 
-async def stat_strip(session: AsyncSession, repo_id: str) -> dict:
-    """Graph, docs, dead-export and hotspot counts, in payload order."""
+async def stat_strip(session: AsyncSession, repo_id: str, cut: dict | None = None) -> dict:
+    """Graph, docs, dead-export and hotspot counts, in payload order; *cut* as in
+    :func:`attention_block`."""
     file_count = await crud.count_files(session, repo_id)
     symbol_count = await crud.count_symbols(session, repo_id)
     entry_point_count = await _count(
@@ -109,7 +110,7 @@ async def stat_strip(session: AsyncSession, repo_id: str) -> dict:
     docs = await docs_split(session, repo_id)
     # The Dead code page's count: open findings in production code.
     unused_exports, _outside = await shown_production_findings(
-        session, repo_id, kinds=("unused_export",)
+        session, repo_id, kinds=("unused_export",), **(cut or {})
     )
     dead_export_count = len(unused_exports)
     # The hotspot list's own count, so "All N hotspots" opens N rows.

@@ -267,8 +267,7 @@ async def test_subprocess_env(backend, monkeypatch, tmp_path):
     else:
         assert backend.env.items() <= env.items()
     if backend.cls is OpenCodeProvider:
-        permissions = json.loads(env["OPENCODE_CONFIG_CONTENT"])["permission"]
-        assert permissions["edit"] == permissions["bash"] == "deny"
+        assert json.loads(env["OPENCODE_CONFIG_CONTENT"])["permission"] == {"*": "deny"}
 
 
 async def test_cost_booking(backend, monkeypatch, tmp_path):

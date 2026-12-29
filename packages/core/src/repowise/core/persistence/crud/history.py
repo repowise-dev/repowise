@@ -7,7 +7,7 @@ listing never issues a query per row.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -22,6 +22,7 @@ from ..models import (
     GitCommitHealthDelta,
     GitCommitHealthFinding,
     GitMetadata,
+    HealthFileMetric,
     HealthSnapshot,
     RefactoringPayoff,
     RefactoringSuggestion,
@@ -315,6 +316,37 @@ async def get_hotspot_paths(session: AsyncSession, repository_id: str) -> set[st
         )
     )
     return set(rows.scalars())
+
+
+def pick_hotspot(
+    hotspots: Iterable[tuple[str, int | None, str | None]],
+) -> tuple[str, int] | None:
+    """The production file with the most commits among ``(path, commits, stored origin)`` rows."""
+    from ...code_origin import path_origin
+
+    production = [
+        (path, int(commits or 0))
+        for path, commits, origin in hotspots
+        if (origin or path_origin(path)) == "production"
+    ]
+    return min(production, key=lambda hit: (-hit[1], hit[0])) if production else None
+
+
+async def busiest_hotspot(session: AsyncSession, repository_id: str) -> str | None:
+    """The stored hotspot :func:`pick_hotspot` picks; ``None`` without one."""
+    rows = await session.execute(
+        select(GitMetadata.file_path, GitMetadata.commit_count_total, HealthFileMetric.code_origin)
+        .outerjoin(
+            HealthFileMetric,
+            and_(
+                HealthFileMetric.repository_id == GitMetadata.repository_id,
+                HealthFileMetric.file_path == GitMetadata.file_path,
+            ),
+        )
+        .where(GitMetadata.repository_id == repository_id, GitMetadata.is_hotspot.is_(True))
+    )
+    found = pick_hotspot(rows.tuples())
+    return found[0] if found else None
 
 
 async def get_resolving_commits(

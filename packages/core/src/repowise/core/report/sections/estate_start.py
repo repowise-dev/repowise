@@ -3,6 +3,7 @@ each repo the central files with the least documentation."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from repowise.core.report.model import (
@@ -30,7 +31,7 @@ _FILES = (
 _PER_REPO = 3
 
 
-async def _targets(session: Any, repository_id: str) -> list[dict[str, Any]]:
+async def _targets(session: Any, repository_id: str, _root: Path) -> list[dict[str, Any]]:
     """The knowledge map's onboarding targets for one repo, words counted exactly."""
     from sqlalchemy import func, select
 
