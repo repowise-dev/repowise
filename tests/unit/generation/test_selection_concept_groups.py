@@ -90,7 +90,6 @@ def _inputs(
         betweenness={p: 0.0 for p in paths},
         community={p: 0 for p in paths},
         community_info=None,
-        sccs=[],
         git_meta_map=None,
         config=GenerationConfig(coverage_pct=0.20),
         kg_modules=kg_modules,
@@ -776,6 +775,14 @@ def test_a_collision_is_never_resolved_with_a_path():
     out = disambiguate_titles([("Health", "x/health"), ("Health", "y/health"), ("Health", "z/health")])
     assert len({t.lower() for t in out}) == 3, out
     assert not any("(" in t or "/" in t for t in out), out
+
+
+def test_a_chapter_is_numbered_past_the_leaves_that_took_its_name():
+    """More leaves than chapters hold the name, and one chapter has no path to tell it by."""
+    from repowise.core.generation.concept_tree.naming import chapter_titles
+
+    leaves = {"a/x": "Web", "b/x": "Web 2", "c/x": "Web 3", "d/x": "Web 4"}
+    assert chapter_titles(leaves, ["web"]) == {"web": "Web 5"}
 
 
 def test_a_root_container_chapter_is_named_for_what_it_holds():

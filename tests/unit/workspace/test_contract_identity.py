@@ -27,6 +27,8 @@ from repowise.core.workspace.contracts import (
     run_contract_extraction,
 )
 from repowise.core.workspace.diagnostics import build_diagnostics
+from repowise.core.workspace.extractors.http import HttpExtractor
+from repowise.core.workspace.extractors.http.rust_axum import RustAxumDialect
 
 from ._repo_index import make_repo_index
 
@@ -55,6 +57,82 @@ def _contract(line: int | None, *, role="provider", path="app/api.py") -> Contra
         symbol_name="fastapi:GET /users",
         confidence=0.85,
         line=line,
+        meta={"framework": "fastapi"},
+    )
+
+
+def _java_symbol(
+    name: str,
+    qualified: str,
+    *,
+    path: str,
+    kind: str = "method",
+    start: int = 1,
+    end: int = 1,
+    symbol_id: str | None = None,
+) -> Symbol:
+    return Symbol(
+        id=symbol_id or f"{path}::{name}",
+        name=name,
+        qualified_name=qualified,
+        kind=kind,
+        signature=f"{kind} {name}",
+        start_line=start,
+        end_line=end,
+        docstring=None,
+        visibility="public",
+    )
+
+
+def _mapper_symbols(
+    package: str,
+    methods: tuple[str, ...] = ("findOrder", "cancel"),
+    *,
+    interface: str = "OrderMapper",
+    source_root: str = "",
+) -> dict[str, list[Symbol]]:
+    """The rows ingestion holds for a JVM mapper interface: the type and its methods.
+
+    Ingestion qualifies a JVM symbol by its file's path, whose directories are
+    the package, so the interface's qualified name ends with *package* and a
+    method's with the interface's own name twice (path and type).
+    """
+    rel = f"{package.replace('.', '/')}/{interface}.java"
+    path = f"{source_root}/{rel}" if source_root else rel
+    module = path.removesuffix(".java").replace("/", ".")
+    owner = f"{module}.{interface}"
+    rows = [
+        _java_symbol(interface, owner, path=path, kind="interface", start=3, end=3 + len(methods))
+    ]
+    seen: dict[str, int] = {}
+    for i, m in enumerate(methods):
+        n = seen.get(m, 0)
+        seen[m] = n + 1
+        # An overload repeats the name; its id may not repeat.
+        symbol_id = f"{path}::{m}" if n == 0 else f"{path}::{m}({n})"
+        rows.append(
+            _java_symbol(m, f"{owner}.{m}", path=path, start=4 + i, end=4 + i, symbol_id=symbol_id)
+        )
+    return {path: rows}
+
+
+def _mybatis_row(namespace: str | None = None, statement: str | None = None) -> Contract:
+    """A data consumer row as the MyBatis dialect emits it from a mapper XML."""
+    meta: dict[str, str] = {"table": "orders", "verb": "select", "client": "mybatis"}
+    if namespace:
+        meta["namespace"] = namespace
+    if statement:
+        meta["id"] = statement
+    return Contract(
+        repo="backend",
+        contract_id="data::orders",
+        contract_type="data",
+        role="consumer",
+        file_path="src/main/resources/OrderMapper.xml",
+        symbol_name="mybatis:select orders",
+        confidence=0.85,
+        line=3,
+        meta=meta,
     )
 
 
@@ -240,6 +318,99 @@ class TestBindSymbolIds:
             await index.close()
 
 
+class TestBindMyBatisStatements:
+    """A MyBatis XML statement binds to the mapper method that runs it.
+
+    The XML has no parsed symbols, so line binding finds nothing there; the
+    mapper element's ``namespace`` names the interface by its full name,
+    package included, and the statement's ``id`` the method on it.
+    """
+
+    async def test_a_statement_binds_to_the_method_its_id_names(self, tmp_path: Path) -> None:
+        index = await make_repo_index(tmp_path, _mapper_symbols("com.shop.mapper"))
+        try:
+            rows = [
+                _mybatis_row("com.shop.mapper.OrderMapper", "findOrder"),
+                _mybatis_row("com.shop.mapper.OrderMapper", "cancel"),
+            ]
+            bind_symbol_ids(rows, index)
+            assert [r.symbol_id for r in rows] == [
+                "com/shop/mapper/OrderMapper.java::findOrder",
+                "com/shop/mapper/OrderMapper.java::cancel",
+            ]
+        finally:
+            await index.close()
+
+    async def test_an_unknown_namespace_stays_unbound(self, tmp_path: Path) -> None:
+        index = await make_repo_index(tmp_path, _mapper_symbols("com.shop.mapper"))
+        try:
+            row = _mybatis_row("com.shop.mappers.OrderMapper", "findOrder")
+            counts = bind_symbol_ids([row], index)
+            assert row.symbol_id is None
+            assert counts == {"identity_unindexed_consumer": 1}
+        finally:
+            await index.close()
+
+    async def test_an_overloaded_method_stays_unbound(self, tmp_path: Path) -> None:
+        index = await make_repo_index(
+            tmp_path, _mapper_symbols("com.shop.mapper", ("findOrder", "findOrder", "cancel"))
+        )
+        try:
+            row = _mybatis_row("com.shop.mapper.OrderMapper", "findOrder")
+            bind_symbol_ids([row], index)
+            assert row.symbol_id is None
+        finally:
+            await index.close()
+
+    async def test_two_mappers_with_the_same_simple_name_bind_by_the_full_name(
+        self, tmp_path: Path
+    ) -> None:
+        index = await make_repo_index(
+            tmp_path, {**_mapper_symbols("com.a.mapper"), **_mapper_symbols("com.b.mapper")}
+        )
+        try:
+            rows = [
+                _mybatis_row("com.a.mapper.OrderMapper", "findOrder"),
+                _mybatis_row("com.b.mapper.OrderMapper", "findOrder"),
+            ]
+            bind_symbol_ids(rows, index)
+            assert rows[0].symbol_id == "com/a/mapper/OrderMapper.java::findOrder"
+            assert rows[1].symbol_id == "com/b/mapper/OrderMapper.java::findOrder"
+        finally:
+            await index.close()
+
+    async def test_a_partial_package_suffix_does_not_bind(self, tmp_path: Path) -> None:
+        index = await make_repo_index(tmp_path, _mapper_symbols("com.shop.mapper"))
+        try:
+            row = _mybatis_row("shop.mapper.OrderMapper", "findOrder")
+            bind_symbol_ids([row], index)
+            assert row.symbol_id is None
+        finally:
+            await index.close()
+
+    async def test_a_source_root_prefix_still_binds_the_full_package(self, tmp_path: Path) -> None:
+        index = await make_repo_index(
+            tmp_path, _mapper_symbols("com.shop.mapper", source_root="src/main/java")
+        )
+        try:
+            row = _mybatis_row("com.shop.mapper.OrderMapper", "findOrder")
+            bind_symbol_ids([row], index)
+            assert row.symbol_id == "src/main/java/com/shop/mapper/OrderMapper.java::findOrder"
+        finally:
+            await index.close()
+
+    async def test_a_bare_namespace_does_not_bind_to_a_packaged_mapper(
+        self, tmp_path: Path
+    ) -> None:
+        index = await make_repo_index(tmp_path, _mapper_symbols("com.shop.mapper"))
+        try:
+            row = _mybatis_row("OrderMapper", "findOrder")
+            bind_symbol_ids([row], index)
+            assert row.symbol_id is None
+        finally:
+            await index.close()
+
+
 class TestReportedLines:
     r"""The line a dialect reports must be the declaration's own.
 
@@ -404,3 +575,109 @@ async def test_a_v1_store_is_never_carried_forward(
     await run_contract_extraction(two_repos, tmp_path, [], None, first)
 
     assert sorted(walked) == ["alpha", "beta"]
+
+
+# ---------------------------------------------------------------------------
+# A route registered by a call
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("framework", ["go", "express", "hono", "koa"])
+async def test_a_route_call_never_binds_to_the_function_around_it(
+    tmp_path: Path, framework: str
+) -> None:
+    symbols = [_symbol("setup", 1, 9, path="srv/api"), _symbol("listUsers", 12, 14, path="srv/api")]
+    index = await make_repo_index(tmp_path, {"srv/api": symbols})
+    inside, one_more, above_a_function = (_contract(n, path="srv/api") for n in (4, 5, 11))
+    rows = [inside, one_more, above_a_function]
+    for row in rows:
+        row.meta = {"framework": framework}
+
+    assert bind_symbol_ids(rows, index) == {}
+
+    assert [r.symbol_id for r in rows] == [None, None, None]
+    assert [r.meta.get("registered_in") for r in rows] == ["srv/api::setup", "srv/api::setup", None]
+
+
+@pytest.mark.parametrize("framework", ["go", "express"])
+async def test_a_route_call_binds_to_the_handler_it_names(tmp_path: Path, framework: str) -> None:
+    symbols = [_symbol("setup", 1, 9, path="a.go"), _symbol("listUsers", 12, 14, path="a.go")]
+    index = await make_repo_index(tmp_path, {"a.go": symbols})
+    row = _contract(4, path="a.go")
+    row.meta = {"framework": framework, "handler": "listUsers"}
+    bind_symbol_ids([row], index)
+    assert (row.symbol_id, "registered_in" in row.meta) == ("a.go::listUsers", False)
+
+
+async def test_a_node_handler_from_another_module_is_not_guessed(tmp_path: Path) -> None:
+    symbols = {
+        "other.js": [_symbol("list", 1, 3, path="other.js")],
+        "a.js": [_symbol("list", 8, 9, path="a.js", kind="method")],
+    }
+    index = await make_repo_index(tmp_path, symbols)
+    row = _contract(4, path="a.js")
+    row.meta = {"framework": "express", "handler": "list"}
+    bind_symbol_ids([row], index)
+    assert row.symbol_id is None
+
+
+@pytest.mark.parametrize(
+    ("route", "lines"),
+    [
+        ("app.get('/x', (req, res) => {\n  a();\n  b();\n});", [2, 5]),
+        ("app.get('/x', auth, async function (req, res) {\n  a();\n});", [2, 4]),
+        ("app.get('/x', wrap(async (req, res) => {\n  a();\n}));", [2, 4]),
+        ("app.get('/x', check(schema, async (req, res) => {\n  a();\n}));", [2, 4]),
+        ("app.get('/x', check(schema, listUsers));", None),
+        ("app.get(\n  '/x',\n  (req, res) => a(),\n);", [4, 4]),
+        ("app.route('/x').get(auth, (req, res) => {\n  a();\n});", [2, 4]),
+        ("app.get('/x', auth,\n  // the user's (own) list\n  (req, res) => {\n  }\n  // end\n);", [4, 5]),
+        ("app.get('/x', ({ query }, res) => {\n  a();\n}, );", [2, 4]),
+        ("app.get('/x', async (req: Request<{ id: string }>, res) => {\n  a();\n});", [2, 4]),
+        ("app.get('/x', wrap<Q>(async <T,>(q: T, cb: () => void) => {\n  a();\n}));", [2, 4]),
+        ("app.get('/x', async (q, n = f()): Promise<{ a: 1 }> => {\n  a();\n});", [2, 4]),
+        ("app.get('/x', (listUsers as (req: Req) => void));", None),
+        ("app.get('/x', { handler: () => 1 });", None),
+        ("app.get('/x', listUsers);", None),
+        ("app.get('/x', (req, res, next) => next(), listUsers);", None),
+        ("app.get('/x', load('a => b'));", None),
+    ],
+)
+def test_only_an_inline_handler_has_lines(
+    tmp_path: Path, route: str, lines: list[int] | None
+) -> None:
+    (tmp_path / "a.ts").write_text(f"const app = express();\n{route}\n", encoding="utf-8")
+    [row] = HttpExtractor().extract(tmp_path)
+    assert row.meta.get("handler_lines") == lines
+
+
+async def test_a_repo_with_an_unreadable_file_keeps_its_other_contracts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mount pass that raises costs one file, not the repo or the one beside it."""
+    collect = RustAxumDialect.collect_mounts
+
+    def fails_on_one(self, ctx):
+        if ctx.rel_path.endswith("deep.rs"):
+            raise RecursionError
+        return collect(self, ctx)
+
+    monkeypatch.setattr(RustAxumDialect, "collect_mounts", fails_on_one)
+    route = 'fn app() -> Router { Router::new().route("/ok", get(ok)) }\n'
+    files = {
+        "broken/src/deep.rs": 'fn app() -> Router { Router::new().nest("/a", users()) }\n',
+        "broken/src/ok.rs": route,
+        "healthy/src/ok.rs": route,
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+        (tmp_path / rel.partition("/")[0] / ".repowise").mkdir(exist_ok=True)
+    config = WorkspaceConfig(
+        repos=[RepoEntry(path=name, alias=name) for name in ("broken", "healthy")]
+    )
+    store = await run_contract_extraction(config, tmp_path, [])
+    assert {(c.repo, c.contract_id) for c in store.contracts} == {
+        ("broken", "http::GET::/ok"),
+        ("healthy", "http::GET::/ok"),
+    }

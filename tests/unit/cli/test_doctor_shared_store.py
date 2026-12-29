@@ -1,10 +1,8 @@
 """``doctor --repair`` leaves another repository's entries alone in a shared store.
 
-Page ids carry no repository, so in one store holding several repositories a
-file at the same path in two of them is one row, owned by whichever wrote it,
-and the full-text index holds every repository's pages. Doctor reported both
-as this repository's orphans and ``--repair`` deleted them (#6748). A real
-orphan, an entry with no row in any repository, is still deleted.
+One store can hold several repositories, each with its own page row and
+full-text entry for a file at the same path. An entry with no row in this
+repository is an orphan; the other repository's entry under that id stays.
 """
 
 from __future__ import annotations
@@ -22,8 +20,9 @@ BODY = (
 )
 OWN = "file_page:own.py"  # this repository's page
 OTHER = "file_page:other.py"  # the other repository's page, in the shared FTS
-SHARED = "file_page:scripts/smoke.mjs"  # both have the file; the other owns the row
+SHARED = "file_page:scripts/smoke.mjs"  # both repositories have a page for the file
 GONE = "file_page:gone.py"  # no row in any repository: a real orphan
+LEFT = "file_page:left.py"  # an entry of this repository; only the other has a row
 
 
 async def _build_store(tmp_path: Path) -> Path:
@@ -59,7 +58,13 @@ async def _build_store(tmp_path: Path) -> Path:
             local_path=str((tmp_path / "beta").resolve()),
             url="https://example.test/beta",
         )
-        for page_id, owner in ((OWN, alpha.id), (OTHER, beta.id), (SHARED, beta.id)):
+        for page_id, owner in (
+            (OWN, alpha.id),
+            (SHARED, alpha.id),
+            (SHARED, beta.id),
+            (OTHER, beta.id),
+            (LEFT, beta.id),
+        ):
             path = page_id.split(":", 1)[1]
             await upsert_page(
                 session,
@@ -78,33 +83,52 @@ async def _build_store(tmp_path: Path) -> Path:
 
     fts = FullTextSearch(engine)
     await fts.ensure_index()
-    for page_id in (OWN, OTHER, SHARED, GONE):
+    for page_id, owner in (
+        (OWN, alpha),
+        (SHARED, alpha),
+        (GONE, alpha),
+        (LEFT, alpha),
+        (OTHER, beta),
+        (SHARED, beta),
+        (LEFT, beta),
+    ):
         path = page_id.split(":", 1)[1]
-        await fts.index(page_id, f"File: {path}", BODY, summary="", target_path=path)
-    # alpha's own vector store: its own page, its version of the shared file,
-    # and a leftover with no row anywhere.
+        await fts.for_repository(owner.id).index(
+            page_id, f"File: {path}", BODY, summary="", target_path=path
+        )
+    # alpha's own vector store: its two pages, and two leftovers.
     store = NumpyVectorStore(repowise_dir / "vectors", embedder=MockEmbedder())
-    for page_id in (OWN, SHARED, GONE):
+    for page_id in (OWN, SHARED, GONE, LEFT):
         await store.embed_and_upsert(page_id, BODY, {"title": page_id})
     await store.close()
     await engine.dispose()
     return repo_path
 
 
-async def _entries(repo_path: Path) -> tuple[set[str], set[str]]:
-    from repowise.core.persistence import FullTextSearch, create_engine
+async def _entries(repo_path: Path) -> tuple[list[tuple[str, str]], set[str]]:
+    """``(repository name, page id)`` of the full-text rows, and the vector ids."""
+    from sqlalchemy import text
+
+    from repowise.core.persistence import create_engine
     from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
 
     repowise_dir = repo_path / ".repowise"
     engine = create_engine(f"sqlite+aiosqlite:///{repowise_dir / 'wiki.db'}")
-    fts_ids = await FullTextSearch(engine).list_indexed_ids()
+    async with engine.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "SELECT r.name, f.page_id FROM page_fts f "
+                "JOIN repositories r ON r.id = f.repository_id"
+            )
+        )
+        fts_rows = sorted((name, page_id) for name, page_id in rows)
     await engine.dispose()
     store = NumpyVectorStore(repowise_dir / "vectors", embedder=MockEmbedder())
     await store.open()
     vector_ids = await store.list_page_ids()
     await store.close()
-    return fts_ids, vector_ids
+    return fts_rows, vector_ids
 
 
 def _rows(repo_path: Path, repair: bool = False) -> dict[str, tuple[bool, str]]:
@@ -114,17 +138,17 @@ def _rows(repo_path: Path, repair: bool = False) -> dict[str, tuple[bool, str]]:
 
 def test_repair_keeps_entries_another_repository_owns(tmp_path: Path) -> None:
     repo_path = asyncio.run(_build_store(tmp_path))
-    shared_note = "1 page id(s) shared with another repository in this store, left in place"
-
     rows = _rows(repo_path)
-    assert rows["SQL ↔ FTS Index"] == (False, "0 missing, 1 orphaned")
-    assert rows["SQL ↔ Vector Store"] == (False, f"0 missing, 1 orphaned · {shared_note}")
+    assert rows["SQL ↔ FTS Index"] == (False, "0 missing, 2 orphaned")
+    assert rows["SQL ↔ Vector Store"] == (False, "0 missing, 2 orphaned")
 
     _rows(repo_path, repair=True)
-    fts_ids, vector_ids = asyncio.run(_entries(repo_path))
-    assert fts_ids == {OWN, OTHER, SHARED}
+    fts_rows, vector_ids = asyncio.run(_entries(repo_path))
+    assert fts_rows == sorted(
+        [("alpha", OWN), ("alpha", SHARED), ("beta", OTHER), ("beta", SHARED), ("beta", LEFT)]
+    )
     assert vector_ids == {OWN, SHARED}
 
     rows = _rows(repo_path)
     assert rows["SQL ↔ FTS Index"] == (True, "in sync")
-    assert rows["SQL ↔ Vector Store"] == (True, f"in sync · {shared_note}")
+    assert rows["SQL ↔ Vector Store"] == (True, "in sync")

@@ -185,7 +185,7 @@ Full schema: [CONFIG.md](../reference/CONFIG.md#the-health-rulesjson-file).
   false merge is treated as worse than a split.
 - In the health score, `ownership_risk` carries more weight than the default,
   and `developer_congestion` and `knowledge_loss` carry less. Method:
-  [BENCHMARKS.md](../BENCHMARKS.md).
+  [How we measured](../BENCHMARKS_METHODS.md#method-health).
 - A contributor profile's 90-day commit count counts back from the newest
   commit, and stays empty when the stored commits do not reach back that far.
 - Truncated history (shallow clone, low `--commit-limit`) can make an early

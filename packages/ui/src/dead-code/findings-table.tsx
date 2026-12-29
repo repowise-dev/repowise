@@ -33,6 +33,7 @@ const KIND_LABELS: Record<string, string> = {
   unreachable_file: "Unreachable files",
   unused_export: "Unused exports",
   unused_internal: "Unused internals",
+  unused_method: "Unused methods",
   zombie_package: "Zombie packages",
 };
 
@@ -134,7 +135,7 @@ export function FindingsTable({
 }: FindingsTableProps) {
   const [activeTab, setActiveTab] = useState<string | null>(null);
   // "High" is the deletion-ready floor (SAFE_CONFIDENCE_THRESHOLD); "all" is
-  // whatever the server sent, which already stops at its own 0.4 floor.
+  // whatever the host fetched.
   const [scope, setScope] = useState<ConfidenceScope>("all");
   const [query, setQuery] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("confidence");
@@ -190,9 +191,14 @@ export function FindingsTable({
       const bv = sortValue(b, sortKey);
       const cmp =
         typeof av === "string" && typeof bv === "string" ? av.localeCompare(bv) : Number(av) - Number(bv);
-      // Ties would otherwise fall back to bucket order, which shifts as filters
-      // change; the id is stable and unique.
-      return cmp !== 0 ? cmp * dir : a.id.localeCompare(b.id);
+      // Ties read as the server orders them: longest first, then by path. The
+      // id is the last word, since bucket order shifts as filters change.
+      return (
+        cmp * dir ||
+        (b.lines ?? 0) - (a.lines ?? 0) ||
+        a.file_path.localeCompare(b.file_path) ||
+        a.id.localeCompare(b.id)
+      );
     });
   }, [byKind, effectiveTab, sortKey, sortOrder]);
 

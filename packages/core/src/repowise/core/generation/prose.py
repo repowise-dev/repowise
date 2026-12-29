@@ -14,6 +14,8 @@ instead of leaking the whole tail back into the prose.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from itertools import groupby
 
 # Single-backtick spans: inline code, symbol names, paths.
 _INLINE_CODE_RE = re.compile(r"`+[^`\n]*`+")
@@ -54,6 +56,93 @@ def _fenced(lines: list[str]) -> list[bool]:
 
 # An inline link to a relative target: not an image, not a web URL.
 _MARKDOWN_LINK_RE = re.compile(r"(?<!!)\[([^\]\n]+)\]\((?!https?://)[^)\n]+\)")
+
+
+# reStructuredText roles (:meth:`x`, :class:`~pkg.X`) and the double-backtick
+# literal. Our docstrings are predominantly Sphinx flavoured, and markdown
+# renders none of it: ``:meth:`foo``` shows the role name as body text and the
+# double backticks come out as a stray empty code span.
+# Allow-listed rather than ``:[a-z:]+:`` so ordinary prose is left alone. A
+# permissive pattern eats any "word:word:" that happens to precede a backtick,
+# which turns "O(n:m:`k`)" into "O(n`k`)".
+_REST_ROLE_RE = re.compile(
+    r":(?:py:)?(?:(?:meth|class|func|attr|mod|data|exc|obj|const):`[~!]?\.?|(?:ref|term|doc|file|envvar):`~?)"
+    r"([^`]+?)(?:\s+<[^<>`]*>)?`"
+)
+# Not preceded or followed by a third backtick, so a ``` fence is left intact.
+_DOUBLE_TICK_RE = re.compile(r"(?<!`)``([^`\n]+)``(?!`)")
+
+
+def rest_inline(text: str) -> str:
+    """A docstring's Sphinx roles and double-backtick literals as Markdown code.
+
+    ``:meth:`Store.get``` keeps the reference visible as code rather than dropping it.
+    """
+    return _DOUBLE_TICK_RE.sub(r"`\1`", _REST_ROLE_RE.sub(r"`\1`", text))
+
+
+# In a ``.rst`` document every ``:name:`x``` is a role, whatever extension
+# defines it, so the names need no list. One pattern, so none reads inside another.
+_DOCUMENT_INLINE_RE = re.compile(
+    r"(?<!`)``(?P<literal>\S(?:[^\n]|\n(?![ \t]*\n))*?)``(?!`)"
+    r"|(?<![\w:`]):(?P<name>[a-zA-Z][\w:+.-]*):`(?P<role>[^`]+)`"
+    r"|(?<![\w:`])`(?P<link>[^`]+)`__?(?!\w)"
+)
+# Roles whose text is code as typed: a ``<branch>`` in it is no target.
+_LITERAL_ROLES = frozenset({"code", "command", "file", "kbd", "program", "samp"})
+_DIRECTIVE_RE = re.compile(r"\.\. ([\w-]+)::")
+_CODE_DIRECTIVES = frozenset(
+    {"code", "code-block", "sourcecode", "parsed-literal", "prompt", "testcode", "highlight"}
+)
+_LIST_MARKERS_RE = re.compile(r"\s*(?:(?:[-*+]|\d+\.|#\.)\s+)*")
+
+
+def rest_document(text: str) -> str:
+    """A ``.rst`` document's roles, links and literals as Markdown, code blocks left as they are.
+
+    A role or link with a title shows the title. The number of lines stays the
+    same, so a citation of the text still counts the file's own lines.
+    """
+    lines = text.split("\n")
+    return "\n".join(
+        "\n".join(line for line, _ in group)
+        if literal
+        else _DOCUMENT_INLINE_RE.sub(_shown, "\n".join(line for line, _ in group))
+        for literal, group in groupby(zip(lines, _literal(lines), strict=True), lambda pair: pair[1])
+    )
+
+
+def _shown(match: re.Match[str]) -> str:
+    if literal := match["literal"]:
+        # Markdown writes a literal that holds a backtick the same way.
+        return match[0] if "`" in literal else f"`{literal}`"
+    name, said = match["name"], match["role"] or match["link"]
+    if name in _LITERAL_ROLES:
+        return f"`{said}`"
+    title, _, target = said.rpartition("<")
+    if not (target.endswith(">") and title.strip() and title[-1].isspace()):
+        return f"`{said.lstrip('~!')}`" if name else said
+    shown, target = title.rstrip(), target[:-1]
+    if not name and target.startswith(("http://", "https://")):
+        shown = f"[{shown}]({target})"
+    return shown + "\n" * (said.count("\n") - shown.count("\n"))
+
+
+def _literal(lines: list[str]) -> Iterator[bool]:
+    """Whether each line of a ``.rst`` document stands in a literal, code or doctest block."""
+    margin: int | None = None
+    doctest = False
+    for line in map(str.expandtabs, lines):
+        text = line.lstrip()
+        doctest = bool(text) and (doctest or text.startswith(">>> "))
+        if doctest or (margin is not None and (not text or len(line) - len(text) > margin)):
+            yield True
+            continue
+        yield False
+        start = _LIST_MARKERS_RE.match(line)[0]
+        directive = _DIRECTIVE_RE.match(line, len(start))
+        opens = directive[1] in _CODE_DIRECTIVES if directive else text.rstrip().endswith("::")
+        margin = len(start) if opens else None
 
 
 def unwrap_markdown_links(content: str) -> str:

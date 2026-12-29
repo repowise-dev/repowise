@@ -139,3 +139,17 @@ def test_a_root_mount_adds_no_segment(tmp_path: Path) -> None:
 def test_a_trailing_comma_still_reads_a_bare_mount(tmp_path: Path) -> None:
     app = _app("const tags = require('./tags');\napp.use(tags,);\napp.use('/v1', tags);\n")
     assert _paths(tmp_path, {"app.js": app, "tags.js": _TAGS_JS}) == {("GET", "/tags")}
+
+
+@pytest.mark.parametrize(
+    "dead",
+    ['// const users = require("./routes/old");', '/* const users = require("./routes/old"); */'],
+)
+def test_a_commented_out_require_does_not_replace_the_real_one(tmp_path: Path, dead: str) -> None:
+    app = (
+        'const users = require("./routes/users");\n' + dead + "\n"
+        'app.use("/api/users", users);\n'
+    )
+    users = "const router = require('express').Router();\nrouter.get('/:id', show);\nmodule.exports = router;\n"
+    got = _paths(tmp_path, {"app.js": app, "routes/users.js": users})
+    assert got == {("GET", "/api/users/{param}")}

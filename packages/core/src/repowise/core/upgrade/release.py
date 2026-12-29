@@ -25,6 +25,7 @@ from typing import Any
 from repowise.core.inventory.versions import is_newer_version
 from repowise.core.inventory.versions import release_parts as parse_release
 from repowise.core.platform.telemetry import update_check_disabled
+from repowise.core.source_checkout import checkout_root
 
 from .changelog import (
     ChangelogEntry,
@@ -91,18 +92,9 @@ def suggest_update_command(executable: str | None, python: str) -> tuple[str, st
 
 
 def editable_checkout() -> Path | None:
-    """Return the repo root when repowise is running from a source checkout.
-
-    Detected by the package not living under ``site-packages``/``dist-packages``
-    while a parent directory carries both ``pyproject.toml`` and ``.git``.
-    """
-    pkg = Path(__file__).resolve()
-    if "site-packages" in pkg.parts or "dist-packages" in pkg.parts:
-        return None
-    for parent in pkg.parents:
-        if (parent / "pyproject.toml").exists() and (parent / ".git").exists():
-            return parent
-    return None
+    """The checkout repowise runs from, when git can update it (an unpacked archive has no ``.git``)."""
+    root = checkout_root()
+    return root if root and (root / ".git").exists() else None
 
 
 def upgrade_command_for(
@@ -173,12 +165,15 @@ def check_latest_version_cached(
     Reuses the last fetched ``latest_version`` from the shared
     ``~/.repowise/update-check.json`` while younger than *ttl_hours* (the same
     file the CLI advisory uses, so the two share a single network call). On a
-    miss it fetches live and persists the result. All cache I/O is best-effort.
+    miss it fetches live and persists the result. A failed fetch is kept for
+    :data:`_EMPTY_TTL_HOURS` only, so an offline machine does not retry on
+    every request but a flaky first check does not hide a release for the
+    whole TTL. All cache I/O is best-effort.
     """
     latest, error = _read_cached_latest(ttl_hours)
     if latest is _MISS:
         latest, error = fetch_latest_version(timeout=timeout)
-        if latest is not None:
+        if not update_check_disabled():
             _write_cached_latest(latest, error)
     update_available = is_newer_version(latest, current_version) if latest else None
     return ReleaseCheck(
@@ -197,8 +192,10 @@ def _read_cached_latest(ttl_hours: float):
     try:
         cached = json.loads(_CACHE_PATH.read_text(encoding="utf-8"))
         age = time.time() - float(cached["checked_at"])
-        if 0 <= age < ttl_hours * 3600:
-            return cached.get("latest_version"), cached.get("error")
+        latest = cached.get("latest_version")
+        ttl = ttl_hours if latest else min(ttl_hours, _EMPTY_TTL_HOURS)
+        if 0 <= age < ttl * 3600:
+            return latest, cached.get("error")
     except Exception:
         pass
     return _MISS, None

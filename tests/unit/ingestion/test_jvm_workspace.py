@@ -95,6 +95,14 @@ class TestJvmWorkspaceIndex:
         assert b in siblings
         assert a not in siblings
 
+    def test_a_file_of_no_package_shares_its_directory(self, tmp_path: Path) -> None:
+        a = _make_java(tmp_path, "src/main/java/com/foo/A.java", "com.foo", "A")
+        index = build_jvm_workspace_index(_ctx(tmp_path, [a]))
+
+        among = ("Main.java", "Util.java", "lib/Util.java", "src/main/java/com/foo/B.java")
+        assert index.same_package_files("Main.java", among) == ("Util.java",)
+        assert index.same_package_files(a, among) == ()
+
     def test_is_java_lang(self, tmp_path: Path) -> None:
         ctx = _ctx(tmp_path, [])
         index = build_jvm_workspace_index(ctx)

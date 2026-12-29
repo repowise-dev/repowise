@@ -1,18 +1,12 @@
 # Change Records
 
-Use Change Records to see what landed in your repository change by change, and
-to find which recent change most likely caused a bug. A Change Record is one
-merged change (a pull request, a merge request, or a lone commit) read back from
-git: what landed, from which commits, touching which files, with what
-provenance. `repowise init` builds the records and every `repowise update`
-extends them. No forge API is called.
+Change Records show what landed in your repository, one merged change at a time. Use them to catch up after time away, to see what a pull request really changed, and to find which recent change most likely caused a bug.
 
-## Quick start
-
-Nothing to turn on: index the repo and the records are there.
+There is nothing to turn on. `repowise init` reads the records from git and every `repowise update` adds to them.
 
 ```bash
 repowise init
+repowise changes brief                     # what changed in the last 7 days
 repowise changes list                      # newest changes first
 repowise changes show pr-123               # one change, with its checklist
 repowise suspects --symptom "invoice totals off by one"
@@ -28,169 +22,9 @@ get_context(targets=["src/billing/invoice.py::total"], include=["changes"])  # t
 
 In the dashboard, open the Commits page and switch to the "By change" view.
 
-## Reading the results
+## Since you looked
 
-### How changes are reconstructed
-
-The first-parent chain of `HEAD` is the sequence of things that landed. Each
-first-parent commit becomes one change:
-
-| What landed | Shape | Commits in the change | Files |
-|---|---|---|---|
-| A merge commit | `merge` | The commits its branch brought in (`M^1..M^2`) | The merge against its first parent |
-| A squash commit naming a PR or MR | `squash` | The squash commit | That commit's diff |
-| Any other commit | `commit` | The commit itself | That commit's diff |
-
-- A merge that names no change of its own (a release branch merged back) gives
-  up the named squash commits and PR merges inside it as their own changes.
-- Rebase merges leave no grouping in git, so each rebased commit is its own change.
-- A merge's title comes from its body when the subject is boilerplate. Its author
-  is the author of the branch's oldest commit.
-- The window is the repository's `commit_limit` first-parent commits.
-
-### Identity
-
-The first that applies:
-
-| Order | Source | Id |
-|---|---|---|
-| 1 | The Perforce changelist a git-p4 or p4-fusion mirror writes into the message (`[git-p4: ... change = 12345]`); the ref reads `CL 12345` | `cl-12345` |
-| 2 | A PR or MR number the message names, read per forge (GitHub, GitLab, Bitbucket, Azure DevOps) | `pr-123` |
-| 3 | A Gerrit `Change-Id:` trailer | `change-I<40 hex>` |
-| 4 | The merge commit | `merge-<sha>` |
-| 5 | The commit | `commit-<sha>` |
-
-A number that appears twice (a PR cherry-picked onto the main line) gets a
-suffixed id.
-
-### Provenance
-
-Each change carries the three-state label from [AI attribution](ATTRIBUTION.md),
-rolled up over its commits, with the counts and coverage behind it:
-
-| Label | When |
-|---|---|
-| `agent` | Any commit in the change is agent-attributed |
-| `human_attested` | Every commit is human-attested |
-| `unknown` | Anything else |
-
-```json
-"provenance": {
-  "label": "agent",
-  "agent_commits": 2,
-  "human_attested_commits": 0,
-  "unknown_commits": 3,
-  "coverage": 0.4
-}
-```
-
-With `attribution.enabled: false` the block is `null`.
-
-### Category
-
-Each change gets one category (`feature`, `fix`, `refactor`, `docs`, `test`, `deps`,
-`chore`, `other`). The project's own signals decide first, then the title:
-
-1. **Changelog fragment.** A towncrier-style file the change adds under a
-   `changes/`, `changelog/`, `changelog.d/`, `newsfragments/`, `news/` or
-   `fragments/` directory, named `<id>.<type>[.<n>][.<ext>]`. `bugfix` reads
-   `fix`, `feature` reads `feature`, `doc` reads `docs`, and other types read
-   `other`.
-2. **Forge label**, when the metadata source reads labels: `bug`, `type: bug` and
-   `kind/bug` read `fix`, and `enhancement` reads `feature`.
-3. **Title**: the fix keyword rule, then a conventional-commit type, then keywords.
-
-When one change carries several kinds, a fix wins. The record's
-`category_basis` names the deciding signal and the fragment path or label
-(`{"signal": "changelog_fragment", "value": "CHANGES/13743.bugfix.rst"}`).
-Per-file fix counts and `prior_defect` still read commit subjects. See
-[Bug history](BUG_HISTORY.md).
-
-### Metadata
-
-Reviewers, approvals, labels and linked issues come from a metadata source. The
-default source, `git`, reads only what history holds: the `Approved-by:` trailers
-GitLab writes on merge commits, and the issues a message closes (`Fixes #12`). A
-field it cannot read is `null`, which means unknown.
-
-When an [issue source](../reference/PLUGINS_REFERENCE.md#writing-an-issue-source) has
-stored links, the change card in `get_context`, `repowise changes show` and the
-change page print each linked issue with what the tracker says, for example
-`#12 (bug, Closed): Login loops after logout`, and add issues stored on the
-change's commits, such as `ENG-42`. A key with nothing stored stays as it is.
-
-### The record and its in-toto export
-
-Every surface serves one versioned JSON shape (`schema_version: 1`): id, identity,
-shape, forge reference, title, merge time, head sha, author, commits, files with
-added and deleted lines, category and its basis, provenance and metadata. Each
-record keeps up to 1,000 files, and `files_changed` carries the full count.
-
-`--format in-toto` wraps the same record as the predicate of an
-[in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md)
-with predicate type `https://repowise.dev/ChangeRecord/v1`. Its subjects are the
-change's commits, keyed by `gitCommit` digest. It claims no SLSA level.
-
-### Shape of the change and what may break
-
-The first item of every checklist (`structure`) says what the change did to the
-code's shape, with no model involved:
-
-- Files it added, removed or renamed.
-- Dependencies it declared or dropped, per manifest. Each touched dependency manifest
-  (`pyproject.toml`, `package.json`, `go.mod`, `pom.xml`, `Cargo.toml` and the
-  rest the index reads) is parsed at both sides of the change.
-- New links between components: import edges in the indexed graph through a
-  file the change added, between two components, both ends production code.
-  An edge into the new file counts only when its importer is part of the same
-  change. Imports a change added to a file it only edited are not read.
-- Public API it removed, or whose signature it changed in a way not known to
-  be safe for callers. Only production files count, by their `code_origin`;
-  a test, example or tooling file never does. A symbol that reappears under
-  the same qualified name in another of the change's files moved and is left
-  out. A changed signature names how many production callers outside the
-  change it has in the index.
-
-Only a public API change makes the item ask for attention; the rest describes.
-When the API could not be compared (no index, more than 200 production code
-files, or a file that parses on one side only), the item reads unknown and says
-why. A checklist kept before this item existed gains it on `--refresh`. The `contracts` item compares the same parses, so `contract_break` rules in a
-[change policy](../reference/CONFIG.md#repowisepoliciesyaml) read stored changes too.
-
-Every fact is read from the change's own files: up to 200 production code files
-and 20 manifests per side. A list longer than 50 rows says where it was cut. On
-the five repositories it was validated on (Python, Go, JavaScript, Java and
-this one), the facts took a median of 0.2 to 0.9 seconds per change, on top of
-the checklist's own build.
-
-### In plain words
-
-With a model configured (the one the repository already uses for its docs),
-each change also gets a short summary: a headline anyone can read, what is
-different before and after, how it works, what it did to the structure and
-what to keep in mind. The model is given the change's title, message, files,
-a diff excerpt and the measured shape above, and is told never to contradict
-that shape.
-
-- Written in the background, never on the index's clock. After each
-  `repowise update` a detached process summarises the newest 50 changes that
-  have none. `init` leaves its index untouched once it returns, so its changes
-  are summarised by the next update, or when the dashboard or REST API first
-  lists changes without a summary.
-- Each summary is kept under the change's head commit and the prompt's
-  version, so the same change is never sent twice, and a re-index keeps them.
-- Spend is recorded under `change_summary` in `repowise costs`. On the
-  validation repositories it came to under $0.001 per change.
-- Nothing is sent with `changes.summaries: false`, with `REPOWISE_OFFLINE`
-  set, or with no model configured.
-
-### Since you looked
-
-`repowise changes brief` says what changed in a window: since a time you give,
-or the 7 or 30 days before the newest change. A busy week touches most of a
-codebase, so listing everything that changed says little. The briefing ranks
-the components the window touched against each other and leads with the top
-few.
+`repowise changes brief` says what changed in a window. A busy week touches most of a codebase, so the briefing ranks the components and leads with the top few.
 
 ```bash
 repowise changes brief                     # the last 7 days
@@ -198,81 +32,40 @@ repowise changes brief --window 30d --depth technical
 repowise changes brief --since 2026-03-01
 ```
 
-Each component is ranked on four signals, each as a rank among the window's
-components, so one huge change cannot drown the rest:
+Four signals rank a component:
 
-- production lines changed in it (files whose code origin is production; tests,
-  docs, examples and generated files never count);
-- what changed in its shape: production files added, new links to other
-  components, dependencies declared or dropped;
-- public API removed or changed in a way not known to be safe;
-- changes whose summary says something a user would notice, when summaries
-  exist.
+- Production lines changed in it. Tests, docs, examples and generated files do not count.
+- New files, new links to other components, and dependencies added or dropped.
+- Public API removed or changed in a breaking way.
+- Changes a user would notice, when summaries exist.
 
-Production code no component covers (a Go repository's root package, for
-example) is ranked as one more component, `(outside components)`, rather than
-dropped. At most 7 components lead, and never more than half of those the window
-touched (one when it touched one). Each comes with its changes, largest first. Then come the shape of
-the code over the window and a "Might break for you" list of the public API
-changes, each naming its change.
+Above them come up to three **main stories**: the areas most of the changes worked on, such as "Workspace, 76 of 446 changes (17%)". An area is the scope the titles declare (`fix(workspace): ...`), or the folder when most titles declare none. When several changes in an area share a phrase, such as "resolve calls by type", the story names it. When no area stands out, or the window has fewer than 10 changes, no story is shown.
 
-- Works with no model: the ranking, shape and breaking facts are measured.
-- With a model (the same switch, gate and spend rules as the summaries above),
-  the repository's model also writes the briefing as prose, at a `plain` or
-  `technical` depth, over the stored summaries and the measured facts. It
-  always has a "Might break for you" section and cites change ids. Spend is
-  recorded under `change_briefing`; on the validation repositories one
-  briefing cost under $0.01.
-- Shape facts cost a git read and a parse per change, so they are read for the
-  window's 30 largest changes and every change that edits a dependency
-  manifest, once each, and kept. A change's kept checklist supplies them
-  when it has one. A change whose structure cannot be read is counted in
-  `coverage.structure_failed` and its facts are unknown.
-- The prose is written once the structure is read, and kept under exactly
-  what the model read: it is written again only when the changes, their
-  summaries or their structure differ. Two markers over the same changes share
-  one. A failed call is tried again after 10 minutes, and no call is made
-  while an index runs.
-- The dashboard Overview shows the briefing as **Since you looked**. It
-  remembers, in the browser, the newest change it has shown you, so the next
-  visit opens on what merged after it.
-- The REST route answers at once with what is ready and
-  carry on reading in the background (`coverage.structure_pending`,
-  `prose_status: "writing"`); the CLI waits for all of it. Nothing runs during
-  an index or update.
+After the top components come the shape of the code over the window and a **Might break for you** list of public functions, classes and other declarations that were removed or changed. Each row is `measured` or `uncertain`, and only measured rows are called breaking. The briefing also says how many changes it checked, so an empty list means nothing was found in those.
 
-### Suspects
+It works with no model. If you have one configured, it also writes the briefing as prose, for a `plain` or a `technical` reader. The model never writes the "Shape of the code" or "Might break for you" sections.
+
+The dashboard Overview shows the same briefing as **Since you looked**. It remembers in your browser what you last saw, so the next visit opens on what landed since then.
+
+How rows are ranked, checked and cached is in [architecture/changes.md](../architecture/changes.md#the-briefing).
+
+## Suspects
+
+`repowise suspects` ranks recent changes against a bug you are seeing.
 
 ```bash
 repowise suspects --symptom TEXT [--files F] [--trace FILE] [--since D] [--until D] [--limit N]
 ```
 
-- Ranks the changes merged in a window against what was seen. The window defaults to the 14 days before `--until`, and `--until` to now.
-- `--limit` defaults to 10 (1 to 200). At most 20,000 characters of symptom and 50 `--files`. Give at least one of `--symptom`, `--files` or `--trace`.
-- Five signals rank the candidates: text match, import distance from the files the symptom names, co-change, recency and stack-trace hits.
-- Each row lists the signals that fired and their evidence. The order says where to start reading, not what caused it.
+Give at least one of `--symptom`, `--files` or `--trace`. The window is the 14 days before `--until`, which defaults to now. Each row lists the signals that fired: text match, import distance from the files the symptom names, co-change, recency and stack-trace hits.
 
-The same ranking is served in four places:
+**The order says where to start reading, not what caused the bug.** On 43 regressions in django and node, the change later named as the cause was in the top 5 for 67% of issues, against 28% for ranking by shared files ([how it was measured](../architecture/bug-history.md#suspects-ranking-measured)).
 
-| Surface | Window and rows |
-|---|---|
-| CLI `repowise suspects` | `--since`, `--until`, `--limit` (default 10) |
-| REST `POST /api/repos/{id}/suspects` | `since`, `until`, `limit` (default 10) in the body |
-| Chat tool `find_suspects` | `since` and `until` arguments |
-| MCP `get_context(include=["suspects"])` | Fixed: 5 rows over the 14 days before the call. The targets' files and path words, or the `symptom` text, are the symptom |
+- Most regressions surface later than 14 days after the change, so a change missing from the list is not cleared. Widen `--since` to look further back.
+- `candidates_capped: true` means older changes in the window may not be indexed. Re-index with a larger `--commit-limit` to read them.
+- A file renamed or deleted in the window may not match.
 
-Measured result:
-
-- On the 43 regressions in django and node whose named change merged inside the 14-day window, the change a later revert or fix named was in the top 5 for 67% of issues, against 28% for ranking by shared files.
-- Those 43 are 16% of the 265 issues scored: in the rest the named change merged earlier (91% of django issues, 62% of node issues).
-- Text match carries most of the ranking. The method is in [bug-history.md](../architecture/bug-history.md#suspects-ranking-measured).
-
-Reading the result:
-
-- Most regressions surface later than 14 days after the change, so a change missing from the list is not cleared.
-- To read further back, widen `--since` on the CLI, REST or chat. Over MCP the window is fixed; run `repowise suspects --since <date>` with the same symptom.
-- `candidates_capped: true` means the window holds at least `commit_limit` changes, so older changes in it may not be indexed. Re-index with a larger `--commit-limit` to read them.
-- Files are mapped onto those tracked at HEAD, so a file renamed or deleted in the window may not match.
+An agent gets the same ranking from `get_context(include=["suspects"])`, with 5 rows over a fixed 14 days. It is also in chat and at `POST /api/repos/{id}/suspects`.
 
 To confirm a suspect, let git find the first bad commit with a check that fails on the bug:
 
@@ -282,20 +75,100 @@ git bisect run python -m pytest tests/test_invoices.py -x   # exit 0 good, 1-124
 git bisect reset
 ```
 
+## What a change record says
+
+### How changes are reconstructed
+
+Each commit on the main line becomes one change. No GitHub or GitLab API is called.
+
+| What landed | Shape | Commits in the change |
+|---|---|---|
+| A merge commit | `merge` | The commits its branch brought in |
+| A squash commit naming a PR or MR | `squash` | The squash commit |
+| Any other commit | `commit` | The commit itself |
+
+Rebase merges leave no grouping in git, so each rebased commit is its own change. A release branch merged back lists the pull requests inside it as changes of their own.
+
+### Identity
+
+The id is the first of these that applies:
+
+| Order | Source | Id |
+|---|---|---|
+| 1 | The Perforce changelist a git-p4 or p4-fusion mirror writes into the message | `cl-12345` |
+| 2 | The PR or MR number the message names (GitHub, GitLab, Bitbucket, Azure DevOps) | `pr-123` |
+| 3 | A Gerrit `Change-Id:` trailer | `change-I<40 hex>` |
+| 4 | The merge commit | `merge-<sha>` |
+| 5 | The commit | `commit-<sha>` |
+
+`changes show` also accepts any commit sha the change landed.
+
+### Provenance
+
+Each change says whether an AI agent wrote it, from the labels in [AI attribution](ATTRIBUTION.md): `agent` when any of its commits is agent-attributed, `human_attested` when every commit is, and `unknown` for the rest. With `attribution.enabled: false` there is no label.
+
+### Category
+
+A change is a `feature`, `fix`, `refactor`, `docs`, `test`, `deps`, `chore` or `other`. A changelog fragment the change adds decides first, then a forge label such as `bug`, then the title. When a change carries several kinds, a fix wins.
+
+### Metadata
+
+Reviewers, approvals, labels and linked issues are filled where they are known. Git alone holds only `Approved-by:` trailers and the issues a message closes (`Fixes #12`). Anything else is `null`, which means unknown.
+
+With an [issue source](../reference/PLUGINS_REFERENCE.md#writing-an-issue-source) installed, each linked issue also shows what the tracker says, such as `#12 (bug, Closed): Login loops after logout`.
+
+### Shape of the change and what may break
+
+The first item of every checklist says what the change did to the code's shape, with no model involved:
+
+- Files added, removed or renamed.
+- Dependencies declared or dropped.
+- New links between components, through a file the change added.
+- Public API it removed, or changed in a way that may break callers, with how many callers outside the change the index knows.
+
+Only a public API change asks for attention. The rest describes. An API row is `measured`, or `uncertain` when the effect is not settled, such as a symbol that moved to another file. When something could not be read, the item says unknown and why.
+
+What counts as a removal, and the limits per change, are in [architecture/changes.md](../architecture/changes.md#shape-of-a-change).
+
+### In plain words
+
+With a model configured, each change also gets a short summary: a headline anyone can read, what is different before and after, how it works, and what to keep in mind.
+
+- Summaries are written in the background after `repowise update`, for the newest 50 changes that have none. Each change is sent to the model once.
+- After a first `init`, they are written at the next update or when you first open the list in the dashboard.
+- `update` says how many model calls it leaves in the background and about what they cost, when the model has a known price. `repowise costs` shows the spend under `change_summary`.
+- Nothing is sent with `changes.summaries: false`, with `REPOWISE_OFFLINE` set, or with no model configured. An API key that is only found in the environment counts once a model has written the repo's documentation.
+
+### The record and its in-toto export
+
+Every surface serves the same versioned JSON (`schema_version: 1`). `repowise changes show pr-123 --format in-toto` wraps it as an [in-toto Statement v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md) whose subjects are the change's commits. It claims no SLSA level.
+
+## Where it shows up
+
+| Surface | Use |
+|---|---|
+| CLI `changes brief` | What changed in a window |
+| CLI `changes list` | Changes, newest first. Filter by category, shape or text, or with `--needs-attention` |
+| CLI `changes show REF` | One change with its summary and checklist |
+| CLI `changes export` | Every change in a period with its checklist, as JSON Lines or CSV |
+| CLI `suspects` | Changes ranked against a symptom |
+| CLI `report changes` | The change management report for a period ([REPORTS.md](REPORTS.md#the-change-report-period)) |
+| Web | Commits page, "By change" view, with a page per change. **Since you looked** on the Overview |
+| MCP | `get_context`, `get_risk` and `get_overview` with `include=["changes"]`, and `get_change_risk` with `include=["evidence"]` ([fields](../reference/MCP_RESPONSE_FIELDS.md#changes)) |
+| REST | `/api/repos/{id}/changes` and the routes under it ([fields and filters](../architecture/changes.md#rest-routes)) |
+| Chat | Charts of changes by category, week and provenance |
+| PR bot | An evidence section with the same checklist, off by default |
+
+Every flag is in [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-changes).
+
 ## Tuning
 
-- The window is the repository's `commit_limit` first-parent commits. Re-index
-  with a larger `--commit-limit` to read further back.
-- With `attribution.enabled: false` the provenance block is `null`
-  ([ATTRIBUTION.md](ATTRIBUTION.md)).
-- Metadata sources: a plugin registers another source under
-  `SeamRegistry("change-metadata")`, selected with `REPOWISE_SEAM_CHANGE_METADATA`. See
-  [Write your own plugin](../reference/PLUGINS.md#write-your-own-plugin).
+- **How far back.** The window is the repository's `commit_limit` main-line commits. Re-index with a larger `--commit-limit` to read further back.
+- **Reviewers and labels.** A plugin can add a source for them ([change metadata](../architecture/changes.md#metadata-sources)).
 
 ## Accuracy and limits
 
-Measured on the last ~100 merged pull requests of each repository, a change counts
-as correct when its file set matches the forge's:
+Measured on the last ~100 merged pull requests of each repository. A change counts as correct when its file set matches the forge's:
 
 | Repository | Forge | Correct |
 |---|---|---|
@@ -306,58 +179,13 @@ as correct when its file set matches the forge's:
 | fd | GitHub | 98.9% |
 | gitlab-dangerfiles | GitLab | 100% |
 
-- Reviewers and labels stay `null` with the default source, because git does not record them.
 - A partial clone (`--filter`) gets no Change Records, because reading file stats there would fetch blobs.
 - Changes before the `commit_limit` window are not read, so suspects only rank changes inside it.
 
-## Where it shows up
-
-| Surface | Use |
-|---|---|
-| CLI `changes list` | Each row reads the summary's headline where the change has one, else its title. `[--category C] [--shape merge\|squash\|commit] [--grep TEXT] [--needs-attention] [--limit N] [--offset N] [--format table\|json]`. `--limit` defaults to 30 (1 to 1,000). `--needs-attention` keeps changes whose kept checklist flags an item and builds none |
-| CLI `changes show REF` | `[--format table\|json\|in-toto] [--evidence/--no-evidence] [--refresh]`. The summary first when there is one; the checklist is on by default; `--refresh` rebuilds it |
-| CLI `changes export` | `[--since D] [--until D] [--format json\|csv] [--refresh]`. Every change in the window with its checklist, as JSON Lines or one CSV row per change and item |
-| CLI `changes brief` | `[--window 7d\|30d] [--since T] [--depth plain\|technical] [--format table\|json]`. What changed in a window, its components ranked; the model's prose when one is configured. Waits for the structure reads and the prose |
-| CLI `report changes` | The change management report for a period, see [REPORTS.md](REPORTS.md#the-change-report-period) |
-| REST list | `GET /api/repos/{id}/changes`, paged by `limit` (default 50, up to 200) and `offset`; each row carries `headline` when the change has a summary |
-| REST briefing | `GET /api/repos/{id}/changes/briefing?window=7d\|30d\|since&since=T&depth=plain\|technical`: `window`, `themes` (the top components with their `signals` and changes), `might_break` and `might_break_total`, `shape` (with `links_total`), `ranked` (every touched component with its `score` and `highlight`), `roots` (every component's directory, touched or not), `coverage`, `prose` and `prose_status` (`ready`, `writing`, `off`, `failed`, `none`). Answers at once; ask again while `prose_status` is `writing` or `coverage.structure_pending` is above 0 |
-| REST summary | `GET /api/repos/{id}/changes/summary`: a period's changes counted by health kind |
-| REST detail | `GET /api/repos/{id}/changes/{change_id}`: `summary` and `headline` when the change has one; `evidence=true` adds the checklist, `refresh=true` rebuilds it |
-| MCP | `get_context(targets=["change:<id>"])`: a change card with its first 25 files; `headline` stands in for `title` when it is no longer. `include=["full_doc"]` adds the rest of the summary |
-| MCP | `get_context(include=["changes"])` and `get_risk(include=["changes"])` on a file: its 5 newest changes, with `recent_changes_total` when there are more. A row carries `headline` in place of `title` when the headline is no longer |
-| MCP | `get_context(include=["changes"])` on a symbol (`path::Class.method`): the changes that edited its lines, `changes_scope: "symbol"`; the file's changes with `changes_scope: "file"` and the reason when git cannot walk them |
-| MCP | `get_overview(include=["changes"])`: changes by category and by week over the 90 days to the newest change, with the agent share when attribution is on, and `briefing`: the last 7 days at the technical depth (top 5 themes with 3 changes each, up to 8 `might_break` rows, `shape`, and `prose` once written). The call waits up to 20 seconds for structure reads and prose |
-| MCP | `get_change_risk(include=["evidence"])`: the checklist for a revspec, the kept one when the revspec names a stored change |
-| Chat | Charts of changes by category, by week and by provenance, from the `get_overview` block |
-| Web | Commits page, "By change" view: each change with its checklist's attention and unknown counts and a "Needs attention" filter; a detail page per change led by its summary, with the shape of the change and a link to each touched component on the knowledge graph |
-| PR bot | Its evidence section (off by default) builds the same checklist, with the same wording, for the pull request |
-
-REST list filters:
-
-- `category`, `shape`, `q` (substring of the title, id or a file path).
-- `needs_attention`: only changes whose kept checklist has an attention item.
-- `author`, `area` (a directory or file path), `since`, `until`.
-- `delta` (`improved`, `worsened`, `mixed`, `neutral`) and `touches_hotspot`.
-- `evidence=true` adds each row's kept checklist status counts. It leaves out the health row, since health leads from the commit rollup.
-
-The summary route takes the same filters except `shape`, `q`, `needs_attention` and `evidence`.
-
-Health on every row:
-
-- Every row leads with `health`: its commits' stored health deltas summed (introduced, worsened, resolved, files worsened).
-- `kind` is `improved`, `worsened`, `mixed` or `neutral`; `null` means no commit was scanned.
-- The `delta` filter's `improved` and `worsened` each include `mixed`.
-- `/changes/summary` counts a period's changes by kind, improvements first. The detail adds the worse findings (file, lines, symbol, biomarker) behind the counts.
-- `GET /api/repos/{id}/commits` carries the same `health_delta` per commit and takes `author`, `area`, `since`, `until`, `delta` and `touches_hotspot`.
-- `GET /api/repos/{id}/wins` lists findings resolved, files whose score rose and refactorings that landed. It takes `since` (default 30 days ago), `until` (default now), `author` and `top` (items per section, 1 to 50, default 10).
-
-`show` and the detail route accept a change id or any commit sha the change landed.
-Full flags: [CLI_REFERENCE.md](../reference/CLI_REFERENCE.md#repowise-changes).
-
 ## See also
 
+- [architecture/changes.md](../architecture/changes.md): how records, summaries and briefings are built.
 - [INTELLIGENCE_LAYERS.md](INTELLIGENCE_LAYERS.md): every layer at a glance.
-- [architecture/bug-history.md](../architecture/bug-history.md#suspects-ranking-measured):
-  how the suspects ranking was measured.
+- [BUG_HISTORY.md](BUG_HISTORY.md): which code keeps breaking.
 - [ATTRIBUTION.md](ATTRIBUTION.md): the labels behind provenance.
 - [REPORTS.md](REPORTS.md#the-change-report-period): the change management report.

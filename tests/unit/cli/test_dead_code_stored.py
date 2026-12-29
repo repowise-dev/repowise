@@ -50,7 +50,7 @@ async def _store(repo_path: Path, findings: list[dict]) -> None:
         init_db,
         upsert_repository,
     )
-    from repowise.core.persistence.crud import save_dead_code_findings
+    from repowise.core.persistence.crud import replace_dead_code_findings
 
     db_path = repo_path / ".repowise" / "wiki.db"
     engine = create_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
@@ -58,7 +58,7 @@ async def _store(repo_path: Path, findings: list[dict]) -> None:
         await init_db(engine)
         async with get_session(create_session_factory(engine)) as session:
             repo = await upsert_repository(session, name="repo", local_path=str(repo_path))
-            await save_dead_code_findings(session, repo.id, findings)
+            await replace_dead_code_findings(session, repo.id, findings)
     finally:
         await engine.dispose()
 
@@ -244,9 +244,12 @@ def test_a_workspace_consumer_lowers_the_stored_finding(indexed_repo, monkeypatc
         "cross_repo_cut_inputs",
         lambda *_a: {"lookup": _HttpConsumed(), "alias": "api"},
     )
-    # 0.9 * 0.3 = 0.27, under the default floor the other surfaces apply too.
+    # 0.9 * 0.3 = 0.27, off the default list the other surfaces show too, and
+    # listed by the command the count names although it is under 0.4 now.
     assert _json(indexed_repo) == []
-    assert "1 finding(s) hidden below threshold" in _md(indexed_repo)
+    assert "1 more needs a look: repowise dead-code --min-confidence 0.4" in _md(indexed_repo)
+    [cut] = _json(indexed_repo, "--min-confidence", "0.4")
+    assert cut["confidence"] == pytest.approx(0.27)
     # The live path takes the same cut.
     monkeypatch.setattr(dead_code_cmd, "_analyze_live", analyze_live)
     live = _json(indexed_repo, "--min-confidence", "0.0")

@@ -3,6 +3,7 @@
 import * as React from "react";
 import { cn } from "../lib/cn";
 import { DismissibleNotice } from "./dismissible-notice";
+import { INLINE_LINK } from "./link-styles";
 
 const STORAGE_PREFIX = "repowise:release-notice-dismissed:";
 
@@ -112,7 +113,7 @@ export function ReleaseNotice({
           aria-expanded={open}
           aria-controls={detailId}
           onClick={() => setOpen((o) => !o)}
-          className="ml-2 whitespace-nowrap rounded text-[var(--color-accent-primary)] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+          className={`ml-2 whitespace-nowrap rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`}
         >
           {open ? hideLabel : detailLabel}
         </button>
@@ -125,6 +126,15 @@ export function ReleaseNotice({
       ) : null}
     </DismissibleNotice>
   );
+}
+
+/** Whether this browser dismissed the notice `id` of `version`; call it after mount. */
+export function releaseNoticeDismissed(id: string, version: string): boolean {
+  try {
+    return !!window.localStorage.getItem(dismissalKey(id, version)!);
+  } catch {
+    return false;
+  }
 }
 
 function dismissalKey(id: string | undefined, version: string | null | undefined): string | null {

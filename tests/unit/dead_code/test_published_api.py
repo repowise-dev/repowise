@@ -4,14 +4,18 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
 from repowise.core.analysis.dead_code.published_api import (
-    PUBLISHED_API_CONFIDENCE,
     BuildFacts,
     demote_published_api,
 )
+from repowise.core.analysis.dead_code.risk_factors import DOUBT_CONFIDENCE, Doubt
 from repowise.core.analysis.published_packages import _python_package_dirs, jvm_published
 from repowise.core.ingestion.resolvers.dotnet.index import build_index
+
+PUBLISHED_API_CONFIDENCE = DOUBT_CONFIDENCE[Doubt.PUBLISHED_API]
 
 
 def _project(root: Path, rel: str, properties: str = "") -> None:
@@ -575,6 +579,79 @@ def test_a_maven_module_publishes_only_with_deploy_evidence(tmp_path: Path) -> N
         "app/src/main/java/B.java",
         "plain/src/main/java/C.java",
     ) == [True, False, False]
+
+
+def _build(body: str, name: str = "maven-deploy-plugin") -> str:
+    return f"<build><plugins><plugin><artifactId>{name}</artifactId>{body}</plugin></plugins></build>"
+
+
+def _managed(build: str) -> str:
+    return build.replace("<build>", "<build><pluginManagement>").replace("</build>", "</pluginManagement></build>")
+
+
+def _profile(body: str) -> str:
+    return f"<profiles><profile>{body}</profile></profiles>"
+
+
+def _property(value: str, name: str = "maven.deploy.skip") -> str:
+    return f"<properties><{name}>{value}</{name}></properties>"
+
+
+_SKIP = "<configuration><skip>true</skip></configuration>"
+_DEPLOY = "<configuration><skip>false</skip></configuration>"
+
+
+@pytest.mark.parametrize(
+    ("root", "middle", "module", "published"),
+    [
+        (_managed(_build(_SKIP)), "", "", False),
+        (_property("TRUE"), "", "", False),
+        ("", "", _property("true") + _profile(_property("false")), False),
+        (_build(_SKIP), "", _build(_DEPLOY), True),
+        # pluginManagement is added after inheritance, so a parent's plugins win over it.
+        (_build(_SKIP), "", _managed(_build(_DEPLOY)), False),
+        (_build(_SKIP.replace("true", "${internal}")), "", _property("true", "internal"), False),
+        (_build(_SKIP, "maven-install-plugin"), "", _build(""), True),
+        # A module that skips its releases still deploys its snapshots.
+        (_build(_SKIP.replace("true", "releases")), "", "", True),
+        (_build(_SKIP), _build("<inherited>false</inherited>"), "", True),
+        (_build("<inherited/>" + _SKIP), "", "", True),
+        (_build("<inherited>TRUE</inherited>" + _SKIP), "", "", False),
+        (_build(_SKIP), _build(""), "", False),
+        # A skip that depends on something not read leaves the module published.
+        (_build(_SKIP), _build("", "nexus-staging-maven-plugin"), "", True),
+        (_build(_SKIP), "", _build(f"<executions><execution>{_DEPLOY}</execution></executions>"), True),
+        (_build(_SKIP), "", _build('<configuration combine.self="override"/>'), True),
+        (_build(_SKIP), "", _build('<configuration><skip combine.self="override"/></configuration>'), True),
+        (_build(_SKIP), _profile(_build(_DEPLOY)), "", True),
+        (_build(_SKIP), _profile(_build("", "central-publishing-maven-plugin")), "", True),
+        (_property("true"), _profile(_property("false")), "", True),
+        (_property("true"), "", _property(""), True),
+    ],
+    ids=[
+        "managed", "property", "own-property", "own-false", "plugins-first", "named-property", "other-plugin",
+        "releases", "inherited-false", "inherited-empty", "inherited-true", "restated", "nexus-staging", "execution",
+        "combine", "combine-skip", "profile-plugin", "profile-upload", "profile-property", "empty-property",
+    ],
+)
+def test_a_maven_module_that_skips_deploy_is_left_alone(
+    tmp_path: Path, root: str, middle: str, module: str, published: bool
+) -> None:
+    def pom(name: str, parent: str, body: str) -> str:
+        return f"<project>{parent}<artifactId>{name}</artifactId>{body}</project>"
+
+    _write(
+        tmp_path,
+        {
+            "pom.xml": pom("root", "", f"<distributionManagement></distributionManagement>{root}"),
+            "mid/pom.xml": pom("mid", "<parent><artifactId>root</artifactId></parent>", middle),
+            "mid/lib/pom.xml": pom("lib", "<parent><artifactId>mid</artifactId></parent>", module),
+            # No parent, so it inherits nothing from the poms above it.
+            "mid/lib/own/pom.xml": pom("own", "", ""),
+        },
+    )
+    paths = ("mid/lib/src/main/java/A.java", "mid/lib/own/src/main/java/B.java")
+    assert _demoted(tmp_path, "java", *paths) == [published, True]
 
 
 def test_a_gradle_module_publishes_through_its_root_build(tmp_path: Path) -> None:
@@ -1223,3 +1300,12 @@ def test_a_cake_dotnet_core_pack_call_packs_the_project_it_names(tmp_path: Path)
     _project(tmp_path, "src/Lib/Lib.csproj")
     _project(tmp_path, "src/Other/Other.csproj")
     assert _held(tmp_path, "src/Lib/Api.cs", "src/Other/Api.cs") == [True, False]
+
+
+def test_a_project_that_puts_a_file_into_its_package_ships(tmp_path: Path) -> None:
+    project = tmp_path / "src/Lib/Lib.csproj"
+    _project(tmp_path, "src/Lib/Lib.csproj")
+    assert _held(tmp_path, "src/Lib/Api.cs") == [False]
+    item = '<ItemGroup><None Include="icon.png" Pack="true" PackagePath="\\" /></ItemGroup></Project>'
+    project.write_text(project.read_text(encoding="utf-8").replace("</Project>", item), encoding="utf-8")
+    assert _held(tmp_path, "src/Lib/Api.cs") == [True]

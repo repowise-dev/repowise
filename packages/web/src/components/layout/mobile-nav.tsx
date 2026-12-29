@@ -19,15 +19,19 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@repowise-dev/ui/u
 import { ScrollArea } from "@repowise-dev/ui/ui/scroll-area";
 import { Separator } from "@repowise-dev/ui/ui/separator";
 import { AddRepoDialog } from "@/components/repos/add-repo-dialog";
+import { NewMark, useIsNewNavItem } from "./new-mark";
 import { VersionFooter } from "./version-footer";
-import { NewMark } from "./new-mark";
-import { useIsNewSurface } from "@/lib/hooks/use-new-surfaces";
 import { FeedbackButton } from "./feedback-button";
 import { LanguageSwitcher } from "./language-switcher";
 import { SetupProgressMark, useSetupEntry } from "@/components/setup/setup-entry";
 import { ThemeToggle } from "@repowise-dev/ui/shared/theme-toggle";
 import { cn } from "@/lib/utils/cn";
-import { GLOBAL_NAV, WORKSPACE_NAV, isSidebarItemActive, repoNavGroups } from "./nav-items";
+import {
+  globalNav,
+  workspaceGroupNav,
+  isSidebarItemActive,
+  repoNavGroups,
+} from "./nav-items";
 import { NAV_ROW_ACTIVE, NAV_ROW_IDLE, NavGroupList } from "./nav-group-list";
 import type { RepoResponse, WorkspaceResponse } from "@/lib/api/types";
 
@@ -40,7 +44,7 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
   const t = useTranslations("nav");
   const ts = useTranslations("shell");
   const isWorkspace = workspace?.is_workspace ?? false;
-  const isNew = useIsNewSurface();
+  const isNew = useIsNewNavItem();
   const [open, setOpen] = React.useState(false);
   const pathname = usePathname();
   const activeRepoId = React.useMemo(() => {
@@ -70,7 +74,7 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
     });
   };
 
-  const setup = useSetupEntry(repos, activeRepoId);
+  const setup = useSetupEntry(repos, activeRepoId, isWorkspace);
 
   // Close sheet on navigation
   React.useEffect(() => {
@@ -117,7 +121,7 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
             <div className="px-3 py-3">
               {/* At the size of a repo's own rows, as on desktop. */}
               <nav className="space-y-0.5">
-                {GLOBAL_NAV.map((item) => {
+                {globalNav(isWorkspace).map((item) => {
                   const Icon = item.icon;
                   const isActive = isSidebarItemActive(item, pathname, setup.href);
                   return (
@@ -133,7 +137,7 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
                         <Icon className="h-4 w-4" />
                       </span>
                       <span className="truncate">{t(item.labelKey)}</span>
-                      {isNew(item.href, item.exact) && <NewMark />}
+                      {isNew(item) && <NewMark />}
                     </Link>
                   );
                 })}
@@ -148,7 +152,8 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
                   <span className="flex h-4 w-4 shrink-0 items-center justify-center">
                     <ListChecks className="h-4 w-4" />
                   </span>
-                  <span className="truncate">{t("setup")}</span>
+                  <span className="truncate">{t(setup.labelKey)}</span>
+                  {isNew(setup) && <NewMark />}
                   <SetupProgressMark progress={setup.progress} />
                 </Link>
               </nav>
@@ -161,7 +166,7 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
                   {/* Children of the Workspace group, same as on desktop:
                       indented, ruled, and at the nested size. */}
                   <nav className="ml-3.5 space-y-0.5 border-l border-[var(--color-border-default)] pl-3">
-                    {WORKSPACE_NAV.map((item) => {
+                    {workspaceGroupNav(setup.labelKey).map((item) => {
                       const Icon = item.icon;
                       const isActive = (item as { exact?: boolean }).exact
                         ? pathname === item.href
@@ -179,6 +184,7 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
                             <Icon className="h-4 w-4" />
                           </span>
                           <span className="truncate">{t(item.labelKey)}</span>
+                          {isNew(item) && <NewMark />}
                         </Link>
                       );
                     })}
@@ -235,7 +241,7 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
                                           <Icon className="h-4 w-4" />
                                         </span>
                                         <span className="truncate">{t(item.labelKey)}</span>
-                                        {isNew(item.href, item.exact) && <NewMark />}
+                                        {isNew(item) && <NewMark />}
                                       </Link>
                                     );
                                 }}

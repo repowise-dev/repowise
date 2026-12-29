@@ -175,7 +175,10 @@ async def sync_decision_node_links(
     replace (delete + insert) is simplest and correct at realistic link counts.
     """
     await session.execute(
-        delete(DecisionNodeLink).where(DecisionNodeLink.decision_id == decision_id)
+        delete(DecisionNodeLink).where(
+            DecisionNodeLink.repository_id == repository_id,
+            DecisionNodeLink.decision_id == decision_id,
+        )
     )
     seen: set[tuple[str, str]] = set()
     for node_id in files or []:
@@ -292,6 +295,7 @@ async def get_governing_decisions(
     node_id: str,
 ) -> list[DecisionRecord]:
     """File/module → the decisions that govern it (reverse link traversal)."""
+    from .crud.decision_private import servable_rows
     from .crud.host_authority import current_authority
 
     rows = (
@@ -301,6 +305,7 @@ async def get_governing_decisions(
             .where(
                 DecisionNodeLink.repository_id == repository_id,
                 DecisionNodeLink.node_id == node_id,
+                await servable_rows(session),
             )
         )
     ).scalars()
@@ -372,10 +377,13 @@ async def build_lineage_chain(
     # no lineage, so we still surface the decision on its own.
     ids = [decision_id] if len(order) <= 1 else [d for d, _ in order]
 
+    from .crud.decision_private import servable_rows
+
     # Load the records in one query, preserve root→current order.
+    query = select(DecisionRecord).where(DecisionRecord.id.in_(ids), await servable_rows(session))
     recs = {
         r.id: r
-        for r in (await session.execute(select(DecisionRecord).where(DecisionRecord.id.in_(ids))))
+        for r in (await session.execute(query))
         .scalars()
         .all()
     }

@@ -6,31 +6,39 @@ helpers attach the basis next to the zero: how many call edges the language
 has, and how large a share of them came from a strategy the resolution
 vocabulary ranks as a guess.
 
-The one thing the index cannot say is how many call sites the resolver failed
-to bind at all: no such count is persisted, and re-parsing on a tool path is
-not an option. The note text says so plainly rather than invent a rate.
+For one symbol the basis also says in how many places its name is called where the
+resolver could not decide what runs (``open_calls``): functions, and module code as
+one place per file. That counts calls nobody could settle, never callers: names
+collide. An index that recorded no such calls answers None, not zero.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
+from repowise.core.ingestion.languages.families import can_call
 from repowise.core.ingestion.languages.go_build_constraints import (
     ConstraintError,
     render,
     source_expr,
 )
-from repowise.core.ingestion.resolution_basis import guessed_share
+from repowise.core.ingestion.resolution_basis import GUESS_PHRASE, guessed_share
 from repowise.core.ingestion.symbol_identity import SYMBOL_SEP
+from repowise.core.persistence.crud import StoredOpenCalls, load_open_calls
 from repowise.core.persistence.models import GraphEdge, GraphNode
+from repowise.server.mcp_server._graph_files import per_index
+from repowise.server.mcp_server._helpers import read_repo_file_text
+from repowise.server.mcp_server._symbol_lookup import is_header_declaration
 
 RESOLVED_NOTE = (
-    "Call sites the resolver could not bind are not counted, so an empty list "
+    "Call sites the resolver could not bind or decide are not counted, so an empty list "
     "means no resolved edge reaches this symbol, not proof that nothing calls it."
 )
 
@@ -134,16 +142,107 @@ async def call_resolution_basis(
     return _entry(language or "", grouping.get(language or "", {}))
 
 
-def same_file_basis(users: int) -> dict[str, Any]:
+async def stored_open_calls(session: AsyncSession, repo_id: str) -> StoredOpenCalls:
+    """The calls this index could not decide, read once per index state."""
+    return await per_index(
+        session, repo_id, "open_calls", lambda: load_open_calls(session, repo_id)
+    )
+
+
+async def _called_namesakes(session: AsyncSession, repo_id: str, method: GraphNode) -> list[str]:
+    """The other methods of *method*'s name that code able to call *method* does call. A C++
+    function of a namespace can be stored as either kind."""
+    caller = aliased(GraphNode)
+    kinds = ("function", "method") if method.language == "cpp" else ("method",)
+    rows = await session.execute(
+        select(GraphNode.node_id, caller.language)
+        .join(
+            GraphEdge,
+            (GraphEdge.repository_id == GraphNode.repository_id)
+            & (GraphEdge.target_node_id == GraphNode.node_id),
+        )
+        .join(
+            caller,
+            (caller.repository_id == GraphEdge.repository_id)
+            & (caller.node_id == GraphEdge.source_node_id),
+        )
+        .where(
+            GraphNode.repository_id == repo_id,
+            GraphNode.name == method.name,
+            GraphNode.kind.in_(kinds),
+            GraphNode.node_id != method.node_id,
+            GraphEdge.edge_type == "calls",
+            # A call from its own body or the namesake's says nothing of outside callers.
+            GraphEdge.source_node_id.not_in((GraphNode.node_id, method.node_id)),
+        )
+        .distinct()
+    )
+    return sorted({target for target, by in rows if can_call(by or "", method.language or "")})
+
+
+def _may_run_as_a_namesake(node: GraphNode) -> bool:
+    """Whether calls that run *node* may stand at another symbol of its name: a method is called
+    through its bases, and the graph does not tie each C++ declaration to its body."""
+    if node.kind == "method":
+        return True
+    if node.language != "cpp" or not is_header_declaration(node.file_path, node.kind, node.language):
+        return False
+    return json.loads(node.community_meta_json or "{}").get("defined_by", "") is None
+
+
+async def callers_basis(
+    session: AsyncSession, repo_id: str, node: GraphNode, *, cache_key: str
+) -> dict[str, Any]:
+    """Basis for *node*'s empty callers list: its language's, and the undecided calls of its name."""
+    basis = await call_resolution_basis(session, repo_id, node.language, cache_key=cache_key)
+    calls = await stored_open_calls(session, repo_id)
+    if not calls.recorded:
+        return basis
+    # A call from its own body is no caller, as in the list this stands beside.
+    count = len({call.caller for call in calls.reaching(node)} - {node.node_id})
+    unread = len(calls.unread_files)
+    partly = f"Calls in {unread} file{'s' if unread > 1 else ''} were not read in full" if unread else ""
+    if count:
+        where = "1 place" if count == 1 else f"{count} places"
+        note = (
+            f"Could not decide the calls to this name in {where}, "
+            "so an empty list is not proof that nothing calls it."
+        )
+        if partly:
+            note += f" {partly}."
+        return {**basis, "unresolved_call_sites": count, "note": note}
+    if partly:
+        # A call of this name may be in one of those files, so there is no count to state.
+        return {**basis, "note": f"{partly}, and one may call this symbol. {basis['note']}"}
+    if not basis["resolved_call_edges"]:
+        return basis
+    # A call through a base or interface the graph does not tie to this class is bound there.
+    if _may_run_as_a_namesake(node) and (called := await _called_namesakes(session, repo_id, node)):
+        others = called[0] if len(called) == 1 else f"{len(called)} other {node.kind}s"
+        note = (
+            f"Some calls to this name were bound to {others}, "
+            "so an empty list is not proof that nothing calls this one."
+        )
+        return {**basis, "unresolved_call_sites": 0, "note": note}
+    note = (
+        "No undecided call could run this symbol. A name built at run time and code outside "
+        "the index are not seen."
+    )
+    return {**basis, "unresolved_call_sites": 0, "note": note}
+
+
+def same_file_basis(users: int, guessed: int = 0) -> dict[str, Any]:
     """Basis for an empty ``used_by`` whose only users share the symbol's file.
 
     The resolver-coverage figures answer "could a user have been missed"; here
     users were found, so the zero says only where they are. A use that is not
-    a call (a subclass, a reference) is served under ``relations``.
+    a call (a subclass, a reference) is served under ``relations``. *guessed* of the
+    users rest on a guess alone.
     """
     uses = "1 use" if users == 1 else f"{users} uses"
+    note = f" ({guessed} {GUESS_PHRASE})" if guessed else ""
     return {
-        "note": f'{uses}, all in this file; include=["callers"] lists them in callers or relations.'
+        "note": f'{uses}{note}, all in this file; include=["callers"] lists them in callers or relations.'
     }
 
 
@@ -226,10 +325,10 @@ async def go_variant_basis(
 
 def _live_constraint(repo_root: str | Path | None, path: str) -> str | None:
     """*path*'s build constraint read from the working tree, or None when unreadable."""
-    if not repo_root:
+    text = read_repo_file_text(repo_root, path, allow_extracted=False) if repo_root else None
+    if text is None:
         return None
     try:
-        text = (Path(repo_root) / path).read_text(encoding="utf-8", errors="replace")
         return render(source_expr(path, text))
-    except (OSError, ConstraintError):
+    except ConstraintError:
         return None

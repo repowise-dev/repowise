@@ -24,17 +24,44 @@ describe("ContractAttention", () => {
     render(
       <ContractAttention
         unmatched={[unmatched("external_host", 1), unmatched("no_provider", 2)]}
+        unmatchedTotal={1}
         orphanGroups={[]}
         onSelect={() => {}}
         browseHref={() => "#"}
       />,
     );
     const headings = screen.getAllByRole("heading", { level: 4 }).map((h) => h.textContent);
-    expect(headings[0]).toContain("No provider found");
+    expect(headings[0]).toContain("Could not be matched");
+    // The outside host is listed, and left out of the count in the heading.
+    expect(screen.getByText("1 consumer matches no provider")).toBeInTheDocument();
     expect(screen.getByText("/r/no_provider/2")).toBeInTheDocument();
     expect(screen.queryByText("/r/external_host/1")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Show the 1 call" }));
     expect(screen.getByText("/r/external_host/1")).toBeInTheDocument();
+  });
+
+  it("puts calls with no route on top and says more only of them", () => {
+    const missing = {
+      ...unmatched("no_provider", 9),
+      path: "/r/no_Provider/9",
+      missing_route: {
+        repo: "api", commit: "0123456789", line: 3, function: "loadTeams", usage: "unused" as const, used_in: [],
+      },
+    };
+    render(
+      <ContractAttention
+        unmatched={[unmatched("no_provider", 1), unmatched("no_provider", 2), missing]}
+        unmatchedTotal={3}
+        orphanGroups={[]}
+        onSelect={() => {}}
+        browseHref={() => "#"}
+      />,
+    );
+    const headings = screen.getAllByRole("heading", { level: 4 }).map((h) => h.textContent);
+    expect(headings).toEqual(["No route found1", "Could not be matched2"]);
+    expect(screen.getAllByText(/fits this call/)).toHaveLength(1);
+    expect(screen.getByText("loadTeams").tagName).toBe("CODE");
+    expect(screen.getByText("/r/no_Provider/9")).toBeInTheDocument();
   });
 
   it("opens a row in the drawer", () => {
@@ -42,6 +69,7 @@ describe("ContractAttention", () => {
     render(
       <ContractAttention
         unmatched={[unmatched("no_provider", 1)]}
+        unmatchedTotal={1}
         orphanGroups={[]}
         onSelect={onSelect}
         browseHref={() => "#"}
@@ -59,6 +87,7 @@ describe("ContractAttention", () => {
     render(
       <ContractAttention
         unmatched={[]}
+        unmatchedTotal={0}
         orphanGroups={groupOrphanProviders(
           [orphan("api", "http", 1), orphan("db", "data", 2), orphan("db", "data", 3)],
           1,
@@ -89,6 +118,8 @@ describe("parseContractId", () => {
       qualifier: "@scope/pkg",
     });
     expect(parseContractId("data::users").label).toBe("users");
+    expect(parseContractId("grpc::shop.Cart/*").label).toBe("shop.Cart");
+    expect(parseContractId("grpc::shop.Cart/Get").label).toBe("shop.Cart/Get");
     expect(parseContractId("plain").label).toBe("plain");
   });
 });

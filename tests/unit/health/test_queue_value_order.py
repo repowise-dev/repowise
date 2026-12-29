@@ -111,7 +111,7 @@ def test_the_giant_outranks_the_wizard_on_complexity_removed_times_reach() -> No
     giant, wizard = by_symbol["run_conversation"], by_symbol["show_status"]
     ranked = {f.factor: f.value for f in giant.why_ranked}
     assert ranked["complexity removed"] == "963"
-    assert ranked["files that import it"] == "32 (top fifth)"
+    assert ranked["files that use it"] == "32 (top fifth)"
     assert giant.rank < wizard.rank
     # The giant earns no more health credit: worth, not credit, orders the band.
     assert giant.gain.value <= wizard.gain.value
@@ -161,10 +161,10 @@ def test_a_churned_function_outranks_an_equal_quiet_one_in_its_band() -> None:
         assert [i.target.symbol for i in items] == [churned, quiet]
         assert items[0].value == items[1].value
         lead, other = ({f.factor: f.value for f in i.why_ranked} for i in items)
-        assert lead["function changed in"] == "14 commits"
+        assert lead["function changed in"] == "at least 14 commits"
         assert other["function changed in"] == "0 commits"
         assert float(lead["worth in band"]) > float(other["worth in band"])
-        assert "; function changed in 14 commits;" in items[0].why
+        assert "; function changed in at least 14 commits;" in items[0].why
         assert "function changed" not in items[1].why
 
 

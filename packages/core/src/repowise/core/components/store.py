@@ -3,27 +3,29 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable
+from collections import Counter
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
 
+from repowise.core.analysis.dead_code.serving import split_listed
 from repowise.core.components.catalog import Catalog, Component, read_catalog
 from repowise.core.components.ownership import Activity, assess_component, build_activity
 from repowise.core.components.resolve import (
+    REPO_ROOT,
     ResolvedComponents,
     derive_from_build_units,
     derive_from_directories,
     derive_from_modules,
-    derive_from_services,
     repo_wide_when_flat,
     resolve_components,
 )
 from repowise.core.components.rollup import rollup_component
 from repowise.core.persistence.crud import code_file_rows, indexed_file
-from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
+from repowise.core.persistence.crud.analysis.dead_code import stored_production_findings
 from repowise.core.persistence.crud.repository import ANALYSIS_RAN_KEY, failed_stage
 from repowise.core.persistence.models import (
     DeadCodeFinding,
@@ -42,37 +44,8 @@ class RepoComponents:
     catalog: Catalog
     resolved: ResolvedComponents
     test_files: set[str] = field(default_factory=set)
-
-
-def services_from_system_graph(
-    graph: dict[str, Any] | None, alias: str | None
-) -> list[tuple[str, str]]:
-    """``(name, service_path)`` for *alias*'s service nodes in a system-graph dict."""
-    if not graph or not alias:
-        return []
-    return [
-        (str(n.get("name") or n["service_path"]), str(n["service_path"]))
-        for n in graph.get("nodes", [])
-        if isinstance(n, dict) and n.get("repo") == alias and n.get("service_path")
-    ]
-
-
-def workspace_services(repo_root: Path) -> list[tuple[str, str]]:
-    """Services of *repo_root* from the enclosing workspace's system graph, if any."""
-    from repowise.core.workspace.config import WorkspaceConfig, find_workspace_root
-    from repowise.core.workspace.system_graph import load_system_graph
-
-    ws_root = find_workspace_root(repo_root)
-    if ws_root is None:
-        return []
-    try:
-        config = WorkspaceConfig.load(ws_root)
-    except Exception:
-        return []
-    root = repo_root.resolve()
-    alias = next((r.alias for r in config.repos if (ws_root / r.path).resolve() == root), None)
-    graph = load_system_graph(ws_root)
-    return services_from_system_graph(graph.to_dict() if graph else None, alias)
+    #: A name that has moved, lower case, to the component it stood for before.
+    meant: dict[str, str] = field(default_factory=dict)
 
 
 async def load_repo_components(
@@ -80,10 +53,12 @@ async def load_repo_components(
     repository_id: str,
     repo_root: Path | str,
     *,
-    services: Iterable[tuple[str, str]] = (),
     is_excluded: Callable[[str], bool] | None = None,
 ) -> RepoComponents:
     """Declared and derived components for one indexed repository."""
+    from repowise.core.workspace.config import member_alias
+
+    root = Path(repo_root).resolve()
     catalog = read_catalog(repo_root)
     rows = (
         await session.execute(
@@ -95,10 +70,8 @@ async def load_repo_components(
     rows = [r for r in rows if not (is_excluded and is_excluded(r[0]))]
     files = [r[0] for r in rows]
 
-    repo_name = Path(repo_root).resolve().name
-    derived = derive_from_services(services) or await _build_unit_components(
-        session, repository_id, files, repo_name
-    )
+    repo_name = member_alias(root) or root.name
+    derived = await _build_unit_components(session, repository_id, files, repo_name, root.name)
     if not derived:
         modules = (
             await session.execute(
@@ -112,24 +85,105 @@ async def load_repo_components(
         derived = derive_from_modules((m[0], m[1]) for m in modules) or derive_from_directories(
             files
         )
-        derived = repo_wide_when_flat(derived, files, repo_name)
+        derived = repo_wide_when_flat(derived, files, repo_name, root.name)
+    meant = await _earlier_meanings(session, repository_id, root, catalog.components, derived)
     return RepoComponents(
         catalog=catalog,
-        resolved=resolve_components(catalog.components, derived, files),
+        resolved=resolve_components(catalog.components, derived, files, meant),
         test_files={r[0] for r in rows if r[1]},
+        meant=meant,
     )
+
+
+#: Snapshot rows read for the earlier meaning of a moved name, newest first.
+#: Ceiling: a name that moved longer ago reads as one nothing is known of.
+_MEANING_ROWS = 500
+
+
+async def _earlier_meanings(
+    session: Any,
+    repository_id: str,
+    root: Path,
+    declared: list[Component],
+    derived: list[Component],
+) -> dict[str, str]:
+    """The names that belong to another component now, to the one the newest snapshot
+    that says otherwise gave them to, or else the workspace's stored graph."""
+    from repowise.core.events.snapshot import component_definition, read_facts
+    from repowise.core.persistence.models import ComponentSnapshot, SnapshotRun
+
+    now = {c.name.lower(): c for c in derived}
+    moved = {
+        name
+        for c in derived
+        for name in map(str.lower, c.former)
+        # The repo-wide component has always had the repo's name.
+        if (holder := now.get(name, c)) is not c and holder.root != REPO_ROOT
+    }
+    if not moved:
+        return {}
+    sources = {c.source for c in declared}
+    by_definition: dict[str, str] = {}
+    for comp in derived:
+        # In 0.65 a workspace gave each service's folder as the component's glob.
+        shapes = [([], source) for source in {comp.source, *sources}]
+        for paths, source in [*shapes, ([f"{comp.root}/**"], "service")]:
+            by_definition[component_definition(paths, comp.root, source)] = comp.name
+    rows = await session.execute(
+        select(ComponentSnapshot.component, ComponentSnapshot.facts_json)
+        .join(SnapshotRun, SnapshotRun.id == ComponentSnapshot.run_id)
+        .where(
+            SnapshotRun.repository_id == repository_id,
+            func.lower(ComponentSnapshot.component).in_(sorted(moved)),
+            # What the name means now is in every newer run, and would fill the limit.
+            *(
+                ~(
+                    (func.lower(ComponentSnapshot.component) == name.lower())
+                    & ComponentSnapshot.facts_json.contains(definition)
+                )
+                for definition, name in by_definition.items()
+                if name.lower() in moved
+            ),
+        )
+        .order_by(SnapshotRun.taken_at.desc())
+        .limit(_MEANING_ROWS)
+    )
+    out: dict[str, str] = {}
+    for name, raw in rows:
+        facts = read_facts(name, raw) or {}
+        had = by_definition.get(str(facts.get("definition")))
+        if had and had.lower() != name.lower():
+            out.setdefault(name.lower(), had)
+    by_root = {c.root: c.name for c in derived}
+    for name, path in _earlier_service_names(root).items():
+        had = by_root.get(path)
+        if name in moved and had and had.lower() != name:
+            out.setdefault(name, had)
+    return out
+
+
+def _earlier_service_names(root: Path) -> dict[str, str]:
+    """What the services here were called, by the workspace graph; empty outside a workspace."""
+    from repowise.core.workspace.config import find_workspace_root, member_alias
+    from repowise.core.workspace.system_graph import earlier_service_names, load_system_graph
+
+    alias, ws_root = member_alias(root), find_workspace_root(root)
+    graph = load_system_graph(ws_root) if alias and ws_root else None
+    return earlier_service_names(graph, alias) if graph and alias else {}
 
 
 async def _build_unit_components(
-    session: Any, repository_id: str, files: list[str], repo_name: str
+    session: Any, repository_id: str, files: list[str], repo_name: str, checkout: str
 ) -> list[Component]:
-    """Components for the repo's stored build units (:func:`derive_from_build_units`)."""
-    from repowise.core.persistence.crud.build_units import load_build_units
+    """Components for the repo's stored build units (:func:`derive_from_build_units`),
+    each called what the service there is called."""
+    from repowise.core.build_units.services import services_of_units
+    from repowise.core.persistence.crud.build_units import load_build_unit_rows
 
-    index = await load_build_units(session, repository_id)
-    return derive_from_build_units(
-        ((u.name, u.root) for u in index.units.values()), files, repo_name
-    )
+    units = await load_build_unit_rows(session, repository_id)
+    services = await services_of_units(session, repository_id, units)
+    names = {path: services.name_of(path, repo_name) for path in services.paths}
+    return derive_from_build_units([(u.name, u.root) for u in units], files, repo_name, names, checkout)
 
 
 _GIT_COLUMNS = (
@@ -198,12 +252,18 @@ async def component_rollups(
     repository_id: str,
     files_by_component: dict[str, list[str]],
     test_files: set[str],
+    *,
+    cut: Mapping[str, Any] | None = None,
+    every_stored: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Rollup figures per component name, from one read of each fact table.
 
     The union of every component's files is read once per table (chunked
     ``IN``), and the dead-code run status once, whatever the batch size; the
     rows are then partitioned by file, so each component folds only its own.
+    *cut* is ``lookup`` and ``alias`` for the dead-code cross-repo cut.
+    *every_stored* counts the dead-code findings that need a look too, for a
+    comparison over time: a finding that ages onto the default list is not new.
     """
     files = sorted({f for paths in files_by_component.values() for f in paths})
     git = await _rows_for(
@@ -220,16 +280,20 @@ async def component_rollups(
     )
     # The findings the Dead code page counts: open, in production code.
     findings, _outside = (
-        await shown_production_findings(session, repository_id) if files else ([], {})
+        await stored_production_findings(session, repository_id, **(cut or {}))
+        if files
+        else ([], {})
     )
     in_batch = set(files)
-    dead = [(f.file_path, f.lines) for f in findings if f.file_path in in_batch]
+    findings = [f for f in findings if f.file_path in in_batch]
+    listed, rest = (findings, []) if every_stored else split_listed(findings)
+    rest_by_file = Counter(f.file_path for f in rest)
     ran = await dead_code_ran(session, repository_id) if files else False
     git_rows = {r.file_path: dict(r._mapping) for r in git}
     health_rows = {r[0].file_path: r[0] for r in health}
     dead_by_file: dict[str, list[tuple[str, int | None]]] = {}
-    for path, lines in dead:
-        dead_by_file.setdefault(path, []).append((path, lines))
+    for f in listed:
+        dead_by_file.setdefault(f.file_path, []).append((f.file_path, f.lines))
     return {
         name: rollup_component(
             paths,
@@ -237,6 +301,7 @@ async def component_rollups(
             git_rows=git_rows,
             health_rows=health_rows,
             dead_rows=[row for p in paths for row in dead_by_file.get(p, ())],
+            dead_need_a_look=[p for p in paths for _ in range(rest_by_file[p])],
             dead_code_ran=ran,
         )
         for name, paths in files_by_component.items()

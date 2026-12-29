@@ -29,6 +29,7 @@ from repowise.cli.commands.serve_cmd import (
     _ports,
     _web_assets,
 )
+from repowise.core import source_checkout
 
 from ._real_call_guard import guard_real_calls
 
@@ -73,16 +74,36 @@ def embed_env(monkeypatch, tmp_path) -> dict:
         return state["answers"].pop(0)
 
     monkeypatch.setattr(_embedder.click, "prompt", fake_prompt)
-    # The menu is asked only on a terminal.
-    monkeypatch.setattr(_embedder.sys.stdin, "isatty", lambda: True, raising=False)
+    # The menu is asked only on a console.
+    monkeypatch.setattr(_embedder, "stdin_is_console", lambda: True)
     return state
 
 
 def test_no_terminal_skips_the_embedder_menu(embed_env, monkeypatch) -> None:
-    monkeypatch.setattr(_embedder.sys.stdin, "isatty", lambda: False, raising=False)
+    monkeypatch.setattr(_embedder, "stdin_is_console", lambda: False)
     _embedder._setup_embedder()
     assert embed_env["prompts"] == []
     assert "REPOWISE_EMBEDDER" not in _embedder.os.environ
+
+
+def test_windows_nul_stdin_skips_the_embedder_menu(embed_env, monkeypatch, capsys) -> None:
+    """``< NUL`` passes ``isatty()`` on Windows, but nobody can answer the menu."""
+    from repowise.cli import _stdio
+
+    class _Nul(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(_embedder, "stdin_is_console", _stdio.stdin_is_console)
+    monkeypatch.setattr(sys, "stdin", _Nul())
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(_stdio, "_windows_console", lambda stream: False)
+
+    _embedder._setup_embedder()
+
+    assert embed_env["prompts"] == []
+    assert "REPOWISE_EMBEDDER" not in _embedder.os.environ
+    assert "No embedder set" in capsys.readouterr().out
 
 
 def _saved_global(tmp_path: Path) -> dict:
@@ -304,22 +325,30 @@ def test_web_is_cached_requires_server_js_and_matching_marker(web_cache) -> None
     assert serve_cmd._web_is_cached("1.0.0") is True
 
 
-def test_find_local_web_walks_up_from_cwd(monkeypatch, tmp_path) -> None:
-    repo = tmp_path / "repo"
-    (repo / "packages" / "web").mkdir(parents=True)
-    (repo / "packages" / "web" / "package.json").write_text("{}")
-    deep = repo / "a" / "b"
-    deep.mkdir(parents=True)
-    monkeypatch.setattr(_web_assets, "__file__", str(tmp_path / "x" / "y" / "serve_cmd.py"))
-    monkeypatch.chdir(deep)
-    assert serve_cmd._find_local_web() == (repo / "packages" / "web").resolve()
+def test_find_local_web_is_the_running_checkouts(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(_web_assets, "checkout_root", lambda: tmp_path)
+    assert serve_cmd._find_local_web() is None  # no packages/web/package.json yet
+    web = tmp_path / "packages" / "web"
+    web.mkdir(parents=True)
+    (web / "package.json").write_text("{}")
+    monkeypatch.chdir(tmp_path.parent)
+    assert serve_cmd._find_local_web() == web
 
 
-def test_find_local_web_none_without_package_json(monkeypatch, tmp_path) -> None:
-    (tmp_path / "packages" / "web").mkdir(parents=True)  # no package.json
-    monkeypatch.setattr(_web_assets, "__file__", str(tmp_path / "x" / "serve_cmd.py"))
-    monkeypatch.chdir(tmp_path)
-    assert serve_cmd._find_local_web() is None
+def test_an_installed_repowise_uses_the_released_web_ui(monkeypatch, tmp_path, web_cache) -> None:
+    project = tmp_path / "project"
+    web = project / "packages" / "web"
+    web.mkdir(parents=True)
+    (web / "package.json").write_text("{}")
+    (project / "src").mkdir()
+    module = project / ".venv/Lib/site-packages/repowise/core/source_checkout.py"
+    monkeypatch.setattr(
+        _web_assets, "checkout_root", lambda: source_checkout.checkout_root(module)
+    )
+    monkeypatch.setattr(_web_assets, "_build_local_web", lambda _web, _npm: True)
+    monkeypatch.setattr(_web_assets, "_download_web", lambda _version: True)
+    monkeypatch.chdir(project / "src")
+    assert _frontend._resolve_web_bundle(refresh_ui=False) == (True, None)
 
 
 def _make_web_tree(root: Path) -> tuple[Path, Path]:
@@ -946,6 +975,7 @@ def test_serve_api_only_order_and_uvicorn_args(serve) -> None:
             ("host", "127.0.0.1"),
             ("log_level", "info"),
             ("port", 8001),
+            ("proxy_headers", False),
             ("workers", 2),
         ),
     ]
@@ -1001,7 +1031,9 @@ def test_serve_fresh_local_build_starts_it(serve, tmp_path) -> None:
         "terminate",
         "wait",
     ]
-    assert serve["events"][6] == ("start", "node", 7338, 3001, tmp_path / "web", "0.0.0.0")
+    # Keyless, so the UI stays on loopback while the API takes the wide bind.
+    assert serve["events"][3] == ("port", "127.0.0.1", 3000, "web UI")
+    assert serve["events"][6] == ("start", "node", 7338, 3001, tmp_path / "web", "127.0.0.1")
     assert serve["events"][-1] == ("wait", 5)
     assert serve["lock"]["ui_port"] == 3001
     assert serve["lock"]["url"] == "http://127.0.0.1:7338"

@@ -813,6 +813,7 @@ async def _rescue(
     from repowise.core.persistence import (
         FullTextSearch,
         WikiSymbol,
+        get_configured_db_url,
     )
 
     if not clean:
@@ -856,7 +857,8 @@ async def _rescue(
         return _rescue_symbol_text(pattern, rows, lowered)
 
     # Fall back to FTS on wiki content.
-    fts = FullTextSearch(engine)
+    # A configured database can hold other repositories; a local store is this one's.
+    fts = FullTextSearch(engine, repository_id=repo_id if get_configured_db_url() else None)
     try:
         fts_rows = await fts.search(pattern, limit=3)
     except Exception:

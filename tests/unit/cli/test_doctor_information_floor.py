@@ -82,7 +82,7 @@ async def _build_repo(tmp_path: Path) -> Path:
             )
         await session.commit()
 
-    fts = FullTextSearch(engine)
+    fts = FullTextSearch(engine, repository_id=repo.id)
     await fts.ensure_index()
     await fts.index(THICK, "File: thick.py", THICK_BODY, summary="", target_path="thick.py")
     await engine.dispose()

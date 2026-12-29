@@ -161,7 +161,7 @@ class NodeSearchResult(BaseModel):
 
 
 class DeadCodeGraphNodeResponse(GraphNodeResponse):
-    confidence_group: str  # "certain" | "likely" | "neighbor"
+    confidence_group: str  # "likely" | "neighbor"
 
 
 class DeadCodeGraphResponse(BaseModel):
@@ -206,10 +206,12 @@ class DependencyPathResponse(BaseModel):
 
     ``distance`` is ``-1`` and ``path`` empty when none exists; only then is
     ``visual_context`` present, carrying the nearest common ancestors and
-    bridge suggestions the UI falls back to.
+    bridge suggestions the UI falls back to. ``guessed_hops`` holds the position
+    of each hop whose link was matched by name only, and is absent without one.
     """
 
     path: list[str] = []
     distance: int
     explanation: str
+    guessed_hops: list[int] = []
     visual_context: dict[str, Any] | None = None

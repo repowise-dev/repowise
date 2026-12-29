@@ -181,3 +181,34 @@ async def test_affected_files_skip_symbols_and_external_packages(tmp_path):
 
     assert len(decisions) == 1
     assert set(decisions[0].affected_files) == {"app.py", "main.py"}
+
+
+def test_markers_inside_a_list_marker_fence_are_ignored():
+    from repowise.core.analysis.decisions.markers import find_markers, strip_code_blocks
+
+    for opener, closer in [("- ```", "```"), ("1. ~~~", "~~~")]:
+        text = f"{opener}\n# WHY: only an example\n{closer}\n\n# WHY: real marker\n"
+
+        markers = find_markers("README.md", text)
+        assert [m["text"] for m in markers] == ["real marker"]
+        stripped = strip_code_blocks(text)
+        assert "# WHY: only an example" not in stripped
+        assert "# WHY: real marker" in stripped
+
+
+def test_markers_in_a_longer_fence_are_ignored():
+    from repowise.core.analysis.decisions.markers import find_markers
+
+    text = "````md\n```\n# WHY: only an example\n```\n````\n\n# WHY: real marker\n"
+
+    markers = find_markers("README.md", text)
+    assert [m["text"] for m in markers] == ["real marker"]
+
+
+def test_rst_markers_keep_the_line_toggle():
+    from repowise.core.analysis.decisions.markers import find_markers
+
+    text = "Long title\n~~~~~~~~~~\n\nSub\n~~~\n\n# WHY: real marker\n"
+
+    markers = find_markers("README.rst", text)
+    assert [m["text"] for m in markers] == ["real marker"]

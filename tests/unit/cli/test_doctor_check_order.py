@@ -11,13 +11,14 @@ marker rows so only their position is pinned.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
-from repowise.cli.commands.doctor_cmd import _render, doctor_command, repo_checks
+from repowise.cli.commands.doctor_cmd import doctor_command, repo_checks
 from repowise.cli.commands.doctor_cmd._checks import core, integrations, providers
 from repowise.cli.commands.doctor_cmd._types import _check
 from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
@@ -98,7 +99,7 @@ async def _build(
         session.add_all(code_rows(repo.id))
         await session.commit()
 
-    index = FullTextSearch(engine)
+    index = FullTextSearch(engine, repository_id=repo.id)
     await index.ensure_index()
     for page_id in fts:
         await index.index(page_id, "File", "Body.", summary="", target_path="x.py")
@@ -114,7 +115,7 @@ async def _build(
 @pytest.fixture
 def env(monkeypatch) -> dict:
     """Stub machine-dependent rows and record console output in order."""
-    st: dict = {"printed": [], "wedged": False, "refresh": False}
+    st: dict = {"printed": [], "wedged": False, "refresh": False, "mcp": []}
     monkeypatch.setattr(
         core, "_autosync_hook_check", lambda _p: _check("<hook>", True, "", check_id="hook")
     )
@@ -141,7 +142,9 @@ def env(monkeypatch) -> dict:
         ),
     )
     monkeypatch.setattr(
-        integrations, "_mcp_responds_check", lambda: _check("<mcp>", True, "", check_id="mcp")
+        integrations,
+        "_mcp_responds_check",
+        functools.cache(lambda: st["mcp"].append(1) or _check("<mcp>", True, "", check_id="mcp")),
     )
     monkeypatch.setattr(
         integrations,
@@ -150,9 +153,6 @@ def env(monkeypatch) -> dict:
     )
     monkeypatch.setattr(
         integrations, "_agent_calls_check", lambda _p: _check("<calls>", True, "", check_id="calls")
-    )
-    monkeypatch.setattr(
-        _render, "_advise_claude_md_stamp", lambda *_a: st["printed"].append("<stamp>")
     )
     monkeypatch.setattr("repowise.cli.platform.credentials.load", lambda: None)
     monkeypatch.setattr(
@@ -346,9 +346,10 @@ def test_stale_pages_row(env, monkeypatch, tmp_path) -> None:
 
     monkeypatch.setattr(providers, "_stale_page_counts", _stale)
     repo = asyncio.run(_build(tmp_path))
-    ok, detail = _by_name(_rows(repo))["Stale pages"]
-    assert ok is False
-    assert detail.startswith("2 stale")
+    _, rows = repo_checks._run_repo_checks(repo, repair=False, fmt="json")
+    row = next(r for r in rows if r.id == "stale-pages")
+    assert (row.ok, row.level) == (True, "warn")
+    assert row.detail.startswith("2 stale")
 
 
 def test_expired_and_cached_hosted_identity(env, monkeypatch, tmp_path) -> None:
@@ -388,6 +389,10 @@ def _repair(repo: Path) -> bool:
     return ok
 
 
+WARNED = "[warn]1 warning worth a look[/warn], nothing failed."
+FAILED = "[bold yellow]Some checks failed.[/bold yellow]"
+
+
 def _texts(env: dict) -> list[str]:
     """Printed strings, with the rich Table collapsed to a marker."""
     return ["<table>" if p.startswith("<rich.table") else p for p in env["printed"]]
@@ -401,17 +406,17 @@ def mock_embedder(monkeypatch) -> None:
     monkeypatch.setattr("repowise.cli.providers.build_embedder", lambda _n, _p=None: MockEmbedder())
 
 
-def test_table_healthy_prints_table_stamp_then_pass(env, tmp_path) -> None:
+def test_table_healthy_prints_table_then_pass(env, tmp_path) -> None:
     repo = asyncio.run(_build(tmp_path))
     ok, _ = repo_checks._run_repo_checks(repo, repair=False)
     assert ok is True
     # The fixture's store predates a capability, so the store-format row warns;
     # a warn still passes and is counted on the summary line.
     texts = _texts(env)
-    assert texts[:2] == ["<table>", "<stamp>"]
-    assert "All checks passed" not in texts[2]
-    assert "1 warning worth a look" in texts[2] and "nothing failed" in texts[2]
-    assert len(texts) == 3
+    assert texts[0] == "<table>"
+    assert "All checks passed" not in texts[1]
+    assert "1 warning worth a look" in texts[1] and "nothing failed" in texts[1]
+    assert len(texts) == 2
 
 
 def test_repair_with_nothing_to_do(env, tmp_path) -> None:
@@ -439,14 +444,17 @@ def test_repair_fixes_fts_and_vector_drift(env, mock_embedder, tmp_path) -> None
             vectors=(KEPT, GHOST),
         )
     )
-    assert _repair(repo) is False
+    assert _repair(repo) is True
+    assert len(env["mcp"]) == 1
     assert _texts(env) == [
         "<table>",
-        "<stamp>",
-        "[bold yellow]Some checks failed.[/bold yellow]",
+        FAILED,
         "\n[bold]Repairing store mismatches...[/bold]",
         # FTS: 1 orphan + 1 missing; vector: 1 missing + 1 orphan.
         "[bold green]Repaired 4 entries.[/bold green]",
+        "",
+        "<table>",
+        WARNED,
     ]
     got = _by_name(_rows(repo))
     assert got["SQL ↔ Vector Store"] == (True, "in sync")
@@ -459,10 +467,11 @@ def test_repair_reports_stale_after_store_repair(env, monkeypatch, tmp_path) -> 
 
     monkeypatch.setattr(providers, "_stale_page_counts", _stale)
     repo = asyncio.run(_build(tmp_path, fts=(KEPT, GHOST)))
-    _repair(repo)
+    assert _repair(repo) is True
     out = _texts(env)
-    assert out[-2] == "[bold green]Repaired 1 entries.[/bold green]"
-    assert out[-1].startswith("[yellow]1 stale")
+    assert out[-5] == "[bold green]Repaired 1 entries.[/bold green]"
+    assert out[-4].startswith("[yellow]1 stale")
+    assert out[-3:] == ["", "<table>", "[warn]2 warnings worth a look[/warn], nothing failed."]
 
 
 def test_fts_upgrade_failure_does_not_stop_repair(env, monkeypatch, tmp_path) -> None:
@@ -477,7 +486,7 @@ def test_fts_upgrade_failure_does_not_stop_repair(env, monkeypatch, tmp_path) ->
     _repair(repo)
     out = _texts(env)
     assert "  [yellow]Full-text index upgrade skipped: drifted columns[/yellow]" in out
-    assert out[-1] == "[bold green]Repaired 1 entries.[/bold green]"
+    assert out[-4:] == ["[bold green]Repaired 1 entries.[/bold green]", "", "<table>", WARNED]
 
 
 def test_vector_repair_skips_untitled_page(env, mock_embedder, tmp_path) -> None:
@@ -491,7 +500,7 @@ def test_vector_repair_skips_untitled_page(env, mock_embedder, tmp_path) -> None
     _repair(repo)
     out = _texts(env)
     assert f"  [yellow]Skipped {ALSO}: no title to index it by.[/yellow]" in out
-    assert out[-1] == "[bold green]Repaired 0 entries.[/bold green]"
+    assert out[-4:] == ["[bold green]Repaired 0 entries.[/bold green]", "", "<table>", FAILED]
 
 
 def test_vector_repair_on_paid_embedder_announces_cost(env, monkeypatch, tmp_path) -> None:
@@ -524,7 +533,7 @@ def test_vector_repair_without_usable_embedder(env, mock_embedder, monkeypatch, 
     _repair(repo)
     out = _texts(env)
     assert any(o.startswith("[yellow]Vector repair skipped: no embedder available") for o in out)
-    assert out[-1] == "[bold green]Repaired 0 entries.[/bold green]"
+    assert out[-4:] == ["[bold green]Repaired 0 entries.[/bold green]", "", "<table>", FAILED]
 
 
 def test_repair_refreshes_agents_then_reregisters(env, monkeypatch, tmp_path) -> None:
@@ -548,7 +557,10 @@ def test_repair_refreshes_agents_then_reregisters(env, monkeypatch, tmp_path) ->
     assert out[start + 1] == "  claude [repo]: kept a.json"
     assert out[start + 2].startswith("[yellow]Nothing moved.")
     assert out[start + 3 :] == [
-        "[bold green]Re-registered the Claude Code MCP entry (~/.claude.json).[/bold green]"
+        "[bold green]Re-registered the Claude Code MCP entry (~/.claude.json).[/bold green]",
+        "",
+        "<table>",
+        FAILED,
     ]
     # The "Nothing to repair" lines are skipped when agents or registration need work.
     assert not any("Nothing to repair" in o for o in out)
@@ -561,8 +573,11 @@ def test_failed_reregistration_points_at_init(env, monkeypatch, tmp_path) -> Non
         lambda _p: None,
     )
     repo = asyncio.run(_build(tmp_path))
-    _repair(repo)
-    assert _texts(env)[-1].startswith("[yellow]Could not re-register the Claude Code MCP entry")
+    assert _repair(repo) is False
+    out = _texts(env)
+    assert len(env["mcp"]) == 2
+    assert out[-4].startswith("[yellow]Could not re-register the Claude Code MCP entry")
+    assert out[-3:] == ["", "<table>", FAILED]
 
 
 def test_coordinator_drift_is_colored_in_table(env, monkeypatch, tmp_path) -> None:

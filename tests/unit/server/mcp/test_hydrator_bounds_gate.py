@@ -15,11 +15,13 @@ the test does not depend on a naturally stale index.
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
 from sqlalchemy import select
 
 from repowise.core.persistence.models import WikiSymbol
+from repowise.server.mcp_server.tool_answer.config import _MAX_SYMBOLS_TOP_HIT
 from repowise.server.mcp_server.tool_answer.symbols import _hydrate_symbols_for_hits
 
 # A file whose real ``target_func`` def sits well below the line the index will
@@ -205,3 +207,65 @@ async def test_consistent_bounds_serve_live_without_reparse(session, repo_id, tm
     assert "def target_func" in matched["signature"]
     assert matched["start_line"] == _REAL_DEF_LINE
     assert matched["source_excerpt"].lstrip().startswith("def target_func")
+
+
+def _record_parses(monkeypatch) -> list[tuple[str, bool]]:
+    """Every parse from here on: the file, and whether it ran on the event loop's thread."""
+    from repowise.core.ingestion.parser import ASTParser
+
+    parsed: list[tuple[str, bool]] = []
+    real = ASTParser.parse_file
+    loop_thread = threading.current_thread()
+
+    def counting(self, file_info, source):
+        parsed.append((file_info.path, threading.current_thread() is loop_thread))
+        return real(self, file_info, source)
+
+    monkeypatch.setattr(ASTParser, "parse_file", counting)
+    return parsed
+
+
+async def _hydrate_named(session, repo_id, tmp_path, source: str, names: list[str], lines):
+    """Hydrate ``mod.js``, whose symbols are *names* on *lines*."""
+    (tmp_path / "mod.js").write_text(source, encoding="utf-8")
+    for name, line in zip(names, lines, strict=True):
+        row = _target_row(repo_id, start_line=line, end_line=line)
+        row.id, row.name, row.file_path = f"js-{name}", name, "mod.js"
+        row.symbol_id, row.qualified_name = f"mod.js::{name}", f"mod.{name}"
+        row.signature, row.language = f"function {name}(a)", "javascript"
+        session.add(row)
+    await session.commit()
+    hits = [{"target_path": "mod.js", "page_type": "file_page"}]
+    ctx = SimpleNamespace(path=tmp_path, session_factory=None)
+    await _hydrate_symbols_for_hits(session, repo_id, hits, ctx, question_ids={names[-1]})
+    return hits[0]["symbols"]
+
+
+async def test_a_file_of_short_names_is_parsed_once(session, repo_id, tmp_path, monkeypatch):
+    """A one or two letter name always needs the parse; many of them share it."""
+    names = [f"{c}{d}" for c in "abcd" for d in "wxyz"]
+    source = "".join(f"function {n}(a) {{ return a; }}\n" for n in names)
+    parsed = _record_parses(monkeypatch)
+
+    symbols = await _hydrate_named(
+        session, repo_id, tmp_path, source, names, range(1, len(names) + 1)
+    )
+
+    assert parsed == [("mod.js", False)]
+    assert {s["name"] for s in symbols} <= set(names)
+    assert [s["_verified"] for s in symbols] == [True] * _MAX_SYMBOLS_TOP_HIT
+
+
+async def test_a_bundled_line_is_neither_parsed_nor_shown(session, repo_id, tmp_path, monkeypatch):
+    """Every name sits on its one line, so that line is no symbol's signature or body."""
+    names = [f"{c}{d}" for c in "abcd" for d in "wxyz"] + ["lineInner"]
+    source = "".join(f"function {n}(a){{return a}}" for n in names) + "a=1;" * 2000
+    parsed = _record_parses(monkeypatch)
+
+    symbols = await _hydrate_named(session, repo_id, tmp_path, source, names, [1] * len(names))
+
+    assert parsed == []
+    assert {s["signature"] for s in symbols} <= {f"function {n}(a)" for n in names}
+    assert not any("source_excerpt" in s for s in symbols)
+    asked = next(s for s in symbols if s["name"] == "lineInner")
+    assert (asked["signature"], asked["_verified"]) == ("function lineInner(a)", False)

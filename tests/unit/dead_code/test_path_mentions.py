@@ -1,10 +1,9 @@
 """An unreachable file another file names by path is not deletion-ready.
 
 A build script that reads a file by path, or a JSON manifest that lists it,
-uses the file without an import edge. The pass caps such a finding to the
-review tier, and drops it when a CI workflow, build file, manifest or shell
-script names it; it never matches on a bare stem, and a file nobody names
-keeps its confidence.
+uses the file without an import edge. Such a finding is in doubt, and it is
+dropped when a CI workflow, build file, manifest or shell script names it. A
+bare stem is no path, and a file nobody names keeps its confidence.
 """
 
 from __future__ import annotations
@@ -12,9 +11,15 @@ from __future__ import annotations
 import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
+from repowise.core.analysis.dead_code.finding_helpers import doubt_files
+from repowise.core.analysis.dead_code.mentions import Mentions
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData
-from repowise.core.analysis.dead_code.name_occurrences import clamp_path_mentions
-from repowise.core.analysis.dead_code.risk_factors import RISK_CAP_CONFIDENCE
+from repowise.core.analysis.dead_code.name_occurrences import drop_path_loaded, named_by_path
+from repowise.core.analysis.dead_code.risk_factors import (
+    RISK_CAP_CONFIDENCE,
+    WEAK_DOUBT_CONFIDENCE,
+    Doubt,
+)
 from tests.unit.dead_code._helpers import _build_graph, _old_date
 
 
@@ -38,13 +43,30 @@ def _file(path: str, confidence: float = 1.0) -> DeadCodeFindingData:
 
 def _clamp(path: str, source: dict[str, str]) -> DeadCodeFindingData:
     finding = _file(path)
-    kept = clamp_path_mentions([finding], {p: s.encode() for p, s in source.items()})
+    return _doubt(finding, source)
+
+
+def _doubt(finding: DeadCodeFindingData, source: dict[str, str]) -> DeadCodeFindingData:
+    # The file itself is indexed too: only a name no other file has names it alone.
+    texts = {finding.file_path: b"", **{p: s.encode() for p, s in source.items()}}
+    mentions = Mentions(texts)
+    kept = drop_path_loaded([finding], mentions)
     assert kept == [finding], "the finding was dropped"
+    doubt_files(kept, Doubt.NAMED_BY_PATH, named_by_path(kept, mentions))
     return finding
 
 
+def test_a_file_already_under_the_review_tier_gets_the_line_and_keeps_its_number():
+    finding = _file("src/loader.py", confidence=0.3)
+    _doubt(finding, {"docs/usage.md": "See `src/loader.py`."})
+    assert finding.confidence == 0.3
+    assert "docs/usage.md" in finding.evidence[-1]
+
+
 def _dropped(path: str, source: dict[str, str]) -> bool:
-    return clamp_path_mentions([_file(path)], {p: s.encode() for p, s in source.items()}) == []
+    return (
+        drop_path_loaded([_file(path)], Mentions({p: s.encode() for p, s in source.items()})) == []
+    )
 
 
 def test_a_json_manifest_listing_example_files_caps_them():
@@ -78,11 +100,25 @@ def test_a_build_output_path_names_its_source():
 
 
 def test_a_bare_stem_never_matches():
-    # "loader" and "loader.py" alone name a file in any directory.
-    source = {"README.md": "The loader reads config. loader.py is old.\n"}
-    finding = _clamp("src/pkg/loader.py", source)
+    finding = _clamp("src/pkg/loader.py", {"README.md": "The loader reads config.\n"})
     assert finding.confidence == 1.0
     assert finding.safe_to_delete is True
+
+
+@pytest.mark.parametrize("written", ["loader.py", "`other/loader.py`", "/srv/loader.py."])
+def test_a_file_name_no_other_file_has_names_its_file(written):
+    source = {"README.md": f"Run {written}\n"}
+    finding = _clamp("src/pkg/loader.py", source)
+    assert finding.confidence == RISK_CAP_CONFIDENCE
+    assert "README.md" in finding.evidence[-1]
+    # With two files of that name, only a path that fits this one counts.
+    assert _clamp("src/pkg/loader.py", {**source, "lib/loader.py": ""}).confidence == 1.0
+
+
+def test_a_file_name_alone_drops_nothing():
+    # A workflow that runs a path is a use; the file name alone may be another file's.
+    source = {".github/workflows/ci.yml": "run: python loader.py\n"}
+    assert _clamp("src/pkg/loader.py", source).confidence == RISK_CAP_CONFIDENCE
 
 
 def test_a_longer_file_name_sharing_the_prefix_is_not_a_mention():
@@ -96,7 +132,7 @@ def test_a_file_naming_itself_is_not_a_use():
     assert finding.confidence == 1.0
 
 
-def test_a_truly_dead_file_through_the_analyzer_keeps_full_confidence():
+def test_a_truly_dead_file_through_the_analyzer_is_listed():
     g = _build_graph(
         nodes={
             "pkg/used.py": {"is_entry_point": True, "symbols": []},
@@ -126,7 +162,7 @@ def test_a_truly_dead_file_through_the_analyzer_keeps_full_confidence():
     by_path = {f.file_path: f for f in report.findings if f.kind == DeadCodeKind.UNREACHABLE_FILE}
     # A whole file is review-only, however sure the analyzer is.
     assert by_path["pkg/old.py"].safe_to_delete is False
-    assert by_path["pkg/old.py"].confidence == 1.0
+    assert by_path["pkg/old.py"].confidence == WEAK_DOUBT_CONFIDENCE
     assert by_path["pkg/listed.py"].confidence == RISK_CAP_CONFIDENCE
     assert by_path["pkg/listed.py"].safe_to_delete is False
 
@@ -148,7 +184,9 @@ def test_a_setup_file_under_the_configs_root_dir_is_loaded():
     source = {"jest.config.js": config, "src/setup.ts": "beforeAll(() => {})\nexport const x = 1\n"}
     assert _dropped("src/setup.ts", source)
     finding = _export("src/setup.ts", "x")
-    assert clamp_path_mentions([finding], {p: s.encode() for p, s in source.items()}) == [finding]
+    assert drop_path_loaded([finding], Mentions({p: s.encode() for p, s in source.items()})) == [
+        finding
+    ]
 
 
 def test_a_root_dir_config_does_not_load_a_same_named_file_elsewhere():
@@ -192,7 +230,7 @@ def test_the_changesets_changelog_module_and_its_exports_are_used():
         "module.exports = fns\n",
     }
     findings = [_file(module), _export(module, "getReleaseLine")]
-    assert clamp_path_mentions(findings, {p: s.encode() for p, s in source.items()}) == []
+    assert drop_path_loaded(findings, Mentions({p: s.encode() for p, s in source.items()})) == []
 
 
 def test_a_setup_file_a_config_runs_keeps_its_unused_exports():
@@ -201,20 +239,22 @@ def test_a_setup_file_a_config_runs_keeps_its_unused_exports():
     setup = "export function allowNetConnect() {}\nbeforeAll(() => {})\n"
     source = {"src/vitest.config.ts": config, "src/vitest.setup.ts": setup}
     finding = _export("src/vitest.setup.ts", "allowNetConnect")
-    assert clamp_path_mentions([finding], {p: s.encode() for p, s in source.items()}) == [finding]
+    assert drop_path_loaded([finding], Mentions({p: s.encode() for p, s in source.items()})) == [
+        finding
+    ]
 
 
 def test_an_export_a_manifest_lists_keeps_its_confidence():
     # A coverage omit list in pyproject.toml names a file without loading it.
     finding = _export("pkg/contrib/plugin.py", "setup")
     source = {"pyproject.toml": b'omit = ["*pkg/contrib/plugin.py"]\n'}
-    assert clamp_path_mentions([finding], source) == [finding]
+    assert drop_path_loaded([finding], Mentions(source)) == [finding]
 
 
 def test_an_export_a_doc_names_by_path_keeps_its_confidence():
     finding = _export("src/lib/api.ts", "helper")
     source = {"docs/api.md": b"See src/lib/api.ts for the client.\n"}
-    assert clamp_path_mentions([finding], source) == [finding]
+    assert drop_path_loaded([finding], Mentions(source)) == [finding]
     assert finding.confidence == 1.0
 
 
@@ -282,7 +322,7 @@ def test_a_path_a_config_only_computes_with_is_not_loaded(config):
         assert not _dropped("src/old.ts", {name: config})
         finding = _export("src/old.ts", "default")
         source = {name: config, "src/old.ts": "export default 1;\n"}
-        assert clamp_path_mentions([finding], {p: s.encode() for p, s in source.items()})
+        assert drop_path_loaded([finding], Mentions({p: s.encode() for p, s in source.items()}))
 
 
 def test_a_plugin_in_a_plugins_array_loads_its_path():
@@ -363,7 +403,7 @@ def test_a_registry_listed_file_loses_its_default_export_and_keeps_the_others():
     source = {p: s.encode() for p, s in _registry_source().items()}
     page = f"{REGISTRY_ROOT}/blocks/login-01/page.tsx"
     default, other = _export(page, "Page"), _export(page, "meta")
-    assert clamp_path_mentions([_file(page), default, other], source) == [other]
+    assert drop_path_loaded([_file(page), default, other], Mentions(source)) == [other]
 
 
 def test_a_registry_path_that_resolves_in_two_folders_keeps_the_cap():
@@ -435,4 +475,3 @@ def test_a_registry_path_that_climbs_out_or_is_absolute_is_ignored():
             "registry/ui/button.tsx": "export default function Button() {}\n",
         }
         assert not _dropped("registry/ui/button.tsx", source)
-

@@ -21,7 +21,6 @@ is unavailable.
 
 from __future__ import annotations
 
-import multiprocessing
 import os
 import threading
 import time
@@ -34,13 +33,15 @@ from typing import Any
 import networkx as nx
 import structlog
 
+from repowise.core.programs import spawn_context
+
 log = structlog.get_logger(__name__)
 
 # ``spawn`` rather than the POSIX default ``fork``: graph metrics run after
 # ingestion, by which point the parent may hold native runtimes and threads
 # (embedding SDK clients) that a forked child inherits half-initialised. Clean spawned workers inherit none.
 # Same rationale as the parse pool in ``pipeline/parse_pool.py`` (issue #678).
-_MP_SPAWN = multiprocessing.get_context("spawn")
+_MP_SPAWN = spawn_context()
 
 # Upper bound on pool size, independent of how many cores the host has.
 #

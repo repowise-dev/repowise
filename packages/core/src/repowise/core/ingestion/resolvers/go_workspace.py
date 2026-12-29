@@ -95,6 +95,8 @@ class GoPackageIndex:
 
     def package_for_file(self, file_path: str) -> GoPackage | None:
         """Return the package owning *file_path*, or None."""
+        if file_path.startswith("external:"):
+            return None  # A marker like external:strings has no repository parent.
         parent = PurePosixPath(file_path).parent.as_posix()
         if parent == ".":
             parent = ""
@@ -134,6 +136,11 @@ def _scan_go_file(text: str) -> tuple[str, bool, tuple[str, ...], bool, bool]:
         if line.startswith("func main(") and "main()" in line.replace(" ", ""):
             has_main_func = True
     return pkg_name, pkg_name == "main", tuple(build_lines), has_init, has_main_func
+
+
+def go_build_lines(text: str) -> tuple[str, ...]:
+    """The ``//go:build`` / ``// +build`` lines of a Go file."""
+    return tuple(_scan_go_header(iter(text.removeprefix("\ufeff").splitlines()))[1])
 
 
 def _scan_go_header(lines: Iterator[str]) -> tuple[str, tuple[str, ...]]:

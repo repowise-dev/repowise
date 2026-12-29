@@ -80,6 +80,7 @@ def test_available_lists_suggested_plugins_first_with_their_reason(repo) -> None
         "opentelemetry",
         "linear",
         "forge",
+        "documents",
     ]
     first = available[0]
     assert set(first) == {
@@ -127,9 +128,9 @@ def test_an_installed_plugin_shows_what_its_package_says_it_gives(repo, monkeypa
     ("method", "command"),
     [
         (extras.UV_TOOL, f"uv pip install --python {PY} repowise-sentry"),
-        (extras.PIPX, f"{PY} -m pip install repowise-sentry"),
-        (extras.VENV, f"{PY} -m pip install repowise-sentry"),
-        (extras.CONDA, f"{PY} -m pip install repowise-sentry"),
+        (extras.PIPX, f"{PY} -P -m pip install repowise-sentry"),
+        (extras.VENV, f"{PY} -P -m pip install repowise-sentry"),
+        (extras.CONDA, f"{PY} -P -m pip install repowise-sentry"),
     ],
 )
 def test_add_with_yes_installs_the_way_repowise_was_installed(
@@ -176,7 +177,7 @@ def test_json_without_yes_returns_the_plan_and_installs_nothing(repo, monkeypatc
         "plugin": "sentry",
         "package": "repowise-sentry",
         "method": "venv",
-        "command": f"{PY} -m pip install repowise-sentry",
+        "command": f"{PY} -P -m pip install repowise-sentry",
         "next_command": "repowise plugins add sentry --yes",
     }
 
@@ -189,7 +190,7 @@ def test_a_terminal_is_asked_first(repo, monkeypatch) -> None:
     assert "Not installed. Later: repowise plugins add sentry --yes" in text
 
     code, text = _add("sentry", input="y\n")
-    assert code == 0 and repo["ran"] == [f"{PY} -m pip install repowise-sentry"]
+    assert code == 0 and repo["ran"] == [f"{PY} -P -m pip install repowise-sentry"]
 
 
 def test_where_it_cannot_install_it_hands_the_command_to_a_person(repo, monkeypatch) -> None:
@@ -197,7 +198,7 @@ def test_where_it_cannot_install_it_hands_the_command_to_a_person(repo, monkeypa
     code, out = _add("sentry", "--yes", "--format", "json")
     assert code == 3 and repo["ran"] == []
     assert out["status"] == "needs_human"
-    assert out["command"] == f"{PY} -m pip install repowise-sentry"
+    assert out["command"] == f"{PY} -P -m pip install repowise-sentry"
     assert "managed by the system" in out["why"]
 
 
@@ -217,7 +218,7 @@ def test_an_unknown_id_is_refused_with_the_catalog(repo) -> None:
     code, out = _add("jira", "--format", "json")
     assert code == 1
     assert out["error"] == "unknown_plugin"
-    assert out["known"] == ["sentry", "opentelemetry", "postgres", "linear", "forge"]
+    assert out["known"] == ["sentry", "opentelemetry", "postgres", "linear", "forge", "documents"]
 
 
 def test_a_built_in_source_installs_nothing_and_says_its_steps(repo) -> None:
@@ -253,7 +254,7 @@ def test_a_text_run_with_no_terminal_prints_the_plan(repo, monkeypatch) -> None:
     monkeypatch.setattr(plugins_cmd, "_interactive", lambda: False)
     code, text = _add("sentry")
     assert code == 0 and repo["ran"] == []
-    assert f"Installs repowise-sentry with: {PY} -m pip install repowise-sentry" in text
+    assert f"Installs repowise-sentry with: {PY} -P -m pip install repowise-sentry" in text
     assert "Next: repowise plugins add sentry --yes" in text
 
 
@@ -273,7 +274,7 @@ def test_a_store_that_cannot_be_read_still_lists_the_catalog(repo, monkeypatch) 
     monkeypatch.setattr(plugins_cmd, "_signals_here", broken)
     out = CliRunner().invoke(plugins_cmd.plugins_command, ["--format", "json"])
     assert out.exit_code == 0
-    assert [a["signal"] for a in json.loads(out.output)["available"]] == [None] * 5
+    assert [a["signal"] for a in json.loads(out.output)["available"]] == [None] * 6
 
 
 def test_a_uv_tool_install_with_no_receipt_line_still_says_how_to_keep_it(
@@ -321,8 +322,8 @@ def test_a_source_checkout_hands_over_its_own_copy_deps_first(repo, monkeypatch)
     _method(monkeypatch, extras.EDITABLE)
     code, out = _add("sentry", "--yes", "--format", "json")
     assert code == 3 and repo["ran"] == []
-    assert out["first_command"] == f'{PY} -m pip install "httpx<1"'
-    assert out["command"] == f"{PY} -m pip install --no-deps -e {local}"
+    assert out["first_command"] == f'{PY} -P -m pip install "httpx<1"'
+    assert out["command"] == f"{PY} -P -m pip install --no-deps -e {local}"
     code, text = _add("sentry", "--yes")
     assert code == 3
     assert text.index('install "httpx<1"') < text.index("--no-deps -e")

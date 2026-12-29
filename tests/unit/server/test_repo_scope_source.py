@@ -313,6 +313,75 @@ async def test_workspace_reads_need_a_scope_that_covers_every_member(
         assert await call_as({ALPHA, BETA}, method, path) == 403, path
 
 
+class _RoleAuthorizer:
+    """A plugin's authorizer: the repositories come from its own table."""
+
+    def __init__(self, allowed: set[str]) -> None:
+        self.allowed = allowed
+
+    def can_access_repo(self, principal, identifiers, action=auth.Action.READ):
+        identifiers = tuple(identifiers)
+        return not identifiers or bool(self.allowed.intersection(identifiers))
+
+    def can_use_tool(self, principal, tool, action=auth.Action.READ):
+        return True
+
+
+@pytest.fixture
+def as_member(served_workspace):
+    """Serve every request as a plugin's principal that may reach *allowed*."""
+
+    def use(allowed: set[str]) -> AsyncClient:
+        authenticator = _ScopedAuthenticator()
+        authenticator.principal = Principal("sso:ana", "sso")
+        auth.set_authenticator(authenticator)
+        auth.set_authorizer(_RoleAuthorizer(allowed))
+        return _client(served_workspace)
+
+    yield use
+    auth.set_authenticator(None)
+    auth.set_authorizer(None)
+
+
+async def test_workspace_reads_ask_a_plugin_authorizer_about_every_member(
+    served_workspace, as_member
+) -> None:
+    reads = [
+        r.path
+        for r in _api_routes(served_workspace.routes)
+        if r.path.startswith("/api/workspace") and "GET" in r.methods
+    ]
+    assert len(reads) > 15
+    async with as_member({ALPHA}) as client:
+        for path in reads:
+            assert (await client.get(path)).status_code == 403, path
+        listed = (await client.get("/api/repos")).json()
+        assert [r["id"] for r in listed] == [ALPHA]
+    async with as_member({ALPHA, "beta"}) as client:
+        assert (await client.get("/api/workspace")).status_code == 200
+
+
+async def test_a_workspace_chat_session_asks_a_plugin_authorizer_about_every_member(
+    as_member,
+) -> None:
+    body = {"repo_id": ALPHA, "scope": "workspace"}
+    async with as_member({ALPHA}) as client:
+        assert (await client.post("/api/chat/sessions", json=body)).status_code == 403
+        own = await client.post("/api/chat/sessions", json={**body, "scope": "repo"})
+        assert own.status_code == 200, own.text
+    async with as_member({ALPHA, BETA}) as client:
+        opened = await client.post("/api/chat/sessions", json=body)
+        assert opened.status_code == 200, opened.text
+
+
+async def test_without_a_workspace_a_plugin_principal_is_told_there_is_none(
+    served_workspace, as_member
+) -> None:
+    served_workspace.state.workspace_config = None
+    async with as_member({ALPHA}) as client:
+        assert (await client.get("/api/workspace/graph")).status_code == 404
+
+
 async def test_a_member_added_later_closes_the_workspace_until_it_is_covered(
     call_as, tmp_path
 ) -> None:
@@ -472,7 +541,9 @@ async def test_no_read_of_one_repository_shows_the_other(
     fts = FullTextSearch(test_engine)
     await fts.ensure_index()
     for repo_id, word in ((ALPHA, "alpha"), (BETA, CANARY)):
-        await fts.index(f"{repo_id}-wiki_pages", f"{word} needle", f"{word} needle")
+        await fts.for_repository(repo_id).index(
+            f"{repo_id}-wiki_pages", f"{word} needle", f"{word} needle"
+        )
     app = create_app()
     app.state.session_factory, app.state.engine = session_factory, test_engine
     app.state.fts = fts
@@ -604,7 +675,9 @@ def test_a_tool_is_checked_against_every_repo_it_reads(workspace_registry) -> No
     assert call_denial(auth.SHARED_KEY_PRINCIPAL, "get_architecture", {}) is None
 
 
-async def test_chat_refuses_a_workspace_wide_tool_to_a_scoped_caller(workspace_registry) -> None:
+async def test_chat_refuses_a_workspace_wide_tool_to_a_limited_caller(
+    workspace_registry, monkeypatch
+) -> None:
     from repowise.core.registry import mcp_tool_registry
     from repowise.server.chat_tools import execute_entry
     from repowise.server.mcp_server import ensure_full_surface
@@ -617,6 +690,10 @@ async def test_chat_refuses_a_workspace_wide_tool_to_a_scoped_caller(workspace_r
         entry, {}, repo="alpha", principal=auth.SHARED_KEY_PRINCIPAL, repo_id=ALPHA
     )
     assert full.get("error_code") != "repo_not_in_scope"
+    member = Principal("sso:ana", "sso")
+    monkeypatch.setattr(auth, "get_authorizer", lambda: _RoleAuthorizer({ALPHA}))
+    plugin = await execute_entry(entry, {}, repo="alpha", principal=member, repo_id=ALPHA)
+    assert plugin["error_code"] == "repo_not_in_scope"
 
 
 def test_a_single_repo_server_checks_the_served_repo(monkeypatch) -> None:
@@ -689,8 +766,10 @@ async def test_full_text_search_keeps_to_the_served_repository(
             )
             await session.flush()
         await session.commit()
-    for name in ("alpha", "beta"):
-        await shared_store.index(f"file_page:{name}.py", f"{name} needle", "needle")
+    for repo_id, name in ((BETA, "beta"), (ALPHA, "alpha")):
+        await shared_store.for_repository(repo_id).index(
+            f"file_page:{name}.py", f"{name} needle", "needle"
+        )
     ctx = await _resolve_repo_context(None)
     assert [r.page_id for r in await ctx.fts.search("needle")] == ["file_page:beta.py"]
 

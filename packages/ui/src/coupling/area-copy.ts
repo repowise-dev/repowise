@@ -26,6 +26,8 @@ export const DEFAULT_AREA_COUPLING_COPY = {
   unchecked:
     "Part of this index predates the dependency check, so it cannot say which areas change together without an import link. Run repowise update to add it.",
   hiddenMark: "No import link between the areas",
+  linkedMark: "Import link between the areas",
+  otherMark: "Other area pairs",
   showing: (shown: number, total: number) => `Showing the top ${fmt(shown)} of ${fmt(total)} area pairs.`,
   filePairs: (n: number) => plural(n, "file pair", "file pairs"),
   coChanges: (n: number) => plural(n, "co-change", "co-changes"),

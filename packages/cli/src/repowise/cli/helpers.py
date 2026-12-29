@@ -22,9 +22,6 @@ from repowise.cli._helpers.config import (
     _persist_provider_key as _persist_provider_key,
 )
 from repowise.cli._helpers.config import (
-    _trust_configured_base_url as _trust_configured_base_url,
-)
-from repowise.cli._helpers.config import (
     config_fingerprint as config_fingerprint,
 )
 from repowise.cli._helpers.config import (
@@ -50,6 +47,9 @@ from repowise.cli._helpers.config import (
 )
 from repowise.cli._helpers.config import (
     save_hook_surface_enabled as save_hook_surface_enabled,
+)
+from repowise.cli._helpers.config import (
+    save_model_choice as save_model_choice,
 )
 from repowise.cli._helpers.console import (
     MACHINE_OUTPUT_LOGGER_NAMES as MACHINE_OUTPUT_LOGGER_NAMES,
@@ -92,6 +92,9 @@ from repowise.cli._helpers.db import (
 )
 from repowise.cli._helpers.db import (
     get_db_url_for_repo as get_db_url_for_repo,
+)
+from repowise.cli._helpers.db import (
+    open_index as open_index,
 )
 from repowise.cli._helpers.db import (
     reconcile_schema_best_effort as reconcile_schema_best_effort,
@@ -145,6 +148,9 @@ from repowise.cli._helpers.markers import (
     consume_update_pending as consume_update_pending,
 )
 from repowise.cli._helpers.markers import (
+    pending_commit_ahead as pending_commit_ahead,
+)
+from repowise.cli._helpers.markers import (
     read_update_pending as read_update_pending,
 )
 from repowise.cli._helpers.markers import (
@@ -154,7 +160,13 @@ from repowise.cli._helpers.markers import (
     rotate_update_log_if_needed as rotate_update_log_if_needed,
 )
 from repowise.cli._helpers.markers import (
+    touch_update_pending as touch_update_pending,
+)
+from repowise.cli._helpers.markers import (
     update_log_path as update_log_path,
+)
+from repowise.cli._helpers.markers import (
+    update_pending_since as update_pending_since,
 )
 from repowise.cli._helpers.markers import (
     write_update_pending as write_update_pending,
@@ -184,6 +196,9 @@ from repowise.cli._helpers.paths import (
     get_repowise_dir as get_repowise_dir,
 )
 from repowise.cli._helpers.paths import (
+    require_index as require_index,
+)
+from repowise.cli._helpers.paths import (
     resolve_repo_path as resolve_repo_path,
 )
 from repowise.cli._helpers.paths import (
@@ -199,6 +214,9 @@ from repowise.cli._helpers.providers import (
     _provider_kwargs_or_error as _provider_kwargs_or_error,
 )
 from repowise.cli._helpers.providers import (
+    names_a_model as names_a_model,
+)
+from repowise.cli._helpers.providers import (
     resolve_explicit_provider_or_prompt as resolve_explicit_provider_or_prompt,
 )
 from repowise.cli._helpers.providers import (
@@ -206,6 +224,12 @@ from repowise.cli._helpers.providers import (
 )
 from repowise.cli._helpers.providers import (
     resolve_provider_or_prompt as resolve_provider_or_prompt,
+)
+from repowise.cli._helpers.providers import (
+    unchosen_provider as unchosen_provider,
+)
+from repowise.cli._helpers.providers import (
+    unused_key_note as unused_key_note,
 )
 from repowise.cli._helpers.providers import (
     validate_provider_config as validate_provider_config,

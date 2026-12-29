@@ -309,3 +309,45 @@ def test_a_capped_cycle_count_reads_at_least_to_an_agent():
     arch = architecture_payload(metrics)
     assert (arch["cycle_count"], arch["cycle_count_capped"]) == (30, True)
     assert "at least 30 dependency cycle(s)" in arch["summary"]
+
+
+@pytest.mark.parametrize(("names", "found"), [("ab", "all 2"), ("abc", "2 of 3")])
+def test_the_score_an_agent_reads_says_what_it_covers(names, found):
+    from repowise.core.workspace.architecture_metrics import compute_architecture_metrics
+    from repowise.server.mcp_server.tool_architecture import architecture_payload
+
+    edge = SystemEdge(
+        id="a->b:http",
+        source="a",
+        target="b",
+        kind="http",
+        match_type="exact",
+        confidence=1.0,
+        weight=1,
+        structural=True,
+    )
+    nodes = [SystemNode(id=n, repo=n, service_path=None, name=n) for n in names]
+    metrics = compute_architecture_metrics(SystemGraph(nodes=nodes, edges=[edge])).to_dict()
+    payload = architecture_payload(metrics)
+    assert payload["score"] == metrics["score"] is not None
+    assert payload["score_coverage"] == f"calls, events or shared data link {found} services"
+    partial = f"The score rests on partial evidence: {payload['score_coverage']}."
+    assert (partial in payload["summary"]) == (len(names) == 3)
+
+
+def test_the_summary_names_the_new_name_of_a_service_a_rule_uses():
+    from repowise.server.mcp_server.tool_conformance import conformance_payload
+
+    said = "Rule src !-> db: 'src' is now called 'cart' (cart/src)."
+    renamed = [{"where": "Rule src !-> db", "matcher": "src", "message": said}]
+    payload = conformance_payload({"rules_evaluated": 1, "renamed_matchers": renamed})
+    assert said in payload["summary"]
+    assert payload["renamed_matchers"] == renamed
+
+
+def test_the_summary_counts_a_name_that_matches_nothing_once():
+    from repowise.server.mcp_server.tool_conformance import conformance_payload
+
+    repeated = [{"where": f"Rule {n}", "matcher": "frontand"} for n in range(4)]
+    summary = conformance_payload({"rules_evaluated": 4, "empty_matchers": repeated})["summary"]
+    assert summary.endswith("Rule names that match no service in the system graph: 'frontand'.")

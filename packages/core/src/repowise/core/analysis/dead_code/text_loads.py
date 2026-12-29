@@ -37,8 +37,8 @@ from ...ingestion.languages.text_loads import (
     page_loads,
     strip_comments,
 )
+from .mentions import JS_IDENTIFIER_RE, Mentions
 from .models import DeadCodeFindingData, DeadCodeKind
-from .name_occurrences import JS_IDENTIFIER_RE, occurrence_files
 from .risk_factors import BROWSER_SCRIPT_SUFFIXES
 
 #: Markup no grammar reads that names the scripts an application serves.
@@ -49,7 +49,7 @@ _JUDGED_KINDS = (DeadCodeKind.UNREACHABLE_FILE, DeadCodeKind.UNUSED_EXPORT)
 
 def drop_text_loaded(
     findings: list[DeadCodeFindingData],
-    source_map: Mapping[str, bytes],
+    mentions: Mentions,
     unread: Callable[[], Iterable[tuple[str, bytes, bool]]],
     repo_root: Path | None = None,
 ) -> list[DeadCodeFindingData]:
@@ -59,9 +59,10 @@ def drop_text_loaded(
     not parse.
     """
     judged = {f.file_path for f in findings if f.kind in _JUDGED_KINDS}
+    source_map = mentions.source_map
     if not judged or not source_map:
         return findings
-    index = _PathIndex(source_map, judged, repo_root)
+    index = _PathIndex(mentions, judged, repo_root)
     unread_texts = list(unread())
     whole = _wholly_loaded(index, source_map, unread_texts)
     pages = _pages_loading(index, judged, source_map, unread_texts)
@@ -131,15 +132,16 @@ class _PathIndex:
     """The indexed files a written path can mean, when one of them is judged."""
 
     def __init__(
-        self, source_map: Mapping[str, bytes], judged: set[str], repo_root: Path | None = None
+        self, mentions: Mentions, judged: set[str], repo_root: Path | None = None
     ) -> None:
-        self._source_map = source_map
+        self._mentions = mentions
+        self._source_map = mentions.source_map
         self._repo_root = repo_root
         names = {posixpath.basename(p) for p in judged}
         stems = {PurePosixPath(p).stem for p in judged}
         self._by_name: dict[str, list[str]] = {}
         self._by_stem: dict[str, list[str]] = {}
-        for path in source_map:
+        for path in self._source_map:
             pure = PurePosixPath(path)
             if pure.name in names:
                 self._by_name.setdefault(pure.name, []).append(path)
@@ -225,7 +227,7 @@ class _PathIndex:
     def _named_keys(self, keyed: dict[str, str]) -> dict[str, set[str]]:
         """For each path, its key when a file other than itself writes that key."""
         wanted = {k.encode() for k in keyed.values() if k}
-        writers = occurrence_files(self._source_map, wanted)
+        writers = self._mentions.writers(wanted)
         out: dict[str, set[str]] = {}
         for path, k in keyed.items():
             if k and set(writers.get(k.encode(), ())) - {path}:

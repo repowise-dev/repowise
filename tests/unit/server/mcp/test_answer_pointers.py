@@ -196,7 +196,11 @@ def test_the_chain_entry_is_the_helper_the_question_names():
 
 # -- anchors: where each code name the reply writes is defined --------------
 
-from repowise.server.mcp_server.tool_answer.pointers import _unplaced, anchor_names  # noqa: E402
+from repowise.server.mcp_server.tool_answer.pointers import (  # noqa: E402
+    _reply_texts,
+    _unplaced,
+    anchor_names,
+)
 
 PY = """import os
 
@@ -369,3 +373,32 @@ async def test_a_fenced_block_with_no_code_names_still_gets_its_line_range(monke
     payload = {"answer": answer, "citations": ["src/compose.ts"]}
     await attach_pointers(payload, None)
     assert "(src/compose.ts:7-10)" in payload["answer"]
+
+
+def test_anchor_names_places_by_a_given_locator_without_reading_files():
+    from repowise.server.mcp_server.tool_answer.pointers import _indexed_span
+
+    rows = [_sym("a.py", "load_config", 4, 5)]
+
+    def no_read(path):
+        raise AssertionError("a locator stands in for the live file")
+
+    out = anchor_names(
+        _unplaced("It calls `load_config`."), rows, {"a.py"}, set(), no_read, _indexed_span
+    )
+    assert out == {"load_config": "a.py:4-5"}
+    assert (
+        anchor_names(_unplaced("`load_config`"), rows, {"a.py"}, set(), no_read, lambda r: None)
+        == {}
+    )
+
+
+def test_a_generated_reason_needs_no_anchors_beside_listed_definitions():
+    listed = [{"name": "run", "line": 9}]
+    generated, written = "Defines `Alpha` and `Beta`.", "Opens the `Store`."
+    guesses = [
+        {"file": "a.py", "why_relevant": generated, "functions": listed},
+        {"file": "b.py", "why_relevant": written, "functions": listed},
+        {"file": "c.py", "why_relevant": generated},
+    ]
+    assert _reply_texts({"best_guesses": guesses}) == [written, generated]

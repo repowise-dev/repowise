@@ -37,7 +37,7 @@ from repowise.core.report.remediation.units import (
     semver_distance,
     size,
 )
-from tests.unit.persistence.helpers import insert_repo
+from tests.unit.persistence.helpers import add_file_nodes, insert_repo
 
 FIXTURE = Path(__file__).parents[2] / "fixtures" / "remediation" / "document_v1.json"
 
@@ -84,6 +84,7 @@ async def _seed(session) -> str:
         )
         for p, o in _ORIGINS.items()
     )
+    await add_file_nodes(session, rid, *_ORIGINS)
     # One person holds every production file of the critical component; the
     # test file's other owner must not lift its bus factor.
     session.add_all(
@@ -173,8 +174,9 @@ async def _seed(session) -> str:
             ),
             DeadCodeFinding(
                 repository_id=rid,
-                kind="unreachable_file",
+                kind="unused_export",
                 file_path="src/legacy/Old.java",
+                symbol_name="Old",
                 lines=80,
                 confidence=0.9,
             ),
@@ -432,7 +434,7 @@ async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
 
     assert counts["structure:split_file:unaudited"] == 1
     assert counts["dead-code:unused_export:unaudited"] == 1
-    assert counts["dead-code:unreachable_file:preview"] == 1
+    assert counts["dead-code:unused_export:preview"] == 1
 
     crap = by[("tests", "untested_complexity")]
     assert crap["layer"] == "coverage" and crap["size"] == size("basis_paths", 20)
@@ -452,10 +454,7 @@ async def test_non_production_code_never_becomes_a_unit(ctx) -> None:
     # An exact kind outranks the Java preview row, which names only a family.
     finding_precision = _custom(
         ctx.repo_root,
-        "".join(
-            f"  - {{layer: dead_code, kind: {k}, family: '*', verdict: sized, source: measured}}\n"
-            for k in ("unused_export", "unreachable_file")
-        ),
+        "  - {layer: dead_code, kind: unused_export, family: '*', verdict: sized, source: measured}\n",
     )
     units, _ = await collect_units(ctx, finding_precision)
     paths = {loc["path"] for u in units if u["theme"] != "security" for loc in u["locations"]}
@@ -465,7 +464,7 @@ async def test_non_production_code_never_becomes_a_unit(ctx) -> None:
     assert set(dead) == {"src/dead.py", "src/legacy/Old.java"}
     assert dead["src/dead.py"]["safe_to_delete"] is True
     assert dead["src/dead.py"]["title"].startswith("Delete ")
-    assert dead["src/legacy/Old.java"]["title"].startswith("Verify, then delete")
+    assert dead["src/legacy/Old.java"]["title"] == "Verify, then delete Old in src/legacy/Old.java"
 
 
 async def test_a_cleared_plan_type_attaches_its_plan(ctx) -> None:
@@ -740,6 +739,7 @@ async def test_test_gap_rows_are_the_findings_every_surface_serves(ctx) -> None:
 
     repo = await ctx.session.get(Repository, ctx.repository_id)
     repo.settings_json = json.dumps({"exclude_patterns": ["src/skipped/**"]})
+    await add_file_nodes(ctx.session, ctx.repository_id, "src/pay_b.py", "src/pay_c.py")
     for n, (path, status) in enumerate(
         (
             ("src/skipped/a.py", "open"),

@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 
 from repowise.core.providers.embedding.base import resolve_embedding_timeout
+from repowise.core.redaction import redact_secrets
 
 _DEFAULT_BASE_URL = "http://localhost:11434"
 _DEFAULT_MODEL = "embeddinggemma"
@@ -265,8 +266,8 @@ def _refusal_detail(response: httpx.Response) -> str:
     except ValueError:
         body = None
     if isinstance(body, dict) and isinstance(body.get("error"), str):
-        return body["error"].strip()[:_MAX_DETAIL_CHARS]
-    return (response.text or "").strip()[:_MAX_DETAIL_CHARS]
+        return redact_secrets(body["error"]).strip()[:_MAX_DETAIL_CHARS]
+    return redact_secrets(response.text or "").strip()[:_MAX_DETAIL_CHARS]
 
 
 def _l2_normalize(vec: list[float]) -> list[float]:

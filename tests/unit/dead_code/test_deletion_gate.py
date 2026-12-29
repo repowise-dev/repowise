@@ -13,12 +13,16 @@ import networkx as nx
 import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
+from repowise.core.analysis.dead_code.constants import _WEAK_RESOLVER_LANGUAGES
+from repowise.core.analysis.dead_code.decorator_rules import doubt_marked
 from repowise.core.analysis.dead_code.deletion_gate import (
     WEAK_GUESSED_SHARE,
     apply_deletion_gate,
     effective_safe_to_delete,
 )
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData
+from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.open_calls import OpenCall, OpenCalls, stamp_open_calls
 from tests.unit.dead_code._helpers import _build_graph
 
 
@@ -57,7 +61,8 @@ def _graph(
 
 
 def _gate(finding: DeadCodeFindingData, graph: nx.DiGraph | None = None, repo_root=None):
-    apply_deletion_gate([finding], graph if graph is not None else _graph(finding.file_path), repo_root)
+    graph = graph if graph is not None else _graph(finding.file_path)
+    apply_deletion_gate(doubt_marked([finding], graph, repo_root), graph, repo_root)
     return finding
 
 
@@ -88,9 +93,15 @@ def test_docs_site_snippet_tree_is_never_deletion_ready(tmp_path):
     site.mkdir(parents=True)
     (site / "writerside.cfg").write_text("<ihp/>")
     path = "documentation-website/Writerside/snippets/src/Examples.kt"
+    _write(tmp_path, path, "fun lonely() {}\n")
     finding = _gate(_finding(path), _graph(path, "kotlin"), repo_root=tmp_path)
     assert not finding.safe_to_delete
     assert _says(finding, "Documentation or example code")
+
+
+def _write(root, path: str, text: str) -> None:
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_bytes(text.encode())
 
 
 def _framework_repo(tmp_path, deps: dict[str, str]):
@@ -110,6 +121,7 @@ def _framework_repo(tmp_path, deps: dict[str, str]):
 )
 def test_export_a_framework_loads_by_convention_is_never_deletion_ready(tmp_path, deps, path):
     repo = _framework_repo(tmp_path, deps)
+    _write(repo, path, "export const lonely = 1;\n")
     finding = _gate(_finding(path), _graph(path, "typescript"), repo_root=repo)
     assert not finding.safe_to_delete
     assert finding.confidence == 1.0
@@ -119,6 +131,7 @@ def test_export_a_framework_loads_by_convention_is_never_deletion_ready(tmp_path
 def test_convention_path_without_the_framework_stays_deletion_ready(tmp_path):
     repo = _framework_repo(tmp_path, {"react": "18"})
     path = "mail/emails/auth/welcome.tsx"
+    _write(repo, path, "export const lonely = 1;\n")
     assert _gate(_finding(path), _graph(path, "typescript"), repo_root=repo).safe_to_delete
 
 
@@ -178,6 +191,65 @@ def test_unrecorded_edges_stay_out_of_the_share():
     finding = _gate(_finding(), _graph(origins=origins))
     assert not finding.safe_to_delete
     assert _says(finding, "67% of python call edges")
+
+
+def _with_open_call(caller: str, name: str = "lonely", candidates: tuple[str, ...] = ()):
+    """The finding, gated on a graph where *caller* has one open call of *name*."""
+    graph = _graph()
+    graph.add_node(
+        "lib/util.py::lonely", node_type="symbol", name="lonely", language="python", start_line=1
+    )
+    graph.add_edge("lib/util.py", "lib/util.py::lonely", edge_type="defines")
+    graph.add_node("app.py", node_type="file", language="python")
+    row = OpenCall(name, caller, 7, "unresolved", candidates, closed=bool(candidates))
+    for path in ("lib/util.py", "app.py"):
+        stamp_open_calls(graph, path, [row] if caller.startswith(path) else [])
+    finding = _finding()
+    apply_deletion_gate([finding], graph, None, OpenCalls(graph))
+    return finding
+
+
+def test_an_open_call_of_the_name_withholds_it():
+    finding = _with_open_call("app.py::main")
+    assert not finding.safe_to_delete
+    assert _says(finding, "'lonely' at app.py:7")
+
+
+@pytest.mark.parametrize(
+    ("caller", "name", "candidates"),
+    [
+        ("app.py::main", "other", ()),
+        # The call runs one of those named, whatever it is called.
+        ("app.py::main", "lonely", ("lib/other.py::lonely",)),
+        ("lib/util.py::lonely", "lonely", ()),
+    ],
+    ids=["another name", "closed on others", "its own body"],
+)
+def test_an_open_call_that_cannot_run_it_withholds_nothing(caller, name, candidates):
+    assert _with_open_call(caller, name, candidates).safe_to_delete
+
+
+@pytest.mark.parametrize("path", ["lib/util.py", "app.py"], ids=["its own file", "another file"])
+def test_calls_nobody_read_withhold_what_their_file_declares(path):
+    graph = _graph()
+    symbol = "lib/util.py::lonely"
+    graph.add_node(symbol, node_type="symbol", name="lonely", language="python", start_line=1)
+    graph.add_edge("lib/util.py", symbol, edge_type="defines")
+    graph.add_node("app.py", node_type="file", language="python")
+    for file in ("lib/util.py", "app.py"):
+        stamp_open_calls(graph, file, [])
+    graph.nodes[path]["has_error"] = True
+    finding = _finding()
+    apply_deletion_gate([finding], graph, None, OpenCalls(graph))
+    assert finding.safe_to_delete == (path == "app.py")
+    assert _says(finding, "could not all be read") == (path != "app.py")
+
+
+def test_open_calls_stay_out_of_the_share():
+    graph = _graph(origins=("import_scoped",) * 4)
+    rows = [OpenCall(f"n{i}", "lib/util.py::lonely", i, "unresolved") for i in range(6)]
+    stamp_open_calls(graph, "lib/util.py", rows)
+    assert _gate(_finding(), graph).safe_to_delete
 
 
 @pytest.mark.parametrize("language", [None, ""])
@@ -241,3 +313,105 @@ def test_analyzer_runs_the_gate():
     assert finding.confidence == pytest.approx(1.0)
     assert not finding.safe_to_delete
     assert _says(finding, "Documentation or example code")
+
+
+def _gate_source(tmp_path, files: dict[str, str], path: str, name: str) -> DeadCodeFindingData:
+    """The gated finding on *name* in *path*, over the parsed *files*."""
+    source_map = {rel: text.encode() for rel, text in files.items()}
+    for rel, text in files.items():
+        _write(tmp_path, rel, text)
+    parser, builder = ASTParser(), GraphBuilder(repo_path=tmp_path)
+    for info in FileTraverser(tmp_path).traverse():
+        builder.add_file(parser.parse_file(info, source_map[info.path]))
+    graph = builder.build()
+    node = graph.nodes[f"{path}::{name}"]
+    finding = _finding(
+        path, symbol_name=name, start_line=node["start_line"], end_line=node["end_line"]
+    )
+    apply_deletion_gate(doubt_marked([finding], graph, tmp_path, source_map), graph, tmp_path)
+    return finding
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "mark"),
+    [
+        ("a.py", '@registry.add("x")\nclass Foo:\n    pass\n', "@registry.add"),
+        ("a.py", "class Foo:\n    @hook\n    def run(self): ...\n", "@hook"),
+        ("a.ts", '@Component({\n  a: "x",\n})\nexport class Foo {}\n', "@Component"),
+        ("a.ts", "export class Foo {\n  @Input() name = 1;\n}\n", "@Input"),
+        ("a.js", 'const a = 1;\n@customElement("x-y")\nexport class Foo {}\n', "@customElement"),
+        ("A.java", '@Entity @Table(name = "x")\npublic class Foo {}\n', "@Entity"),
+        ("A.java", "public class Foo {\n  @Column\n  private String s;\n}\n", "@Column"),
+        ("a.kt", "class Foo {\n  @get:Rule val x = 1\n}\n", "@Rule"),
+        ("a.kt", "class Foo {\n  @field:[Inject Named] val x = 1\n}\n", "@["),
+        ("A.cs", '[Route("a,b")]\npublic class Foo {}\n', "[Route]"),
+        ("A.cs", "[Serializable, My.Web.RouteAttribute]\npublic class Foo {}\n", "[Route]"),
+        ("A.cs", "[Serializable]\npublic class Foo {}\n", "[Serializable]"),
+        ("A.cs", "[type: Route]\npublic class Foo {}\n", "[Route]"),
+        ("A.cs", "public class Foo {\n  [Column] public int X { get; set; }\n}\n", "[Column]"),
+        ("A.cs", "public class Foo {\n  [return: Bound] public int Run() => 1;\n}\n", "[Bound]"),
+        ("A.java", 'class Foo {\n  @SuppressWarnings("x")@Inject Bar b;\n}\n', "@Inject"),
+        ("a.py", "@_dataclass\nclass Foo:\n    pass\n", "@_dataclass"),
+        ("a.rs", "#[derive(Debug, Parser)]\npub struct Foo {}\n", "[Parser]"),
+        ("a.rs", "#[wasm_bindgen]\n/// Doc.\npub fn Foo() {}\n", "[wasm_bindgen]"),
+        ("a.rs", "pub struct Foo {}\n#[pymethods]\nimpl Foo {\n  pub fn a(&self) {}\n}\n", "[pymethods]"),
+        ("a.c", "__attribute__((constructor)) int Foo(void) { return 1; }\n", "[constructor]"),
+        ("a.cpp", "class [[my::bound]] Foo {};\n", "[bound]"),
+        ("a.dart", "@pragma('vm:entry-point')\nvoid Foo() {}\n", "@pragma"),
+        ("a.vb", '<Export("x")>\nPublic Class Foo\nEnd Class\n', "[Export]"),
+    ],
+)
+def test_an_unknown_mark_is_never_deletion_ready(tmp_path, path, source, mark):
+    finding = _gate_source(tmp_path, {path: source}, path, "Foo")
+    assert not finding.safe_to_delete
+    assert _says(finding, f"Carries {mark}, which something may look for")
+
+
+@pytest.mark.parametrize(
+    ("path", "source"),
+    [
+        ("a.py", "@dataclass\nclass Foo:\n    @functools.cached_property\n    def x(self): ...\n"),
+        ("a.ts", '// @Component\nexport function Foo() { return "@Input"; }\n'),
+        ("a.ts", "@Component()\nexport class Other {}\nexport class Foo {}\n"),
+        ("A.java", "public class Foo {\n  /** @author me */\n  @Override public void run() {}\n}\n"),
+        ("a.kt", '@Suppress("unused")\n@Composable\nfun Foo() {}\n'),
+        ("A.cs", '[DebuggerStepThrough, System.Obsolete("a, b")]\npublic class Foo {}\n'),
+        ("a.rs", "#[derive(Debug, Clone)]\n#[inline]\npub struct Foo {}\n"),
+        ("a.c", "__attribute__((__unused__)) int Foo(void) { return 1; }\n"),
+    ],
+)
+def test_an_inert_mark_withholds_nothing(tmp_path, path, source):
+    assert not _says(_gate_source(tmp_path, {path: source}, path, "Foo"), "Carries")
+
+
+def test_marks_of_a_class_with_many_members_are_read_from_the_whole_class(tmp_path):
+    body = "".join(f"  m{i}() {{ return {i}; }}\n" for i in range(50))
+    source = f"export class Before {{}}\nexport class Foo {{\n{body}  @Input() last = 1;\n}}\n"
+    source += "@Component()\nexport class After {}\n"
+    assert _says(_gate_source(tmp_path, {"a.ts": source}, "a.ts", "Foo"), "Carries @Input")
+    assert not _says(_gate_source(tmp_path, {"a.ts": source}, "a.ts", "Before"), "Carries")
+
+
+def test_a_mark_on_another_fragment_of_a_partial_class_withholds_it(tmp_path):
+    files = {
+        "A.cs": "public partial class Foo {}\n",
+        "B.cs": "[Route]\npublic partial class Foo {}\n",
+        "C.cs": "public class Bar {}\n",
+        "D.cs": "[Route]\npublic class Bar {}\n",
+    }
+    assert _says(_gate_source(tmp_path, files, "A.cs", "Foo"), "Carries [Route]")
+    assert not _says(_gate_source(tmp_path, files, "C.cs", "Bar"), "Carries")
+
+
+def test_marks_that_cannot_be_read_withhold():
+    finding = _gate(_finding("lib/util.ts"), _graph("lib/util.ts", language="typescript"))
+    assert not finding.safe_to_delete
+    assert _says(finding, "could not be read")
+
+
+@pytest.mark.parametrize("language", ["php", "ruby", "swift"])
+def test_a_language_the_file_pass_holds_weak_is_never_deletion_ready(language):
+    assert language in _WEAK_RESOLVER_LANGUAGES
+    finding = _gate(_finding(), _graph(language=language))
+    assert not finding.safe_to_delete
+    assert _says(finding, f"Imports in {language} miss common live shapes")

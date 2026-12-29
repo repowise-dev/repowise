@@ -620,7 +620,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 10
       }
@@ -653,7 +652,11 @@
         "caller_symbol_id": "lang_samples/rust/perf_io_in_loop.rs::sqlx_fetch_in_loop",
         "line": 18,
         "argument_count": 1,
-        "receiver_call": null,
+        "receiver_call": {
+          "target_name": "query",
+          "receiver_name": "sqlx",
+          "argument_count": 1
+        },
         "start_byte": 844,
         "scope_name": null,
         "edge_type": "calls",
@@ -872,12 +875,14 @@
       {
         "type_name": "PgPool",
         "line": 14,
-        "origin": "method_param"
+        "origin": "method_param",
+        "qualifier": null
       },
       {
         "type_name": "Duration",
         "line": 56,
-        "origin": "method_param"
+        "origin": "method_param",
+        "qualifier": "std::time"
       }
     ],
     "type_mentions": [],

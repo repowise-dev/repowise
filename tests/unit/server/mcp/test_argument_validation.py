@@ -429,6 +429,16 @@ class TestClientArgumentShapes:
         assert "unrecognized_arguments" not in result
 
     @pytest.mark.asyncio
+    async def test_unknown_key_is_refused_when_every_argument_is_optional(self, setup_mcp):
+        # Issue #7871's call: get_change_risk takes no required argument, so a
+        # dropped key used to review HEAD and answer as if nothing was wrong.
+        result = await _call("get_change_risk", {"ref": "HEAD~1", "baseline": 0})
+
+        assert result["unrecognized_arguments"] == ["ref"]
+        assert "revspec" in result["expected_arguments"]
+        assert "`ref`" in result["error"]
+
+    @pytest.mark.asyncio
     async def test_known_arguments_add_nothing_to_an_error(self, setup_mcp):
         result = await _call("get_risk", {"targets": [], "since": "soon"})
 
@@ -582,3 +592,89 @@ class TestMissRemedies:
 
         assert result["error"] == "get_answer reads one repo at a time, not repo='all'."
         assert result["remedy"] == "Omit repo: this server serves one repository."
+
+
+class TestNumericStringLimit:
+    # The transport turns limit="5" into 5 before a tool runs. A host calling a
+    # tool in-process through tool_middleware gets no such step, and the tools
+    # compared the string with an int, so the call crashed (#7716).
+
+    @pytest.mark.asyncio
+    async def test_search_takes_a_numeric_string_as_its_number(self, setup_mcp):
+        from repowise.server.mcp_server import search_codebase
+
+        as_int = await search_codebase(query="AuthService", limit=1)
+        as_string = await search_codebase(query="AuthService", limit="1")
+
+        assert "error" not in as_string
+        assert "ignored_arguments" not in as_string
+        assert as_string["results"] == as_int["results"]
+
+    @pytest.mark.asyncio
+    async def test_search_names_a_limit_that_spells_no_number(self, setup_mcp):
+        from repowise.server.mcp_server import search_codebase
+        from repowise.server.mcp_server.tool_search.tool import DEFAULT_LIMIT
+
+        default = await search_codebase(query="AuthService")
+        result = await search_codebase(query="AuthService", limit="many")
+
+        assert result["results"] == default["results"]
+        assert _entry(result, "limit") == {
+            "argument": "limit",
+            "values": ["many"],
+            "default": DEFAULT_LIMIT,
+        }
+
+    @pytest.mark.asyncio
+    async def test_search_still_clamps_a_numeric_string(self, setup_mcp):
+        from repowise.server.mcp_server import search_codebase
+        from repowise.server.mcp_server.tool_search.tool import MAX_LIMIT
+
+        result = await search_codebase(query="AuthService", limit="500")
+
+        assert _entry(result, "limit")["clamped_to"] == MAX_LIMIT
+
+    @pytest.mark.asyncio
+    async def test_dead_code_takes_a_numeric_string_as_its_number(self, setup_mcp):
+        from repowise.server.mcp_server import get_dead_code
+
+        as_int = await get_dead_code(limit=1)
+        as_string = await get_dead_code(limit="1")
+
+        assert "ignored_arguments" not in as_string
+        assert as_string["tiers"] == as_int["tiers"]
+
+    @pytest.mark.asyncio
+    async def test_dead_code_names_a_limit_that_spells_no_number(self, setup_mcp):
+        from repowise.server.mcp_server import get_dead_code
+        from repowise.server.mcp_server.tool_dead_code import DEFAULT_LIMIT_PER_TIER
+
+        default = await get_dead_code()
+        result = await get_dead_code(limit="many")
+
+        assert result["tiers"] == default["tiers"]
+        assert _entry(result, "limit") == {
+            "argument": "limit",
+            "values": ["many"],
+            "default": DEFAULT_LIMIT_PER_TIER,
+        }
+
+    @pytest.mark.asyncio
+    async def test_health_takes_a_numeric_string_as_its_number(self, setup_mcp):
+        from repowise.server.mcp_server import get_health
+
+        as_int = await get_health(only=["high_leverage_files"], limit=1)
+        as_string = await get_health(only=["high_leverage_files"], limit="1")
+
+        assert "ignored_arguments" not in as_string
+        assert as_string["high_leverage_files"] == as_int["high_leverage_files"]
+
+    @pytest.mark.asyncio
+    async def test_health_names_a_limit_that_spells_no_number(self, setup_mcp):
+        from repowise.server.mcp_server import get_health
+
+        default = await get_health(only=["high_leverage_files"])
+        result = await get_health(only=["high_leverage_files"], limit="many")
+
+        assert result["high_leverage_files"] == default["high_leverage_files"]
+        assert result["ignored_arguments"] == {"limit": "many"}

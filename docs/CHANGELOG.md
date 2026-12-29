@@ -10,6 +10,680 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [0.66.0] - 2026-12-29
+
+repowise 0.66 knows which function calls which. Calls are resolved by type in Python, TypeScript, JavaScript, Java, Kotlin, C#, C++, Rust, Swift and PHP, a call it cannot decide gets no link, and the open question is stored and said. On the benchmark repositories 99% of links are correct in 11 languages, checked against compilers and analyzers. Callers, impact, dead code, tests to run and flow pages all rest on that graph.
+
+`repowise update` patches the graph where it used to rebuild it, saves the index before the first model call, and gives the same result as a full index. It recovers by itself from a missing embedding key, a rewritten git history and a commit that lands while it runs.
+
+The web UI reads as plain pages with one look. The Overview opens on what changed, Review draws what a change reaches, How It Works walks through what the code does from its entry points, and a workspace has a System map drawn in bands, with the file and line on both sides of every link.
+
+Two changes can stop an existing setup: `init --yes` uses a model only when you chose one, and a provider address in a repository's files is confirmed once per repository. Both lead Changed below, and `docs/reference/UPGRADING.md` has the steps.
+
+### Highlights
+
+- **A call graph you can rely on** · Calls resolve by type across ten languages, 99% of links are correct on the benchmark repositories, and Review draws what your change reaches as a map of modules with the tests to run. → /repos/:id/review
+- **Faster updates that open on what changed** · Most edits patch the graph instead of rebuilding it, the index is ready before the first page is written, and the Overview leads with the main changes and what might break. → /repos/:id/overview
+- **Docs that walk through how it works** · Pages follow each program, route, command and job from its entry point, step by step, with links between pages and a calmer page to read. → /repos/:id/docs
+- **Dead code you can act on** · The list shows findings nothing speaks against, every surface shows the same total, and what needs a look is counted beside it with the reason. → /repos/:id/code-health?tab=dead-code
+- **Your workspace on one map** · Services stand in bands from front to data under their real names, and each opens to its callers, calls, queues and data with file and line on both sides. → /workspace/system-map
+
+### By the numbers
+
+In the 6 days since 0.65.0:
+
+- **696 pull requests** merged, from **90 contributors**, **63 of them first-time contributors**
+- **3,970 files** changed, **+302,581 / -83,731** lines
+- **419 fixes, 141 features, 66 performance changes**, 24 refactors and 12 documentation changes
+- **1,413 test files** touched, **308** of them new
+- **112 issues** closed
+
+Thank you to everyone who built this release with us.
+
+### Added
+
+#### Call graph by type
+
+- **Calls are resolved by type in ten languages** (#7927, #7937, #7955, #7965, #7985, #7986, #8623, #8696, #8796). One engine reads generics, closures, method chains, overloads, extension methods, properties, narrowing and what frameworks hand on, for Python, TypeScript, JavaScript, Java, Kotlin, C#, C++, Rust, Swift and PHP. A call gets a link when the types decide it, and no link when they do not. `docs/BENCHMARKS.md` has precision and recall for each language, checked against compilers and analyzers (#8821).
+- **An undecided call is recorded, and said** (#7975, #8017, #8020, #8701). The index stores each call it could not resolve with its name, caller and line. Beside an empty `callers` list, `get_context` says in how many places the name is called where nothing could be decided, or that no undecided call could run it. Dead code withholds "safe to delete" from a symbol such a call could run, and quotes the call.
+- **A link matched by name alone is marked as a guess everywhere** (#8031, #8236, #8274, #8290, #8320). `get_answer`, `get_context`, `get_symbol`, the symbol page and the path finder say so, guesses are listed last and counted (`guessed_callers`), and `get_dependency_path` prefers an equally short path without one.
+- **GDScript calls between scripts** resolve by `class_name`, typed variables, returns, `self`, `super`, autoloads and preloaded scripts, and a class attached to a scene is linked to it (#7973).
+- **Unity scenes, prefabs and assets** are linked to the C# scripts they use, through the GUID in each `.meta` file. Custom editors, `[MenuItem]` and start-up methods count as used (#7969).
+- **C calls follow the includes of a file**, directly or through other headers, and stay open when several definitions fit. Functions behind attribute macros and macros that wrap a function of their name are read (#7990, #8251).
+- **Python classes defined inside a function** are indexed with their methods, calls and bases, and classes loaded by a fixed name (`import_module`, `import_string`, `apps.get_model`) are followed (#7933, #7981).
+- **Calls on a library's own type** are recorded in Python, TypeScript and JavaScript (`self.client = httpx.Client()`, then `self.client.get()`) (#8096).
+- **Celery** (#8175, #8217, #8240). Code that queues a task is linked to it with a `starts_job` edge. Flow pages say "Starts job X, which runs separately", and `get_answer` names the code that queues a task as a job start, not a call.
+- Rust items inside `cfg_*!` macro blocks are indexed (#6803), and calls on builder chains and through a facade crate resolve (#7869).
+- Nuxt `dir.*` overrides, `extends` layers and `serverDir` are read (#6473).
+
+#### Web UI
+
+- **The Overview shows what changed first** (#8380, #8401, #8377, #8387). "Since you looked" opens on up to three main changes, then what might break by component with how much was checked, and folds the rest behind Explore. Do next follows, and moves up when it holds something marked "Now". `repowise changes brief`, the API and `get_overview(include=["changes"])` carry the same stories and `might_break_groups`.
+- **Review draws what a change reaches as a map of modules** (#8511, #8798). The tests to run are one line, and the review and test prompts copy in one click. Tests that no longer exist are left out. A first read that takes more than 8 seconds says it can take a minute on a large repository.
+- **Pages read as plain lists with one look** (#8514, #8515, #8516, #8517, #8518, #8519, #8522, #8523, #8525, #8527). Code health, Refactoring, Production and Tests have one Filter and one Copy prompt per row. A symbol opens in a side sheet with who calls it and what it calls. File pages sort findings worst first. A decision has one main button. Commits, Coupling, Conformance, Usage & savings, Plugins, Setup and the repo report say each thing once, in thin lines instead of cards. Details open in side sheets of one width, from the bottom on a phone, and breadcrumbs fold on a phone.
+- **Wiki pages are easier to read** (#8370). The file name is the title, sizes follow one scale, links and boxes are quieter, chat knows which page is open, and the web app shows its own font on every page.
+- **The Knowledge Graph shows services and what starts them** (#8049, #8318, #8140). A repository with several connected services opens on them, with the apps, workers, jobs, topics and data stores its deploy files start. A Services / Code switch appears when two parts of the code are connected, and the panel of a folder names up to eight entry point files.
+- **The path finder** marks a step matched by name alone, shows files by name, and opens its suggestions only in the field in use (#8320, #8328).
+- **Quieter chrome** (#8372, #8502, #8504, #8613). Links are dark ink with a quiet underline and orange stays for charts, maps and a few marks. The chat dock has one title row and plain suggested questions, What's new and the welcome have pixel art and thin lines, and each view has one icon everywhere.
+- **Production leads with where the time goes** (#8862). One bar splits the measured run into your code, libraries and waiting, and each function under it is one row with its share, with the callers, tests and sample range on click. A notice says when the measurements are from an older commit.
+- **"New" marks after an upgrade** (#8858, #8862). The sidebar and the phone menu mark the pages this release highlights until you open them, for 14 days at most. A browser that is new to repowise gets no marks, no notices and no What's new dialog. Review, the Overview, Docs and the System map say in one line what is new on them, until you close it.
+- **The Doc drift page** is a plain list grouped by document, with one sentence per finding and one filter by kind (#8373).
+
+#### Wiki and flow pages
+
+- **Walkthroughs under How It Works** (#8108, #8119, #8131, #8174, #8176, #8179). The wiki has one page for each main operation, open in the tree under How It Works, with or without a model. They start at the programs, HTTP routes, commands, agent tools, background jobs, message consumers and UI pages the index found, and How It Works ends with "What starts this code", counted by kind. The page is the first card of the Overview.
+- **Flow pages say how each step runs** (#8107, #8134, #8139, #8537). Steps are listed in the order they run, go on from an interface to its implementation, show several implementations as alternatives, and follow a function handed to another call. An entry function keeps up to 16 of its own calls, a conditional step says so, and every method of a route is named.
+- **API route file pages** list each route with its method, full path and handler, and follow a prefix changed in another file (#8368).
+- **Getting Started** reads the README from the top, more user guides, and the commands stated in Makefile, justfile, tox, `pyproject.toml` and pull request CI, each cited (#8165).
+- **Wiki pages link the pages they name**, at the first mention in each section, also in wikis written before links were stored, and wide diagrams are drawn top-down (#8104, #8508).
+- **Checked after a model wrote them**: the overview, Getting Started and How It Works drop citations of lines the model was not shown, names of pages that do not exist and empty code blocks, with no second model call (#8166).
+- Without a model, the overview opens with the README's own introduction, quoted with its lines (#8167).
+- A first index links a code page to the documents that change with it, as every update does (#8441).
+- The HTML export has an index page and working links between pages (#7881).
+
+#### Workspaces
+
+- **The System map stands in bands from front to data** (#8045, #8049, #8237, #8249, #8024). Search first, filter in plain words, and open a part for its callers, calls, data and outside systems with file and line on both sides. "What if this changes?" and "Follow a request" walk the map. Parts say what they are (web app, gateway, worker, job, library, database, cache, queue) where the evidence is clear, and past 80 linked parts the page lists systems to open.
+- **A workspace Overview and a one-page report** (#8239, #8232, #8509). The Overview opens with what the workspace is, a small picture of how its repositories connect, what changed since your last visit and three next steps. "Workspace report" is one page to read or forward (copy as message, save as PDF, copy link), and `/workspace/estate` leads there. `GET /api/workspace/briefing` gives the facts, with text from at most one model call.
+- **The run view says which programs a workspace runs** (#8047, #8052, #8106, #8103, #8261). Compose, Kubernetes and Helm, Dockerfiles, Procfile, Aspire, SAM, Fly, Cloudflare, Vercel and CDK files say what each program is built from, its ports, and what it talks to, each with the file it was read from. `GET /api/workspace/run-view`, and `GET /api/repos/{repo_id}/run-view` for one repository.
+- **Services come from the build units the index stores** (#8027, #8043, #8105, #7993). .NET projects count, so does a folder with a Dockerfile and code, two packages in one folder are told apart by language, and test, example and vendored folders are left out. The System map, the container view, the Overview map and the Knowledge Graph draw the same list.
+- **A service has one name, its package's**, on the map, components, rules and policies. A rule written with an earlier name keeps its service and says what to write now (#8088).
+- **`repowise workspace check` and `repowise check`** warn when a rule names a service, component or tag nobody has and suggest the closest name, and the Conformance page lists those rules apart from passes (#8037, #8319).
+- **Calls that surely have no route** come first on the Contracts page and as one step in Do next: `missing_route` names the repository and commit compared, and the function that calls. Unmatched calls have one count everywhere, with table reads and outside hosts apart (#8243, #8254, #8262).
+- **`contracts.in_repo` is on by default** (#8062). Calls inside a repository are linked to their routes on `init` and `update`. A workspace member is left out, since its workspace has the same links.
+- **A gateway is connected to the services beside it** in one repository (Spring Cloud Gateway, Zuul, YARP, nginx, Ocelot), and a YARP target on `localhost` to the project with that port (#8133, #8151).
+- **The architecture score says how much of the workspace it covers**, also as `score_coverage` in `get_architecture` (#8036).
+- `GET /api/workspace/system-graph/links` gives the line at both ends of an HTTP or gRPC link, and the system graph lists what packages declare of each other in `declared_packages` (#8015, #8234).
+- The system graph says what each service provides by kind: routes, gRPC services, topics and tables (#8049).
+
+#### Contracts, routes and tables
+
+- **HTTP clients.** A Python `requests`, `httpx` or `aiohttp` call resolves through the index when its URL is written in another file, a setting, a client class or the caller of a helper (#8050), also when sent through a function held in a variable or handed to a thread (#8162). JavaScript and TypeScript calls keep a base imported from another file (#8161) or chosen by a setting (#7825), jQuery calls and calls in `.vue` and `.svelte` files are read (#8183), and `http://user${domain}/cards` is placed on the service `user` (#8046).
+- **Rust.** Routes are stored with their full path across Axum `.nest`, Actix `web::scope` and Rocket `.mount`, and functions name the tables their SQL uses in sqlx, rusqlite and tokio-postgres (#8181, #8184).
+- **Laravel.** A route leads to the controller method that serves it, an Eloquent call names its table, and joined tables are read (#8185, #8182, #8218).
+- **Handlers behind a wrapper.** `asyncHandler(list)` or `pm(a.List)` is bound to the function that serves the route, and a gin, Hertz or fiber route with several handlers to the last one (#8132).
+- **MQTT topics** are their own broker, with `+` and `#` wildcards (#5084), and Bull `queue.process()` calls are consumers (#8228).
+- **EF Core `HasDefaultSchema`** is read when tables are named, per DbContext (#8606).
+- Scheduled jobs declared for Vercel and Wrangler are entry points (#8229).
+
+#### Agents and MCP
+
+- **`get_context` on a route or command function lists what a call to it does**: tables read and written, topics, requests and other services, each with file and line, and what it could not read (#8041).
+- **`search_codebase` takes `scope`**, one or more path prefixes, and names the nearest directories for an unknown one (#8079).
+- **`get_answer` says where your names stand** (#8366, #8398, #8335). Names passed in `identifiers` rank files beside the question. `identifiers_elsewhere` says where a name stands outside the listed files, `identifiers_not_found` names those in no file, and without a model key the reply says first when a name is nowhere in the repository.
+- **`get_answer` reads more of the right code** (#8334, #8358, #8336, #8337). It lists the functions of each file that fit the question, shows the model up to 10,000 characters of them, names up to three tests that cover a function, and without a model key counts production files that call a name where the graph has no link.
+- **`get_change_risk` leads with the tests to run first** (#8258, #8264, #8273, #8275, #8285). It also finds tests whose file name does not say so, names the tests of the function a change edits, says when a docs-only change needs none, and with `include=["findings"]` names up to 5 callers of each changed function outside the change.
+- **Tests named for Java and C# functions** in plans, `get_symbol`, `get_context` and `get_change_risk` (#8284).
+- A program that embeds the MCP tools can pass contracts with `serving(ctx, contracts=...)` and check a stored run view with `readable_run_view` (#8091).
+- An MCP tool name typed as a command names the command that does the same, and the command listing opens with where to start (#8533).
+
+#### Health, dead code and tests
+
+- **`unused_method`** lists C# methods nothing in the repository uses, private ones included, for review only (#8042).
+- **One rule says whether a test reaches a file**, on the Tests page, a file's page, `get_context`, `get_risk` and the pull request check. A file only a long chain of imports links to a test reads "cannot tell" (#8271).
+- **Import loops between folders with the lightest import to cut** in the repo report, over production files. Loops inside one folder are a count (#8351, #8361).
+- **The repo report and Do next open on the same item**: the file bug fixes keep landing in, ranked by bug fixes, changes, importers and health (#8376).
+- A JavaScript or TypeScript file a Vitest or Jest config collects counts as a test when it holds a test case (#3324), and so does one a `node --test` or AVA script runs (#8620).
+
+#### Providers, plugins and editors
+
+- **Reasoning levels** (#7987, #7988, #7989). `--reasoning` works with Anthropic models at the levels each takes, picks the OpenCode v2 model variant of that name, and offers for Gemini the thinking levels Google lists.
+- **Sonnet 5.6, Opus 5.6 and gpt-6.1-terra** are in the model lists, and current models are priced. Long chats with Opus 5.6 and Sonnet 5.6 keep going when old tool results are dropped (#8339).
+- **VS Code**: in an editor that cannot register an MCP server, Home leads with connecting an agent (#8543).
+
+### Changed
+
+- **`repowise init --yes`, and any run that cannot ask, uses a model only when you chose one** (#8225, #8557). A key it only finds in the environment is named, and the documentation is built from code. **A script that relied on the found key needs `--prose`, or `--provider <id>`.** Background change summaries, server sync jobs and `update --full` with `--yes` or no terminal follow the same rule. In a workspace each repository decides for itself, `--prose` uses each one's own provider, and `init --yes` also refreshes with a model a repository whose own config names a provider. Pages a model wrote stay unless you pass `--no-prose`.
+- **A provider address on another machine that comes from a repository's files is confirmed once per repository on each machine** (#6942, #8840). It covers `<provider>.base_url` in `.repowise/config.yaml` and `OPENAI_BASE_URL` and the like in `.repowise/.env`, wherever the key is kept. `init`, `update` and `generate` ask in a terminal, Settings has "Trust this URL", and with `--yes` or no terminal the command to run is printed: `repowise config set <provider>.base_url <url>`. **In CI, set the address as an environment variable of the job.** Addresses only LiteLLM or an SDK reads, such as `AZURE_API_BASE`, are exported in the shell. In a workspace a member's own address and key come before the primary's. Over the API, a credential for the whole server sets an address while the provider has no key. Local servers and the providers' own addresses work as before.
+- **`repowise ask` and `get_answer` use a model only when one was set up for repowise** (#8836). With a key that is only in the environment, the reply is the ranked evidence and one line with the command that turns the model on.
+- **Model keys are read from the shell, `.repowise/.env` or Settings** (#8558). Move a key that is only in a `.env` at the repository root to one of those. `REPOWISE_CACHE_HMAC_KEY` and `REPOWISE_CACHE_KEY_PATH` are read from the process environment.
+- **Dead code lists findings nothing speaks against** (#8818, #8797, #8802). The default list starts at 0.5 confidence, was 0.4, and the CLI, dashboard, API, `get_dead_code` and the reports show the same total, so totals drop. The rest is counted beside it, `N more need a look`, with a line that says why: its name or path is written in another file, nothing in its folder is reached, it carries an attribute or decorator repowise does not know, a C macro may build its name, or its language is one whose references are not resolved well enough. The age of a file is shown and does not count. A whole file has at most 0.6 confidence. `--min-confidence 0.4` lists everything. "Safe to delete" is given to less code: not to PHP, Ruby or Swift, and not to code with an unknown attribute, annotation or decorator.
+- **`openai` defaults to `gpt-6-luna`** in place of `gpt-5.6-luna`. A config that names a model keeps it (#8348).
+- **Example folders count as examples at any depth** (#8156, #8101). Files under `examples`, `_examples`, `samples` or `demos` leave the production health average, the product's routes and contracts, and their heuristic security findings rate low. **Your production health average can move once with no change in your code.** An application in a package named `com.example` still ranks as an entry point.
+- **A finding marked as a false positive leaves the health score**, and an acknowledged one still counts, the same after an update and a full index (#8479).
+- **The hook that shortens command output asks first when it is not sure what an argument becomes** (#8614). An `allow` rule counts for the tool it names, as in Claude Code. Codex and Cursor on Windows read the `PowerShell(...)` rules.
+- **`repowise distill` keeps more** (#8596): the output of the other commands in a chain, the reason for a failure, and every search match up to 200. Output is longer, and reruns are fewer.
+- **`init` asks before it replaces pages a model wrote** (#8608). A workspace `init --no-prose` asks once, and a run that cannot ask stops and changes nothing unless `--yes` or `--force` is passed.
+- **`status --format json` counts document sections apart**, in `document_sections`, so `page_total` matches `init` and `doctor` (#8549).
+- **`doctor --repair` exits by the state after the repair** (#8547), and stale pages are a warning that does not make `doctor` exit 1 (#8608).
+- **`doctor` and `ask` name a provider address that is not confirmed yet**, with the command that confirms it, and the "LLM provider" row of `doctor` fails until then. The warning in MCP answers names that command alone (#8855, #8857).
+- **A page id that several repositories hold needs `repo_id`** (#6811, #7970). Page routes answer `409` with the matching repositories, `404` when the named one does not hold the page, and `410` with the archive link for a retired page.
+- **Provider pages through `codex_cli` and `opencode` run as plain text generation**, which takes less memory and fewer tokens. Your model, provider, proxy and login settings still apply (#8825, #8827).
+- **`repowise serve` uses a local web build when repowise runs from its source checkout**, and the released web UI in every other install. To see a checkout's UI, run `uv run repowise serve` there (#8848).
+- **`repowise update` skips a workspace member outside the workspace folder that has no index**, and a bare git repository, with one line that names the command to include it (`repowise init <path>`) (#8838).
+- **The index covers files inside the repository** (#8833). A link to a file elsewhere is named in `.repowise/skipped_files.txt`. If your repository links shared files in from another folder, add that folder to the workspace as its own repository. The next update applies this to an existing index.
+- **Private files are one rule for MCP tools, file routes, line searches and decisions** (#8829, #8847). It covers `.env` files, SSH and other private keys, package registry and cloud credential files, `secrets.*`, and `.git` and `.repowise`. Templates such as `.env.example` are read, `not_searched` says when private files are left out, and decisions come from the other files.
+- **An authorizer plugin is asked about every repository a request concerns** (#7948, #7953, #7980, #8832): one named by a page, job, symbol or finding id, one named in a request body, and every member for a workspace view. Lists return the repositories it allows, and workspace changes need write access to each. The run view follows the same rule (#8323).
+- **Webhooks without a configured secret accept the API key or a token without `tools`**, and `PATCH /api/mcp/tools` answers 400 for a name that is no profile and no tool (#8850).
+- **Programs and Python modules repowise starts are found on PATH and in its own installation.** A ruff that is only in the repository's environment is used when that environment is active, and git uses a bare repository when it is named with `--git-dir` or `GIT_DIR` (git 2.38 or newer) (#8837).
+- **A refresh keeps a bare `repowise` command in a shared MCP config only when PATH finds it**, and writes the path of the running install otherwise, so the server starts (#8854).
+- **The Communities view and the wiki's Reader level are gone** (#8507, #8391). Old links open the files map, which names each community. Execution flow panels gave way to the walkthrough pages (#8131), and the wiki has no page per import loop (#8365).
+- **A generated `CLAUDE.md` or `AGENTS.md` changes only when its content does**: it carries no last indexed commit or date (#7983).
+- **After an upgrade, `update` prints one line per highlight** and a link to the changes that may need you (#8709).
+- The score chart and headline on Tests share one line for weak, under 5.5 (#8699).
+- In `@repowise-dev/ui`, a host that rendered `SystemMap` renders `SystemPage`, the blast radius tables are gone, the What changed card is shared from `@repowise-dev/ui/overview`, and it can show the last written briefing with its date (#8045, #8512, #8380, #8800).
+
+### Fixed
+
+#### Init, update and the index
+
+- **The index is saved before the first model call** (#8280). Every tool reads the new commit while pages are written, and a run that is stopped keeps its index.
+- **`update` recovers by itself** (#8495, #8496, #8481, #8486). Without the embedding key it refreshes the index, keeps the vectors and embeds what changed on the next run with a key. When the last indexed commit is gone from git it rebuilds from the current files, with no model or embedding call, and keeps written pages, decisions, coverage and triage. A commit that deletes or renames more than half of the files goes through. Pages an earlier run left out are embedded, and a changed embedding model replaces the old vectors.
+- **A commit that lands during a run is indexed** when that run ends, also after an amend and in a workspace, and one made while `init`, `workspace add` or a server job runs is picked up by the next update (#8257, #8287, #8386, #8374, #8560, #8326, #8288).
+- **An update equals a full index** (#7906, #7908, #7912, #7917, #7934, #7941, #7968, #8238, #8270, #8430, #8431, #8437, #8438, #8443, #8444, #8449, #8451, #8456, #8469, #8476, #8539, #8658). That holds for calls through changed types, re-exports, build lines, package lines and compile databases, for owners and age, the knowledge graph, hotspot flags, duplication, test and governance findings, related pages and backlinks. After an upgrade that changes how calls resolve, the first update rebuilds the graph once.
+- **`update --full` and `health --recompute`** keep every finding of a full index and the reasons in the fix-first queue, and `update --full` on a fast index stores who last changed each function, finds hidden coupling and keeps "Changes together with" on file pages (#8658, #5218, #8856).
+- **`.repowise/health-rules.json`** stays in force after an update: markers switched off, per-path rules, severities and the `profile` (#8477).
+- **`init` runs to its end and exits** (#8650, #8168, #8812, #8545, #8448). It finishes on a Rust test that reads its parent module, on wikis where many pages share a chapter name, and after its worker processes stop. A slow start keeps good files in the index, and a file that crashes its parser is skipped and named.
+- **One file that cannot be read costs only itself** (#8213, #8340, #8346, #8349, #8364, #8433, #8109, #7957). It is skipped and named in the log, in an index, a contract scan, the run view and the table reads. A folder repowise cannot open stops the run and leaves the index as it was.
+- **Files saved with a byte order mark** are read: `tsconfig.json`, requirements files, `pyproject.toml`, and other JSON and TOML (#7939, #7935, #8470, #8364).
+- **File names with accents and other non-ASCII characters** keep their commits, owner, churn and fix history, and count in `update`, change risk, co-change, decisions and MCP searches (#7896, #7898, #7899, #7900, #8618). Renames inside a folder whose name holds braces keep their history (#8468).
+- **Several repositories in one database** each keep their own pages, notes, pins, versions, links, search results and queue (#6811, #7947, #7958). Existing SQLite and PostgreSQL databases move to the new page key when they are opened, also by several processes at once (#7979). `alembic upgrade head` on a PostgreSQL database repowise created at startup stops with a clear message and changes nothing (#7743).
+- **What you decided stays** (#7950, #7952, #7961, #8654, #8659, #7963). Dismissed and triaged findings, plans, page notes, pins and coverage survive a full index, a branch switch, a rename and a revert. A decision recorded in a git worktree is also in the base checkout, and one missing from an incomplete server answer stays active.
+- **A deleted `.repowise` stays deleted** while a background job still runs, and `uninstall` stops those jobs first (#8724).
+- **`init` keeps the index out of git** through `.repowise/.gitignore`, which leaves the files a team shares visible (#8538).
+- **`init` says what it does** (#8551, #8555, #8540, #8681, #8542, #8710). On an indexed repository it names `repowise update`, on an empty folder it stops after the scan and leaves nothing, in a folder without commits the advice clears the note, the question about Claude Code hooks comes after the result, the first suggested question works without an API key, and the note on files whose queries may be missing says why.
+- **`init` and `update` show what a model will cost** (#8844, #8725, #7372). One price covers pages and decisions before either starts, `--dry-run` shows the price without a model call, running `init` again reads decisions only when their input changed, and `update` says how many calls it leaves in the background and how to turn them off. The first estimate uses the size of each module.
+- **`generate` and `restyle`** (#8528, #8550, #8556, #8557, #8559). `generate` checks the key first, says who wrote the docs, leaves unindexed commits for the next update and names the repository to run in from a workspace folder. `restyle` records its model cost. Removing `provider` from `config.yaml` keeps the pages that model wrote.
+- `repowise update` marks pages that name a file you renamed or deleted and renders the file pages among them again, and does the same for summaries that name a removed symbol (#8607, #8493). Without a model it marks the overview and Getting Started stale when a file they quote changes (#8196).
+- Test and origin labels follow a changed `pytest.ini` on the next update (#8355).
+- `state.json` records under `graph_update` how many files an update edited and indexed, and the word that widened it (#7926).
+
+#### Command line and server
+
+- **A damaged index gets one message with the steps to recover**, in every command and MCP tool. A locked one keeps its own error (#8197, #8532, #8652).
+- **Without an index, commands say so and create nothing** (#8549, #8553, #8697): `health --trend`, `update`, `watch`, `export`, `generate-claude-md`, `coverage`, `evidence` and `sources sync`. `export` and `generate-claude-md` also work from a subfolder.
+- **`doctor --repair` brings an index behind HEAD up to date**, with no model or paid embedding call (#8497).
+- **`uninstall`** also removes the security pre-commit hook and the `ENABLE_TOOL_SEARCH` setting repowise added, and shows readable paths (#8679, #8536).
+- **`decision llm` and the `decision config` switches** ask for `--on` or `--off` with Click 8.5 (#8684), and a mistyped name in `mcp.tools` is refused with a suggestion, also by `doctor` (#8680).
+- **Messages, warnings, logs, stored pages and chat show keys and tokens blanked** for more services, and keep account names, commit hashes and paths readable (#8828, #8846).
+- With `REPOWISE_DB_URL` set, `search`, `ask`, `context`, `symbol` and `why` run in a checkout without a `.repowise/` folder (#8585).
+- A new worktree gets a consistent copy of an index another process has open, on network shares too (#8371).
+- `workspace diagnostics --repo` and `workspace impacted-tests` exit 1 on an unknown alias (#8053). `security scan --history` outside git, or with an unknown revision, says so and exits 2 (#8676).
+- `repowise saved --since` counts from the exact time given (#7746).
+- A plain word that names no symbol is answered from concept search and says so (#8548), `search` names the legs that returned nothing (#8347), and a match inside a minified file is shown with its location (#8554).
+- File names with square brackets, such as `app/[id]/page.tsx`, are printed in full (#8535), and a measured share under one percent reads `<1%` (#7791).
+- `update` keeps a stored MCP command that still launches in configs shared through the repository (#7856), and an MCP start blocked by a `PYTHONPATH` folder names the folder and the way out (#8531).
+- On Windows, `repowise serve < NUL` starts, `init < NUL` takes the defaults, the hook keeps accents in a command, and `codex_cli` with a set reasoning level works (#8013, #8608, #8603, #8615).
+- A provider whose own import fails reports that import (#8375).
+- The Docker web UI works on a port of its own (`PORT_FRONTEND`) without an API key, and the error for an unknown port names the setting (#8506).
+- An unreadable database of one repository leaves the polling of the others running (#7766).
+- On Linux, free memory counts the file cache the kernel can drop and respects a container's limit (#8417).
+- The dynamic-hint warning reads as one sentence (#7762).
+
+#### Web UI
+
+- **The first pages act in place and hold still while they load**, say when a folder has no git history, and chat starters are about the open repository's files (#8541). Right after `init`, repowise's own files are not counted as your changes (#8698).
+- **Numbers agree between pages** (#8699, #8712, #8513). Single-author files, weak and worth-doing files, open refactorings, "Changes often" and bug fixes read the same in a panel, a headline and its list.
+- `/wiki/<page>` links and the symbol page open (#8360, #8090), a tap on a file name opens it on a phone (#8524), and names in backticks link in a file's Documentation tab (#7770).
+- Diagrams render in one mode on every page. A page link keeps its full id, also with `#`, `+` or `&` in a folder name, and a web link opens in a new tab (#8839).
+- Fields and boxes inside dialogs, sheets and popovers take a neutral ground (#8338), the workspace page shows the folder name for a root repository (#7765), and "Index behind HEAD" is grey text with a plain Sync now (#8505).
+- A box on the Overview's system map links to a page that exists and covers more than half of its files (#7603), and a client library several programs share keeps its own arrow to the server (#8160).
+- Stats records skip generated, vendored, migration and test files (#8126). A random id inside a chart does not count as a verified figure in chat (#8499).
+- Blast radius labels tests from the index and the code's origin (#8123).
+
+#### What changed and change risk
+
+- **"Might break for you" reads the first and last commit of the window once**, so it covers every production change, follows what a package publishes, lists at least one row per component while there is room, and says why when it could not check (#8259, #8272, #8561).
+- The written briefing cites one change per bracket, keeps to the window and its facts, and opens with what changed for users (#8394).
+- Respacing a type, as a formatter does, is not a signature change (#8562).
+- `get_risk` gives one trend per file (#8530).
+
+#### MCP tools and answers
+
+- **Caller lists** say which of several same-named methods each row calls, on how many lines (`call_lines_total`), and how many callers are not listed (#8703). With production callers present, five test callers are listed and the rest counted in `callers_in_tests` (#8247). Java callers in the same package count (#7859), and "Who calls `A::b`?" lists the callers of that method (#8704).
+- **`get_answer`** rates a list of same-named definitions `high` only when you asked for the definitions, and never when the evidence does not settle the point (#8252, #8256, #8292). It ranks files added from the graph below those search found (#8260), reads a constant of up to 20 lines whole (#8277), reads a file whose path the question writes out (#8278), says when a later search failed (#8341) and when a body was cut (#8332), prefers source over a minified bundle (#8333), and reads lists of line numbers as such (#8530).
+- **`search_codebase`** names every search that failed or ran out of time (#8276), says when every match outside tests is shown (#8253), offers the three closest names for one the repository does not define (#8265), and keeps an empty list open when the name exists in another case (#8530).
+- **`get_why`** leaves git history out of file cards unless `include=["history"]` is passed (#8255), names the right repository in follow-up calls in a workspace (#8315), and lists evidence once (#7778).
+- **`get_context`** says where a missing file went (#8327), and with `get_why` reads a Windows, absolute or `./` path as the indexed file (#8702). "Imported by" lists files that write an import, and other users are under `also_used_by` (#8465).
+- **References** find an imported Python name used as a dict key, slice bound or format spec, and a Java or Kotlin type by its binary name (#8354, #8356).
+- `get_answer` and the `get_context` skeleton reply promptly on a repository with a minified bundle (#8322), and a name index or answer cut short by a timeout is finished, not cached (#7783).
+- Tools use the test flag stored at indexing (#7820), and `get_overview` keeps entry points whose file name says fixture and leads its totals with work (#8395, #7788).
+
+#### Parsing and the graph
+
+- **Python**: calls through dotted annotations, package re-exports and `cls()` (#7848), to a mixin's method behind a library base (#8663), inside closures (#4718), through a yield fixture's plain return type (#8314), and in files with a broken-line conditional or bounded type parameter (#8063). Imports resolve when the package is the repository root (#8208) or a dot has space around it (#8212), and functions keep their type parameters in signatures (#7819).
+- **Django**: middleware, auth backends, context processors, apps and URLconfs are linked, also for a project in a subfolder (#8330, #8822).
+- **TypeScript and JavaScript**: overloads by text literal (#8250), `package.json` subpath imports with conditions (#7962), `exports` into `dist/src/` (#8084), one rule for CommonJS export forms (#7865), arrow functions with their return type (#7818), comments in `.mts`, `.cts` and `.cjs` (#8199), and Svelte `{#await import(...)}` (#8611).
+- **Java and Kotlin**: overloads by erased parameter types and by `var`, `this.field` and nested call arguments (#7966, #3939), bare calls bound to the enclosing type's members (#7946), calls from a class body (#7954), wildcard imports that link only what a file names (#7960, #8589), library bases behind a wildcard (#7885), Java imports of a Kotlin file's class (#7968), and Kotlin extensions picked by receiver (#7870).
+- **C#**: calls on any expression (#7959), projects in folders named `Library`, `Logs`, `Temp` or `Builds` (#7971), and VB.NET type names in comments apart from code (#8586).
+- **Rust**: several trait impls of one type and same-named enum variants each have their own symbol (#7951), a name through `pub use x::*` links to the module that declares it (#8344), a router links only to its handler (#8583), and `*_tests.rs` files are tests paired with their source (#8177).
+- **Swift**: overloads and local functions have their own symbols, initializers, `deinit` and type aliases are indexed, and calls link through Combine chains, layout anchors and async closures (#7991, #6021, #8814). Ids saved for a Swift overload change.
+- **C and C++**: `#include` finds the file beside it first (#8206), definitions with three or four qualifiers are read (#8610), Qt, Boost.Test and Catch2 code links (#8815, #8817), and `std::` calls stay with the library (#8552).
+- **Go**: local bindings come first for bare calls (#8601), promoted methods and chains that start on a field link (#8692, #8820), and a call on an imported package stays apart from a local function of its name (#8808).
+- **PHP and Ruby**: PHP methods keep their return type (#7816), Blade `<x-...>` and `<livewire:...>` tags link to their class (#8711), and Ruby calls on outside constants stay outside (#8117).
+- **Names stay in their own scope**: members of same-named inner classes have their own ids (#7976), methods in namespaces and nested types belong to their type (#8111, #8112, #8113), a call belongs to the function it stands in when several share a line (#8810), and a receiver matched by name reaches only types its language can call (#8242).
+- **Import loops hold real imports**: a library import and a folder of its name, a type named in a comment, and a link found by type name alone close none (#8331, #8343, #8345).
+- A call through an interface leads on to up to 50 implementations, was 24 (#8529). Alpine.js registrations link to the definition they name (#8484), and Pascal accessor links say how they were found (#8033).
+- Gradle projects a settings script renames get their dependencies (#8085), and Spring resources under test paths are test code (#8313).
+- Entry points shown for a repository are its programs first, the best of each service (#8214).
+
+#### Contracts and workspaces
+
+- **Tables belong to the repository that creates them** (#8059, #8060, #8121, #8231, #8048, #8128). SQL scripts, ClickHouse, SQL Server and EF Core migrations are read, two services that each declare a table of one name stay apart, reads and writes keep their own verb, and an English sentence is not a query. Two services on one database where one creates tables it does not model may need a manual link.
+- **Every function that uses a table is named**, not only the first of a file (#8157), for TypeORM (#8171), Knex joins and imported table names (#8155), Django default table names (#8130), JPQL (#8153), MyBatis XML (#8149), Prisma with `relationMode` (#8100), SQLAlchemy `Table` (#8146), EF Core `[Table]` and `ToTable` (#8150), Alembic calls with comments (#8357), and `INSERT OR IGNORE` forms (#8195). System catalogs and cursor names are left out (#7645).
+- **Routes keep their full path**: NestJS prefixes from constants and aliases (#8081, #8324), Go groups, chains and gorilla `Host` (#8129, #8321, #8385), FastAPI `api_route` and mounted apps (#8352, #8399), Django REST framework routers (#8406), Rails `path:`, `on:` and nested resources (#8408, #8410, #8412), Express 5 optional groups, mounts beside comments and routers mounted behind middleware (#7887, #8595, #8748), a JAX-RS `@Path` above its verb (#8740), and Next.js handlers that destructure the method (#8393).
+- **A route's handler is the function that serves it**, found by one rule for contracts and the route table (#8026, #8087).
+- **Client calls** keep a base with its own path (#8029), a class's base URL (#8022), a prefix a wrapper adds (#8136) and the end of a joined path (#8201). Axios arguments beside comments are read (#8590), `prefetch(` and `fetch(` in a string are not requests (#7633), and a Retrofit interface is a client (#8617).
+- **gRPC**: services with `/*` in their HTTP options (#7994), grpc-js and Connect clients (#8083, #8124), and links that stay in their own repository (#8030, #8061).
+- **Topics**: an unresolved Spring or Azure Functions expression is not a topic name (#8092), and MassTransit types follow the repositories shown (#8135).
+- **Links between repositories are counted apart** from those inside one, in the report and Overview (#8061, #8097). A contract change is a next step when it reaches another repository (#8246), removing an endpoint a second repository also serves is breaking (#7992), and an upgrade reports no contract changes nobody made (#8547).
+- **One unreadable member leaves the others updating**: `update --workspace` names it with what to do and exits 2 (#8006). After an upgrade the analysis runs once without waiting for a commit (#8051, #8170).
+- A Maven module's Dockerfile is listed on the module (#8102), a one-off Compose job is not a program (#8263), service names come from folders git tracks (#8426), a damaged name record is read past (#8127), and an empty `.properties` key keeps its own line (#8732).
+- A requirements file that installs another member by path links the two (#8011). The workspace graph names a repository's language from its code (#8021), and the workspace `CLAUDE.md` reads hotspots and entry points from each index (#8224).
+- Rust test code gives no routes, calls or topics, and Actix routes name their function (#8169). Statement sites have the same order in every index (#8089).
+
+#### Wiki and docs
+
+- **`init`, `update` and a full build write the same pages** from the declared dependencies (#8178). A name several files share links to the page's own or nearest file, or stays plain (#7920).
+- Project activity counts code the repository ships (#8159), flow pages follow product code by its origin (#8095), and `.rst` documents are quoted without markup (#8200).
+- Model prompts for module and overview pages say what a shortened list leaves out and describe parts by their largest folders (#8463, #8464).
+- A package with its repository's name keeps its row in the documentation tree (#8125).
+- **Doc drift reports what is wrong** (#8379, #6280): dated notes and finished plans are left alone, links are read as Docsify, Sphinx, Jekyll and Docusaurus read them, and a path in another repository is not checked here.
+
+#### Dead code
+
+- Used code stays off the list: files loaded through a template path (#8600) or imported by a generated or oversized script (#8804), Swift bridging headers (#8009), `[ComVisible(true)]` classes (#7593), nested C# types that are only constructed (#7927), Python closures used by a local class (#7933), names in Cython files (#8835), and Godot overrides, engine entry points and connected handlers (#7982).
+- Overloads on one line are one finding (#8534), and "Package uses dynamic imports" stands beside files that have one (#8707).
+
+#### Health, refactoring and reports
+
+- **Findings that point at your code** (#8563, #8604, #8605, #8584). Skills, hooks and plugins installed for a coding agent read as tooling, a file's main reason is a finding that cost it points, an empty `except` followed by a `raise` is not swallowed, and loop findings count only the I/O a loop repeats.
+- **Advice holds for every file that gets it** (#8706, #8281, #8708). "Assign a clear owner" and "bug-fixed repeatedly" fit the file, plans ask to check for a test before saying to write one, and commits that changed a function read "at least N".
+- C# `.Result` on an awaited local and a zero-timeout `Wait` are not blocking (#8014, #7672). Extract Helper leaves annotated JPA fields alone (#7585), extracted helpers get the inputs a multi-line reassignment reads (#7972), and clones match renamed identifiers in PHP, shell and Swift (#8478).
+- A plan's caller count covers every file it lists (#7915), a performance finding keeps its place in the queue (#7931), a callback at the end of a long chain is named (#7805), and `health --trend` stores one point per re-score (#8705).
+- Dockerfiles and other infrastructure files owe no test (#8312), and a browserify bundle counts as generated (#7797).
+- The health summary says how many points are off and how they split (#7665). Reports count the decisions' changed files (#8378), rebuild an item whose facts moved (#8396), name the checklist kinds (#7637), say "code lines" (#7640), follow the reader's light or dark setting (#7682), and say when the commit count reached the cap (#7676).
+- `# WHY:` lines and headings inside a code fence are not read as decisions (#7849).
+
+#### Tests, distill and the security scan
+
+- `impacted-tests` reads a per-test map of up to 5,000,000 pairs (#8483), `repowise check` knows a changed test by its text (#8289), C and C++ headers count as code and not as tests to run (#8503, #8621), and a skipped Go test leaves `first_in_class` to one that ran (#7591).
+- **Distill** counts only Go tests that passed (#8668), keeps compiler errors beside passing Go packages (#8665), Kotlin compiler messages (#8678) and structured error lines (#8682).
+- **The secret scan reads typed lines** (#8582): a secret behind a type annotation is found in Python, TypeScript, Rust, Go, Kotlin and Swift, and a plain error sentence is not one. **A CI gate on this scan can report new findings in existing code.** Rust test code inside a source file is rated as test code, and an SQL statement in a constant is no secret (#8685).
+
+#### Dependencies and packages read
+
+- Requirements files for tests, lint and docs are dev dependencies, and a URL in one is not a package name (#7892, #7891). Cargo workspace versions and renamed crates (#7893), Go modules with a version suffix (#7894) and Gradle files with globs in strings (#8713) are read.
+- A repository with both `package.json` and `pyproject.toml` lists the Python commands too (#8592).
+
+### Performance
+
+- **Most updates patch the graph** (#7910, #7922, #7936, #8282, #8286, #8291, #8467, #8473, #8480, #8488). In Python, TypeScript, JavaScript, Go and Rust an edit redoes the files whose calls rest on what changed, up to half of the files in the first four. Adding or removing data, style and generated files patches too, and an edit stays within its language. In nine repositories 269 of 321 commits are patched, up from 243.
+- **An update stores and scores only what moved** (#7916, #7918, #8248, #8413, #8442, #8434, #8653, #8700). Older commits are scored in the background, a commit that changes no code keeps the stored graph metrics (3 to 4 seconds less on 2,500 to 4,000 files), and an update with nothing to do loads only what it uses.
+- **`init` and `update` read the repository once** (#7930, #8025, #8035, #8054, #8138, #8418, #8420, #8439). Routes, contracts and database queries come from the files the index already walked, and walking takes less than half the CPU time.
+- **Git history** is read in one pass for line owners and once for line counts (#8422, #8435).
+- **Health** (#7911, #7914, #8283, #8414, #8415, #8416, #8419, #8421, #8440, #8861). The walk takes 30 to 45% less CPU, a commit scan about a third less, a minified script finishes in normal time, a large generated file with nested call chains no longer holds up an index (800 KB of TypeScript: 68 s to 3.5 s), and on 1,000 files or more duplicates are searched while the index is saved.
+- **Dead code** on a repository that mixes Java, Kotlin or Scala with other languages takes seconds instead of minutes (#8424), reads each file for guarded components once (#7928), and looks names up in one walk (#8816).
+- **Call resolution** works out the build of a Java, Kotlin, Dart or Swift file once (#8428), finds C++ receiver types several times faster (#8432), reads long macro headers once (#8813), and indexes Swift repositories with many third-party imports faster (#8210).
+- **Database query reads** take less CPU for Prisma, Django, SQL and Python, and an update reads the files an edit can affect. A tool that carries `.repowise` caches between machines carries `.repowise/site_reads.pkl` too (#7913, #8268, #8269, #8425, #8446, #8498, #8204).
+- **Less memory**: the peak of a full graph build falls by 18 to 27% (#8266, #8279), and a process that updates several times releases closed databases (#8342).
+- **Scans**: the secret scan and doc drift skip what a line cannot hold (#8423, #8429), Python path loads and `conftest.py` modules are read only when they can matter (#7923, #8450), and deeply nested brackets are read in one pass (#8834).
+- **MCP**: the stdio server lists its tools before it loads the code that answers them (#8404), `search_codebase` reads files on eight threads (#8245), and `repo="all"` opens members faster (#8044).
+- **Briefings** compare public interfaces once per window, read parsed files from the cache, and take a `deadline` (#8383, #8390, #8400).
+- `init` and `update` end as soon as their work is done (#8445), their timings include the closing steps (#8329), and the post-commit hook starts git and date once each (#8630).
+- The workspace welcome polls only for the first agent calls (#8039), and co-change skips a session that touches more than 10 repositories (#8007).
+
+### Documentation
+
+- A new, shorter README and shorter user guides, with the internals under `docs/architecture/` (#8216, #8369, #8309, #8310).
+- `docs/BENCHMARKS.md` links the published runs behind its numbers and lists call graph accuracy for every measured language (#8230, #8821).
+- `docs/reference/UPGRADING.md` has the 0.66.0 notes (#8544). The policy docs list the conditions `repowise check` can evaluate (#8316), the dead-code docs say that a file nothing imports is a review candidate (#8244), and the prompt templates section matches the code (#8598).
+- The package description on PyPI says what the index joins (#8616).
+
+### Dependencies
+
+- The `litellm` extra requires litellm 1.101.3 or later, and the web UI uses es-toolkit 1.53.1 (#8599).
+
+### Internal
+
+- Every graph pass is one row in one table (#7909), shared rules for import loops, entry points, per-file caches and service parts have one owner (#8094, #8325, #7929, #8043), and CI fails a pull request that makes the call graph less accurate (#7919).
+
+### Upgrading
+
+- Run `repowise update` once. No re-indexing is needed. **The first update after upgrading reads every file and the git history again and rebuilds the graph once**, so it takes longer than a usual update, and a workspace does this for every member (#8612, #8170, #8853). It re-reads git history (8), re-scores health (analyzer 50, actions 7), rescans security (scanner 12), re-parses each file (parser schema 18), and rebuilds the knowledge graph (9), statement sites (15), external call sites (4), contracts (21), member stats (4), evidence checklists (2), change shapes (3), cached answers (39) and the onboarding pages (7). `STORE_FORMAT_VERSION` moves to 4. Database migrations 0168 to 0170 apply on their own.
+- With a model, the front page and flow pages whose steps changed are written again, one call per page.
+- **Upgrade every machine that shares an index or a PostgreSQL database**, and restart running servers and MCP clients. Repositories that share a database each rebuild their wiki once.
+- Function hotspots are judged against the new bar after the next full index. A page that changed only after its first 2,000 characters needs one `repowise reindex` to be found by its new text.
+- `docs/reference/UPGRADING.md` has the steps for scripts, CI, provider addresses, workspaces and allow rules.
+
+---
+
+## [0.65.0] - 2026-12-22
+
+repowise 0.65 tells you what changed since you last looked. The Overview opens on your current change and Do next, then a short briefing: the components a change touched, what might break with how sure that is and how much was checked, and a plain-words summary of each change, with the full read in a side sheet. The knowledge graph lights the same components. Fix first is one queue of what is due now on every surface, and `repowise decision discover` hands your agent one prompt to record the rules your busiest code already follows.
+
+repowise now runs fully air-gapped. `REPOWISE_OFFLINE=1` blocks every network call repowise makes on its own, `repowise offline bundle` stages what an offline machine needs in one folder, the COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars install with the package, and embeddings run through litellm on Bedrock, Azure OpenAI, Vertex or your own gateway. Quality gates post to Azure DevOps and Bitbucket pull requests, with templates for Azure Pipelines, Bitbucket Pipelines and Jenkins.
+
+Java, C#, COBOL and Apex code reads sharper. Dead code knows what JVM, .NET and Apex frameworks load by name, Java and C# get security rules read from the syntax tree, references into packages and the platform are stored with their fully qualified names, and cross-repo links follow OpenAPI documents and the thin client wrappers frontends call through. The `repowise-documents` plugin makes PDF and Word files searchable beside your code.
+
+### Highlights
+
+- **What changed since you looked** · A short briefing since your last visit or over 7 or 30 days: the components touched, what might break with how sure it is and how much was checked, and the full read in a side sheet. → /repos/:id/overview
+- **Fix first as a queue** · What is due now is one queue on every surface, later items wait in a backlog apart, and each finding is sized from the lines its fix touches. → /repos/:id/code-health
+- **Decisions your agent can find** · `repowise decision discover` lists the records with real evidence first and gives your agent one prompt to record the rules your busiest code follows. → /repos/:id/decisions
+- **Runs fully air-gapped** · `REPOWISE_OFFLINE=1` blocks every call repowise makes on its own, `repowise offline bundle` stages grammars, model, web UI and wheels, and embeddings run through litellm on Bedrock, Azure OpenAI or Vertex.
+- **Sharper on Java, C#, COBOL and Apex** · Dead code knows what JVM and .NET frameworks load by name, Java and C# get security rules, package references are stored fully qualified, and COBOL and Apex get their own plans and findings.
+
+### By the numbers
+
+In the 11 days since 0.64.1:
+
+- **314 pull requests** merged, from **63 contributors**, **34 of them first-time contributors**
+- **1,459 files** changed, **+110,853 / -8,418** lines
+- **227 fixes, 65 features, 3 performance changes**, 5 refactors and 5 documentation changes
+- **515 test files** touched, **114** of them new
+- **108 issues** closed
+
+Thank you to everyone who built this release with us.
+
+### Added
+
+#### What changed since you looked
+
+- **The Overview shows what changed since you looked** (#7656, #7804). A short version opens first, then one row per part of the briefing (what is different now, the shape of the code, what might break) with its count, and the full briefing reads in a side sheet whose place is kept in the URL. Pick since last visit, 7 or 30 days, Plain or Technical. A change reads as a quiet `#12` or `!12` link to its change page, as its code host writes it, and an unknown reference is left out rather than guessed. Each component opens its wiki page. The health score and its weekly move lead the briefing's numbers line, and the Ask row offers questions about the week when a model, a local model or a signed-in agent CLI is set up. The marker is kept per repository in the browser.
+- **What might break is measured, and says how sure it is** (#7803, #7813, #7801, #7823). Each row names `Class.method`, links to the interface on the change page and reads measured or not confirmed, removals included and in the CLI too, and a coverage line says how many production changes were checked for interface breaks. A method moved to a base class, a name an alias or re-export keeps, a property that became an attribute, private or Go `internal/` code and the members of a removed class are not breaks. A move, an unknown signature effect, a framework-registered handler and a symbol added inside the window read uncertain, judged from the symbol's own file history on the main line even when the change that added it is not among those the briefing read, and only measured breaks lift a component in the ranking. Measured rows read as removed or changed public declarations. "Nothing breaks" is said only when every change was checked.
+- **Windows that keep their word** (#7802). Since last visit remembers the changes you saw by identity, so a change merged in the same second as one you saw, indexed later, backdated or brought in by a release branch shows on the next visit. A force-push or a fresh index says history was reset, a change split out of an unnamed merge is dated when the merge reached the main line, and a window's ranking stays put.
+- **The shape of the code is measured, and says what it covers** (#7822, #7831). "Shape of the code" names the changes it read ("In the 34 of 243 changes read for structure: ..."), counts dependencies added or removed, the repository's own packages included, and says what the count leaves out (version changes, dependencies declared by path or workspace). A fact it could not read, or more than 20 touched manifests, reads "not measured" instead of zero. Links between components are the connections that involve the files added, each named by its importer's component, and imports of outside packages are not links. A store rebuilt since your last visit is told apart from rewritten history.
+- **The prose keeps to what was measured** (#7801, #7822). "Shape of the code" and "Might break" are written from the measured facts at both depths, never by the model, so prose citing the right changes can no longer deny a break. Plain briefings lead with numbers, and an empty, cut-off or sectionless reply is rejected while the measured briefing stays. A failed briefing reads `failed` while it waits to retry, and links the model writes render as text, except links to change pages.
+- **The knowledge graph lights what changed** (#7667). A "Since you looked" switch lights the window's top components (at most 7, never half the touched ones) and keeps the rest faint. A lit card's sheet shows its changes and what might break there, and the Overview's component links open it.
+- **`repowise changes brief`** (#7654, #7801, #7802, #7811, #7822). The CLI, `GET /changes/briefing` and `get_overview(include=["changes"]).briefing` say what changed in a window: components ranked against each other on production lines, structure and public API breaks, and the repo model's prose (plain or technical) when one is configured. The response carries code host references, interface-check coverage, a `certainty` and `qualified` name per might-break row, `shape.read`, `shape.dependencies_unread`, `shape.links_unread`, and `window.cursor`, `window.history_reset`, `window.history_rebuilt` and `window.history_from`, and a request takes `after`. `get_overview(include=["changes"])` returns the facts without prose and waits 5 seconds, and the CLI says an uncertain row "possibly changed".
+- **Change Records lead with the shape of the change** (#7604). Every checklist opens with files added, removed or renamed, dependencies declared or dropped, new links between components and public API removed or changed, and the change page links each touched component on the knowledge graph.
+- **A plain-words summary of each change** (#7615). With a configured model, each change gets a headline, before and after, how, structure and what to keep in mind, written in the background after updates and kept per head commit. `changes.summaries: false` turns it off.
+
+#### Fix first and health
+
+- **Fix first is a queue and a backlog** (#7668). Due items (`now`, `next`) form the queue on every surface, and `later` and `investigate` items are a backlog shown apart. `get_health` pages the queue and lists the backlog with `include=["backlog"]`, `repowise health` prints the due head and a Backlog count line, the Code Health page shows a closed Backlog list under the queue, and REST `/health/fix-first` takes `part=queue|backlog`. Do next, `repowise next`, `get_overview` and the agent files read due items.
+- **Git-history markers read as context in `repowise health`** (#7670). Change entropy, co-change scatter, prior defects and the rest of the history set sit on one History context line (rows with `--file` or `--module`), and `--format json` lists them under `history_context` beside `findings`. Totals and scores are unchanged.
+- **Fix first sizes a finding from the lines its fix touches** (#7439). An item led by a finding is sized from 80% of the function's code lines, or a condition's terms, and carries the count as `effort.lines`. A fix nothing stored bounds reads `not sized`, and Do next orders an `XL` finding as `XL`.
+- **COBOL Extract Paragraph plans** (#7552). A complex COBOL paragraph gets an Extract Paragraph plan, a span moved into a new `PERFORM`ed paragraph placed where control never falls into it, so Fix first gives COBOL items a concrete first step. Paragraphs whose decisions only set fields are refused as `declarative_flat`.
+
+#### Decisions
+
+- **`repowise decision discover`** (#7719). Lists records with a stated rationale and independent evidence first, then busy production files, at most 10 and at most 2 per directory, each with its decision sentence. One prompt checks the list, then records up to 5 rules from ungoverned hotspots while fewer than 5 are in force, never inventing one, and ends with a table and where to review it.
+- **Your agent offers the discovery pass once** (#7721, #7725, #7737). While no decision is in force, the generated `CLAUDE.md` and `AGENTS.md` block and `get_why` each offer a `repowise decision discover` pass once, after setup and between tasks. `repowise next --dismiss decisions` declines it on both, and `--undismiss decisions` brings it back.
+- **Mined background records that say nothing past their title retire** (#7726). Every `init` and full `update` ends with a retention pass, with no model call, that folds such a record into the one it restates from the same commit. Retired records are signed `repowise (rule)` with the reason and listed by `decision candidates --state dismissed`.
+- **A decision in force whose code never landed is flagged** (#7651).
+
+#### Agents and MCP
+
+- **`get_answer` places every code name it writes** (#7703). Replies carry `anchors`: each name the reply writes without a line maps to `path:start-end`, checked against the live file, when the name has exactly one definition.
+- **`get_answer` ranks a file by all the names it defines** (#7714). A retrieval leg scores one document per production file (path words, symbol names, signatures, docstring heads), so a file whose names together fit the question ranks even when no single name spells it.
+- **`get_answer` takes `identifiers`** (#7732). Up to 12 names the agent believes are involved (functions, classes, modules, config keys) rank files as a retrieval leg of their own, beside the question's, never added to the question text. Bare strings, blanks, repeats and over-long names are handled without an error, and dropped names are counted in `_meta.ignored_arguments`.
+- **A newer release reaches you at Claude Code session start** (#7687). A one-line message with the upgrade command, at most once a day per release, read from the release check the CLI already cached with no network call. `repowise next` in a terminal prints the same line.
+- Telemetry: a `get_answer` call graded `synthesis_failed` carries `synthesis_failure` (`timeout`, `key_rejected`, `rate_limited`, `error`, `empty`) (#7692).
+
+#### Documents and search
+
+- **`repowise-documents`, a first-party plugin for PDF and Word files** (#7728). `repowise plugins add documents`, then `repowise update`, makes the text of `.pdf` and `.docx` files searchable, with a section per PDF page or Word heading cited by the original path. PDFs are read up to 500 pages and files up to 10 MiB, and an unreadable file gives an empty document while the run goes on.
+- **Search reads documents by section** (#5269). `search_codebase` and `get_answer` search the heading sections of Markdown and extracted documents with no model call, `kind="doc"` returns them, and `get_context` on a document returns its outline.
+- **`repowise update` follows document extractors** (#7734). Installing one indexes the files it claims, removing one drops them, and a version bump re-extracts them, all with no `repowise init`.
+- **Cmd/Ctrl+K finds document sections** (#7738). Search lists pages matched on their body text, and a document section opens its file page at the section heading.
+- **A repository's Markdown renders on its file page** (#7579). `.md` and `.markdown` files open rendered on the Documentation tab, with highlighted code, diagrams and working relative links.
+- **Doc drift and document graph edges read Markdown reference-style links** (`[label]: path`) (#7561).
+- **A Markdown file's page lists the indexed code it mentions** (#7735).
+
+#### Air-gapped and self-hosted installs
+
+- **`REPOWISE_OFFLINE=1` blocks every network call repowise makes on its own** (#7396). Runtime grammar downloads, the web UI download and rebuild, dashboard feedback and repowise.dev account calls join telemetry and update checks, and fastembed, litellm and Next.js are told to stay local. A CI test runs `init`, `update`, a `serve` startup and an MCP call under a socket guard on Linux and Windows, and `docs/start/OFFLINE.md` has a "Verify zero egress" recipe.
+- **`repowise offline bundle DIR`** (#7398, #7433, #7482, #7753). Stages the runtime grammars, the fastembed model, the web UI and, with `--wheels`, a pip wheelhouse into one folder with a sha256 `MANIFEST`, and prints the variables to set on the air-gapped machine. `--platform manylinux_2_N` also takes wheels built for older glibc, `--wheels` says how to add pip when the environment has none, and the command stops at once with a clear message when `REPOWISE_OFFLINE` is set.
+- **`REPOWISE_WEB_BUNDLE`** (#7398, #7443). Points `repowise serve` at a local web UI tarball, a folder holding it, or its URL on an internal mirror. A mirror URL is printed without its user info or query, in errors too, and `config` hides the value.
+- **The COBOL, Apex, Perl, Tcl, SOQL and SOSL grammars install with repowise** (#7408, #7394). The `repowise-grammars` wheel ships them on Linux (glibc x86_64 and aarch64), macOS 15 and later, and Windows, so an install from PyPI or an internal mirror downloads nothing at runtime. Other platforms keep the first-use download, and `REPOWISE_GRAMMAR_DIR` still wins. SOQL and SOSL load through the shared grammar loader, so they honour `REPOWISE_GRAMMAR_DIR`, are staged by `repowise grammars fetch` and get `repowise doctor` rows.
+- **The Docker image carries the grammars** (#7407, #7479). They come from the `repowise-grammars` wheel, and `--build-arg OFFLINE=1` sets `REPOWISE_OFFLINE=1`.
+- **Embeddings from the provider you already run** (#7397, #7393, #7434). A `litellm` embedder, selected by `LITELLM_EMBEDDING_MODEL`, reaches Bedrock (Titan, Cohere), Azure OpenAI, Vertex or a LiteLLM gateway. The `openai`, `ollama` and `edenai` embedders read `<provider>.base_url` from `.repowise/config.yaml` under the same key guard as the LLM side, and `REPOWISE_EMBEDDING_MAX_CHARS` sizes each page for a self-hosted model with a short input window.
+- **A server beside an indexing worker** (#7553, #7558). `repowise serve` and the MCP server reload `.repowise-workspace/` when a worker rewrites its files, at most every 2 s, while the member list is unchanged. With `REPOWISE_EXTERNAL_INDEXER` a server whose index another process keeps current starts no job of its own: the poll is off, webhook pushes are stored without a sync, and the sync, index and generate routes answer 409 while reads and triage writes keep working.
+
+#### CI and code hosts
+
+- **Gate summaries on Azure DevOps and Bitbucket** (#7399, #7400, #7471). `repowise ci-summary --azure-thread` posts the gate summary as one Azure Repos pull-request thread (Services and Server), and `--bitbucket-comment` as one Bitbucket Cloud or Data Center comment. Later builds edit it in place and count what a push resolved. GitLab notes use the same upsert.
+- **CI templates and a starter quality gate** (#7401). `ci/repowise-gates.sh` with Azure Pipelines, Bitbucket Pipelines and Jenkins templates, and a starter `repowise check` policy (`ci/policies/quality-gate.yaml`) whose results reach each CI's test tab as JUnit. `docs/start/CI.md` has an "Air-gapped CI" section.
+
+#### Security scan
+
+- **Java and C# security rules** (#7480). `security check` and the stored scan find SQL text built from a value, shell commands built from a value, deserialization with no type filter (new kind `unsafe_deserialization`, medium) and TLS checks that accept everything, read from the syntax tree.
+
+#### Events and plugins
+
+- **Events for new security findings, health regressions and new production errors** (#7402, #7445). The event bus records `security_finding_introduced`, `health_regression` (production files only) and `new_error_group` (at `evidence add`), so `event-sink` plugins can alert on them. Events reach sinks after the outermost commit. `health_regression` fires on a band drop at Needs work or worse by default, and `events.health_regression_band` takes `fair`, `needs_work` or `at_risk`.
+- **`repowise plugins new` writes `event-sink`, `mcp-tool` and `report-section` packages** (#7395). `repowise plugins check` fails a plugin MCP tool that is not async or has no docstring, and a report section whose `collect` is not async. PLUGINS.md opens with a Build on Repowise section.
+
+#### Migration and package facts
+
+- **Each build unit records the versions it declares** (#7413). The runtime and framework versions its build files declare, each with file and line: the Java level from Maven and Gradle, Spring Boot and Spring Framework from the parent, BOM, plugin or `libs.versions.toml`, .NET target frameworks (legacy `TargetFrameworkVersion`, `Directory.Build.props`), the `global.json` SDK pin and project style, `requires-python` and `engines.node`. `packages.config` packages land in external systems as NuGet records, and the tech stack shows the Java level and legacy .NET target framework.
+- **Java and C# references into packages and the platform, fully qualified** (#7440, #7472). Imports, declared and cast types, annotations, superclasses, constructions, static calls and calls on variables whose declared type binds are recorded in `external_call_sites` with their fully qualified type, file, line, enclosing symbol and `kind`. C# reads aliases, `using static`, global and implicit usings, `Directory.Build.props` and target frameworks against a packaged catalog of 21,580 public .NET types. A repo type in scope wins, and the graph keeps its shape.
+- **Maven advisories reached from Java calls** (#7473). `packages vulns` reaches `package_called` for Maven packages through Java constructions, static calls and calls on variables of an imported type. C# stays at `imported`.
+- **Maven and NuGet versions in their own order, and an offline end-of-life snapshot** (#7415). Maven's order (`M1`, `RC1`, `RELEASE`, `Final`, `SR1`, `SNAPSHOT`) and NuGet's four-part SemVer drive OSV range checks, `packages vulns`, `packages check` and the fix picked. A dated snapshot places a declared Java, .NET, .NET Framework, Python, Node, Spring Boot or Spring Framework version in its support cycle, with nothing fetched.
+- **NuGet versions from central package management** (#7444). Versions come from `Directory.Packages.props` (`VersionOverride`, `$(Property)`, the nearest file) and stay unknown when a condition decides them.
+
+#### Workspace and cross-repo links
+
+- **Maven modules publish code contracts** (#7536). A Maven module that deploys provides its public Java types and members as `code` contracts in a workspace, and an import in another repo consumes them, so a removed method names the repos that import its type.
+- **OpenAPI documents link like code** (#7542, #7544, #7547). Operations sit under the path of the document's `servers` URL, `allOf` of objects merges into one shape, value bounds such as `maxLength` and `format` sit happily on either side, `readOnly` and `writeOnly` properties leave the request or response, and a `204` with no content is a complete empty response. An operation with no code route binds to the method its `operationId` names, settled by the generated `<Tag>Api` interface when the name is shared.
+- **Calls through thin JS wrappers and public hosts** (#7548, #7549, #7551, #7559). A member or function whose one request starts its path with a parameter becomes a consumer contract, across files too. A public host no config maps reads as the workspace repo serving at least three of its routes and half its calls. `base + '/' + id` and `'/profiles/' + username` are routes with an id segment, and a URL in parentheses resolves.
+- **Sibling CMake dependencies** (#7392, #7377). `add_subdirectory(../shared ...)` and local `FetchContent_Declare(... SOURCE_DIR ...)` link a workspace repo to the sibling it builds, read without running CMake. Dependencies package matching cannot see are declared by hand, as the workspace docs show.
+- **SQL contracts from more places** (#7378, #7379). Workspace contracts read SQL files up to 8 MiB and MySQL dump DDL, and find SQL table consumers in C and C++ string literals.
+- **Azure API Management APIs as gateway routes** (#4636). Bicep, ARM and similar definitions route to their `serviceUrl` host.
+- **aiohttp routes with explicit methods** (#7366). `@routes.route("PATCH", ...)` and similar decorators register the method they name.
+
+#### Languages, evidence and graph
+
+- **Cap'n Proto** (#7224). `.capnp` files are indexed as Cap'n Proto.
+- **COBOL `CALL` through a constant** (#4860). A `CALL` through a data item holding a constant program name resolves to that program.
+- **Unreal Engine macros** (#7391). Log categories and module registration macros become symbols and entry points.
+- **Apex methods are judged by dead code** (#7436). A method is reported when no live Apex file, markup, flow, metadata record or config names it, with entry annotations, `global`, platform interfaces, overrides and Visualforce bindings as roots. No Apex finding is deletion-ready.
+- **BenchmarkDotNet results** (#7348). `repowise evidence add` reads BenchmarkDotNet JSON reports.
+- **Node workers and child processes in `perf profile`** (#7352). `perf profile -- node ...` profiles workers and child processes too, lines their samples up with the main thread, and charges the main thread only for its own work.
+- **Python modules link to the files they read by path** (#7350). `Path(__file__).parent`, `importlib.resources.files(...)` and `os.path.join(os.path.dirname(__file__), ...)` reads link the module to the template or data file it opens.
+
+#### Web UI
+
+- **Connected repositories can be listed in alphabetical order** (#7346), a display setting.
+
+### Changed
+
+- **The Overview pages read in the order you act** (#7808, #7809). The repository Overview opens with whether its index matches HEAD and the current change ("5 uncommitted files · Working tree", or the branch), then the snapshot, Do next, Since you looked, the Ask row and All findings by area. Snapshot figures name their unit (Hotspot health / 10, Security findings, Line coverage, Single-author files) and each whole figure is its link. The workspace overview opens as triage: one status line, what needs attention, Do next open on three rows with their prompts, then the repositories as aligned columns of health, hotspot files, docs freshness and indexed commit. In a workspace the sidebar's home is Workspace overview and Setup names its scope. Do next's sentences name the time frame its tabs show, counted back from the last indexed commit ("9 things worth doing in the 7 days to Dec 20, the last indexed commit"), on both pages and in `repowise next` (#7817, #7821), and keyboard focus in the Ask box draws one ring around the composer (#7821).
+- **A keyless index counts as set up** (#7817). Connecting a model is listed as an optional upgrade in `repowise next`, Do next and Setup, no longer a setup step, so a keyless index reaches a complete setup and `repowise next` opens with the work list.
+- **MCP replies name a range to read** (#7711). `get_answer` `next_actions`, continuation and withheld-body hints, `more_definitions`, skeleton folds, `get_health` next steps and the agent skills point at `path:start-end`, and `get_symbol` stays for explicit ids. A default `get_context` skeleton of a file with more than 20 symbols shows the top 20 signatures by PageRank and says how many it left out, and `include=["skeleton+"]` keeps every line outside function bodies.
+- **Copied, generated, build and test-helper code reads by what it is** (#7499). Folders a README calls a copy, libraries under `libs/` or `external/` carrying someone else's license, documentation build modules, WSDL-imported Apex, unminified bundles, the repository's own Gradle plugin builds, anonymous Apex scripts and shared JVM or Robot Framework test helpers stay out of production health, Fix first and dead code. Scripts under `wwwroot/Scripts/` read as production.
+- **Fix first leads with tangled code** (#7567, #7568). A function whose nesting stays under 4 and whose cognitive complexity is at most 1.15 times its CCN waits in `later` with the reason "flat", whatever its size, and `later` items rank by the size of their problem.
+- **Refactoring plans an agent can apply** (#7590, #7578, #7571, #7575, #7576, #7577). Extract Class keeps the largest group in place and moves only self-contained groups, and Move Method proposes a target only when the method is handed an instance of it. Nested, extended and under-200-line classes are left alone, constructors no longer link methods in cohesion so a constructor-injected class can split, a single-part C# `partial` class is scored, vendored and generated files get no per-file plans, and a COBOL program is never split into files.
+- **Components come from build units** (#7642). With no catalog, components come from `.csproj` projects, Gradle or Maven modules, workspace packages, Go modules, Python packages or COBOL type folders when those units hold at least half the code, so a C# solution reads as its projects.
+- **Reports** (#7646, #7650). The assessment calls dead-code findings candidates to confirm and names the ten files holding the strongest ones (`top_files`). Repo report item ids are scoped to their repository (report schema 2), and older ids keep working with `repowise mark`.
+- **The guided tour opens on curated entry points** (#7607), names the folder the tests live in, and picks layer stops where the walk enters a layer.
+- **One age format** (#7686). Ages read relative under 30 days ("3d ago", "4w ago") and then as a short date ("Nov 23", or "Nov 23, 2025" outside the current year) on every surface. `@repowise-dev/ui` adds `formatShortDate`.
+- The Review page names its reach figures by what they count: "Files that import them" and "Files that import the changed files" (#7356).
+- `mcp_server.ports` exports `without_arguments` for hosts that run tools with no checkout (#7375).
+- A workspace call made through a setting that holds an address with a base path (`http://orders:8080/orders-api`) links to the route under that path (#7739).
+- A Node call on a `module.exports` settings member that reads `process.env.X` resolves through `X`, not the member name (#7731).
+- Internal: providers share one litellm import and one gateway URL lookup (#7469), one silo threshold constant (#6800), a cheaper thin-wrapper sink gate (#7566), reusable ranking, naming and anchor seams in core (#7755), and a window briefing other callers can build, store and render as plain text without a checkout (#7811).
+
+### Fixed
+
+#### Overview, changes and the web UI
+
+- Do next names the window a stale index covers ("2 commits in the week to Oct 24"), the Overview's seven-day line names its window when the host anchors it to an index time, the Architecture card leaves a zero entry-point count unsaid, and relative times round months and years to the nearer one (#7688).
+- The Commits page opens on all time when the past month holds no commit, an empty window offers "Show all time" in one click, and a picked window stays in the URL (#7694).
+- The Architecture Files map draws every file of a small repo with no dependency edge and names each one on a map of six or fewer, and an empty scope shows its empty state alone (#7691).
+- The Ownership page's truck factor reads in people, and the directory count reads "N people on current files" (#7689).
+- Change records read a Go result name (`error` to `(retErr error)`) and a Ruby or Dart positional rename as compatible (#7705), and read `<-` as a channel arrow in Go only, so a Rust or TypeScript generic such as `RangedI8<-10, 10>` keeps its parameters (#7710).
+- Hotspot health averages the hotspots its caption counts, by stored origin, and the `init` health line names each figure (`code health 5.29/10 · production code 9.39/10 · worst 7.45/10`) (#7708).
+- `init`, the repo report, `repowise health`, `get_health`, the Fix first card and `repowise next` quote the same hotspot, due and safe-to-remove counts (#7669).
+- Fix first names a function the walk could not name by its place ("the function at SlotEntry.ts:169"), and the Refactoring All tab and empty list count what is left correctly (#7709).
+- The Problems tile on the savings view says it counts health findings and high-risk files (#7715).
+- **The Overview pages tell their states apart** (#7806, #7807). A workspace that fails to load says so with Retry instead of suggesting `repowise init`, an unknown repository says not found and a failed read keeps its URL, and both Overviews say when an index is behind HEAD with Sync beside it. A member with no index or a missing directory says what to do, a failed recommendations read says so with Retry, and Do next says nothing stands out only when every check ran, naming what was not checked. Folded sections keep their headings for screen readers, and find-in-page opens them.
+- Graph views keep drawing when a colour or edge-type update lands while a refresh is pending (#7749).
+- Mermaid diagrams hold their drawn size while they render, and docs views have exactly one h1, in the web UI and VS Code (#7707).
+- A docs page's version history names its repository, so repository-limited sign-ins and workspace servers load it (#7602).
+- The Files index, its totals and a file page's co-change partners list only files the repository still tracks (#6501).
+- The dashboard says the API is unreachable when it cannot reach it (#7368).
+- `repowise changes brief` says how many changes' structure is not read yet or could not be read, as the web briefing does, so its counts no longer read as final while an index runs (#7768).
+- While a change briefing is still being read, the Overview says breaks are not checked yet ("breaks not checked yet", "Not checked yet. The changes are still being read.") instead of "no breaks found in the changes checked", and the section shows that it is refreshing (#7876).
+- The changes report titles a plain `git merge` after the first commit it brings in, not "Merge branch" (#7655), and component snapshots and the new-hotspot event leave test files out (#7653).
+- File links and file tab switches keep the dashboard's Next.js base path (#7381).
+
+#### Decisions
+
+- An ADR is read when its decision has no heading and in folders adr-tools names (#7638), a deleted ADR's record leaves force and a renamed ADR is followed (#7647), and an ADR binds to the files its decision names (#7648).
+- Authority stays with the switches and the file that grant it: a landed agent decision waits while `agent-acceptance` is off or approval is on, an ADR accepts only as committed at HEAD, and `decisions.yaml` entries with an unknown currency are skipped (#7718).
+- One count of decisions in force on the MCP banner, `get_why`, `decision status`, the seed hint and the web lede, and the edit-time decision line ends with the decision's short id and `needs review` when its code moved (#7722).
+- `get_why` serves accepted records on a path and labels each row `accepted`, `withdrawn` or `candidate`, a replaced record names its successor first, and the path history fallback is documented under `include=["history"]` (#7724).
+- Inline decision markers list only real file neighbours as affected files (#5700).
+- An empty decisions section reads as a sentence ("Nothing in force", "Nothing recent") (#7858).
+
+#### MCP, search and savings
+
+- `search_codebase` scans flags (`--max-file-pages`), hyphenated names, suffixes (`.pyi`) and `response_model=`-style literals, and a quoted token matches as a string in any quote style, then as a whole word (#7712).
+- `search_codebase` and `get_context` references say `complete: true` only when every file that names the symbol was scanned, and name the first three that were not (#7530).
+- `search_codebase` narrows a non-ASCII literal with `git grep` (#7316) and a top-level regex alternation per branch (#7334), so a large repo's scan stays complete and quick.
+- Savings credit `get_answer`'s cited files up to 40,000 tokens per reply, and ranged Reads keep the files-not-opened credit (#7713).
+- `repowise mcp` refuses a partial install in one line naming the missing module and the reinstall command (#7683).
+- An MCP server on a configured database knows its repository's id, so an id-scoped credential can leave out `repo` (#7485), and a worktree's own index answers with its own repository (#7494).
+- A tool call without `repo` on a shared multi-repo MCP server answers about the caller's repo, taken from the URL's `?repo=` or the client's roots, instead of the workspace default (#6638).
+- An in-process MCP call with a numeric-string `limit` reads the number, and a non-numeric one falls back to the default and is named in the reply (#7720).
+- Markdown files with any Markdown extension (`.markdown`, `.mdx` and others) get searchable sections (#7702).
+- `get_change_risk` refuses an argument it does not take (such as `ref` for `revspec`) with `invalid_args`, naming the key and the arguments it takes, so a mistyped argument no longer reviews HEAD as if it had been read (#7875).
+- Tool descriptions and response hints name only the tools the session's `tools/list` showed, the credential's tool scope included, so a client on the core profile (Cursor, Codex, VS Code) or the lean profile is no longer pointed at a tool it cannot call. A description names a tool outside a profile only as "if listed" (#7824).
+
+#### CLI, update and server
+
+- `generate`, `update` and `update --full` read a Windows `NUL` stdin as no terminal and ask nothing, and `repowise sources sync --source <name>` exits with a reason when the source did not store (#7693).
+- `repowise init` with no terminal (an agent, CI, or a Windows `NUL` stdin) leaves the user-level Claude config alone unless `--yes` is passed, and an install inside a git worktree keeps a working MCP command on its own path (#7635, #7666).
+- `repowise update` holds its lock between containers or machines that share the index volume (#7540), a repo-level update in a workspace member shares the workspace lock (#5351), and an update that deletes or renames tens of thousands of files splits its SQL into pieces (#7543).
+- `update` keeps its sync pointer when the deleted-file prune refuses a change, until a later update prunes cleanly (#5596), and `init` on Postgres retries a dropped connection once on a fresh session (#5648).
+- `repowise init --dry-run` leaves old seed backups in place (#7538), and `repowise update --dry-run` in an unindexed linked worktree only reports what it would copy (#7545).
+- An update prunes vectors of pages that no longer exist (#7335) and backfills the scope fields an older index is missing (#7329).
+- A token limited to some repositories reads the workspace pages and `GET /api/workspace` routes when it covers every member (#7537), and webhook and scheduler jobs on a server holding several repositories run against each repository's own database (#7528).
+- `repowise serve` keeps the cached web UI when a refresh fails (#7416), puts the tarball name before a mirror URL's query (#7449), and uses keyless search when the pinned embedder cannot be built (#7448).
+- `dead-code` and `risk` look only at tracked source files and score the untracked managed file that makes the tree dirty (#7330, #7563), and `changed_files` and `files_by_ref` read NUL-delimited paths, so file names with spaces or newlines survive (#7489).
+- The watcher and the working-tree change detector see edits and deletes of extensionless shebang scripts such as `bin/tool` (#5815).
+- `repowise generate --path` and `repowise workspace scan --exclude` read globs the gitignore way, where `*` stays inside one folder (#5849).
+- Concurrent CI runs reconcile one GitLab summary note (#7417).
+- `suspects` and `changes` report errors as JSON with `--format json` (#7534), `search --all` labels workspace repos by alias (#7519), and workspace `status` includes the stale page count (#7332).
+- The embedding truncation warning shows only for embedders that truncate (#7451), `config set` warns when Git Bash rewrote a path (#7414), an undecodable existing hook is reported cleanly (#7468), `distill` runs multi-token hook commands through Git Bash on Windows (#7557), and parser warnings such as `parser.symbol_bloat` show in the `init` log (#4497).
+- `save_repo_config` keeps the file's mode and the umask (#7382), and the providers plan route bounds its call count and reuses a finished count (#5664).
+- The GitHub App install link `repowise publish` prints for a private repo opens the repowise-dev app's install page (#7529).
+- `repowise update` on a model-written wiki writes document sections, so Markdown added after `init`, an index built before sections existed and files a newly installed document extractor claims become searchable by section (#7779).
+- A database that holds several repositories (`REPOWISE_DB_URL`, the Docker default) indexes a second repository whose documents share a path and heading with the first, such as "Installation" in `README.md`, instead of failing its `init`, `update` and server index job with `UNIQUE constraint failed: wiki_pages.id`. A section whose id another repository holds is not stored for the second repository, so its search does not find it (#7878).
+- `repowise update` patches the graph again on repos with framework routes (Next.js pages and the like), so the graph snapshot is saved and an update no longer rebuilds the graph in full (#7769).
+- A failed `repowise reindex` to a new embedding model keeps the working vectors and the old config, and switches only once the first batch commits (#7677).
+- `repowise update` refreshes package versions when only `gradle.properties` or `Directory.Build.props` changed (#7685).
+- `repowise events --since` and the events API honour a UTC offset in the cutoff, and an oversized relative window is a usage error (#7745).
+- A failed PyPI version check is cached for 15 minutes, so an offline server no longer waits on every version request (#7318).
+- Repo settings sent to the server accept only `exclude_patterns` and `wiki_style`, and server-owned keys can no longer be written from a request (#7353).
+- On the server, a failed repository delete keeps its search entries (#7623), regenerating pages no longer marks an out-of-date index current (#7621), a worker that starts late no longer runs a cancelled job (#7626), and a pipeline run that raises or is cancelled no longer leaks its checkpoint hooks and background task (#7680).
+
+#### Parsing and the graph
+
+- **A new grammar release keeps every language** (#7546). A grammar that rejects one query pattern drops only that pattern, logged once. C# tuple names read on both grammar lines, and the parse cache keys on grammar versions.
+- A C# dotted name binds through each enclosing namespace, innermost first, and links to the type's own file (#7580).
+- A C# `new X(..)` or `new X { .. }` finds `X` the way C# does, through the type around the call, the types it inherits from in the same file, then each outer type and namespace block, so a test file that nests `Source` in every test class points each construction at its own. Where the scope cannot settle it, no edge is drawn (#7829).
+- A TypeScript type gets its own symbol id beside a same-named value (#7349), Go records every name of a multi-name `const` (#7518), Ruby records classes and modules declared as `A::B` (#7514), and Java try-with-resources bindings read as declared (#7374).
+- Flow-typed `.js` files keep their symbols and spans when a generic annotation looks like a JSX tag (#3083).
+- Dart extension method calls on typed receivers resolve to call edges (#3941), and Dart constructors (`A()`, `A.named()`, `factory`, `const`) are methods of their class (#6069).
+- Kotlin property initializers that use plain constructor parameters get receiver types and `invoke` call edges (#4087).
+- Razor `@onclick="Handler"` style bindings become call edges to the C# handler (#4190).
+- A nested `.gitignore` applies to everything below its directory (#7419), and Cargo dependencies declared under `[target.'cfg(...)'.dependencies]` are read (#7515).
+- Python client names inside other receivers read as what they are, not HTTP calls (#7363).
+- T-SQL scripts split on `GO` batches, so CREATE statements after the first batch become symbols (#7639), and Bazel BUILD files with a quote in a `#` comment no longer merge neighbouring targets (#7748).
+- A Java class that extends or implements a type written with its package (`x.q.Api`) links to that type, not a same-named class in its own package (#7754).
+- A Java call on a method's result is typed by the return type as the method's own file reads it, so `make().tag("d")` reaches the `Item` that `make` returns, not a same-named type the caller sees (#7810).
+- A Java type's annotations, supertypes and record components are recorded at the type, not at a generated member such as a record's canonical constructor or a Lombok getter (#7815).
+- A TS/JS barrel's `export { x } from` clause wins over an `export *` of the same name, so calls resolve to the right file (#7727).
+
+#### Dead code
+
+- **JVM** (#7497, #7539, #7550, #7564, #7574, #7641, #7239). Generated symbols (Lombok builders, MapStruct `Impl`s) are kept, and a Maven or Gradle module another build depends on, composes in, runs as a plugin or deploys is used. A type declared in two source roots means the copy in the caller's own root, and types a framework finds by annotation are used. A source file an AsciiDoc page includes, a class a config file or JSP names, and a classpath resource read by name are used. A Gradle build that releases, directly or through a `buildSrc` or `build-logic` convention plugin, holds the public API of its library modules, while `@Internal` types and documentation samples are never held. Jakarta Faces pages are read for the scripts and beans they reach, and the class a Bukkit, Spigot or Paper `plugin.yml` `main:` names is an entry point.
+- **.NET** (#7554, #7555, #7556, #7560, #7572). EF Core migrations and model snapshots, Roslyn analyzers and code fixes, MSBuild `<UsingTask>` tasks, Apple `[Register]` and Android `[Activity]`, `[Application]` and `[Service]` classes are kept. C# types a repository scans for (type finders, reflection loops, Autofac, Scrutor, MEF, MediatR, FluentValidation, AutoMapper, ABP), wildcard `@addTagHelper`, view components, XAML markup extensions and assets a Razor view serves are reachable. The public API of a .NET library CI packs (`dotnet pack`, `IsPackable`, Nuke, Cake, a `.nuspec`) is held below the review floor.
+- **Served scripts** (#7476, #7268, #7254). A script a page, server template or server loads by URL is never `safe_to_delete`. JSP, FreeMarker, ERB, Twig, Handlebars, `.ejs` and similar templates are read for the names they use, literal static mounts and `wwwroot/`, `WebContent/`, `_static/`, `staticresources/` and packaged JVM resources count as served roots, and files a shadcn-style registry lists by path are used.
+- **Not judged reads as not judged** (#7541). Production code in a language dead code does not judge (COBOL) reads as not judged on every surface: `repowise dead-code`, `report assessment`, `get_dead_code`, the HTTP summary, component rollups, chat and the web UI.
+- An `@/` import with no alias config resolves to the package's `src/`, the Vue CLI default (#7565), a Python `.pyi` stub reads as reachable (#7535), and a tool config whose plugin call takes no argument is read (#7491).
+- A Maven module that skips `maven-deploy-plugin` no longer counts as published, so its unused public code is reported at normal confidence (#7584). Files called only through C# 14 extension blocks are kept (#7678), and members of a TypeScript `declare module "pkg"` augmentation are no longer flagged as unused exports (#7673).
+
+#### Code origin, health and refactoring
+
+- A lower-case `vendor/` folder is vendored at any depth while an app's `Views/Vendor/` stays production, tsd type tests in `test-d/` read as tests (#7606), and `@preserve` banners, license links in kept banners and self-licensed single files read as vendored (#7632).
+- Dotted .NET test and benchmark project folders (`Quartz.Tests.Unit/`) (#7569), and Gradle `smoke-test/` and `integration-test/` projects and kebab-case test source sets (#7589) read as test and tooling code.
+- Generated files that skip parsing get a minimal health row, so they stay out of production hotspot and health counts (#6330).
+- Extract Method plans keep a loop variable inside `using`, `lock`, `synchronized` and labelled loops, keep clear of a `goto` to an outside label, declare a Java helper's generic parameters, and pass a C array with its size (#7629). A C# span that awaits gets an `async Task` helper whose call is awaited, keeping `.ConfigureAwait(false)` when every await has it (#7450).
+- An extracted COBOL paragraph lands after its `EXIT` paragraph (#7573), and a COBOL `GO TO` is flagged only when it leaves a performed paragraph's range (#7531).
+- Refactoring plan self-checks cover `.pyi`, `.mjs`, `.cjs`, `.mts`, `.cts` and every extension the language registry knows (#5793), and run Python tests from the package that owns them (#3568).
+- Coverage counts distinct coverable lines across several reports (#7516), and Fix first says when its verify command runs only some of the tests that reach a file, breaking equal-reach ties the same way every time (#7336).
+- Fix first steps tell same-named methods apart by their line (#7317).
+
+#### Reports
+
+- Repo, assessment and estate reports agree with themselves: test reach names the components under half reached, the hotspot headline matches its rows, derived components read as inferred, and health shows one figure (#7605).
+- Repo report performance items point at the call a loop repeats, in its own file and function (#7627), and `repowise report --prompt` gives each item its text and says how many of how many it lists (#7628).
+- A shared placeholder author email (`none@none`, a build box's `.local` address) keeps its authors apart by name, and `.mailmap` joins spellings, so owners and bus factor count people (#7652).
+- `repowise export --format html` writes real HTML pages and escapes titles and page content (#7644).
+- The repo report's "Do these first" no longer names empty files or 10/10 files (#7671), and `repowise report` and `repowise mark` read the primary repo when run at a workspace root (#7679).
+
+#### Tests, coverage and evidence
+
+- pytest 9's `pytest.toml`, `.pytest.toml` and `[tool.pytest]` are read (#7458), and quoted `testpaths` stay whole (#7487).
+- Java `*IT` classes (#7364) and PHP, Swift, Objective-C, Haskell and VB.NET tests named `FooTest`, `FooTests` or `FooSpec` (#7355) pair with their source, and Storybook stories, `.storybook` and `cypress/support` count as test material (#4617).
+- JUnit reports in UTF-16 are read (#7459), a root suite's `file` attribute is honoured (#7456), the first executed case in a class is marked (#7457), repeated Go test outcomes are kept (#7447), and `combine` keeps nextest provenance per suite (#7488).
+- A merged `pg_stat_statements` statement whose row count is missing from any contribution reads as unknown rows, with calls and timing kept (#7460), collapsed-stack profiles with comment headers are recognised (#7446), and a plain Google Benchmark run stores its time as the median (#7301).
+
+#### Security scan, inventory and doc drift
+
+- **Sharper secret detection** (#7475). A value that is a message key, a setting path, a type, a URI, a page expression or a slot filled in later reads as what it is, and a name-like value or a vendor's public client key rates low. Java, Kotlin and Scala `eval` counts on a script engine, and a constant `child_process` command, a build file's finding and a heuristic secret in a Markdown, reStructuredText or AsciiDoc page rate low.
+- A provider key format (`aws_access_key`, `github_token`, `stripe_key` and the other vendor shapes) in a test, docs page or sample rates `med`, so it stays listed but no longer fails `repowise security check` at the default `--fail-on high`. Production, vendored and generated code keep `high`. Heuristic secrets rate `low` in vendored and generated code, and a keyword secret also in a data folder or a JSON, JSONL, NDJSON, CSV, TSV or `.txt` file (#7854).
+- A Stripe test-mode key, a Supabase anon key and a reCAPTCHA site key rate `low` like the other public client keys, also when a `NEXT_PUBLIC_` or `VITE_` variable holds one (#7855).
+- `template_literal_sql` reads a call or element result before a template literal as its tag (`this.getSql(tx)`, `tags["sql"]`), so those queries no longer report as string-built SQL, while untagged templates and `String.raw` still report (#7852).
+- An OSV record with no severity of its own (every Go vulndb record) takes the highest severity of the records it names as aliases in the same file, and a Go module's fix is written with its `v` (`v0.64.0`, ready for `go get`) (#7853).
+- `packages import` reads a CycloneDX `vulnerabilities` section, and a Syft, SPDX or plain CycloneDX file reads as not checked, so `packages vulns` exits 2 and `packages check` answers `unknown_no_source` (#7442).
+- `packages where` gives a Java, Kotlin or Scala import its own line, and a build placeholder (`@project.version@`, `${x}`) in an imported advisory document counts as no version (#7470).
+- First-party packages match by registry and name (#7525), and `packages where`, advisories and the CycloneDX export answer to the registry package of an npm alias or a Cargo rename (#7358).
+- `doc-drift` treats agent and editor config paths such as `.github/copilot-instructions.md` as uncheckable (#3187).
+- A code fence opened on a list item's line is read as a fence, so doc drift no longer reports the anchors below it as broken and document sections keep those headings (#7772).
+
+### Security
+
+- **A keyless server trusts only the socket peer** (#7767). A keyless `repowise serve` decides who is local from the socket peer, keeps its web UI on 127.0.0.1 when bound beyond loopback, answers only requests that name it by `localhost` or an IP address (server-rendered pages included), and its MCP HTTP transport serves this machine only, as the REST API does. Thanks to @BrookeYangRui and @3099404236 for the reports. See advisories GHSA-TBD.
+- **Repository-scoped tokens stay within their repositories on a shared server** (#7478, #7484). The server checks a token limited with `repos` in `tokens.yaml` against the repository a route, MCP tool or chat turn opens, and pages the web UI renders on the server use the signed-in caller's credential. Servers holding one repository, local use without a key, and callers with the full API key work as before. See advisory GHSA-TBD.
+- **A repository's config points keyless providers elsewhere only once confirmed** (#7420). A non-loopback `<provider>.base_url` from a repo's `.repowise/config.yaml` is used once confirmed on the machine with `repowise config set <provider>.base_url <url>`, for keyless providers and embedders too. On the LLM side, a key loaded from the repo's own `.repowise/.env` counts as the repo's, as on the embedder side.
+- The `litellm` extra requires litellm 1.101.0 or later, outside the range of an advisory for litellm's proxy semantic cache. repowise uses litellm only as a client and was not exposed (#7879).
+
+### Performance
+
+- The architecture map runs its hierarchical layout in a worker and loads the layout engine on demand, and the map holds still while it loads (#7371).
+- The public API of JavaScript and TypeScript files that re-export each other in a cycle is read once per file, and names in such a cycle are found (#7477).
+- Betweenness allocates state only for the nodes it reaches (#7387).
+- The workspace overview stores each member's Do next view on first read, so a later open reads it in about 15 ms instead of up to 1.3 s (#7784).
+
+### Documentation
+
+- `docs/start/OFFLINE.md` (zero egress recipe, bundle), `docs/start/CI.md` (Azure, Bitbucket, Jenkins, air-gapped CI) and PLUGINS.md (Build on Repowise) cover this release's install and CI paths (#7396, #7398, #7401, #7395).
+- Call-graph accuracy is published for 0.65: a median precision of 0.963 at 0.844 recall over 39 repositories, with a held-out Rust row (#7827).
+- `TELEMETRY.md` lists every `grade_reason` code with its meaning (#7692), and `UPGRADING.md` has the 0.65.0 entry (#7706).
+- The quickstart explains telemetry (#7383), COMMERCIAL.md states COBOL copybook support (#7418), and the dead-code page words new-file confidence (#7517).
+
+### Dependencies
+
+- `repowise-grammars` 0.1.0 on Linux, macOS and Windows, and `tree-sitter-language-pack` up to 1.29.0 (#7408).
+- `tree-sitter-c-sharp` stays below 0.24, so a plain `pip install repowise` parses C# the way the tested grammar does (#7664, #7546).
+- vite 7.3.8 and semver 7.8.6 and 6.3.2 in dev and build-time packages (#7704).
+
+### Plugins
+
+- Claude Code plugin: skills read the `path:start-end` a reply names, `/repowise:decision` runs the discovery pass, and `/repowise:init` and `/repowise:reindex` list the `litellm` embedder (#7711, #7719, #7397).
+- Codex plugin 0.13.0 carries `REPOWISE_EMBEDDING_MAX_CHARS` in its MCP entry (#7434, #7706). Cursor plugin 1.0.1 skills point at a range to read (#7711).
+
+### Known issues
+
+- Several repositories in one database (`REPOWISE_DB_URL`, the Docker default) can overwrite each other's wiki pages when file paths match. Until this is fixed, give each repository its own database (#2532).
+
+### Upgrading
+
+- Run `repowise update` once. No re-indexing is needed, and the refresh calls no model. **The first update after upgrading re-parses every file and walks git history once**, so it takes longer than a usual update. It re-scores health (analyzer 49, Fix first 6, actions 6), rescans security (scanner 11), re-walks git history (7), re-parses each file (parser schema 17), rebuilds external call sites (3) and advisory tiers (2), and re-extracts routes and contracts (20). `STORE_FORMAT_VERSION` stays at 3. Database migrations 0164 to 0167 apply on their own.
+- Health scores move where copied, generated, build or test-helper code stops counting as production, and hotspot health averages production hotspots only.
+- `repowise health` lists git-history markers as context. In `--format json`, `findings` holds code-shape findings and `history_context` the history markers.
+- With a configured model, `update` summarises the newest 50 changes once, in the background. Set `changes.summaries: false` to send nothing.
+- `health_regression` events fire at Needs work or worse by default. Set `events.health_regression_band: fair` for a finer band.
+- A repository-limited token reads only its repositories. Routes and tools that read the whole server or workspace need a token that covers every member, and provider API keys need a token without a limit.
+- A non-loopback `<provider>.base_url` in a repo's `.repowise/config.yaml` needs `repowise config set <provider>.base_url <url>` once on each machine, keyless providers included.
+- A keyless `repowise serve --host 0.0.0.0` keeps the web UI on 127.0.0.1. Open a keyless server at `localhost` or `127.0.0.1`, and set `REPOWISE_API_KEY` for remote use.
+
 ## [0.64.1] - 2026-12-11
 
 repowise 0.64.1 makes the security scanner quieter and gives you two ways to answer a finding: turn a kind off for the repository, or dismiss one finding with a reason that is committed with the code. Stored scans rescan on the next `repowise update`.

@@ -122,6 +122,7 @@ def _run(repo: Path, *, yes: bool, consent: bool | None = None) -> SimpleNamespa
         repo_path=repo,
         opts=SimpleNamespace(yes=yes, editor_setup=True),
         global_mcp_consent=consent,
+        files_written=[],
     )
 
 
@@ -149,6 +150,16 @@ def test_fresh_machine_writes_launch_dir_code_entry_and_desktop_path(
     assert _stored(desktop)["args"][1] == _arg(repo)
     assert "Claude Code repowise MCP entry will be added, serving the repo it is started in" in out
     assert f"Claude Desktop MCP registered for {repo}" in out
+
+
+def test_the_home_files_registering_wrote_are_recorded(home: Path, repo: Path, monkeypatch) -> None:
+    from repowise.cli.commands.init_cmd import _finish
+
+    _no_desktop(monkeypatch)
+    run = _run(repo, yes=True)
+    monkeypatch.setattr(_finish, "console", _console()[0])
+    _finish.register_clients(run)
+    assert run.files_written == [_code(home), _settings(home)]
 
 
 def test_entry_for_another_live_repo_is_never_moved(
@@ -856,7 +867,7 @@ def test_claude_config_dir_moves_every_claude_code_file(
     assert claude_code.plugin_manifest_path() == custom / "plugins" / "installed_plugins.json"
     assert not (home / ".claude").exists()
     # Only what repowise wrote is there yet; a folder Claude Code made counts.
-    monkeypatch.setattr("repowise.core.agents.identity.shutil.which", lambda _cmd: None)
+    monkeypatch.setattr("shutil.which", lambda _cmd: None)
     assert not claude_code.ClaudeCodeTarget().is_present()
     (custom / "projects").mkdir()
     assert claude_code.ClaudeCodeTarget().is_present()

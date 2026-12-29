@@ -257,7 +257,8 @@
       {
         "name": "Exception",
         "line": 11,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       }
     ],
     "local_refs": [],
@@ -571,7 +572,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 7
       },
@@ -601,7 +601,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 8
       },
@@ -631,7 +630,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 9
       },
@@ -661,7 +659,6 @@
         "type_only": false,
         "deferred": false,
         "guarded": false,
-        "module_form": false,
         "scopes": null,
         "line": 10
       }
@@ -685,9 +682,7 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": [
-          "id"
-        ],
+        "argument_names": null,
         "is_construction": false
       },
       {
@@ -705,9 +700,7 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": [
-          "id"
-        ],
+        "argument_names": null,
         "is_construction": false
       },
       {
@@ -743,9 +736,7 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": [
-          "p"
-        ],
+        "argument_names": null,
         "is_construction": false
       },
       {
@@ -763,9 +754,7 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": [
-          "id"
-        ],
+        "argument_names": null,
         "is_construction": false
       },
       {
@@ -800,9 +789,7 @@
         "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "String"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -820,9 +807,7 @@
         "bare_name_fallback": true,
         "spawned": false,
         "program_call": false,
-        "argument_types": [
-          "String"
-        ],
+        "argument_types": null,
         "argument_names": null,
         "is_construction": false
       },
@@ -841,9 +826,7 @@
         "spawned": false,
         "program_call": false,
         "argument_types": null,
-        "argument_names": [
-          "id"
-        ],
+        "argument_names": null,
         "is_construction": false
       },
       {
@@ -867,6 +850,24 @@
         "argument_types": null,
         "argument_names": null,
         "is_construction": false
+      },
+      {
+        "target_name": "FileInputStream",
+        "receiver_name": null,
+        "caller_symbol_id": "lang_samples/java/PerfIoInLoop.java::PerfIoInLoop::newStreamInLoop",
+        "line": 36,
+        "argument_count": 1,
+        "receiver_call": null,
+        "start_byte": 1335,
+        "scope_name": null,
+        "edge_type": "calls",
+        "supplied_props": null,
+        "bare_name_fallback": false,
+        "spawned": false,
+        "program_call": false,
+        "argument_types": null,
+        "argument_names": null,
+        "is_construction": true
       }
     ],
     "heritage": [],
@@ -899,147 +900,176 @@
       {
         "name": "List",
         "line": 16,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 16,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 17,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "List",
         "line": 22,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 22,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "java.sql.Statement",
         "line": 22,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 23,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "List",
         "line": 28,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 28,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 29,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "List",
         "line": 34,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 34,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 35,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "java.io.FileInputStream",
         "line": 36,
-        "kind": "new"
+        "kind": "new",
+        "header_of": null
       },
       {
         "name": "List",
         "line": 40,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 40,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 41,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 46,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "List",
         "line": 46,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 47,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 48,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "List",
         "line": 56,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 56,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 58,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "java.sql.Statement",
         "line": 63,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "List",
         "line": 67,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 67,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "Pattern",
         "line": 68,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       },
       {
         "name": "String",
         "line": 69,
-        "kind": "type"
+        "kind": "type",
+        "header_of": null
       }
     ],
     "local_refs": [],

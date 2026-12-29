@@ -10,7 +10,6 @@ import networkx as nx
 from repowise.core.generation.context_assembler import (
     ContextAssembler,
     FilePageContext,
-    SccPageContext,
 )
 from repowise.core.generation.models import GenerationConfig
 from repowise.core.ingestion.models import (
@@ -403,30 +402,6 @@ def test_assemble_module_page_ranks_its_entry_points(
     ctx = assembler.assemble_module_page("python_pkg", "python", contexts, sample_graph)
 
     assert ctx.entry_points == ["src/main.py", "src/features/api/index.ts"]
-
-
-# ---------------------------------------------------------------------------
-# assemble_scc_page
-# ---------------------------------------------------------------------------
-
-
-def test_assemble_scc_page_cycle_description_contains_files(
-    sample_config, sample_parsed_file, sample_graph, graph_metrics, sample_source_bytes
-):
-    assembler = ContextAssembler(sample_config)
-    fc = assembler.assemble_file_page(
-        sample_parsed_file,
-        sample_graph,
-        graph_metrics["pagerank"],
-        graph_metrics["betweenness"],
-        graph_metrics["community"],
-        sample_source_bytes,
-    )
-    scc_files = [sample_parsed_file.file_info.path, "python_pkg/models.py"]
-    ctx = assembler.assemble_scc_page("scc-0", scc_files, [fc])
-    assert isinstance(ctx, SccPageContext)
-    for f in scc_files:
-        assert f in ctx.cycle_description
 
 
 # ---------------------------------------------------------------------------

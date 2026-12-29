@@ -64,6 +64,7 @@ export interface SigmaCanvasProps {
   reducedMotion?: boolean | undefined;
   /** Community names, drawn over each cluster in the Files overview. */
   communityLabels?: Map<number, string> | undefined;
+  communitySizes?: Map<number, number> | undefined;
   /** Communities the key has switched on (null/undefined = all). */
   activeCommunities?: Set<number> | null | undefined;
 }
@@ -104,6 +105,7 @@ export const SigmaCanvas = forwardRef<SigmaCanvasHandle, SigmaCanvasProps>(
       visibleEdgeTypes: props.visibleEdgeTypes,
       reducedMotion: props.reducedMotion,
       communityLabels: props.communityLabels,
+      communitySizes: props.communitySizes,
       activeCommunities: props.activeCommunities,
     });
 

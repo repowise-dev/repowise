@@ -37,6 +37,8 @@ export interface DeadCodePatchRequest {
 
 export interface DeadCodeSummaryResponse {
   total_findings: number;
+  /** Stored findings the default list leaves out. Absent from older hosts. */
+  need_a_look?: number;
   confidence_summary: Record<string, number>;
   deletable_lines: number;
   /** Deletion-ready findings, the ones `deletable_lines` sums. */
@@ -49,4 +51,6 @@ export interface DeadCodeSummaryResponse {
   judged_languages?: string[];
   /** Production files in languages no dead-code pass judges, by language. */
   not_judged?: Record<string, number>;
+  /** Which kinds were judged and what no pass judges, in words. */
+  coverage?: string | null;
 }

@@ -712,7 +712,11 @@ async def load_symbols(
 
 
 async def load_origins(
-    session: Any, repository_id: str, paths: Iterable[str]
+    session: Any,
+    repository_id: str,
+    paths: Iterable[str],
+    *,
+    test_flags: Mapping[str, bool] | None = None,
 ) -> dict[str, str]:
     """``code_origin`` of *paths*: the stored one, else :func:`path_origin`."""
     from sqlalchemy import select
@@ -730,7 +734,7 @@ async def load_origins(
             )
         )
         stored.update({row.file_path: row.code_origin for row in result if row.code_origin})
-    return origins_of(wanted, stored)
+    return origins_of(wanted, stored, test_flags=test_flags)
 
 
 async def stamp_bodies(

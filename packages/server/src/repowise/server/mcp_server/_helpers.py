@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from repowise.core.analysis.decisions.lifecycle import HISTORY_CURRENCIES, is_governing
 from repowise.core.analysis.decisions.scope import binds_to_paths
 from repowise.core.ingestion.symbol_identity import file_of_symbol
-from repowise.core.persistence.crud.repository import get_repository_by_path
+from repowise.core.persistence.crud.repository import get_repository_by_path, own_store_repository
 from repowise.core.persistence.models import (
     Repository,
 )
@@ -29,7 +29,8 @@ from repowise.core.persistence.sql import (  # noqa: F401
     escape_like,
     is_missing_table,
 )
-from repowise.server.mcp_server import _checkout, _state
+from repowise.core.private_paths import is_private_path
+from repowise.server.mcp_server import _caller_repo, _checkout, _state
 from repowise.server.mcp_server._query_shape import _is_path  # noqa: F401
 from repowise.server.mcp_server._why_relevance import floor_ranked, question_terms
 
@@ -188,6 +189,10 @@ async def _default_repo(session: AsyncSession) -> Repository:
     scoped = await _scoped_repo(session)
     if scoped is not None:
         return scoped
+    if not _reads_served_store(session):
+        own = await own_store_repository(session)
+        if own is not None:
+            return own
     served = _state.served_path()
     if served:
         for key in dict.fromkeys((served, str(Path(served).resolve()))):
@@ -326,6 +331,9 @@ async def _open_repo_context(repo: str | None) -> Any:
 
 async def _workspace_repo_context(registry: Any, repo: str | None) -> Any:
     """The context of the workspace member *repo* names, the default without one."""
+    if repo is None:
+        _checkout.note_default()
+        repo = _caller_repo.repo_less_repo()
     resolved = registry.resolve_repo_param(repo)
     if isinstance(resolved, list):
         raise ValueError(
@@ -896,7 +904,8 @@ def read_repo_file_text(
 ) -> str | None:
     """Read a repo-relative file's live text, or None when it cannot be served.
 
-    Refuses any path that resolves outside *repo_root*: several tools serve
+    Refuses a private file (:mod:`repowise.core.private_paths`) and any path
+    that resolves outside *repo_root*: several tools serve
     live bytes for a path that came out of the index, and an index row is not
     a trust boundary. Decoding is lossy on purpose (``errors="replace"``): a
     card describing a latin-1 file should degrade to mojibake in one field,
@@ -910,6 +919,19 @@ def read_repo_file_text(
     """
     source = source_for(repo_root)
     return source.read(file_path, allow_extracted=allow_extracted) if source is not None else None
+
+
+def private_file_error(target: str) -> str | None:
+    """The refusal for a target (``path``, ``path:line`` or ``path::Name``) whose
+    path is private, else ``None``. It reads the same when no such file exists."""
+    path, qualified, _ = target.partition("::")
+    # A bare word is a symbol name first: a variable can be called ``id_rsa``.
+    if (not qualified and path.isidentifier()) or not is_private_path(path):
+        return None
+    return (
+        f"'{path}' is a private path (credentials, or git and repowise data), "
+        "which repowise tools do not read."
+    )
 
 
 #: The start of every field's reason on a request served with no source.

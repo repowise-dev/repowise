@@ -365,12 +365,12 @@ async def load_file_facts(
     session: Any, repository_id: str, repo_root: Path | str, files: Iterable[str]
 ) -> FileFacts:
     """Components, declared owners and reachability for *files*."""
-    from repowise.core.components.store import load_repo_components, workspace_services
+    from repowise.core.components.store import load_repo_components
     from repowise.core.ownership.directory import team_directories
 
     root = Path(repo_root)
     wanted = set(files)
-    found = await load_repo_components(session, repository_id, root, services=workspace_services(root))
+    found = await load_repo_components(session, repository_id, root)
     facts = FileFacts(repo_root=root, declared=team_directories.get().load(root))
     for comp in found.resolved.components:
         facts.component_owner[comp.name] = comp.owner
@@ -434,9 +434,11 @@ async def _reached_from(session: Any, repository_id: str, roots: list[str]) -> s
 
 
 async def _unreachable_findings(session: Any, repository_id: str, files: set[str]) -> set[str]:
-    """*files* with an unreachable_file finding the dead-code surface serves:
-    open, of a shown kind, in no gated language."""
+    """*files* with an unreachable_file finding on the default dead-code list:
+    open, of a shown kind, in no gated language, and with no doubt that keeps it
+    off the list."""
     from repowise.core.analysis.dead_code.models import DeadCodeKind
+    from repowise.core.analysis.dead_code.serving import split_listed
     from repowise.core.persistence.crud import get_dead_code_findings
 
     unreachable: set[str] = set()
@@ -448,7 +450,7 @@ async def _unreachable_findings(session: Any, repository_id: str, files: set[str
             kind=DeadCodeKind.UNREACHABLE_FILE.value,
             file_paths=ordered[i : i + _CHUNK],
         )
-        unreachable.update(f.file_path for f in found)
+        unreachable.update(f.file_path for f in split_listed(found)[0])
     return unreachable
 
 

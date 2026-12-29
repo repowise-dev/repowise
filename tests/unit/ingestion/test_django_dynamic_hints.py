@@ -191,3 +191,190 @@ def test_only_what_django_loads_counts_as_used(tmp_path: Path) -> None:
         ("proj/shop/admin.py", "OrderAdmin"),
         ("proj/shop/apps.py", "ShopConfig"),
     }
+
+
+# Django loads these three settings by dotted member path: a middleware class,
+# an auth backend class, a context processor function. Only the module exists
+# as a file, so the whole string used to resolve to nothing and the file got
+# no edge (issue #8303).
+_LOADED_BY_DOTTED_PATH = {
+    "app/__init__.py": "",
+    "app/middleware.py": "class TimingMiddleware:\n    pass\n",
+    "app/backends.py": "class EmailBackend:\n    pass\n",
+    "app/context_processors.py": "def site(request):\n    return {}\n",
+}
+
+_SETTINGS = """INSTALLED_APPS = ["app"]
+MIDDLEWARE = ["app.middleware.TimingMiddleware"]
+AUTHENTICATION_BACKENDS = ["app.backends.EmailBackend"]
+TEMPLATES = [{
+    "BACKEND": "django.template.backends.django.DjangoTemplates",
+    "OPTIONS": {"context_processors": ["app.context_processors.site"]},
+}]
+"""
+
+
+def _dotted_project(root: Path, settings: str) -> None:
+    for rel, text in _LOADED_BY_DOTTED_PATH.items():
+        _write(root, rel, text)
+    _write(root, "settings.py", settings)
+
+
+def test_middleware_class_path_names_its_module(tmp_path: Path) -> None:
+    _dotted_project(tmp_path, _SETTINGS)
+    assert _edges(tmp_path, "settings.py")["app/middleware.py"] == (
+        "dynamic_uses",
+        ("TimingMiddleware",),
+    )
+
+
+def test_authentication_backend_class_path_names_its_module(tmp_path: Path) -> None:
+    _dotted_project(tmp_path, _SETTINGS)
+    assert _edges(tmp_path, "settings.py")["app/backends.py"] == (
+        "dynamic_uses",
+        ("EmailBackend",),
+    )
+
+
+def test_context_processor_path_names_its_module(tmp_path: Path) -> None:
+    _dotted_project(tmp_path, _SETTINGS)
+    assert _edges(tmp_path, "settings.py")["app/context_processors.py"] == (
+        "dynamic_uses",
+        ("site",),
+    )
+
+
+def test_third_party_middleware_and_context_processor_get_no_edge(tmp_path: Path) -> None:
+    _dotted_project(
+        tmp_path,
+        'MIDDLEWARE = ["django.middleware.security.SecurityMiddleware"]\n'
+        'AUTHENTICATION_BACKENDS = ["django.contrib.auth.backends.ModelBackend"]\n'
+        "TEMPLATES = [{\n"
+        '    "OPTIONS": {"context_processors": ["django.template.context_processors.csrf"]},\n'
+        "}]\n",
+    )
+    assert _edges(tmp_path, "settings.py") == {}
+
+
+def test_a_middleware_module_without_a_member_is_imported_not_used(tmp_path: Path) -> None:
+    _write(tmp_path, "app/__init__.py")
+    _write(tmp_path, "app/middleware.py", "class TimingMiddleware:\n    pass\n")
+    _write(tmp_path, "settings.py", 'MIDDLEWARE = ["app.middleware"]\n')
+    assert _edges(tmp_path, "settings.py")["app/middleware.py"] == ("dynamic_imports", ())
+
+
+def test_a_new_context_processor_changes_what_the_settings_file_names() -> None:
+    from repowise.core.ingestion.dynamic_hints.django import edge_strings
+
+    before = edge_strings("settings.py", _SETTINGS.encode())
+    after = edge_strings(
+        "settings.py",
+        _SETTINGS.replace(
+            '"app.context_processors.site"', '"app.context_processors.site", "app.ctx.more"'
+        ).encode(),
+    )
+    assert before != after
+    assert ("TEMPLATES", ["app.context_processors.site", "app.ctx.more"]) in after
+
+
+def test_a_path_that_falls_back_to_a_parent_package_stays_unresolved(tmp_path: Path) -> None:
+    # ``shop`` exists, the rest of the path does not: linking shop/__init__.py
+    # with a member it never held would claim a package Django never loads.
+    _write(tmp_path, "shop/__init__.py")
+    _write(tmp_path, "settings.py", 'AUTHENTICATION_BACKENDS = ["shop.auth.backends.EmailBackend"]\n')
+    assert _edges(tmp_path, "settings.py") == {}
+
+
+_SHOP_SETTINGS = """ROOT_URLCONF = "proj.urls"
+INSTALLED_APPS = ["django.contrib.admin", "proj.shop.apps.ShopConfig"]
+MIDDLEWARE = ["proj.middleware.TimingMiddleware"]
+"""
+
+
+def _full_project(root: Path, base: str = "", *, manage: bool = True) -> None:
+    """A project whose settings, middleware and URLconf all name its own modules."""
+    _project(root / base, _SHOP_SETTINGS)
+    _write(root / base, "proj/middleware.py", "class TimingMiddleware:\n    pass\n")
+    _write(root / base, "proj/urls.py", 'urlpatterns = [path("", include("proj.shop.urls"))]\n')
+    _write(root / base, "proj/shop/urls.py", "urlpatterns = []\n")
+    if manage:
+        _write(root / base, "manage.py")
+
+
+def _all_edges(root: Path, base: str = "") -> set[tuple[str, str, str, tuple[str, ...]]]:
+    """Every edge written by a file under *base*, its paths relative to *base*."""
+    prefix = f"{base}/" if base else ""
+    found = [e for e in DjangoDynamicHints().extract(root) if e.source.startswith(prefix)]
+    assert all(e.target.startswith(prefix) for e in found)
+    return {
+        (e.source[len(prefix) :], e.target[len(prefix) :], e.edge_type, e.imported_names)
+        for e in found
+    }
+
+
+_PROJECT_EDGES = {
+    *(("proj/settings.py", target, *kind) for target, kind in _SHOP_EDGES.items()),
+    ("proj/settings.py", "proj/urls.py", "dynamic_imports", ()),
+    ("proj/settings.py", "proj/middleware.py", "dynamic_uses", ("TimingMiddleware",)),
+    ("proj/urls.py", "proj/shop/urls.py", "url_route", ()),
+}
+
+
+def test_a_project_at_the_root_links_its_own_files(tmp_path: Path) -> None:
+    _full_project(tmp_path)
+    assert _all_edges(tmp_path) == _PROJECT_EDGES
+
+
+def test_a_project_in_a_subfolder_links_as_one_at_the_root(tmp_path: Path) -> None:
+    _full_project(tmp_path, "api/src")
+    # A package marker beside manage.py does not move the import root up.
+    _write(tmp_path, "api/src/__init__.py")
+    assert _all_edges(tmp_path, "api/src") == _PROJECT_EDGES
+
+
+def test_a_subfolder_project_without_manage_py_links_from_its_package_root(tmp_path: Path) -> None:
+    _full_project(tmp_path, "backend", manage=False)
+    assert _all_edges(tmp_path, "backend") == _PROJECT_EDGES
+
+
+def test_two_projects_with_the_same_names_link_to_their_own_files(tmp_path: Path) -> None:
+    for base in ("", "api", "web"):
+        _full_project(tmp_path, base)
+    for base in ("api", "web"):
+        assert _all_edges(tmp_path, base) == _PROJECT_EDGES
+    at_root = [e for e in DjangoDynamicHints().extract(tmp_path) if e.source.startswith("proj/")]
+    assert {e.target.split("/")[0] for e in at_root} == {"proj"}
+
+
+def test_an_app_only_another_project_has_gets_no_edge(tmp_path: Path) -> None:
+    # The installed ``billing`` is a library to ``api``, whatever the root project calls its app.
+    _write(tmp_path, "manage.py")
+    _write(tmp_path, "billing/__init__.py")
+    _write(tmp_path, "web/manage.py")
+    _write(tmp_path, "web/crm/__init__.py")
+    _write(tmp_path, "api/manage.py")
+    _write(tmp_path, "api/conf/settings.py", 'INSTALLED_APPS = ["billing", "crm", "web.crm"]\n')
+    assert _edges(tmp_path, "api/conf/settings.py") == {}
+
+
+def test_a_subfolder_project_may_name_apps_from_the_repository_root(tmp_path: Path) -> None:
+    _write(tmp_path, "shared/__init__.py")
+    _write(tmp_path, "api/manage.py")
+    _write(tmp_path, "api/shop/__init__.py")
+    _write(tmp_path, "api/conf/settings.py", 'INSTALLED_APPS = ["shared", "api.shop"]\n')
+    assert set(_edges(tmp_path, "api/conf/settings.py")) == {
+        "shared/__init__.py",
+        "api/shop/__init__.py",
+    }
+
+
+def test_what_a_subfolder_project_loads_is_not_dead(tmp_path: Path) -> None:
+    _full_project(tmp_path, "api/src")
+    found = _dead_code(tmp_path)
+    named = {(path, name) for _, path, name in found}
+    assert ("api/src/proj/shop/apps.py", "ShopConfig") not in named
+    assert ("api/src/proj/shop/admin.py", "ItemAdmin") not in named
+    assert ("api/src/proj/shop/apps.py", "unused_in_apps") in named
+    unreachable = {path for kind, path, _ in found if kind is DeadCodeKind.UNREACHABLE_FILE}
+    assert not unreachable & {f"api/src/{path}" for path in _SHOP_EDGES}
+    assert "api/src/proj/shop/signals.py" in unreachable

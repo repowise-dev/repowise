@@ -41,6 +41,7 @@ from repowise.core.evidence.profile_command import (
     stored_command,
 )
 from repowise.core.perf_measure import DEFAULT_RUNS, MIN_RUNS
+from repowise.core.programs import user_environ
 
 #: Exit when nothing could run: a usage error, a missing profiler, a failed run.
 _EXIT_NOTHING_RAN = 2
@@ -255,7 +256,7 @@ def _plan(
     workload: str | None,
     workload_class: str | None,
 ) -> ProfilePlan | ProfileRefusal:
-    from repowise.core.generation.flow_entries import console_scripts
+    from repowise.core.entries.programs import console_scripts
 
     return plan_profile(
         tokens,
@@ -278,6 +279,7 @@ def _imports(launcher: tuple[str, ...] | list[str], module: str) -> bool:
     try:
         done = subprocess.run(
             [shutil.which(head) or head, *rest, "-c", f"import {module}"],
+            env=user_environ(),
             capture_output=True,
             timeout=120,
             check=False,

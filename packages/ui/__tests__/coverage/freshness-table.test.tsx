@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { FreshnessTable } from "../../src/coverage/freshness-table.js";
 import type { DocPage } from "@repowise-dev/types/docs";
 
@@ -43,7 +43,7 @@ describe("FreshnessTable", () => {
     expect(screen.getByText("b.ts")).toBeInTheDocument();
   });
 
-  it("filters rows when a status tab is clicked", () => {
+  it("filters rows when a status is chosen", () => {
     render(
       <FreshnessTable
         pages={[
@@ -52,14 +52,29 @@ describe("FreshnessTable", () => {
         ]}
       />,
     );
-    fireEvent.click(screen.getByRole("tab", { name: /Stale/ }));
+    fireEvent.click(screen.getByRole("radio", { name: /Stale/ }));
     expect(screen.queryByText("fresh.ts")).not.toBeInTheDocument();
     expect(screen.getByText("stale.ts")).toBeInTheDocument();
   });
 
-  it("offers only freshness tabs, no provenance filter", () => {
+  it("leads with the pages that are behind and marks only those", () => {
+    render(
+      <FreshnessTable
+        pages={[
+          makePage({ id: "1", target_path: "fresh.ts", freshness_status: "fresh" }),
+          makePage({ id: "2", target_path: "stale.ts", freshness_status: "stale" }),
+        ]}
+      />,
+    );
+    const [, first, second] = screen.getAllByRole("row");
+    expect(first).toHaveTextContent("stale.ts");
+    expect(within(second!).getByText("Fresh")).toHaveClass("sr-only");
+    expect(within(first!).getByText("Stale")).not.toHaveClass("sr-only");
+  });
+
+  it("offers only freshness filters, no provenance filter", () => {
     render(<FreshnessTable pages={[makePage()]} />);
-    expect(screen.queryByRole("tab", { name: /Auto/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio", { name: /Auto/ })).not.toBeInTheDocument();
   });
 
   it("invokes onRegenerate with the page id when the button is clicked", async () => {
@@ -70,14 +85,14 @@ describe("FreshnessTable", () => {
         onRegenerate={onRegenerate}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Regenerate" }));
+    fireEvent.click(screen.getByRole("button", { name: "Regenerate x.ts" }));
     await waitFor(() => expect(onRegenerate).toHaveBeenCalledWith("p1"));
   });
 
   it("hides the regenerate button when no callback is supplied", () => {
     render(<FreshnessTable pages={[makePage()]} />);
     expect(
-      screen.queryByRole("button", { name: "Regenerate" }),
+      screen.queryByRole("button", { name: /Regenerate/ }),
     ).not.toBeInTheDocument();
   });
 

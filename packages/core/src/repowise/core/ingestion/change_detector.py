@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Literal
 
 import structlog
 
+from ..author_identity import clean_git_text
 from .models import FileInfo, ParsedFile, Symbol
 from .traverser import _detect_language, is_candidate_source_path, is_repowise_output
 
@@ -165,10 +166,7 @@ class ChangeDetector:
         try:
             base_commit = repo.commit(base_ref)
             until_commit = repo.commit(until_ref)
-            if self._prefix:
-                diff_items = base_commit.diff(until_commit, paths=self._prefix)
-            else:
-                diff_items = base_commit.diff(until_commit)
+            diff_items = _diff_items(repo, self._prefix, base_commit.hexsha, until_commit.hexsha)
         except Exception as exc:
             log.warning("git diff failed", base=base_ref, until=until_ref, error=str(exc))
             raise
@@ -180,7 +178,7 @@ class ChangeDetector:
 
         Everything ``git status`` would show: staged and unstaged edits to
         tracked files (diffed against ``HEAD``) plus untracked files, which git
-        reports as additions. Gitignored paths never appear — ``untracked_files``
+        reports as additions. Gitignored paths never appear — ``git ls-files``
         applies the standard exclusions — and paths the index would skip anyway
         (``.repowise/``, ``node_modules/``, lockfiles, non-source extensions)
         are dropped here rather than travelling through the pipeline as no-op
@@ -206,12 +204,7 @@ class ChangeDetector:
             head_commit = repo.head.commit
             # ``None`` as the diff target means "the working tree", so this
             # covers staged and unstaged changes in one pass.
-            items = (
-                head_commit.diff(None, paths=self._prefix)
-                if self._prefix
-                else head_commit.diff(None)
-            )
-            for item in items:
+            for item in _diff_items(repo, self._prefix, head_commit.hexsha):
                 if not self._item_in_scope(item):
                     continue
                 # Git returns root-relative paths for a nested index. Prefer
@@ -309,6 +302,33 @@ class ChangeDetector:
                     )
                 )
         return stale
+
+    def unsettled_working_tree_paths(
+        self, previous_paths: Iterable[str], file_diffs: list[FileDiff]
+    ) -> list[str]:
+        """*previous_paths* less the ones a commit-anchored run has settled.
+
+        A path is settled when this run re-reads it (it is in *file_diffs*) and
+        it matches ``HEAD``: the index then holds the committed content. A path
+        the run does not re-read stays, since the index may still hold an edit
+        that was reverted without a commit. So does everything when git cannot
+        say what is uncommitted.
+        """
+        previous = sorted({str(path).replace("\\", "/") for path in previous_paths})
+        reread = {path for diff in file_diffs for path in (diff.path, diff.old_path) if path}
+        if reread.isdisjoint(previous):
+            return previous
+        repo = self._get_repo()
+        if repo is None:
+            return previous
+        try:
+            status = repo.git.status("--porcelain", "-z", "--no-renames", "--untracked-files=all")
+        except Exception as exc:
+            log.warning("working tree status failed", error=str(exc))
+            return previous
+        # Each entry is two status letters, a space and a path from the git root.
+        uncommitted = {self._within(entry[3:]) for entry in status.split("\0") if entry}
+        return [path for path in previous if path not in reread or path in uncommitted]
 
     def with_claim_changes(
         self, file_diffs: list[FileDiff], changes: ClaimChanges | None
@@ -417,14 +437,16 @@ class ChangeDetector:
     def _untracked_files(self, repo: object) -> list[str]:
         """Untracked, non-ignored files inside repo_path, relative to it.
 
-        Scoped to the module when it is nested: ``repo.untracked_files`` walks
-        the whole working tree, which for a module of a large repository is
-        most of the cost of detecting one changed file.
+        Scoped to the module when it is nested: walking the whole working tree
+        of a large repository is most of the cost of detecting one changed file.
+        Not ``repo.untracked_files``, which cannot read a name git prints quoted
+        for its space once non-ASCII bytes in it are left as they are.
         """
-        if not self._prefix:
-            return list(repo.untracked_files)
-        listing = repo.git.ls_files("--others", "--exclude-standard", "-z", "--", self._prefix)
-        return [p for p in (self._within(raw) for raw in listing.split("\0") if raw) if p]
+        scope = ("--", self._prefix) if self._prefix else ()
+        listing = repo.git.ls_files("--others", "--exclude-standard", "-z", *scope)
+        # A name that is not valid UTF-8 is in no index.
+        names = (raw for raw in listing.split("\0") if raw and clean_git_text(raw) == raw)
+        return [p for p in map(self._within, names) if p]
 
     def _file_diff_from_item(self, item: object) -> FileDiff:
         """Build a :class:`FileDiff` from one GitPython ``Diff``.
@@ -877,6 +899,43 @@ def _classify_change(
     return "deleted", a_path, None
 
 
+def _diff_items(repo: object, prefix: str, *revisions: str) -> list[object]:
+    """GitPython's ``Diff`` items between two commits, or from one to the working tree.
+
+    ``Commit.diff`` decodes git's output on a reader thread. One name that is
+    not valid UTF-8 fails there, and the caller gets no items and no error, so
+    every other change is lost. Here such a name is left out by itself, as it
+    is from the index. Raises when git fails.
+    """
+    from git.diff import Diff, DiffIndex
+
+    run = repo.git.diff if len(revisions) == 1 else repo.git.diff_tree
+    tree = () if len(revisions) == 1 else ("-r",)
+    scope = ("--", prefix) if prefix else ()
+
+    def read(renames: str) -> bytes:
+        options = ("--abbrev=40", "--full-index", renames, "--raw", "-z", "--no-color")
+        return run(*revisions, *tree, *options, *scope, stdout_as_string=False)
+
+    raw = read("-M")
+    if not _is_utf8(raw):
+        # Without renames a record names one file, so it can be dropped alone.
+        fields = read("--no-renames").split(b"\0")
+        records = zip(fields[::2], fields[1::2], strict=False)
+        raw = b"".join(b"%s\0%s\0" % r for r in records if _is_utf8(r[1]))
+    items = DiffIndex()
+    Diff._handle_diff_line(raw, repo, items)
+    return items
+
+
+def _is_utf8(data: bytes) -> bool:
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
 def _prefix_in_repo(repo: object, repo_path: Path) -> str:
     """Where *repo_path* sits inside *repo*'s working tree, POSIX, "" at the root."""
     try:
@@ -912,13 +971,8 @@ def has_working_tree_changes(repo_path: Path) -> bool:
         detector = ChangeDetector(repo_path)
         detector._repo = repo
         detector._prefix = _prefix_in_repo(repo, repo_path)
-        items = (
-            repo.head.commit.diff(None, paths=detector._prefix)
-            if detector._prefix
-            else repo.head.commit.diff(None)
-        )
         output_dirs: dict[Path, bool] = {}
-        for item in items:
+        for item in _diff_items(repo, detector._prefix, repo.head.commit.hexsha):
             if not detector._item_in_scope(item):
                 continue
             path = detector._within(item.b_path) or detector._within(item.a_path)

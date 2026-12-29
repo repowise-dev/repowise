@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from repowise.core.analysis.dead_code import c_name_uses, module_strings, name_occurrences
+from repowise.core.analysis.dead_code import (
+    c_name_uses,
+    jsx_prop_guards,
+    module_strings,
+)
+from repowise.core.analysis.dead_code.mentions import Mentions
 from repowise.core.analysis.dead_code.token_cache import _CACHE_FILENAME, token_cache
 
 SOURCE = {
@@ -17,12 +22,12 @@ NAMES = {b"run_task", b"other", b"absent_name"}
 
 
 def _scan(source: dict[str, bytes]) -> tuple:
-    code = c_name_uses._CodeOnly(source)
+    uses = c_name_uses._UseIndex(Mentions(source), NAMES, {})
     index = module_strings._ModuleIndex(["pkg/helpers.py"])
     return (
-        name_occurrences.occurrence_files(source, NAMES),
-        name_occurrences.occurrence_files(code, NAMES, code.identifiers),
-        name_occurrences._files_naming({"src/config/setup.ts"}, source),
+        Mentions(source).writers(NAMES),
+        uses._code_identifiers("src/b.c"),
+        Mentions(source).namers({"src/config/setup.ts"}),
         module_strings._named_by_strings(source, index, {"src/a.py": "src"}),
     )
 
@@ -43,9 +48,45 @@ def test_changed_file_is_rescanned(tmp_path: Path) -> None:
         _scan(SOURCE)
     changed = {**SOURCE, "src/c.ts": b"absent_name();\n"}
     with token_cache(tmp_path):
-        found = name_occurrences.occurrence_files(changed, NAMES)
+        found = Mentions(changed).writers(NAMES)
     assert found[b"absent_name"] == {"src/c.ts"}
     assert "src/c.ts" not in found[b"other"]
+
+
+def test_guarded_renders_keep_their_order_and_are_parsed_once(tmp_path: Path, monkeypatch) -> None:
+    src = (
+        "export function Page({ zebra, alpha }) {\n"
+        "  return <div>{zebra && <Child />}{alpha && <Child />}</div>;\n}\n"
+    )
+    expected = [("Page", "Child", "zebra"), ("Page", "Child", "alpha")]
+    assert jsx_prop_guards.guarded_jsx_renders("a.tsx", src) == expected
+    with token_cache(tmp_path):
+        assert jsx_prop_guards.guarded_jsx_renders("a.tsx", src) == expected
+
+    parsed: list[str] = []
+    real = jsx_prop_guards.extract_guarded_jsx_renders
+    monkeypatch.setattr(
+        jsx_prop_guards,
+        "extract_guarded_jsx_renders",
+        lambda path, text: parsed.append(path) or real(path, text),
+    )
+    with token_cache(tmp_path):
+        assert jsx_prop_guards.guarded_jsx_renders("a.tsx", src) == expected
+        assert parsed == []
+        # The two grammars read one text apart.
+        assert jsx_prop_guards.guarded_jsx_renders("a.jsx", src) == expected
+        assert parsed == ["a.jsx"]
+        # A file the parse never reads does not take another file's renders.
+        assert jsx_prop_guards.guarded_jsx_renders("a.mjs", src) == []
+
+
+def test_a_grammar_release_starts_the_cache_cold(monkeypatch) -> None:
+    from repowise.core.analysis.dead_code import token_cache as module
+    from repowise.core.ingestion.parser import grammars
+
+    before = module._fingerprint.__wrapped__()
+    monkeypatch.setattr(grammars, "parser_dependency_versions", lambda: "tree-sitter-x 9")
+    assert module._fingerprint.__wrapped__() != before
 
 
 def test_no_index_directory_writes_nothing(tmp_path: Path) -> None:

@@ -21,10 +21,15 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ...code_origin import code_origin, path_origin
+from ...ingestion.symbol_identity import file_of_symbol
+from .constants import _WEAK_RESOLVER_LANGUAGES
 from .risk_factors import REVIEW_ONLY_KINDS, SAFE_CONFIDENCE_THRESHOLD, path_risk_factors
+
+if TYPE_CHECKING:
+    from ...ingestion.open_calls import OpenCalls
 
 #: Above this share of guessed call edges, a language's graph in this repo is
 #: mostly name matches, so a missing edge says little. See the measurement in
@@ -41,6 +46,8 @@ class FindingView:
     confidence: float
     export_only: bool = False
     runs_at_load: bool = False
+    symbol_name: str | None = None
+    start_line: int | None = None
 
 
 @dataclass(frozen=True)
@@ -58,15 +65,21 @@ class GateFacts:
     weak_languages: Mapping[str, str] = field(default_factory=dict)
     #: ``{file path: why a framework may load it by convention}``.
     convention_loaded: Mapping[str, str] = field(default_factory=dict)
+    #: ``{(file path, symbol name, first line): why an open call may run it}``.
+    maybe_called: Mapping[tuple[str, str, int | None], str] = field(default_factory=dict)
 
     @classmethod
     def from_graph(
-        cls, graph: Any, paths: Iterable[str], repo_root: Any | None = None
+        cls,
+        graph: Any,
+        ready: list[Any],
+        repo_root: Any | None = None,
+        open_calls: OpenCalls | None = None,
     ) -> GateFacts:
-        """Facts for the files at *paths* (the findings still deletion-ready)."""
+        """Facts for the findings in *ready* (those still deletion-ready)."""
         file_languages = {
             path: (graph.nodes[path].get("language") or "") if graph.has_node(path) else ""
-            for path in paths
+            for path in {f.file_path for f in ready}
         }
         # Deferred: the ingestion package imports analysis modules at load time.
         from ...ingestion.framework_facts import convention_load_reasons
@@ -81,6 +94,7 @@ class GateFacts:
                 if repo_root is not None
                 else {}
             ),
+            maybe_called=_maybe_called(graph, file_languages, open_calls),
         )
 
 
@@ -154,6 +168,38 @@ def _convention_load_reason(view: FindingView, facts: GateFacts) -> str | None:
     return facts.convention_loaded.get(view.file_path)
 
 
+def _open_call_reason(view: FindingView, facts: GateFacts) -> str | None:
+    return facts.maybe_called.get((view.file_path, view.symbol_name or "", view.start_line))
+
+
+def _maybe_called(
+    graph: Any, paths: Iterable[str], open_calls: OpenCalls | None
+) -> dict[tuple[str, str, int | None], str]:
+    """The symbols of *paths* that a call the graph could not settle may run."""
+    found: dict[tuple[str, str, int | None], str] = {}
+    for path in paths if open_calls is not None else ():
+        unread = path in open_calls.unread_files
+        for symbol in graph.successors(path) if path in graph else ():
+            node = graph.nodes[symbol]
+            if unread and "name" in node:
+                # Ceiling: the callers in its own file. One broken file says nothing of
+                # the names in all the others.
+                found[path, node["name"], node.get("start_line")] = (
+                    "The calls in its file could not all be read, so one of them may run it"
+                )
+                continue
+            for call in open_calls.reaching(symbol) if "name" in node else ():
+                # Code inside the symbol goes with it.
+                if call.caller == symbol or call.caller.startswith(f"{symbol}::"):
+                    continue
+                found[path, node["name"], node.get("start_line")] = (
+                    f"A call that could not be resolved may run it: '{call.name}' at "
+                    f"{file_of_symbol(call.caller)}:{call.line}"
+                )
+                break
+    return found
+
+
 #: Every reason a finding is never deletion-ready, in evidence order.
 _BLOCKERS: tuple[Blocker, ...] = (
     _base_reason,
@@ -162,6 +208,7 @@ _BLOCKERS: tuple[Blocker, ...] = (
     _load_time_reason,
     _convention_load_reason,
     _weak_language_reason,
+    _open_call_reason,
 )
 
 
@@ -189,10 +236,10 @@ def effective_safe_to_delete(
 def weak_resolution_languages(graph: Any, languages: Iterable[str]) -> dict[str, str]:
     """Languages whose import or call resolution in this repo is weak evidence.
 
-    Two sources, both already reported elsewhere: the resolver's capability
-    table (``LanguageSpec.import_support``; anything short of ``full`` has
-    known gaps) and this repo's call-resolution basis, the per-language call
-    edges and guessed share ``get_dead_code`` reports as
+    Two sources, both already reported elsewhere: the languages the file pass
+    holds weak (``_WEAK_RESOLVER_LANGUAGES``: import support short of ``full``,
+    or file edges that miss common shapes) and this repo's call-resolution
+    basis, the per-language call edges and guessed share ``get_dead_code`` reports as
     ``call_resolution_basis``, computed here over edges whose origin is
     recorded. Fails closed: a language with no such edge is unknown, so weak.
     """
@@ -218,6 +265,8 @@ def _weakness(language: str, support: str, share: float | None) -> str | None:
             f"Imports in {language} are resolved with known gaps "
             f"(import support: {support}), so no importer is not proof of disuse"
         )
+    if language in _WEAK_RESOLVER_LANGUAGES:
+        return f"Imports in {language} miss common live shapes, so no importer is not proof of disuse"
     if share is None:
         return (
             f"No {language} call edge in this repository has a recorded resolution, "
@@ -231,7 +280,12 @@ def _weakness(language: str, support: str, share: float | None) -> str | None:
     return None
 
 
-def apply_deletion_gate(findings: list[Any], graph: Any, repo_root: Any | None = None) -> list[Any]:
+def apply_deletion_gate(
+    findings: list[Any],
+    graph: Any,
+    repo_root: Any | None = None,
+    open_calls: OpenCalls | None = None,
+) -> list[Any]:
     """Withhold ``safe_to_delete`` from every finding a reason blocks.
 
     Each withheld finding gets the reasons as evidence lines. The repository
@@ -241,7 +295,7 @@ def apply_deletion_gate(findings: list[Any], graph: Any, repo_root: Any | None =
     ready = [f for f in findings if f.safe_to_delete]
     if not ready:
         return findings
-    facts = GateFacts.from_graph(graph, {f.file_path for f in ready}, repo_root)
+    facts = GateFacts.from_graph(graph, ready, repo_root, open_calls)
     for finding in ready:
         reasons = _blockers(_view_of(finding), facts)
         if reasons:
@@ -257,6 +311,8 @@ def _view_of(finding: Any) -> FindingView:
         confidence=finding.confidence,
         export_only=finding.export_only,
         runs_at_load=finding.runs_at_load,
+        symbol_name=finding.symbol_name,
+        start_line=finding.start_line,
     )
 
 
