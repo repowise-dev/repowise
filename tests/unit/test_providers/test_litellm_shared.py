@@ -18,12 +18,14 @@ from repowise.core.providers._litellm import gateway_url
 from repowise.core.providers.embedding.litellm import LiteLLMEmbedder
 from repowise.core.providers.embedding.resolve import embedder_kwargs
 from repowise.core.providers.llm.litellm import LiteLLMProvider
+from repowise.core.providers.llm.resolve import llm_provider_kwargs, resolve_llm, trust_base_url
 
 _URL_VARS = ("LITELLM_API_BASE", "LITELLM_BASE_URL")
 
 
 @pytest.fixture(autouse=True)
-def _no_gateway_vars(monkeypatch):
+def _no_gateway_vars(monkeypatch, tmp_path):
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(tmp_path / "global"))
     for var in (*_URL_VARS, "REPOWISE_EMBEDDING_DIMS", "REPOWISE_EMBEDDING_DECLARED_DIMS"):
         monkeypatch.delenv(var, raising=False)
 
@@ -40,16 +42,20 @@ def _embedder_url(**kwargs) -> str | None:
 
 
 @pytest.mark.parametrize("url_of", [gateway_url, _provider_url, _embedder_url])
-def test_arguments_then_api_base_then_base_url(url_of, monkeypatch):
+def test_arguments_then_the_exported_variables(url_of, monkeypatch):
     assert url_of() is None
-    monkeypatch.setenv("LITELLM_BASE_URL", "http://env-base-url")
-    assert url_of() == "http://env-base-url"
     monkeypatch.setenv("LITELLM_API_BASE", "http://env-api-base")
     assert url_of() == "http://env-api-base"
+    monkeypatch.setenv("LITELLM_BASE_URL", "http://env-base-url")
+    assert url_of() == "http://env-base-url"
     assert url_of(base_url="http://arg-base-url") == "http://arg-base-url"
     both = {"api_base": "http://arg-api-base", "base_url": "http://arg-base-url"}
     assert url_of(**both) == "http://arg-api-base"
-    assert url_of(api_base="", base_url="") == "http://env-api-base"
+    assert url_of(api_base="", base_url="") == "http://env-base-url"
+
+
+#: The gateway's key beside its address, so the address needs no confirming.
+_KEY = "LITELLM_API_KEY=sk-repo\n"
 
 
 def _repo(tmp_path: Path, env: str = "", config: str = "") -> Path:
@@ -60,21 +66,30 @@ def _repo(tmp_path: Path, env: str = "", config: str = "") -> Path:
     return rw.parent
 
 
-def test_the_resolver_reads_the_same_order_from_the_repo_env(tmp_path, monkeypatch):
+def test_an_exported_alias_beats_either_one_in_the_repo_env(tmp_path, monkeypatch):
+    def chat(repo):
+        return llm_provider_kwargs(resolve_llm(repo, provider="litellm"), repo)
+
     repo = _repo(
-        tmp_path, "LITELLM_BASE_URL=http://repo-base-url\nLITELLM_API_BASE=http://repo-api-base\n"
+        tmp_path, _KEY + "LITELLM_BASE_URL=http://repo-base-url\nLITELLM_API_BASE=http://repo-api-base\n"
     )
-    assert embedder_kwargs("litellm", repo)["api_base"] == "http://repo-api-base"
-    # The variable name outranks where it is set; per variable, the process wins.
-    monkeypatch.setenv("LITELLM_BASE_URL", "http://env-base-url")
-    assert embedder_kwargs("litellm", repo)["api_base"] == "http://repo-api-base"
-    monkeypatch.setenv("LITELLM_API_BASE", "http://env-api-base")
-    assert embedder_kwargs("litellm", repo)["api_base"] == "http://env-api-base"
+    trust_base_url(repo, "http://repo-base-url")
+    # Chat and embedder agree at each step.
+    for exported, expected in (
+        (None, "http://repo-base-url"),
+        ("LITELLM_API_BASE", "http://env-api-base"),
+        ("LITELLM_BASE_URL", "http://env-base-url"),
+    ):
+        if exported:
+            monkeypatch.setenv(exported, expected)
+        assert chat(repo)["base_url"] == expected
+        assert embedder_kwargs("litellm", repo)["base_url"] == expected
 
 
 def test_the_resolver_falls_back_to_base_url(tmp_path):
-    repo = _repo(tmp_path, "LITELLM_BASE_URL=http://repo-base-url\n")
-    assert embedder_kwargs("litellm", repo)["api_base"] == "http://repo-base-url"
+    repo = _repo(tmp_path, _KEY + "LITELLM_BASE_URL=http://repo-base-url\n")
+    trust_base_url(repo, "http://repo-base-url")
+    assert embedder_kwargs("litellm", repo)["base_url"] == "http://repo-base-url"
 
 
 def test_a_config_yaml_url_never_reaches_the_embedder_unchecked(tmp_path):

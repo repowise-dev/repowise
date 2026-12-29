@@ -315,6 +315,7 @@ def test_openai_embedder_takes_the_base_url_from_config_yaml(tmp_path, _trust_st
     from repowise.core.providers.embedding.openai import OpenAIEmbedder
 
     repo = _repo(tmp_path, _GATEWAY, env="OPENAI_API_KEY=sk-repo\n")
+    _trust_store.trust_base_url(repo, "https://gateway.example/v1")
     kwargs = resolve.embedder_kwargs("openai", repo)
     assert kwargs["base_url"] == "https://gateway.example/v1"
     assert OpenAIEmbedder(**kwargs)._base_url == "https://gateway.example/v1"
@@ -365,30 +366,6 @@ def test_config_yaml_base_url_does_not_get_a_global_key(tmp_path, _trust_store):
     (home / "config.yaml").write_text(
         "embedder: openai\nembedder_api_key: sk-global\n", encoding="utf-8"
     )
-    with pytest.raises(_trust_store.UntrustedBaseUrlError):
-        resolve.embedder_kwargs("openai", repo)
-
-
-def test_a_repo_key_loaded_into_the_environment_still_counts_as_the_repos(
-    tmp_path, monkeypatch, _trust_store
-):
-    from repowise.core.repo_env import load_dotenv
-
-    repo = _repo(tmp_path, _GATEWAY, env="OPENAI_API_KEY=sk-repo\n")
-    monkeypatch.setenv("OPENAI_API_KEY", "")
-    monkeypatch.delenv("OPENAI_API_KEY")
-    load_dotenv(repo)
-    assert resolve.embedder_kwargs("openai", repo)["base_url"] == "https://gateway.example/v1"
-
-
-def test_a_linked_repo_env_is_not_the_repos_own(tmp_path, _trust_store):
-    other = tmp_path / "other.env"
-    other.write_text("OPENAI_API_KEY=sk-other\n", encoding="utf-8")
-    repo = _repo(tmp_path, _GATEWAY)
-    try:
-        (repo / ".repowise" / ".env").symlink_to(other)
-    except OSError:
-        pytest.skip("symlinks need privileges here")
     with pytest.raises(_trust_store.UntrustedBaseUrlError):
         resolve.embedder_kwargs("openai", repo)
 

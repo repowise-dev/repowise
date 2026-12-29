@@ -28,6 +28,7 @@ import { ThemeToggle } from "@repowise-dev/ui/shared/theme-toggle";
 import { MiddleTruncate } from "@repowise-dev/ui/shared/middle-truncate";
 import { AddRepoDialog } from "@/components/repos/add-repo-dialog";
 import { NAV_ROW_ACTIVE, NAV_ROW_IDLE, NavGroupList } from "./nav-group-list";
+import { NewMark, useIsNewNavItem } from "./new-mark";
 import { VersionFooter } from "./version-footer";
 import { FeedbackButton } from "./feedback-button";
 import { LanguageSwitcher } from "./language-switcher";
@@ -576,9 +577,11 @@ function SidebarNavItem({
   description?: string;
 }) {
   const t = useTranslations("nav");
+  const ts = useTranslations("shell");
+  const isNew = useIsNewNavItem()(item);
   const label = t(item.labelKey);
   const Icon = item.icon;
-  const name = description ? `${label}, ${description}` : label;
+  const name = [label, description, isNew && ts("newMark")].filter(Boolean).join(", ");
 
   if (iconOnly) {
     return (
@@ -594,6 +597,9 @@ function SidebarNavItem({
           >
             <Icon className="h-[18px] w-[18px] shrink-0" />
             {badge}
+            {isNew && (
+              <span aria-hidden className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[var(--color-accent-primary)]" />
+            )}
           </Link>
         </TooltipTrigger>
         <TooltipContent side="right">{name}</TooltipContent>
@@ -611,6 +617,7 @@ function SidebarNavItem({
         <Icon className={size === "sm" ? "h-3.5 w-3.5" : "h-4 w-4"} />
       </RowGlyph>
       <span className="truncate">{label}</span>
+      {isNew && <NewMark />}
       {trailing}
     </Link>
   );

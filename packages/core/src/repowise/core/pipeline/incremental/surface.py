@@ -114,6 +114,8 @@ class PatchPlan:
     or re-filed (``counted_names``, the types among them ``counted_types``).
     ``moved_types`` are the types a base or a type reference of an unedited file finds
     differently (:mod:`.moved_types`).
+    ``engine_reads`` is what the last build saved of the typed calls, for the check on
+    moved includes (:mod:`.include_reach`).
     ``unindexed_moved`` says a file outside the index was added or removed: an
     import of any language may resolve differently.
     ``widest_name`` is, for an edit that reaches too far, the name most of the
@@ -138,6 +140,7 @@ class PatchPlan:
     roots_changed: frozenset[str] = frozenset()
     declarations: frozenset[tuple[Any, ...]] = frozenset()
     retyped: frozenset[str] = frozenset()
+    engine_reads: bytes | None = None
     value_members: frozenset[str] = frozenset()
     languages: frozenset[str] = frozenset()
     counted_names: frozenset[str] = frozenset()
@@ -545,11 +548,18 @@ def plan_patch(
     roots_changed = repo_roots(previous_paths) ^ repo_roots(current)
     if not surface_edits:
         return PatchPlan(True, scope=scope, removed=tuple(removed), roots_changed=roots_changed)
-    from .surface_names import path_set_reason, rust_module_reason, surface_keys
+    from .surface_names import (
+        path_set_reason,
+        rust_module_reason,
+        surface_keys,
+        swift_header_reason,
+    )
 
-    reason = path_set_reason(
-        previous_paths, parsed_files, surface_edits
-    ) or rust_module_reason(surface_edits)
+    reason = (
+        path_set_reason(previous_paths, parsed_files, surface_edits)
+        or rust_module_reason(surface_edits)
+        or swift_header_reason(surface_edits, parsed_files)
+    )
     if reason is not None:
         return PatchPlan(False, reason=reason)
     keys = surface_keys(surface_edits, parsed_files)

@@ -67,6 +67,7 @@ export function useReviewPrompts(textOf: (kind: PromptKind) => string | null) {
         buttons.current[kind] = el;
       }}
       type="button"
+      variant={kind === "review" ? "default" : "outline"}
       className={cn(SIZE, "max-sm:flex-1")}
       onClick={() => void copy(kind)}
     >

@@ -262,7 +262,10 @@ def pid_alive(pid: int) -> bool | None:
             return None
     try:
         os.kill(pid, 0)
-        return True
+        # An exited process its parent has not collected still takes the signal.
+        # Linux only: elsewhere the state costs a ``ps`` on every probe.
+        fields = _linux_stat_fields(pid) if sys.platform.startswith("linux") else None
+        return not (fields and fields[0] in ("Z", "X"))
     except ProcessLookupError:
         return False
     except PermissionError:

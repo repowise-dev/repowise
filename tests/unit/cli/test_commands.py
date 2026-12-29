@@ -323,6 +323,7 @@ class TestInitYesFlag:
                 return_value=fake_scan,
             ),
             patch("sys.stdin.isatty", return_value=True),
+            patch("repowise.cli._stdio._windows_console", return_value=True),
             patch(
                 "repowise.cli.commands.init_cmd._plan.run_plan_screen",
                 side_effect=lambda *_a, **_kw: mode_select_called.append(True),

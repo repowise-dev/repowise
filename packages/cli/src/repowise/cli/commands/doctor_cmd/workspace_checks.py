@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path as _DoctorPath
 
+from rich.markup import escape
 from rich.table import Table
 
 from repowise.cli.helpers import console
@@ -75,6 +76,11 @@ def _check_entries(
             missing_state.append((entry.alias, entry.path))
         else:
             rows.append((entry.alias, "[green]OK[/green]", entry.path))
+    # No issue: which outside members are here differs per machine, and the run named them.
+    rows.extend(
+        (escape(m.entry.alias), "[yellow]SKIPPED[/yellow]", escape(m.entry.path))
+        for m in ws_config.left_out
+    )
 
     return rows, issues, dead_entries, missing_state
 

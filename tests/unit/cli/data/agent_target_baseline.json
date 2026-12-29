@@ -50,6 +50,10 @@
       "content": "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      {\n        \"matcher\": \"Bash|shell_command\",\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"repowise-rewrite --agent codex\",\n            \"timeout\": 5,\n            \"statusMessage\": \"Distilling command output...\"\n          }\n        ]\n      }\n    ]\n  }\n}\n",
       "newlines": "platform"
     },
+    ".repowise/platform.json": {
+      "content": "{\n  \"claude_tool_search_added\": true\n}",
+      "newlines": "platform"
+    },
     "AppData/Roaming/Claude/claude_desktop_config.json": {
       "content": "{\n  \"mcpServers\": {\n    \"repowise\": {\n      \"command\": \"/pinned/bin/repowise\",\n      \"args\": [\n        \"mcp\",\n        \"{REPO}\",\n        \"--transport\",\n        \"stdio\"\n      ],\n      \"description\": \"repowise: this repo's dependency graph, git history and recorded decisions, so your agent reads less and answers from evidence\"\n    }\n  }\n}\n",
       "newlines": "platform"

@@ -130,12 +130,7 @@ def gone_git_paths(repo_path: Any, file_diffs: Iterable[Any] | None) -> set[str]
     if not repo_path or not removed:
         return set()
     liveness = _FileLiveness(repo_path, git_root_keyed=True)
-    top = liveness._git_toplevel()
-    try:
-        prefix = Path(repo_path).resolve().relative_to(top).as_posix() if top else ""
-    except ValueError:
-        return set()
-    candidates = {f"{prefix}/{path}" if prefix else path for path in removed}
+    candidates = {key for path in removed if (key := liveness.key(path))}
     return {path for path in candidates if not liveness.is_live(path)}
 
 

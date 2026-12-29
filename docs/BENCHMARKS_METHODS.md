@@ -372,29 +372,32 @@ Reports:
 
 ### Current main, by language
 
-Measured on 23 December 2026 on the main branch, which ships as 0.66. It resolves calls
-by type in C#, TypeScript, JavaScript, Python, Rust, Kotlin and PHP.
+Measured on 28 December 2026 on the main branch, which ships as 0.66. It resolves calls
+by type in C#, TypeScript, JavaScript, Python, Rust, Kotlin, PHP, Java, Swift and C++.
 
 | Language | Checked against | Precision / recall | On held-out repositories |
 |---|---|---:|---|
-| Go | Go compiler | 0.999 / 0.975 | included |
+| Go | Go compiler | 0.999 / 0.977 | included |
 | PHP | PHPStan | 1.000 / 0.999 | monica 1.000 / 0.997, wallabag 1.000 / 0.980 |
 | C# | Roslyn | 0.999 / 0.989 | 0.999 / 0.991 and 0.998 / 0.958 |
 | TypeScript, JavaScript | `tsc` | 0.997 / 0.948 | not run on the final version |
 | Python | jedi | 0.998 / 0.983 | 1.000 / 0.971, 4 repositories |
 | Kotlin | Kotlin K2 compiler | 0.993 / 0.963 | ktlint 0.957 / 0.939 \* |
-| C | clang | 0.989 / 0.963 | tmux 0.959 / 0.959. git is in the pooled number |
+| C | clang | 0.989 / 0.966 | tmux 0.959 / 0.959. git is in the pooled number |
 | Rust | rust-analyzer | 0.988 / 0.976 | starship 0.973 / 0.979, lldap 0.994 / 0.947 |
-| Java | javac | 0.979 / 0.924 | not run on this answer key |
-| C++ | clang | 0.956 / 0.790 | not run on this answer key |
+| Java | javac | 0.998 / 0.995 | recall 0.982 (apollo) and 0.978 (traccar) † |
+| Swift | Swift compiler | 0.996 / 0.948 | none has an answer key |
+| C++ | clang | 0.975 / 0.918 | recall 0.854 (Stockfish) and 0.830 (btop) † |
 
 Medians over the repositories the rules were developed on, except that Go and C also
-include a held-out repository. PHP is one repository, and C and C++ are pooled over all
-links. Held-out repositories were never used to pick a rule. The keys judge calls written in the code, not reflection or calls by
+include a held-out repository. PHP is one repository. C, C++, Java and Swift are pooled over
+all links. Held-out repositories were never used to pick a rule. The keys judge calls written in the code, not reflection or calls by
 string name. The counts per repository are in
 **[results/066](https://github.com/repowise-dev/repowise-bench/tree/master/graph/experiments/g9-language-oracles/results/066)**.
 
 \* ktlint's key leaves out safe calls (`x?.f()`), which count as wrong links here.
+
+† These four use an older answer key that leaves out some real calls, so it gives no fair precision.
 
 ### Release 0.65, repository by repository
 

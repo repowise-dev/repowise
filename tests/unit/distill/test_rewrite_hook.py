@@ -885,7 +885,9 @@ class TestMainCodex:
         assert out == ""
 
     def test_allowed_command_rewrites(self, monkeypatch, repo) -> None:
-        _allow_in_claude("Bash(pytest *)")
+        # Codex names one tool everywhere; its shell on Windows is PowerShell.
+        tool = "PowerShell" if sys.platform == "win32" else "Bash"
+        _allow_in_claude(f"{tool}(pytest *)")
         out = _run_main(monkeypatch, _payload("pytest -x", str(repo)), argv=["--agent", "codex"])
         hso = json.loads(out)["hookSpecificOutput"]
         assert hso["permissionDecision"] == "allow"

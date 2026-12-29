@@ -112,7 +112,7 @@ function NodeFigures({ node }: { node: MapNode }) {
         {changed > 0 && reached > 0 && ", "}
         {reached > 0 && (changed > 0 ? `${formatNumber(reached)} more reached` : count(reached, "file"))}
       </span>
-      {node.poor > 0 && <span className="text-[var(--color-error)]">{formatNumber(node.poor)} in poor health</span>}
+      {node.poor > 0 && <span>{formatNumber(node.poor)} in poor health</span>}
     </>
   );
 }

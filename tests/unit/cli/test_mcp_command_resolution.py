@@ -12,6 +12,7 @@ checkout.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tomllib
 from pathlib import Path
@@ -39,7 +40,7 @@ def _fake_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     fake_python = bin_dir / f"python{_SUFFIX}"
     fake_python.write_text("", encoding="utf-8")
     script = bin_dir / f"repowise{_SUFFIX}"
-    script.write_text("", encoding="utf-8")
+    script.touch(mode=0o755)
     monkeypatch.setattr(sys, "executable", str(fake_python))
     return script
 
@@ -163,6 +164,90 @@ def test_reregistration_refreshes_stale_absolute_command(
     assert saved["mcpServers"]["repowise"]["command"] == "/new/venv/bin/repowise"
 
 
+def test_reregistration_pins_a_stored_bare_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A per-user entry never keeps a bare command: registration pins the running install."""
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    settings = home / ".claude.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(
+        json.dumps({"mcpServers": {"repowise": {"command": "repowise", "args": ["mcp"]}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(claude_config, "resolve_repowise_command", lambda: "/new/venv/bin/repowise")
+
+    settings_path = claude_config.register_with_claude_code(repo)
+
+    assert settings_path == settings
+    saved = json.loads(settings.read_text(encoding="utf-8"))
+    assert saved["mcpServers"]["repowise"]["command"] == "/new/venv/bin/repowise"
+
+
+def test_reregistration_moves_a_live_older_install_to_the_running_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live older absolute path is still replaced in per-user configs."""
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    old = tmp_path / "old-install" / "repowise"
+    old.parent.mkdir(parents=True)
+    old.write_text("", encoding="utf-8")
+    settings = home / ".claude.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(
+        json.dumps({"mcpServers": {"repowise": {"command": old.as_posix(), "args": ["mcp"]}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(claude_config, "resolve_repowise_command", lambda: "/new/venv/bin/repowise")
+
+    claude_config.register_with_claude_code(repo)
+
+    saved = json.loads(settings.read_text(encoding="utf-8"))
+    assert saved["mcpServers"]["repowise"]["command"] == "/new/venv/bin/repowise"
+
+
+def test_kiro_user_scope_moves_a_live_older_install_to_the_running_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.cli.agent_targets.targets import kiro
+    from repowise.cli.agent_targets.types import Scope
+
+    home = tmp_path / "home"
+    monkeypatch.setattr(Path, "home", lambda: home)
+    old = tmp_path / "old-install" / "repowise"
+    old.parent.mkdir(parents=True)
+    old.write_text("", encoding="utf-8")
+    config = kiro.mcp_config_path(Scope.USER)
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "repowise": {
+                        "command": old.as_posix(),
+                        "args": ["mcp", "--transport", "stdio"],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        mcp_config, "resolve_repowise_command", lambda script="repowise": "/new/venv/bin/repowise"
+    )
+
+    kiro.write_mcp_config(Scope.USER)
+
+    saved = json.loads(config.read_text(encoding="utf-8"))
+    assert saved["mcpServers"]["repowise"]["command"] == "/new/venv/bin/repowise"
+
+
 # ---------------------------------------------------------------------------
 # Repo-shared configs keep the bare name
 # ---------------------------------------------------------------------------
@@ -236,6 +321,64 @@ def test_repo_shared_stays_bare_without_a_script_to_pin(
     monkeypatch.setattr("shutil.which", lambda _cmd: None)
 
     assert _REPO_SHARED() == "repowise"
+
+
+def _refreshed_from_bare(repo: Path) -> list[str]:
+    """The command of a ``.mcp.json`` that said ``repowise``, after each of two refreshes."""
+    config = repo / ".mcp.json"
+    entry = {"command": "repowise", "args": ["mcp"]}
+    config.write_text(json.dumps({"mcpServers": {"repowise": entry}}), encoding="utf-8")
+    seen = []
+    for _ in range(2):
+        mcp_config.save_root_mcp_config(repo)
+        saved = json.loads(config.read_text(encoding="utf-8"))
+        seen.append(saved["mcpServers"]["repowise"]["command"])
+    return seen
+
+
+def test_refresh_replaces_a_bare_command_that_path_does_not_find(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repowise_on_path: Path
+) -> None:
+    script = _fake_install(tmp_path, monkeypatch)
+    monkeypatch.setattr(mcp_config, "repo_shared_repowise_command", _REPO_SHARED)
+    repowise_on_path.unlink()
+
+    assert _refreshed_from_bare(tmp_path) == [script.resolve().as_posix()] * 2
+
+
+@pytest.mark.parametrize("env", ["VIRTUAL_ENV", "CONDA_PREFIX"])
+def test_refresh_replaces_a_bare_command_only_an_activated_env_finds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repowise_on_path: Path, env: str
+) -> None:
+    script = _fake_install(tmp_path, monkeypatch)
+    monkeypatch.setattr(mcp_config, "repo_shared_repowise_command", _REPO_SHARED)
+    monkeypatch.setenv(env, str(tmp_path / "venv"))
+    monkeypatch.setenv("PATH", str(script.parent))
+
+    assert _refreshed_from_bare(tmp_path) == [script.resolve().as_posix()] * 2
+
+
+def test_refresh_replaces_a_bare_command_only_a_relative_folder_finds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repowise_on_path: Path
+) -> None:
+    script = _fake_install(tmp_path, monkeypatch)
+    monkeypatch.setattr(mcp_config, "repo_shared_repowise_command", _REPO_SHARED)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "venv"))
+    monkeypatch.setenv("PATH", os.path.relpath(script.parent))
+
+    assert _refreshed_from_bare(tmp_path) == [script.resolve().as_posix()] * 2
+
+
+def test_refresh_keeps_a_bare_command_that_path_finds_behind_an_activated_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repowise_on_path: Path
+) -> None:
+    script = _fake_install(tmp_path, monkeypatch)
+    monkeypatch.setattr(mcp_config, "repo_shared_repowise_command", _REPO_SHARED)
+    monkeypatch.setenv("VIRTUAL_ENV", str(tmp_path / "venv"))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(script.parent), str(repowise_on_path.parent)]))
+
+    assert _refreshed_from_bare(tmp_path) == ["repowise"] * 2
 
 
 def test_repo_shared_files_take_the_resolved_command(

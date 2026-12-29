@@ -3478,7 +3478,7 @@ wheels = [
 
 [[package]]
 name = "repowise"
-version = "0.65.0"
+version = "0.66.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },

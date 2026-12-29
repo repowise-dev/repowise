@@ -190,13 +190,30 @@ async def mark_tombstones(ctx: IncrementalPersist) -> None:
     # next full regeneration.
     from repowise.core.pipeline.persist import (
         mark_tombstone_pages,
+        outside_link_candidates,
         tombstone_candidates,
     )
+    from repowise.core.pipeline.persist.tombstones import mark_deferred_pages
 
     with timed(ctx.timings, "persist.tombstones"):
-        ctx.tombstoned_page_ids += await mark_tombstone_pages(
-            ctx.session, ctx.repo_id, tombstone_candidates(ctx.file_diffs)
+        gone = tombstone_candidates(ctx.file_diffs)
+        dropped = await outside_link_candidates(
+            ctx.session, ctx.repo_id, _outside_links(ctx) - {path for path, _ in gone}
         )
+        ctx.tombstoned_page_ids += await mark_tombstone_pages(
+            ctx.session, ctx.repo_id, gone + dropped
+        )
+        if dropped:
+            # No diff names these files, so nothing else tells the pages that cover them.
+            await mark_deferred_pages(
+                ctx.session,
+                ctx.repo_id,
+                scope="changed",
+                repo_path=Path(ctx.repo_path),
+                paths=[path for path, _ in dropped],
+                parsed_files=ctx.parsed_files,
+                graph_builder=ctx.graph_builder,
+            )
 
 
 async def rebuild_tree(ctx: IncrementalPersist) -> None:
@@ -293,6 +310,18 @@ async def persist_nodes(ctx: IncrementalPersist) -> None:
         # This carries the fresh global metrics. The upsert gate compares the
         # snapshot with stored rows and only writes nodes whose values changed.
         await persist_graph_nodes(ctx.session, ctx.repo_id, ctx.graph_builder, timings=ctx.timings)
+
+    # A config-only or deletion-only update may have no partial health report.
+    # In that case the health writer will not run to align stored classifications.
+    if ctx.partial_health_report is None:
+        from repowise.core.persistence.crud import refresh_health_classifications
+
+        with timed(ctx.timings, "persist.health.classifications"):
+            await refresh_health_classifications(
+                ctx.session,
+                ctx.repo_id,
+                repo_root=ctx.repo_path,
+            )
 
 
 async def persist_function_blame(ctx: IncrementalPersist) -> None:
@@ -479,8 +508,11 @@ async def purge_retired_decisions(ctx: IncrementalPersist) -> None:
     from repowise.core.persistence.crud import (
         purge_proposed_decisions_by_source,
     )
+    from repowise.core.persistence.crud.decisions import purge_proposed_decisions_in_files
 
     await purge_proposed_decisions_by_source(ctx.session, ctx.repo_id, "code_comment")
+    if outside := _outside_links(ctx):
+        await purge_proposed_decisions_in_files(ctx.session, ctx.repo_id, outside)
     # Mined git archaeology records are kept here even on a history-window
     # change: this path never re-mines them, so purging would only lose them.
     # The docs update replaces them when it re-mines (see ``upsert_decisions``).
@@ -508,8 +540,14 @@ def _files_came_or_went(ctx: IncrementalPersist) -> bool:
     return any(fd.status != "modified" for fd in ctx.file_diffs or [])
 
 
+def _outside_links(ctx: IncrementalPersist) -> set[str]:
+    """The links this run's walk left out for leading out of the repository."""
+    stats = getattr(ctx.graph_builder, "traversal_stats", None)
+    return set(getattr(stats, "outside_links", None) or ())
+
+
 def _left_index(ctx: IncrementalPersist) -> set[str]:
-    """Documents the change detector dropped as no longer indexable, though on disk.
+    """Files no longer indexable though on disk: documents the change detector dropped.
 
     Only those: any other deleted path that still exists keeps its rows, as the
     disk-and-git liveness rule intends.
@@ -542,6 +580,7 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         health_report=ctx.partial_health_report,
         pruned=ctx.pruned_paths,
         left_index=_left_index(ctx),
+        outside_links=_outside_links(ctx),
         held=held,
         skip=ctx.skip,
         log=ctx.log,
@@ -680,7 +719,8 @@ INDEX_STEPS: tuple[Step, ...] = (
     Step(
         "Tombstone marking",
         mark_tombstones,
-        when=lambda ctx: bool(ctx.file_diffs),
+        # The links also without a new commit: no diff names them.
+        when=lambda ctx: bool(ctx.file_diffs or _outside_links(ctx)),
         range_scoped=True,
     ),
     Step("Git persist", persist_git, when=_has_git_input, range_scoped=True),
@@ -1087,7 +1127,7 @@ async def start_background_work(ctx: IncrementalPersist, sf: Any) -> None:
     update, not only those with git changes: a backlog an earlier budget left
     drains here, and an empty window costs one query.
     """
-    from repowise.core.changes.summary import start_after_update
+    from repowise.core.changes.summary import background_spend_line, start_after_update
     from repowise.core.pipeline.commit_health import refresh_commit_health_after_update
 
     with timed(ctx.timings, "persist.commit_health"):
@@ -1100,7 +1140,9 @@ async def start_background_work(ctx: IncrementalPersist, sf: Any) -> None:
         )
     # Written by a detached process once this run releases its locks; nothing
     # when no model is configured.
-    await start_after_update(sf, ctx.repo_id, ctx.repo_path)
+    calls = await start_after_update(sf, ctx.repo_id, ctx.repo_path)
+    if calls:
+        ctx.log(background_spend_line(ctx.repo_path, calls))
 
 
 async def write_index(

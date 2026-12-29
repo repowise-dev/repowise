@@ -172,6 +172,7 @@ async def build_report(
     setup: Any | None = None,
     unavailable: Mapping[str, str] | None = None,
     facts: Any | None = None,
+    cross_repo: Mapping[str, Any] | None = None,
 ) -> FirstLookReport:
     """The report at the index now, with its template text: what every writer starts from.
 
@@ -182,7 +183,13 @@ async def build_report(
     if setup is None and repo_root is not None:
         setup = await _setup_facts(session, repository_id, repo_root)
     report = await collect_first_look(
-        session, repository_id, repo_root, setup=setup, unavailable=unavailable, facts=facts
+        session,
+        repository_id,
+        repo_root,
+        setup=setup,
+        unavailable=unavailable,
+        facts=facts,
+        cross_repo=cross_repo,
     )
     return dataclasses.replace(report, prose=template_prose(report))
 
@@ -198,6 +205,7 @@ async def write_first_look(
     setup: Any | None = None,
     app_url: str | None = None,
     unavailable: Mapping[str, str] | None = None,
+    cross_repo: Mapping[str, Any] | None = None,
 ) -> FirstLookReport:
     """Collect the report for *repository_id*, write its prose, and store it.
 
@@ -207,7 +215,8 @@ async def write_first_look(
     the report. *setup* is this machine's setup facts (read here from
     *repo_root* when not given); *app_url* is the running web app's origin,
     for links in the rendered files. *unavailable* names sections this store
-    has no inputs for (:func:`.collect.collect_first_look`).
+    has no inputs for (:func:`.collect.collect_first_look`). *cross_repo* is
+    :attr:`~.context.FirstLookContext.cross_repo`.
 
     *provider* is the configured model provider. Given one, with
     ``report.first_look.llm`` on, one model call rewrites the prose
@@ -220,9 +229,15 @@ async def write_first_look(
     if settings is None:
         settings = first_look_settings(root) if root is not None else FirstLookSettings()
     # The items and their prompts are written from one read of the facts.
-    facts = await load_repo_facts(session, repository_id)
+    facts = await load_repo_facts(session, repository_id, **(cross_repo or {}))
     report = await build_report(
-        session, repository_id, root, setup=setup, unavailable=unavailable, facts=facts
+        session,
+        repository_id,
+        root,
+        setup=setup,
+        unavailable=unavailable,
+        facts=facts,
+        cross_repo=cross_repo,
     )
     if provider is not None and settings.enabled and settings.llm:
         report = await _rewrite(report, provider, settings, root)

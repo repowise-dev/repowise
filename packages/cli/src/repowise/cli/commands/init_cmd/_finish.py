@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import contextlib
-import sys
 from pathlib import Path
 from typing import Any
 
 import structlog
 
+from repowise.cli._stdio import stdin_is_console
 from repowise.cli.commands._index_outcome import (
     record_index_outcome,
     refresh_read_snapshots,
     refresh_repo_contracts,
 )
+from repowise.cli.cost_gate import _is_noninteractive_stream
 from repowise.cli.editor_setup import (
     is_editor_setup_disabled,
     register_editor_clients,
@@ -32,13 +33,12 @@ from repowise.cli.state_persistence import build_kg_state, save_knowledge_graph_
 from repowise.cli.ui import OK, mascot, print_stage, progress_steps
 from repowise.cli.ui.glyphs import glyph
 from repowise.core.analysis.decisions import mining_state
-from repowise.core.decision_lanes import record_decision_lanes
+from repowise.core.decision_lanes import record_decision_lanes, record_decisions_read
 from repowise.core.docs_mode import docs_mode_state_fields
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.pipeline.held_files import tree_of_result
 from repowise.core.settings.model import flag
 
-from ._ingest import decision_llm_client
 from ._interactive import (
     offer_distill_rewrite_hook,
     offer_hook_install,
@@ -304,8 +304,9 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     apply_git_history_coverage_state(base_state, result)
     _stamp_scope(run, base_state, docs_mode)
     record_decision_lanes(
-        base_state, repo_path, ran_with_model=decision_llm_client(run) is not None
+        base_state, repo_path, ran_with_model=run.spend_accepted or run.decisions_read is not None
     )
+    record_decisions_read(base_state, run.decisions_read)
     # The ledger has to read "ran" from the first status page: init's
     # extraction is the only one this index has had (#6031).
     mining_state.record_extraction_report(
@@ -382,7 +383,7 @@ def write_run_state(run: InitRun) -> None:
             include_submodules=opts.include_submodules,
             save_key=opts.save_key,
         )
-        _stamp_test_run(run)
+        _stamp_model_run(run)
     from repowise.core.ingestion.content_baseline import drop_baseline, save_baseline
 
     if run.content_snapshot is None:
@@ -392,8 +393,8 @@ def write_run_state(run: InitRun) -> None:
         save_baseline(run.repo_path, run.content_snapshot)
 
 
-def _stamp_test_run(run: InitRun) -> None:
-    """Record ``--test-run`` on the model path, which re-reads state from disk.
+def _stamp_model_run(run: InitRun) -> None:
+    """Record ``--test-run`` and the decisions read, as the model path re-reads state from disk.
 
     Stamped every run, so a whole-repo init clears an earlier sample's mark.
     """
@@ -401,6 +402,7 @@ def _stamp_test_run(run: InitRun) -> None:
 
     state = load_state(run.repo_path)
     stamp_index_scope(state, load_config(run.repo_path), test_run=run.opts.test_run)
+    record_decisions_read(state, run.decisions_read)
     save_state(run.repo_path, state, full_index=True)
 
 
@@ -501,16 +503,13 @@ def _write_first_look(run: InitRun, steps: Any) -> Any:
         return None
 
 
-def _for_an_agent() -> bool:
-    """The ``--progress json`` stream is open, or nobody can answer at the terminal."""
-    from repowise.cli.agent_events import active
-
-    return active() is not None or not sys.stdin.isatty()
-
-
 async def _first_look(run: InitRun, settings: Any) -> Any:
     from repowise.cli.commands.serve_cmd._lock import live_web_url
-    from repowise.cli.helpers import repo_index_session
+    from repowise.cli.helpers import (
+        cross_repo_cut_inputs,
+        find_workspace_root,
+        repo_index_session,
+    )
     from repowise.cli.ui.finish_panel import FirstLook
     from repowise.core.report.first_look.context import repository_scope
     from repowise.core.report.first_look.marks import item_statuses
@@ -530,7 +529,13 @@ async def _first_look(run: InitRun, settings: Any) -> Any:
         if report is None and provider is not None and run.cost_tracker is not None:
             provider._cost_tracker = run.cost_tracker
         report = report or await write_first_look(
-            session, repo_id, root, provider=provider, settings=settings, app_url=web
+            session,
+            repo_id,
+            root,
+            provider=provider,
+            settings=settings,
+            app_url=web,
+            cross_repo=cross_repo_cut_inputs(root, find_workspace_root(root)),
         )
         statuses = await item_statuses(session, repo_id, report.items())
     if provider is not None and run.cost_tracker is not None:
@@ -544,7 +549,7 @@ async def _first_look(run: InitRun, settings: Any) -> Any:
         where,
         report.stamp.generator,
         report.stamp.cost,
-        agent=_for_an_agent(),
+        agent=_is_noninteractive_stream(),
         open_items=sum(s.status == "open" for s in statuses.values()),
     )
 
@@ -605,7 +610,7 @@ def complete_setup(run: InitRun) -> None:
 
     run.setup_outcome = setup_outcome = detect_editor_setup_outcome(
         repo_path,
-        interactive=(sys.stdin.isatty() and not opts.yes),
+        interactive=(stdin_is_console() and not opts.yes),
         first_index=run.first_index,
         no_editor_setup=not opts.editor_setup,
         configs_before=run.agent_configs_before,

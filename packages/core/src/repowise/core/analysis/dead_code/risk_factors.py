@@ -11,17 +11,14 @@ whole point. It is capped below the deletion-ready threshold and tagged with
 the risk factors that explain why, so the UI can present it as a *candidate to
 review* rather than as *safe to delete*.
 
-Static reachability + git age cannot *prove* a file is unused; it can only
+Static reachability cannot *prove* a file is unused; it can only
 say nothing imports it. For ordinary modules that is a strong signal. For a
 ``database/environment.db.js`` bootstrap file — exactly the class of file that
 is wired up by a runtime loader, a config key, or a string path rather than a
 static import — it is not. This module encodes that asymmetry.
 
-Note which way git age points for these files. Confidence rises the longer a
-file goes untouched, but a runtime-loaded asset is written once and then
-correct forever, so the top confidence tier is precisely where it lands. Age
-is evidence of deadness only for a file that something would have had to
-import in the first place.
+The date of the last commit is no evidence either way, so nothing here reads
+it: a loaded asset is written once and then correct forever.
 
 The classifier is pure path inspection, so it can run both at analysis time
 (to cap the persisted finding) and at read time (to defensively re-derive
@@ -31,6 +28,7 @@ effective safety for findings persisted before this logic existed).
 from __future__ import annotations
 
 import re
+from enum import Enum, auto
 from pathlib import PurePosixPath
 
 from repowise.core.ingestion.languages.specs.aura import aura_bundle
@@ -41,24 +39,97 @@ from repowise.core.ingestion.languages.specs.aura import aura_bundle
 # so the analyzer and every read-time consumer agree.
 SAFE_CONFIDENCE_THRESHOLD: float = 0.7
 
-# Confidence for an unreachable file that has no git row at all. Absence is
-# the weakest evidence the ladder sees, not the strongest: the file may be
-# untracked, newly added, or outside the walk that produced the rows. Held
-# below the deletion-ready threshold so no verdict is issued on it.
-NO_GIT_SIGNAL_CONFIDENCE: float = 0.5
+# Confidence of a finding with a weak doubt, and of a whole file with none: still
+# listed, never deletion-ready.
+WEAK_DOUBT_CONFIDENCE: float = 0.6
 
-# Confidence for an unused export whose absence nothing could have shown: no
-# importer of its file names the symbols it takes (a C ``#include``, a C#
-# ``using``, or no importer at all). Below the deletion-ready threshold, above
-# the review cap: still ranked, never issued as a deletion.
-UNPROVEN_EXPORT_CONFIDENCE: float = 0.6
-
-# Confidence ceiling applied to a finding that carries a runtime-load risk
-# factor. 0.4 is the default ``min_confidence`` floor across CLI, REST router,
-# and MCP tools (which import this value as their single source of truth), so the
-# finding still surfaces (as a medium / review-required candidate) but never
-# reads as deletion-ready.
+# Confidence ceiling of a finding with a real doubt, such as its name written in
+# another file. It is stored and counted as "needs a look", under ``LIST_FLOOR``, so
+# the default list leaves it out and it never reads as deletion-ready.
 RISK_CAP_CONFIDENCE: float = 0.4
+
+# The floor of the default list on every surface, above the stored floor: a
+# stored finding under it is counted as "needs a look" and listed on request
+# (``serving.split_listed``).
+LIST_FLOOR: float = 0.5
+
+
+class Doubt(Enum):
+    """What can speak against a finding. Raised with ``DeadCodeFindingData.doubt``."""
+
+    # Unused exports
+    UNPROVEN_ABSENCE = auto()  # no importer names the symbols it takes, so none could show a use
+    DEPRECATED = auto()  # kept for callers outside the repository
+    NO_IMPLEMENTOR = auto()  # an interface nothing is seen to implement
+    CONTRACT_METHOD = auto()
+    PROP_GUARD = auto()
+    NAMED_ELSEWHERE = auto()  # or its name could not be searched for
+    PUBLISHED_BESIDE = auto()  # its own file writes it again, only to comment on or export it
+    EXPORT_ONLY = auto()  # used in its own file: only the ``export`` is unneeded
+    SERVER_TEMPLATE = auto()
+    PLATFORM_DECLARATION = auto()  # a Kotlin ``expect``
+    PLATFORM_DECLARATION_USED = auto()
+    FILE_IN_DOUBT = auto()  # its file is unreachable and carries a doubt of its own
+    # Unreachable files
+    NAMESPACE_IMPORT = auto()
+    FILE_NAMED = auto()  # another file writes its name, in any casing
+    TYPE_NAMED = auto()
+    NAMED_BY_PATH = auto()
+    ENTRY_SHAPE = auto()
+    UNCLAIMED_UNIT = auto()  # a C/C++ source no build file the index reads lists
+    FOLDER_UNREACHED = auto()  # nothing in its folder is reached, so something may load the folder
+    # Both
+    WEAK_LANGUAGE = auto()  # its resolver misses common live shapes
+    UNKNOWN_MARK = auto()  # an attribute, annotation or decorator something may look for
+    MARKS_UNREAD = auto()
+    RUNTIME_FOLDER = auto()
+    RUNTIME_PATH = auto()  # ``path_risk_factors``
+    NAMED_IN_UNREAD_FILE = auto()
+    IMPORTED_BY_UNREAD_FILE = auto()
+    UNREAD_USES = auto()
+    PUBLISHED_API = auto()
+    UNCOMPILED = auto()  # no build unit compiles its language there, so it may be data
+    # Private symbols and methods
+    OWN_FILE_UNCHECKED = auto()
+    OUTSIDE_USE = auto()
+
+
+# The one place that says how far a doubt lowers a finding. From ``LIST_FLOOR`` it
+# is still listed, at ``RISK_CAP_CONFIDENCE`` it "needs a look", and 0.3 is under
+# what an analysis keeps by default.
+DOUBT_CONFIDENCE: dict[Doubt, float] = {
+    Doubt.UNPROVEN_ABSENCE: WEAK_DOUBT_CONFIDENCE,
+    Doubt.PUBLISHED_BESIDE: WEAK_DOUBT_CONFIDENCE,
+    Doubt.NAMESPACE_IMPORT: WEAK_DOUBT_CONFIDENCE,
+    Doubt.RUNTIME_FOLDER: WEAK_DOUBT_CONFIDENCE,
+    Doubt.RUNTIME_PATH: WEAK_DOUBT_CONFIDENCE,
+    Doubt.MARKS_UNREAD: WEAK_DOUBT_CONFIDENCE,
+    Doubt.WEAK_LANGUAGE: RISK_CAP_CONFIDENCE,
+    Doubt.UNCOMPILED: RISK_CAP_CONFIDENCE,
+    Doubt.UNKNOWN_MARK: RISK_CAP_CONFIDENCE,
+    Doubt.FOLDER_UNREACHED: RISK_CAP_CONFIDENCE,
+    Doubt.FILE_IN_DOUBT: RISK_CAP_CONFIDENCE,
+    Doubt.FILE_NAMED: RISK_CAP_CONFIDENCE,
+    Doubt.NO_IMPLEMENTOR: RISK_CAP_CONFIDENCE,
+    Doubt.CONTRACT_METHOD: RISK_CAP_CONFIDENCE,
+    Doubt.PROP_GUARD: RISK_CAP_CONFIDENCE,
+    Doubt.NAMED_ELSEWHERE: RISK_CAP_CONFIDENCE,
+    Doubt.SERVER_TEMPLATE: RISK_CAP_CONFIDENCE,
+    Doubt.PLATFORM_DECLARATION: RISK_CAP_CONFIDENCE,
+    Doubt.TYPE_NAMED: RISK_CAP_CONFIDENCE,
+    Doubt.NAMED_BY_PATH: RISK_CAP_CONFIDENCE,
+    Doubt.ENTRY_SHAPE: RISK_CAP_CONFIDENCE,
+    Doubt.NAMED_IN_UNREAD_FILE: RISK_CAP_CONFIDENCE,
+    Doubt.DEPRECATED: 0.3,
+    Doubt.EXPORT_ONLY: 0.3,
+    Doubt.PLATFORM_DECLARATION_USED: 0.3,
+    Doubt.UNCLAIMED_UNIT: 0.3,
+    Doubt.IMPORTED_BY_UNREAD_FILE: 0.3,
+    Doubt.UNREAD_USES: 0.3,
+    Doubt.PUBLISHED_API: 0.3,
+    Doubt.OWN_FILE_UNCHECKED: 0.3,
+    Doubt.OUTSIDE_USE: 0.3,
+}
 
 # Finding kinds that are never deletion-ready, whatever their confidence. A
 # whole file with no importers was measured well below the deletion-ready bar

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from rich.markup import escape
 
 from repowise.cli.helpers import load_config, load_state, run_async, save_state, warn
+from repowise.core.redaction import redact_secrets
 
 if TYPE_CHECKING:
     from repowise.core.persistence.vector_store import EmbedOutcome, NumpyVectorStore
@@ -39,7 +40,7 @@ def settle_member(repo_path: Path, *, index_only: bool, docs_flag: bool | None) 
     try:
         outcome = embed_owed_pages(repo_path, embedder)
     except Exception as exc:
-        return f"pages an earlier run left out of semantic search were not embedded: {exc}"
+        return f"pages an earlier run left out of semantic search were not embedded: {redact_secrets(str(exc))}"
     if outcome is None:
         return None
     if outcome.failed:

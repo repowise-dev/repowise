@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import pytest
 
+from repowise.core.analysis.dead_code.mentions import Mentions
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
 from repowise.core.analysis.dead_code.name_occurrences import clamp_unverified_absence
 from repowise.core.analysis.dead_code.risk_factors import RISK_CAP_CONFIDENCE
@@ -77,7 +78,7 @@ class TestUsedElsewhere:
             src__server_kt="package app\n\nfun start() = Registry()\n",
         )
         finding = _finding("Registry")
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert finding.confidence == RISK_CAP_CONFIDENCE
         assert finding.safe_to_delete is False
@@ -89,7 +90,7 @@ class TestUsedElsewhere:
             src__server_kt="package app\n\nfun start() = 1\n",
         )
         finding = _finding("Registry")
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert finding.confidence == 1.0
         assert finding.safe_to_delete is True
@@ -106,7 +107,7 @@ class TestUsedElsewhere:
             }
         )
         finding = _finding("WindowHide", file_path="runtime/runtime.js")
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert finding.confidence == 1.0
         assert finding.safe_to_delete is True
@@ -120,7 +121,7 @@ class TestUsedElsewhere:
             }
         )
         finding = _finding("WindowHide", file_path="runtime/runtime.mjs")
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert finding.confidence == 1.0
 
@@ -134,7 +135,7 @@ class TestUsedElsewhere:
             }
         )
         finding = _finding("WindowHide", file_path="runtime/runtime.js")
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert finding.confidence == RISK_CAP_CONFIDENCE
 
@@ -146,7 +147,7 @@ class TestUsedElsewhere:
             main_tf='resource "aws_lambda_function" "b" {\n  handler = "broker.handleEvent"\n}\n',
         )
         finding = _finding("handleEvent", file_path="broker.mjs")
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert finding.confidence == RISK_CAP_CONFIDENCE
         assert "main.tf" in finding.evidence[-1]
@@ -166,7 +167,7 @@ class TestOwnFile:
             )
         )
         finding = _finding("Row", file_path="src/sky.cpp", start_line=1, end_line=1)
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert finding.confidence == RISK_CAP_CONFIDENCE
         assert "src/sky.cpp:3" in finding.evidence[-1]
@@ -182,7 +183,7 @@ class TestOwnFile:
             )
         )
         finding = _finding("walk", file_path="src/rec.py", start_line=1, end_line=4)
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert finding.confidence == 1.0
         assert finding.safe_to_delete is True
@@ -190,7 +191,7 @@ class TestOwnFile:
     def test_unknown_span_cannot_be_answered_and_caps(self):
         source = _src(src__lib_kt="class Registry\n")
         finding = _finding("Registry", start_line=None, end_line=None)
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert finding.confidence == RISK_CAP_CONFIDENCE
         # The repository *was* searched and nothing was found in another file.
@@ -215,7 +216,7 @@ class TestOwnFile:
             )
         )
         finding = _finding("walk", file_path="src/rec.py", start_line=4, end_line=7)
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert finding.confidence == 1.0
 
@@ -231,7 +232,7 @@ class TestOwnFile:
         )
         first = _finding("process", file_path="src/util.cpp", start_line=1, end_line=3)
         second = _finding("process", file_path="src/util.cpp", start_line=5, end_line=7)
-        clamp_unverified_absence([first, second], source)
+        clamp_unverified_absence([first, second], Mentions(source))
 
         assert first.confidence == 1.0
         assert second.confidence == 1.0
@@ -254,7 +255,7 @@ class TestOwnFile:
         )
         klass = _finding("process", file_path="src/util.cpp", start_line=1, end_line=5)
         func = _finding("process", file_path="src/util.cpp", start_line=7, end_line=7)
-        clamp_unverified_absence([klass, func], source)
+        clamp_unverified_absence([klass, func], Mentions(source))
 
         assert func.confidence == RISK_CAP_CONFIDENCE
         assert "src/util.cpp:3" in func.evidence[-1]
@@ -264,7 +265,7 @@ class TestOwnFile:
             src__lib_kt="class Registry\n", src__b_kt="fun f() = Registry()\n"
         )
         finding = _finding("Registry")
-        clamp_unverified_absence([finding, finding], source)
+        clamp_unverified_absence([finding, finding], Mentions(source))
 
         assert len(finding.evidence) == 1
 
@@ -274,7 +275,7 @@ class TestScopeAndSafety:
 
     def test_no_source_access_declines_rather_than_guessing(self):
         finding = _finding("Registry")
-        clamp_unverified_absence([finding], {})
+        clamp_unverified_absence([finding], Mentions({}))
 
         assert finding.confidence == 1.0
         assert finding.evidence == []
@@ -292,7 +293,7 @@ class TestScopeAndSafety:
             src__lib_kt="class Registry\n", src__b_kt="fun f() = Registry()\n"
         )
         finding = _finding("Registry", kind=kind, confidence=0.9)
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert finding.confidence == 0.9
 
@@ -304,27 +305,26 @@ class TestScopeAndSafety:
             src__lib_kt="class Registry\n", src__b_kt="fun f() = Registry()\n"
         )
         finding = _finding("Registry", confidence=0.5)
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert finding.confidence <= 0.5
 
-    def test_a_finding_already_at_the_cap_is_left_alone(self):
-        # Otherwise every low-confidence finding collects a second evidence
-        # line saying something its confidence already said.
+    def test_a_finding_already_at_the_cap_still_says_where_the_name_is_written(self):
         source = _src(
             src__lib_kt="class Registry\n", src__b_kt="fun f() = Registry()\n"
         )
         finding = _finding("Registry", confidence=RISK_CAP_CONFIDENCE)
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
-        assert finding.evidence == []
+        assert finding.confidence == RISK_CAP_CONFIDENCE
+        assert "src/b.kt" in finding.evidence[0]
 
     def test_no_finding_is_ever_removed(self):
         source = _src(
             src__lib_kt="class Registry\n", src__b_kt="fun f() = Registry()\n"
         )
         findings = [_finding("Registry"), _finding("Stranded")]
-        result = clamp_unverified_absence(findings, source)
+        result = clamp_unverified_absence(findings, Mentions(source))
 
         assert len(result) == 2
 
@@ -334,7 +334,7 @@ class TestScopeAndSafety:
         # cannot ask, not an answer.
         source = _src(src__lib_kt="class Ab\n")
         finding = _finding("Ab")
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert finding.confidence == RISK_CAP_CONFIDENCE
         assert "could not be searched" in finding.evidence[-1]
@@ -347,7 +347,7 @@ class TestScopeAndSafety:
             src__other_py="caf = 1\n",
         )
         finding = _finding("café", file_path="src/lib.py")
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert "could not be searched" in finding.evidence[-1]
         assert "other.py" not in finding.evidence[-1]
@@ -361,7 +361,7 @@ class TestScopeAndSafety:
             src__b_kt="val x = Foo$Companion\n",
         )
         finding = _finding("Foo$Companion")
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert "could not be searched" in finding.evidence[-1]
 
@@ -371,7 +371,7 @@ class TestScopeAndSafety:
             src__b_ts="import { currentUser$ } from './a'; console.log(currentUser$);\n",
         )
         finding = _finding("currentUser$", file_path="src/a.ts")
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert finding.confidence == RISK_CAP_CONFIDENCE
         assert "src/b.ts" in finding.evidence[-1]
@@ -382,7 +382,7 @@ class TestScopeAndSafety:
             src__b_ts="import { ws } from './a'; console.log(ws);\n",
         )
         finding = _finding("ws", file_path="src/a.ts")
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert finding.confidence == RISK_CAP_CONFIDENCE
         assert "src/b.ts" in finding.evidence[-1]
@@ -392,7 +392,7 @@ class TestScopeAndSafety:
         # about this file was established either way.
         source = _src(src__other_kt="fun f() = 1\n")
         finding = _finding("Registry")
-        clamp_unverified_absence([finding], source)
+        clamp_unverified_absence([finding], Mentions(source))
 
         assert finding.confidence == RISK_CAP_CONFIDENCE
         assert "could not be searched" in finding.evidence[-1]

@@ -2,16 +2,8 @@
 
 import { useId, useState, type ComponentType, type ElementType, type ReactNode } from "react";
 import {
-  BookOpen,
-  FlaskConical,
-  Gauge,
-  GitCommitHorizontal,
-  HeartPulse,
-  Lightbulb,
   Link2,
   ListChecks,
-  Shield,
-  Wrench,
 } from "lucide-react";
 import type {
   ActionHorizonKey,
@@ -38,6 +30,7 @@ import { ACTION_LINK } from "../shared/link-styles";
 import { Segmented } from "../shared/segmented";
 import { formatNumber } from "../lib/format";
 import { NAME_LINK } from "./page-section";
+import { VIEW_ICONS } from "../view-icons";
 
 export interface WorkspaceNextActionsProps {
   data: WorkspaceActionsResponse;
@@ -204,15 +197,15 @@ export function leadSteps(data: WorkspaceActionsResponse, horizon: ActionHorizon
 
 /** The sidebar's icon for the page an action's evidence is on. */
 const SURFACE_ICON: Record<string, ComponentType<{ className?: string; strokeWidth?: number }>> = {
-  file: HeartPulse,
-  dead_code: HeartPulse,
-  findings: Wrench,
-  performance: Gauge,
-  security: Shield,
-  doc_drift: BookOpen,
-  decisions: Lightbulb,
-  commits: GitCommitHorizontal,
-  coverage: FlaskConical,
+  file: VIEW_ICONS.codeHealth,
+  dead_code: VIEW_ICONS.codeHealth,
+  findings: VIEW_ICONS.refactoring,
+  performance: VIEW_ICONS.production,
+  security: VIEW_ICONS.security,
+  doc_drift: VIEW_ICONS.docs,
+  decisions: VIEW_ICONS.decisions,
+  commits: VIEW_ICONS.commits,
+  coverage: VIEW_ICONS.tests,
   setup: ListChecks,
 };
 

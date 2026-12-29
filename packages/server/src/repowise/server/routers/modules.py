@@ -8,12 +8,13 @@ from __future__ import annotations
 
 from urllib.parse import unquote
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.models import DecisionRecord
-from repowise.server.deps import get_db_session, verify_api_key
+from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
 from repowise.server.schemas import (
     GoverningDecisionRef,
     ModuleHealthDetail,
@@ -41,6 +42,7 @@ router = APIRouter(
 )
 async def list_module_health(
     repo_id: str,
+    request: Request,
     sort: str = Query(
         "health_score", description="health_score | hotspot_count | dead_code_lines | file_count"
     ),
@@ -48,7 +50,7 @@ async def list_module_health(
     offset: int = Query(0, ge=0),
     session: AsyncSession = Depends(get_db_session),
 ) -> Paginated[ModuleHealthSummary]:
-    accs = await aggregate_modules(session, repo_id)
+    accs = await aggregate_modules(session, repo_id, cross_repo_cut_inputs(request, repo_id))
     rows = [ModuleHealthSummary(**summarize(a)) for a in accs.values()]
 
     # Default ascending for health_score (worst first); descending for others.
@@ -84,6 +86,7 @@ async def _decision_refs(
                 select(DecisionRecord).where(
                     DecisionRecord.repository_id == repo_id,
                     DecisionRecord.id.in_(decision_ids),
+                    await servable_rows(session),
                 )
             )
         )
@@ -111,11 +114,13 @@ async def _decision_refs(
 async def get_module_health(
     repo_id: str,
     module_path: str,
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
 ) -> ModuleHealthDetail:
     from repowise.server.services.module_health import top_level_module
 
-    accs = await aggregate_modules(session, repo_id)
+    cut = cross_repo_cut_inputs(request, repo_id)
+    accs = await aggregate_modules(session, repo_id, cut)
     decoded = unquote(module_path)
 
     # 1. Exact module match
@@ -134,7 +139,7 @@ async def get_module_health(
         )
 
     # 2. Single-file health from individual DB rows
-    single = await build_single_file_health(session, repo_id, decoded)
+    single = await build_single_file_health(session, repo_id, decoded, cut)
     if single is not None:
         owners = single.pop("owners")
         top_hotspots = single.pop("top_hotspots")

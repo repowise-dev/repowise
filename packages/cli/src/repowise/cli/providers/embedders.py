@@ -11,6 +11,7 @@ from repowise.cli.providers.keys import (
     embedder_key_env_vars,
     resolve_embedder_api_key,
 )
+from repowise.core.redaction import redact_secrets
 
 
 def _embedder_kwargs(embedder_name: str, repo_path: Any = None) -> dict[str, Any]:
@@ -246,11 +247,12 @@ def same_model_without_key(name: str, repo_path: Any, recorded: str) -> bool:
     """Whether embedder *name* is the *recorded* one (``embedder_identity``), key or no key."""
     from repowise.core.persistence.vector_store.numpy_store import embedder_identity
     from repowise.core.providers.embedding.registry import _BUILTIN_EMBEDDERS, get_embedder
+    from repowise.core.providers.embedding.resolve import embedder_model_kwargs
 
-    kwargs = _embedder_kwargs(name, repo_path)
+    # Built to read its model name, never called, so it needs no address or key.
+    kwargs = embedder_model_kwargs(name, repo_path)
     if embedder_key_env_vars(name):
-        # Built to read its model name, never called.
-        kwargs["api_key"] = kwargs.get("api_key") or "unset"
+        kwargs["api_key"] = "unset"
     try:
         return embedder_identity(get_embedder(name, **kwargs)) == recorded
     except Exception:
@@ -329,7 +331,7 @@ def build_embedder(
                 searched = f"\nNo API key was found in any of:\n{places}"
 
         # Escaped: an install hint such as "repowise[local-embed]" is not markup.
-        problem = f"{type(exc).__name__}: {escape(str(exc))}{searched}"
+        problem = f"{type(exc).__name__}: {escape(redact_secrets(str(exc)))}{searched}"
         if not fallback:
             err_console.print(
                 f"[red]Embedder '{embedder_name_resolved}' could not be built:[/red] {problem}"

@@ -18,8 +18,9 @@ import os
 import posixpath
 import re
 import time
+from collections.abc import Iterator
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from repowise.core.providers.llm.base import RateLimitError
 from repowise.core.providers.llm.error_hints import describe_provider_error
@@ -38,6 +39,9 @@ from repowise.server.mcp_server.tool_answer.config import (
     _SYNTHESIS_RETRY_TOKEN_FACTOR,
     _SYNTHESIS_TEMPERATURE,
 )
+
+if TYPE_CHECKING:
+    from repowise.core.providers.llm.resolve import LLMSelection
 
 _log = logging.getLogger("repowise.mcp.answer")
 
@@ -159,10 +163,10 @@ def _resolve_provider_for_answer(repo_path: Path | None = None):
     repo, reading its ``config.yaml`` and ``.env`` without a separate config.
     ``REPOWISE_DOC_MODEL`` overrides the model for synthesis only.
 
-    A configured provider whose key is absent must not end resolution:
-    returning None there made get_answer drop silently to retrieval-only mode
-    while another provider's key sat in the environment. It falls through to
-    auto-detection instead.
+    With no usable provider configured, one whose key is set up for repowise is
+    taken (:func:`answers_allowed`), as is any key when ``REPOWISE_DOC_MODEL``
+    names a model for answers. A key that is only found is left alone and named
+    by :func:`_unused_key_note`.
 
     A host that injected a provider with ``serving(ctx, answer_provider=...)``
     gets that one, and the repo's config is not read.
@@ -171,70 +175,121 @@ def _resolve_provider_for_answer(repo_path: Path | None = None):
     if injected is not None:
         return injected
     try:
-        from repowise.core.providers.llm.registry import (
-            PROVIDER_AUTODETECT_ORDER,
-            get_provider,
-            provider_credentials_present,
-        )
+        from repowise.core.providers.llm.registry import get_provider
         from repowise.core.providers.llm.resolve import (
+            UntrustedBaseUrlError,
             llm_provider_kwargs,
             provider_ready,
-            repo_getenv,
-            resolve_api_key,
-            resolve_llm,
         )
     except Exception:
         _log.warning("Provider registry import failed", exc_info=True)
         return None
 
-    doc_model = (os.environ.get("REPOWISE_DOC_MODEL") or "").strip() or None
+    for selection, configured in _selections_to_try(repo_path):
+        if provider_ready(selection.provider, repo_path):
+            try:
+                kwargs = llm_provider_kwargs(selection, repo_path)
+                provider = get_provider(selection.provider, **kwargs)
+            except UntrustedBaseUrlError as refusal:
+                _log.warning("%s", refusal)
+                continue
+            except Exception:
+                _log.warning("get_provider(%s) failed", selection.provider, exc_info=True)
+                provider = None
+            if provider is not None:
+                return provider
+        if configured:
+            _log.warning(
+                "Configured provider %r has no usable key/setup; trying the other "
+                "keys set up for repowise.",
+                selection.provider,
+            )
+    return None
 
-    def _build(provider_name: str | None = None):
-        selection = resolve_llm(
+
+def _selections_to_try(repo_path: Path | None) -> Iterator[tuple[LLMSelection, bool]]:
+    """``(selection, configured)`` in order: the configured provider, then the other keys."""
+    from repowise.core.providers.llm.resolve import (
+        answers_allowed,
+        credentialed_providers,
+        resolve_llm,
+    )
+
+    doc_model = _doc_model()
+
+    def select(provider: str | None = None) -> LLMSelection:
+        return resolve_llm(
             repo_path,
-            provider=provider_name,
+            provider=provider,
             model=doc_model,
             override_source="env:REPOWISE_DOC_MODEL",
             autodetect=False,
         )
-        if selection.provider is None:
-            return None, None
-        if not provider_ready(selection.provider, repo_path):
-            return None, selection.provider
-        try:
-            kwargs = llm_provider_kwargs(selection, repo_path)
-            return get_provider(selection.provider, **kwargs), selection.provider
-        except Exception:
-            _log.warning("get_provider(%s) failed", selection.provider, exc_info=True)
-            return None, selection.provider
 
-    provider, name = _build()
-    if provider is not None:
-        return provider
-    if name:
-        _log.warning(
-            "Configured provider %r has no usable key/setup; falling back to "
-            "auto-detection from available API keys.",
-            name,
-        )
+    chosen = select()
+    if chosen.provider:
+        yield chosen, True
+    # Only the keyed providers participate: a keyless one is "usable" everywhere,
+    # so auto-detecting it would hijack every repo that never configured it.
+    for candidate in credentialed_providers(repo_path):
+        if candidate != chosen.provider and (doc_model or answers_allowed(candidate, repo_path)):
+            yield select(candidate), False
 
-    # Auto-detect from whatever credentials are present. Only the keyed
-    # providers participate: a keyless one is "usable" everywhere, so
-    # auto-detecting it would hijack every repo that never configured it.
-    getenv = repo_getenv(repo_path)
-    for candidate in PROVIDER_AUTODETECT_ORDER:
-        if candidate == name:
-            # Already attempted above with the same credentials.
-            continue
-        if not (
-            provider_credentials_present(candidate, getenv)
-            or resolve_api_key(candidate, repo_path)[0]
-        ):
-            continue
-        provider, _ = _build(candidate)
-        if provider is not None:
-            return provider
+
+def log_no_synthesis(repo_path: Path | None) -> None:
+    """Say why this answer has no written part, unless a refused address was logged as why."""
+    from repowise.core.providers.llm.resolve import provider_ready, unconfirmed_address
+
+    if any(
+        provider_ready(selection.provider, repo_path) and unconfirmed_address(selection, repo_path)
+        for selection, _configured in _selections_to_try(repo_path)
+    ):
+        return
+    _log.warning(
+        "get_answer running WITHOUT synthesis: no LLM provider is set up "
+        "(`repowise config set provider <name>`, and its API key)."
+    )
+
+
+def _doc_model() -> str | None:
+    return (os.environ.get("REPOWISE_DOC_MODEL") or "").strip() or None
+
+
+def _unused_key_note(repo_path: Path | None) -> str | None:
+    """The line naming a key this answer left alone and the command that turns it on."""
+    from repowise.core.providers.llm.resolve import (
+        answers_allowed,
+        credentialed_providers,
+        resolve_llm,
+        unused_key_line,
+    )
+    from repowise.core.settings.views import set_command
+
+    if _doc_model():
+        return None
+    chosen = resolve_llm(repo_path, autodetect=False).provider
+    for name in credentialed_providers(repo_path):
+        if name != chosen and not answers_allowed(name, repo_path):
+            return unused_key_line(
+                name, repo_path, set_command("provider", name, _path_to_name(repo_path))
+            )
     return None
+
+
+def _path_to_name(repo_path: Path | None) -> str | None:
+    """The ``--path`` a command for this repo needs: none when run at its root.
+
+    A folder below the root may belong to another indexed repo, which would take
+    the setting instead.
+    """
+    if repo_path is None:
+        return None
+    try:
+        if Path.cwd() == Path(repo_path).resolve():
+            return None
+    except OSError:  # the folder the server was started in is gone
+        pass
+    return Path(repo_path).as_posix()
 
 
 def has_small_window(provider) -> bool:

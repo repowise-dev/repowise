@@ -340,6 +340,15 @@ export function docPageCount(summary: OverviewSummaryResponse): number {
 }
 
 /**
+ * The files the single-author count is taken from. The graph's file count
+ * holds docs and config files that count never reads, so it stands in only
+ * for a server that sends no total.
+ */
+export function ownedFilesTotal(summary: OverviewSummaryResponse): number {
+  return summary.explore?.ownership?.tracked_files || summary.stats.file_count;
+}
+
+/**
  * The column beside the health hero: documentation, and on hosts that
  * backtest it, how well the health ranking predicted bug fixes.
  */
@@ -516,7 +525,7 @@ export function buildExploreCards(
       key: "contributors",
       label: c.cardOwnership,
       href: `${base}/owners`,
-      ...ownershipFigure(explore, stats.file_count, c),
+      ...ownershipFigure(explore, ownedFilesTotal(summary), c),
     },
     {
       key: "architecture",

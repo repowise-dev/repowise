@@ -26,17 +26,14 @@ A declaration pairs by package and name, read from the source.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from ...ingestion.languages.registry import REGISTRY
+from .mentions import Mentions, searchable_token
 from .models import DeadCodeFindingData, DeadCodeKind
-from .name_occurrences import occurrence_files, searchable_token
-from .risk_factors import RISK_CAP_CONFIDENCE
-
-#: Where an ``expect`` with a real use lands: below the review floor, so the
-#: default report hides it while ``--min-confidence 0`` still lists it.
-EXPECT_USED_CONFIDENCE = 0.3
+from .risk_factors import Doubt
 
 # ``[annotations] [modifiers] expect|actual [modifiers] keyword [<T>] [Receiver.]Name``.
 # Constructors are members of an ``actual class`` and never a finding of their own.
@@ -75,7 +72,7 @@ def _package(text: str) -> str:
     return match.group(1) if match else ""
 
 
-def _platform_index(source_map: dict[str, bytes]) -> dict[tuple[str, str], list[_PlatformDecl]]:
+def _platform_index(source_map: Mapping[str, bytes]) -> dict[tuple[str, str], list[_PlatformDecl]]:
     """``(package, name)`` -> its ``expect`` / ``actual`` declarations."""
     index: dict[tuple[str, str], list[_PlatformDecl]] = {}
     for path, blob in source_map.items():
@@ -124,7 +121,7 @@ def _role(
 
 
 def settle_platform_declarations(
-    findings: list[DeadCodeFindingData], source_map: dict[str, bytes]
+    findings: list[DeadCodeFindingData], mentions: Mentions
 ) -> list[DeadCodeFindingData]:
     """Drop paired ``actual`` findings and re-judge ``expect`` ones; see the module doc.
 
@@ -133,13 +130,13 @@ def settle_platform_declarations(
     """
     if not any(_is_kotlin(f.file_path) for f in findings):
         return findings
-    index = _platform_index(source_map)
+    index = _platform_index(mentions.source_map)
     packages = {d.path: d.package for decls in index.values() for d in decls}
     paired_files = _paired_actual_files(index)
     roles = {id(f): _role(f, index, packages, paired_files) for f in findings}
     expects = [f for f in findings if roles[id(f)] == "expect"]
     if expects:
-        _judge_expects(expects, source_map, index, packages)
+        _judge_expects(expects, mentions, index, packages)
     return [f for f in findings if roles[id(f)] != "actual"]
 
 
@@ -152,7 +149,7 @@ def _sees(text: str, package: str, name: str) -> bool:
 
 
 def _first_use(
-    source_map: dict[str, bytes],
+    source_map: Mapping[str, bytes],
     candidates: set[str],
     key: tuple[str, str],
     declarations: set[tuple[str, int]],
@@ -174,7 +171,7 @@ def _first_use(
 
 def _judge_expects(
     expects: list[DeadCodeFindingData],
-    source_map: dict[str, bytes],
+    mentions: Mentions,
     index: dict[tuple[str, str], list[_PlatformDecl]],
     packages: dict[str, str],
 ) -> None:
@@ -182,23 +179,23 @@ def _judge_expects(
     # which says it could not be searched for.
     tokens = {id(f): searchable_token(f.symbol_name or "") for f in expects}
     searchable = [f for f in expects if tokens[id(f)]]
-    occurrences = occurrence_files(source_map, {tokens[id(f)] for f in searchable})
+    occurrences = mentions.writers({tokens[id(f)] for f in searchable})
     for finding in searchable:
         name = finding.symbol_name
         key = (packages[finding.file_path], name)
         decls = index.get(key, [])
         declarations = {(d.path, d.line) for d in decls}
-        used_at = _first_use(source_map, occurrences.get(tokens[id(finding)], set()), key, declarations)
-        finding.safe_to_delete = False
+        writers = occurrences.get(tokens[id(finding)], set())
+        used_at = _first_use(mentions.source_map, writers, key, declarations)
         if used_at:
-            finding.confidence = min(finding.confidence, EXPECT_USED_CONFIDENCE)
             finding.reason = f"Multiplatform expect '{name}' is not imported, but is used in its package"
-            finding.evidence.append(
+            finding.doubt(
+                Doubt.PLATFORM_DECLARATION_USED,
                 f"'{name}' is used at {used_at}; the import graph does not bind "
-                "uses of a name its platform actuals also declare"
+                "uses of a name its platform actuals also declare",
             )
             continue
-        finding.confidence = min(finding.confidence, RISK_CAP_CONFIDENCE)
+        finding.doubt(Doubt.PLATFORM_DECLARATION)
         actuals = sum(1 for d in decls if d.modifier == "actual")
         finding.reason = (
             f"Multiplatform expect '{name}' has no use outside its {actuals} platform actual(s)"

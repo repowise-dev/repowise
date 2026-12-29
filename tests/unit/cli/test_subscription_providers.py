@@ -33,7 +33,7 @@ def _no_keys(monkeypatch: Any, tmp_path: Path) -> None:
     for var in (*_KEYS, "REPOWISE_PROVIDER", "REPOWISE_CLAUDE_CLI_CONCURRENCY"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(tmp_path / "global"))
-    monkeypatch.setattr(ui, "_detect_ollama_status", lambda: False)
+    monkeypatch.setattr(ui, "_detect_ollama_status", lambda *_a: False)
     resolve.clear_cache()
 
 

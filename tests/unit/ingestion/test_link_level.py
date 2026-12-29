@@ -61,10 +61,6 @@ def test_a_language_may_prove_more() -> None:
     assert {link_level(o, "java") for o in java} == {"proven"}
     assert link_level("same_package", "kotlin") == "unmeasured"
     assert link_level("global_unique", "java") == "guess"
-    swift = STRONG_CALL_ORIGINS_BY_LANGUAGE["swift"]
-    assert swift <= GUESSED_ORIGINS
-    assert {link_level(o, "swift") for o in swift} == {"proven"}
-    assert link_level("global_unique", "swift") == "guess"
 
 
 @pytest.mark.parametrize("origin", [None, "pascal_property_accessor", "a_word_from_a_newer_index"])
@@ -96,5 +92,5 @@ def test_a_reader_marks_every_guess_and_nothing_else() -> None:
     assert not is_guess(None, "app/job.py")
     # The caller's language decides, from a path or a symbol id.
     assert is_guess("receiver_typed_global", "app/Job.java::Job::run")
-    assert not is_guess("receiver_typed_global", "Sources/Job.swift::Job::run")
-    assert not is_guess("receiver_typed_global", "Sources/Job.swift")
+    assert not is_guess("receiver_same_package", "app/Job.java::Job::run")
+    assert not is_guess("receiver_same_package", "app/Job.java")

@@ -31,7 +31,7 @@ from typing import Any
 
 from repowise.core import fs_walk
 from repowise.core.exclusion import build_exclude_spec, is_excluded
-from repowise.core.fsutils import repo_relative
+from repowise.core.fsutils import link_leaves, repo_relative
 from repowise.core.ingestion.traverser import is_output_dir
 
 from .grouping import ConceptGroup
@@ -313,15 +313,17 @@ def _exclude_spec(repo_root: Path) -> Any:
 def _is_minable(path: Path, repo_root: Path, spec: Any) -> bool:
     """Whether a document may be quoted as where a term is written.
 
-    Two rules, both learned the same way. The repository's own exclusion rules
-    are honoured because a path the user told git to ignore is scratch work,
-    and the capability table cited ``local-stash/`` harnesses as authoritative
-    definitions. Market-facing documents are dropped by name because their
-    headings look exactly like subsystem names and nothing downstream can tell
-    the difference.
+    The repository's own exclusion rules are honoured because a path the user
+    told git to ignore is scratch work, and the capability table cited
+    ``local-stash/`` harnesses as authoritative definitions. Market-facing
+    documents are dropped by name because their headings look exactly like
+    subsystem names and nothing downstream can tell the difference. A link to a
+    file outside the repository is not its document.
     """
-    return not is_excluded(_rel(path, repo_root), spec) and not _NON_NORMATIVE_DOC_NAMES.search(
-        path.name
+    return (
+        not is_excluded(_rel(path, repo_root), spec)
+        and not _NON_NORMATIVE_DOC_NAMES.search(path.name)
+        and not link_leaves(path, repo_root)
     )
 
 
@@ -336,7 +338,7 @@ def _doc_paths(repo_root: Path, *, patterns: tuple[str, ...] = ("*.md",)) -> lis
                 files.append(candidate)
         for rel_dir in DOC_DIRS:
             directory = repo_root / rel_dir
-            if not directory.is_dir():
+            if not directory.is_dir() or link_leaves(directory, repo_root):
                 continue
             found: list[Path] = []
             for pattern in patterns:
@@ -897,7 +899,9 @@ def _scan_tree(repo_root: Path) -> tuple[list[tuple[str, str]], frozenset[str]]:
     spec = _exclude_spec(repo_root)
 
     for dirpath, dirnames, filenames in fs_walk.walk_repo(
-        repo_root, prune_dirs=_EXTRA_PRUNED_DIRS, prune=is_output_dir
+        repo_root,
+        prune_dirs=_EXTRA_PRUNED_DIRS,
+        prune=lambda d: is_output_dir(d) or link_leaves(d, repo_root),
     ):
         # Hidden directories are tool and agent territory — CI definitions,
         # editor state, hook configuration — never the subsystem prose that
@@ -939,7 +943,7 @@ def _scan_tree(repo_root: Path) -> tuple[list[tuple[str, str]], frozenset[str]]:
                 break
             path = dirpath / name
             rel = _rel(path, repo_root)
-            if is_excluded(rel, spec):
+            if is_excluded(rel, spec) or link_leaves(path, repo_root):
                 continue
             try:
                 text = path.read_text(encoding="utf-8", errors="replace")[:_MAX_SOURCE_BYTES]

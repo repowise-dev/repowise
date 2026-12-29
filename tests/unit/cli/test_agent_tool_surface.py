@@ -88,3 +88,9 @@ def test_a_removal_that_changes_nothing_is_not_named(tmp_path: Path) -> None:
 def test_an_unreadable_config_reports_nothing(tmp_path: Path) -> None:
     _config(tmp_path, "mcp: [unclosed\n")
     assert agent_tool_surface(tmp_path, "codex") is None
+
+
+def test_a_list_of_wrong_names_reports_the_default_in_force(tmp_path: Path) -> None:
+    _config(tmp_path, "mcp:\n  tools: standrad\n")
+    surface = agent_tool_surface(tmp_path, "codex")
+    assert (surface["profile"], surface["tool_count"]) == ("core", 5)

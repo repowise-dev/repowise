@@ -89,7 +89,7 @@ from ..test_paths import (
     nodeid_without_phase,
     paired_test_names,
 )
-from ..test_runners import PYTHON_SUFFIXES, TEST_CODE_SUFFIXES, is_code_file
+from ..test_runners import HEADER_SUFFIXES, PYTHON_SUFFIXES, TEST_CODE_SUFFIXES, is_code_file
 
 # Runner rendering moved to its owner; these names stay importable from here.
 from ..test_runners import RUN_ALL as RUN_ALL
@@ -595,8 +595,10 @@ def is_runnable_test(
 @functools.lru_cache(maxsize=_PATH_MEMO)
 def _runnable_name(path: str) -> bool:
     p = PurePosixPath(path)
+    suffix = p.suffix.lower()
     return (
-        p.suffix.lower() in TEST_CODE_SUFFIXES
+        suffix in TEST_CODE_SUFFIXES
+        and suffix not in HEADER_SUFFIXES
         and not is_test_support_module(path)
         and is_test_path(p.name)
     )

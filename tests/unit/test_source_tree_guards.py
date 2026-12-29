@@ -234,6 +234,9 @@ def _resolved_call_origins() -> dict[str, set[float]]:
                     node.args[4] if len(node.args) > 4 else None,
                 )
                 confidence = node.args[2] if len(node.args) > 2 else None
+            elif name == "_PerlDispatch":
+                # Says what the ``ResolvedCall`` of the call will be stamped with.
+                origin, confidence = node.args[1], node.args[2]
             else:
                 continue
             if origin is None or not _is_str_constant(origin):
@@ -869,6 +872,9 @@ _BARE_TYPE_KNOWN: dict[str, int] = {
     # trailing segment, which is the member — the opposite end, the same reason
     # `receiver_types.py` is exempt.
     _PREFIX + "framework_edges/aspnet.py": 1,
+    # Turns a Blade tag's path (`form.date-input`) into a class path. Every
+    # segment is kept, and a tag is not a type name.
+    _PREFIX + "framework_edges/laravel.py": 1,
     # Real copies, each held by a consumer no gate here measures: converting
     # them moves framework edges, C++ symbol parent names and Go
     # `method_implements` edges respectively. Removable once those are covered.

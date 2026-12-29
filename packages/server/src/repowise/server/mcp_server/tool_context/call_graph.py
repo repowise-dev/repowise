@@ -31,7 +31,11 @@ from repowise.server.mcp_server._basis import (
     go_variant_basis,
 )
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
-from repowise.server.mcp_server._edit_sites import attach_call_text, first_call_line
+from repowise.server.mcp_server._edit_sites import (
+    attach_call_text,
+    call_line_fields,
+    drop_call_line,
+)
 from repowise.server.mcp_server._graph_files import keep_projected_edge
 from repowise.server.mcp_server._helpers import filter_dicts_by_key
 from repowise.server.mcp_server._index_state import index_state_key
@@ -376,8 +380,8 @@ def _split_edges(
         if e.target_node_id == node_id:
             row = _neighbor_entry(e, e.source_node_id, run.node_map, with_edge_type=is_call)
             # ``line`` is where the caller is defined; this is where it calls.
-            if is_call and (call_line := first_call_line(e.call_lines_json)):
-                row["call_line"] = call_line
+            if is_call:
+                row |= call_line_fields(e.call_lines_json)
             inbound.append(row)
         if e.source_node_id == node_id:
             outbound.append(
@@ -424,8 +428,7 @@ async def _interface_rows(run: _CallGraphRun) -> list[dict[str, Any]]:
         row = _neighbor_entry(edge, edge.source_node_id, nodes, with_edge_type=True)
         row["via"] = VIA_INTERFACE
         row["via_base"] = base_id
-        if call_line := first_call_line(edge.call_lines_json):
-            row["call_line"] = call_line
+        row |= call_line_fields(edge.call_lines_json)
         rows.append(row)
     return _unique_by_symbol(filter_dicts_by_key(rows, "file", run.exclude_spec))
 
@@ -447,8 +450,7 @@ async def _construction_rows(run: _CallGraphRun) -> list[dict[str, Any]]:
         row["via"] = constructs_label(edge.target_node_id)
         # The call line names the class, so its live text is checked against it.
         row["target"] = edge.target_node_id
-        if call_line := first_call_line(edge.call_lines_json):
-            row["call_line"] = call_line
+        row |= call_line_fields(edge.call_lines_json)
         rows.append(row)
     return _unique_by_symbol(filter_dicts_by_key(rows, "file", run.exclude_spec))
 
@@ -511,7 +513,7 @@ async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[s
     served = {id(row) for row in visible}
     for row in rows:
         if id(row) not in served:
-            row.pop("call_line", None)
+            drop_call_line(row)
 
 
 async def _production_first(run: _CallGraphRun, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -540,7 +542,7 @@ async def _wrapper_rows_beside_few_tests(
     dropped = [h for h in hop if origins[h.get("file") or ""] == "test"]
     # Never checked against the live file.
     for row in dropped:
-        row.pop("call_line", None)
+        drop_call_line(row)
     said = [f"Rows added after them, through a wrapper (via_wrapper): {len(kept)}."] if kept else []
     if dropped:
         said.append(f"Callers of a wrapper, in tests, not shown: {len(dropped)}.")

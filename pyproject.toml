@@ -7,8 +7,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "repowise"
-version = "0.65.0"
-description = "Open source index for coding agents. Up to 99% fewer files opened, plus the callers, tests, history, performance and production errors behind every function."
+version = "0.66.0"
+description = "More than a code graph - an open source index that joins your code to its past bugs, related changes, team decisions and production errors. For Claude Code, Codex, Cursor and any MCP client. Runs locally."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "AGPL-3.0-or-later"

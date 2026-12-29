@@ -404,9 +404,9 @@ async def test_owner_fold_is_built_once_per_index_state(
     calls = []
     real = owner_profile._load_owner_data
 
-    async def counting(session, repo_id):
+    async def counting(session, repo_id, cut):
         calls.append(repo_id)
-        return await real(session, repo_id)
+        return await real(session, repo_id, cut)
 
     monkeypatch.setattr(owner_profile, "_load_owner_data", counting)
     repo = await create_test_repo(client)

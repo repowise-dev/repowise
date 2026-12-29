@@ -48,6 +48,31 @@
     "updateBannerCurrent": "（当前 v{current}）",
     "updateBannerCommand": "运行 <code>{command}</code> 升级。",
     "updateBannerHighlights": "repowise <b>v{latest}</b> 新增{titles}",
+    "newMark": "新",
+    "pageNotices": {
+      "more": "有哪些变化",
+      "less": "收起",
+      "review": {
+        "title": "审查页面有了新样式。",
+        "line": "它把改动影响的范围画成模块图，并列出要运行的测试。",
+        "detail": "选择一个分支、一次提交或未提交的改动。图中显示哪些模块依赖它，要运行的测试只占一行，审查提示词和测试提示词都可一键复制。"
+      },
+      "overview": {
+        "title": "概览页面会告诉你有哪些变化。",
+        "line": "先列出主要变化，随后是可能受影响的部分。",
+        "detail": "页面先列出最多三项主要变化，以及它们可能影响的组件，其余内容可展开查看。接下来的建议步骤紧随其后。"
+      },
+      "docs": {
+        "title": "文档会逐步讲解代码如何运行。",
+        "line": "“工作原理”下，每个主要操作都有一个页面。",
+        "detail": "每个页面从操作的起点开始，例如命令、路由或任务，并按运行顺序列出步骤。页面会链接到它提到的其他页面。新页面会在下次更新文档后出现。"
+      },
+      "systemMap": {
+        "title": "系统地图有了新布局。",
+        "line": "服务按从前端到数据的顺序分层排列。",
+        "detail": "打开任一部分，可查看它的调用方、调用、数据和外部系统，并附上两端的文件和行号。还可以查看改动它会影响什么，或跟踪一个请求经过的服务。"
+      }
+    },
     "updatedLabel": "已更新",
     "updatedNotice": "repowise 已更新到 <b>v{version}</b>。",
     "seeWhatChanged": "查看更新内容",
@@ -618,11 +643,11 @@
       "indexed": "索引于 {date}",
       "notIndexed": "尚未索引",
       "snapshots": "{count} 个快照",
-      "coChangeNoticeTitle": "本次发布中健康分数有所变化。",
-      "coChangeNoticeLine": "复制、生成、构建和测试辅助代码不再计为生产代码。",
+      "coChangeNoticeTitle": "本次发布中健康分数可能有所变化。",
+      "coChangeNoticeLine": "示例和演示文件夹不再计为生产代码。",
       "coChangeNoticeMore": "有哪些变化",
       "coChangeNoticeLess": "收起",
-      "coChangeNoticeBody": "大多数分数保持不变。复制的库、生成的代码、文档示例、Gradle 插件构建和共享测试辅助代码现在会被识别为各自的类型，其发现项会离开生产代码的健康与优先修复，因此生产代码分数可能升高。git 历史标记仍计入分数，并作为上下文显示在发现项旁边，repowise health 现在也是如此。下一次更新会重新评分一次。",
+      "coChangeNoticeBody": "大多数文件分数保持不变。生产代码平均分可能略有下降，因为整洁的示例和演示文件不再拉高它。被你标记为误报的发现项不再扣分，相应文件的分数会升高。另有少数文件略有变化，因为调用和错误处理的识别更准确。升级后的第一次更新会为所有文件重新评分一次。",
       "tabs": {
         "findings": "发现",
         "deadCode": "死代码",
@@ -723,7 +748,7 @@
     },
     "production": {
       "title": "生产环境",
-      "description": "地图展示代码如何组合在一起。接入之后，它还会展示代码在生产环境中的实际运行情况。",
+      "description": "你的代码在运行时的开销。",
       "moment": {
         "knowsHeading": "Repowise 现在已知的内容",
         "addsHeading": "接入之后能看到什么",
@@ -1131,10 +1156,14 @@
       "notFoundDescription": "该仓库的索引中不存在请求的模块路径。"
     },
     "security": {
+      "releaseNoticeTitle": "本次发布中此列表可能有所变化。",
+      "releaseNoticeLine": "带类型声明的行中的密钥现在也能识别，示例文件夹和 Rust 测试代码中的发现项评级更低。",
       "title": "安全",
       "description": "模式扫描匹配到的密钥与危险调用，已发布代码优先列出。"
     },
     "tests": {
+      "releaseNoticeTitle": "本页的“薄弱”现在只有一个标准。",
+      "releaseNoticeLine": "计数和图表都以健康分数低于 5.5 为薄弱，因此被标记的文件更少。",
       "title": "测试",
       "description": "你的测试覆盖了哪些代码。",
       "promptAction": "复制提示词",
@@ -1405,7 +1434,7 @@
       "cancel": "取消",
       "regenerateNotice": "下次同步时会用新模型重新生成文档。想先试用某个模型，请在对话的模型菜单中选择，那只影响当前对话。",
       "regenerateNoticeGlobal": "没有单独设置模型的代码仓库会在下次同步时用此模型重新生成文档。想先试用某个模型，请在对话的模型菜单中选择。",
-      "unconfirmedUrl": "此代码仓库的 .repowise/config.yaml 会把请求发送到 {url}，该地址尚未在本机确认，因此不会把你的 API 密钥发送过去。只有在这是你自己设置的地址或你信任该主机时，才信任它。",
+      "unconfirmedUrl": "此代码仓库的 .repowise 设置会把请求发送到 {url}，该地址尚未在本机确认，因此不会把你的 API 密钥发送过去。只有在这是你自己设置的地址或你信任该主机时，才信任它。",
       "trustUrl": "信任此 URL",
       "sourceConfig": "保存在 .repowise/config.yaml 中。",
       "sourceGlobal": "来自设置中的默认模型。",
@@ -2931,6 +2960,7 @@
       "structureFailed": "有 {count} 个变更的结构无法读取，相关信息未知。",
       "proseWriting": "仓库配置的模型正在撰写这些变更的摘要。",
       "proseFailed": "这次未能生成模型摘要，以下是根据索引构建的简报。",
+      "olderBriefing": "撰写于 {date}，早于最新变更。测量结果和可能的破坏性变更为最新。",
       "readMore": "阅读完整简报",
       "writtenByModel": "由仓库配置的模型根据测量到的变更撰写。每个引用都会打开对应的变更。",
       "onMap": "在知识图谱中查看 {name}",
@@ -3028,6 +3058,8 @@
     }
   },
   "risk": {
+    "releaseNoticeTitle": "本次发布中此列表可能变短。",
+    "releaseNoticeLine": "这里只列出 repowise 有足够把握的发现项，其余计为“需要确认”。文件的新旧不再影响结果。",
     "posture": {
       "figure": "交付代码中",
       "figureHint": "位于 test、spec、fixture、mock、example 和 docs 路径之外的模式匹配。应优先确认这些。",
@@ -3064,7 +3096,12 @@
       "flaggedForReview": "{findings, number} 项发现（共 {lines, number} 行）已标记，待审查。",
       "notJudged": "未判定：{languages}。",
       "notJudgedTitle": "未判定",
-      "notJudgedEmpty": "死代码分析不判定 {languages}，因此该仓库没有发现计数。"
+      "notJudgedEmpty": "死代码分析不判定 {languages}，因此该仓库没有发现计数。",
+      "needALook": "另有 {count, number} 项需要确认。",
+      "needALookHint": "有迹象表明这些代码可能仍在使用，请先确认。",
+      "showNeedALook": "显示",
+      "hideNeedALook": "隐藏",
+      "noneListed": "没有足够确定的发现"
     },
     "analysisTimeout": "分析耗时超出预期。请重新加载以查看结果。",
     "syncStarted": "同步已开始，完成后发现项会刷新",
@@ -3165,6 +3202,8 @@
     }
   },
   "contracts": {
+    "releaseNoticeTitle": "本次发布中契约数量可能有所变化。",
+    "releaseNoticeLine": "任意层级的示例和演示文件夹不再计入，同一文件中重复的未匹配调用只计一次。",
     "links": {
       "title": "匹配链接",
       "loadFailed": "无法加载匹配的链接。请刷新后重试。",
