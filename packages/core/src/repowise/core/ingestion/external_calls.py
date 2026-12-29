@@ -26,7 +26,9 @@ from typing import Any, Literal, NamedTuple
 #: recorded as calls into the package (#6429).
 #: 3: Java and C# references, each row with its ``kind``.
 #: 4: Python and JS calls on a value of a library's type, outside test files.
-EXTERNAL_CALL_SITES_VERSION = 4
+#: 5: a Java call on a variable named like a field is no longer read as the
+#: field's where the variable's type is not read.
+EXTERNAL_CALL_SITES_VERSION = 5
 
 #: Languages whose references into packages are recorded, to the ecosystem
 #: their imports come from.

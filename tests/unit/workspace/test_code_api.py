@@ -843,6 +843,10 @@ JAVA_CALLS = {
     },
     "Point p = new Point(1); p.compareTo(p);": {"Point.Point", "Point.compareTo"},
     "Client c = null; c.ping(); c.toString(); Twin t = null; t.x();": set(),
+    'held.charge("a");': {"Client.charge"},
+    # A variable hides the field also where the type it is written with is not read.
+    'org.other.Conn held = null; held.charge("a");': set(),
+    'T held = null; held.charge("a");': set(),
 }
 
 
@@ -876,14 +880,9 @@ def jvm_calls(tmp_path_factory: pytest.TempPathFactory):
         },
     )
     for n, body in enumerate(JAVA_CALLS):
-        _write(
-            root / "orders",
-            _java(
-                "",
-                f"com.shop.C{n}",
-                f"import com.acme.billing.*;\nclass C{n} {{\n void run() {{ {body} }} }}",
-            ),
-        )
+        head = f"class C{n}<T extends org.other.Conn> {{\n Client held;"
+        source = f"import com.acme.billing.*;\n{head}\n void run() {{ {body} }} }}"
+        _write(root / "orders", _java("", f"com.shop.C{n}", source))
     old = 'import com.acme.billing.Client;\nclass Old { void a(Client c) { c.charge("x"); } }'
     _write(root / "legacy", _java("", "com.shop.Old", old))
 
@@ -918,7 +917,7 @@ class TestJvmCalls:
         self, jvm_calls, jvm_surface
     ):
         orders, legacy = jvm_calls.stats["orders"], jvm_calls.stats["legacy"]
-        assert (orders["code_consumer_calls"], orders["code_unresolved_calls"]) == (9, 2)
+        assert (orders["code_consumer_calls"], orders["code_unresolved_calls"]) == (10, 2)
         assert "code_consumer_calls" not in legacy
         assert legacy["code_calls_unknown"] == 1
         # Of the imports, only the one in the Kotlin file has calls that are not read.

@@ -32,7 +32,7 @@ from typing import Any
 from ..code_origin import path_origin
 from ..symbol_spans import symbol_at
 from .call_inheritance import _EXTERNAL_PREFIX
-from .call_receiver_typing._shared import _TYPE_KINDS
+from .call_receiver_typing._shared import _FUNCTION_KINDS, _TYPE_KINDS
 from .call_receiver_typing.csharp import CSharpTypeVisibility
 from .call_receiver_typing.java import JavaTypeVisibility
 from .external_calls import (
@@ -296,9 +296,19 @@ class ExternalCallsMixin:
         head = receiver.partition(".")[0]
         if head in _SELF_RECEIVERS or not head.isidentifier():
             return None
-        declared, _scope, declared_in = self._receiver_type_and_scope(  # type: ignore[attr-defined]
+        declared, scope, declared_in = self._receiver_type_and_scope(  # type: ignore[attr-defined]
             file_path, caller_id, language, head, call.line
         )
+        # A variable whose type the scan cannot read (``org.other.Conn c``, ``T c``)
+        # leaves the field of its name to answer, so the method is asked too.
+        caller = self._symbols_by_id.get(caller_id)
+        if (
+            language == "java"
+            and scope == "field"
+            and getattr(caller, "kind", None) in _FUNCTION_KINDS
+            and self._declares_name(file_path, caller_id, head)  # type: ignore[attr-defined]
+        ):
+            return None
         if declared is not None or self._body_binds(file_path, caller_id, language, head):  # type: ignore[attr-defined]
             # ``a.b.m()``, or a field typed in another file: not read.
             if "." in receiver or declared_in != file_path:

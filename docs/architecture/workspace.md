@@ -799,15 +799,17 @@ How imports consume them:
 How calls consume them:
 
 - A Java call in another repo consumes the public member it names, at its line, in the method that holds it, or the class for code outside a method. A link stays one per file. Where an import of the file consumes the member too, the link is the import's and names no method; where none does, it names the first that calls.
-- A construction consumes the constructor, or the type where no constructor of it is an export.
+- A construction consumes the constructor, or the type where no constructor of it is an export. An anonymous class (`new Client() {}`) consumes nothing.
 - A call of a member the type does not declare (an inherited one, or `values()` of an enum) consumes nothing and is counted in `code_unresolved_calls`.
 - Only the calls of [References into packages](../layers/LANGUAGE_SUPPORT.md#references-into-packages) count. Where the stored calls of a repo are incomplete or of another version, none of them is a consumer, and its imports still are. Its files that import a class of the module, and such a Kotlin or Scala file, are counted in `code_calls_unknown`; a file that imports only the whole package is not.
 - The calls, like the imports, are those of the last index, so a file edited since keeps its old ones.
+- `this.c.m()` in a method that also declares a `c` of a JDK type, or of a type written in full or as a type variable, is not read.
+- In a file where a class, or a repo parent of one, extends or implements a type outside the repo, a type that only a package import (`import com.acme.*;`) supplies is not read, since an inherited member type could hide it. Its calls are not consumers.
 
 A stored call is read as it is, so some calls consume the wrong member:
 
 - It holds no arguments. A call that selects an overload only a supertype declares (`send(1)`, where the type has `send(String)` and its supertype `send(int)`) is read as the type's own method.
-- Its type can be wrong where two things share a name: a parameter or local of a JDK type and a field, a local and a field read outside the local's block, a parameter and the field in `this.f.m()`, a local or member class (an inherited one too) and an imported one, an inherited field and a field of the enclosing class.
+- Its type can be wrong where two things share a name: a later declarator (`Conn a = null, c = null;`) and a field, a lambda parameter with no type and a field (in a field initializer or a static block, or with a capitalised name), a local and a field read outside the local's block, a parameter and the field in `this.f.m()`, a local or member class (an inherited one too) and an imported one, an inherited field and a field of the enclosing class.
 - Of two methods, or a type and its method, that share a line, it names one for the calls of both.
 - The member is found by name alone. In a class with no constructor, a method with the name of the class is read as its constructor, and a call of an inherited method with the name of a member type as that type.
 
