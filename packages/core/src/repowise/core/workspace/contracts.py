@@ -158,7 +158,8 @@ EDITED_KEY = "edited"
 # file's constant of its name, and a comment does not hide a call's verb.
 # A MyBatis XML statement is its own row, tied to the mapper method its ``namespace``
 # and ``id`` name; SQL only in a ``<sql>`` fragment it includes is a row with no method.
-CONTRACTS_VERSION = 21
+# Version 22 makes each Java call into a published package a ``code`` consumer.
+CONTRACTS_VERSION = 22
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
 #: A queue is read by one consumer group; a topic, subject or channel fans
