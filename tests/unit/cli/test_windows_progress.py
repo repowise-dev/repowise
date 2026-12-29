@@ -195,7 +195,29 @@ def test_windows_resize_at_live_shutdown(monkeypatch: pytest.MonkeyPatch, exit_m
     assert "3,284" not in cleanup
 
 
-def test_windows_rejects_a_clipped_console_read(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_windows_keeps_original_renderer_if_rich_layout_changes() -> None:
+    from repowise.cli.ui._windows_progress import install_windows_render
+
+    console, _ = _console(terminal=False)
+    live = make_progress(console).live
+    original = live._live_render
+    del original.vertical_overflow
+    install_windows_render(live)
+    assert live._live_render is original
+
+
+def test_non_windows_skips_buffer_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from repowise.cli.ui import _windows_progress as win
+
+    monkeypatch.setattr(win, "sys", SimpleNamespace(platform="linux"))
+    assert win._cursor_rows(Console(), 75, 8) == []
+
+
+@pytest.fixture
+def screen(monkeypatch: pytest.MonkeyPatch):
+    """Simulate a four-column Win32 buffer with scrollback above row 2."""
     import ctypes
     import sys
     from ctypes import wintypes
@@ -210,27 +232,56 @@ def test_windows_rejects_a_clipped_console_read(monkeypatch: pytest.MonkeyPatch)
             ("srWindow", wintypes.SMALL_RECT),
         ]
 
-    info = Info(wintypes._COORD(75, 25), wintypes._COORD(0, 3), wintypes.SMALL_RECT(0, 0, 74, 24))
-    reads = []
-
-    def read(handle, cells, size, origin, rect):
-        region = ctypes.cast(rect, ctypes.POINTER(wintypes.SMALL_RECT)).contents
-        reads.append((region.Top, region.Bottom))
-        region.Top += 1  # Win32 reports success but returns only part of the rectangle.
-        return True
-
-    api = SimpleNamespace(kernel32=SimpleNamespace(ReadConsoleOutputW=read))
-    monkeypatch.setattr(ctypes, "windll", api, raising=False)
+    info = Info(wintypes._COORD(4, 25), wintypes._COORD(0, 3), wintypes.SMALL_RECT(0, 2, 3, 8))
+    kernel = SimpleNamespace()
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=kernel), raising=False)
     monkeypatch.setattr(win, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(get_osfhandle=lambda fd: 1))
     monkeypatch.setitem(
         sys.modules,
         "rich._win32_console",
-        SimpleNamespace(GetConsoleScreenBufferInfo=lambda h: info),
+        SimpleNamespace(GetConsoleScreenBufferInfo=lambda h: Info.from_buffer_copy(info)),
     )
-    console = Console(file=sys.__stdout__)
-    assert win._cursor_rows(console, 75, 8) == []
-    assert reads == [(0, 3)]
+    return Console(file=sys.__stdout__), info, kernel
+
+
+@pytest.mark.parametrize("left,right,cursor", [(0, 2, 3), (1, 3, 3), (0, 3, 1), (0, 3, 9)])
+def test_windows_skips_partial_viewports_and_offscreen_cursors(screen, left, right, cursor):
+    from repowise.cli.ui._windows_progress import _cursor_rows
+
+    console, info, kernel = screen
+    info.srWindow.Left, info.srWindow.Right = left, right
+    info.dwCursorPosition.Y = cursor
+    kernel.ReadConsoleOutputW = lambda *args: pytest.fail("should not read outside the viewport")
+    assert _cursor_rows(console, 4, 8) == []
+
+
+@pytest.mark.parametrize("result", ["complete", "failed", "clipped", "moved"])
+def test_windows_reads_only_stable_visible_cells(screen, result):
+    import ctypes
+    from ctypes import wintypes
+
+    from repowise.cli.ui._windows_progress import _cursor_rows
+
+    console, info, kernel = screen
+    reads = []
+
+    def read(handle, cells, size, origin, rect):
+        region = ctypes.cast(rect, ctypes.POINTER(wintypes.SMALL_RECT)).contents
+        reads.append((region.Left, region.Top, region.Right, region.Bottom))
+        for cell, char in zip(cells, "a文文bnext", strict=True):
+            cell.char = char
+        cells[2].attributes = 0x0200  # Trailing half of the two-cell glyph.
+        if result == "clipped":
+            region.Top += 1
+        if result == "moved":
+            info.dwCursorPosition.Y += 1
+        return result != "failed"
+
+    kernel.ReadConsoleOutputW = read
+    expected = ["a文b", "next"] if result == "complete" else []
+    assert _cursor_rows(console, 4, 8) == expected
+    assert reads == [(0, 2, 3, 3)]
 
 
 @pytest.mark.parametrize(
@@ -250,8 +301,8 @@ def test_wide_glyph_at_wrap_boundary(line: str, rows: list[str], expected: int) 
     assert _matched_height([line], ["Warning ", *rows], 8) == expected
 
 
-@pytest.mark.parametrize("final_width", [75, 120])
-def test_resize_burst_uses_final_width_before_redraw(monkeypatch, final_width):
+@pytest.mark.parametrize("changes", [(75, 75), (120, 120), (82, 75)])
+def test_resize_burst_uses_final_width_before_redraw(monkeypatch, changes):
     from types import SimpleNamespace
 
     from repowise.cli.ui import _windows_progress as win
@@ -263,9 +314,11 @@ def test_resize_burst_uses_final_width_before_redraw(monkeypatch, final_width):
     live.set_renderable(line)
     list(console.render(live))
     widths = []
+    pending = iter(changes)
+    final_width = changes[-1]
 
     def resize(delay):
-        console.width = final_width
+        console.width = next(pending)
 
     def read(console, width, limit):
         widths.append(width)

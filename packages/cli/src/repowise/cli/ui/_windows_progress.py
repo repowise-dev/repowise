@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import time
+from typing import TYPE_CHECKING
 
 from rich.cells import cell_len, get_character_cell_size
 from rich.console import Console, ConsoleOptions, RenderResult
@@ -11,6 +12,9 @@ from rich.control import Control
 from rich.live import Live
 from rich.live_render import LiveRender
 from rich.segment import Segment
+
+if TYPE_CHECKING:
+    from rich._win32_console import CONSOLE_SCREEN_BUFFER_INFO
 
 
 def install_windows_render(live: Live) -> None:
@@ -23,6 +27,17 @@ def install_windows_render(live: Live) -> None:
     except (AttributeError, TypeError):
         return
     live._live_render = renderer
+
+
+def _visible_row_count(info: CONSOLE_SCREEN_BUFFER_INFO, width: int, limit: int) -> int:
+    """Only match full rows between the top of the viewport and the cursor."""
+    window = info.srWindow
+    if (info.dwSize.X, window.Left, window.Right) != (width, 0, width - 1):
+        return 0
+    bottom = info.dwCursorPosition.Y
+    if not window.Top <= bottom <= window.Bottom:
+        return 0
+    return min(limit, bottom - window.Top + 1)
 
 
 def _cursor_rows(console: Console, width: int, limit: int) -> list[str]:
@@ -38,10 +53,10 @@ def _cursor_rows(console: Console, width: int, limit: int) -> list[str]:
 
     handle = wintypes.HANDLE(msvcrt.get_osfhandle(console.file.fileno()))
     info = GetConsoleScreenBufferInfo(handle)
-    bottom = info.dwCursorPosition.Y
-    count = min(limit, bottom - info.srWindow.Top + 1)
-    if width != info.dwSize.X or count <= 0 or bottom > info.srWindow.Bottom:
+    count = _visible_row_count(info, width, limit)
+    if count <= 0:
         return []
+    bottom = info.dwCursorPosition.Y
 
     # Read a rectangle of cells. A character count alone cannot distinguish
     # a partial read from a complete row containing double-width glyphs.
