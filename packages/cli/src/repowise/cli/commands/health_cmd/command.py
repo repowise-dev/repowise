@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -302,13 +303,8 @@ def health_command(
         return
 
     report, hotspots, languages = _load_report(repo_path, opts)
+    _ensure_filter_matched(report.metrics, opts)
     metrics, scored, unanalysed = _scope_report(report, hotspots, opts)
-    if (opts.file_filter or opts.module_filter) and not metrics and unanalysed == 0:
-        if opts.file_filter:
-            err_console.print(f"[red]No file matched --file '{opts.file_filter}'.[/red]")
-        else:
-            err_console.print(f"[red]No file matched --module '{opts.module_filter}'.[/red]")
-        raise SystemExit(1)
     metrics_sorted = sorted(metrics, key=lambda m: m.score)
     # JSON explains the score with every finding it counted; the rest list
     # what MCP and the web UI list.
@@ -494,6 +490,30 @@ def _load_report(repo_path: Path, opts: _Options) -> tuple[Any, set[str], dict[s
             repo_path, otherwise="pass --recompute to analyze without an index"
         )
     return stored
+
+
+def _ensure_filter_matched(report_metrics: Sequence[Any], opts: _Options) -> None:
+    """Exit 1 on stderr when ``--file`` or ``--module`` matches no stored row."""
+    if not opts.file_filter and not opts.module_filter:
+        return
+    if any(opts.keeps(m.file_path) for m in report_metrics):
+        return
+    if opts.file_filter and opts.module_filter:
+        file_ok = any(m.file_path == opts.file_filter for m in report_metrics)
+        mod_ok = any(m.file_path.startswith(opts.module_filter) for m in report_metrics)
+        if file_ok and not mod_ok:
+            err_console.print(f"[red]No file matched --module '{opts.module_filter}'.[/red]")
+        elif mod_ok and not file_ok:
+            err_console.print(f"[red]No file matched --file '{opts.file_filter}'.[/red]")
+        else:
+            err_console.print(
+                f"[red]No file matched --file '{opts.file_filter}' and --module '{opts.module_filter}'.[/red]"
+            )
+    elif opts.file_filter:
+        err_console.print(f"[red]No file matched --file '{opts.file_filter}'.[/red]")
+    else:
+        err_console.print(f"[red]No file matched --module '{opts.module_filter}'.[/red]")
+    raise SystemExit(1)
 
 
 def _scope_report(

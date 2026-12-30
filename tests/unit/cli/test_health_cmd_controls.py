@@ -495,3 +495,34 @@ def test_health_unknown_file_or_module_exits_one() -> None:
 
             good_file = runner.invoke(health_command, ["--file", "app.py"])
             assert good_file.exit_code == 0, good_file.output
+
+            # Combined filters: app.py exists, module 'nope' does not -> blame --module.
+            err_buf.seek(0)
+            err_buf.truncate(0)
+            combo_bad = runner.invoke(health_command, ["--file", "app.py", "--module", "nope"])
+            assert combo_bad.exit_code == 1
+            assert "--module 'nope'" in err_buf.getvalue()
+            assert "--file" not in err_buf.getvalue()
+
+            # Valid --file excluded by --scope production should not exit 1 as unmatched.
+            test_metric = HealthFileMetricData(
+                file_path="tests/test_app.py",
+                score=9.0,
+                max_ccn=1,
+                max_nesting=1,
+                nloc=10,
+                has_test_file=False,
+                defect_score=9.0,
+            )
+            scoped_report = SimpleNamespace(
+                metrics=[*metrics, test_metric],
+                findings=[],
+                kpis=compute_kpis([*metrics, test_metric], set()),
+            )
+            with patch.object(
+                health_module, "_load_stored_report", return_value=(scoped_report, set(), {})
+            ):
+                scoped_out = runner.invoke(
+                    health_command, ["--file", "tests/test_app.py", "--scope", "production"]
+                )
+                assert scoped_out.exit_code == 0, scoped_out.output
