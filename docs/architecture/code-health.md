@@ -858,6 +858,11 @@ last health pass judged by. The update compares them with the new ones and judge
 (`neighbours.py` for the first two, the performance closure for the others). Without stored
 counts, as after a pass that failed or could not read a file, it judges every file that is over the bar or has such a finding.
 
+An update whose pass failed or could not read a file leaves `pending_repair` in
+`state.json`, and the next one covers the same commits again. Where no range can be covered
+again (a full index, a workspace re-score, a repair given up), `health_analyzer_version` is
+0, and the next update scores every file again.
+
 ---
 
 ## 10. Persistence schema
