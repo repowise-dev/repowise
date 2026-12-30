@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -92,6 +93,8 @@ class IncrementalPersist(PersistRun):
     vector_cleanup_ids: set[str] = field(default_factory=set)
     new_doc_pages: list[Any] = field(default_factory=list)
     health_written: bool = False
+    #: Before any write of the run, its health snapshot included.
+    started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     # Set when the cleanup steps opened the store for deletes alone.
     vector_store_delete_only: bool = False
     # Refusals from the deleted-file prune: the prune ran and stopped rather
@@ -593,6 +596,7 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         degraded=ctx.degraded,
         prune_refusals=ctx.prune_refusals,
         timings=ctx.timings,
+        run_started=ctx.started_at if ctx.health_written else None,
     )
     if ctx.prune_refusals:
         raise PruneHoldError(ctx.failed_steps or (), held=held)
@@ -601,27 +605,11 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
 async def refresh_git_rollups(ctx: IncrementalPersist) -> None:
     # Repo-wide aggregates over rows this run rewrites, so they go after both
     # writers. Fix attribution maps each fix's old line ranges onto
-    # wiki_symbols, which still held the last index's spans until the symbol
-    # step. The git step ranks the table without the files this range deleted;
-    # a row the prune removed on other evidence moves the ranks again, and the
-    # percentile-gated history markers with them.
-    from repowise.core.persistence.crud import recompute_git_percentiles
+    # wiki_symbols, which still held the last index's spans until the symbol step.
     from repowise.core.pipeline.fix_rollups import apply_fix_rollups
 
     with timed(ctx.timings, "persist.git_rollups"):
-        if ctx.pruned_paths:
-            await recompute_git_percentiles(ctx.session, ctx.repo_id)
         await apply_fix_rollups(ctx.session, ctx.repo_id)
-        if ctx.pruned_paths:
-            from .health import refresh_unchanged_history
-
-            try:
-                await refresh_unchanged_history(
-                    ctx.session, ctx.repo_id, ctx.repo_path, skip_paths=set()
-                )
-            except Exception as exc:
-                # Best-effort, as in the health step: the next update re-derives it.
-                ctx.log(f"[yellow]History refresh after the prune skipped: {exc}[/yellow]")
 
 
 async def persist_plugin_records(ctx: IncrementalPersist) -> None:

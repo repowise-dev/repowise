@@ -34,6 +34,7 @@ INDEX_ORDER = [
     "refresh_external_systems",
     "prune_deleted_file_rows",
     "prune_absent_synthetic_nodes",
+    "recompute_git_percentiles",
     "_analyzed_commit",
     "finalize_performance_opportunities",
     "finalize_refactoring_opportunities",
