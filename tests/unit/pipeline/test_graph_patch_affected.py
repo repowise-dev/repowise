@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -351,8 +352,15 @@ _DISPATCH = {
 }
 
 
-def test_a_patch_leaves_the_snapshot_it_was_seeded_with_alone(tmp_path: Path) -> None:
-    """A registration edge outlives a patch, so a call line it gains joins its seeded list."""
+def test_a_patch_leaves_the_snapshot_it_was_seeded_with_alone(tmp_path: Path, monkeypatch) -> None:
+    """A registration edge outlives a body-only patch, so a call line it gains joins its
+    seeded list. The planner refreshes such a file, so the plan is made body-only here."""
+    from repowise.core.pipeline.incremental import surface
+
+    plan = surface.plan_patch
+    monkeypatch.setattr(
+        surface, "plan_patch", lambda **facts: replace(plan(**facts), refresh=False)
+    )
     source = (
         "KNOWN = []\n\n\ndef register(f):\n    KNOWN.append(f)\n{calls}    return f\n\n\n"
         "@register\ndef home():\n    return 1\n"
@@ -363,8 +371,44 @@ def test_a_patch_leaves_the_snapshot_it_was_seeded_with_alone(tmp_path: Path) ->
         before = copy.deepcopy(seed)
         _write(tree, {"app.py": source.format(calls="    home()\n" * count)})
         patched = _patch(tree, seed)
+        assert patched.patch_plan.eligible and not patched.patch_plan.refresh
         assert patched.graph().edges[ends]["call_lines"] == [6, 7][:count]
         assert seed == before
+        seed = _seed(patched)
+
+
+def test_a_registrar_that_gains_or_loses_a_use_of_what_it_registers(tmp_path: Path) -> None:
+    """The pair has one edge: the call or mention while there is one, else the registration."""
+    source = (
+        "KNOWN = []\n\n\ndef register(f):\n    KNOWN.append(f)\n{body}    return f\n\n\n"
+        "@register\ndef home():\n    return 1\n"
+    )
+    call = "    home()\n"
+    mention = "    KNOWN.append(home)\n"
+    # Gained, a second line, one moved down, one gone, all gone; then only a mention.
+    bodies = (call, call * 2, "    f = f\n" + call * 2, call, "", mention, "")
+    tree, seed = _index(tmp_path, {"app.py": source.format(body="")})
+    for step, body in enumerate(bodies):
+        _write(tree, {"app.py": source.format(body=body)})
+        patched = _patch(tree, seed)
+        assert patched.patch_plan.eligible
+        _assert_equals_full(tree, patched, tmp_path / str(step))
+        seed = _seed(patched)
+
+
+def test_a_registrar_whose_receiver_changes_type(tmp_path: Path) -> None:
+    """The name called stays, and only one of the two types has the registered method."""
+    source = (
+        "KNOWN = []\n\n\ndef register(f):\n    KNOWN.append(f)\n    obj: {kind} = f\n    obj.home()\n"
+        "    return f\n\n\nclass A:\n    @register\n    def home(self):\n        return 1\n\n\n"
+        "class B:\n    def home(self):\n        return 2\n"
+    )
+    tree, seed = _index(tmp_path, {"app.py": source.format(kind="B")})
+    for step, kind in enumerate("AB"):
+        _write(tree, {"app.py": source.format(kind=kind)})
+        patched = _patch(tree, seed)
+        assert patched.patch_plan.eligible
+        _assert_equals_full(tree, patched, tmp_path / str(step))
         seed = _seed(patched)
 
 
