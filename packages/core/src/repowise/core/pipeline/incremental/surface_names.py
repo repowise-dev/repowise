@@ -212,7 +212,7 @@ def _hierarchy(classes: Iterable[str], bases: Mapping[str, set[str]]) -> set[str
 def _stem_words(path: str) -> set[str]:
     """Lowercased words of *path*'s file name, plus the package a dunder-init names."""
     p = PurePosixPath(path)
-    words = {part.lower() for part in p.name.split(".")[:-1] if part}
+    words = {part.lower() for part in p.stem.split(".") if part}
     if p.stem in ("__init__", "index"):
         words.add(p.parent.name.lower())
     return {w for w in words if w}
