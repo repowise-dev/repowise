@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -351,8 +352,15 @@ _DISPATCH = {
 }
 
 
-def test_a_patch_leaves_the_snapshot_it_was_seeded_with_alone(tmp_path: Path) -> None:
-    """A registration edge outlives a patch, so a call line it gains joins its seeded list."""
+def test_a_patch_leaves_the_snapshot_it_was_seeded_with_alone(tmp_path: Path, monkeypatch) -> None:
+    """A registration edge outlives a body-only patch, so a call line it gains joins its
+    seeded list. The planner refreshes such a file, so the plan is made body-only here."""
+    from repowise.core.pipeline.incremental import surface
+
+    plan = surface.plan_patch
+    monkeypatch.setattr(
+        surface, "plan_patch", lambda **facts: replace(plan(**facts), refresh=False)
+    )
     source = (
         "KNOWN = []\n\n\ndef register(f):\n    KNOWN.append(f)\n{calls}    return f\n\n\n"
         "@register\ndef home():\n    return 1\n"
@@ -363,6 +371,7 @@ def test_a_patch_leaves_the_snapshot_it_was_seeded_with_alone(tmp_path: Path) ->
         before = copy.deepcopy(seed)
         _write(tree, {"app.py": source.format(calls="    home()\n" * count)})
         patched = _patch(tree, seed)
+        assert patched.patch_plan.eligible and not patched.patch_plan.refresh
         assert patched.graph().edges[ends]["call_lines"] == [6, 7][:count]
         assert seed == before
         seed = _seed(patched)
