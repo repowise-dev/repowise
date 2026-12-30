@@ -350,7 +350,10 @@ def stored_dead_file(indexed_repo, monkeypatch) -> Path:
 
 
 def test_stored_default_folds_the_symbols_of_an_unreachable_file(stored_dead_file):
-    assert _dead_file_rows(_json(stored_dead_file)) == [("unreachable_file", None)]
+    findings = _json(stored_dead_file)
+    assert _dead_file_rows(findings) == [("unreachable_file", None)]
+    [dead_file] = [f for f in findings if f["file_path"] == "gone/dead.py"]
+    assert any("dead_fn" in line for line in dead_file["evidence"])
 
 
 def test_stored_kind_filter_keeps_the_symbols_it_asked_for(stored_dead_file):

@@ -473,6 +473,7 @@ def dead_code_command(
                     "lines": f.lines,
                     "primary_owner": f.primary_owner,
                     "export_only": f.export_only,
+                    "evidence": f.evidence,
                 }
             )
         click.echo(json.dumps(output, indent=2))
