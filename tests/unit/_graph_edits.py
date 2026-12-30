@@ -1078,6 +1078,69 @@ class Loose { public function go() { Extra::ping(); } }
     ),
 )
 
+_SHELL = Language(
+    _files("""
+=== bin/run.sh
+#!/bin/bash
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/../lib/log.sh"
+. ../lib/util
+main() {
+  log_info start
+  2fa_check
+  copy-all
+  ping_host
+}
+main "$@"
+=== bin/deploy.sh
+source $ROOT/lib/net.sh
+source ../lib/late.sh
+deploy() {
+  fetch
+  log_info done
+  late
+}
+=== lib/log.sh
+log_info() {
+  echo "$1"
+}
+=== lib/util.sh
+source ./log.sh
+2fa_check() {
+  log_info ok
+}
+function copy-all {
+  log_info copy
+}
+=== lib/net.sh
+source ./log.sh
+fetch() {
+  log_info fetch
+}
+=== lib/extra.sh
+ping_host() {
+  echo ping
+}
+=== tests/loose.sh
+check() {
+  ping_host
+  fetch
+}
+"""),
+    (
+        _swap("rename", "lib/util.sh", "2fa_check()", "3fa_check()"),
+        Edit("duplicate", append=(("lib/net.sh", "ping_host() {\n  echo net\n}\n"),)),
+        _swap("delete", "lib/util.sh", "function copy-all {\n  log_info copy\n}\n", ""),
+        _swap("imports", "bin/run.sh", "../lib/util", "../lib/net.sh"),
+        _swap("body", "lib/log.sh", 'echo "$1"', 'echo "log: $1"'),
+        Edit("move_file", move=(("lib/log.sh", "lib/print.sh"),)),
+        Edit("add_file", add=(("lib/late.sh", "late() {\n  ping_host\n}\n"), ("old/lib/net.sh", "fetch() { :; }\n"))),
+        Edit("remove_file", remove=("lib/extra.sh",)),
+    ),
+    without=frozenset({"return_type", "field_type", "base_class", "initialiser"}),
+)
+
+
 LANGUAGES: Mapping[str, Language] = {
     "python": _PYTHON,
     "typescript": _TYPESCRIPT,
@@ -1091,4 +1154,5 @@ LANGUAGES: Mapping[str, Language] = {
     "kotlin": _KOTLIN,
     "csharp": _CSHARP,
     "php": _PHP,
+    "shell": _SHELL,
 }

@@ -72,7 +72,7 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 # the build checks afterwards that no file's include reach moved
 # (:mod:`.include_reach`). Data files come and go too, by :func:`_gives_its_path`.
 SURFACE_PATCH_LANGUAGES = frozenset(
-    {"python", "typescript", "javascript", "c", "cpp", "go", "rust", "html", "sql", "svelte"}
+    {"python", "typescript", "javascript", "c", "cpp", "go", "rust", "html", "shell", "sql", "svelte"}
 )
 
 
