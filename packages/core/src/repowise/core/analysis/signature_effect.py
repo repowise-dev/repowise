@@ -753,8 +753,19 @@ def classify_signature_change(
     return notes.verdict()
 
 
+_RUST_BY_VALUE_MUT = re.compile(r"^mut\s+(self\b.*)")
+
+
+def _strip_rust_by_value_mut(receiver: str | None) -> str:
+    return _RUST_BY_VALUE_MUT.sub(r"\1", (receiver or "").strip())
+
+
 def _compare_receivers(old: str | None, new: str | None, lang: str | None, notes: _Notes) -> None:
     if _tight(old or "", lang) == _tight(new or "", lang):
+        return
+    if lang == "rust" and _tight(_strip_rust_by_value_mut(old), lang) == _tight(
+        _strip_rust_by_value_mut(new), lang
+    ):
         return
     if lang == "python":
         # ``K.f(a)`` stops working once ``f`` needs an instance.

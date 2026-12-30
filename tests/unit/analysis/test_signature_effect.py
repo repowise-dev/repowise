@@ -56,6 +56,11 @@ def _effect(before: str, after: str, lang: str | None, kind: str | None = "funct
         ("def f(\n  a,  # it's\n  b=1,\n)", "def f(\n  a,\n  # b's default\n  b=1,\n)", "python"),
         # Rust lifetimes are not string quotes.
         ("fn f(x: &'a str) -> &'a str", "fn f(\n    x: &'a str,\n) -> &'a str", "rust"),
+        # `mut` on a by-value Rust receiver is local to the method body.
+        ("fn f(self)", "fn f(mut self)", "rust"),
+        ("fn f(mut self)", "fn f(self)", "rust"),
+        ("fn f(self: Box<Self>)", "fn f(mut self: Box<Self>)", "rust"),
+        ("fn f(mut self: Box<Self>)", "fn f(self: Box<Self>)", "rust"),
         # Go's grouped parameters are the same parameters.
         ("function F(a, b int)", "function F(a int, b int)", "go"),
         # Reordering keyword-only parameters moves nothing a caller passes by position.
@@ -534,6 +539,10 @@ def test_spacing_around_punctuation_is_no_change(before, after, lang):
         ("func f(a struct{A int `x, y`})", "func f(a struct{A int `x,y`})", "go"),
         ("f(int & a)", "f(int && a)", "cpp"),
         ("fn f(&self)", "fn f(& mut self)", "rust"),
+        ("fn f(self)", "fn f(&self)", "rust"),
+        ("fn f(self)", "fn f()", "rust"),
+        ("fn f()", "fn f(self)", "rust"),
+        ("fn f(self: Self)", "fn f(mut self: Box<Self>)", "rust"),
         ("fn f(x: & &A)", "fn f(x: &A)", "rust"),
         ("F(int a)", "F(int ? a)", "csharp"),
         ("F(List<int?> a)", "F(List<int> a)", "csharp"),
