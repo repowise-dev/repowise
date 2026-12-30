@@ -2,16 +2,29 @@
 
 from __future__ import annotations
 
+from collections.abc import Container
+from typing import Any
+
 from repowise.core.build_units.adapters import Found
 from repowise.core.build_units.adapters.manifest_roots import manifest_facts
 from repowise.core.build_units.model import BuildUnit, UnitFacts
+from repowise.core.ingestion.framework_facts import NPM_DEP_FIELDS
 from repowise.core.ingestion.resolvers.context import ResolverContext
 from repowise.core.ingestion.resolvers.ts_workspace import (
     _parsed_package_jsons,
     get_or_build_workspace_info,
 )
 
-_DEP_FIELDS = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
+
+def members_in(manifest: dict[str, Any], members: Container[str]) -> set[str]:
+    """The *members* a decoded ``package.json`` depends on, in any dependency field."""
+    return {
+        dep
+        for key in NPM_DEP_FIELDS
+        if isinstance(manifest.get(key), dict)
+        for dep in manifest[key]
+        if dep in members
+    }
 
 
 def units(ctx: ResolverContext) -> Found:
@@ -25,13 +38,6 @@ def units(ctx: ResolverContext) -> Found:
         member_dir: str = info["dir"]
         root = "" if member_dir == "." else member_dir
         data = manifests.get(member_dir) or {}
-        deps = {
-            f"npm:{dep}"
-            for key in _DEP_FIELDS
-            if isinstance(data.get(key), dict)
-            for dep in data[key]
-            if dep in members
-        }
         manifest = f"{root}/package.json" if root else "package.json"
         unit = BuildUnit(
             id=f"npm:{name}",
@@ -40,7 +46,7 @@ def units(ctx: ResolverContext) -> Found:
             root=root,
             manifest=manifest,
             source="npm-workspace",
-            deps=tuple(deps),
+            deps=tuple(f"npm:{dep}" for dep in members_in(data, members)),
             facts=manifest_facts(ctx.repo_path, [manifest]) if ctx.repo_path else UnitFacts(),
         )
         out.append((unit, ()))

@@ -35,6 +35,7 @@ from .nuxt import NUXT, NUXT_CONFIGS, NUXT_I18N, nuxt_src_dir
 from .php import LARAVEL, PHP_FRAMEWORKS, SYMFONY, TYPO3, detect_php_framework
 from .platforms import ANDROID, HARMONYOS, LWC, SALESFORCE
 from .presence import (
+    NPM_READ_PACKAGES,
     NPM_STACK_NAMES,
     convention_framework_names,
     declared_frameworks,
@@ -59,6 +60,7 @@ __all__ = [
     "NEXT_APP",
     "NEXT_PAGES",
     "NPM_DEP_FIELDS",
+    "NPM_READ_PACKAGES",
     "NPM_STACK_NAMES",
     "NUXT",
     "NUXT_CONFIGS",
