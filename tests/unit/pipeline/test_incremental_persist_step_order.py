@@ -283,3 +283,12 @@ def test_pages_are_related_after_the_document_sections_are_written():
 
     names = [step.name for step in PAGE_UPKEEP_STEPS]
     assert names.index("Related-pages backfill") > names.index(DOCUMENT_SECTIONS_STEP.name)
+
+
+def test_the_graph_row_steps_are_named_as_the_writer_runs_them() -> None:
+    """A renamed step would let a snapshot outlive its failure."""
+    from repowise.core.pipeline.incremental import persist_index, prune
+
+    in_the_prune = {prune.PRUNE_FAILURE_STEP, prune.SYNTHETIC_PRUNE_STEP}
+    steps = {step.name for step in persist_index.INCREMENTAL_STEPS}
+    assert persist_index.GRAPH_ROW_STEPS - in_the_prune <= steps

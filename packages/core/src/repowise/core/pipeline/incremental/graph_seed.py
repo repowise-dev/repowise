@@ -25,11 +25,15 @@ from repowise.core.ingestion.open_calls import unread
 
 log = structlog.get_logger(__name__)
 _CACHE_NAME = "graph_seed_edges.pkl"
-_CACHE_VERSION = 2
+# 3: an earlier release could save a snapshot over a store that had not taken its graph.
+_CACHE_VERSION = 3
 # The loaded snapshot, set aside for the length of one update
 # (:func:`invalidate_seed_edge_cache`). A work file, not a cache: nothing
 # carries it between runs, and every update removes it.
 _KEPT_NAME = _CACHE_NAME + ".kept"
+# Beside a snapshot that could not be removed (another process holds it open):
+# no load trusts the snapshot until a save has replaced it.
+_VOID_NAME = _CACHE_NAME + ".void"
 
 
 def invalidate_seed_edge_cache(repo_path: Any, *, keep: bool = False) -> bool:
@@ -59,7 +63,24 @@ def invalidate_seed_edge_cache(repo_path: Any, *, keep: bool = False) -> bool:
         path.unlink(missing_ok=True)
     except OSError as exc:
         log.warning("graph_seed_cache_invalidate_failed", path=str(path), error=str(exc))
+        # Raises when this fails too: the store must not move under a snapshot that stays.
+        (index / _VOID_NAME).touch()
     return False
+
+
+def _read_snapshot(root: Path, failed_event: str) -> Any | None:
+    """The sealed snapshot of *root*, or ``None`` when absent, void or unreadable."""
+    index = root / ".repowise"
+    if (index / _VOID_NAME).exists():
+        log.info("graph_seed_cache_skipped", reason="snapshot was invalidated but not removed")
+        return None
+    try:
+        return load_sealed_pickle(index / _CACHE_NAME, domain=_CACHE_NAME)
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        log.warning(failed_event, error=str(exc))
+        return None
 
 
 async def _database_stamp(repo_path: Path) -> tuple[str, int, str] | None:
@@ -208,15 +229,8 @@ async def load_seed_edges(repo_path: Any) -> dict[str, list] | None:
     if not await _external_calls_current(root, repo_id):
         log.info("graph_seed_cache_skipped", reason="external call sites are not current")
         return None
-    cache_path = root / ".repowise" / _CACHE_NAME
-    try:
-        cache = load_sealed_pickle(cache_path, domain=_CACHE_NAME)
-    except FileNotFoundError:
-        return None
-    except Exception as exc:
-        log.warning("graph_seed_cache_unavailable", error=str(exc))
-        return None
-    if not _seed_identity_matches(
+    cache = _read_snapshot(root, "graph_seed_cache_unavailable")
+    if cache is None or not _seed_identity_matches(
         cache,
         repo_id=repo_id,
         edge_count=edge_count,
@@ -239,15 +253,8 @@ async def load_seed_edges_for_reconciliation(repo_path: Any) -> dict[str, list] 
     stamp = await _database_stamp(root)
     if stamp is None or stamp[1] == 0:
         return None
-    cache_path = root / ".repowise" / _CACHE_NAME
-    try:
-        cache = load_sealed_pickle(cache_path, domain=_CACHE_NAME)
-    except FileNotFoundError:
-        return None
-    except Exception as exc:
-        log.warning("graph_seed_reconciliation_unavailable", error=str(exc))
-        return None
-    if not _seed_identity_matches(
+    cache = _read_snapshot(root, "graph_seed_reconciliation_unavailable")
+    if cache is None or not _seed_identity_matches(
         cache,
         repo_id=stamp[0],
         edge_count=stamp[1],
@@ -255,6 +262,81 @@ async def load_seed_edges_for_reconciliation(repo_path: Any) -> dict[str, list] 
     ):
         return None
     return {"nodes": cache["nodes"], "edges": cache["edges"]}
+
+
+async def stored_unparsed_rows(
+    repo_path: Any, traversed: set[str], parsed: set[str]
+) -> dict[str, list] | None:
+    """The stored nodes and edges of the *traversed* files not in *parsed*, shaped as a snapshot.
+
+    For an update without a snapshot, which must know whether such a file had rows
+    to lose. Co-change pairs are left out: they have their own sync. ``None``
+    when every file parsed or the database cannot answer.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    unparsed = sorted(traversed - parsed)
+    if not unparsed:
+        return None
+    try:
+        return await _query_rows_of_files(Path(repo_path).resolve(), unparsed)
+    except (SQLAlchemyError, OSError) as exc:
+        log.warning("graph_seed_unparsed_rows_unread", error=str(exc))
+        return None
+
+
+async def _query_rows_of_files(repo_path: Path, paths: list[str]) -> dict[str, list] | None:
+    from sqlalchemy import or_, select
+
+    from repowise.core.ingestion.models import TEMPORAL_EDGE_TYPES
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.database import resolve_db_url
+    from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
+
+    size = 400  # each id is bound twice, and SQLite caps the variables of one query
+    nodes: dict[str, dict] = {}
+    edges: dict[tuple[str, str, str], dict] = {}
+    engine = create_engine(resolve_db_url(repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo_id = (
+                await session.execute(
+                    select(Repository.id).where(Repository.local_path == str(repo_path))
+                )
+            ).scalar_one_or_none()
+            if repo_id is None:
+                return None
+            for i in range(0, len(paths), size):
+                chunk = paths[i : i + size]
+                rows = await session.execute(
+                    select(GraphNode.node_id, GraphNode.file_path).where(
+                        GraphNode.repository_id == repo_id,
+                        or_(GraphNode.node_id.in_(chunk), GraphNode.file_path.in_(chunk)),
+                    )
+                )
+                nodes.update((node_id, {"file_path": path}) for node_id, path in rows)
+            owned = sorted(nodes)
+            for i in range(0, len(owned), size):
+                chunk = owned[i : i + size]
+                rows = await session.execute(
+                    select(
+                        GraphEdge.source_node_id, GraphEdge.target_node_id, GraphEdge.edge_type
+                    ).where(
+                        GraphEdge.repository_id == repo_id,
+                        GraphEdge.edge_type.not_in(TEMPORAL_EDGE_TYPES),
+                        or_(
+                            GraphEdge.source_node_id.in_(chunk),
+                            GraphEdge.target_node_id.in_(chunk),
+                        ),
+                    )
+                )
+                edges.update(((u, v, kind), {"edge_type": kind}) for u, v, kind in rows)
+    finally:
+        await engine.dispose()
+    return {
+        "nodes": list(nodes.items()),
+        "edges": [(u, v, attrs) for (u, v, _kind), attrs in edges.items()],
+    }
 
 
 async def _persisted_graph_ids(
@@ -691,6 +773,7 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
             or (memo is None and not getattr(graph_builder, "kept_snapshot_has_memo", False))
         ):
             os.replace(kept, root / ".repowise" / _CACHE_NAME)
+            (root / ".repowise" / _VOID_NAME).unlink(missing_ok=True)
             log.info("graph_seed_cache_unchanged", edges=edge_count)
             return
         payload = {
@@ -733,6 +816,7 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
         if memo is not None:
             payload["metrics"] = memo
         dump_sealed_pickle(root / ".repowise" / _CACHE_NAME, payload, domain=_CACHE_NAME)
+        (root / ".repowise" / _VOID_NAME).unlink(missing_ok=True)
         log.info("graph_seed_cache_saved", nodes=len(payload["nodes"]), edges=edge_count)
     except Exception as exc:
         # The cache is optional; the next update can always rebuild from sources.

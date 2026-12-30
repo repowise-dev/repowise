@@ -27,6 +27,7 @@ PRUNE_RECOVERY = (
 )
 PRUNE_HOLD_MESSAGE = f"Sync pointers held, the index stays at its last commit. {PRUNE_RECOVERY}"
 PRUNE_FAILURE_STEP = "Deleted-file prune"
+SYNTHETIC_PRUNE_STEP = "Synthetic graph node prune"
 
 
 REQUIRED_PRUNE_RETRY_STEPS = frozenset({
@@ -244,7 +245,7 @@ async def prune_deleted_files(
         with timed(timings, "persist.prune"):
             await prune_absent_synthetic_nodes(session, repo_id, graph_builder)
     except Exception as exc:
-        skip("Synthetic graph node prune", exc)
+        skip(SYNTHETIC_PRUNE_STEP, exc)
 
     # The performance and refactoring queues are materialized from the health
     # findings the prune just deleted; without this they keep serving a cause
