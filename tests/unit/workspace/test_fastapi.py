@@ -69,6 +69,7 @@ def configure(app):
 def health(): pass
 """
     mounts = FastApiDialect().collect_mounts(ScanContext("shop", "main.py", ".py", source))
+    assert "/external" not in mounts.values()
     ctx = ScanContext("shop", "main.py", ".py", source, mounts)
     (contract,) = FastApiDialect().extract(ctx)
     assert contract.contract_id == "http::GET::/local/health"

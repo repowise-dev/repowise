@@ -165,29 +165,19 @@ class FastApiDialect:
         out: dict[str, str] = {}
         code = mask_source(ctx.content, ".py", strings=True)
         strings = FileStrings(ctx.content, PYTHON_SYNTAX, code)
-        for m, call in _router_calls(ctx.content, code, _INCLUDE_ROUTER_RE):
-            router = call.args[0] if call.args else _keyword(call, "router")
-            if not isinstance(router, (ast.Name, ast.Attribute)):
-                continue
+        for m, call, router in _included_routers(ctx.content, code):
             if imports is None:
                 imports = _python_imports(ctx.content)
                 own = router_bindings(ctx, imports, "APIRouter")
             line = line_at(code, m.start())
-            target = _router_identity(ctx, own.key(ast.unparse(router), line), imports)
+            target = _router_identity(ctx, own.key(router, line), imports)
             if target is None:
                 continue
             prefix = _prefix(call, strings, code)
             receiver = own.key(m.group(1) or "", line)
-            parent = ""
+            parent = _mount_parent(ctx, receiver, own, imports)
             if receiver in own.prefixes:
-                # Mounted on an in-file APIRouter: that router's own prefix
-                # comes first, then wherever the router itself is mounted.
                 prefix = compose_prefix(own.prefixes[receiver], prefix)
-                parent = _router_key(ctx.rel_path, receiver)
-            elif receiver and receiver in imports:
-                # Ceiling: an imported parent router's own APIRouter(prefix=)
-                # lives in its file and is not composed here.
-                parent = _router_identity(ctx, receiver, imports) or ""
             add_mounts(out, declare_module_mount(_NAMESPACE, target, prefix, parent))
         _add_app_mounts(ctx, code, imports, out)
         return out
@@ -218,6 +208,29 @@ class FastApiDialect:
         return out
 
 
+def _included_routers(
+    content: str, code: str
+) -> Iterator[tuple[re.Match[str], ast.Call, str]]:
+    for match, call in _router_calls(content, code, _INCLUDE_ROUTER_RE):
+        router = call.args[0] if call.args else _keyword(call, "router")
+        if isinstance(router, (ast.Name, ast.Attribute)):
+            yield match, call, ast.unparse(router)
+
+
+def _mount_parent(
+    ctx: ScanContext,
+    receiver: str,
+    bindings: RouterBindings,
+    imports: dict[str, tuple[str, str | None]],
+) -> str:
+    """Local bindings take priority over imports, including inside factories."""
+    if receiver in bindings.prefixes:
+        return _router_key(ctx.rel_path, receiver)
+    if receiver in imports:
+        return _router_identity(ctx, receiver, imports) or ""
+    return ""
+
+
 def _add_app_mounts(
     ctx: ScanContext,
     code: str,
@@ -241,14 +254,7 @@ def _add_app_mounts(
         if target is None:
             continue
         receiver = apps.key(m.group(1), line)
-        if receiver in apps.prefixes:
-            parent = _router_key(ctx.rel_path, receiver)
-        elif receiver in imports:
-            # Mounted on an app another module defines: that app's own
-            # mount comes first, as for an imported include_router parent.
-            parent = _router_identity(ctx, receiver, imports) or ""
-        else:
-            parent = ""
+        parent = _mount_parent(ctx, receiver, apps, imports)
         add_mounts(out, declare_module_mount(_NAMESPACE, target, args_m.group("path"), parent))
 
 
@@ -391,6 +397,13 @@ def _constant_prefix(code: str, strings: FileStrings, name: str) -> str:
     return text if text and "${" not in text else ""
 
 
+def _router_constructor(name: str) -> tuple[str, str]:
+    """Normalize known qualified names and select the constructor's prefix keyword."""
+    if name in _ROUTER_BASES or name == "fastapi.FastAPI":
+        name = name.rsplit(".", 1)[-1]
+    return name, "url_prefix" if name == "Blueprint" else "prefix"
+
+
 def router_bindings(
     ctx: ScanContext,
     imports: dict[str, tuple[str, str | None]] | None,
@@ -407,12 +420,10 @@ def router_bindings(
     sites: list[tuple[str, int, str | None]] = []
     code = mask_source(ctx.content, ".py", strings=True)
     for m, call in _router_calls(ctx.content, code, _ROUTER_CTOR_RE):
-        var, ctor = m.group(1), m.group(2)
-        if ctor in _ROUTER_BASES or ctor == "fastapi.FastAPI":
-            ctor = ctor.rsplit(".", 1)[-1]
+        var = m.group(1)
+        ctor, keyword = _router_constructor(m.group(2))
         if ctor in known:
-            # The index-backed provider pass also reads Flask blueprints here.
-            prefix = _prefix(call, keyword="url_prefix" if ctor == "Blueprint" else "prefix")
+            prefix = _prefix(call, keyword=keyword)
             sites.append((var, m.start(1), prefix))
             continue
         if ctor == "FastAPI":
