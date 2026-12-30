@@ -10,6 +10,15 @@ from typing import Any
 from repowise.core.pipeline.phase_timing import PhaseTimings, timed
 
 from ._common import LogFn, _noop_log, logger
+from .changes import (
+    FAILED,
+    NO_SNAPSHOT,
+    REPAIR,
+    SHORT_GRAPH,
+    GraphDelta,
+    Unknown,
+    compare_graphs,
+)
 from .loaders import rank_fresh_git_rows
 
 
@@ -1309,6 +1318,41 @@ def _replay_graph_metrics(
     return True
 
 
+def _graph_delta(
+    repo_path: Any,
+    graph_builder: Any,
+    parsed_files: list,
+    *,
+    seeded: bool,
+    retry_prune: bool,
+    log: LogFn,
+) -> GraphDelta | Unknown:
+    """What this update moved in the graph (:mod:`.changes`).
+
+    *seeded* says that the snapshot passed every check a patch needs; one read
+    only to put rows back did not. In an update that repairs an earlier range the
+    comparison holds for the graph alone, and other tables may lag it by more.
+    """
+    from ...workspace.update.state import read_repo_state
+    from ..persist.graph import _graph_is_complete
+
+    previous = getattr(graph_builder, "previous_seed_edges", None)
+    if not seeded or previous is None:
+        return Unknown(NO_SNAPSHOT)
+    if not _graph_is_complete(graph_builder, parsed_files):
+        return Unknown(SHORT_GRAPH)
+    if retry_prune or read_repo_state(Path(repo_path)).get("pending_repair"):
+        return Unknown(REPAIR)
+    if graph_builder.graph_unmoved:
+        return GraphDelta()
+    try:
+        return compare_graphs(graph_builder.graph(), previous)
+    except Exception as exc:
+        # The update is good without it: every reader has a full pass.
+        log(f"[yellow]Graph comparison skipped: {exc}[/yellow]")
+        return Unknown(FAILED)
+
+
 async def rebuild_graph_and_git(
     repo_path: Any,
     file_diffs: list,
@@ -1449,6 +1493,15 @@ async def rebuild_graph_and_git(
     reused = _replay_graph_metrics(repo_path, graph_builder, timings, log)
     if not reused:
         await _prime_graph_metrics(graph_builder, timings, log)
+    with timed(timings, "rebuild.graph_delta"):
+        graph_builder.graph_delta = _graph_delta(
+            repo_path,
+            graph_builder,
+            parsed_files,
+            seeded=seed_edges is not None,
+            retry_prune=retry_prune,
+            log=log,
+        )
     # Nothing after this point changes the graph, so the metrics describe the
     # graph the snapshot will hold (init primes them before its co-change
     # edges go in, and so never stores a memo).

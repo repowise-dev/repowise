@@ -685,9 +685,11 @@ def confirm_kept_snapshot(repo_path: Any, graph_builder: Any) -> Any | None:
     graph is first compared with the snapshot in memory, which is cheap; a
     mismatch there is final. A match is confirmed against the file itself: the
     seeded graph shares list and set values with the in-memory snapshot, so a
-    pass that edited one in place changed both.
+    pass that edited one in place changed both. ``graph_unmoved`` says that the
+    file confirmed it; one that did not takes the in-memory snapshot's place.
     """
     graph_builder.kept_snapshot_match = False
+    graph_builder.graph_unmoved = False
     previous = getattr(graph_builder, "previous_seed_edges", None)
     if getattr(graph_builder, "seed_snapshot_kept", False) is not True or previous is None:
         return None
@@ -708,7 +710,9 @@ def confirm_kept_snapshot(repo_path: Any, graph_builder: Any) -> Any | None:
         return None
     match = _match_snapshot(graph, cache)
     if match is _Match.DIFFERENT:
+        graph_builder.previous_seed_edges = cache
         return None
+    graph_builder.graph_unmoved = True
     graph_builder.kept_snapshot_match = match is _Match.EXACT
     graph_builder.kept_snapshot_header = {key: cache.get(key) for key in _HEADER_KEYS}
     memo = cache.get("metrics")

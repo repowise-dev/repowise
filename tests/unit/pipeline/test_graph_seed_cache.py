@@ -26,6 +26,8 @@ from repowise.core.persistence import (
 from repowise.core.persistence.crud import stamp_external_call_sites, upsert_repository
 from repowise.core.persistence.database import resolve_db_url
 from repowise.core.persistence.models import GraphNode, Repository
+from repowise.core.pipeline.incremental.changes import GraphDelta
+from repowise.core.pipeline.incremental.graph import _graph_delta
 from repowise.core.pipeline.incremental.graph_seed import (
     confirm_kept_snapshot,
     invalidate_seed_edge_cache,
@@ -498,6 +500,39 @@ async def _seeded_update(root: Path) -> tuple[GraphBuilder, bytes]:
     builder.seed_snapshot_kept = invalidate_seed_edge_cache(root, keep=True)
     assert builder.seed_snapshot_kept
     return builder, saved
+
+
+async def test_an_unmoved_graph_is_not_compared_again(tmp_path: Path, monkeypatch) -> None:
+    root, engine, _sf = await _repo_db(tmp_path, monkeypatch)
+    try:
+        builder, _saved = await _seeded_update(root)
+        confirm_kept_snapshot(root, builder)
+
+        def compared(*_args: object) -> None:
+            raise AssertionError("compared again")
+
+        monkeypatch.setattr("repowise.core.pipeline.incremental.graph.compare_graphs", compared)
+        delta = _graph_delta(root, builder, [], seeded=True, retry_prune=False, log=print)
+
+        assert delta == GraphDelta()
+    finally:
+        await engine.dispose()
+
+
+async def test_a_list_edited_in_place_shows_in_what_moved(tmp_path: Path, monkeypatch) -> None:
+    """The graph shares it with the snapshot in memory, so only the saved file has the old one."""
+    root, engine, _sf = await _repo_db(tmp_path, monkeypatch)
+    try:
+        builder, _saved = await _seeded_update(root)
+        builder.graph().edges["a.py::run", "b.py::work"]["call_lines"].append(8)
+        confirm_kept_snapshot(root, builder)
+
+        delta = _graph_delta(root, builder, [], seeded=True, retry_prune=False, log=print)
+
+        (edge,) = delta.edges
+        assert (edge.before["call_lines"], edge.after["call_lines"]) == ([4], [4, 8])
+    finally:
+        await engine.dispose()
 
 
 def _count_writes(monkeypatch) -> list[Path]:
