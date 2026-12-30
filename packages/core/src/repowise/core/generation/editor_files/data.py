@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from repowise.core.persistence.crud.analysis.performance import PerformanceHeadline
 
-from repowise.core.agent_steer import AGENT_STEER, AGENT_STEER_DEFERRED
+from repowise.core.agent_steer import AGENT_STEER, AGENT_STEER_DEFERRED, call_first_enabled
 from repowise.core.ingestion.tech_stack import TechStackItem
 
 from .sections import DEFAULT_SECTIONS
@@ -170,9 +170,11 @@ class EditorFileData:
         """The call-first line the block leads with, whatever sections are on.
 
         ``claude`` (Claude Code defers tool schemas) gets the scoped MUST; a
-        client that loads schemas up front gets the plain call-first line.
+        project AGENTS.md gets the plain line unless the host opts out.
         """
-        return AGENT_STEER_DEFERRED if client == "claude" else AGENT_STEER
+        if client == "claude":
+            return AGENT_STEER_DEFERRED
+        return AGENT_STEER if call_first_enabled() else ""
 
     @property
     def keyless(self) -> bool:

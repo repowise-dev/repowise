@@ -53,6 +53,12 @@ SETTINGS: tuple[Setting, ...] = (
         "hotspots, health, code_health, fix_first, commands, how_to_work_full, tools.",
     ),
     _e(
+        "REPOWISE_NO_CALL_FIRST",
+        "bool",
+        False,
+        "Omit the call-first instruction from project AGENTS.md blocks and startup hooks.",
+    ),
+    _e(
         "REPOWISE_SKIP_EDITOR_SETUP",
         "bool",
         False,

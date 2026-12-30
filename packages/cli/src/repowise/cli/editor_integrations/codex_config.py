@@ -341,7 +341,7 @@ def _has_rewrite_hook(hook_list: list) -> bool:
 _DISTILL_MARKER_START = instructions.DISTILL_MARKER_START
 _DISTILL_MARKER_END = instructions.DISTILL_MARKER_END
 _DISTILL_SECTION_HEADING = instructions.DISTILL_SECTION_HEADING
-_DISTILL_SECTION = instructions.DISTILL_SECTION
+_project_distill_section = instructions.project_distill_section
 
 _NEW_FILE_PLACEHOLDER = (
     "# AGENTS.md\n\n"
@@ -383,7 +383,7 @@ def install_agents_md_distill_section(repo_path: Path) -> Path | None:
                 return target  # already taught elsewhere in the file
         action = marker_block.upsert(
             target,
-            f"\n{_DISTILL_SECTION}\n",
+            f"\n{_project_distill_section()}\n",
             _DISTILL_MARKER_START,
             _DISTILL_MARKER_END,
             new_file_prefix=_NEW_FILE_PLACEHOLDER,

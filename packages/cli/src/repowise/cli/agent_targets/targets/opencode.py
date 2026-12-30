@@ -383,13 +383,19 @@ def write_instructions(scope: Scope, repo_path: Path | None = None) -> FileWrite
     does not delete it either.
     """
     from ..formats import marker_block
-    from ..instructions import DISTILL_MARKER_END, DISTILL_MARKER_START, DISTILL_SECTION
+    from ..instructions import (
+        DISTILL_MARKER_END,
+        DISTILL_MARKER_START,
+        DISTILL_SECTION,
+        project_distill_section,
+    )
 
     path = instructions_path(scope, repo_path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    section = project_distill_section() if scope is Scope.PROJECT else DISTILL_SECTION
     action = marker_block.upsert(
         path,
-        f"\n{DISTILL_SECTION}\n",
+        f"\n{section}\n",
         DISTILL_MARKER_START,
         DISTILL_MARKER_END,
     )

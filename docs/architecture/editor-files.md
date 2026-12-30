@@ -106,7 +106,7 @@ listed under the repository's `mcp.tools` setting
 (`registry.tool_selection.listed_default_tools`). `CLAUDE.md` names every
 default tool.
 
-Every block leads with one imperative line from `repowise.core.agent_steer`
+By default, every block leads with one imperative line from `repowise.core.agent_steer`
 naming the tool for each question kind:
 
 - `AGENTS.md`, and the shared instruction block Cursor, Copilot, Kiro, opencode
@@ -119,6 +119,12 @@ naming the tool for each question kind:
   files a task involves, the agent MUST call a Repowise MCP tool before Grep,
   find or reading files, pass the rule to subagents, use what the tool
   returned, and go straight to a file it already knows it will edit.
+
+An integration with its own retrieval policy can set
+[`REPOWISE_NO_CALL_FIRST`](../reference/CONFIG.md#editor-setup) when writing
+project `AGENTS.md` and running `repowise-augment`. Both managed blocks in
+that file and the two startup events check the same switch at emission time.
+The dedicated `CLAUDE.md` files and other editors' rules keep their defaults.
 
 While stored runtime evidence ranks a function (`crud.measured_costs`), the
 moment lines add one speed-work line pointing at `get_answer`. Only the pointer

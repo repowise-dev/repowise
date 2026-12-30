@@ -477,13 +477,13 @@ def write_instructions(repo_path: Path) -> FileWrite:
     agents managing this same file do not delete it either.
     """
     from ..formats import marker_block
-    from ..instructions import DISTILL_MARKER_END, DISTILL_MARKER_START, DISTILL_SECTION
+    from ..instructions import DISTILL_MARKER_END, DISTILL_MARKER_START, project_distill_section
 
     path = instructions_path(repo_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     action = marker_block.upsert(
         path,
-        f"\n{DISTILL_SECTION}\n",
+        f"\n{project_distill_section()}\n",
         DISTILL_MARKER_START,
         DISTILL_MARKER_END,
     )
