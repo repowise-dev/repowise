@@ -12,12 +12,18 @@ import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import select
 
 from repowise.core.persistence.crud import upsert_repository
-from repowise.core.persistence.models import HealthFileMetric, HealthFinding, HealthSnapshot
+from repowise.core.persistence.models import (
+    GitFunctionBlame,
+    HealthFileMetric,
+    HealthFinding,
+    HealthSnapshot,
+)
 from repowise.core.pipeline.incremental import persist_partial_health
-from repowise.core.pipeline.incremental.persist_index import snapshot_health
+from repowise.core.pipeline.incremental.persist_index import INDEX_STEPS, snapshot_health
 from repowise.core.pipeline.persist import snapshot_health_from_store
 from repowise.core.pipeline.phase_timing import PhaseTimings
 
@@ -102,7 +108,7 @@ async def test_partial_health_persist_appends_a_snapshot(async_session) -> None:
         metrics=[],
         findings=[],
         refactoring_suggestions=[],
-        function_blame_rows=[],
+        function_blame_rows=[{"symbol_id": "b.py::run", "file_path": "b.py"}],
         authoritative_paths={"b.py"},
         performance_authoritative_paths=set(),
         performance_plan_policy=None,
@@ -117,3 +123,22 @@ async def test_partial_health_persist_appends_a_snapshot(async_session) -> None:
     (snap,) = await _snapshots(async_session, repo_id)
     # Both files, not only the one this run re-scored.
     assert set(json.loads(snap.per_file_scores_json)) == {"a.py", "b.py"}
+    blamed = await async_session.execute(select(GitFunctionBlame.symbol_id))
+    assert list(blamed.scalars()) == ["b.py::run"]
+
+
+@pytest.mark.parametrize(
+    ("written", "report", "pruned", "taken"),
+    [
+        (True, object(), set(), True),
+        # Only deletions: no report, and their scores are gone from the store.
+        (False, None, {"gone.py"}, True),
+        (False, None, set(), False),
+        # The report was there and could not be written.
+        (False, object(), {"gone.py"}, False),
+    ],
+)
+def test_a_snapshot_follows_every_change_of_the_scores(written, report, pruned, taken) -> None:
+    (step,) = [s for s in INDEX_STEPS if s.run is snapshot_health]
+    ctx = SimpleNamespace(health_written=written, partial_health_report=report, pruned_paths=pruned)
+    assert step.when(ctx) is taken

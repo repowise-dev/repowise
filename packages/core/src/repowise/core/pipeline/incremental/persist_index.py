@@ -598,6 +598,15 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         raise PruneHoldError(ctx.failed_steps or (), held=held)
 
 
+def _health_rows_moved(ctx: IncrementalPersist) -> bool:
+    """Whether the stored scores changed as this run meant them to.
+
+    A range that only deletes files has no report, and the prune still takes their
+    scores out. A report that could not be written leaves the rows half settled.
+    """
+    return ctx.health_written or (ctx.partial_health_report is None and bool(ctx.pruned_paths))
+
+
 async def snapshot_health(ctx: IncrementalPersist) -> None:
     from repowise.core.pipeline.persist import snapshot_health_from_store
 
@@ -750,7 +759,7 @@ INDEX_STEPS: tuple[Step, ...] = (
     # Reports its own failures, one sub-step at a time.
     Step("Deleted-file prune", prune_deleted, guarded=False),
     # After the prune, or the trend would count files that are gone.
-    Step("Health snapshot", snapshot_health, when=lambda ctx: ctx.health_written),
+    Step("Health snapshot", snapshot_health, when=_health_rows_moved),
     # After the prune, so a handler never binds to a deleted file's symbol.
     Step("Route table refresh", refresh_route_table),
     Step("Entry list", refresh_entry_list),
