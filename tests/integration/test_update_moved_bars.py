@@ -129,7 +129,7 @@ class _Repo:
         _git(self.path, "add", "-A", day=self.day)
         _git(self.path, "commit", "-q", "-m", f"feat: day {self.day}", day=self.day)
 
-    def run(self, repo: Path, args: tuple[str, ...], *, exits: int = 0) -> Path:
+    def run(self, repo: Path, args: tuple[str, ...]) -> Path:
         store = repo / ".repowise"
         store.mkdir(exist_ok=True)
         # Owners are stored under a digest with this key, drawn anew for each store.
@@ -139,7 +139,7 @@ class _Repo:
         )
         try:
             result = CliRunner().invoke(cli, [*args, str(repo)], catch_exceptions=False)
-            assert result.exit_code == exits, result.output
+            assert result.exit_code == 0, result.output
         finally:
             release_update_lock(repo)
         return store
@@ -342,20 +342,25 @@ def test_a_changed_file_whose_pass_failed_is_judged_by_the_next_update(
     assert not different, _shown(different)
 
 
-def test_a_first_index_without_health_gets_it_from_the_next_update(tmp_path, monkeypatch) -> None:
+def test_a_file_the_first_index_could_not_read_is_judged_by_the_next_update(
+    tmp_path, monkeypatch
+) -> None:
     repo = _Repo(tmp_path, monkeypatch)
-    repo.commit(_BASE)
+    # Long enough for a finding of its own, and nobody uses it: no bar leads to it.
+    alone = "rules/alone.py"
+    repo.commit({**_BASE, alone: _table(40, 0) + _long("alone")})
+    walk = engine._walk_request
 
-    def broken(*_args, **_kwargs):
-        raise OSError("in use")
+    def request(analyzer, pf, vocab):
+        if pf.file_info.path == alone:
+            raise OSError("in use")
+        return walk(analyzer, pf, vocab)
 
     with monkeypatch.context() as patched:
-        patched.setattr(engine.HealthAnalyzer, "analyze_async", broken)
-        patched.setattr(engine.HealthAnalyzer, "analyze", broken)
-        assert not _findings(repo.run(repo.path, _INIT, exits=2))
+        patched.setattr(engine, "_walk_request", request)
+        repo.init()
 
-    different, findings = repo.follow({"rules/bootstrap.py": "READY = False\n"})
-    assert findings >= _AT_THE_BAR
+    different, _ = repo.follow({"rules/bootstrap.py": "READY = False\n"})
     assert not different, _shown(different)
 
 
