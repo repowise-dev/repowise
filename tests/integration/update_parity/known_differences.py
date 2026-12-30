@@ -3,7 +3,8 @@
 The test fails for a difference that is not here, and for an entry that no longer occurs:
 a fix deletes its entry. A label that ends in ``*`` stands for everything that starts so.
 ``steps`` limits an entry to the commits it is known for; it must then occur at each.
-``when`` limits it to the rows it holds for, read from the stores.
+A label with `` @ text`` holds for the rows that have the text in their key or updated value,
+and ``when`` for those the stores say so of.
 """
 
 from __future__ import annotations
@@ -34,13 +35,22 @@ class Known(NamedTuple):
     def covers(self, found: Difference, step: str, stores: Stores) -> bool:
         return (
             (self.steps is None or step in self.steps)
-            and any(matches(pattern, found.label) for pattern in self.labels)
+            and any(names(pattern, found) for pattern in self.labels)
             and (self.when is None or self.when(found, stores))
         )
 
 
 def matches(pattern: str, label: str) -> bool:
     return label.startswith(pattern[:-1]) if pattern.endswith("*") else label == pattern
+
+
+def names(pattern: str, found: Difference) -> bool:
+    label, _, text = pattern.partition(" @ ")
+    return matches(label, found.label) and text in f"{found.row} {found.left}"
+
+
+def _at(text: str, *labels: str) -> tuple[str, ...]:
+    return tuple(f"{label} @ {text}" for label in labels)
 
 
 def _of(prefix: str, *columns: str) -> tuple[str, ...]:
@@ -249,11 +259,19 @@ def _values(store: Path, query: str, key: str) -> list:
         return [row[0] for row in db.execute(query, (key,))]
 
 
+def _went(status: str, key: str, stores: Stores) -> bool:
+    """Open after one commit and resolved after a later one."""
+    states = [_values(store, status, key) for store in (*stores.earlier, stores.update)]
+    return ["open"] in states and ["resolved"] in states[states.index(["open"]) :]
+
+
 def _is_resolved(found: Difference, stores: Stores) -> bool:
     status = "SELECT status FROM performance_opportunities WHERE opportunity_id = ?"
     key = found.row.rpartition("|")[2]
-    return _values(stores.update, status, key) == ["resolved"] and not _values(
-        stores.fresh, status, key
+    return (
+        _went(status, key, stores)
+        and _values(stores.update, status, key) == ["resolved"]
+        and not _values(stores.fresh, status, key)
     )
 
 
@@ -262,8 +280,8 @@ def _went_and_came_back(found: Difference, stores: Stores) -> bool:
     key = found.row.rpartition("|")[2]
     return (
         found.right is None
+        and _went(status, key, stores)
         and _values(stores.update, status, key) == ["open"]
-        and any("open" not in _values(store, status, key) for store in stores.earlier)
     )
 
 
@@ -278,7 +296,14 @@ def _is_cut_from_an_unwritten_page(found: Difference, stores: Stores) -> bool:
     (ours,) = _values(stores.update, content, found.row)
     (theirs,) = _values(stores.fresh, content, found.row)
     before = _values(stores.earlier[-1], content, found.row)
-    return before == [ours] != [theirs] and found.left in ours and found.right in theirs
+    table, column = ("page_fts", "page_id") if "page_fts" in found.label else ("wiki_pages", "id")
+    summary = _values(stores.earlier[-1], f"SELECT summary FROM {table} WHERE {column} = ?", found.row)
+    return (
+        before == [ours] != [theirs]
+        and summary == [found.left]
+        and found.left in ours
+        and found.right in theirs
+    )
 
 
 # By design too, but only the commits of ``scenarios.py`` show them.
@@ -306,29 +331,33 @@ IN_SCENARIOS = (
 )
 
 # Differences the commits of ``scenarios.py`` found. Each commit named here is a strict
-# expected failure, and differs in nothing but these labels.
+# expected failure, and differs in nothing else: a label without ``*`` stands for one row.
+_SUMMARY = _of(
+    "performance_summaries.",
+    "opportunities_total",
+    *(f"summary_json/{key}" for key in ("actionability", "boundary", "context", "proof")),
+)
+_PRIOR_DEFECT = _of("health_findings[prior_defect].", "details_json/prior_defect_pct", "reason")
+_REACHED = "reliable_entry_reachability"
+
 FINDINGS = (
     Known(
         "brain-method-bar: a file nobody touched is not judged again when the repository's "
         "bar for dependents rises",
-        ("health_findings[brain_method].-row",),
+        _at("rules/billing.py|", "health_findings[brain_method].-row"),
         ("raise_the_bar_for_much_used_code",),
     ),
     Known(
         "central-function-bar: a function out of reach of the change is not judged again when "
         "the repository's bar for callers rises",
         (
-            "health_file_metrics.performance_score",
-            "health_findings[nested_loop_quadratic].-row",
-            "performance_opportunities[nested_loop_quadratic].-row",
-            *_of(
-                "performance_summaries.",
-                "opportunities_total",
-                "summary_json/actionability",
-                "summary_json/boundary",
-                "summary_json/context",
-                "summary_json/proof",
+            *_at(
+                "rules/pairs.py",
+                "health_file_metrics.performance_score",
+                "health_findings[nested_loop_quadratic].-row",
+                "performance_opportunities[nested_loop_quadratic].-row",
             ),
+            *_SUMMARY,
         ),
         ("raise_the_bar_for_much_used_code",),
     ),
@@ -336,23 +365,19 @@ FINDINGS = (
         "django-model-field: a file that reads a model is not judged again when the relation "
         "becomes a plain field",
         (
-            "health_file_metrics.performance_score",
-            "health_findings[lazy_load_in_loop].-row",
-            "performance_opportunities[io_in_loop].rank_position",
-            "performance_opportunities[lazy_load_in_loop].-row",
-            "performance_opportunities[nested_loop_quadratic].rank_position",
-            *_of(
-                "performance_summaries.",
-                "opportunities_total",
-                "summary_json/actionability",
-                "summary_json/boundary",
-                "summary_json/context",
-                "summary_json/default_queue",
-                "summary_json/proof",
-                "summary_json/with_plan_total",
+            *_at(
+                "crm/tickets.py",
+                "health_file_metrics.performance_score",
+                "health_findings[lazy_load_in_loop].-row",
+                "performance_opportunities[lazy_load_in_loop].-row",
+                "refactoring_suggestions.-row",
             ),
-            *_of("read_snapshots.payload_json/", "excluded", "in_scope", "inventory", "totals"),
-            *_of("refactoring_suggestions.", "-row", "rank_position"),
+            *_SUMMARY,
+            *_of("performance_summaries.summary_json/", "default_queue", "with_plan_total"),
+            "performance_opportunities[io_in_loop].rank_position",
+            "performance_opportunities[nested_loop_quadratic].rank_position",
+            "read_snapshots.payload_json/*",
+            "refactoring_suggestions.rank_position",
         ),
         ("make_a_relation_a_plain_field",),
     ),
@@ -360,9 +385,12 @@ FINDINGS = (
         "untested-hotspot: a file that stops being a hotspot because others got busier keeps "
         "the finding and the score",
         (
+            *_at(
+                "shop/tables.py",
+                *_of("health_file_metrics.", "defect_score", "score", "structure_deduction"),
+                "health_findings[untested_hotspot].-row",
+            ),
             "component_snapshots.facts_json/health",
-            *_of("health_file_metrics.", "defect_score", "score", "structure_deduction"),
-            "health_findings[untested_hotspot].-row",
             *_of(
                 "health_snapshots.",
                 "average_health",
@@ -372,7 +400,7 @@ FINDINGS = (
                 "worst_performer_path",
                 "worst_performer_score",
             ),
-            *_of("read_snapshots.payload_json/", "excluded", "totals"),
+            "read_snapshots.payload_json/*",
         ),
         ("outrank_untouched_hotspots",),
     ),
@@ -380,36 +408,42 @@ FINDINGS = (
         "entry-points: the list keeps a file that is no entry point any more, and findings "
         "keep what they say about being reached from one",
         (
-            "health_findings[io_in_loop].details_json/reliable_entry_reachability",
+            f"health_findings[io_in_loop].details_json/{_REACHED}",
             "kg_project_meta.entry_points_json",
             "performance_opportunities[io_in_loop].details_json/facets",
-            "performance_opportunities[io_in_loop].details_json/reliable_entry_reachability",
-            "refactoring_suggestions.evidence_json/reliable_entry_reachability",
+            f"performance_opportunities[io_in_loop].details_json/{_REACHED}",
+            f"refactoring_suggestions.evidence_json/{_REACHED}",
         ),
         ("raise_the_bar_for_much_used_code",),
     ),
     Known(
         "removed-path-snapshot: the snapshot of the commit that removes a path still counts it",
-        (
-            *_of(
-                "health_snapshots.",
-                "average_health",
-                "maintainability_average",
-                "per_file_scores_json/*",
-                "production_average",
-                "structure_average",
-            ),
+        _of(
+            "health_snapshots.",
+            "average_health",
+            "maintainability_average",
+            "production_average",
+            "structure_average",
         ),
         ("drop_the_busier_files", "delete_and_rename"),
     ),
     Known(
-        "removed-path-snapshot: it also misses the files that are hotspots again",
-        _of("health_snapshots.", "history_average", "hotspot_health"),
+        "removed-path-snapshot: the scores of the removed paths",
+        ("health_snapshots.per_file_scores_json/shop/rates*",),
         ("drop_the_busier_files",),
     ),
     Known(
-        "removed-path-snapshot: the stored answer names the commit of the run before",
-        ("read_snapshots.payload_json/basis",),
+        "removed-path-snapshot: the scores of the removed paths",
+        _of("health_snapshots.per_file_scores_json/shop/", "accounts.py", "legacy.py"),
+        ("delete_and_rename",),
+    ),
+    Known(
+        "removed-path-snapshot: it also misses the files that are hotspots again, and the "
+        "stored answer names the commit before",
+        (
+            *_of("health_snapshots.", "history_average", "hotspot_health"),
+            "read_snapshots.payload_json/basis",
+        ),
         ("drop_the_busier_files",),
     ),
     Known(
@@ -419,12 +453,20 @@ FINDINGS = (
     ),
     Known(
         "prior-defect-share: a finding of an untouched file keeps the share of files below it",
-        _of("health_findings[prior_defect].", "details_json/prior_defect_pct", "reason"),
+        (*_at("shop/stock.py|", *_PRIOR_DEFECT), *_at("shop/tables.py|", *_PRIOR_DEFECT)),
         ("add_a_module_others_import", "outrank_untouched_hotspots", "force_push"),
     ),
     Known(
+        "prior-defect-share: the same, for the file whose fix a force push drops",
+        _at("web/src/format.ts|", *_PRIOR_DEFECT),
+        ("add_a_module_others_import", "outrank_untouched_hotspots"),
+    ),
+    Known(
         "layer-order: the files of a layer keep the order they were added in",
-        ("knowledge_graph_layers.node_ids_json",),
+        (
+            *_at("layer:application", "knowledge_graph_layers.node_ids_json"),
+            *_at("layer:test", "knowledge_graph_layers.node_ids_json"),
+        ),
         (
             "remove_a_sink_call",
             "put_the_sink_call_back",
@@ -438,8 +480,13 @@ FINDINGS = (
     ),
     Known(
         "events: an update records what changed since the last index, a fresh one has no last",
-        ("events.-row",),
-        ("outrank_untouched_hotspots", "drop_the_busier_files"),
+        ("events.-row @ dead_code_growth|shop|", "events.-row @ ownership_shift|shop|"),
+        ("outrank_untouched_hotspots",),
+    ),
+    Known(
+        "events: the same, with what the commits before recorded",
+        ("events.-row*",),
+        ("drop_the_busier_files",),
     ),
     Known(
         "module-page: an untouched page keeps the links it had",

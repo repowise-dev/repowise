@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from .update_parity.fixture_repo import branch, build
-from .update_parity.known_differences import FINDINGS, IN_SCENARIOS, KNOWN, matches
+from .update_parity.known_differences import FINDINGS, IN_SCENARIOS, KNOWN, matches, names
 from .update_parity.replays import PYTEST_TIMEOUT, Replayed, replay, shown
 from .update_parity.scenarios import BASE, SCENARIOS
 
@@ -70,23 +70,28 @@ def test_an_update_stores_what_a_fresh_index_stores(replays, name: str) -> None:
 
 @pytest.mark.parametrize("name", [name for name in _COMMITS if _findings(name)])
 def test_a_commit_with_a_finding_differs_in_nothing_else(replays, name: str) -> None:
-    labels = [p for k in FINDINGS if name in (k.steps or ()) for p in k.labels]
     new = replays[name].unlisted(_KNOWN)
-    more = [d for d in new if not any(matches(p, d.label) for p in labels)]
+    more = replays[name].unlisted((*_KNOWN, *FINDINGS))
     assert not more, f"{len(more)} new differences after {name}:\n{shown(more)}"
-    gone = [p for p in labels if not any(matches(p, d.label) for d in new)]
-    assert not gone, f"Fixed? Take {name} off these in FINDINGS: {gone}"
+    wrong = []
+    for label in (label for k in FINDINGS if name in (k.steps or ()) for label in k.labels):
+        found = [d for d in new if names(label, d)]
+        if not found or ("*" not in label and len(found) > 1):
+            wrong.append(f"{label}: {len(found)} differences\n{shown(found)}")
+    assert not wrong, f"FINDINGS of {name} is off. A label without any is fixed:\n" + "\n".join(wrong)
 
 
 def test_every_difference_of_the_scenarios_still_occurs(replays) -> None:
+    found = [(d, name) for name in _COMMITS for d in replays[name].compared[0]]
     gone = [
-        pattern
+        label
         for known in IN_SCENARIOS
-        for pattern in known.labels
-        if not any(
-            matches(pattern, found.label) and known.covers(found, name, replays[name].stores)
-            for name in _COMMITS
-            for found in replays[name].compared[0]
-        )
+        for label in known.labels
+        if not any(names(label, d) and known.covers(d, n, replays[n].stores) for d, n in found)
     ]
     assert not gone, f"Fixed? Take these off known_differences.py: {gone}"
+
+
+def test_two_first_indexes_are_equal(replays) -> None:
+    differences = replays["first"].unlisted(())
+    assert not differences, shown(differences)
