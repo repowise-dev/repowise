@@ -253,7 +253,8 @@ def pid_alive(pid: int) -> bool | None:
     Returns ``True`` / ``False`` when known, ``None`` when it can't be
     determined. Never sends a signal on Windows.
     """
-    if not isinstance(pid, int) or pid <= 0:
+    # Windows ids are 32-bit; one that does not fit would be cut to another process's.
+    if not isinstance(pid, int) or not 0 < pid < 2**32:
         return None
     if _IS_WINDOWS:
         try:
@@ -270,7 +271,7 @@ def pid_alive(pid: int) -> bool | None:
         return False
     except PermissionError:
         return True
-    except OSError:
+    except (OSError, OverflowError):  # above the POSIX pid range
         return None
 
 

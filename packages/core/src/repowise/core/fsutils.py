@@ -6,7 +6,6 @@ import errno
 import functools
 import hashlib
 import os
-import platform
 import re
 import secrets
 import stat
@@ -23,30 +22,26 @@ def _pid_space() -> str:
 
     A process id says nothing outside it, and a repository can be mounted in both.
     """
-    try:
-        namespace = os.readlink("/proc/self/ns/pid")
-    except (OSError, AttributeError):
-        namespace = ""
-    named = "|".join((platform.node(), sys.platform, namespace))
-    return hashlib.sha256(named.encode()).hexdigest()[:8]
+    from repowise.core.update_lock import holder_id
+
+    # The platform too: Windows and its WSL can share a host name.
+    return hashlib.sha256(f"{holder_id()}|{sys.platform}".encode()).hexdigest()[:8]
 
 
-_TEMP_OWNER = re.compile(r"\.(\d+)-([0-9a-f]{8})\.[0-9a-f]{16}\.[a-z]+\Z")
+_TEMP_OWNER = re.compile(r"\.([0-9]+)-([0-9a-f]{8})\.[0-9a-f]{16}\.[a-z]+\Z")
 
 
-def temp_writer_gone(name: str) -> bool:
-    """Whether the process that made the temp file *name* is known to have ended.
+def temp_writer_alive(name: str) -> bool | None:
+    """Whether the process that made the temp file *name* still runs.
 
-    False on any doubt: another machine's file, or one an older release named.
+    None when that cannot be told: another machine's file, or one an older release named.
     """
     from repowise.core.procutils import pid_alive
 
     owner = _TEMP_OWNER.search(name)
-    return (
-        owner is not None
-        and owner[2] == _pid_space()
-        and pid_alive(int(owner[1])) is False
-    )
+    if owner is None or owner[2] != _pid_space():
+        return None
+    return pid_alive(int(owner[1]))
 
 
 def make_temp_file(
@@ -62,7 +57,7 @@ def make_temp_file(
     2**31 names and the command hangs. Random names make a real clash rare, so
     a refusal here is a refusal.
 
-    The name carries the process that writes it, for :func:`temp_writer_gone`.
+    The name carries the process that writes it, for :func:`temp_writer_alive`.
 
     *mode* is the private ``0o600`` of ``mkstemp`` unless the caller asks for
     another; the process umask still applies on top of it.

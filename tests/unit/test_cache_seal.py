@@ -152,6 +152,8 @@ def test_sweep_removes_old_orphans_and_keeps_fresh_and_unrelated(tmp_path):
         _aged(index / "notes.tmp", old=True),
         _aged(index / "state.json.tmp", old=True),
         _aged(index / "manual.pkltmp", old=True),
+        # A sealed cache's temp always carries the cache's name.
+        _aged(index / "0123456789abcdef.pkltmp", old=True),
         _aged(index / "my_backup_data.pkltmp", old=True),
         _aged(index / "notes.pkl.backup.tmp", old=True),
     ]
@@ -198,6 +200,8 @@ def test_sweep_takes_a_fresh_temp_only_once_its_writer_has_ended(tmp_path):
         with _writer(tmp_path / "state.json", "killed") as killed:
             killed.wait(timeout=30)
         assert len(list(tmp_path.iterdir())) == 2
+        # A writer can be paused for as long as it likes.
+        _aged(kept, old=True)
 
         assert sweep_orphan_temps(tmp_path) == 1
         assert list(tmp_path.iterdir()) == [kept]
@@ -214,6 +218,31 @@ def test_sweep_leaves_a_fresh_temp_of_another_machine(tmp_path, monkeypatch):
 
     assert sweep_orphan_temps(tmp_path) == 0
     assert len(list(tmp_path.iterdir())) == 1
+
+
+def test_sweep_leaves_a_fresh_temp_whose_writer_is_no_process_id(tmp_path):
+    from repowise.core.fsutils import _pid_space
+
+    odd = tmp_path / f".{'9' * 21}-{_pid_space()}.0123456789abcdef.tmp"
+    odd.touch()
+
+    assert sweep_orphan_temps(tmp_path) == 0
+    assert odd.exists()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the Linux boot id")
+def test_two_linux_machines_of_one_name_do_not_share_process_ids(monkeypatch):
+    from repowise.core import fsutils, update_lock
+
+    spaces = []
+    for boot in ("one", "two"):
+        monkeypatch.setattr(update_lock.Path, "read_text", lambda *_a, _b=boot, **_k: _b)
+        update_lock.holder_id.cache_clear()
+        fsutils._pid_space.cache_clear()
+        spaces.append(fsutils._pid_space())
+    update_lock.holder_id.cache_clear()
+    fsutils._pid_space.cache_clear()
+    assert spaces[0] != spaces[1]
 
 
 def test_sweep_never_follows_a_link_out_of_the_directory(tmp_path):
