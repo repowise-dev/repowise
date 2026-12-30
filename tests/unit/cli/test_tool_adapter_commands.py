@@ -929,6 +929,38 @@ def test_context_prints_the_marker_that_recovers_truncated_content(monkeypatch, 
     assert "repowise expand abc123" in result.stdout
 
 
+def test_context_unknown_target_names_target_and_exits_one(monkeypatch, repo):
+    payload = {"targets": {"nosuchthing": {"error": "Target not found: 'nosuchthing'"}}, "_meta": {}}
+    result = _invoke(monkeypatch, context_command, ["nosuchthing"], repo, payload, expect_exit=1)
+    assert result.exit_code == 1
+    assert "nosuchthing: Target not found: 'nosuchthing'" in result.stdout
+
+
+def test_context_unknown_target_json_sets_target_and_exits_one(monkeypatch, repo):
+    payload = {"targets": {"nosuchthing": {"error": "Target not found: 'nosuchthing'"}}, "_meta": {}}
+    result = _invoke(
+        monkeypatch, context_command, ["nosuchthing", "--format", "json"], repo, payload, expect_exit=1
+    )
+    assert result.exit_code == 1
+    data = json.loads(result.stdout)
+    assert data["targets"]["nosuchthing"]["target"] == "nosuchthing"
+    assert data["targets"]["nosuchthing"]["error"] == "Target not found: 'nosuchthing'"
+
+
+def test_context_mixed_known_and_unknown_targets_exits_zero(monkeypatch, repo):
+    payload = {
+        "targets": {
+            "a.py": CONTEXT_PAYLOAD["targets"]["a.py"],
+            "nosuchthing": {"error": "Target not found: 'nosuchthing'"},
+        },
+        "_meta": {},
+    }
+    result = _invoke(monkeypatch, context_command, ["a.py", "nosuchthing"], repo, payload)
+    assert result.exit_code == 0
+    assert "nosuchthing: Target not found: 'nosuchthing'" in result.stdout
+    assert "File: a.py" in result.stdout
+
+
 def test_why_renders_the_archaeology_it_falls_back_to(monkeypatch, repo):
     result = _invoke(monkeypatch, why_command, ["a.py"], repo, WHY_UNGOVERNED_PAYLOAD)
     assert "Git archaeology" in result.stdout
