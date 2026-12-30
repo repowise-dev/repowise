@@ -509,12 +509,17 @@ FINDINGS = (
     Known(
         "prior-defect-share: a finding of an untouched file keeps the share of files below it",
         (*_at("shop/stock.py|", *_PRIOR_DEFECT), *_at("shop/tables.py|", *_PRIOR_DEFECT)),
-        ("add_a_module_others_import", "outrank_untouched_hotspots", "force_push"),
+        (
+            "add_a_module_others_import",
+            "outrank_untouched_hotspots",
+            "delete_and_rename",
+            "force_push",
+        ),
     ),
     Known(
         "prior-defect-share: the same, for the file whose fix a force push drops",
         _at("web/src/format.ts|", *_PRIOR_DEFECT),
-        ("add_a_module_others_import", "outrank_untouched_hotspots"),
+        ("add_a_module_others_import", "outrank_untouched_hotspots", "delete_and_rename"),
     ),
     Known(
         "layer-order: the files of a layer keep the order they were added in",
