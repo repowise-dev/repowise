@@ -562,8 +562,7 @@ def _word_pattern(words: Iterable[str], *, fold: bool = False) -> re.Pattern[byt
     that opens on a lookbehind or folds case gets no first-byte skip from the
     regex engine, and these run over every file's source.
     """
-    # ``bytes.lower`` folds ASCII only, as a case-insensitive bytes pattern does.
-    encoded = sorted({w.encode().lower() if fold else w.encode() for w in words if w}, key=len, reverse=True)
+    encoded = sorted({(w.lower() if fold else w).encode() for w in words if w}, key=len, reverse=True)
     if not encoded:
         return None
     alternation = b"|".join(map(re.escape, encoded))
@@ -600,7 +599,7 @@ def _files_naming(parsed_files: dict[str, Any], names: Collection[str]) -> set[s
     for path, parsed in parsed_files.items():
         spelled = {c.target_name for c in parsed.calls} | {c.scope_name for c in parsed.calls}
         spelled |= {r.parent_name for r in parsed.heritage} | {t.type_name for t in parsed.type_refs}
-        if any(word in wanted for value in spelled if value for word in re.findall(r"\w+", value)):
+        if any(word in wanted for value in spelled if value for word in _NAME_WORD.findall(value)):
             found.add(path)
     return found
 
@@ -714,7 +713,12 @@ def _spells(
         return True
     if exact is not None and _spells_word(exact, text):
         return True
-    return folded is not None and _spells_word(folded, text.lower())
+    return folded is not None and _spells_word(folded, _lowered(text))
+
+
+def _lowered(text: bytes) -> bytes:
+    """*text* in lower case; ``bytes.lower`` alone folds ASCII only."""
+    return text.lower() if text.isascii() else text.decode("utf-8", "replace").lower().encode()
 
 
 def _spells_word(pattern: re.Pattern[bytes], text: bytes) -> bool:
@@ -742,7 +746,7 @@ def _widest_word(
         text = source_map.get(path) or b""
         # A word that is both a name and a stem counts once in a file.
         spelled = set(_words_spelled(exact, text)) if exact else set()
-        counts.update(spelled.union(_words_spelled(folded, text.lower())) if folded else spelled)
+        counts.update(spelled.union(_words_spelled(folded, _lowered(text))) if folded else spelled)
     if not counts:
         return None
     return min(counts, key=lambda word: (-counts[word], word)).decode()
