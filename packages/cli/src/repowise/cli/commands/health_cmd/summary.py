@@ -420,7 +420,12 @@ def _render_badge(
         if fmt == "json":
             click.echo(
                 json.dumps(
-                    {"score": None, "error": "No health score yet. Run `repowise init` first."},
+                    {
+                        "score": None,
+                        "static_badge": None,
+                        "live_badge": None,
+                        "error": "No health score yet. Run `repowise init` first.",
+                    },
                     indent=2,
                 )
             )

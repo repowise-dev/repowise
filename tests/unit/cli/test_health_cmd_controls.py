@@ -498,3 +498,32 @@ def test_health_badge_supports_json_format() -> None:
             md_out = console_md.file.getvalue()
             assert "Static badge (current score):" in md_out
             assert "Live badge" in md_out
+
+
+def test_health_badge_json_empty_report_includes_null_badges() -> None:
+    import json
+
+    from repowise.core.analysis.health.scoring import compute_kpis
+
+    report = SimpleNamespace(metrics=[], findings=[], kpis=compute_kpis([], set()))
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        Path(".repowise").mkdir()
+        with (
+            patch.object(health_module, "resolve_command_target") as resolve,
+            patch.object(health_module, "_load_stored_report", return_value=(report, set(), {})),
+            patch.object(health_module, "_render_defect_accuracy_line"),
+            patch.object(health_module, "err_console", Console(file=io.StringIO())),
+        ):
+            resolve.return_value = SimpleNamespace(
+                is_workspace=False,
+                repo_path=Path("."),
+                narrow=lambda *a, **k: Path("."),
+            )
+            json_res = runner.invoke(health_command, ["--badge", "--format", "json"])
+            assert json_res.exit_code == 0, json_res.output
+            data = json.loads(json_res.stdout)
+            assert data["score"] is None
+            assert data["static_badge"] is None
+            assert data["live_badge"] is None
+            assert "error" in data
