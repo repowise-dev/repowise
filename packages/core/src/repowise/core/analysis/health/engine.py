@@ -847,7 +847,8 @@ class HealthAnalyzer:
             neighbours=neighbours,
             function_facts=self._function_fact_rows(walked),
             function_tests=function_tests,
-            usage=self._usage(),
+            # A partial pass that had no stored answers to compare judged only its own files.
+            usage=self._usage() if changed_files is None or stored is not None else None,
             repo_function_mod_p80=full_repo_fn_mod_p80,
             function_churn=function_churn,
             refactoring_suggestions=suggestions,

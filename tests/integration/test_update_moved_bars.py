@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from repowise.cli.commands.update_cmd import command
 from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
 from repowise.core.analysis.health import engine
@@ -268,6 +269,22 @@ def test_users_added_before_the_commit_count_as_new_after_it(
         dump_sealed_pickle(path, snapshot, domain=_CACHE_NAME)
 
     different, findings = repo.follow(_THIRD)
+    assert findings >= _CROSSED
+    assert not different, _shown(different)
+
+
+def test_a_store_that_could_not_be_read_is_compared_by_the_next_update(
+    tmp_path, monkeypatch
+) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+    with monkeypatch.context() as patched:
+        patched.setattr(command, "_load_stored_file_signals", lambda _path: None)
+        repo.commit(_THIRD)
+        repo.run(repo.path, _UPDATE)
+
+    different, findings = repo.follow({"rules/bootstrap.py": "READY = False\n"})
     assert findings >= _CROSSED
     assert not different, _shown(different)
 
