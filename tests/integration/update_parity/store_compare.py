@@ -95,6 +95,7 @@ PAGE_IDS = {"wiki_pages": "id", "page_fts": "page_id"}
 
 FILES = (
     "contracts.json",
+    "events.jsonl",
     "knowledge-graph.json",
     "run_view.json",
     "state.json",

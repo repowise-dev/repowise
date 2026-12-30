@@ -15,10 +15,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
-import sys
-import time
-from contextlib import closing, suppress
-from itertools import pairwise
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -26,12 +23,12 @@ from click.testing import CliRunner
 
 from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
-from repowise.core.workspace.config import WORKSPACE_CEILING_ENV_VAR
 from repowise.core.workspace.update import update_single_repo_index
 
-from .update_parity.fixture_repo import STEPS, build, changed_files
-from .update_parity.known_differences import KNOWN, matches
-from .update_parity.store_compare import Difference, compare, unknown_files
+from .update_parity.fixture_repo import BEFORE, STEPS, build
+from .update_parity.known_differences import KNOWN, names
+from .update_parity.replays import PYTEST_TIMEOUT, Replayed, replay, shown
+from .update_parity.store_compare import unknown_files
 
 _INIT = (
     "init",
@@ -1035,81 +1032,24 @@ def test_governance_findings_follow_the_hotspots_on_an_index_update(
 # After each commit of a small repository, every table, page and artifact against a fresh
 # index of that commit. ``update_parity/known_differences.py`` lists what may differ.
 
-_REPO_ROOT = Path(__file__).parents[2]
 _STEPS = [step.name for step in STEPS]
 # Both replays run inside the first test that asks for them.
-_replayed = pytest.mark.timeout(900)
-
-
-class Replays:
-    """The stores of both sides at each commit, by step name (``first`` before any)."""
-
-    def __init__(self, out: Path, commits: list[str]) -> None:
-        self._stores = {
-            name: (out / "update" / commit, out / "fresh" / commit)
-            for name, commit in zip(("first", *_STEPS), commits, strict=True)
-        }
-        self._changed = {
-            step: changed_files(out / "source", *pair)
-            for step, pair in zip(_STEPS, pairwise(commits), strict=True)
-        }
-        self._found: dict[str, tuple[list[Difference], set[str]]] = {}
-
-    def stores(self, step: str) -> tuple[Path, Path]:
-        return self._stores[step]
-
-    def compared(self, step: str) -> tuple[list[Difference], set[str]]:
-        if step not in self._found:
-            self._found[step] = compare(*self._stores[step], self._changed.get(step, frozenset()))
-        return self._found[step]
+_replayed = pytest.mark.timeout(PYTEST_TIMEOUT)
 
 
 @pytest.fixture(scope="module")
-def replays(tmp_path_factory: pytest.TempPathFactory) -> Replays:
+def replays(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Replayed]:
+    """The stores of both sides at each commit, by step name (``first`` before any)."""
     out = tmp_path_factory.mktemp("update_parity")
-    commits = build(out / "source")
-    env = {**os.environ, "DO_NOT_TRACK": "1", WORKSPACE_CEILING_ENV_VAR: str(out)}
-    sides = {}
-    # Two fixed hash seeds: a result that hangs on the order of a set fails on every run.
-    for seed, side in enumerate(("update", "fresh")):
-        log = out / f"{side}.log"
-        with log.open("w", encoding="utf-8") as sink:
-            sides[side] = subprocess.Popen(
-                [sys.executable, "-m", "tests.integration.update_parity.replay", side,
-                 str(out / "source"), str(out / side), *commits],
-                cwd=_REPO_ROOT,
-                env={**env, "PYTHONHASHSEED": str(seed), "PYTHONIOENCODING": "utf-8"},
-                stdout=sink,
-                stderr=subprocess.STDOUT,
-            )  # fmt: skip
-    # Both run at once, so one deadline does; it ends before pytest's, which would leave them.
-    deadline = time.monotonic() + 800
-    try:
-        for side, process in sides.items():
-            code = None  # out of time: the log below says how far it came
-            with suppress(subprocess.TimeoutExpired):
-                code = process.wait(timeout=max(1, deadline - time.monotonic()))
-            log = (out / f"{side}.log").read_text(encoding="utf-8", errors="replace")
-            assert code == 0, f"{side}:\n{log[-4000:]}"
-    finally:
-        for process in sides.values():
-            if process.poll() is None:
-                process.kill()
-                process.wait()
-    return Replays(out, commits)
-
-
-def _shown(differences: list[Difference]) -> str:
-    return "\n".join(
-        f"{d.label}  {d.row}\n    update: {str(d.left)[:300]}\n    fresh:  {str(d.right)[:300]}"
-        for d in differences[:20]
-    )
+    first, *commits = build(out / "source", (*BEFORE, *STEPS))[len(BEFORE) - 1 :]
+    steps = [(name, commit, None) for name, commit in zip(_STEPS, commits, strict=True)]
+    return replay(out, [(first, steps)])
 
 
 @_replayed
-def test_two_first_indexes_are_equal(replays: Replays) -> None:
-    differences, filled = replays.compared("first")
-    assert not differences, _shown(differences)
+def test_two_first_indexes_are_equal(replays: dict[str, Replayed]) -> None:
+    differences, filled = replays["first"].compared
+    assert not differences, shown(differences)
     assert {
         "dead_code_findings",
         "function_facts",
@@ -1123,19 +1063,22 @@ def test_two_first_indexes_are_equal(replays: Replays) -> None:
 
 @_replayed
 @pytest.mark.parametrize("step", _STEPS)
-def test_an_update_stores_what_a_fresh_index_stores(replays: Replays, step: str) -> None:
-    differences, _ = replays.compared(step)
-    new = [d for d in differences if not any(k.covers(d.label, step) for k in KNOWN)]
-    assert not new, f"{len(new)} new differences after {step}:\n{_shown(new)}"
+def test_an_update_stores_what_a_fresh_index_stores(replays: dict[str, Replayed], step: str) -> None:
+    new = replays[step].unlisted(KNOWN)
+    assert not new, f"{len(new)} new differences after {step}:\n{shown(new)}"
 
 
 @_replayed
-def test_every_known_difference_still_occurs(replays: Replays) -> None:
-    found = {step: {d.label for d in replays.compared(step)[0]} for step in _STEPS}
+def test_every_known_difference_still_occurs(replays: dict[str, Replayed]) -> None:
     gone = []
     for known in KNOWN:
         for pattern in known.labels:
-            steps = [s for s in _STEPS if any(matches(pattern, label) for label in found[s])]
+            steps = {
+                step
+                for step in _STEPS
+                for found in replays[step].compared[0]
+                if names(pattern, found) and known.covers(found, step, replays[step].stores)
+            }
             if known.steps is None and not steps:
                 gone.append(pattern)
             gone += [f"{pattern} after {s}" for s in known.steps or () if s not in steps]
@@ -1143,18 +1086,18 @@ def test_every_known_difference_still_occurs(replays: Replays) -> None:
 
 
 @_replayed
-def test_every_stored_file_is_compared_or_a_known_cache(replays: Replays) -> None:
+def test_every_stored_file_is_compared_or_a_known_cache(replays: dict[str, Replayed]) -> None:
     for step in ("first", *_STEPS):
-        for store in replays.stores(step):
+        for store in replays[step].stores[:2]:
             assert unknown_files(store) == [], (step, store)
 
 
 @_replayed
-def test_the_commits_move_what_they_are_there_for(replays: Replays) -> None:
+def test_the_commits_move_what_they_are_there_for(replays: dict[str, Replayed]) -> None:
     """Read from the fresh stores, so that a step cannot go quiet unnoticed."""
 
     def rows(step: str, sql: str) -> set:
-        with closing(sqlite3.connect(replays.stores(step)[1] / "wiki.db")) as db:
+        with closing(sqlite3.connect(replays[step].stores.fresh / "wiki.db")) as db:
             return {row[0] for row in db.execute(sql)}
 
     hotspots = "SELECT file_path FROM git_metadata WHERE is_hotspot"
