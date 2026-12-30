@@ -17,6 +17,10 @@ is deterministic (sorted tie-breaks) and near-optimal on the small, dense
 components real import cycles form. Where one link is enough, the one that
 imports the fewest names is taken, and any other as light is named beside it.
 
+Two links are not alike in what a cut costs. A file that extends or implements
+a class of the other cannot have that dependency inverted, so the link is never
+named; a JVM import that only a doc comment reads is the cheapest of all.
+
 A cycle spans files, so — like Extract Helper — the suggestion is emitted
 only from the **canonical anchor** (the lexicographically smallest member),
 so one cycle yields one suggestion, not one per file.
@@ -24,9 +28,12 @@ so one cycle yields one suggestion, not one per file.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Callable
 from typing import Any
 
 from ....ingestion.cycles import between_folders, cycle_edges
+from .graph_signals import file_of_symbol
 from .models import RefactoringContext, RefactoringSuggestion
 from .registry import RefactoringDetector, register
 
@@ -44,6 +51,11 @@ _MAX_NAMES_SHOWN = 3
 # Other links as light as the one named: a hint, not the whole ring.
 _MAX_EQUAL_CUTS = 3
 _INSIDE_LABEL = "inside one folder"
+
+# Languages whose doc comments need a real import to name a type.
+_DOC_IMPORT_SUFFIXES = (".java", ".kt", ".kts")
+# A string is matched first, so a ``//`` inside one does not start a comment.
+_STRING_OR_COMMENT = re.compile(r'''("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|//[^\n]*|/\*.*?\*/''', re.S)
 
 
 def _greedy_mfas(members: tuple[str, ...], edges: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -144,24 +156,79 @@ def _names(graph: Any, u: str, v: str) -> list[str]:
     return names if "*" not in names and _offered(graph, v).issuperset(names) else []
 
 
-def _weight(graph: Any, u: str, v: str) -> tuple[bool, int]:
-    """How much hangs on the link; a whole-module import comes last."""
-    names = _names(graph, u, v)
-    return (not names, len(names))
+def _inherits(graph: Any, u: str, v: str) -> bool:
+    """True if a declaration in *u* extends or implements one in *v*."""
+    return any(
+        data.get("edge_type") in ("extends", "implements") and file_of_symbol(base) == v
+        for _, symbol, defines in graph.out_edges(u, data=True)
+        if defines.get("edge_type") == "defines"
+        for _, base, data in graph.out_edges(symbol, data=True)
+    )
+
+
+def _doc_only(
+    graph: Any, u: str, v: str, read_lines: Callable[[str], list[str] | None] | None
+) -> bool:
+    """True if *u* reads what it imports from *v* in its comments alone."""
+    names = [n for n in graph[u][v].get("imported_names") or () if n != "*"]
+    if not names or read_lines is None or not u.endswith(_DOC_IMPORT_SUFFIXES):
+        return False
+    lines = read_lines(u)
+    if not lines:
+        return False
+    code = _STRING_OR_COMMENT.sub(lambda m: m.group(1) or " ", "\n".join(lines))
+    imports, used = [], []
+    for line in code.split("\n"):
+        # ``import a.A; class B { A a; }``: what follows the semicolon is code.
+        while line.lstrip().startswith("import "):
+            head, _, line = line.partition(";")
+            imports.append(head)
+        used.append(line)
+    # Kotlin's ``import a.B as C``: the code reads the alias.
+    for name in list(names):
+        names += re.findall(rf"\b{re.escape(name)}\s+as\s+(\w+)", "\n".join(imports))
+    body = "\n".join(used)
+    return not any(re.search(rf"\b{re.escape(n)}\b", body) for n in names)
 
 
 def _lightest_cuts(
-    graph: Any, members: tuple[str, ...], edges: list[tuple[str, str]]
+    members: tuple[str, ...],
+    edges: list[tuple[str, str]],
+    weights: dict[tuple[str, str], tuple[bool, int]],
 ) -> list[tuple[str, str]]:
-    """The links that each open the loop alone and import the fewest names, sorted.
+    """The links that each open the loop alone and weigh the least, sorted.
 
-    Empty when no single link opens it.
+    *weights* holds the links that may be cut. Empty when none of them opens
+    the loop alone.
     """
-    alone = [e for e in edges if not _greedy_mfas(members, [x for x in edges if x != e])]
+    alone = [
+        e for e in edges if e in weights and not _greedy_mfas(members, [x for x in edges if x != e])
+    ]
     if not alone:
         return []
-    least = min(_weight(graph, *e) for e in alone)
-    return [e for e in alone if _weight(graph, *e) == least]
+    least = min(weights[e] for e in alone)
+    return [e for e in alone if weights[e] == least]
+
+
+def _cut_around(
+    members: tuple[str, ...],
+    edges: list[tuple[str, str]],
+    weights: dict[tuple[str, str], tuple[bool, int]],
+) -> list[tuple[str, str]]:
+    """A cut made of links in *weights* only, giving up the light ones first.
+
+    Empty when the links that may not be cut close a loop by themselves.
+    """
+    kept = [e for e in edges if e not in weights]
+    if _greedy_mfas(members, kept):
+        return []
+    cut = []
+    for edge in sorted((e for e in edges if e in weights), key=weights.__getitem__, reverse=True):
+        if _greedy_mfas(members, [*kept, edge]):
+            cut.append(edge)
+        else:
+            kept.append(edge)
+    return sorted(cut)
 
 
 @register
@@ -186,8 +253,25 @@ class BreakCycleDetector(RefactoringDetector):
         edges = cycle_edges(ctx.graph, members)
         if not edges:
             return []
-        lightest = _lightest_cuts(ctx.graph, members, edges)
-        cut = lightest[:1] or _greedy_mfas(members, edges)
+        # What each link that may be cut costs: the names it imports, a whole
+        # module coming last, and nothing for a link only a comment reads.
+        weights: dict[tuple[str, str], tuple[bool, int]] = {}
+        documented = False
+        for u, v in edges:
+            if _inherits(ctx.graph, u, v):
+                continue
+            if _doc_only(ctx.graph, u, v, ctx.read_lines):
+                weights[(u, v)] = (False, 0)
+                documented = True
+            else:
+                names = _names(ctx.graph, u, v)
+                weights[(u, v)] = (not names, len(names))
+        lightest = _lightest_cuts(members, edges, weights)
+        cut = lightest[:1]
+        if not cut:
+            cut = _greedy_mfas(members, edges)
+            if documented or any(e not in weights for e in cut):
+                cut = _cut_around(members, edges, weights)
         if not cut or len(cut) > _MAX_CUT_EDGES:
             return []
 
