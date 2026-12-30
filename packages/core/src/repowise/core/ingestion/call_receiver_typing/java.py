@@ -141,18 +141,15 @@ class JavaTypeVisibility:
         return one == other or other in index.same_package_files(one, (other,))
 
     def java_type_named(self, file_path: str, scope_id: str, written: str) -> str | None:
-        """The one type *written* means in *scope_id*, type arguments and arrays included.
+        """The one type *written* means in *scope_id*, type arguments included.
 
         Each name in it is read as a repository type's id, else as the qualified name of a
-        type outside the repository. None where a name is neither.
+        type outside the repository. None where a name is neither, and for an array.
         """
         written = written.strip()
-        if written.endswith("[]"):
-            element = self.java_type_named(file_path, scope_id, written[:-2])
-            return element and f"{element}[]"
         head = strip_type_arguments(written).strip()
         if head != written:
-            # ``Outer<A>.Inner`` is not read.
+            # An array and ``Outer<A>.Inner`` are not read.
             if not (written.startswith(head) and written.endswith(">")):
                 return None
             parts = [self.java_type_named(file_path, scope_id, head)]

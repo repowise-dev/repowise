@@ -6,9 +6,9 @@ points, and :func:`bindings` the ``@Bean`` method Spring injects at each point o
 Ceilings. A point is a constructor parameter or an ``@Autowired`` or ``@Inject`` field with a
 literal ``@Qualifier`` or ``@Named`` value. Its bean is the one ``@Bean`` method of the point's
 type among those of the repository that carry the value. ``@Primary``, the name of the point and
-a subtype choose none, and a carrier of an unknown type leaves none. No edge is drawn at a
-varargs point or a primitive one, between a raw type and a parameterized one, or from a
-configuration class's field to its own ``@Bean`` method. ``@Resource``, setters, method
+a subtype choose none, and a carrier of an unknown type, such as an array, leaves none. No edge
+is drawn at a varargs, primitive or array point, between a raw type and a parameterized one, or
+from a configuration class's field to its own ``@Bean`` method. ``@Resource``, setters, method
 parameters, the constructor Lombok makes and inherited fields are not read. An edge may be wrong:
 
 - at a point Spring does not fill (of a class that is no bean or is abstract, of a constructor

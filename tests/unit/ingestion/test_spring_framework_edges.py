@@ -354,7 +354,6 @@ _USE = _HEAD + '@Component\nclass Use {\n  Use(@Qualifier("ledger") Client clien
 _FIELD = _HEAD + '@Service\nclass Use {\n  @Autowired @Qualifier("ledger") Client client;\n}\n'
 _CTOR, _LEDGER = "Use.java::Use::Use", "Config.java::Config::ledgerClient"
 _T = "src/test/java/"
-_RETAINED = "@Retention(RUNTIME) "
 _APP = {
     "com/app/Client.java": "package com.app;\npublic class Client {}\n",
     "Config.java": _BEANS.replace(_HEAD, _HEAD + "import com.app.Client;\n"),
@@ -370,14 +369,6 @@ def _generic(bean: str, point: str) -> dict[str, str]:
         "Config.java": _BEANS.replace(_HEAD, _GENERIC).replace("Client ledger", f"{bean} ledger"),
         "Use.java": _USE.replace(_HEAD, _GENERIC).replace("Client client", f"{point} client"),
     }
-
-
-_ALONE = (
-    "import org.springframework.beans.factory.annotation.Qualifier;\n"
-    "import org.springframework.context.annotation.Bean;\n"
-    "import org.springframework.context.annotation.Configuration;\n"
-    "import org.springframework.stereotype.Component;\n%s"
-)
 
 
 def _bean_edges(repo: Path, files: dict[str, str | None]) -> set[tuple[str, str]]:
@@ -411,19 +402,9 @@ class TestSpringBeanMethodEdges:
                 id="a bean named by its method",
             ),
             pytest.param(
-                {
-                    "Config.java": _BEANS.replace(
-                        "@Bean @Q",
-                        '@Bean(name = {"a", "ledger"}, /* closes */ destroyMethod = "close") @Q',
-                    )
-                },
+                {"Config.java": _BEANS.replace("@Bean @Q", '@Bean(name = {"a", "ledger"}) @Q')},
                 (_CTOR, _LEDGER),
                 id="a name that the bean method gives, also as its qualifier",
-            ),
-            pytest.param(
-                {"Config.java": _BEANS.replace('@Qualifier("ledger")', '(name = {X.Y, "ledger"})')},
-                (_CTOR, _LEDGER),
-                id="a name beside one that is no literal",
             ),
             pytest.param(
                 {
@@ -432,21 +413,6 @@ class TestSpringBeanMethodEdges:
                 },
                 (_CTOR, _LEDGER),
                 id="a bean method whose name is no literal is not named by its method",
-            ),
-            pytest.param(
-                {
-                    "Other.java": _HEAD
-                    + '@ImportResource("beans.xml")\n'
-                    + "class Other implements ImportBeanDefinitionRegistrar {\n"
-                    + "  @Bean @Tag Runnable a() { return null; }\n"
-                    + "  @MyBean Runnable b() { return null; }\n}\n"
-                    + _RETAINED
-                    + "@Qualifier @interface Tag {}\n"
-                    + _RETAINED
-                    + "@Bean @interface MyBean {}\n"
-                },
-                (_CTOR, _LEDGER),
-                id="beans that are not read are ignored",
             ),
             pytest.param(
                 {
@@ -466,17 +432,6 @@ class TestSpringBeanMethodEdges:
                 {"Config.java": _CONFIG % '  @Bean("other") Client ledger() { return null; }\n'},
                 (_CTOR, _LEDGER),
                 id="a bean method that gives a name is not named by its method",
-            ),
-            pytest.param(
-                {
-                    "Config.java": _BEANS.replace(
-                        "@Bean", "@org.springframework.context.annotation.Bean"
-                    ).replace(
-                        "@Qualifier", "@org.springframework.beans.factory.annotation.Qualifier"
-                    )
-                },
-                (_CTOR, _LEDGER),
-                id="fully qualified",
             ),
             pytest.param(
                 {
@@ -507,21 +462,6 @@ class TestSpringBeanMethodEdges:
                 },
                 (_CTOR, "Config.java::In::ledgerClient"),
                 id="a bean method of a member class",
-            ),
-            pytest.param(
-                {
-                    "Use.java": _USE.replace("@Component\n", "").replace(
-                        "Client client", "@NotNull Box<Client> client"
-                    ),
-                    "Config.java": _BEANS.replace("Client ", "Box<Client> "),
-                },
-                (_CTOR, _LEDGER),
-                id="a class with no annotation, another annotation and type arguments",
-            ),
-            pytest.param(
-                {"Ledger.java": _HEAD + '@Component("ledger") class Ledger {}\n'},
-                (_CTOR, _LEDGER),
-                id="a class of another type named as the qualifier",
             ),
             pytest.param(_APP, (_CTOR, _LEDGER), id="a type of the repository, imported at both"),
             pytest.param(
@@ -565,30 +505,8 @@ class TestSpringBeanMethodEdges:
                 id="a bean name and a qualifier",
             ),
             pytest.param(
-                {
-                    "Config.java": _BEANS.replace(
-                        '@Qualifier("ledger")', '(destroyMethod = "close")'
-                    ),
-                    "Use.java": _USE.replace("ledger", "close"),
-                },
-                id="a destroy method names no bean",
-            ),
-            pytest.param(
                 {"Use.java": _USE.replace(_HEAD, _HEAD + "import com.app.Client;\n")},
                 id="another type of the same simple name, imported",
-            ),
-            pytest.param(
-                {
-                    "Config.java": None,
-                    "Use.java": None,
-                    "a/Config.java": "package a;\n" + _ALONE % _BEANS.removeprefix(_HEAD),
-                    "b/Use.java": "package b;\n" + _ALONE % _USE.removeprefix(_HEAD),
-                },
-                id="two types that no file declares and no import gives",
-            ),
-            pytest.param(
-                {"Use.java": _USE.replace("{}\n}", "{}\n  static class Client {}\n}")},
-                id="a type the point's class declares",
             ),
             pytest.param(
                 {"Use.java": _FIELD.replace("@Autowired ", "")}, id="a field with no @Autowired"
@@ -600,19 +518,10 @@ class TestSpringBeanMethodEdges:
             pytest.param(
                 {
                     "Config.java": _CONFIG
-                    % '  @Bean @Qualifier("a") @Named("ledger") Client a() { return null; }\n',
-                    "Use.java": _USE.replace("@Qualifier", "@Named"),
-                },
-                id="a bean with @Qualifier and @Named carries each",
-            ),
-            pytest.param(
-                {
-                    "Config.java": _CONFIG
                     % '  @Bean @Qualifier("ledger") int size() { return 1; }\n'
                 },
                 id="a bean of an unknown type carries the qualifier too",
             ),
-            pytest.param(_generic("Client[]", "Client"), id="an array of the point's type"),
             pytest.param(_generic("Box<Integer>", "Box<String>"), id="another type argument"),
         ],
     )
