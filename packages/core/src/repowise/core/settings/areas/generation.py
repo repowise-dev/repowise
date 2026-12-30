@@ -88,7 +88,8 @@ SETTINGS: tuple[Setting, ...] = (
         "Which model service writes docs and answers (anthropic, openai, gemini, "
         "ollama, claude_cli and others).",
         default_note="Unset: the saved global choice (provider_config.json), then "
-        "REPOWISE_PROVIDER, then the first provider whose API key is present.",
+        "REPOWISE_PROVIDER, then the first provider whose API key is present "
+        "(answers and runs that cannot ask leave a key they only find unused).",
         env=Env("REPOWISE_PROVIDER"),
         writer="repowise.core.providers.llm.resolve:write_provider_setting",
     ),

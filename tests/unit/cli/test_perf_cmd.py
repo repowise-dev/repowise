@@ -9,11 +9,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from click.testing import CliRunner
 
 from repowise.cli.commands import perf_cmd
 from repowise.core.command_runner import CommandRun
 from repowise.core.perf_measure import NOOP_COMMAND
+from tests.unit._cli_runner import split_runner
 from tests.unit.cli import test_evidence_cmd
 from tests.unit.cli.test_evidence_cmd import _GO_BENCH, _go_bench_repo
 from tests.unit.cli.test_evidence_cmd import _add as _evidence_add
@@ -80,7 +80,7 @@ def repo(tmp_path: Path, monkeypatch) -> Path:
 
 
 def _invoke(*args: str):
-    return CliRunner(mix_stderr=False).invoke(perf_cmd.perf_group, ["measure", *args])
+    return split_runner().invoke(perf_cmd.perf_group, ["measure", *args])
 
 
 def test_save_then_against_round_trip(repo: Path, monkeypatch) -> None:
@@ -562,7 +562,7 @@ indexed = test_evidence_cmd.indexed
 
 
 def _check(root: Path, *args: str):
-    return CliRunner(mix_stderr=False).invoke(
+    return split_runner().invoke(
         perf_cmd.perf_group, ["check", "--path", str(root), *args]
     )
 

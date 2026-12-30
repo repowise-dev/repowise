@@ -41,6 +41,44 @@ Renders an inline error card with retry affordance.
 
 ---
 
+## `shared/list-toolbar` — `ListToolbar`, `ListSearch`, `ListSelect`
+
+The bar above a list: search, choices and dropdowns on one hairline, with no
+boxes and no fills. A form field in a dialog or on a settings page keeps its box
+(`Input`, `Select`).
+
+```tsx
+<ListToolbar size="sm">
+  <ListSearch label="Filter files by path" value={query} onChange={setQuery} />
+  <Segmented variant="line" label="Kind of file" value={kind} options={KINDS} onChange={setKind} />
+  <ListSelect label="Language" value={language} options={languages} onChange={setLanguage} />
+</ListToolbar>
+```
+
+`ListToolbar` takes `size`: `md` (44px, the default) heads a page, `sm` (36px)
+a list inside the app. Put a table straight under a small bar, whose hairline is
+the table's top edge. Below the `sm` breakpoint the search takes its own line.
+On a touch device of any width every row is 44px and the field text 16px. Anything else on the bar can read its height from
+`--bar-h`.
+
+| `ListSearch` prop | Type | Required | Notes |
+|------|------|----------|-------|
+| `label` | `string` | yes | Accessible name. |
+| `value` / `onChange` | `string` / `(value: string) => void` | no | Controlled, with a clear button once there is text. Leave both out for a plain form field. |
+| the rest | `<input>` props | no | `placeholder`, `name`, `onKeyDown` and so on. |
+
+| `ListSelect` prop | Type | Required | Notes |
+|------|------|----------|-------|
+| `label` | `string` | yes | Accessible name. |
+| `value` / `onChange` | `T` / `(value: T) => void` | yes | |
+| `options` | `{ value: T; label: string; count?: number }[]` | yes | The first option is the resting one, and its value may be `""`. Any other shows in primary ink. |
+| `menuClassName` | `string` | no | The menu renders in `<body>`: pass the palette class on a page that pins one. |
+
+`Segmented` (`shared/segmented`) takes `variant`: `box` (the default) anywhere,
+`line` only inside a `ListToolbar`.
+
+---
+
 ## `shared/responsive-table` — `ResponsiveTable<T>`
 
 The shared table primitive with a column-priority API. Priority 1
@@ -841,6 +879,25 @@ deps, contract links, and contract count.
 
 ---
 
+## `overview/written-briefing` — `ChangeBriefing`
+
+The body of the "What changed" card. A written briefing leads when there is
+one; otherwise up to three stories (or the largest changes), what might break per
+component, and the rest behind one disclosure. The host keeps the window
+controls, notes, polling and routes.
+
+| Prop | Type | Required | Notes |
+|------|------|----------|-------|
+| `briefing` | `Briefing` | yes | `ChangeBriefingResponse`, with `stories` and `might_break_groups` when the server sends them. |
+| `links` | `BriefingLinks` | yes | Where changes, files, documentation and the full list lead. `change` may return `null` or an external href. |
+| `sheet` | `BriefingSheetState` | yes | Controlled open section of the full briefing, with the sheet's title and summary line. |
+| `offer` | `ReactNode` | no | The host's way to have the briefing written, shown first while there is no prose. |
+| `older` | `OlderBriefing \| null` | no | The last briefing written for this window (`prose`, `writtenAt`, `refs`), shown with its date while the current changes have none. Breaks, shape and measured facts stay the current ones. |
+| `text` | `BriefingText` | no | `(key, values) => string`; English by default. |
+| `LinkComponent` | `ElementType` | no | Defaults to `a`. |
+
+---
+
 ## `dashboard/*` — Repo overview tiles
 
 Presentational tiles that consume canonical engine artifacts. The
@@ -1119,88 +1176,6 @@ slugged heading anchors, copy-on-hover code blocks, and inline
 | `content` | `string` | yes |
 
 ---
-
-## `blast-radius/*` — PR impact analysis shells
-
-Pure presentational shells for the blast-radius view. Data fetching,
-input form, and SWR hotspot suggestions stay in the consumer page;
-these components only render `BlastRadiusResponse` (from
-`@repowise-dev/types/blast-radius`).
-
-### `blast-radius/table-section` — `TableSection`
-
-Card wrapper with title and "empty" placeholder.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `title` | `string` | yes |
-| `empty` | `boolean` | yes |
-| `emptyLabel` | `string` (defaults to "None") | no |
-| `children` | `ReactNode` | yes |
-
-### `blast-radius/direct-risks-table` — `DirectRisksTable`
-
-Renders `DirectRiskEntry[]`. `structural_score` is the raw, unbounded
-pagerank-weighted-hotspot heuristic and is displayed in those units. Bars use
-within-change relative share only; they do not invent a 0–10 scale.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `rows` | `DirectRiskEntry[]` | yes |
-
-### `blast-radius/transitive-table` — `TransitiveTable`
-
-Two-column path + dependency depth.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `rows` | `TransitiveEntry[]` | yes |
-
-### `blast-radius/cochange-table` — `CochangeTable`
-
-Three-column changed file / missing partner / score.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `rows` | `CochangeWarning[]` | yes |
-
-### `blast-radius/reviewers-table` — `ReviewersTable`
-
-Email + files-owned + percent ownership. `ownership_pct` is 0–1.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `rows` | `ReviewerEntry[]` | yes |
-
-### `blast-radius/test-gaps-list` — `TestGapsList`
-
-Compatibility list of file-level test gaps. It is not a measured-coverage
-claim; consumers use `result.test_impact` for typed recommendations, evidence
-basis, and coverage availability.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `gaps` | `string[]` | yes |
-
-### `blast-radius/blast-radius-summary` — `BlastRadiusSummary`
-
-Four-stat card (Direct Risks / Transitive Files / Co-change Warnings /
-Test Gaps).
-
-| Prop | Type | Required |
-|------|------|----------|
-| `result` | `BlastRadiusResponse` | yes |
-
-### `blast-radius/blast-radius-results` — `BlastRadiusResults`
-
-Composes the full results stack: gauge, summary, impact map, typed test
-recommendations with measured/inferred basis, explicit unavailable-analysis
-copy, and the compatibility tables. `test_impact` is optional in the shared
-TypeScript contract so the component remains compatible with older servers.
-
-| Prop | Type | Required |
-|------|------|----------|
-| `result` | `BlastRadiusResponse` | yes |
 
 ## Phase 2C — dashboard wrappers + settings shells
 

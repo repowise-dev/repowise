@@ -24,9 +24,10 @@ import {
   setDecisionPinned,
 } from "@/lib/api/decisions";
 import { reviewEach } from "@repowise-dev/ui/decisions";
-import { DecisionRecordPrompts, useDecisionAgentPrompt } from "./add-decision-button";
+import { useDecisionAgentPrompt } from "./add-decision-button";
 import { useTranslations } from "next-intl";
 import { formatNumber, stripMarkdown } from "@repowise-dev/ui/lib/format";
+import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /** Rows the digest's This week shows before pointing at the Recent section. */
 const RECENT_DIGEST_ROWS = 5;
@@ -148,7 +149,7 @@ export function DecisionsBoard({
         ungovernedHotspots={health?.ungoverned_hotspots}
         ungovernedAction={
           add?.text ? (
-            <AiPromptButton variant="ghost" copyText={() => add.text} label={t("hero.recordMissed")} />
+            <AiPromptButton variant="link" copyText={() => add.text} label={t("hero.recordMissed")} />
           ) : undefined
         }
         recent={recent}
@@ -292,7 +293,6 @@ function DecisionReviewWrapper({
         onDismiss={(d) => void review(d, "dismiss")}
         onReaffirm={(d) => void review(d, "reaffirm")}
         onPin={(d, pinned) => void review(d, pinned ? "pin" : "unpin")}
-        recordPrompts={(d) => <DecisionRecordPrompts repoId={repoId} decision={d} />}
         loadRecordPrompt={loadRecordPrompt}
         onDismissMany={dismissMany}
         {...(movedOnly
@@ -305,7 +305,7 @@ function DecisionReviewWrapper({
                   <button
                     type="button"
                     onClick={onClearMoved}
-                    className="rounded text-[var(--color-accent-primary)] underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+                    className={`rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`}
                   >
                     {t("board.showAll")}
                   </button>

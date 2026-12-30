@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,6 @@ from repowise.cli.errors import failed_exit, reasoned_error
 from repowise.cli.helpers import (
     config_fingerprint,
     console,
-    get_head_commit,
     load_config,
     load_state,
     resolve_max_file_pages,
@@ -45,6 +45,8 @@ from repowise.core.decision_lanes import set_pending_decision_lanes
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.generation.page_selection import PageSelectionIntent
 from repowise.core.pipeline.incremental.prune import PRUNE_HOLD_MESSAGE, PRUNE_REFUSED_AT
+from repowise.core.redaction import redact_secrets
+from repowise.core.repo_config import config_dependency_fingerprints, move_config_fingerprints
 from repowise.core.settings.model import flag
 
 from ..decision_lanes import print_lane_estimate
@@ -355,6 +357,14 @@ def run_generate(
     load_dotenv(repo_path)
     state = load_state(repo_path)
     if not state:
+        from repowise.core.workspace.config import WORKSPACE_CONFIG_FILENAME
+
+        if (repo_path / WORKSPACE_CONFIG_FILENAME).is_file():
+            raise reasoned_error(
+                f"{repo_path} is a workspace, and `repowise generate` writes one repo at a time. "
+                "Run it inside a repo, or pass that repo's path.",
+                reason="no_index",
+            )
         raise reasoned_error(
             f"No index found at {repo_path}. Run `repowise init` first.", reason="no_index"
         )
@@ -362,6 +372,8 @@ def run_generate(
         raise reasoned_error(PRUNE_HOLD_MESSAGE, reason="prune_held")
 
     cfg = load_config(repo_path)
+    # Before the provider prompt, which can already save an answer to config.yaml.
+    config_before = (config_fingerprint(repo_path), config_dependency_fingerprints(repo_path))
 
     # An explicit page id must name a page a model writes. Caught up front so a
     # `--page file_page:...` is a clear error, not a silent no-op deep in resolve.
@@ -412,6 +424,7 @@ def run_generate(
                 yes=yes,
                 dry_run=dry_run,
                 gate_cost=_make_gate(dry_run, embedder_name or "mock"),
+                check_provider=_provider_check(provider, resolve_reasoning(reasoning, cfg), repo_path),
                 interactive=interactive,
             )
         )
@@ -419,15 +432,23 @@ def run_generate(
         if outcome is None:
             return None  # nothing generated, dry run, or declined — messaging already printed
 
-        _write_state(repo_path, state, provider, outcome, embedder=embedder_name)
+        _write_state(
+            repo_path,
+            state,
+            provider,
+            outcome,
+            embedder=embedder_name,
+            config_before=config_before,
+        )
         # Telemetry never ends a run whose pages are already saved.
         with contextlib.suppress(Exception):
             _record_written(outcome)
 
         _report_outcome(outcome, time.monotonic() - start)
-        if embedder_upgraded:
+        nothing_written = _wrote_nothing_and_failed(outcome)
+        if embedder_upgraded and not nothing_written:
             _reembed_after_upgrade(repo_path, embedder_name)
-    if _wrote_nothing_and_failed(outcome):
+    if nothing_written:
         # A scheduled run must be able to tell "every page failed" (no sign-in,
         # a dead key) from success. Partial success keeps 0: its pages are kept.
         console.print(
@@ -514,6 +535,17 @@ def _generate_provider(
             f"[/cyan]{source}"
         )
     return provider
+
+
+def _provider_check(provider: Any, reasoning: str, repo_path: Path) -> Callable[[], None]:
+    """``init``'s one small call that fails the run when the key or model is refused."""
+
+    def check() -> None:
+        from repowise.cli.commands.init_cmd._provider import verify_provider
+
+        verify_provider(provider, reasoning, repo_path)
+
+    return check
 
 
 def _generation_config(cfg: dict, concurrency: int, reasoning: str | None) -> Any:
@@ -749,7 +781,7 @@ def _reembed_after_upgrade(repo_path: Path, embedder_name: str) -> None:
     from .. import reindex_cmd
 
     console.print(f"\nRe-embedding the wiki with [cyan]{embedder_name}[/cyan] (no model calls)...")
-    tail = "The pages are written. Run [cyan]repowise reindex[/cyan] to finish the search index."
+    tail = "What the model wrote is saved. Run [cyan]repowise reindex[/cyan] to finish the search index."
     try:
         run_async(reindex_cmd._reindex(repo_path, embedder_name, 32))
     except click.Abort:
@@ -757,7 +789,7 @@ def _reembed_after_upgrade(repo_path: Path, embedder_name: str) -> None:
         # empty, so repeating it as "{exc}" would print a blank line instead.
         console.print(tail)
     except Exception as exc:
-        console.print(f"[yellow]Re-embedding failed:[/yellow] {exc}\n{tail}")
+        console.print(f"[yellow]Re-embedding failed:[/yellow] {redact_secrets(str(exc))}\n{tail}")
 
 
 def _write_state(
@@ -767,23 +799,36 @@ def _write_state(
     outcome: Any,
     *,
     embedder: str | None = None,
+    config_before: tuple[str, dict[str, str]] | None = None,
 ) -> None:
     """Persist the post-run state: page count, provider, docs mode and scope.
 
-    docs_mode flips to ``llm`` only once no template page remains — a partial
+    docs_mode flips to ``llm`` only once no template page remains: a partial
     upgrade leaves a mixed wiki, so it keeps its current mode rather than
-    over-claiming that everything is written.
+    over-claiming that everything is written. A run in which the model wrote
+    nothing leaves the recorded author alone, or removes it when no page has one.
+    ``last_sync_commit`` stays: the run reuses the stored graph, so commits made
+    since the last sync are still the next update's to bring in.
+    *config_before* is the config's fingerprints ahead of this run: the provider
+    recorded here wrote the pages already, so the next update owes nothing for it.
     """
-    from repowise.core.index_scope import stamp_index_scope
+    from repowise.core.index_scope import stamp_index_scope, withdraw_model_claim
 
-    head = get_head_commit(repo_path)
-    if head is not None:
-        state["last_sync_commit"] = head
     state["total_pages"] = outcome.total_pages
+    lanes = getattr(outcome, "decision_lanes", None)
+    if lanes is not None:
+        set_pending_decision_lanes(state, lanes.still_pending)
+    all_written = outcome.has_model_page and outcome.remaining_template_pages == 0
+    flipped = all_written and resolve_docs_mode(state) != "llm"
+    if not flipped and not _model_wrote_a_page(outcome):
+        if not outcome.has_model_page:
+            withdraw_model_claim(state, load_config(repo_path))
+        save_state(repo_path, state)
+        return
+    if config_before is None:
+        config_before = (config_fingerprint(repo_path), config_dependency_fingerprints(repo_path))
     state["provider"] = provider.provider_name
     state["model"] = provider.model_name
-    all_written = outcome.remaining_template_pages == 0
-    flipped = all_written and resolve_docs_mode(state) != "llm"
     if flipped:
         state.update(docs_mode_state_fields("llm"))
     # Saved whenever this provider wrote a page, not only once every page is
@@ -795,7 +840,8 @@ def _write_state(
             provider=provider.provider_name,
             model=provider.model_name,
         )
-        state["config_fingerprint"] = config_fingerprint(repo_path)
+    state.setdefault("config_fingerprint", config_before[0])
+    move_config_fingerprints(state, repo_path, config_before)
     provider_block = {
         "name": provider.provider_name,
         "model": provider.model_name,
@@ -812,7 +858,4 @@ def _write_state(
         provider=provider_block,
         upgrade={"status": "not_applicable", "retryable": False, "next_stage": None},
     )
-    lanes = getattr(outcome, "decision_lanes", None)
-    if lanes is not None:
-        set_pending_decision_lanes(state, lanes.still_pending)
     save_state(repo_path, state)

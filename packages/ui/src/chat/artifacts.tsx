@@ -307,7 +307,7 @@ function ChangeFindingCard({ finding }: { finding: ChangeFindingRow }) {
         {finding.reason}
       </p>
       <p className="mt-0.5 truncate font-mono text-xs text-[var(--color-text-secondary)]">
-        {finding.symbol ? `${finding.symbol} — ` : ""}
+        {finding.symbol ? `${finding.symbol}, ` : ""}
         <span title={finding.path}>
           {finding.path}
           {lines}
@@ -993,6 +993,11 @@ export function DeadCodeRenderer({ data }: { data: DeadCodeArtifactData }) {
           value={formatNumber(data.summary.deletable_lines)}
         />
       </div>
+      {(data.summary.need_a_look ?? 0) > 0 && !data.tiers?.low?.count && (
+        <p className="text-xs text-[var(--color-text-tertiary)]">
+          {DEFAULT_DEAD_CODE_LEDE_LABELS.needALook(data.summary.need_a_look ?? 0)}
+        </p>
+      )}
       {notJudgedLanguages(data.summary) && (
         <p className="text-xs text-[var(--color-text-tertiary)]">
           {DEFAULT_DEAD_CODE_LEDE_LABELS.notJudged(notJudgedLanguages(data.summary) ?? "")}

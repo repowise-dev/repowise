@@ -317,7 +317,8 @@ def _category_row(
 
 
 def score_breakdown(findings: Sequence[Any]) -> dict[str, Any]:
-    """Reconstruct one file's per-category deductions from its open findings.
+    """Reconstruct one file's per-category deductions from the findings its score
+    counts (``marks.counts_in_score``).
 
     The applied impact is the **stored** ``health_impact`` — the exact
     already-weighted-and-capped value the scorer produced at index time — so the

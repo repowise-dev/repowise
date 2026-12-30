@@ -27,7 +27,7 @@ const action = (over: Partial<NextAction>): NextAction =>
   }) as NextAction;
 
 const LABELS: StepLabels = {
-  copyPrompt: "Copy prompt for your agent",
+  copyPrompt: "Copy prompt",
   copied: "Copied",
   showCommand: "Show command",
   hideCommand: "Hide command",
@@ -95,7 +95,7 @@ describe("StepBand", () => {
     expect(screen.getByText(open.impact)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Hide command" }));
     expect(screen.queryByText("repowise coverage setup")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
     expect(writeText).toHaveBeenCalledWith("the prompt");
     expect(onCopy).toHaveBeenCalledOnce();
   });
@@ -116,25 +116,25 @@ describe("StepBand", () => {
     expect(onRestore).toHaveBeenCalledOnce();
   });
 
-  it("reads stale in the warning tone, with the command open as the refresh", () => {
+  it("reads stale as one line, with the command on request and no hosted tip", () => {
     const stale = { ...open, rule: "coverage_stale", state: "stale" as const };
     render(
-      <StepBand step={stale} prompt={() => ""} labels={LABELS} dismissed={false} onDismiss={() => {}} onRestore={() => {}} />,
+      <StepBand step={stale} prompt={() => ""} labels={LABELS} dismissed={false} onDismiss={() => {}} onRestore={() => {}} secondary={{ label: "Hosted tip", href: "https://example.com" }} />,
     );
     const band = screen.getByRole("region", { name: stale.title });
     expect(band).toHaveAttribute("data-state", "stale");
-    expect(band.className).toContain("border-[var(--color-warning)]");
+    expect(screen.queryByText("Hosted tip")).toBeNull();
+    expect(screen.queryByText("repowise coverage setup")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show command" }));
     expect(screen.getByText("repowise coverage setup")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Hide command" }));
-    expect(screen.getByRole("button", { name: "Show command" })).toBeInTheDocument();
   });
 
   it("starts fresh when the step turns stale in place", () => {
     const props = { prompt: () => "", labels: LABELS, dismissed: false, onDismiss: () => {}, onRestore: () => {} };
     const { rerender } = render(<StepBand step={open} {...props} />);
-    expect(screen.queryByText("repowise coverage setup")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show command" }));
     rerender(<StepBand step={{ ...open, rule: "coverage_stale", state: "stale" }} {...props} />);
-    expect(screen.getByText("repowise coverage setup")).toBeInTheDocument();
+    expect(screen.queryByText("repowise coverage setup")).toBeNull();
   });
 
   it("moves focus to the chip on hide and back to the band on restore", () => {
@@ -218,7 +218,7 @@ describe("StepEmpty", () => {
     expect(screen.getByRole("heading", { name: "Once connected" })).toBeInTheDocument();
     expect(screen.getByText("Ranked functions")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "One step" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Copy prompt for your agent" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy prompt" })).toBeInTheDocument();
     expect(screen.getByText("repowise coverage setup")).toBeInTheDocument();
     expect(screen.getByText("repowise status")).toBeInTheDocument();
   });
@@ -240,15 +240,15 @@ describe("StepEmpty", () => {
     );
     expect(screen.getByRole("region", { name: "What connecting adds" })).toBeInTheDocument();
     expect(screen.getAllByRole("listitem")).toHaveLength(2);
-    expect(screen.getByRole("button", { name: "Copy prompt for your agent: Connect Sentry" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Copy prompt for your agent: Connect PostgreSQL" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy prompt: Connect Sentry" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy prompt: Connect PostgreSQL" })).toBeInTheDocument();
     expect(screen.getByText("repowise plugins add postgres")).toBeInTheDocument();
     expect(screen.getByText("repowise sources sync --source sentry")).toBeInTheDocument();
     expect(screen.getAllByText("One tip")).toHaveLength(1);
     expect(screen.getByText(postgres.payoff)).toBeInTheDocument();
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.assign(navigator, { clipboard: { writeText } });
-    fireEvent.click(screen.getByRole("button", { name: "Copy prompt for your agent: Connect PostgreSQL" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy prompt: Connect PostgreSQL" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("postgres"));
   });
 });

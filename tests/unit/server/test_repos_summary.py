@@ -96,10 +96,22 @@ async def _seed(session, repo_id: str, *, files: int, symbols_per_file: int = 3)
             repository_id=repo_id,
             kind="unused_export",
             file_path="src/mod0.py",
+            confidence=0.9,
             status="open",
         )
     )
-    # Should not be counted: a resolved export, and an open finding of another kind.
+    # Should not be counted: an export that only needs a look, a resolved one, and
+    # an open finding of another kind.
+    session.add(
+        DeadCodeFinding(
+            repository_id=repo_id,
+            kind="unused_export",
+            file_path="src/mod0.py",
+            symbol_name="called_by_name",
+            confidence=0.4,
+            status="open",
+        )
+    )
     session.add(
         DeadCodeFinding(
             repository_id=repo_id,

@@ -111,13 +111,38 @@ def _python_script(root: Path) -> str:
     return project if project in scripts else (scripts[0] if scripts else "")
 
 
-def _npm_bins(root: Path) -> dict[str, str]:
-    """``command -> file`` from ``bin`` in ``package.json``, names a shell accepts only."""
+def _package_json(root: Path) -> dict[str, Any]:
     try:
         data = json.loads(_read_text(root / "package.json") or "{}")
     except (ValueError, RecursionError):
         return {}
-    binaries = data.get("bin") if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
+
+
+def is_imported(repo_root: Path | str, manifest: str) -> bool:
+    """Whether *manifest*, a ``package.json``, says which file others import the package by."""
+    folder, name = posixpath.split(manifest)
+    data = _package_json(Path(repo_root) / folder) if name == "package.json" else {}
+    return not data.keys().isdisjoint(("main", "module", "exports"))
+
+
+def is_plugin(repo_root: Path | str, manifest: str) -> bool:
+    """Whether *manifest* says another program loads the package: a VS Code extension, or
+    a Python package that registers entry points with a host and installs no command."""
+    folder, name = posixpath.split(manifest)
+    root = Path(repo_root) / folder
+    if name == "package.json":
+        engines = _package_json(root).get("engines")
+        return isinstance(engines, dict) and "vscode" in engines
+    if name != "pyproject.toml":
+        return False
+    return bool(_pyproject(root).get("entry-points")) and not _declared_scripts(root)
+
+
+def _npm_bins(root: Path) -> dict[str, str]:
+    """``command -> file`` from ``bin`` in ``package.json``, names a shell accepts only."""
+    data = _package_json(root)
+    binaries = data.get("bin")
     if isinstance(binaries, str) and data.get("name"):
         binaries = {str(data["name"]).split("/")[-1]: binaries}
     if not isinstance(binaries, dict):

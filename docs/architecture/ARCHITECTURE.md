@@ -160,17 +160,21 @@ Key tables:
 
 | Table | Purpose |
 |-------|---------|
-| `repos` | Registered repositories, sync state, provider config |
+| `repositories` | Registered repositories, sync state, provider config |
 | `wiki_pages` | All generated wiki pages, keyed by `(repository_id, id)` because a page id repeats across repositories, with content, metadata, confidence score, and a short LLM-extracted `summary` (1–3 sentences) used by `get_context` to keep responses bounded |
-| `page_versions` | The newest earlier versions of each page, for the diff view (`wiki.page_versions_keep`, default 10) |
-| `symbols` | Symbol index: every function, class, method across all files |
+| `wiki_page_versions` | The newest earlier versions of each page, for the diff view (`wiki.page_versions_keep`, default 10) |
+| `wiki_symbols` | Symbol index: every function, class, method across all files |
 | `answer_cache` | Memoised `get_answer` responses keyed by `(repository_id, question_hash)` plus the provider/model used. Repeated questions return at zero LLM cost; cache entries are invalidated by repository re-indexing. |
 | `generation_jobs` | Job state machine with checkpoint fields for resumability |
 | `webhook_events` | Every received webhook event (deduplication, audit, retry) |
-| `symbol_rename_history` | Detected renames for auditing and targeted text patching |
 | `graph_nodes` / `graph_edges` | SQLite-backed graph for repos exceeding 30K nodes |
 | `git_metadata` | Per-file git history: commit counts, ownership, co-change partners, hotspot/stable flags |
-| `dead_code_findings` | Dead code findings: unreachable files, unused exports, zombie packages |
+| `dead_code_findings` | Dead code findings: unreachable files, unused exports, zombie packages, with triage status |
+| `decision_records` | Architectural decisions and their staleness |
+| `security_findings` | Static security signals with kind and severity |
+| `llm_costs` | Per-call token and USD cost rows |
+| `conversations`, `chat_messages` | Chat state and structured messages |
+| `page_fts` (SQLite) | FTS5 mirror of page titles and content, for full-text search |
 
 If you delete the SQL store, you lose everything and must re-run `repowise init`.
 
@@ -262,8 +266,8 @@ The graph is used for:
   pages that reference its symbols and mark them as stale
 - **PageRank**: runs on `file_subgraph()` (file + package nodes only) to identify
   the most central files, which get richer generation prompts
-- **SCC detection**: static import cycle clusters require a special generation
-  strategy (see [Section 5.3](#53-dependency-graph-construction))
+- **SCC detection**: finds static import cycles for the Repo report and the
+  Break Cycle plans
 - **Co-change edges**: temporal coupling from git history. Files that frequently
   change together (but may have no import relationship) get `co_changes` edges.
   These participate in change propagation and are shown in the graph visualization
@@ -342,7 +346,7 @@ expensive, one-time operation that builds the full wiki from scratch.
 ### 5.1 File Traversal
 
 `FileTraverser` walks the repository tree and produces a `FileInfo` for every
-file that should be documented. It respects six layers of exclusion, applied in
+file that should be documented. It respects these layers of exclusion, applied in
 priority order:
 
 1. `.gitignore` (parsed with `pathspec`, not simple glob matching)
@@ -370,6 +374,7 @@ priority order:
 6. Auto-detection of generated files (files with `// Code generated` headers)
 7. Binary files (detected by null bytes in first 8KB)
 8. Files over `max_file_size_kb` (default: 500KB)
+9. Links to a file outside the repository (a link to a file inside it is read)
 
 **Constructor signature:**
 ```python
@@ -505,16 +510,17 @@ repo-wide name match, which the source comments label as a guess.
 Eighteen of the 37 are **receiver-typing** origins: they resolve a call on a
 variable by reading the variable's declaration (a local, a parameter, or
 an enclosing class's field), then resolving the method on that type. Registered for
-Java, Go and Swift.
+Go.
 Language-specific tiers live behind the `_LANGUAGE_CALL_STRATEGIES` seam, so a
 package tier can claim `pkg.Func()` before a weaker shared tier reaches it.
 An entry there can also name an `engine`, which then answers every call of its
-language in place of the tiers. C#, Python, PHP, GDScript, Rust, Kotlin, TypeScript and
-JavaScript have one, the type engine (`ingestion/type_engine/`): it types every
+language in place of the tiers. C#, Java, Python, PHP, GDScript, Rust, Kotlin, Swift, C++,
+TypeScript and JavaScript have one, the type engine (`ingestion/type_engine/`): it types every
 expression of a method body from the facts the parser stored for the file, applies the
 language's own rules (overloads in C#, lookup and narrowing in Python, PHP and
-TypeScript, traits and inference in Rust, scopes and lambda receivers in Kotlin), and
-stamps its edges `type_engine`. Where the rules of C#, Rust or Kotlin leave several
+TypeScript, traits and inference in Rust, scopes and lambda receivers in Kotlin, argument labels,
+extensions and protocols in Swift, includes and overloads in C++), and
+stamps its edges `type_engine`. Where the rules of C#, Java, Rust, Kotlin, Swift or C++ leave several
 members it makes no edge. In the others a value that may be one of a few classes gets an
 edge to the method of each.
 
@@ -544,20 +550,12 @@ After graph construction, the builder computes:
   Used to decide generation priority. Spotlight pages rank each symbol by its
   own production callers instead (`selection/scoring.py::score_symbol`).
 - **Strongly Connected Components (SCCs)**: groups of files with static import cycles.
-  Logged as warnings. Require special generation handling (see below).
+  Counted on the repo overview; see
+  [graph algorithms](graph-algorithms.md) for the rules.
 - **Betweenness centrality**: identifies "bridge" symbols whose removal would
   disconnect the graph. These are the most critical to document well.
 - **Community detection (Leiden when the `graph-extra` extra is installed, Louvain otherwise)**: discovers logical modules even when the
   directory structure doesn't reflect them. These communities become module pages.
-
-**Static import cycle handling:**
-
-Files in an SCC cannot be generated in strict bottom-up order because each one
-depends on the others. Strategy:
-1. Generate each SCC member with reduced context (own source + signatures of
-   cycle partners only, no full docs)
-2. Generate a dedicated `SCC` wiki page explaining the cycle and how to navigate it
-3. In a second pass, upgrade each member's page with cross-references to the others
 
 **Graph scalability:**
 
@@ -632,10 +630,6 @@ Level 1: Symbol spotlight pages (most-called public symbols, at most 8 per file)
 Level 2: File pages
          → uses: source + symbol docs + import summaries (from RAG)
          → parallelizable within this level
-         → SCC members generate with stubs, upgraded in second pass
-
-Level 3: SCC pages
-         → must wait for all member files to complete Level 2
 
 Level 4: Module/package pages
          → uses: all file pages within the module
@@ -736,7 +730,9 @@ haven't actually changed in a meaningful way.
 
 `ChangeDetector` uses GitPython to compute the diff between `last_sync_commit`
 and `HEAD`. A directory with no commit diffs content fingerprints against
-`.repowise/content_baseline.json` instead (`core/ingestion/content_baseline.py`):
+`.repowise/content_baseline.json` instead (`core/ingestion/content_baseline.py`).
+When git no longer has `last_sync_commit`, every file counts as changed and the
+index is rebuilt with no model or embedding call (`update_cmd/lost_base.py`):
 
 ```python
 changed_files = differ.get_changed_files(repo_path, since_commit="a1b2c3d")
@@ -950,17 +946,17 @@ The analyzer runs after `GitIndexer` during init (Step 3.6) and optionally durin
 - `zombie_package`: monorepo package with no incoming `inter_package` edges
 
 **Confidence scoring (conservative: when in doubt, do NOT flag):**
-- Unreachable + no commits in 90d + last commit > 1 year → 1.0
-- Unreachable + no commits in 90d + last commit > 6 months → 0.9
-- Unreachable + no commits in 90d + last commit > 90 days → 0.8
-- Unreachable + no commits in 90d + file under 30 days old → 0.55
-- Unreachable + no commits in 90d, no commit date to age it by → 0.7
-- Unreachable but recently touched → 0.4
+- An unreachable file starts at 0.6. A doubt lowers it to 0.4, where the default
+  list leaves it out: its path or name is written in another file, nothing in its
+  folder is reached, it carries an unknown attribute or decorator, or its
+  language is one whose references are not resolved well enough
+- The date of the last commit is a fact on the finding and never moves it
 - `safe_to_delete` only set at confidence >= `SAFE_CONFIDENCE_THRESHOLD` (0.7),
   and NOT for files matching dynamic patterns (`*Plugin*`, `*Handler*`,
   `*Adapter*`, `*Middleware*`), and NOT for paths carrying a runtime-load risk
-  factor. The rungs above are an evidence scale, not the tier boundaries; the
-  boundaries live in `core/analysis/dead_code/risk_factors.py`
+  factor. Never set for a whole file: `unreachable_file` is a review candidate
+  at any confidence. The ceilings and the tier boundaries live in
+  `core/analysis/dead_code/risk_factors.py`
 
 **Never flagged as dead:**
 - `__init__.py` public re-exports
@@ -985,7 +981,7 @@ documentation, including confidence percentages and safety assessment.
 
 ```
 repowise dead-code [PATH]
-  --min-confidence FLOAT    (default: 0.4)
+  --min-confidence FLOAT    (default: 0.5)
   --safe-only               only show safe_to_delete=True findings
   --kind TYPE               filter by kind
   --package PKG             filter by monorepo package
@@ -1329,7 +1325,6 @@ JobSystem
        │                        → Graph (node.page_id linked)
        │
        ├── Level 2: file pages (parallel, RAG pool growing with each completed page)
-       ├── Level 3: SCC pages
        ├── Level 4: module pages
        ├── Level 5: cross-package pages (monorepos)
        ├── Level 6: repo overview + architecture diagram
@@ -1536,9 +1531,14 @@ Users can see at a glance how much to trust each page.
 
 ### Jinja2 prompts, not hardcoded strings
 
-All LLM prompts are Jinja2 templates in `packages/core/queries/prompts/`. Users can
-override any prompt by placing a file with the same name in `.repowise/prompts/`.
-This lets power users tune generation quality without forking the project.
+Prompts for wiki pages are rendered from the Jinja2 templates in
+`packages/core/src/repowise/core/generation/templates/`. The system prompt of each
+page type is a constant in `page_generator/prompts.py`, in the same package.
+
+To change how pages read without forking the project, choose a wiki style. A custom
+style in `.repowise/styles/<name>/` adds its own instructions to these prompts through
+`style.yaml`. Its optional `templates/` folder can replace a bundled template with a
+file of the same name. See [Styles](../layers/WIKI.md#styles).
 
 ### Cascade budget
 

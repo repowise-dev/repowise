@@ -14,16 +14,17 @@ a path says otherwise.
 |--------|------|
 | `analyzer.py` | `DeadCodeAnalyzer`: the four detectors, confidence scoring, caps, rescues. |
 | `constants.py` | Never-flag globs, framework decorator lists, dynamic-dispatch name patterns, non-package directories, language sets. |
-| `risk_factors.py` | Path risk tokens, `SAFE_CONFIDENCE_THRESHOLD` (0.7), `RISK_CAP_CONFIDENCE` (0.4). |
+| `risk_factors.py` | Path risk tokens, `SAFE_CONFIDENCE_THRESHOLD` (0.7), `LIST_FLOOR` (0.5, the default list), `WEAK_DOUBT_CONFIDENCE` (0.6, the cap of a weak doubt), `RISK_CAP_CONFIDENCE` (0.4, the stored floor and the cap of a real doubt). |
 | `deletion_gate.py` | The one `safe_to_delete` rule: `apply_deletion_gate` at analysis time, `effective_safe_to_delete` for stored rows. |
 | `serving.py` | Read side shared by MCP, REST and workspace merges: `TIER_FLOORS`, filtering, tiering, cross-repo adjustment. |
 | `ran_veto.py` | Code stored runtime evidence saw run: confidence `* 0.3`, no `safe_to_delete`, one evidence line. Applied to stored rows by `crud/analysis/dead_code_ran.py`. |
 | `file_reachability.py` | The single "can anything reach this file?" answer. |
 | `template_scripts.py` | Browser scripts kept with server templates (themes), capped at `0.40`. |
 | `text_loads.py` | Files a page, markup or AsciiDoc page loads by path, dropped. What each text writes is read by `ingestion/languages/text_loads.py`. |
-| `entry_shape.py` | Files shaped like programs (shebang, Python main guard). |
+| `entry_shape.py` | Files shaped like programs (shebang, Python main guard, C# `Main`). |
 | `dynamic_markers.py` | Source-text runtime-loader markers per file extension, plus `dynamic_*` graph edges. |
-| `name_occurrences.py` | The "is the name written anywhere else?" cap for unused exports. |
+| `mentions.py` | Which files write a name, exactly or in any casing, or name a path, answered for the whole run by one walk over the indexed texts. |
+| `name_occurrences.py` | What such a mention means for a finding: dropped, capped or left. |
 | `published_api.py` | Packaged .NET projects: public symbols held at `0.30`. |
 | `c_name_uses.py`, `cpp_reachability.py` | C/C++ name uses outside declarations; directory-granular reachability. |
 | `contract_methods.py` | COM and runtime contract method names (`QueryInterface`, `AddRef`, `Release`, `IFACEMETHODIMP` / `STDMETHODIMP` implementations). |
@@ -63,28 +64,37 @@ the CLI's live path in `cli/commands/dead_code_cmd.py`.
 
 Candidate: file-node in-degree 0 after entry points, never-flag paths and the
 rescues in `file_reachability.py`. `co_changes` and `documents` edges do not
-count, so a file only a README links to is still a candidate. Base
-confidence comes from git (`_git_age_confidence`, `_GIT_AGE_RUNGS`). The
-rows are checked in the order shown and the first match wins:
+count, so a file only a README links to is still a candidate. A candidate
+starts at `0.60` (`WEAK_DOUBT_CONFIDENCE`), the most a whole file can have. The
+dates of its commits are facts on the finding and never move it.
 
-| Condition | Confidence |
-|-----------|-----------|
-| No git row at all, because git has no history for the file (for example, not yet committed) | `0.50` (`NO_GIT_SIGNAL_CONFIDENCE`) |
-| Commits in the last 90 days, including a new file's creating commit, so a newly committed file starts here | `0.40` |
-| No commits in 90 days, last commit 365+ days ago | `1.00` |
-| ... 180+ days ago | `0.90` |
-| ... 90+ days ago | `0.80` |
-| No counted commit in the last 90 days and file under 30 days old. Only when the creating commit was not counted, for example the boundary commit of a shallow clone | `0.55` |
-| Otherwise | `0.70` |
+What speaks against a finding of any kind is a `Doubt`, raised with
+`finding.doubt(Doubt.X, "evidence line")` (`models.py`). `DOUBT_CONFIDENCE` in
+`risk_factors.py` holds the ceiling of each one: the lowest doubt sets the
+confidence, whatever the order, and any doubt clears `safe_to_delete`.
 
-Caps to `0.40`: a dynamic-import marker in the same directory, any path risk
-factor, a namespace-import language (C#). Caps to `0.50`
-(`UNPROVEN_FILE_CONFIDENCE`): a language in `_WEAK_RESOLVER_LANGUAGES` (every
-tag whose `import_support` is not `full`, plus PHP, Ruby and Swift), or a file
-whose stem or public top-level module name another production file of the same
-language family writes (`_production_mentions`: one identifier scan, writers
-judged by `code_origin`;
-type names are left to `clamp_named_types`). `unreachable_file` is in
+Caps to `0.40`, which takes a file off the default list:
+
+| Doubt | Raised when |
+|-------|-------------|
+| `NAMED_BY_PATH` | another file, prose too, writes its path, a relative path that resolves to it, or its file name when no other file has that name |
+| `FILE_NAMED` | another file that is not prose writes its stem or its top-level module name, in any casing (`UserAvatar`, `user_avatar`, `user-avatar`), or its stem cannot be searched for (under three characters, not ASCII, a space). Prose is markdown and AsciiDoc, not MDX (`constants.is_prose`) |
+| `TYPE_NAMED` | another file writes the name of a type it declares |
+| `FOLDER_UNREACHED` | it is one of two or more files of its language in its folder and none is reached. A file that is only never judged (`__init__.py`, a `.d.ts`, a tool config) counts as reached only when something imports it or it is an entry point. Not Go, where the folder is one package |
+| `UNCOMPILED` | its language needs a build (C#, Java, Kotlin, Scala, Go, Rust, Dart) and the unit it lies in is of another ecosystem, so that unit may read it as data (`finding_helpers.doubt_uncompiled`; every kind of finding in the file) |
+| `UNKNOWN_MARK` | something in it carries an attribute, annotation or decorator not known to be inert ([unknown marks](#rule-lists-the-user-page-summarises)) |
+| `WEAK_LANGUAGE` | its language is in `_WEAK_RESOLVER_LANGUAGES`: every tag whose `import_support` is not `full`, plus PHP, Ruby and Swift |
+| `ENTRY_SHAPE` | its shape is that of a file loaded by path (`entry_shape.py`) |
+
+Weak doubts, which leave it at `0.60` with a line that says so: a
+dynamic-import marker in the same directory, a path risk factor, a
+namespace-import language (C#).
+
+Cython files (`.pyx`, `.pxd`, `.pxi`) are not indexed, but every search for a
+name or a path reads them like indexed code. A Python file they import or a header
+they declare from is in doubt, and a C name they write outside its header is used.
+
+A C/C++ source no build file lists has `0.30`. `unreachable_file` is in
 `REVIEW_ONLY_KINDS`, so `safe_to_delete` is always false. `lines` is the
 physical line count, or unknown when the source was not read.
 
@@ -125,22 +135,30 @@ decorators and their suffixes (`_FRAMEWORK_DECORATORS`,
 (Python `Meta` and `Config`, and Graphene's `Arguments` in a file that imports
 `graphene`), same-file TS/JS type uses, and Python and Swift local references.
 
-Base confidence (`_unused_export_confidence`):
+Confidence before the caps (`_doubt_unused_export`):
 
 - `0.30` if deprecated (name suffix `_DEPRECATED` / `_LEGACY` / `_COMPAT`, or a
   deprecation annotation in any supported form).
 - `1.00` when an importer of the file names specific symbols, so absence is
   evidence.
-- `0.60` (`UNPROVEN_EXPORT_CONFIDENCE`) otherwise: no importer names symbols (a
+- `0.60` (`Doubt.UNPROVEN_ABSENCE`) otherwise: no importer names symbols (a
   C `#include`, a C# `using`, no importer), C, C++ and Objective-C symbols, C#
   extension-method classes.
 
-Caps to `0.40`: an interface in a file with no `implements` edges, a contract
-method, a path risk factor, a dynamic marker in the directory, the name
+Caps to `0.40`: a language in `_WEAK_RESOLVER_LANGUAGES`, an unknown mark on
+the symbol or a member of it, a file that is itself unreachable and in doubt by
+its path, folder or marks (`FILE_IN_DOUBT`), an interface in a file with no
+`implements` edges, a contract method, a C or C++ name a macro may build
+(`api_##name`, or `G_DEFINE_TYPE (Foo, foo, ...)` for `foo_init`), the name
 written elsewhere in the repository (`name_occurrences.py`, including
 non-code files; also applied when the search could not run), and the name
-appearing in a source file that was skipped during indexing. Deletion-ready
-only at `>= 0.7` with no risk factor.
+appearing in a source file that was skipped during indexing. Caps to `0.60`: a
+path risk factor, a dynamic marker in the directory, marks that could not be
+read, a name only its own file writes again, in a comment or an export list
+(`export { X }`, `module.exports = { X }`, `__all__`; `PUBLISHED_BESIDE`), but not
+under another name (`export { X as Y }`), nor in braces on a line of a `.js`, `.jsx`
+or `.tsx` file whose comment may be JSX text (`<a>http://{X}</a>`).
+Deletion-ready only at `>= 0.7` with no risk factor.
 
 ### Language rescues
 
@@ -186,7 +204,10 @@ only at `>= 0.7` with no risk factor.
   ABP `[ExposeServices]` or `[Dependency]`, and source-generated DI
   `[RegisterSingleton<IFoo, Foo>]`, `[RegisterScoped]` or `[RegisterTransient]`
   classes are live. A type finder that creates only classes with a
-  parameterless constructor still counts every class reaching its type. A file a .NET reference assembly (`ref/*.cs`) lists is
+  parameterless constructor still counts every class reaching its type. A type
+  carrying an attribute that a loop over types reads
+  (`GetCustomAttribute<FooAttribute>()`, `IsDefined(typeof(FooAttribute))`), or
+  one deriving it, is live, and so are its subclasses. A file a .NET reference assembly (`ref/*.cs`) lists is
   never reported, and packaged projects are held at `0.30` by
   `published_api.py`.
 - **C# classes a tool or host loads** (`framework_edges/dotnet_roots.py`): a
@@ -229,6 +250,62 @@ of their findings. In order:
 Confidence: `0.80` when the name is written once, `0.65` when every other place
 is explained, `0.30` when the type is handed to a library or prose documents a
 call. Never deletion-ready (`REVIEW_ONLY_KINDS`).
+
+A method is left out when something Repowise cannot see may run it:
+
+- a call the resolver [could not decide](language-support.md#open-calls) that fits it
+- an attribute whose reader may call it (a route, a test, a serializer hook),
+  or a type marked for COM, a mapper or a tool host
+- a base type or interface from outside the repository, for a non-private
+  instance method, and any override of a method that is not in the repository
+- its name in markup, in a string, in a config value, or handed over as a
+  delegate
+- a project that ships as a package, for a public or protected method
+- a used overload with as many parameters, since the two are easy to confuse
+- a documentation page that embeds a region of its file (`snippet: name`)
+- a Unity project or package, where the engine and the scenes call methods by name
+
+A file outside the index is searched in its first 4 MB. A name written only after
+that is not seen.
+
+A method whose type is handed to a library, or a public one that the docs show
+being called, is held at `0.30`, below the default floor. C# methods are never
+`safe_to_delete`.
+
+Graded on 96 findings in four public C# repositories the rule had not been tuned
+on: 48 of 48 at `0.80` were unused, and 47 of 48 at `0.65`.
+
+## Salesforce Apex
+
+Apex has no imports, so a class is reached by name. Triggers, test classes,
+`global` and `webservice` members, entry annotations (`@AuraEnabled`,
+`@InvocableMethod`, `@RemoteAction`, `@future`, `@RestResource` and the `@Http`
+methods) and platform interfaces (`Schedulable`, `Queueable`,
+`Database.Batchable` and the like) are roots. A class is live when a live Apex
+file names it, any case, or when markup, a flow, a custom metadata record or a
+project config does (Visualforce, Aura, LWC `@salesforce/apex` imports,
+`Type.forName` strings). Access grants and package manifests are not uses.
+
+Apex calls a method by its written name, so methods are judged by the same
+name search. A public method is an unused export when no live file, metadata or
+config writes its name outside its declaration and no resolved call reaches it.
+A private method is an unused internal when its own file never writes its name.
+A Visualforce `{!total}` counts as a use of `getTotal()`.
+
+These methods are never judged:
+
+- constructors, `override` and `abstract` members, interface methods, `equals`,
+  `hashCode` and `toString`
+- functions of an anonymous-Apex script, and members with `@TestVisible`
+- non-private methods of a class with a platform ancestor, which may implement
+  that contract
+- non-private methods of a Visualforce controller no markup in the repository
+  names, since its page lives elsewhere
+
+A name a test writes is a use, so a method only tests call is not reported. The
+methods of a class file nothing live reaches are left to the class's finding. A
+callback name built at run time (`continuationMethod`) is not seen. No Apex
+finding is deletion-ready.
 
 ## Unused internals and zombie packages
 
@@ -295,10 +372,18 @@ or Java `@interface` carrying one of these annotations counts as one
 
 ## Serving
 
-`TIER_FLOORS` in `serving.py` is `{"high": 0.7, "medium": 0.4, "low": 0.0}`,
+`TIER_FLOORS` in `serving.py` is `{"high": 0.7, "medium": 0.5, "low": 0.0}`,
 built from the `risk_factors.py` constants. The TypeScript mirror is
 `DEAD_CODE_CONFIDENCE` in `packages/types/src/dead-code.ts`, so CLI, web and
 MCP tier identically.
+
+`split_listed` divides served rows into the default list (`LIST_FLOOR` and up)
+and the rest, which surfaces only count as `need_a_look`. Every list, rollup and
+count goes through it after the cuts below, `summary_counts` and
+`shown_production_findings` for most of them, so listed plus need-a-look is what
+is stored. A `min_confidence` of `0.4` or less asks for everything stored: it
+also returns rows a cut lowered under `0.4` (`passes_floor`). A lookup by id is
+never filtered. `finding_order` is the one sort: confidence, lines, path.
 
 `serve_findings` is the one read every surface shares (MCP, REST, CLI, and
 the file, attention, actions, related-work, graph, chat, export and report
@@ -327,6 +412,20 @@ full `update` (whose health step comes first) and after an `error_event` run is
 stored. An index that runs no health step does not re-check the rows it
 writes until the next of those.
 
+### Languages no pass judges
+
+A language the registry marks `dead_code_exempt` (COBOL, whose programs a
+scheduler, a CICS region or a dynamic `CALL` can run) gets no file, export or
+private-symbol finding. Its production files are counted instead, never read as
+a zero. `get_dead_code` names them in its headline and in
+`summary.not_judged` (`{language: files}`), `repowise dead-code` prints the
+same line, and the assessment report gives them an `unresolved` item. A
+repository whose production code is all in such languages gets no finding count
+at all: the CLI table reads "not judged", the assessment's `dead-code` item is
+`unresolved` and the dashboard shows "Not judged" instead of the all-clear. A
+COBOL paragraph that nothing reaches is still judged from the program text, at
+`0.3`, below what the index stores.
+
 ## Rule lists the user page summarises
 
 These lists back the short forms in [layers/DEAD_CODE.md](../layers/DEAD_CODE.md).
@@ -338,10 +437,14 @@ The code decides. Read the named modules when a list here disagrees.
   `[[tool.setuptools.ext-modules]]` in `pyproject.toml`) or an Unreal Engine
   module (every source under the directory holding a `*.Build.cs`) lists it.
   Otherwise it is capped at `0.30`.
-- **Unindexed importers.** An unreachable file that a file Repowise could not
-  index imports by path (a generated registry index, for example) is capped at
-  `0.30` with an evidence line naming the import. Its unused exports keep their
-  own confidence.
+- **Xcode bridging headers.** An Objective-C header that a `project.pbxproj`
+  names in `SWIFT_OBJC_BRIDGING_HEADER` is never reported. A path with a build
+  variable other than `SRCROOT` or `PROJECT_DIR` is not read.
+- **Unindexed importers.** An unreachable file that a JavaScript or TypeScript
+  file Repowise could not index (generated, or too large) imports by a relative
+  path is used, when the path fits exactly one file. Any other quoted path to it
+  in an unindexed file (an alias, for example) caps it at `0.30` with an evidence
+  line naming the import. Its unused exports keep their own confidence.
 - **Templates no grammar reads** (`.ftl`, `.jsp`, Facelets `.xhtml`, `.erb`, `.haml`, `.twig`,
   `.liquid`, `.hbs`, `.ejs`, `.j2` and similar, `_TEMPLATE_EXTENSIONS` in
   `ingestion/traverser.py`). Their identifiers count as names in an unindexed
@@ -381,6 +484,9 @@ The code decides. Read the named modules when a list here disagrees.
   (`getResourceAsStream`, `ClassPathResource`, a Wicket `ResourceReference`,
   `classpath:`) gets a
   `dynamic_uses` edge from the JVM dynamic hints.
+- **Linter arguments.** Arguments of a linter, formatter or type checker in a
+  `package.json` script (`eslint src/`, `tsc`) do not make files reachable,
+  because those tools read files without loading them.
 - **Runtime-loader markers** (`dynamic_markers.py`) are recognised in Python,
   JavaScript and TypeScript, Java, Kotlin, Ruby, PHP, Go, Swift, Scala, Rust,
   C# and C/C++, for example `importlib.import_module`, dynamic `import(`,
@@ -392,7 +498,12 @@ The code decides. Read the named modules when a list here disagrees.
   import edge to every indexed file its patterns match (relative patterns,
   `**`, patterns rooted at an alias the repository's imports already use such
   as tsconfig `paths`, Nuxt `~/` or SvelteKit `$lib`, and `!` exclusions). Its
-  `import:` option names the one export used. `new URL('./x',
+  `import:` option names the one export used. A template path
+  (``import(`./langs/${code}.ts`)``) gets one too: each `${}` stands for one
+  path segment or part of one, and a path with no written folder
+  (``import(`${name}`)``) matches nothing. A `require` with one is not read. Its edges carry the `template_path`
+  hint, so they keep files reachable but close no import cycle and add no
+  dependents to code health. `new URL('./x',
   import.meta.url)` gets an edge to the file beside the caller.
 - **JS framework convention paths** (the `safe_to_delete` blocker). React
   Email `emails/`, Next.js `pages/`, App Router `page`, `layout`, `route` and
@@ -403,8 +514,15 @@ The code decides. Read the named modules when a list here disagrees.
   where its `kit.files` puts them, Astro `src/pages/`, Expo Router `app/`,
   `vite-plugin-pages` and `unplugin-vue-router` `src/pages/`. Nuxt's
   auto-imported directories block deletion but are not exempt.
+- **Unknown marks** (capped at `0.40`, exports and whole files). The declaration, a member of
+  it or another fragment of its partial .NET class carries an attribute,
+  annotation or decorator that is not in `_INERT_MARKS` (`decorator_rules.py`,
+  one short list per language). Marks come from the symbol nodes, and from the
+  source where the parser does not keep them all (`written_marks`; in Vue,
+  Svelte and Astro files from the `<script>` blocks only). An export whose marks
+  cannot be read is capped at `0.60`.
 - **Weak resolution** (the `safe_to_delete` blocker). The language is unknown
-  to the graph, its import support is not full, none of its call edges has a
+  to the graph or in `_WEAK_RESOLVER_LANGUAGES`, none of its call edges has a
   recorded resolution, or more than half of them are name matches.
 - **Open calls** (the `safe_to_delete` blocker). A call the graph could not
   settle writes the symbol's name, or was refused between it and others. The

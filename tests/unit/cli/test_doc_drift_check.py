@@ -12,7 +12,7 @@ from click.testing import CliRunner
 
 from repowise.cli.commands import doc_drift_cmd
 from repowise.core.analysis.doc_drift.live import LiveTreeError
-from tests.unit.cli.test_format_json_rollout import _split_runner
+from tests.unit._cli_runner import split_runner
 
 
 def _finding(**kw):
@@ -129,7 +129,7 @@ def test_github_format_emits_an_error_command_when_it_cannot_evaluate(monkeypatc
     bad.write_text("{not json", encoding="utf-8")
     result = _invoke(
         monkeypatch, tmp_path, [_finding()], ["--baseline", str(bad), "--format", "github"],
-        runner=_split_runner(),
+        runner=split_runner(),
     )
     assert result.exit_code == 2
     assert result.stdout.startswith("::error::")
@@ -138,7 +138,7 @@ def test_github_format_emits_an_error_command_when_it_cannot_evaluate(monkeypatc
 def test_min_confidence_above_fail_on_warns_on_stderr(monkeypatch, tmp_path):
     args = ["--min-confidence", "0.9", "--fail-on-confidence", "0.7", "--format", "json"]
     result = _invoke(
-        monkeypatch, tmp_path, [_finding(confidence=0.95)], args, runner=_split_runner()
+        monkeypatch, tmp_path, [_finding(confidence=0.95)], args, runner=split_runner()
     )
     assert "hidden from the gate" in result.stderr
     assert json.loads(result.stdout)["gate"]["fail_on"] == 0.7
@@ -188,7 +188,7 @@ def test_gitlab_is_one_issue_list_without_the_baseline(monkeypatch, tmp_path):
     _invoke(monkeypatch, tmp_path, [_finding()], ["--write-baseline", str(baseline)])
     findings = [_finding(), _finding(target="src/other.py", confidence=0.5)]
     args = ["--baseline", str(baseline), "--format", "gitlab"]
-    result = _invoke(monkeypatch, tmp_path, findings, args, runner=_split_runner())
+    result = _invoke(monkeypatch, tmp_path, findings, args, runner=split_runner())
     assert result.exit_code == 0
     (issue,) = json.loads(result.stdout)
     assert issue["severity"] == "minor"
@@ -200,7 +200,7 @@ def test_gitlab_prints_an_empty_list_when_it_cannot_evaluate(monkeypatch, tmp_pa
     bad.write_text("{not json", encoding="utf-8")
     result = _invoke(
         monkeypatch, tmp_path, [_finding()], ["--baseline", str(bad), "--format", "gitlab"],
-        runner=_split_runner(),
+        runner=split_runner(),
     )
     assert result.exit_code == 2
     assert json.loads(result.stdout) == []

@@ -166,3 +166,76 @@ async def test_analysis_checkpoint_receives_the_runs_vector_store(
     )
 
     assert seen == [store]
+
+
+async def test_deferred_decisions_are_left_to_the_caller_until_they_are_saved(
+    sf, sample_repo_copy: Path, monkeypatch
+) -> None:
+    """Interrupted before they ran, they are still due; once saved, a resume skips them."""
+    import repowise.core.pipeline.orchestrator as orch
+    from repowise.core.analysis.decisions.records import DecisionExtractionReport
+    from repowise.core.persistence.crud import upsert_decision
+    from repowise.core.pipeline.deferred_decisions import extract_deferred_decisions
+
+    repo_id = await _make_repo(sf, sample_repo_copy)
+    # A decision of an earlier index is not proof that this run read any.
+    async with get_session(sf) as session:
+        await upsert_decision(
+            session, repository_id=repo_id, title="Use ints", decision="Use ints", source="cli"
+        )
+    calls: list[object] = []
+    failures: dict[str, str] = {}
+
+    async def _extraction(*_a, llm_client, **_k):
+        calls.append(llm_client)
+        return DecisionExtractionReport(
+            total_found=0, decisions=[], by_source={}, failures=dict(failures)
+        )
+
+    monkeypatch.setattr(orch, "_run_decision_extraction", _extraction)
+
+    async def _run(*, resume: bool):
+        return await run_pipeline(
+            sample_repo_copy,
+            mode=OrchestratorMode.STANDARD,
+            resume_controller=ResumeController(sf, repo_id, resume=resume),
+            defer_decisions=True,
+        )
+
+    assert (await _run(resume=False)).decisions_deferred
+    interrupted = await _run(resume=True)
+    assert interrupted.decisions_deferred
+    assert calls == []
+
+    async def _extract(llm_client):
+        return await extract_deferred_decisions(
+            interrupted,
+            sample_repo_copy,
+            llm_client=llm_client,
+            resume_controller=ResumeController(sf, repo_id, resume=False),
+            fingerprint="input",
+        )
+
+    # A declined price: extracted without a model, so the model's reading is still due.
+    assert not await _extract(None)
+    assert (await _run(resume=True)).decisions_read is None
+    model = object()
+    failures["pr"] = "429"
+    assert not await _extract(model)
+    assert (await _run(resume=True)).decisions_read is None
+    failures.clear()
+    assert await _extract(model)
+    assert calls == [None, model, model]
+    assert (await _run(resume=True)).decisions_read == "input"
+
+
+async def test_saved_decisions_do_not_stand_in_for_a_failed_analysis(sf, tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    repo_id = await _make_repo(sf, tmp_path)
+    controller = ResumeController(sf, repo_id, resume=False)
+    report = SimpleNamespace(decisions=[])
+
+    assert await controller.checkpoint_decision_backfill(report, decisions_read="input")
+
+    assert ResumePhase.ANALYSIS not in await ResumeLedger(sf, repo_id).completed_phases()

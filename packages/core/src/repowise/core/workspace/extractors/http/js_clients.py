@@ -18,6 +18,7 @@ from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING
 
+from repowise.core.ingestion.source_mask import mask_source
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..calls import FileStrings, receiver_name
@@ -74,6 +75,14 @@ if TYPE_CHECKING:
 _FETCH_RE = re.compile(
     r"""fetch\s*\(\s*['"`]([^'"`]+)['"`]""",
 )
+# What may stand before `fetch` in a call of it: nothing (the name stands
+# alone), ofetch's `ofetch` / `$fetch`, or the global's own (`window.fetch`).
+# `prefetch(`, `refetch(` and `obj.fetch(` are other functions.
+_FETCH_PREFIX_RE = re.compile(
+    r"(?<![\w$.])(?:[o$]|(?:window|globalThis|global|self)\s*(?:\?\s*)?\.\s*)\Z"
+)
+# The apostrophe of a word in JSX text (`Don't`), which opens no string.
+_CONTRACTION_RE = re.compile(r"(?<=[A-Za-z])'(?=(?:t|s|re|ll|ve|d|m)\b(?!'))")
 # What follows a literal joined to something, a comment between them or not.
 _JOINED_RE = re.compile(r"\s*(?:\+|/[/*])")
 _HTTP_RESOURCE_RE = re.compile(r"\bhttpResource\s*(?:<[^()\n]*>)?\s*\(")
@@ -256,6 +265,14 @@ def _enclosing_paren(content: str, before: int) -> int:
     return -1
 
 
+def _is_fetch_callee(content: str, start: int) -> bool:
+    """Whether the ``fetch`` at *start* is the function, not the tail of another name."""
+    before = content[max(0, start - 80) : start]
+    if not before.rstrip().endswith(".") and not re.search(r"[\w$#]\Z", before):
+        return True
+    return _FETCH_PREFIX_RE.search(before) is not None
+
+
 def _url_argument(
     content: str, m: re.Match[str], uncommented: Callable[[], str] | None = None
 ) -> str:
@@ -297,15 +314,24 @@ def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
     """``fetch(url)`` and ``fetch(url, { method })``; no method option is a GET.
 
     A choice of two verbs is two calls, and a method the file does not settle
-    gives ``""``, which is not a GET.
+    gives ``""``, which is not a GET. A match inside a string literal
+    (``'Failed to fetch ('``) is not a call.
     """
+    code: str | None = None
     for m in _FETCH_RE.finditer(content):
+        start = m.start()
+        if not _is_fetch_callee(content, start):
+            continue
+        if code is None:
+            code = mask_source(_CONTRACTION_RE.sub(" ", content), ".js", strings=True)
+        if code[start] != content[start]:
+            continue
         url = _url_argument(content, m)
-        for method in fetch_methods(content, m.start()):
+        for method in fetch_methods(content, start):
             yield ClientCallMatch(
                 client="fetch",
                 url=url,
-                offset=m.start(),
+                offset=start,
                 callee="fetch",
                 method=method,
             )
@@ -429,10 +455,17 @@ def _ajax_methods(
     return [""] if spread else [default]
 
 
-def _options_method(content: str, paren: int) -> str | None:
-    """The verb the options after the URL of the call opening at *paren* name."""
-    args = call_arguments(content, paren)
-    return method_from_options(args[1:]) if args else None
+def _options_method(content: str, paren: int, uncommented: Callable[[], str] | None) -> str | None:
+    """The verb the options after the URL of the call opening at *paren* name.
+
+    Read with the comments blanked first, as an apostrophe in one opens no string. The mask
+    can take ``//`` in JSX text for a comment, so *content* itself is read after it.
+    """
+    for text in (uncommented() if uncommented else content, content):
+        args = call_arguments(text, paren)
+        if args and (method := method_from_options(args[1:])):
+            return method
+    return None
 
 
 def _callee(content: str, start: int, end: int) -> str:
@@ -450,18 +483,24 @@ def _receiver(content: str, start: int) -> str | None:
     return receiver_name(content, dot) if dot >= 0 and content[dot] == "." else None
 
 
-def _method_after(content: str, paren: int, last_key: int) -> str | None:
+def _method_after(
+    content: str, paren: int, last_key: int, uncommented: Callable[[], str] | None
+) -> str | None:
     """:func:`_options_method`, skipped when no ``method`` key follows *paren*.
 
     *last_key* is where the file's last ``method`` starts. The options are read
     after the URL, so a call that opens past it names no verb, and the argument
     scan, the costly part of most string-argument calls, is spared.
     """
-    return _options_method(content, paren) if last_key > paren else None
+    return _options_method(content, paren, uncommented) if last_key > paren else None
 
 
 def _outer_wrapper(
-    content: str, head: re.Match[str], clients: frozenset[str], last_key: int
+    content: str,
+    head: re.Match[str],
+    clients: frozenset[str],
+    last_key: int,
+    uncommented: Callable[[], str] | None,
 ) -> tuple[re.Match[str], str | None] | None:
     """``(callee match, verb)`` of the HTTP call wrapping the call *head* names, or None.
 
@@ -482,7 +521,7 @@ def _outer_wrapper(
         return None
     # The outer call's options carry the verb when there are any:
     # `request(withQuery('/x'), { method: 'POST' })` is a POST.
-    return head2, _method_after(content, outer, last_key)
+    return head2, _method_after(content, outer, last_key, uncommented)
 
 
 def _is_http_wrapper_callee(content: str, head: re.Match[str], clients: frozenset[str]) -> bool:
@@ -515,12 +554,12 @@ def wrapper_calls(
         if callee in _JQUERY_VERBS and _receiver(content, head.start(1)) in ("$", "jQuery"):
             continue  # read by `jquery_calls`
         # The options may span lines: `apiRequest(url, {\n  method: 'POST',`.
-        method = _method_after(content, m.start(), last_key)
+        method = _method_after(content, m.start(), last_key, uncommented)
         # Require an HTTP signal: an HTTP-ish callee name or a method option.
         if not (_HTTP_NAME_RE.search(callee) or method):
             # When its own callee is the HTTP signal, the consumer is the outer
             # call's, and the outer call's options carry the verb.
-            outer = _outer_wrapper(content, head, clients, last_key)
+            outer = _outer_wrapper(content, head, clients, last_key, uncommented)
             if outer is None:
                 continue
             head, method = outer

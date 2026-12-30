@@ -90,9 +90,18 @@ class GoReturnTypes:
         walker = self._go_selectors()
         owner = walker.receiver_type(file_path, call.line, chain)
         hit = None if owner is None else walker.promoted_method(owner, call.target_name)
-        if hit is None or self._refuses_recursion(hit[1], caller_id, call):
+        if hit is None or self._refuses_recursion(hit[1], caller_id):
             return None
         return ResolvedCall(caller_id, hit[1], 0.88, call.line, "receiver_chain_import")
+
+    def _go_bare_call(self, file_path: str, call: CallSite) -> bool:
+        """A Go call written without a receiver, not a selector falling back by name."""
+        return (
+            self._language_of(file_path) == "go"
+            and not call.receiver_name
+            and call.receiver_call is None
+            and not call.on_unnamed_object
+        )
 
     def _go_selectors(self) -> GoSelectorTypes[tuple[str, str]]:
         """The selector walk over this resolver's parsed Go files, built once."""
@@ -102,15 +111,30 @@ class GoReturnTypes:
                 type_id = self._only_type_in_dir(type_name, package)
                 return None if type_id is None else self._package_method(type_id, method)
 
+            # Binding spans and call sites must use the same original bytes.
             self._go_selector_walk = GoSelectorTypes(
-                self._go_package_files, self._text_of, self._imported_dir, method_of
+                self._go_package_files, self._raw_source, self._imported_dir, method_of
             )
         return self._go_selector_walk
 
     def _go_embedded_method(
         self, file_path: str, type_name: str, method_name: str
     ) -> tuple[str, str] | None:
-        """Resolve a method promoted through a repository-defined Go interface embed."""
+        """Use the selector walk for local structs and the interface walk for specs."""
+        package = posixpath.dirname(file_path)
+        owner = self._only_type_in_dir(type_name, package)
+        if owner is not None:
+            path = self._symbol_paths_by_id[owner]
+            walker = self._go_selectors()
+            if type_name in walker.facts(path).structs:
+                # A method on the owner belongs to the direct tiers, including
+                # any refusal they made for conflicting build variants.
+                if (type_name, method_name) in self._global_methods and any(
+                    posixpath.dirname(source) == package
+                    for source, _ in self._global_methods[type_name, method_name]
+                ):
+                    return None
+                return walker.promoted_method((package, type_name), method_name)
         type_id = self._go_visible_interface(file_path, type_name)
         if type_id is None:
             return None

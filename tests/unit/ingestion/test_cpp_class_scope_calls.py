@@ -8,25 +8,18 @@ same-named method of another class in the file answered instead.
 
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
 
-def _build(repo: Path, files: dict[str, str], this_calls: frozenset[str] = frozenset()):
-    """The graph of *files*; a bare call to a name in *this_calls* is read as ``this->name()``."""
+def _build(repo: Path, files: dict[str, str]):
     for name, text in files.items():
         (repo / name).write_text(text)
     parser = ASTParser()
     builder = GraphBuilder(repo_path=repo)
     for fi in FileTraverser(repo).traverse():
-        parsed = parser.parse_file(fi, Path(fi.abs_path).read_bytes())
-        parsed.calls[:] = [
-            replace(c, receiver_name="this") if c.target_name in this_calls else c
-            for c in parsed.calls
-        ]
-        builder.add_file(parsed)
+        builder.add_file(parser.parse_file(fi, Path(fi.abs_path).read_bytes()))
     return builder.build()
 
 
@@ -76,8 +69,8 @@ class TestOwnClassAcrossFiles:
     def test_out_of_line_body_reaches_the_member_its_header_declares(self, tmp_path: Path) -> None:
         graph = _build(tmp_path, {"disk.h": _DISK_H, "disk.cc": _DISK_CC})
         calls = _calls(graph, "disk.cc::DiskInterface::MakeDirs")
-        assert calls.get("disk.h::DiskInterface::MakeDir") == "enclosing_class"
-        assert calls.get("disk.h::DiskInterface::Stat") == "enclosing_class"
+        assert calls.get("disk.h::DiskInterface::MakeDir") == "type_engine"
+        assert calls.get("disk.h::DiskInterface::Stat") == "type_engine"
         # The same file's derived-class bodies are not the caller's class.
         assert "disk.cc::RealDiskInterface::MakeDir" not in calls
 
@@ -97,7 +90,7 @@ class TestOwnClassAcrossFiles:
             "other.cc": "struct Edge { bool Stat(int n) { return false; } };\n",
         }
         calls = _calls(_build(tmp_path, files), "graph.h::Node::StatIfNecessary")
-        assert calls == {"graph.cc::Node::Stat": "enclosing_class"}
+        assert calls == {"graph.cc::Node::Stat": "type_engine"}
 
     def test_a_body_in_the_callers_file_beats_the_header_declaration(self, tmp_path: Path) -> None:
         # Two files define the member, so the header declaration pairs with neither.
@@ -111,14 +104,15 @@ class TestOwnClassAcrossFiles:
             "lexer.in.cc": lexer_cc,
         }
         calls = _calls(_build(tmp_path, files), "lexer.cc::Lexer::PeekToken")
-        assert calls == {"lexer.cc::Lexer::ReadToken": "same_file"}
+        assert calls == {"lexer.cc::Lexer::ReadToken": "type_engine"}
 
     def test_this_call_in_an_out_of_line_body_reaches_the_header_member(
         self, tmp_path: Path
     ) -> None:
-        graph = _build(tmp_path, {"disk.h": _DISK_H, "disk.cc": _DISK_CC}, frozenset({"MakeDir"}))
+        disk_cc = _DISK_CC.replace("return MakeDir", "return this->MakeDir")
+        graph = _build(tmp_path, {"disk.h": _DISK_H, "disk.cc": disk_cc})
         calls = _calls(graph, "disk.cc::DiskInterface::MakeDirs")
-        assert calls.get("disk.h::DiskInterface::MakeDir") == "self_scope"
+        assert calls.get("disk.h::DiskInterface::MakeDir") == "type_engine"
 
 
 _OS_H = """#pragma once
@@ -135,15 +129,15 @@ class TestInheritedMembers:
     def test_inline_bare_call_reaches_the_base_member(self, tmp_path: Path) -> None:
         graph = _build(tmp_path, {"buffer.h": _BUFFER_H, "os.h": _OS_H})
         calls = _calls(graph, "os.h::ostream::flush")
-        assert calls == {"buffer.h::buffer::size": "enclosing_inherited"}
+        assert calls == {"buffer.h::buffer::size": "type_engine"}
 
     def test_out_of_line_bare_call_reaches_the_base_member(self, tmp_path: Path) -> None:
         os_cc = '#include "os.h"\nostream::~ostream() {\n  flush();\n  size();\n}\n'
         graph = _build(tmp_path, {"buffer.h": _BUFFER_H, "os.h": _OS_H, "os.cc": os_cc})
         calls = _calls(graph, "os.cc::ostream::~ostream")
         assert calls == {
-            "os.h::ostream::flush": "enclosing_class",
-            "buffer.h::buffer::size": "enclosing_inherited",
+            "os.h::ostream::flush": "type_engine",
+            "buffer.h::buffer::size": "type_engine",
         }
 
     def test_own_declaration_hides_the_base_member(self, tmp_path: Path) -> None:
@@ -151,7 +145,7 @@ class TestInheritedMembers:
         os_cc = '#include "os.h"\nint ostream::size() const { return 1; }\n'
         graph = _build(tmp_path, {"buffer.h": _BUFFER_H, "os.h": os_h, "os.cc": os_cc})
         calls = _calls(graph, "os.h::ostream::flush")
-        assert calls == {"os.cc::ostream::size": "enclosing_class"}
+        assert calls == {"os.cc::ostream::size": "type_engine"}
 
     def test_two_bases_declaring_the_member_refuse(self, tmp_path: Path) -> None:
         os_h = _OS_H.replace(
@@ -160,7 +154,7 @@ class TestInheritedMembers:
             "class ostream : private detail::buffer<char>, sizer {",
         )
         graph = _build(tmp_path, {"buffer.h": _BUFFER_H, "os.h": os_h})
-        assert "enclosing_inherited" not in _calls(graph, "os.h::ostream::flush").values()
+        assert _calls(graph, "os.h::ostream::flush") == {}
 
     def test_a_base_the_file_cannot_include_is_not_followed(self, tmp_path: Path) -> None:
         # ``ext::Widget`` binds by bare name to a repository class that
@@ -173,7 +167,7 @@ class TestInheritedMembers:
         }
         graph = _build(tmp_path, files)
         assert graph.has_edge("panel.h::Panel", "widget.h::Widget")
-        assert "enclosing_inherited" not in _calls(graph, "panel.h::Panel::twice").values()
+        assert _calls(graph, "panel.h::Panel::twice") == {}
 
 
 _MEM_H = """#pragma once
@@ -188,9 +182,10 @@ class mem_buffer : public detail::buffer<T> {
 
 class TestTemplates:
     def test_this_call_reaches_a_dependent_base(self, tmp_path: Path) -> None:
-        graph = _build(tmp_path, {"buffer.h": _BUFFER_H, "mem.h": _MEM_H}, frozenset({"set"}))
+        mem_h = _MEM_H.replace("{ set(", "{ this->set(")
+        graph = _build(tmp_path, {"buffer.h": _BUFFER_H, "mem.h": mem_h})
         calls = _calls(graph, "mem.h::mem_buffer::grow")
-        assert calls == {"buffer.h::buffer::set": "self_inherited"}
+        assert calls == {"buffer.h::buffer::set": "type_engine"}
 
     def test_bare_call_skips_a_dependent_base(self, tmp_path: Path) -> None:
         free_set = '#include "buffer.h"\nvoid set(void* p, int n);\n'
@@ -203,9 +198,9 @@ class TestTemplates:
             "mixin.h": "#pragma once\nclass Mixin {\n public:\n"
             "  int size() const { return 0; }\n};\n",
             "wrap.h": '#pragma once\n#include "mixin.h"\ntemplate <class Mixin>\n'
-            "class wrap : public Mixin {\n  int go() { return size(); }\n};\n",
+            "class wrap : public Mixin {\n  int go() { return this->size(); }\n};\n",
         }
-        graph = _build(tmp_path, files, frozenset({"size"}))
+        graph = _build(tmp_path, files)
         assert _calls(graph, "wrap.h::wrap::go") == {}
 
     def test_a_class_nested_in_a_template_skips_its_bases_for_a_bare_call(
@@ -216,14 +211,14 @@ class TestTemplates:
             "  struct inner : detail::buffer<T> {\n    int g() { return size(); }\n  };\n};\n"
         )
         graph = _build(tmp_path, {"buffer.h": _BUFFER_H, "outer.h": outer_h})
-        assert "enclosing_inherited" not in _calls(graph, "outer.h::inner::g").values()
+        assert _calls(graph, "outer.h::inner::g") == {}
 
 
 class TestQualifiedCalls:
     def test_a_qualified_call_is_not_the_classs_member(self, tmp_path: Path) -> None:
         os_h = _OS_H.replace("void flush() { size(); }", "void flush() { other::size(); }")
         graph = _build(tmp_path, {"buffer.h": _BUFFER_H, "os.h": os_h})
-        assert "enclosing_inherited" not in _calls(graph, "os.h::ostream::flush").values()
+        assert _calls(graph, "os.h::ostream::flush") == {}
 
 
 class TestNonCallees:
@@ -250,7 +245,7 @@ class TestNonCallees:
             "  explicit value(int v) { take(Node(v)); }\n  void take(const Node& n);\n};\n"
         )
         graph = _build(tmp_path, {"node.h": node_h, "node.cc": node_cc, "value.h": value_h})
-        assert "enclosing_inherited" not in _calls(graph, "value.h::value::value").values()
+        assert "node.h::Node::Node" not in _calls(graph, "value.h::value::value")
 
 
 _TOPO_CC = """struct TopoSort { void VisitTarget(int t); };

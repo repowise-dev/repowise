@@ -9,12 +9,16 @@ declarations are untouched.
 
 from __future__ import annotations
 
-from repowise.core.analysis.dead_code.kotlin_multiplatform import (
-    EXPECT_USED_CONFIDENCE,
-    settle_platform_declarations,
-)
+from repowise.core.analysis.dead_code.kotlin_multiplatform import settle_platform_declarations
+from repowise.core.analysis.dead_code.mentions import Mentions
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
-from repowise.core.analysis.dead_code.risk_factors import RISK_CAP_CONFIDENCE
+from repowise.core.analysis.dead_code.risk_factors import (
+    DOUBT_CONFIDENCE,
+    RISK_CAP_CONFIDENCE,
+    Doubt,
+)
+
+EXPECT_USED_CONFIDENCE = DOUBT_CONFIDENCE[Doubt.PLATFORM_DECLARATION_USED]
 
 _COMMON = "lib/common/src/io/x/Utils.kt"
 _JVM = "lib/jvm/src/io/x/UtilsJvm.kt"
@@ -62,7 +66,7 @@ def _finding(
 
 
 def _settle(findings, source):
-    return settle_platform_declarations(findings, {p: s.encode() for p, s in source.items()})
+    return settle_platform_declarations(findings, Mentions({p: s.encode() for p, s in source.items()}))
 
 
 def _source(**extra: str) -> dict[str, str]:

@@ -240,7 +240,7 @@ async def test_a_component_batch_reads_each_fact_table_once(setup_mcp, tmp_path,
     runs: list[int] = []
     dead_reads: list[int] = []
     real_rows, real_ran = store._rows_for, store.dead_code_ran
-    real_dead = store.shown_production_findings
+    real_dead = store.stored_production_findings
 
     async def rows_for(*args, **kwargs):
         reads.append(1)
@@ -255,7 +255,7 @@ async def test_a_component_batch_reads_each_fact_table_once(setup_mcp, tmp_path,
         return await real_dead(*args, **kwargs)
 
     monkeypatch.setattr(store, "_rows_for", rows_for)
-    monkeypatch.setattr(store, "shown_production_findings", dead)
+    monkeypatch.setattr(store, "stored_production_findings", dead)
     monkeypatch.setattr(store, "dead_code_ran", ran)
     from repowise.server.mcp_server import get_context
 

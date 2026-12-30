@@ -458,7 +458,8 @@
     },
     "refactoring": null,
     "ownership": {
-      "sole_owned_files": 0
+      "sole_owned_files": 0,
+      "tracked_files": 3
     },
     "security": {
       "total": 3,

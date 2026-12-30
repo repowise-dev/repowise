@@ -367,25 +367,34 @@ async def _repo_identifiers(request: Request, repo_id: str) -> tuple[str, ...]:
         return (repo_id,)
 
 
-async def _open_to_repo_scope(request: Request, principal: Principal, action: Action) -> bool:
-    """Whether a repo-scoped *principal* may call a route that names no repo: a
-    filtered listing, or a workspace read when its scope covers every member."""
+def _reads_workspace(request: Request, action: Action) -> bool:
+    """Whether the route answers from every member of the workspace."""
     path = getattr(request.scope.get("route"), "path", None) or ""
-    if (request.method, path) in _SCOPE_FILTERED_ROUTES:
-        return True
-    if action is not Action.READ or not (path + "/").startswith("/api/workspace/"):
-        return False
+    return action is Action.READ and (path + "/").startswith("/api/workspace/")
+
+
+async def _covers_workspace(principal: Principal) -> bool:
     # Here, not at the top: it loads the MCP SDK, which the web app starts without.
     from repowise.server.mcp_server._http_auth import may_read_workspace
 
     return await may_read_workspace(principal)
 
 
+async def _open_to_repo_scope(request: Request, principal: Principal, action: Action) -> bool:
+    """Whether a repo-scoped *principal* may call a route that names no repo: a
+    filtered listing, or a workspace read when its scope covers every member."""
+    path = getattr(request.scope.get("route"), "path", None) or ""
+    if (request.method, path) in _SCOPE_FILTERED_ROUTES:
+        return True
+    return _reads_workspace(request, action) and await _covers_workspace(principal)
+
+
 async def _enforce_repo_scope(request: Request, principal: Principal) -> None:
     """403 unless the route's repo is in scope for the request's action. A
     repo-scoped principal is refused on routes that name no repo, except those
     :func:`_open_to_repo_scope` allows; an action-aware authorizer decides
-    them from the action alone."""
+    them from the action alone, and is asked about every member before a
+    workspace read."""
     authorizer = get_authorizer()
     if not checks_repo_access(principal, authorizer):
         return
@@ -401,7 +410,12 @@ async def _enforce_repo_scope(request: Request, principal: Principal) -> None:
         if await _open_to_repo_scope(request, principal, action):
             return
     elif authorize_repo(principal, (), action, authorizer):
-        return
+        # Without a workspace the route itself answers that there is none.
+        in_workspace = getattr(request.app.state, "workspace_config", None) is not None
+        if not (in_workspace and _reads_workspace(request, action)):
+            return
+        if await _covers_workspace(principal):
+            return
     raise HTTPException(status_code=403, detail="Repository is outside this credential's scope")
 
 
@@ -461,22 +475,50 @@ async def enforce_body_repo_scope(request: Request, body_repo_id: str | None) ->
     raise HTTPException(status_code=403, detail="Repository is outside this credential's scope")
 
 
-async def reachable_repo_ids(request: Request) -> list[str] | None:
-    """Ids of the served repos the caller may do this request's action in, for a
-    listing that names no repo; None for an unrestricted caller."""
+async def _served_repo_ids(request: Request) -> list[str]:
     from repowise.core.persistence.models import Repository
 
-    principal = repo_checked_principal(request)
-    if principal is None:
-        return None
     state = request.app.state
     async with get_session(state.session_factory) as session:
         ids = dict.fromkeys(await session.scalars(select(Repository.id)))
     ids.update(dict.fromkeys(getattr(state, "workspace_sessions", None) or {}))
+    return list(ids)
+
+
+async def reachable_repo_ids(request: Request) -> list[str] | None:
+    """Ids of the served repos the caller may do this request's action in, for a
+    listing that names no repo; None for an unrestricted caller."""
+    principal = repo_checked_principal(request)
+    if principal is None:
+        return None
     action = request_action(request)
     return [
-        i for i in ids if authorize_repo(principal, await _repo_identifiers(request, i), action)
+        i
+        for i in await _served_repo_ids(request)
+        if authorize_repo(principal, await _repo_identifiers(request, i), action)
     ]
+
+
+async def enforce_every_repo_scope(request: Request) -> None:
+    """403 unless the caller may do this request's action in every served repo,
+    for a route that changes what they share. A workspace member that has no
+    index yet is known by its alias alone."""
+    principal = repo_checked_principal(request)
+    if principal is None:
+        return
+    state = request.app.state
+    served = await _served_repo_ids(request)
+    indexed = {workspace_alias_for(state, i) for i in served}
+    ws_config = getattr(state, "workspace_config", None)
+    members = [r.alias for r in ws_config.repos] if ws_config is not None else []
+    repos = [await _repo_identifiers(request, i) for i in served]
+    repos += [(alias,) for alias in members if alias not in indexed]
+    action = request_action(request)
+    if not all(authorize_repo(principal, identifiers, action) for identifiers in repos):
+        raise HTTPException(
+            status_code=403,
+            detail="This needs access to every repository on the server",
+        )
 
 
 async def verify_api_key(

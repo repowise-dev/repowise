@@ -347,7 +347,7 @@ def _fake_rehydrated(template_ids: list[str]) -> RehydratedRepo:
         )
         for pid in template_ids
     ]
-    deps = build_page_dependencies(module_groups=[], scc_groups=[], repo_wide_ids=[])
+    deps = build_page_dependencies(module_groups=[], repo_wide_ids=[])
     return RehydratedRepo(
         graph_builder=MagicMock(),
         git_meta_map={},
@@ -533,6 +533,8 @@ async def test_sync_regen_receives_vector_store_and_prior_pages(session_factory,
         patch("repowise.server.job_executor.run_pipeline", AsyncMock(return_value=fake_result)),
         patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock(return_value=[])),
         patch("repowise.server.job_executor._incremental_page_regen", regen_mock),
+        # Read once for the lock and once before the code.
+        patch("repowise.server.job_executor._read_head_sha", side_effect=["lock", "read"]),
         patch(
             "repowise.server.provider_config.get_chat_provider_instance",
             return_value=MagicMock(provider_name="openai", model_name="gpt"),
@@ -547,6 +549,7 @@ async def test_sync_regen_receives_vector_store_and_prior_pages(session_factory,
     regen_mock.assert_awaited_once()
     assert "vector_store" in regen_mock.await_args.kwargs
     assert "prior_pages" in regen_mock.await_args.kwargs
+    assert regen_mock.await_args.kwargs["head"] == "read"
 
 
 def test_page_selection_intent_keeps_positional_order() -> None:

@@ -7,8 +7,8 @@ receive backports; upgrade to the latest release to pick up a fix.
 
 | Version | Supported |
 |---------|-----------|
-| 0.54.x (latest minor) | Yes |
-| Older than 0.54 | No |
+| 0.66.x (latest minor) | Yes |
+| Older than 0.66 | No |
 
 ## Reporting a Vulnerability
 

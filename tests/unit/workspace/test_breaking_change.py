@@ -21,6 +21,7 @@ from repowise.core.workspace.breaking_change import (
 )
 from repowise.core.workspace.contract_schema import ContractSchema, SchemaField
 from repowise.core.workspace.contracts import Contract, ContractLink, ContractStore
+from repowise.core.workspace.origins import LinkStrategy
 
 # ---------------------------------------------------------------------------
 # Fixture builders
@@ -130,6 +131,29 @@ def test_a_removed_endpoint_is_reported_when_another_repo_serves_the_same_path(o
     assert [ic.repo for ic in change.impacted_consumers] == ["front"]
 
 
+def test_a_consumer_that_only_names_the_table_alike_is_marked():
+    cid = "db::users"
+    report = detect_breaking_changes(
+        _store(
+            [_provider(cid, ctype="db")],
+            [
+                replace(_link(cid, "db", c_repo="named"), strategy=LinkStrategy.SHARED_TABLE),
+                replace(_link(cid, "db", c_repo="queries"), strategy=LinkStrategy.EXACT_ID),
+                # One file that does both uses the table, whichever link comes first.
+                replace(_link(cid, "db", c_repo="both"), strategy=LinkStrategy.SHARED_TABLE),
+                replace(_link(cid, "db", c_repo="both"), strategy=LinkStrategy.EXACT_ID),
+            ],
+        ),
+        _store(),
+    )
+    kept = BreakingChangeReport.from_dict(report.to_dict())
+    assert {ic.repo: ic.same_name for ic in kept.changes[0].impacted_consumers} == {
+        "named": True,
+        "queries": False,
+        "both": False,
+    }
+
+
 def test_each_repo_s_schema_is_compared_with_its_own():
     cid = "http::POST::/orders"
     wide = _schema(response=[SchemaField("id", "string"), SchemaField("sum", "string")])
@@ -216,6 +240,50 @@ def test_a_repo_that_was_not_read_is_not_a_breaking_change(tmp_path, caplog):
     # A real removal in a repo that was read is still reported beside it.
     report = detect_breaking_changes(previous, _read(_store(), a=True))
     assert [c.provider_repo for c in report.changes] == ["a"]
+
+
+def _read_by(version, head, contracts, links=None):
+    store = _store(contracts, links)
+    store.version = version
+    store.repo_provenance = {"api": {"head": head}}
+    return store
+
+
+def test_a_new_format_at_the_same_commit_is_no_change():
+    signature = _schema(request=[SchemaField("f", "", required=True)])
+    before = _read_by(1, "a1", [_provider("http::GET::/a", schema=signature), _provider("topic::x")])
+    after = _read_by(2, "a1", [_provider("http::GET::/a")])
+
+    assert detect_breaking_changes(before, after).changes == []
+
+
+def test_a_new_format_and_a_new_commit_still_reports_a_removed_route():
+    signature = _schema(request=[SchemaField("f", "", required=True)])
+    kept, gone = "http::GET::/a", "http::GET::/b"
+    before = _read_by(
+        1, "a1", [_provider(kept, schema=signature), _provider(gone)], [_link(gone)]
+    )
+    after = _read_by(2, "b2", [_provider(kept)])
+
+    [change] = detect_breaking_changes(before, after).changes
+    assert (change.kind, change.contract_id) == ("removed_endpoint", gone)
+    assert [c.repo for c in change.impacted_consumers] == ["web"]
+
+
+def test_a_new_format_and_an_uncommitted_change_still_reports_a_removed_route():
+    before = _read_by(1, "a1", [_provider("http::GET::/a")])
+    after = _read_by(2, "a1", [])
+    after.repo_provenance["api"]["edited"] = "1"
+
+    assert _kinds(detect_breaking_changes(before, after)) == ["removed_endpoint"]
+
+
+def test_one_format_at_the_same_commit_is_compared():
+    """An uncommitted edit moves the contracts, not HEAD."""
+    before = _read_by(2, "a1", [_provider("http::GET::/a")])
+    after = _read_by(2, "a1", [])
+
+    assert _kinds(detect_breaking_changes(before, after)) == ["removed_endpoint"]
 
 
 def test_a_baseline_without_provenance_is_compared_with_what_was_read():

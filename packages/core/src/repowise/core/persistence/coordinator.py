@@ -41,6 +41,8 @@ from typing import Any
 
 import structlog
 
+from repowise.core.redaction import redact_secrets
+
 log = structlog.get_logger(__name__)
 
 
@@ -232,7 +234,7 @@ class AtomicStorageCoordinator:
                 report["vector_page_count"] = breakdown["page_count"]
                 report["vector_decision_count"] = breakdown["decision_count"]
             except Exception as e:
-                report["vector_count_error"] = str(e)
+                report["vector_count_error"] = redact_secrets(str(e))
 
         # Page drift: wiki_pages vs page vectors (like with like).
         if report["sql_pages"] is not None and report["vector_page_count"] is not None:

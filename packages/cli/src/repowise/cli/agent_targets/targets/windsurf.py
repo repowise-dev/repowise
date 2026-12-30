@@ -106,7 +106,9 @@ def write_server(spec: ServerSpec) -> tuple[str, FileWrite]:
     """
     from ..formats.server_entry import write_json_servers
 
-    return write_json_servers(config_path(), "mcpServers", spec, local_type="stdio")
+    return write_json_servers(
+        config_path(), "mcpServers", spec, local_type="stdio", keep_command=False
+    )
 
 
 def detect(repo_path: Path | None = None) -> list[Registration]:

@@ -2,7 +2,7 @@
 
 The TypeScript surface cannot import from Python, so `packages/types/src/dead-code.ts`
 hand-mirrors two things the engine owns: the confidence tier boundaries
-(`DEAD_CODE_CONFIDENCE` against `RISK_CAP_CONFIDENCE` / `SAFE_CONFIDENCE_THRESHOLD`)
+(`DEAD_CODE_CONFIDENCE` against the three floors in `risk_factors.py`)
 and the risk-factor labels (`DEAD_CODE_RISK_FACTOR_LABELS` against `_FACTOR_BLURB`).
 These parse the `.ts` file and fail when either mirror drifts.
 """
@@ -14,49 +14,24 @@ from pathlib import Path
 
 from repowise.core.analysis.dead_code.risk_factors import (
     _FACTOR_BLURB,
+    LIST_FLOOR,
     RISK_CAP_CONFIDENCE,
     SAFE_CONFIDENCE_THRESHOLD,
 )
 
 
-def test_ts_confidence_floor_matches_python_risk_cap() -> None:
-    """Ensure DEAD_CODE_CONFIDENCE.MEDIUM in TypeScript matches RISK_CAP_CONFIDENCE (0.4)."""
-    repo_root = Path(__file__).parents[3]
-    ts_file = repo_root / "packages" / "types" / "src" / "dead-code.ts"
-    assert ts_file.exists(), f"TypeScript types file not found at {ts_file}"
-
-    content = ts_file.read_text(encoding="utf-8")
-
-    medium_match = re.search(
-        r"DEAD_CODE_CONFIDENCE\s*=\s*\{[\s\S]*?MEDIUM:\s*([0-9.]+)", content
+def test_ts_confidence_floors_match_python() -> None:
+    ts_file = Path(__file__).parents[3] / "packages" / "types" / "src" / "dead-code.ts"
+    block = re.search(
+        r"DEAD_CODE_CONFIDENCE\s*=\s*\{(.*?)\n\}", ts_file.read_text(encoding="utf-8"), re.DOTALL
     )
-    assert medium_match is not None, "Could not parse DEAD_CODE_CONFIDENCE.MEDIUM from dead-code.ts"
-    ts_medium = float(medium_match.group(1))
-
-    assert ts_medium == RISK_CAP_CONFIDENCE, (
-        f"Cross-language drift detected! TypeScript DEAD_CODE_CONFIDENCE.MEDIUM is {ts_medium}, "
-        f"but Python RISK_CAP_CONFIDENCE is {RISK_CAP_CONFIDENCE}."
-    )
-
-
-def test_ts_confidence_high_matches_python_safe_threshold() -> None:
-    """Ensure DEAD_CODE_CONFIDENCE.HIGH in TypeScript matches SAFE_CONFIDENCE_THRESHOLD (0.7)."""
-    repo_root = Path(__file__).parents[3]
-    ts_file = repo_root / "packages" / "types" / "src" / "dead-code.ts"
-    assert ts_file.exists(), f"TypeScript types file not found at {ts_file}"
-
-    content = ts_file.read_text(encoding="utf-8")
-
-    high_match = re.search(
-        r"DEAD_CODE_CONFIDENCE\s*=\s*\{[\s\S]*?HIGH:\s*([0-9.]+)", content
-    )
-    assert high_match is not None, "Could not parse DEAD_CODE_CONFIDENCE.HIGH from dead-code.ts"
-    ts_high = float(high_match.group(1))
-
-    assert ts_high == SAFE_CONFIDENCE_THRESHOLD, (
-        f"Cross-language drift detected! TypeScript DEAD_CODE_CONFIDENCE.HIGH is {ts_high}, "
-        f"but Python SAFE_CONFIDENCE_THRESHOLD is {SAFE_CONFIDENCE_THRESHOLD}."
-    )
+    assert block is not None, "Could not parse DEAD_CODE_CONFIDENCE from dead-code.ts"
+    floors = {k: float(v) for k, v in re.findall(r"^\s*(\w+):\s*([0-9.]+)", block.group(1), re.M)}
+    assert floors == {
+        "HIGH": SAFE_CONFIDENCE_THRESHOLD,
+        "MEDIUM": LIST_FLOOR,
+        "STORED": RISK_CAP_CONFIDENCE,
+    }
 
 
 def test_ts_risk_factor_labels_match_python_blurbs() -> None:

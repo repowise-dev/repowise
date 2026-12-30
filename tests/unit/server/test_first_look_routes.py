@@ -183,7 +183,7 @@ async def test_rewrite_runs_the_one_writer_with_the_repos_provider(
     calls: list[tuple] = []
     provider = object()
 
-    async def fake_write(session, repository_id, repo_root, *, provider=None, settings=None, store=True):
+    async def fake_write(session, repository_id, repo_root, *, provider=None, cross_repo=None):
         calls.append((repository_id, repo_root, provider))
         return _report(generator="claude-haiku-5-5")
 

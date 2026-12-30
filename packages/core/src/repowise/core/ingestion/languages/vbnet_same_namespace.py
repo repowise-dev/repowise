@@ -13,7 +13,9 @@ This is the VB.NET binding of the shared implicit-scope scan
 (:mod:`.scope_scan`), alongside the C# one in :mod:`.csharp_same_namespace`.
 It reuses that module's BCL skip list, since both languages reference the
 same framework, and reads namespaces through the dotnet resolver's VB
-scanner rather than any C# syntax.
+scanner rather than any C# syntax. A file named only in comments
+(``' see Invoice``, ``REM``, ``'''``) is linked with ``"doc_comment"``,
+which keeps it reachable but out of cycle detection.
 
 Known ceiling: VB is case-insensitive, so ``Dim x As order`` referring to
 ``Order`` is not matched. That is a missed edge, never a wrong one.
@@ -27,7 +29,7 @@ from typing import TYPE_CHECKING
 
 from ..cohesion import SAME_NAMESPACE_HINT
 from .csharp_same_namespace import _BCL_COMMON_TYPES
-from .scope_scan import FileScope, ScopeTier, emit_scope_edges
+from .scope_scan import FileScope, ScopeTier, emit_scope_edges, in_comments
 
 if TYPE_CHECKING:
     import networkx as nx
@@ -61,6 +63,26 @@ _PROJECT_IMPORT_HINT = "global_using"
 # with a lowercase letter. Precision still comes from the tier lookup, which
 # only answers for types declared in the file's own namespace.
 _VB_TYPE_IDENT_RE = re.compile(r"\b(?![a-z])[^\W\d]\w*\b")
+
+#: A quoted string (kept, so a ``'`` inside one is not a comment) or a comment:
+#: ``'`` / ``'''`` to end of line, or ``REM`` (any case, as a statement) to
+#: end of line. Strings may span lines; ``""`` is an escaped quote, not the
+#: end of the string. ``[Rem]`` and ``.Rem`` are identifiers, not comments.
+_STRING_OR_COMMENT_RE = re.compile(r'"(?:""|[^"])*"|\'[^\n]*|(?i:(?<![.\[])\bREM\b)[^\n]*')
+
+
+def _split_comments(text: str) -> tuple[str, str]:
+    """The code of *text* and its comments, one below the other."""
+    comments: list[str] = []
+
+    def blank(m: re.Match[str]) -> str:
+        found = m.group()
+        if found[0] == '"':
+            return found
+        comments.append(found)
+        return " "
+
+    return _STRING_OR_COMMENT_RE.sub(blank, text), "\n".join(comments)
 
 
 def resolve_vbnet_same_namespace_refs(
@@ -104,7 +126,8 @@ def resolve_vbnet_same_namespace_refs(
             declaring.update(ns_types.get(ns, {}).get(ident, ()))
         return declaring
 
-    def plan(path: str, text: str) -> FileScope | None:
+    def plan(path: str, _text: str) -> FileScope | None:
+        text = vb_texts[path]
         own_namespaces = [ns for ns in scanned[path][0] if ns]
         explicit_ns = [m.group(1) for m in _IMPORTS_NS_RE.finditer(text)]
 
@@ -151,10 +174,20 @@ def resolve_vbnet_same_namespace_refs(
         )
 
     paths = set(vb_texts) if scan_paths is None else set(vb_texts) & scan_paths
-    return emit_scope_edges(
+    # Code first, so a name used in code gets its real hint. ``emit_scope_edges``
+    # skips any pair already linked, so the comments only add files no code names.
+    split = sorted((path, *_split_comments(vb_texts[path])) for path in paths)
+    added = emit_scope_edges(
         graph,
-        ((path, vb_texts[path]) for path in sorted(paths)),
+        ((path, code) for path, code, _ in split),
         plan,
+        skip_names=_SKIP_NAMES,
+        ident_re=_VB_TYPE_IDENT_RE,
+    )
+    return added + emit_scope_edges(
+        graph,
+        ((path, comments) for path, _, comments in split),
+        lambda path, text: in_comments(plan(path, text)),
         skip_names=_SKIP_NAMES,
         ident_re=_VB_TYPE_IDENT_RE,
     )

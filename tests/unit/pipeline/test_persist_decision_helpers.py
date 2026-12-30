@@ -25,6 +25,7 @@ async def test_repairs_run_in_order_and_take_the_vector_store(monkeypatch):
     assert rec.order == [
         "unretire_auto_superseded",
         *["purge_proposed_decisions_by_source"] * len(RETIRED_SOURCES),
+        "purge_private_decisions",
         "reconcile_source_ranks",
         "reconcile_decision_confidence",
         "apply_id_migration",

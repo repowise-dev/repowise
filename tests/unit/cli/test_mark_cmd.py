@@ -6,20 +6,15 @@ import json
 from pathlib import Path
 
 import pytest
-from click.testing import CliRunner
 
+from tests.unit._cli_runner import split_runner
 from tests.unit.cli.test_report_first_look_cmd import indexed  # noqa: F401  (fixture)
 
 
 def _cli(*args: str):
-    import inspect
-
     from repowise.cli.main import cli
 
-    # Keep stderr out of stdout on click 8.1 (8.2 always separates them).
-    split = "mix_stderr" in inspect.signature(CliRunner.__init__).parameters
-    runner = CliRunner(mix_stderr=False) if split else CliRunner()
-    return runner.invoke(cli, list(args))
+    return split_runner().invoke(cli, list(args))
 
 
 def _items(root: Path) -> dict[str, dict]:

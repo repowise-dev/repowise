@@ -1,4 +1,4 @@
-"""Byte-preserving source sanitizers for grammar gaps in Pascal, Objective-C, Apex, C, C++ and GDScript."""
+"""Byte-preserving source sanitizers for grammar gaps in Pascal, Objective-C, Apex, C, C++, Swift and GDScript."""
 
 from __future__ import annotations
 
@@ -346,6 +346,24 @@ _CPP_MACRO_LINE_RE = re.compile(
     rb"(?!" + _CPP_TYPELESS_HEAD + rb")",
     re.MULTILINE,
 )
+# A macro ahead of ``extern`` or ``static``: ``APP_API extern Handler handler;``. Alone it
+# would read as the type. ``UINT static x;`` keeps its own.
+_CPP_STORAGE_MACRO_RE = re.compile(
+    rb"^[ \t]*([A-Z][A-Z0-9_]+)(?=[ \t]+(?:extern|static|inline|virtual)[ \t]+"
+    rb"(?:(?:const|volatile|constexpr|inline)[ \t]+)*(?!const\b|volatile\b|constexpr\b)"
+    rb"[A-Za-z_][\w:]*[ \t*&]+[A-Za-z_])",
+    re.MULTILINE,
+)
+# What only a compiler of managed C++ reads: the grammar takes ``T^ e`` for no parameter.
+_CPP_MANAGED_RE = re.compile(
+    rb"^[ \t]*#[ \t]*if(?!ndef)[^\n]*(?<!!)(?<!!defined\()(?<!!defined )\b(?:_MANAGED|__cplusplus_cli)\b",
+    re.MULTILINE,
+)
+_CPP_ARM_END_RE = re.compile(rb"^[ \t]*#[ \t]*(?:else|elif|endif)\b", re.MULTILINE)
+_CPP_HANDLE_RE = re.compile(rb"(?<=[\w>])[ \t]*\^(?=\s*(?:(\w)|[>,)]))")
+_CPP_NO_CODE_RE = re.compile(rb"//[^\n]*|/\*.*?\*/|^[ \t]*#[^\n]*", re.DOTALL | re.MULTILINE)
+#: Nothing but types and names, as ahead of the ``(`` of a declared function.
+_CPP_TYPES_RE = re.compile(rb"(?!.*\b(?:return|throw|case|else|new|delete)\b)[\w:<>,*&^\s]+", re.DOTALL)
 # A call-shaped macro at the head of a statement or member with more code
 # after it on the line (``IF_ASSERTS(bool ok =) Insert(k);``, ``ALIGN(16) float
 # v;``). No call is followed by a name, so the macro is a prefix whose argument
@@ -372,6 +390,22 @@ _CPP_MEMBER_MACRO_RE = re.compile(
     + rb"|[^()\";{}])*\))*\)[ \t]*;?)[ \t]*(?=//|\r?$)",
     re.MULTILINE,
 )
+# Qt's word in front of a signal (``emit done(1);``), which expands to nothing: the grammar
+# reads a declaration of a ``done`` of the type ``emit``. Only with a name behind it: a function
+# ``emit`` may be called as ``emit (x)``, and a value stand in front of ``and``.
+_CPP_EMIT_RE = re.compile(
+    rb"(?:^|[;{}):]|\belse\b)[ \t]*\b(Q_EMIT|emit)(?=[ \t]+(?:/\*[^\r\n]*?\*/[ \t]*)?"
+    rb"(?!(?:and|or|xor|bitand|bitor|not_eq|and_eq|or_eq|xor_eq)\b)(?:::)?[A-Za-z_][^;{}=\r\n]*\()",
+    re.MULTILINE,
+)
+# Macros without a ``;`` that nothing but others and the ``}`` of their scope follow. Not the
+# first thing behind a ``{``, which may be a list of values.
+_CPP_BLANK = rb"(?:\s|//[^\r\n]*+|/\*.*?\*/)*+"
+_CPP_LAST_MACRO_RE = re.compile(
+    rb"(?:^|(?<=[;}):/]))[ \t]*(([A-Z][A-Z0-9_]+)[ \t]*\([^()\";{}]*\))"
+    rb"(?=(?:" + _CPP_BLANK + rb"[A-Z][A-Z0-9_]+[ \t]*\([^()\";{}]*\)){0,8}+" + _CPP_BLANK + rb"\})",
+    re.DOTALL | re.MULTILINE,
+)
 # What precedes a class body's ``{``: no parens or ``=`` once head runs are gone.
 _CPP_CLASS_OPENER_RE = re.compile(rb"(?<!enum )\b(?:class|struct|union)\b[^()=;{}]*\Z")
 # Every name a ``class``/``struct``/``union`` keyword introduces: an all-caps
@@ -382,6 +416,23 @@ _CPP_FUNCTION_MACRO_DEFINE_RE = re.compile(rb"^[ \t]*#[ \t]*define[ \t]+(\w+)\("
 _CPP_TEMPLATE_PREFIX_MACRO_RE = re.compile(
     rb"^[ \t]*((?:[A-Z][A-Z0-9_]+[ \t]+)+)(?=template\b)", re.MULTILINE
 )
+
+# ``extern template T f<int>(int);`` declares nothing new, and the grammar reads it and what
+# follows as one broken declaration. That of a class it reads.
+_CPP_EXTERN_TEMPLATE_RE = re.compile(
+    rb"^[ \t]*(extern\s+template\s+(?!class\b|struct\b|union\b)[^;{}#<(][^;{}#(]*\([^;{}#]*;)",
+    re.MULTILINE,
+)
+
+# A macro called as a statement with a type of the language as its first argument.
+_CPP_TYPE_ARGUMENT_RE = re.compile(
+    rb"^[ \t]*([A-Z][A-Z0-9_]+)\([ \t]*(int|bool|char|float|double|void|auto|unsigned|signed)[ \t]*,"
+    rb"(?=[^;{}]*\)[ \t]*;)",
+    re.MULTILINE,
+)
+
+# A macro with its continued lines.
+_DEFINE_RE = re.compile(rb"^[ \t]*#[ \t]*define\b(?=[^\r\n]*(?:\\\r?\n|/\*))(?:\\\r?\n|[^\r\n])*", re.MULTILINE)
 
 # Words that put a following ``RELEASE(p)`` in statement position, where it
 # is a real call and must stay.
@@ -564,6 +615,42 @@ def _opens_definition(source: bytes, paren: int) -> bool:
     return False
 
 
+def _name_type_arguments(source: bytes) -> bytes:
+    """Make a name of the ``int`` in ``CHECK_EQ(int, a, b);``. The grammar has no type as an
+    argument, and may read nothing right behind one. ``RGB(int, int)`` of a class ``RGB``
+    stays, and so does a head whose type stands on the line above."""
+    out = types = None
+    for m in _CPP_TYPE_ARGUMENT_RE.finditer(source):
+        above = _skip_space_back(source, m.start(1))
+        line = source[source.rfind(b"\n", 0, above) + 1 : above].partition(b"//")[0].strip()
+        if line and not line.startswith(b"#") and not line.endswith((b";", b"{", b"}", b":", b"*/")):
+            continue
+        types = set(_CPP_TYPE_NAME_RE.findall(source)) if types is None else types
+        if m[1] in types:
+            continue
+        out = out or bytearray(source)
+        out[m.start(2)] = ord("_")
+    return source if out is None else bytes(out)
+
+
+def _blank_define_comments(source: bytes) -> bytes:
+    """Blank each ``/* .. */`` inside the text of a macro. The grammar ends the macro at the
+    first one, and reads what is behind it as code."""
+    spans = []
+    for define in _DEFINE_RE.finditer(source):
+        at = define.start()
+        for line in define[0].splitlines(keepends=True):
+            start = line.find(b"/*")
+            while start >= 0 and (end := line.find(b"*/", start + 2) + 2) > 1:
+                before, behind = line[:start], line[end:].lstrip()
+                is_code = b"//" not in before and not (before.count(b'"') - before.count(b'\\"')) % 2
+                if is_code and behind and not behind.startswith(b"/"):
+                    spans.append((at + start, at + end))
+                start = line.find(b"/*", end)
+            at += len(line)
+    return _blank_spans(source, spans)
+
+
 def prepare_c_source(source: bytes) -> bytes:
     """Blank what C's grammar cannot read past without the preprocessor: the
     losing arms of ``#if`` groups that do not balance their braces or that
@@ -572,7 +659,7 @@ def prepare_c_source(source: bytes) -> bytes:
     :func:`_function_head_macro_spans`)
     and restrict macros in its parameters. Spans are blanked in place, so
     offsets and line numbers are unchanged."""
-    source = blank_unbalanced_preproc_arms(source, split_constructs=True)
+    source = blank_unbalanced_preproc_arms(_blank_define_comments(source), split_constructs=True)
     spans = _c_head_macro_spans(source) + _function_head_macro_spans(source)
     return _blank_spans(source, spans + _restrict_macro_spans(source))
 
@@ -600,6 +687,34 @@ def _macro_line_spans(source: bytes) -> list[tuple[int, int]]:
     return [m.span(1) if m.group(1) else m.span(2) for m in matches if m.group(3) not in local]
 
 
+def _handle_spans(source: bytes, start: int, end: int) -> list[tuple[int, int]]:
+    """The ``^`` of managed types between the line of *start* and *end*."""
+    start = source.find(b"\n", start, end) + 1 or end
+    code = _CPP_NO_CODE_RE.sub(lambda m: b" " * len(m.group()), source[start:end])
+    return [
+        (start + m.start(), start + m.end())
+        for m in _CPP_HANDLE_RE.finditer(code)
+        if not m.group(1) or _declares(code[: m.start()])
+    ]
+
+
+def _declares(head: bytes) -> bool:
+    """Whether a name that follows *head* is declared: ``T ^x`` alone or as a parameter, where
+    ``go(a ^b)`` and ``x = a ^b`` calculate."""
+    head = re.split(rb"[;{}]", head)[-1]
+    depth, at = 0, len(head) - 1
+    while at >= 0 and depth >= 0:
+        depth += (head[at] == ord(")")) - (head[at] == ord("("))
+        at -= 1
+    if depth >= 0:
+        return _CPP_TYPES_RE.fullmatch(head) is not None
+    function, written = head[: at + 1].strip(), head[at + 2 :].rpartition(b",")[2]
+    if _CPP_TYPES_RE.fullmatch(written) is None:
+        return False
+    is_typed = re.search(rb"[\w>*&^]\s+[\w:~]+\Z|[*&^][\w:~]+\Z", function) is not None
+    return function == b"catch" or (is_typed and _CPP_TYPES_RE.fullmatch(function) is not None)
+
+
 def _first_member_macro_spans(source: bytes) -> list[tuple[int, int]]:
     """First-member macro lines, less a constructor of a class the file names."""
     matches = list(_CPP_FIRST_MEMBER_MACRO_RE.finditer(source))
@@ -616,6 +731,7 @@ def _member_macro_spans(source: bytes) -> list[tuple[int, int]]:
         for m in _CPP_MEMBER_MACRO_RE.finditer(source)
         if any(c in m.group(1)[len(m.group(2)) + 1 :] for c in b'"(')
     ]
+    candidates = sorted([*candidates, *_CPP_LAST_MACRO_RE.finditer(source)], key=lambda m: m.start(1))
     if not candidates:
         return []
     types = set(_CPP_TYPE_NAME_RE.findall(source))
@@ -719,9 +835,10 @@ def cpp_class_head_macros(source: bytes) -> frozenset[str]:
 
 def prepare_cpp_source(source: bytes) -> bytes:
     """Blank class-head specifier runs, constructor attribute macros,
-    macro-only and prefix macros and trailing thread-safety annotations.
+    macro-only and prefix macros, Qt's ``emit``, trailing thread-safety annotations and
+    ``extern template`` lines of functions.
 
-    All are macros the grammar cannot see expanded, and all make it build the
+    All but the last are macros the grammar cannot see expanded, and all make it build the
     wrong tree: a missing class and a lost first method, a class left open
     over the rest of the file, a declaration read as typed by the macro before
     it, or a hidden field and a method named after the annotation. Spans are
@@ -732,7 +849,8 @@ def prepare_cpp_source(source: bytes) -> bytes:
     :mod:`.preproc_arms`), so the macro scans below read the one arm the
     parser will.
     """
-    source = blank_unbalanced_preproc_arms(source, split_constructs=True)
+    source = _name_type_arguments(source)
+    source = blank_unbalanced_preproc_arms(_blank_define_comments(source), split_constructs=True)
     spans = _class_head_spans(source)
     # Read with the head runs gone, so a head's ``alignas(..)`` is no paren.
     headless = _blank_spans(source, spans)
@@ -743,6 +861,13 @@ def prepare_cpp_source(source: bytes) -> bytes:
     spans += _macro_line_spans(source)
     spans += _prefix_macro_spans(source)
     spans += [m.span(1) for m in _CPP_TEMPLATE_PREFIX_MACRO_RE.finditer(source)]
+    spans += [m.span(1) for m in _CPP_EXTERN_TEMPLATE_RE.finditer(source)]
+    spans += [m.span(1) for m in _CPP_STORAGE_MACRO_RE.finditer(source)]
+    spans += [m.span(1) for m in _CPP_EMIT_RE.finditer(source)]
+    for managed in _CPP_MANAGED_RE.finditer(source):
+        end = _CPP_ARM_END_RE.search(source, managed.end())
+        stop = end.start() if end is not None else managed.end()
+        spans += _handle_spans(source, managed.end(), stop)
     spans += [
         m.span()
         for m in _CPP_TRAILING_ANNOTATION_RE.finditer(source)
@@ -750,6 +875,158 @@ def prepare_cpp_source(source: bytes) -> bytes:
     ]
     spans += _restrict_macro_spans(source)
     return _blank_spans(source, spans)
+
+
+#: Words of Swift the grammar has no rule for, or a wrong one. Comments and strings are
+#: matched first and stay, but for a string that opens a comment in the grammar's eyes.
+#: One that nothing closes goes on to the end of the file.
+_SWIFT_UNREAD_RE = re.compile(
+    rb'''"(?P<opener>/\*+!?|\*+/)"'''
+    rb'''|"""[\s\S]*?(?:"""|\Z)|"(?:\\.|[^"\\\r\n])*"|//[^\r\n]*|/\*[\s\S]*?(?:\*/|\Z)'''
+    # To the grammar the word would be the type of the parameter.
+    rb"|(?P<owned>\b__(?:owned|shared|consuming)\b(?=\s))"
+    # The block behind ``if unsafe a.b {`` would be a closure that ``a.b`` is called with.
+    rb"|(?P<unsafe>(?<![\w@.`])unsafe(?=[ \t]+(?!(?:as|is|in|else|where)\b)(?:[\w(\[$&!~]|[-.](?=[\w(]))))"
+    rb"|@_?lifetime(?P<lifetime>\([^()]*\))"
+    # The parameters of the function type would be the arguments of the attribute.
+    rb"|func(?<=\bfunc)[ \t]+(?P<range>\.\.[.<])(?=[ \t]*[(<])"
+    rb"|(?P<attribute>@[A-Z]\w*(?=\s+(?:@escaping\s+)?\((?:[^()]|\([^()]*\))*\)\s*(?:async|throws|->)))"
+)
+_SWIFT_UNREAD_WORDS = (
+    b"__owned",
+    b"__shared",
+    b"__consuming",
+    b"unsafe ",
+    b"lifetime(",
+    b'"/*',
+    b'*/"',
+    b"@Sendable",
+    b"@MainActor",
+    b"func ..",
+)
+#: A word that waits, but for one in front of a call. In a condition the grammar would take
+#: the block for a closure: ``if await a.b == c {`` calls ``c`` with it.
+_SWIFT_WAITING_RE = re.compile(
+    rb"(?<![\w@.`])(?:await|try[?!]?)(?=[ \t])"
+    rb"(?![ \t]+(?:(?:await|try[?!]?)[ \t]+)*[\w.?!]*[\w?!][(\[])"
+)
+#: In a ``case``, behind another statement, the function would end the ``switch``.
+_SWIFT_LOCAL_ATTRIBUTE_RE = re.compile(
+    rb"@(?:MainActor|Sendable|discardableResult)\b(?=\s+(?:@\w+\s+)*func\b)"
+)
+#: What tells the blocks of Swift code apart. Texts and comments are matched first and left out.
+_SWIFT_BLOCK_TOKEN_RE = re.compile(
+    rb"""(?P<hash>#+)"[\s\S]*?"(?P=hash)|"{3}[\s\S]*?(?:"{3}|\Z)|"(?:\\.|[^"\\\r\n])*"|//[^\n]*"""
+    rb"|/\*[\s\S]*?(?:\*/|\Z)|(?P<open>[({\[])|(?P<close>[)}\]])|(?P<end>;)|(?P<waits>"
+    + _SWIFT_WAITING_RE.pattern
+    + rb")|(?P<attribute>"
+    + _SWIFT_LOCAL_ATTRIBUTE_RE.pattern
+    + rb")|(?<![\w#.`@$])(?P<word>repeat|if|while|switch|for(?:[ \t]+try)?(?:[ \t]+await)?)\b(?![ \t]*:)"
+)
+#: What shows that the braces in front of it were those of a closure in a condition.
+_SWIFT_CONDITION_GOES_ON_RE = re.compile(rb"[ \t]*(?:[!=<>]=|&&|\|\||\?\?|[,.<>])")
+#: ``{ (self: Self, _) in``: the grammar loses the class around a parameter of the name.
+_SWIFT_SELF_PARAMETER_RE = re.compile(
+    rb"\{\s*(?:\[[^\[\]{}]*\]\s*)?(?:@\w+\s+)*\((?:[^(){}]*,)?\s*(self)(?=\s*:[^{}]*?\bin\b)"
+)
+#: What it is read as, a name of as many bytes.
+SWIFT_SELF = "\u017f\u017f"
+#: The mark that joins two lines of a string, with blanks or a carriage return behind it. The
+#: grammar reads it at the very end of a line only, and loses the types around the string.
+_SWIFT_JOINED_LINES_RE = re.compile(rb"(?<!\\)\\(?=[ \t\r]+\n)")
+_SWIFT_DIRECTIVE_RE = re.compile(rb"^[ \t]*#(if|elseif|else|endif)\b[^\r\n]*", re.MULTILINE)
+#: What goes on with the value in front of an ``#if``, and what such a value ends with.
+_SWIFT_GOES_ON_RE = re.compile(rb"(?:\s|//[^\n]*\n|#if\b[^\n]*\n)*\.[A-Za-z_]")
+_SWIFT_VALUE_END_RE = re.compile(rb"(?:[)\]}\"?!>`]|\b(?!(?:in|return|else)\s*\Z)\w+)\s*\Z")
+#: The declared operators the grammar has no rule for, by one of as many bytes it reads.
+SWIFT_RANGES = {"\u2026": "...", "\u2025": "..<"}
+
+
+def _is_first(source: bytes, at: int) -> bool:
+    """Whether only blanks stand between *at* and the colon of a ``case``."""
+    return source[max(0, at - 200) : at].rstrip().endswith(b":")
+
+
+def _swift_block_spans(source: bytes) -> list[tuple[int, int]]:
+    """The words that make the grammar misread a block: those of :data:`_SWIFT_WAITING_RE`
+    between an ``if``, ``while``, ``switch`` or ``for`` and its block, in no brackets, and
+    those of :data:`_SWIFT_LOCAL_ATTRIBUTE_RE` in a ``switch``."""
+    if not _SWIFT_WAITING_RE.search(source) and not (
+        b"switch" in source and _SWIFT_LOCAL_ATTRIBUTE_RE.search(source)
+    ):
+        return []
+    spans: list[tuple[int, int]] = []
+    #: What is open: a bracket, or a condition that waits for its block. With each the word
+    #: it belongs to and what waits in the condition.
+    held: list[tuple[bytes, bytes, list[tuple[int, int]]]] = []
+    repeated = False
+    for m in _SWIFT_BLOCK_TOKEN_RE.finditer(source):
+        kind = m.lastgroup
+        mark, word, waiting = held[-1] if held else (b"", b"", [])
+        if kind == "word" and not (repeated and m[0] == b"while"):
+            held.append((b"", m[0], []))
+        elif kind == "waits" and word and not mark:
+            waiting.append(m.span())
+        elif kind == "attribute" and word == b"switch" and mark and not _is_first(source, m.start()):
+            spans.append(m.span())
+        elif kind == "end" and word and not mark:
+            held.pop()
+        elif kind == "open" and m[0] == b"{" and word and not mark:
+            held[-1] = (m[0], word, waiting)
+        elif kind == "open":
+            held.append((m[0], b"", []))
+        elif kind == "close":
+            while held and not held[-1][0]:
+                held.pop()
+            _, word, waiting = held.pop() if held else (b"", b"", [])
+            if word and word != b"repeat" and _SWIFT_CONDITION_GOES_ON_RE.match(source, m.end()):
+                held.append((b"", word, []))
+            else:
+                spans += waiting
+        repeated = kind == "close" and word == b"repeat"
+    return spans + [span for mark, _, waiting in held if mark for span in waiting]
+
+
+def _swift_chained_arm_spans(source: bytes) -> list[tuple[int, int]]:
+    """The directives of each ``#if`` whose arms go on with the value in front of it:
+    ``Text(a)``, ``#if os(iOS)``, ``.bold()``, ``#endif``. The grammar ends the value there."""
+    if b"#if" not in source:
+        return []
+    spans: list[tuple[int, int]] = []
+    around: list[bool] = []
+    for m in _SWIFT_DIRECTIVE_RE.finditer(source):
+        if m[1] == b"if":
+            before = source[max(0, m.start() - 200) : m.start()]
+            around.append(
+                _SWIFT_GOES_ON_RE.match(source, m.end()) is not None
+                and _SWIFT_VALUE_END_RE.search(before) is not None
+            )
+        if around and around[-1]:
+            spans.append(m.span())
+        if m[1] == b"endif" and around:
+            around.pop()
+    return spans
+
+
+def prepare_swift_source(source: bytes) -> bytes:
+    """Blank what the grammar misreads, and the directives in the middle of a value, at the
+    same offsets."""
+    joined = [m.span() for m in _SWIFT_JOINED_LINES_RE.finditer(source)]
+    spans = [*joined, *_swift_block_spans(source), *_swift_chained_arm_spans(source)]
+    source = _blank_spans(source, spans)
+    if b"(self" in source or b", self" in source:
+        source = _SWIFT_SELF_PARAMETER_RE.sub(
+            lambda m: m[0][: m.start(1) - m.start()] + SWIFT_SELF.encode(), source
+        )
+    if not any(word in source for word in _SWIFT_UNREAD_WORDS):
+        return source
+    held = [m for m in _SWIFT_UNREAD_RE.finditer(source) if m.lastgroup is not None]
+    made = bytearray(_blank_spans(source, [m.span(m.lastgroup or 0) for m in held]))
+    for m in held:
+        if m.lastgroup == "range":
+            read_as = next(r for r, op in SWIFT_RANGES.items() if op.encode() == m["range"])
+            made[m.start("range") : m.end("range")] = read_as.encode()
+    return bytes(made)
 
 
 def prepare_gdscript_source(source: bytes) -> bytes:

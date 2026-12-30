@@ -12,21 +12,20 @@ the modules that define the patterns.
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 
-from repowise.core.file_facts import FileFacts, fact_fingerprint
+from repowise.core.file_facts import FileFacts, fact_fingerprint, text_digest
 
 _CACHE_FILENAME = "dead_code_token_cache.pkl"
 # Every module whose code decides a scan's result: the patterns and blanking
 # rules live in these.
 _SCAN_SOURCES = (
     "analysis/dead_code/token_cache.py",
-    "analysis/dead_code/name_occurrences.py",
+    "analysis/dead_code/mentions.py",
     "analysis/dead_code/c_name_uses.py",
     "analysis/dead_code/module_strings.py",
     "analysis/dead_code/jsx_prop_guards.py",
@@ -46,8 +45,8 @@ def _fingerprint() -> str | None:
     return None if sources is None else f"{parser_dependency_versions()}|{sources}"
 
 
-class TokenCache(FileFacts[Tokens]):
-    """``(kind, sha1 of bytes) -> tokens``, persisted in *cache_dir* when it exists."""
+class TokenCache(FileFacts[tuple[Tokens, ...]]):
+    """``(kind, sha1 of bytes) -> token sets``, persisted in *cache_dir* when it exists."""
 
     def __init__(self, cache_dir: Path | None) -> None:
         keep = cache_dir is not None and cache_dir.is_dir()
@@ -56,19 +55,23 @@ class TokenCache(FileFacts[Tokens]):
         )
         # This run's answers keyed by the bytes themselves: a ``bytes`` caches
         # its hash, so a repeat scan of one blob costs a lookup, not a digest.
-        self._memo: dict[tuple[str, bytes], Tokens] = {}
+        self._memo: dict[tuple[str, bytes], tuple[Tokens, ...]] = {}
         # One object per distinct token, so the pickle stores each spelling once.
         self._interned: dict[bytes, bytes] = {}
 
-    def tokens(self, kind: str, blob: bytes, scan: Callable[[], Iterable]) -> Tokens:
-        """*scan*'s tokens of *blob*, scanned once per distinct bytes and kind."""
+    def sets(
+        self, kind: str, blob: bytes, scan: Callable[[], Iterable[Iterable]]
+    ) -> tuple[Tokens, ...]:
+        """*scan*'s token sets of *blob*, scanned once per distinct bytes and kind."""
         memo_key = (kind, blob)
         value = self._memo.get(memo_key)
         if value is None:
             interned = self._interned
             value = self._memo[memo_key] = self.fact(
-                (kind, hashlib.sha1(blob, usedforsecurity=False).digest()),
-                lambda: frozenset(interned.setdefault(t, t) for t in scan()),
+                (kind, text_digest(blob)),
+                lambda: tuple(
+                    frozenset(interned.setdefault(t, t) for t in tokens) for tokens in scan()
+                ),
             )
         return value
 
@@ -88,9 +91,16 @@ def token_cache(cache_dir: Path | None) -> Iterator[TokenCache]:
     cache.save()
 
 
-def scanned(kind: str, blob: bytes, scan: Callable[[], Iterable]) -> Tokens:
-    """*scan*'s tokens of *blob*, through the active cache when one is set."""
+def scanned_sets(
+    kind: str, blob: bytes, scan: Callable[[], Iterable[Iterable]]
+) -> tuple[Tokens, ...]:
+    """*scan*'s token sets of *blob*, through the active cache when one is set."""
     cache = _ACTIVE.get()
     if cache is None:
-        return frozenset(scan())
-    return cache.tokens(kind, blob, scan)
+        return tuple(frozenset(tokens) for tokens in scan())
+    return cache.sets(kind, blob, scan)
+
+
+def scanned(kind: str, blob: bytes, scan: Callable[[], Iterable]) -> Tokens:
+    """:func:`scanned_sets` for a scan of one set."""
+    return scanned_sets(kind, blob, lambda: (scan(),))[0]
