@@ -28,7 +28,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from repowise.core.fsutils import make_temp_file
+from repowise.core.fsutils import make_temp_file, temp_writer_gone
 
 __all__ = [
     "dump_sealed_pickle",
@@ -46,13 +46,13 @@ _MIN_KEY_LEN = 16
 _STREAM_CHUNK = 1024 * 1024
 #: Suffix of every temp file :func:`dump_sealed_pickle` writes, and only of those.
 _TEMP_SUFFIX = ".pkltmp"
-#: A temp file untouched this long is an orphan of a killed write, never one in flight.
+#: A temp file untouched this long is an orphan, whoever wrote it.
 ORPHAN_TEMP_SECONDS = 3600
-# ``<cache name><token>.pkltmp``, the token 16 hex chars from make_temp_file.
-# Earlier releases wrote ``<cache>.pkl<8 chars>.pkltmp`` (mkstemp) and named the
-# second temp ``<cache name><token>.tmp``, so those orphans go too. Every name
-# needs the writer's token, so a file someone named by hand is left alone.
-_ORPHAN_TEMP_NAME = re.compile(r".+(?:[0-9a-f]{16}|\.pkl[a-z0-9_]{8})\.(?:pkltmp|tmp)")
+# ``<prefix><writer><token>.pkltmp`` or ``.tmp``, the token 16 hex chars from
+# make_temp_file; atomic_write_text gives no prefix. Earlier releases wrote no writer,
+# or ``<cache>.pkl<8 chars>.pkltmp`` (mkstemp), so those orphans go too. Every name
+# needs the token, so a file someone named by hand is left alone.
+_ORPHAN_TEMP_NAME = re.compile(r".*(?:[0-9a-f]{16}|.\.pkl[a-z0-9_]{8})\.(?:pkltmp|tmp)")
 
 
 def _key_path() -> Path:
@@ -266,14 +266,14 @@ def _is_orphan_temp_name(name: str) -> bool:
 
 
 def sweep_orphan_temps(directory: Path, *, max_age: float = ORPHAN_TEMP_SECONDS) -> int:
-    """Remove temp files killed :func:`dump_sealed_pickle` calls left; return how many.
+    """Remove temp files killed writes left; return how many.
 
     Looks in *directory* and its direct subdirectories, where every sealed
     cache lives (``.repowise/`` and its cache folders), so it never walks a
     deep store such as the vector index, and never follows a link out of it.
-    Only names carrying the writer's random token, and only files older than *max_age*: a
-    write in flight touches its temp file within seconds, so it is never that
-    old. A file another process holds open (Windows refuses the delete) or one
+    Only names carrying the writer's random token, and only once that writer has
+    ended. Where that cannot be told, only files older than *max_age*: a write in
+    flight touches its temp file within seconds, so it is never that old. A file another process holds open (Windows refuses the delete) or one
     already gone is skipped. Ceiling: a writer suspended for over an hour
     mid-write loses its temp and its write fails, which every caller already
     treats as a cache miss to rebuild.
@@ -289,7 +289,9 @@ def sweep_orphan_temps(directory: Path, *, max_age: float = ORPHAN_TEMP_SECONDS)
             continue
         for entry in temps:
             with contextlib.suppress(OSError):
-                if entry.is_file(follow_symlinks=False) and entry.stat().st_mtime < cutoff:
+                if entry.is_file(follow_symlinks=False) and (
+                    entry.stat().st_mtime < cutoff or temp_writer_gone(entry.name)
+                ):
                     os.unlink(entry.path)
                     removed += 1
     return removed

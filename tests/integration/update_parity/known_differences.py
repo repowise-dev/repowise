@@ -380,8 +380,6 @@ IN_SCENARIOS = (
 # expected failure, and differs in nothing else: a label stands for as many rows as
 # ``ROWS_OF`` says, or one.
 ROWS_OF = {("events.-row @ ownership_shift|shop|", "drop_the_busier_files"): 2}
-# The same, for a file: a kill between writing the new state and moving it into place.
-LEFT_BEHIND = {"killed_at_writing_state": r"[0-9a-f]{16}\.tmp"}
 _SUMMARY = _of(
     "performance_summaries.",
     "opportunities_total",

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import pickle
+import subprocess
+import sys
 
 import pytest
 
@@ -141,6 +143,8 @@ def test_sweep_removes_old_orphans_and_keeps_fresh_and_unrelated(tmp_path):
         _aged(index / "parse_cache.pkl0123456789abcdef.tmp", old=True),
         _aged(index / "mcp_cache" / "repo1.adjacency0123456789abcdef.pkltmp", old=True),
         _aged(index / "mcp_cache" / "repo1.adjacency0123456789abcdef.tmp", old=True),
+        # What an earlier release's atomic_write_text made.
+        _aged(index / "0123456789abcdef.tmp", old=True),
     ]
     kept = [
         _aged(index / "parse_cache.pklfeedfacefeedface.pkltmp", old=False),
@@ -159,6 +163,57 @@ def test_sweep_removes_old_orphans_and_keeps_fresh_and_unrelated(tmp_path):
 
     assert not any(p.exists() for p in old)
     assert all(p.exists() for p in kept)
+
+
+_WRITE_AND_STOP = """
+import os, sys
+from pathlib import Path
+from repowise.core import fsutils
+
+def stop(*_args):
+    print("written", flush=True)
+    if sys.argv[2] == "live":
+        sys.stdin.read()
+    os._exit(9)
+
+fsutils.replace_with_retry = stop
+fsutils.atomic_write_text(Path(sys.argv[1]), "{}")
+"""
+
+
+def _writer(target, fate: str) -> subprocess.Popen:
+    """A process that has written its temp file and not moved it into place."""
+    writer = subprocess.Popen(
+        [sys.executable, "-c", _WRITE_AND_STOP, str(target), fate],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    assert writer.stdout.readline().strip() == b"written"
+    return writer
+
+
+def test_sweep_takes_a_fresh_temp_only_once_its_writer_has_ended(tmp_path):
+    with _writer(tmp_path / "state.json", "live") as live:
+        (kept,) = tmp_path.iterdir()
+        with _writer(tmp_path / "state.json", "killed") as killed:
+            killed.wait(timeout=30)
+        assert len(list(tmp_path.iterdir())) == 2
+
+        assert sweep_orphan_temps(tmp_path) == 1
+        assert list(tmp_path.iterdir()) == [kept]
+
+        live.stdin.close()
+        live.wait(timeout=30)
+    assert sweep_orphan_temps(tmp_path) == 1
+
+
+def test_sweep_leaves_a_fresh_temp_of_another_machine(tmp_path, monkeypatch):
+    with _writer(tmp_path / "state.json", "killed") as writer:
+        writer.wait(timeout=30)
+    monkeypatch.setattr("repowise.core.fsutils._pid_space", lambda: "0" * 8)
+
+    assert sweep_orphan_temps(tmp_path) == 0
+    assert len(list(tmp_path.iterdir())) == 1
 
 
 def test_sweep_never_follows_a_link_out_of_the_directory(tmp_path):
