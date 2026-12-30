@@ -3,45 +3,13 @@
 from __future__ import annotations
 
 import errno
-import functools
-import hashlib
 import os
-import re
 import secrets
 import stat
-import sys
 import time
 from collections.abc import Iterable
 from pathlib import Path, PurePath
 from typing import Any
-
-
-@functools.cache
-def _pid_space() -> str:
-    """Names the machine or container whose process ids this process shares.
-
-    A process id says nothing outside it, and a repository can be mounted in both.
-    """
-    from repowise.core.update_lock import holder_id
-
-    # The platform too: Windows and its WSL can share a host name.
-    return hashlib.sha256(f"{holder_id()}|{sys.platform}".encode()).hexdigest()[:8]
-
-
-_TEMP_OWNER = re.compile(r"\.([0-9]+)-([0-9a-f]{8})\.[0-9a-f]{16}\.[a-z]+\Z")
-
-
-def temp_writer_alive(name: str) -> bool | None:
-    """Whether the process that made the temp file *name* still runs.
-
-    None when that cannot be told: another machine's file, or one an older release named.
-    """
-    from repowise.core.procutils import pid_alive
-
-    owner = _TEMP_OWNER.search(name)
-    if owner is None or owner[2] != _pid_space():
-        return None
-    return pid_alive(int(owner[1]))
 
 
 def make_temp_file(
@@ -57,8 +25,6 @@ def make_temp_file(
     2**31 names and the command hangs. Random names make a real clash rare, so
     a refusal here is a refusal.
 
-    The name carries the process that writes it, for :func:`temp_writer_alive`.
-
     *mode* is the private ``0o600`` of ``mkstemp`` unless the caller asks for
     another; the process umask still applies on top of it.
     """
@@ -69,10 +35,8 @@ def make_temp_file(
         | getattr(os, "O_NOINHERIT", 0)
         | getattr(os, "O_BINARY", 0)
     )
-    # The id is not cached: a forked child is another writer.
-    owner = f".{os.getpid()}-{_pid_space()}."
     for _attempt in range(100):
-        path = os.path.join(directory, f"{prefix}{owner}{secrets.token_hex(8)}{suffix}")
+        path = os.path.join(directory, f"{prefix}{secrets.token_hex(8)}{suffix}")
         try:
             return os.open(path, flags, mode), path
         except FileExistsError:

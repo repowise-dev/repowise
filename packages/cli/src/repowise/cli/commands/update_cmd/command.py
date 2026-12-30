@@ -3468,7 +3468,7 @@ def _update_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         release_update_lock(run.repo_path)
         return _emit_done(run, UpdateOutcome.PRUNE_REFUSED)
     if not opts.dry_run:
-        # Temp files killed writes left; one in flight is spared.
+        # Temp files killed cache writes left; the age guard spares one in flight.
         sweep_orphan_temps(get_repowise_dir(run.repo_path))
         try:
             _recover_decision_vectors(run.repo_path)

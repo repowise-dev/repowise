@@ -13,7 +13,7 @@ import contextlib
 import functools
 import json
 import os
-import socket
+import platform
 import threading
 import time
 from collections.abc import Iterator
@@ -73,8 +73,7 @@ def holder_id() -> str:
         boot = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip()
         return f"{boot}:{os.readlink('/proc/self/ns/pid')}"
     except OSError:
-        # Not platform.node(): on Windows it asks WMI for the version first.
-        return socket.gethostname() or "unknown"
+        return platform.node() or "unknown"
 
 
 def _is_own(payload: dict[str, Any] | None) -> bool:
