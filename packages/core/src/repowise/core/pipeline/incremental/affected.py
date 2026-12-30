@@ -556,8 +556,6 @@ _NAME_WORD = re.compile(r"[\w$]+")
 #: Languages whose files are resolved from their parse: a word of the markup or a comment
 #: binds nothing. The text only tells whether a function calls itself.
 _READ_BY_SITES = frozenset({"svelte"})
-_SITE_NAMES = ("scope_name", "namespace")
-_SITE_LISTS = ("argument_types", "argument_names", "supplied_props")
 
 # What may stand on either side of a spelled word for it to be the whole word.
 _WORD_BYTES = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
@@ -604,17 +602,13 @@ def _files_spelling(
 
 def _parsed_words(parsed: Any) -> Iterator[str]:
     """The words of every name *parsed* can look up. An import's path is not one: it is resolved again."""
-    for site in (*parsed.calls, *parsed.references, *parsed.task_uses):
-        while site is not None:
-            named = (site.target_name, site.receiver_name, *(getattr(site, field, None) for field in _SITE_NAMES))
-            listed = (name for field in _SITE_LISTS for name in getattr(site, field, None) or ())
-            yield from (word for name in (*named, *listed) if name for word in _NAME_WORD.findall(name))
-            site = getattr(site, "receiver_call", None)
+    yield from _site_words(parsed)
     # What a file declares it does not look up: every ``+page.svelte`` is a component ``page``.
     others = [*parsed.export_aliases, *parsed.export_aliases.values()]
+    for site in (*parsed.calls, *parsed.references, *parsed.task_uses):
+        others += [site.namespace, *(site.argument_types or ()), *(site.argument_names or ()), *(site.supplied_props or ())]
     others += [sym.signature.replace(sym.name, " ", 1) for sym in parsed.symbols if sym.signature]
-    others += [name for rel in parsed.heritage for name in (rel.parent_name, rel.written)]
-    others += [name for ref in parsed.type_refs for name in (ref.type_name, ref.qualifier)]
+    others += [rel.written for rel in parsed.heritage] + [ref.qualifier for ref in parsed.type_refs]
     for imp in parsed.imports:
         others += [*imp.imported_names, *(name for b in imp.bindings for name in (b.local_name, b.exported_name))]
     yield from (word for name in others if name for word in _NAME_WORD.findall(name))
@@ -697,7 +691,7 @@ def _files_under_moved_mocks(
 
 def _site_words(parsed: Any) -> Iterator[str]:
     """The words of everything *parsed* looks up by name: calls, value references, bases, types."""
-    for site in (*parsed.calls, *parsed.references):
+    for site in (*parsed.calls, *parsed.references, *parsed.task_uses):
         while site is not None:
             for value in (site.target_name, site.receiver_name, getattr(site, "scope_name", None)):
                 yield from _NAME_WORD.findall(value or "")
