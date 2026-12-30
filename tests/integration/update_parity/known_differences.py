@@ -471,14 +471,13 @@ FINDINGS = (
     ),
     Known(
         "removed-path-snapshot: the snapshot of the commit that removes a path still counts it",
-        _of(
-            "health_snapshots.",
-            "average_health",
-            "maintainability_average",
-            "production_average",
-            "structure_average",
-        ),
+        _of("health_snapshots.", "production_average", "structure_average"),
         ("drop_the_busier_files", "delete_and_rename"),
+    ),
+    Known(
+        "removed-path-snapshot: the same, where many paths go",
+        _of("health_snapshots.", "average_health", "maintainability_average"),
+        ("drop_the_busier_files",),
     ),
     Known(
         "removed-path-snapshot: the scores of the removed paths",
