@@ -10,6 +10,7 @@ tree. A Java tree shows the languages outside the set still fall back.
 
 from __future__ import annotations
 
+import copy
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -348,6 +349,23 @@ _DISPATCH = {
     "impl.py": "import base\n\nclass Impl(base.Base):\n    def render(self):\n        return 1\n",
     "noise.py": "def noise():\n    return 0\n",
 }
+
+
+def test_a_patch_leaves_the_snapshot_it_was_seeded_with_alone(tmp_path: Path) -> None:
+    """A registration edge outlives a patch, so a call line it gains joins its seeded list."""
+    source = (
+        "KNOWN = []\n\n\ndef register(f):\n    KNOWN.append(f)\n{calls}    return f\n\n\n"
+        "@register\ndef home():\n    return 1\n"
+    )
+    ends = ("app.py::register", "app.py::home")
+    tree, seed = _index(tmp_path, {"app.py": source.format(calls="")})
+    for count in (1, 2):
+        before = copy.deepcopy(seed)
+        _write(tree, {"app.py": source.format(calls="    home()\n" * count)})
+        patched = _patch(tree, seed)
+        assert patched.graph().edges[ends]["call_lines"] == [6, 7][:count]
+        assert seed == before
+        seed = _seed(patched)
 
 
 def test_unlinked_nodes_a_full_build_keeps_survive_a_patch(tmp_path: Path) -> None:

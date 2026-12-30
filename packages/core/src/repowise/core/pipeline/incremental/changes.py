@@ -78,11 +78,9 @@ def compare_graphs(graph: Any, previous: Mapping[str, list]) -> GraphDelta:
         for node_id, attrs in new_nodes(data=True)
         if old_nodes.get(node_id) != attrs
     ]
-    nodes += [
-        MovedNode(node_id, attrs, None)
-        for node_id, attrs in old_nodes.items()
-        if node_id not in new_nodes
-    ]
+    gone = {node_id: attrs for node_id, attrs in old_nodes.items() if node_id not in new_nodes}
+    nodes += [MovedNode(node_id, attrs, None) for node_id, attrs in gone.items()]
+    del old_nodes  # as large as the graph, and the edges need only the ones that went
 
     old_edges = {(u, v, attrs.get("edge_type", "imports")): attrs for u, v, attrs in previous["edges"]}
     edges = []
@@ -96,6 +94,6 @@ def compare_graphs(graph: Any, previous: Mapping[str, list]) -> GraphDelta:
             edges.append(MovedEdge(u, v, before, attrs, *files))
     for (u, v, edge_type), attrs in old_edges.items():
         if edge_type not in TEMPORAL_EDGE_TYPES:
-            files = owner_file(u, old_nodes.get(u)), owner_file(v, old_nodes.get(v))
+            files = (owner_file(n, gone.get(n) or new_nodes.get(n)) for n in (u, v))
             edges.append(MovedEdge(u, v, attrs, None, *files))
     return GraphDelta(tuple(nodes), tuple(edges))

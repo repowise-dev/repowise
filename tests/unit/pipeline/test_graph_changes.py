@@ -9,7 +9,6 @@ from types import SimpleNamespace
 import networkx as nx
 import pytest
 
-from repowise.core.ingestion.graph._resolvers import _with_line
 from repowise.core.pipeline.incremental.changes import (
     FAILED,
     NO_SNAPSHOT,
@@ -86,16 +85,6 @@ def test_an_edge_that_changed_type_is_gone_and_new() -> None:
 
     assert [(e.before or {}).get("edge_type") for e in delta.edges] == [None, "calls"]
     assert [(e.after or {}).get("edge_type") for e in delta.edges] == ["references", None]
-
-
-def test_a_call_line_added_to_a_seeded_edge_leaves_the_snapshot_alone() -> None:
-    """The graph is seeded with the snapshot's own lists."""
-    before = [2, 5]
-
-    assert _with_line(before, 3) == [2, 3, 5]
-    assert _with_line(before, 7) == [2, 5, 7]
-    assert _with_line(before, 5) == [2, 5]
-    assert before == [2, 5]
 
 
 def _builder(**attrs) -> SimpleNamespace:

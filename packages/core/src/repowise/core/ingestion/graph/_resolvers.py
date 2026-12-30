@@ -65,15 +65,11 @@ _BINDING_REFERENCE_KINDS = _BARE_REFERENCE_KINDS | {"variable", "constant"}
 _DOTNET_LANGUAGES = frozenset({"csharp", "vbnet"})
 
 
-def _with_line(lines: list[int], line: int) -> list[int]:
-    """The sorted *lines* with *line* among them, once.
-
-    A new list: a seeded edge shares its own with the snapshot it is compared with.
-    """
+def _keep_line(lines: list[int], line: int) -> None:
+    """Put *line* in its place in the sorted *lines*, once."""
     at = bisect_left(lines, line)
-    if at < len(lines) and lines[at] == line:
-        return lines
-    return [*lines[:at], line, *lines[at:]]
+    if at == len(lines) or lines[at] != line:
+        lines.insert(at, line)
 
 
 class ResolveMixin:
@@ -768,6 +764,9 @@ class ResolveMixin:
 
         total_resolved = 0
         total_referenced = 0
+        # Edges whose line lists are this pass's own: a seeded edge shares its
+        # lists with the snapshot the graph is compared with later.
+        own_lines: set[tuple[str, str]] = set()
 
         files_with_calls = [(p, pf) for p, pf in self._scoped_items(scope) if pf.calls]
         # Package calls are kept beside the graph, never in it, so no metric moves.
@@ -852,11 +851,14 @@ class ResolveMixin:
                 # Several call sites collapse onto one edge; the strongest
                 # wins, and the origin has to follow the confidence it
                 # explains.
-                existing["call_lines"] = _with_line(existing.get("call_lines") or [], rc.line)
+                if (rc.caller_id, rc.callee_id) not in own_lines:
+                    own_lines.add((rc.caller_id, rc.callee_id))
+                    for name in ("call_lines", "spawn_lines"):
+                        if name in existing:
+                            existing[name] = list(existing[name])
+                _keep_line(existing.setdefault("call_lines", []), rc.line)
                 if rc.spawned:
-                    existing["spawn_lines"] = _with_line(
-                        existing.get("spawn_lines") or [], rc.line
-                    )
+                    _keep_line(existing.setdefault("spawn_lines", []), rc.line)
                 if rc.confidence > existing.get("confidence", 0):
                     existing["confidence"] = rc.confidence
                     existing["resolution_origin"] = rc.origin
