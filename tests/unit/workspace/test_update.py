@@ -579,6 +579,23 @@ class TestUpdateWorkspace:
         assert member.update().health_rescored is True
         assert member.update().skipped_reason == "up_to_date"
 
+    def test_a_rescore_that_could_not_read_a_file_is_repeated(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from repowise.core.analysis.health import engine
+
+        member = _QuietMember(tmp_path)
+        _store_as_older(member.repo)
+
+        def _in_use(*_a, **_k):
+            raise OSError("in use")
+
+        with monkeypatch.context() as failing:
+            failing.setattr(engine, "_walk_request", _in_use)
+            member.update()
+        assert member.update().health_rescored is True
+        assert member.update().skipped_reason == "up_to_date"
+
     @pytest.mark.parametrize("failures", [1, 2])
     def test_a_failed_node_write_after_a_rebuild_is_made_up_for(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: int

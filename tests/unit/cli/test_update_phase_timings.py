@@ -80,14 +80,14 @@ def test_rescore_gets_its_own_row(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / ".repowise").mkdir()
     _quiet(monkeypatch)
     monkeypatch.setattr(persistence, "full_rescore_due", lambda *_a, **_k: True)
-    monkeypatch.setattr(persistence, "run_decay_health_rescore", lambda *_a, **_k: True)
+    monkeypatch.setattr(persistence, "run_decay_health_rescore", lambda *_a, **_k: 50)
     timings = PhaseTimings()
     timings.start("run")
 
     state = _persist(tmp_path, timings)
 
     assert "rescore" in state["phase_timings"]
-    assert state["health_analyzer_version"]
+    assert state["health_analyzer_version"] == 50
 
 
 def test_incremental_update_preserves_last_full_git_coverage(

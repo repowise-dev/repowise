@@ -226,6 +226,7 @@ async def _incremental_repo_update(
 
     Raises on failure — the caller falls back to the full pipeline.
     """
+    from ...analysis.health import health_stamp
     from ...pipeline.incremental import persist_incremental_index, rebuild_graph_and_git
     from ...pipeline.incremental.feature import incremental_graph_enabled
     from ...pipeline.incremental.repair import record_repair_marker
@@ -413,7 +414,7 @@ async def _incremental_repo_update(
         # The re-score reads git rows from the store: scored over rows that did
         # not land, it is not stamped, so the next run re-scores with the walk.
         health_rescored=rescored_report is not None and "Git persist" not in failed_steps,
-        health_owed=(rescore_health and rescored_report is None)
+        health_owed=(rescore_health and not health_stamp(rescored_report))
         or marker.get("health_analyzer_version") == 0,
         security_rescanned=security_rescanned,
         graph_update=getattr(graph_builder, "incremental_graph_decision", None),
