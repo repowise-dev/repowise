@@ -18,6 +18,7 @@ from .changes import (
     GraphDelta,
     Unknown,
     compare_graphs,
+    moved_counts,
 )
 from .loaders import rank_fresh_git_rows
 
@@ -1515,6 +1516,7 @@ async def rebuild_graph_and_git(
     graph_builder.incremental_graph_decision |= {
         "edited_files": sum(not _excluded(fd.path) for fd in file_diffs),
         "indexed_files": len(parsed_files),
+        "moved": moved_counts(graph_builder.graph_delta),
     }
     if reused:
         graph_builder.incremental_graph_decision["metrics"] = "reused"
