@@ -433,7 +433,7 @@ def test_every_dependency_name_a_build_looks_for_is_recorded(
 
 
 def test_a_dependency_between_workspace_members_rebuilds(tmp_path: Path) -> None:
-    """Java code of one member sees the other's types only when it depends on it."""
+    """Once ``b`` depends on ``a``, the Java code of ``a`` is not taken to see that of ``b``."""
     tree = tmp_path / "repo"
     member = {"name": "b", "version": "1.0.0"}
     _write(
@@ -447,12 +447,39 @@ def test_a_dependency_between_workspace_members_rebuilds(tmp_path: Path) -> None
         },
     )
     first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+    seen = ("packages/a/src/com/x/Alpha.java", "packages/b/src/com/x/Beta.java")
+    assert first.graph().has_edge(*seen)
 
     edited = {"packages/b/package.json": json.dumps({**member, "dependencies": {"a": "workspace:*"}})}
     patched = _update(tree, _snapshot(first), edited)
 
     assert not patched.patch_plan.eligible
     assert "workspace packages" in (patched.patch_plan.reason or "")
+    assert not patched.graph().has_edge(*seen)
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+def test_a_manifest_that_becomes_too_deep_to_read_rebuilds(tmp_path: Path) -> None:
+    """The build skips it, so the framework it declares maps no import any more."""
+    tree = tmp_path / "repo"
+    manifest = {"name": "demo", "devDependencies": {"@sveltejs/kit": "2"}}
+    _write(
+        tree,
+        {
+            "package.json": json.dumps(manifest),
+            "src/routes/a.ts": "import { x } from '$lib/x';\nx();\n",
+            "src/lib/x.ts": "export function x() {}\n",
+        },
+    )
+    first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+
+    imported = ("src/routes/a.ts", "src/lib/x.ts")
+    assert first.graph().has_edge(*imported)
+
+    deep = json.dumps(manifest)[:-1] + ', "overrides": ' + "[" * 101 + "0" + "]" * 101 + "}"
+    patched = _update(tree, _snapshot(first), {"package.json": deep})
+
+    assert not patched.graph().has_edge(*imported)
     _assert_equals_full(tree, patched, tmp_path / "full")
 
 

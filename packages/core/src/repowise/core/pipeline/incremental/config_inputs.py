@@ -249,7 +249,8 @@ _PYPROJECT_UNREAD_TOOLS = frozenset(
 )
 
 
-def _package_json(text: str, _path: Path, _root: Path) -> object:
+def _package_json(text: str, path: Path, _root: Path) -> object:
+    from repowise.core.config_text import load_json
     from repowise.core.ingestion.framework_edges.test_runner_setup import (
         leaves_its_directory,
         setup_specs,
@@ -261,7 +262,8 @@ def _package_json(text: str, _path: Path, _root: Path) -> object:
         parse_npm_manifest,
     )
 
-    data = json.loads(text)
+    # The build's own reader: it skips a manifest nested too deep.
+    data = load_json(text, path)
     manifest = parse_npm_manifest(data)
     versions = manifest.versions if manifest else {}
     read_versions = {p: versions[p] for p in NUXT.npm_packages if p in versions}
