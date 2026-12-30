@@ -32,7 +32,7 @@ from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT
 
 from .written_imports import switched_bindings
 
-_WORD = re.compile(r"[A-Za-z_$][\w$]*")
+_WORD = re.compile(r"[\w$]+")
 
 # Members no call site spells: constructors run through the class name. A
 # change to one is a change to its class, so the class name stands for it.
@@ -76,7 +76,7 @@ class SurfaceKeys:
 def _words(*values: Any) -> Iterator[str]:
     for value in values:
         if isinstance(value, str) and value:
-            yield from _WORD.findall(value)
+            yield from (word for word in _WORD.findall(value) if not word.isdigit())
 
 
 def _name_facts(parsed: Any) -> set[tuple]:
