@@ -42,10 +42,59 @@ def _has_aspnet_imports(parsed_files: dict[str, Any]) -> bool:
     return False
 
 
+class _ProjectScope:
+    """Resolves C# files to owning .csproj projects and transitive ProjectReferences."""
+
+    def __init__(self, index: Any, parsed_files: dict[str, Any]) -> None:
+        self._index = index
+        self._parsed_files = parsed_files
+        self._reachable_cache: dict[Path, set[Path]] = {}
+
+    def project_of(self, rel_path: str) -> Path | None:
+        if self._index is None:
+            return None
+        parsed = self._parsed_files.get(rel_path)
+        if parsed is None or not parsed.file_info.abs_path:
+            return None
+        try:
+            resolved = Path(parsed.file_info.abs_path).resolve()
+        except OSError:
+            resolved = Path(parsed.file_info.abs_path)
+        return self._index.file_to_project.get(resolved)
+
+    def __call__(self, entry_path: str) -> set[Path] | None:
+        proj = self.project_of(entry_path)
+        if proj is None:
+            return None
+        cached = self._reachable_cache.get(proj)
+        if cached is not None:
+            return cached
+        seen: set[Path] = {proj}
+        stack = [proj]
+        while stack:
+            cur = stack.pop()
+            for dep in self._index.referenced_projects(cur):
+                if dep not in seen:
+                    seen.add(dep)
+                    stack.append(dep)
+        self._reachable_cache[proj] = seen
+        return seen
+
+
+def _project_scope(ctx: ResolverContext | None, parsed_files: dict[str, Any]) -> _ProjectScope:
+    if ctx is None:
+        return _ProjectScope(None, parsed_files)
+    from ..resolvers.dotnet import get_or_build_index
+
+    index = get_or_build_index(ctx)
+    return _ProjectScope(index, parsed_files)
+
+
 def _add_aspnet_edges(
     graph: nx.DiGraph,
     parsed_files: dict[str, Any],
     path_set: set[str],
+    ctx: ResolverContext | None = None,
 ) -> int:
     """Add edges representing ASP.NET wiring.
 
@@ -102,10 +151,16 @@ def _add_aspnet_edges(
             dbcontext_files.append((path, text))
 
     # ---- 2. Entry point → controllers (MapControllers / UseEndpoints) ----
+    project_scope = _project_scope(ctx, parsed_files)
     for entry in entry_points:
+        allowed_projects = project_scope(entry)
         for ctrl in controllers:
             if ctrl == entry:
                 continue
+            if allowed_projects is not None:
+                ctrl_proj = project_scope.project_of(ctrl)
+                if ctrl_proj is not None and ctrl_proj not in allowed_projects:
+                    continue
             if _add_edge_if_new(graph, entry, ctrl):
                 count += 1
 
@@ -184,7 +239,7 @@ class _AspNetHandler:
         ctx: ResolverContext,
         path_set: set[str],
     ) -> int:
-        return _add_aspnet_edges(graph, parsed_files, path_set)
+        return _add_aspnet_edges(graph, parsed_files, path_set, ctx=ctx)
 
 
 class _CSharpExtensionHandler:

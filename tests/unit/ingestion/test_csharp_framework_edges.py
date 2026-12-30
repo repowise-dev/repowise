@@ -235,6 +235,75 @@ public static class CatalogExtensions {
         # for a single C# file with no test conventions.
         assert count == 0
 
+    def test_console_program_not_linked_to_unrelated_web_controllers(self, tmp_path: Path) -> None:
+        (tmp_path / "src" / "Web" / "Controllers").mkdir(parents=True)
+        (tmp_path / "src" / "Web" / "Web.csproj").write_text(
+            '<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>'
+        )
+        (tmp_path / "src" / "Web" / "Program.cs").write_text(
+            "var app = WebApplication.CreateBuilder(args).Build();\napp.MapControllers();\n"
+        )
+        (tmp_path / "src" / "Web" / "Controllers" / "OrdersController.cs").write_text(
+            "using Microsoft.AspNetCore.Mvc;\nnamespace Web.Controllers;\n[ApiController]\npublic class OrdersController : ControllerBase {}\n"
+        )
+        (tmp_path / "tools" / "Seed").mkdir(parents=True)
+        (tmp_path / "tools" / "Seed" / "Seed.csproj").write_text(
+            '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>'
+        )
+        (tmp_path / "tools" / "Seed" / "Program.cs").write_text('Console.WriteLine("seed");\n')
+
+        parsed = _build_parsed_files(tmp_path)
+        graph = nx.DiGraph()
+        for p in parsed:
+            graph.add_node(p)
+        ctx = _ctx(tmp_path, parsed)
+        add_framework_edges(graph, parsed, ctx, tech_stack=[])
+
+        assert graph.has_edge("src/Web/Program.cs", "src/Web/Controllers/OrdersController.cs")
+        assert not graph.has_edge("tools/Seed/Program.cs", "src/Web/Controllers/OrdersController.cs")
+
+    def test_program_linked_to_controller_in_referenced_class_library(self, tmp_path: Path) -> None:
+        (tmp_path / "src" / "Web").mkdir(parents=True)
+        (tmp_path / "src" / "Shared").mkdir(parents=True)
+        (tmp_path / "src" / "Web" / "Web.csproj").write_text(
+            '<Project Sdk="Microsoft.NET.Sdk.Web"><ItemGroup><ProjectReference Include="../Shared/Shared.csproj" /></ItemGroup></Project>'
+        )
+        (tmp_path / "src" / "Shared" / "Shared.csproj").write_text(
+            '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>'
+        )
+        (tmp_path / "src" / "Web" / "Program.cs").write_text(
+            "var app = WebApplication.CreateBuilder(args).Build();\napp.MapControllers();\n"
+        )
+        (tmp_path / "src" / "Shared" / "HealthController.cs").write_text(
+            "using Microsoft.AspNetCore.Mvc;\nnamespace Shared;\n[ApiController]\npublic class HealthController : ControllerBase {}\n"
+        )
+
+        parsed = _build_parsed_files(tmp_path)
+        graph = nx.DiGraph()
+        for p in parsed:
+            graph.add_node(p)
+        ctx = _ctx(tmp_path, parsed)
+        add_framework_edges(graph, parsed, ctx, tech_stack=[])
+
+        assert graph.has_edge("src/Web/Program.cs", "src/Shared/HealthController.cs")
+
+    def test_program_linked_to_controllers_when_no_project_file_exists(self, tmp_path: Path) -> None:
+        (tmp_path / "src" / "Web").mkdir(parents=True)
+        (tmp_path / "tools" / "Seed").mkdir(parents=True)
+        (tmp_path / "src" / "Web" / "OrdersController.cs").write_text(
+            "using Microsoft.AspNetCore.Mvc;\nnamespace Web;\n[ApiController]\npublic class OrdersController : ControllerBase {}\n"
+        )
+        (tmp_path / "tools" / "Seed" / "Program.cs").write_text('Console.WriteLine("hi");\n')
+
+        parsed = _build_parsed_files(tmp_path)
+        graph = nx.DiGraph()
+        for p in parsed:
+            graph.add_node(p)
+        ctx = _ctx(tmp_path, parsed)
+        add_framework_edges(graph, parsed, ctx, tech_stack=[])
+
+        assert graph.has_edge("tools/Seed/Program.cs", "src/Web/OrdersController.cs")
+
 
 # ---------------------------------------------------------------------------
 # Dynamic hints
