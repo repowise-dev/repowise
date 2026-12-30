@@ -537,7 +537,7 @@ def test_no_step_walks_the_dependencies_of_a_package_json_unseen(
     build_repo_graph(tmp_path, [], collect_sources=True)
 
     # The last two: the tech stack, recorded by its result, and the loader's depth limit.
-    assert walked == {"npm_dependency_names", "parse_npm_manifest", "members_in", "_node_items", "_too_deep"}
+    assert walked == {"npm_dependency_names", "parse_npm_manifest", "units", "_node_items", "_too_deep"}
     assert asked <= NPM_READ_PACKAGES
 
 

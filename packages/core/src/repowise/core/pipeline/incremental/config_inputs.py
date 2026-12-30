@@ -391,22 +391,15 @@ def _digest(root: Path, path: str) -> str | None:
 
 
 def _member_dependencies(root: Path) -> dict[str, list[str]]:
-    """The workspace members each workspace member depends on.
+    """The workspace members each workspace member depends on, which the build units read.
 
     Which names are members is known only from all the files, so the digest of one
     ``package.json`` cannot hold them.
     """
-    from repowise.core.build_units.adapters.npm import members_in
-    from repowise.core.config_text import load_json
     from repowise.core.ingestion.resolvers.ts_workspace import build_workspace_info
 
     members = build_workspace_info(root)
-    found: dict[str, list[str]] = {}
-    for name, info in members.items():
-        manifest = root / info["dir"] / "package.json"
-        data = load_json(manifest.read_text(encoding="utf-8", errors="ignore"), manifest)
-        found[name] = sorted(members_in(data, members))
-    return found
+    return {name: sorted(info["dependencies"] & members.keys()) for name, info in members.items()}
 
 
 def stack_names(root: Path) -> list[str]:
