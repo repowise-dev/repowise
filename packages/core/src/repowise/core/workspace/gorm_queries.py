@@ -23,7 +23,6 @@ from typing import Any
 
 from repowise.core.evidence.statement_join import StatementSite
 
-from .extractors.data.names import pluralize, snake_case
 from .go_queries import _File, _module_texts, _modules, _repo
 from .unread_files import UnreadFiles
 
@@ -122,6 +121,8 @@ def _default_table(name: str) -> str | None:
     """GORM's default table for a struct name, or None when it is not certain."""
     if not name or re.search(r"[A-Z]{2,}", name):
         return None  # an initialism (APIKey, URL) snakes ambiguously
+    from .extractors.data.names import pluralize, snake_case
+
     snake = snake_case(name)
     if snake.rsplit("_", 1)[-1] in _IRREGULAR:
         return None  # a plural the naive inflector gets wrong
