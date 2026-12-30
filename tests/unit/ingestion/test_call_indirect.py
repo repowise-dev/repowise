@@ -114,3 +114,24 @@ def test_go_missing_expression_list():
     from repowise.core.ingestion.parser.calls import _go_items
 
     assert _go_items(None) == []
+
+
+def test_go_method_value_from_call_keeps_only_factory_edge(tmp_path):
+    body = """
+func factory() Worker { return Worker{} }
+func Process() { f := factory().ExecuteJob; f() }
+"""
+    assert targets(tmp_path, body) == {"sample.go::factory"}
+
+
+def test_go_method_value_owner_shadowed_by_same_declaration(tmp_path):
+    body = """
+func Process(w Worker, o Other) {
+    {
+        f, w := w.ExecuteJob, o
+        f()
+        _ = w
+    }
+}
+"""
+    assert not targets(tmp_path, body)
