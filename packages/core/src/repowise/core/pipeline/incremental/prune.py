@@ -251,24 +251,19 @@ async def prune_deleted_files(
         return
     # The git step ranks the table without the files this range deleted; a row the
     # prune removed on other evidence moves the ranks again, and the
-    # percentile-gated history markers with them. Each part in its own savepoint: on
-    # Postgres a failed statement would take the prune down with it.
+    # percentile-gated history markers with them. Both or neither, so the findings match
+    # the ranks; in a savepoint, or on Postgres a failed statement would take the prune down.
     try:
         from repowise.core.persistence.crud import recompute_git_percentiles
 
-        async with session.begin_nested():
-            await recompute_git_percentiles(session, repo_id)
-    except Exception as exc:
-        skip("Git ranks after prune", exc)
-    try:
         from .health import refresh_unchanged_history
 
         with timed(timings, "persist.health.history"):
             async with session.begin_nested():
+                await recompute_git_percentiles(session, repo_id)
                 await refresh_unchanged_history(session, repo_id, repo_path, skip_paths=set())
     except Exception as exc:
-        # Best-effort, as in the health step: the next update re-derives it.
-        log(f"[yellow]History refresh after the prune skipped: {exc}[/yellow]")
+        skip("Git ranks after prune", exc)
     # The performance and refactoring queues are materialized from the health
     # findings the prune just deleted; without this they keep serving a cause
     # whose evidence is gone, on a file the store no longer claims exists.

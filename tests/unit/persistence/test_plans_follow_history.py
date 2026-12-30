@@ -130,6 +130,12 @@ async def test_a_failed_statement_after_the_prune_keeps_the_prune(
         await session.execute(text("DELETE FROM health_file_metrics"))
         await session.execute(text("SELECT no_such_column FROM git_metadata"))
 
+    ranks = select(GitMetadata.change_entropy_pct, GitMetadata.churn_percentile).where(
+        GitMetadata.file_path == _IDLE
+    )
+    before = (await async_session.execute(ranks)).one()
+    skipped: list[str] = []
+
     monkeypatch.setattr(module, part, broken)
     await prune_deleted_files(
         async_session,
@@ -138,7 +144,7 @@ async def test_a_failed_statement_after_the_prune_keeps_the_prune(
         _Graph(),
         {_IDLE, "src/a.py"},
         health_report=None,
-        skip=lambda _step, _exc: None,
+        skip=lambda step, _exc: skipped.append(step),
         log=lambda _message: None,
         degraded=None,
         timings=None,
@@ -148,3 +154,8 @@ async def test_a_failed_statement_after_the_prune_keeps_the_prune(
     # What the failed part wrote is undone, what the prune deleted is not.
     metrics = await crud.get_health_metrics(async_session, repo.id)
     assert {m.file_path for m in metrics} == {_IDLE, "src/a.py"}
+    # New ranks with the findings of the old ones would be a mix no index holds.
+    if "Git ranks after prune" in skipped:
+        assert (await async_session.execute(ranks)).one() == before
+    else:
+        assert part == "finalize_performance_opportunities"
