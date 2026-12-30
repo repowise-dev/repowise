@@ -987,7 +987,8 @@ def _graph_is_complete(graph_builder: Any, parsed_files: list[Any]) -> bool:
     last persisted graph (``previous_seed_edges``) shows which rows a file
     had. A file that never parsed had none, a bare file node with no edge
     carries nothing a caller can lose, and rows the update restored
-    (``restore_unparsed_graph_rows``) are not lost; without that snapshot any
+    (``restore_unparsed_graph_rows``) are not lost. Without that snapshot the
+    file's stored rows show it (``stored_unparsed_rows``); without either, any
     unparsed file counts as short.
     """
     if not getattr(graph_builder, "synthetic_edges_complete", True):
@@ -997,6 +998,8 @@ def _graph_is_complete(graph_builder: Any, parsed_files: list[Any]) -> bool:
     if not unparsed:
         return True
     previous = getattr(graph_builder, "previous_seed_edges", None)
+    if previous is None:
+        previous = getattr(graph_builder, "stored_unparsed_rows", None)
     if previous is None:
         return False
     return not _lost_unparsed_rows(graph_builder.graph(), previous, unparsed)

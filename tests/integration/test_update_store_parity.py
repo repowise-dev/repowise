@@ -134,10 +134,10 @@ def _advance(repo: Path) -> None:
     _commit(repo, "chore: drop legacy parser, rename names")
 
 
-def _invoke(runner: CliRunner, repo: Path, *args: str) -> None:
+def _invoke(runner: CliRunner, repo: Path, *args: str, exit_code: int = 0) -> None:
     try:
         result = runner.invoke(cli, [*args, str(repo)], catch_exceptions=False)
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == exit_code, result.output
     finally:
         release_update_lock(repo)
 
@@ -904,14 +904,16 @@ def _node_rows(repo: Path) -> dict[str, list[tuple]]:
         }
 
 
-def _assert_store_matches_init(tmp_path: Path, monkeypatch, incremental: Path, name: str) -> None:
+def _assert_store_matches_init(
+    tmp_path: Path, monkeypatch, incremental: Path, name: str, *, exit_code: int = 0
+) -> None:
     runner = CliRunner()
     control = tmp_path / name / "repo"
     shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
     monkeypatch.setenv(
         "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{control / '.repowise' / 'wiki.db'}"
     )
-    _invoke(runner, control, *_INIT)
+    _invoke(runner, control, *_INIT, exit_code=exit_code)
     expected, actual = _store(control), _store(incremental)
     bad = [table for table, rows in expected.items() if actual[table] != rows]
     assert not bad, bad
@@ -1007,8 +1009,19 @@ def _fail_edges(patch: pytest.MonkeyPatch) -> None:
     patch.setattr("repowise.core.pipeline.persist.persist_incremental_edges", _raises_async)
 
 
+def _fail_edges_in_an_earlier_release(patch: pytest.MonkeyPatch) -> None:
+    """It saved the snapshot all the same, in the format before this one."""
+    _fail_edges(patch)
+    patch.setattr("repowise.core.pipeline.incremental.persist_index.GRAPH_ROW_STEPS", frozenset())
+    patch.setattr("repowise.core.pipeline.incremental.graph_seed._CACHE_VERSION", 2)
+
+
 def _fail_nodes(patch: pytest.MonkeyPatch) -> None:
     patch.setattr("repowise.core.pipeline.persist.persist_graph_nodes", _raises_async)
+
+
+def _turn_the_incremental_graph_off(patch: pytest.MonkeyPatch) -> None:
+    patch.setenv("REPOWISE_INCREMENTAL_GRAPH", "0")
 
 
 def _hold_the_snapshot_open(patch: pytest.MonkeyPatch) -> None:
@@ -1038,6 +1051,8 @@ def _hold_the_snapshot_open(patch: pytest.MonkeyPatch) -> None:
     [
         (_fail_edges, False),
         (_fail_nodes, False),
+        (_fail_edges_in_an_earlier_release, False),
+        (_turn_the_incremental_graph_off, True),
         # The snapshot left in place is of the graph the revert brings back.
         (_hold_the_snapshot_open, True),
     ],
@@ -1081,6 +1096,56 @@ def test_an_update_after_one_that_lost_the_graph_matches_init(
     _commit(repo, "feat: another constant")
     _invoke(runner, repo, *update)
     assert _graph_update(repo)["mode"] == "patch", _graph_update(repo)
+
+
+def _never_parse(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    from repowise.core.ingestion import ASTParser
+    from repowise.core.pipeline.phases import ingestion
+
+    parse = ASTParser.parse_file
+
+    def parse_(self, file_info, *args):
+        if file_info.path.endswith(name):
+            raise ValueError("no parse")
+        return parse(self, file_info, *args)
+
+    def no_pool(*_args, **_kwargs):
+        raise OSError("a worker process would not see the patch")
+
+    monkeypatch.setattr(ASTParser, "parse_file", parse_)
+    monkeypatch.setattr(ingestion, "run_with_deadline", no_pool)
+
+
+def test_a_file_that_never_parses_does_not_keep_a_lost_graph_lost(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """It has no rows a caller could lose, so the other files still get theirs back."""
+    _never_parse(monkeypatch, "broken.py")
+    repo = tmp_path / "incremental" / "repo"
+    repo.mkdir(parents=True)
+    _write(repo, {**_RENAMED_CALLEE, "src/app/broken.py": "def broken():\n    return 1\n"})
+    _git(repo, "init", "-q")
+    _commit(repo, "seed")
+    runner = CliRunner()
+    monkeypatch.setenv("REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
+    _invoke(runner, repo, *_INIT, exit_code=2)  # a skipped file is a warning
+    update = ("update", "--index-only", "--no-workspace", "--no-agents")
+
+    _write(repo, {"src/app/util.py": _RENAMED_CALLEE["src/app/util.py"].replace("old", "later")})
+    _commit(repo, "refactor: rename old")
+    with monkeypatch.context() as patch:
+        _fail_edges(patch)
+        _invoke(runner, repo, *update)
+
+    for value, mode in ((1, "full"), (2, "patch")):
+        _write(
+            repo,
+            {"src/app/other.py": _RENAMED_CALLEE["src/app/other.py"] + f"\n\nOTHER = {value}\n"},
+        )
+        _commit(repo, f"feat: constant {value}")
+        _invoke(runner, repo, *update)
+        assert _graph_update(repo)["mode"] == mode, _graph_update(repo)
+    _assert_store_matches_init(tmp_path, monkeypatch, repo, "control", exit_code=2)
 
 
 def test_governance_findings_follow_the_hotspots_on_an_index_update(

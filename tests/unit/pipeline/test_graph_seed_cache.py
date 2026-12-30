@@ -24,7 +24,7 @@ from repowise.core.persistence import (
 )
 from repowise.core.persistence.crud import stamp_external_call_sites, upsert_repository
 from repowise.core.persistence.database import resolve_db_url
-from repowise.core.persistence.models import Repository
+from repowise.core.persistence.models import GraphNode, Repository
 from repowise.core.pipeline.incremental.graph_seed import (
     confirm_kept_snapshot,
     invalidate_seed_edge_cache,
@@ -32,7 +32,9 @@ from repowise.core.pipeline.incremental.graph_seed import (
     load_seed_edges_for_reconciliation,
     restore_unparsed_graph_rows,
     save_seed_edge_cache,
+    stored_unparsed_rows,
 )
+from repowise.core.pipeline.persist.graph import _graph_is_complete
 
 
 def _gb() -> SimpleNamespace:
@@ -333,12 +335,39 @@ async def test_moved_snapshot_misses_when_the_stored_edges_changed(
     assert await load_seed_edges(moved) is None
 
 
+async def test_an_unparsed_file_is_judged_by_its_stored_rows_without_a_snapshot(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root, engine, sf = await _repo_db(tmp_path, monkeypatch)
+    async with get_session(sf) as session:
+        repo_id = (await session.execute(select(Repository.id))).scalar_one()
+        for node_id, path in (("a.py", None), ("a.py::run", "a.py"), ("bare.py", None)):
+            session.add(GraphNode(repository_id=repo_id, node_id=node_id, file_path=path))
+    await engine.dispose()
+
+    async def complete(unparsed: str) -> bool:
+        graph = nx.DiGraph()
+        graph.add_nodes_from(["a.py", "bare.py", "c.py"])
+        rows = await stored_unparsed_rows(root, {unparsed, "c.py"}, {"c.py"})
+        builder = SimpleNamespace(
+            graph=lambda: graph,
+            traversed_file_paths={unparsed, "c.py"},
+            stored_unparsed_rows=rows,
+        )
+        return _graph_is_complete(builder, [SimpleNamespace(file_info=SimpleNamespace(path="c.py"))])
+
+    assert await complete("bare.py")
+    assert await complete("never_indexed.py")
+    assert not await complete("a.py")
+    assert await stored_unparsed_rows(root, {"c.py"}, {"c.py"}) is None
+
+
 async def _write_snapshot(root: Path, sf, **overrides) -> None:
     async with get_session(sf) as session:
         repo_id = (await session.execute(select(Repository.id))).scalar_one()
     graph = _gb().graph()
     payload = {
-        "version": 2,
+        "version": 3,
         "repo_id": repo_id,
         "edge_count": 4,
         "parser_fingerprint": graph_fingerprint(),

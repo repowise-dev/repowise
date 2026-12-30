@@ -1247,14 +1247,16 @@ async def _load_update_seed(
     The last value says whether the loaded snapshot was set aside for the save
     to put back (:func:`~.graph_seed.invalidate_seed_edge_cache`).
     """
-    if not enabled:
-        return None, None, False
     from .graph_seed import (
         invalidate_seed_edge_cache,
         load_seed_edges,
         load_seed_edges_for_reconciliation,
     )
 
+    if not enabled:
+        # Nor may a later update trust it: this one saves none.
+        invalidate_seed_edge_cache(repo_path)
+        return None, None, False
     with timed(timings, "rebuild.seed_load"):
         seed_edges = await load_seed_edges(repo_path)
         previous_seed_edges = seed_edges or await load_seed_edges_for_reconciliation(repo_path)
@@ -1415,6 +1417,14 @@ async def rebuild_graph_and_git(
                     previous_seed_edges,
                     {pf.file_info.path for pf in parsed_files},
                 )
+    else:
+        from .graph_seed import stored_unparsed_rows
+
+        graph_builder.stored_unparsed_rows = await stored_unparsed_rows(
+            repo_path,
+            graph_builder.traversed_file_paths,
+            {pf.file_info.path for pf in parsed_files},
+        )
 
     git_meta_map = await _index_git_metadata(
         repo_path,

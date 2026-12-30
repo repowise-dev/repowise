@@ -25,7 +25,8 @@ from repowise.core.ingestion.open_calls import unread
 
 log = structlog.get_logger(__name__)
 _CACHE_NAME = "graph_seed_edges.pkl"
-_CACHE_VERSION = 2
+# 3: an earlier release could save a snapshot over a store that had not taken its graph.
+_CACHE_VERSION = 3
 # The loaded snapshot, set aside for the length of one update
 # (:func:`invalidate_seed_edge_cache`). A work file, not a cache: nothing
 # carries it between runs, and every update removes it.
@@ -261,6 +262,80 @@ async def load_seed_edges_for_reconciliation(repo_path: Any) -> dict[str, list] 
     ):
         return None
     return {"nodes": cache["nodes"], "edges": cache["edges"]}
+
+
+async def stored_unparsed_rows(
+    repo_path: Any, traversed: set[str], parsed: set[str]
+) -> dict[str, list] | None:
+    """The stored nodes and edges of the *traversed* files not in *parsed*, shaped as a snapshot.
+
+    For an update without a snapshot, which must know whether such a file had rows
+    to lose. Co-change pairs are left out: they have their own sync. ``None``
+    when every file parsed or the database cannot answer.
+    """
+    from sqlalchemy.exc import SQLAlchemyError
+
+    unparsed = sorted(traversed - parsed)
+    if not unparsed:
+        return None
+    root = Path(repo_path).resolve()
+    stamp = await _database_stamp(root)
+    if stamp is None:
+        return None
+    try:
+        return await _query_rows_of_files(root, stamp[0], unparsed)
+    except (SQLAlchemyError, OSError) as exc:
+        log.warning("graph_seed_unparsed_rows_unread", error=str(exc))
+        return None
+
+
+async def _query_rows_of_files(
+    repo_path: Path, repo_id: str, paths: list[str]
+) -> dict[str, list]:
+    from sqlalchemy import or_, select
+
+    from repowise.core.ingestion.models import TEMPORAL_EDGE_TYPES
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.database import resolve_db_url
+    from repowise.core.persistence.models import GraphEdge, GraphNode
+
+    size = 400  # each id is bound twice, and SQLite caps the variables of one query
+    nodes: dict[str, dict] = {}
+    edges: dict[tuple[str, str, str], dict] = {}
+    engine = create_engine(resolve_db_url(repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            for i in range(0, len(paths), size):
+                chunk = paths[i : i + size]
+                rows = await session.execute(
+                    select(GraphNode.node_id, GraphNode.file_path).where(
+                        GraphNode.repository_id == repo_id,
+                        or_(GraphNode.node_id.in_(chunk), GraphNode.file_path.in_(chunk)),
+                    )
+                )
+                nodes.update((node_id, {"file_path": path}) for node_id, path in rows)
+            owned = sorted(nodes)
+            for i in range(0, len(owned), size):
+                chunk = owned[i : i + size]
+                rows = await session.execute(
+                    select(
+                        GraphEdge.source_node_id, GraphEdge.target_node_id, GraphEdge.edge_type
+                    ).where(
+                        GraphEdge.repository_id == repo_id,
+                        GraphEdge.edge_type.not_in(TEMPORAL_EDGE_TYPES),
+                        or_(
+                            GraphEdge.source_node_id.in_(chunk),
+                            GraphEdge.target_node_id.in_(chunk),
+                        ),
+                    )
+                )
+                edges.update(((u, v, kind), {"edge_type": kind}) for u, v, kind in rows)
+    finally:
+        await engine.dispose()
+    return {
+        "nodes": list(nodes.items()),
+        "edges": [(u, v, attrs) for (u, v, _kind), attrs in edges.items()],
+    }
 
 
 async def _persisted_graph_ids(
