@@ -354,7 +354,7 @@ counts.
 | `window` | The window, with `cursor` and `history_reset` |
 | `stories` | Up to 3 areas, largest first: `title`, `change_count`, `changes` (`{id, title, ref}`, 10 of them, main thread first), `components`, `paths` (folders) and `why` |
 | `themes` | The top components with their `signals` and changes |
-| `might_break`, `might_break_total` | The first 20 rows with `ref`, `qualified` (`Class.method`) and `certainty`, and how many there are |
+| `might_break`, `might_break_total` | At most 20 rows, shared across components and then changes, with `ref`, `qualified` (`Class.method`) and `certainty`, and how many there are |
 | `might_break_groups` | All of those rows by component (`{component, title, count}`), most first |
 | `shape` | The shape of the code, with `links_total` |
 | `ranked` | Every touched component with its `score` and `highlight` |
@@ -410,6 +410,8 @@ renderer are plugin seams (`remediation-sizer`, `remediation-renderer`). A unit 
   layer, a kind and a language family (`jvm`, `dotnet`, `python`, `js_ts`, `go`, `cobol`, `c_cpp`, `other`) to
   `sized` or `observation`. Measured facts are sized wherever they are computed. An inferred claim is sized
   only when its row carries a labelled sample with at least 95% precision on 50 or more findings.
+- Dead code units are unused exports of the high tier. A whole file is a candidate to check, so it is never
+  a unit.
 - A refactoring plan is attached to a unit only when its plan type is cleared for the language.
 - What is not sized is counted under `observations` by theme, kind and reason.
 - `repowise mark` takes a unit id as it takes a repo report item id. The answer goes to the same stored rows,

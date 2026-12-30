@@ -24,7 +24,10 @@ from repowise.core.analysis.next_call import ActionCommand
 #:
 #: 6: Fix first's head is read from its due items alone, so a backlog item
 #: (``later``) that ranked into the first places no longer hides a due one.
-ACTIONS_MODEL_VERSION = 6
+#:
+#: 7 (0.66): the file bug fixes land in hardest leads its tier, ahead of the
+#: Fix first lead. A list stored before holds no strengths to rank it by.
+ACTIONS_MODEL_VERSION = 7
 
 #: The places every surface shows first: the overview's next actions.
 NEXT_ACTIONS_HEAD = 3
@@ -153,10 +156,10 @@ RULE_PAYOFF: dict[str, str] = {
     "provider_none": "Set up a model to get answers that explain how and why.",
     "coverage_found": "Add the report on disk to see what is tested, not guessed.",
     "coverage_missing": "Add a coverage report to see what is tested, not guessed.",
-    "coverage_stale": "Refresh the coverage report so changed files read as measured.",
+    "coverage_stale": "This coverage is from an older commit. Measure again to update it.",
     "evidence_found": "Add the runs on disk to rank code by measured time.",
     "runtime_missing": "Connect a real run to rank code by measured time.",
-    "runtime_stale": "Refresh the runtime evidence so times match this commit.",
+    "runtime_stale": "These times are from an older commit. Measure again to update them.",
     "plugin_suggested": "Connect your production tool to see its data beside the code.",
     "sources_unsynced": "Sync your sources to see production data beside the code.",
     "settings_suggested": "Apply the settings suggested for how this repository is used.",

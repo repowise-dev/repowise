@@ -33,6 +33,8 @@ _HEAVY_PREFIXES = (
     "repowise.cli.main",
     "repowise.cli.helpers",
 )
+# The package's own ``__init__`` and the one core module that imports only the stdlib.
+_STDLIB_ONLY = ("repowise.core", "repowise.core.programs")
 
 
 def test_import_pulls_no_heavy_modules() -> None:
@@ -45,7 +47,8 @@ def test_import_pulls_no_heavy_modules() -> None:
         "import sys; "
         "import repowise.cli.rewrite_hook; "
         "import repowise.cli.agent_adapters.claude_code; "
-        f"heavy = [m for m in sys.modules if m.startswith({_HEAVY_PREFIXES!r})]; "
+        f"heavy = [m for m in sys.modules if m.startswith({_HEAVY_PREFIXES!r})"
+        f" and m not in {_STDLIB_ONLY!r}]; "
         "print('\\n'.join(heavy)); "
         "sys.exit(1 if heavy else 0)"
     )

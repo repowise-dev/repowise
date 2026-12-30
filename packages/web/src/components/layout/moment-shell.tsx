@@ -1,13 +1,14 @@
-import type { CSSProperties, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { cn } from "@repowise-dev/ui/lib/cn";
 import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
+import { MOMENT_ART } from "./moment-art";
 
 /**
  * The shared look of the dialogs that present instead of asking: What's new and
- * the welcome. A deeper ground than the overlay plane, a glow band behind a
- * display heading, and quiet cards keyed by a series-coloured dot.
+ * the welcome. A strip of pixel art over the heading, then sections parted by
+ * hairlines: no cards and no colour keys.
  *
- * One scale for both: display title, 15px body, 12px caption, 10px micro;
+ * One scale for both: 22px title, 16px section heading, 15px body, 12px caption;
  * 16px gutters on a phone and 32px on a desktop; a 12px shell radius and 8px
  * inside it.
  */
@@ -27,8 +28,12 @@ export const MOMENT_SHEET =
 /** Horizontal gutters for every part of a moment: band, body and footer. */
 export const MOMENT_GUTTER = "px-4 min-[561px]:px-8";
 
-export const MOMENT_MICRO =
-  "font-mono text-[10px] font-normal uppercase leading-4 tracking-[0.12em] text-[var(--color-text-tertiary)]";
+/** The line over the title: which dialog this is. */
+export const MOMENT_EYEBROW = "text-xs font-normal leading-4 tracking-normal text-[var(--color-text-tertiary)]";
+
+/** A section heading, as on the Overview. */
+export const MOMENT_HEADING =
+  "text-base font-semibold leading-6 tracking-tight text-[var(--color-text-primary)]";
 
 /** Body copy: ledes, row titles, highlight titles. */
 export const MOMENT_BODY = "text-[15px] leading-6";
@@ -38,77 +43,36 @@ export const MOMENT_CAPTION = "text-xs leading-5 text-[var(--color-text-secondar
 
 /** A counted figure: one size across both moments. */
 export const MOMENT_FIGURE =
-  "text-[22px] font-semibold leading-7 tabular-nums tracking-tight text-[var(--color-text-primary)]";
+  "text-[18px] font-semibold leading-6 tabular-nums tracking-tight text-[var(--color-text-primary)]";
 
 /** A short fade and a 4px rise, eased out; reduced motion skips it. */
 export const MOMENT_ENTER =
   "motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200 motion-safe:ease-out";
 
-/** The display heading: one size per breakpoint, balanced so no word sits
- *  alone on the last line. */
+/** The title, balanced so no word sits alone on the last line. */
 export const MOMENT_DISPLAY =
-  "font-serif text-[32px] font-normal leading-[1.1] tracking-tight text-[var(--color-text-primary)] [text-wrap:balance] min-[561px]:text-[44px]";
+  "text-[22px] font-semibold leading-7 tracking-tight text-[var(--color-text-primary)] [text-wrap:balance]";
 
-/** A card on the moment ground. */
-export const MOMENT_CARD =
-  "rounded-lg border border-[var(--color-border-default)] bg-[var(--color-release-card)]";
+/** Rows parted by hairlines, with one above and one below. */
+export const MOMENT_LIST =
+  "divide-y divide-[var(--color-border-default)] border-y border-[var(--color-border-default)]";
 
 /** A quiet text action: links and copy buttons inside a moment. */
 export const MOMENT_LINK =
   `rounded text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`;
 
-/** A micro-label with the series dot that keys a card. */
-export function MomentLabel({ color, children }: { color: string; children: ReactNode }) {
+export type MomentTone = keyof typeof MOMENT_ART;
+
+/** The top of a moment dialog: the art, then the heading on the plain ground. */
+export function MomentBand({ tone, children }: { tone: MomentTone; children: ReactNode }) {
   return (
-    <span className={cn(MOMENT_MICRO, "flex items-center gap-2")}>
-      <span aria-hidden className="size-1.5 shrink-0 rounded-full" style={{ background: color }} />
-      {children}
-    </span>
-  );
-}
-
-/** The glow bands, fading into the dialog ground. Solid stops, checked by
- *  contrast-check.py. What's new runs orange into plum; the welcome runs plum
- *  into blue. Each reaches the ground before the far edge, so it reads as a
- *  wash behind the heading. */
-const BANDS = {
-  release:
-    "linear-gradient(120deg, var(--color-release-glow-1) 0%, var(--color-release-glow-2) 45%, var(--color-release-ground) 90%)",
-  welcome:
-    "linear-gradient(120deg, var(--color-release-glow-2) 0%, var(--color-release-glow-3) 45%, var(--color-release-ground) 90%)",
-} as const;
-
-export type MomentTone = keyof typeof BANDS;
-
-/** The band at the top of a moment dialog. */
-export function MomentBand({
-  tone,
-  className,
-  children,
-}: {
-  tone: MomentTone;
-  className?: string;
-  children: ReactNode;
-}) {
-  return (
-    <header
-      className={cn(
-        "shrink-0 border-b border-[var(--color-border-default)] pb-6 pt-6 min-[561px]:pt-8",
-        MOMENT_GUTTER,
-        className,
-      )}
-      style={{ backgroundImage: BANDS[tone] }}
-    >
-      {children}
+    <header className="shrink-0">
+      <div
+        aria-hidden
+        className="h-20 bg-cover bg-center [image-rendering:pixelated] min-[561px]:h-28"
+        style={{ backgroundImage: `url(${MOMENT_ART[tone]})` }}
+      />
+      <div className={cn("pt-5", MOMENT_GUTTER)}>{children}</div>
     </header>
   );
 }
-
-/** Ink fading into plum and blue, for the emphasised words of a display heading. */
-export const MOMENT_EMPHASIS: CSSProperties = {
-  backgroundImage:
-    "linear-gradient(100deg, var(--color-text-primary) 10%, var(--color-series-2) 70%, var(--color-series-3) 115%)",
-  WebkitBackgroundClip: "text",
-  backgroundClip: "text",
-  color: "transparent",
-};

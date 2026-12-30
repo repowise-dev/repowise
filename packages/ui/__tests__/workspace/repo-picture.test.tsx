@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
 
-import { connectionsOf, dependencyLinks, type RepoLink } from "../../src/workspace/repo-links.js";
+import { connectionsOf, dependencyLinks, mostDependedOn, type RepoLink } from "../../src/workspace/repo-links.js";
 import { RepoPicture } from "../../src/workspace/repo-picture.js";
-import { PICTURE_CAP, layoutPicture, leftOut, wrapName, type Picture } from "../../src/workspace/repo-picture-layout.js";
+import { PICTURE_CAP, layoutPicture, wrapName, type Picture } from "../../src/workspace/repo-picture-layout.js";
 
 const link = (source: string, target: string, kind = "http", count = 1): RepoLink => ({ source, target, kind, count });
 const label = (l: { count: number }) => `${l.count} calls`;
@@ -34,6 +34,16 @@ describe("connectionsOf", () => {
       { way: "uses", direction: "out", repos: ["core"] },
     ]);
     expect(connectionsOf("core", links)).toEqual([{ way: "uses", direction: "in", repos: ["api", "web"] }]);
+  });
+});
+
+describe("mostDependedOn", () => {
+  it("counts each repository once, most used first, and leaves shared databases out", () => {
+    const links = [link("web", "api"), link("web", "core", "package"), link("api", "core", "package"), link("api", "core"), link("api", "web", "db")];
+    expect(mostDependedOn(links)).toEqual([
+      { repo: "core", by: 2 },
+      { repo: "api", by: 1 },
+    ]);
   });
 });
 
@@ -86,17 +96,15 @@ describe("layoutPicture", () => {
     expect((x0! + x3!) / 8 + ((c!.x + 82) * 6) / 8).toBeGreaterThan(c!.x + (15 * 7.6) / 2);
   });
 
-  it("draws the most connected and counts the rest", () => {
+  it("draws the most connected, up to the cap", () => {
     const hub = Array.from({ length: 39 }, (_, i) => link("hub", `r${i}`));
     expect(layoutPicture(hub, label).nodes).toHaveLength(PICTURE_CAP);
-    expect(leftOut(hub)).toBe(40 - PICTURE_CAP);
     inFrame(layoutPicture(hub, label));
     // Pairs that touch no other pair: each one drawn still has its line.
     const apart = Array.from({ length: 9 }, (_, i) => link(`a${i}`, `z${i}`));
     const p = layoutPicture(apart, label);
     expect(p.lines).toHaveLength(PICTURE_CAP / 2);
     expect(p.nodes).toHaveLength(PICTURE_CAP);
-    expect(leftOut(apart)).toBe(18 - PICTURE_CAP);
     inFrame(p);
   });
 });

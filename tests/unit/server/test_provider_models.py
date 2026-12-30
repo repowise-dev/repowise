@@ -249,3 +249,19 @@ async def test_a_trailing_slash_does_not_make_the_saved_url_a_probe(
     await client.get("/api/providers/openai/models?base_url=https://gateway.example.com/v1")
 
     assert stub.built[-1]["api_key"] == "sk-stored-1234567890"
+
+
+def test_a_failed_job_and_a_failed_pricing_probe_hold_no_key(monkeypatch):
+    from repowise.server import provider_config
+    from repowise.server.job_records import _failure_fields
+    from repowise.server.routers._repo_pricing import resolve_provider
+
+    error = RuntimeError("bad key " + "sk" + "-" + "Ab3dEf6hIj9kLm2nOp5q")
+
+    def fail(**_k):
+        raise error
+
+    monkeypatch.setattr(provider_config, "get_chat_provider_instance", fail)
+
+    assert _failure_fields(error)["error_message"] == "bad key [redacted]"
+    assert resolve_provider(".")[3] == "bad key [redacted]"

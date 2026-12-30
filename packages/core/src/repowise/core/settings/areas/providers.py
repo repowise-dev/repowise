@@ -35,7 +35,8 @@ SETTINGS: tuple[Setting, ...] = (
         # Where requests go, not what a page says, so update rebuilds nothing.
         reload="immediate",
         # Written as one key. The CLI's `config set` confirms the endpoint
-        # (config_cmd._confirm_endpoint); the settings API does not.
+        # (config_cmd._confirm_endpoint); the settings API asks
+        # server.provider_security who may set it.
         parser="repowise.core.providers.llm.resolve:validate_base_url",
     ),
     *(

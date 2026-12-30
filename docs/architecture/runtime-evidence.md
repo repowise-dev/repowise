@@ -2291,7 +2291,10 @@ own, `WHERE target.key IN (...)`, through the join table for a many-to-many,
 and so adds a site on that table in the same function. A write carries the
 columns its `data` names plus the ones Prisma fills, and with
 `relationMode = "prisma"` the reads and writes Prisma sends on the rows that
-reference it. Arguments held in a parameter (`findWebsite(criteria)`) and a
+reference it. In that mode an `update`, `updateMany` or `upsert` also reads the
+keys of the related rows. A `create` or `createMany` reads none, though a
+nested `connect` still reads the row it connects and `include` or `select`
+still reads what it loads. Arguments held in a parameter (`findWebsite(criteria)`) and a
 model held in one (`client[model].findMany`) are read at each caller of the
 function, through its imports, up to three calls up. What the index cannot
 read whole leaves open sites on every table the call may reach (any select
@@ -2356,9 +2359,10 @@ open count site. Any other text is an open site: returned, stored, logged,
 handed to a repo method, sent from a lambda, an anonymous or local class, or a
 line another method shares, a constant another file may read, an annotation's
 text, a `StringBuilder`'s parts, and each statement of a `.sql` file in a
-module's `src/main/resources` (`data.sql`, `import.sql`, migrations). JPQL
-(`@Query` without `nativeQuery`, `createQuery` on an `EntityManager`) is not
-read.
+module's `src/main/resources` (`data.sql`, `import.sql`, migrations). Spring Data JPQL
+`@Query` reads only the root table of a select, update or delete as an open site.
+A unique entity maps to its literal table or its snake-case default. Custom naming
+strategies and `EntityManager.createQuery` are skipped.
 
 Hibernate sends statements no Java line shows, and its writes can say exactly
 what hand-written SQL says (`delete from owners where id=$1`). In a repo that

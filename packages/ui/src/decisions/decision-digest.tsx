@@ -4,6 +4,7 @@ import * as React from "react";
 import type { DecisionRecord } from "@repowise-dev/types/decisions";
 import { cn } from "../lib/cn";
 import { formatDate, formatNumber, formatRelativeTimeOrNull, parseDateOrNull, stripMarkdown } from "../lib/format";
+import { SlashBreaks } from "../shared/file-path";
 import { ACTION_LINK } from "../shared/link-styles";
 
 export interface DecisionDigestProps {
@@ -130,7 +131,7 @@ function MovedRow({ moved, onReview }: { moved: number; onReview?: (() => void) 
   return (
     <div className={ROW}>
       <p className="min-w-0 text-sm text-[var(--color-text-primary)]">
-        <Dot tone="warning" />
+        <WarningDot />
         <span className="font-mono font-semibold tabular-nums">{formatNumber(moved)}</span>{" "}
         {one
           ? "decision in force names code that changed after it was accepted."
@@ -154,7 +155,6 @@ function HotspotRow({ hot, action }: { hot: readonly string[]; action?: React.Re
   return (
     <div className={ROW}>
       <p className="min-w-0 text-sm text-[var(--color-text-primary)]">
-        <Dot tone="neutral" />
         <span className="font-mono font-semibold tabular-nums">{formatNumber(hot.length)}</span>{" "}
         {hot.length === 1
           ? "churn hotspot file has no decision in force."
@@ -162,8 +162,8 @@ function HotspotRow({ hot, action }: { hot: readonly string[]; action?: React.Re
       </p>
       <p className={META}>
         {hot.slice(0, 2).map((path) => (
-          <span key={path} className="font-mono text-[var(--color-text-secondary)] [overflow-wrap:anywhere]">
-            {path}
+          <span key={path} className="font-mono text-[var(--color-text-secondary)] [overflow-wrap:break-word]">
+            <SlashBreaks text={path} />
           </span>
         ))}
         {hot.length > 2 && <span className="font-mono tabular-nums">+{formatNumber(hot.length - 2)}</span>}
@@ -256,14 +256,11 @@ function RecentRow({
   );
 }
 
-function Dot({ tone }: { tone: "warning" | "neutral" }) {
+function WarningDot() {
   return (
     <span
       aria-hidden
-      className={cn(
-        "mr-2 inline-block h-[7px] w-[7px] rounded-full align-[1px]",
-        tone === "warning" ? "bg-[var(--color-warning)]" : "bg-[var(--color-text-tertiary)]",
-      )}
+      className="mr-2 inline-block h-[7px] w-[7px] rounded-full bg-[var(--color-warning)] align-[1px]"
     />
   );
 }

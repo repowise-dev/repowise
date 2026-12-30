@@ -66,9 +66,11 @@ from .graph import (
 from .health import (
     _analyzed_commit,
     _analyzed_repo_path,
+    leave_out_false_positives,
     persist_skipped_generated_placeholders,
     refresh_governance_findings,
     save_full_health_report,
+    save_scores_and_findings,
     snapshot_health_from_store,
 )
 from .ingestion import (
@@ -81,6 +83,7 @@ from .prune import (
     _PRUNE_CHUNK,
     _PRUNE_FLOOR_MIN_ROWS,
     _PRUNE_MAX_FRACTION,
+    HeldPrune,
     _FileLiveness,
     _git_tracked_paths,
     _prune_stale_file_rows,
@@ -117,6 +120,7 @@ from .tombstones import (
     mark_pages_pending,
     mark_stale_pages,
     mark_tombstone_pages,
+    outside_link_candidates,
     reconcile_full_index_scope,
     sweep_expired_tombstones,
     tombstone_absent_file_pages,
@@ -260,8 +264,12 @@ async def persist_document_sections(
     Sets ``result.document_section_pages`` to the rows written, for the caller
     to index once its session closes, and returns the section ids that went
     away, which leave FTS and the vector store with the other swept ids.
+    The run linked its pages to each other before the sections existed, so the
+    related pages are read again over all of them.
     """
+    from repowise.core.generation.related_pages import file_import_edges
     from repowise.core.ingestion.document_sections import sync_document_sections_sql
+    from repowise.core.persistence.crud import backfill_related_pages
 
     root = repo_path or getattr(result, "repo_path", "")
     if not root:
@@ -275,6 +283,12 @@ async def persist_document_sections(
         getattr(result, "source_map", None),
     )
     result.document_section_pages = pages
+    await backfill_related_pages(
+        session,
+        repo_id,
+        import_edges=file_import_edges(result.graph_builder),
+        pagerank=result.graph_builder.pagerank(),
+    )
     return obsolete
 
 

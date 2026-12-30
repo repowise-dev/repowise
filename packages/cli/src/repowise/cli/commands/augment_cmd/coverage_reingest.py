@@ -438,7 +438,8 @@ def spawn_coverage_add(repo: Path, reports: list[Path | str]) -> None:
 
     from repowise.cli.spawn import spawn_detached
 
-    argv = [sys.executable, "-m", "repowise.cli.main", "coverage", "add", "--path", str(repo)]
+    argv = [sys.executable, "-P", "-m", "repowise.cli.main", "coverage", "add"]
+    argv += ["--path", str(repo)]
     with open(repo / ".repowise" / LOG_FILENAME, "wb") as log:
         spawn_detached([*argv, *(str(p) for p in reports)], str(repo), log)
 

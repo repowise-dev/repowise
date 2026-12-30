@@ -125,7 +125,7 @@ function fileRows(r: StatsRecords, file: Href): RecordRow[] {
     const c = r.most_central_file;
     rows.push(
       c.import_count != null
-        ? path("central", "Most imported file", c.path, count(c.import_count, "importers"))
+        ? path("central", "Most used file", c.path, count(c.import_count, "dependents"))
         : path("central", "Most central file", c.path, { sub: "ranked by import graph centrality" }),
     );
   }
@@ -206,7 +206,7 @@ function commitRows(r: StatsRecords, commit: Href): RecordRow[] {
   return rows;
 }
 
-const MICRO = "font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]";
+const MICRO = "font-mono text-[10px] font-normal uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]";
 
 /** One record: name, holder (linked when it has a page) and figure. */
 function RecordTableRow({ row, A }: { row: RecordRow; A: React.ElementType }) {

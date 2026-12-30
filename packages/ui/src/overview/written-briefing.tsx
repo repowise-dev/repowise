@@ -9,8 +9,9 @@
 
 import * as React from "react";
 import { cn } from "../lib/cn";
+import { formatDate } from "../lib/format";
+import { AdaptivePanel } from "../shared/adaptive-panel";
 import { Markdown, type MarkdownLinkRenderer } from "../shared/markdown";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "../ui/sheet";
 import {
   briefingSections,
   citedId,
@@ -46,19 +47,40 @@ export const BRIEFING_TOP = "full";
 
 const FOCUS = "focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]";
 
+/** The last briefing written for this window, over an earlier set of changes. */
+export interface OlderBriefing {
+  prose: string;
+  /** When it was written, ISO. */
+  writtenAt: string;
+  /** The forge refs of the changes it cites, which the current briefing may no longer hold. */
+  refs?: Record<string, string> | null | undefined;
+}
+
 export interface ChangeBriefingProps extends BriefingView {
   sheet: BriefingSheetState;
   /** The host's way to have the briefing written, shown first while there is no prose. */
   offer?: React.ReactNode;
+  /** Shown, with its date, while the current changes have no written briefing. */
+  older?: OlderBriefing | null | undefined;
 }
 
 /** The card's body: the written briefing when there is one, else the measured one. */
-export function ChangeBriefing({ sheet, offer, ...view }: ChangeBriefingProps) {
+export function ChangeBriefing({ sheet, offer, older, ...view }: ChangeBriefingProps) {
   const { briefing } = view;
+  const ready = briefing.prose_status === "ready";
+  const current = ready ? briefing.prose : null;
+  const kept = ready ? null : older;
+  const refs = kept?.refs;
+  const shown = React.useMemo(
+    () => (refs ? { ...briefing, refs: { ...refs, ...briefing.refs } } : briefing),
+    [briefing, refs],
+  );
   return (
-    <BriefingProvider {...view}>
-      {briefing.prose_status === "ready" && briefing.prose ? (
-        <Written prose={briefing.prose} sheet={sheet} />
+    <BriefingProvider {...view} briefing={shown}>
+      {current ? (
+        <Written prose={current} sheet={sheet} />
+      ) : kept ? (
+        <Written prose={kept.prose} sheet={sheet} writtenAt={kept.writtenAt} offer={offer} />
       ) : (
         <MeasuredBriefing offer={offer} />
       )}
@@ -77,8 +99,20 @@ const renderLink: MarkdownLinkRenderer = (href, children) => {
   return id ? <ChangeRef id={id} /> : <>{children}</>;
 };
 
-function Written({ prose, sheet }: { prose: string; sheet: BriefingSheetState }) {
+function Written({
+  prose,
+  sheet,
+  writtenAt,
+  offer,
+}: {
+  prose: string;
+  sheet: BriefingSheetState;
+  /** Set for an older briefing: when it was written. */
+  writtenAt?: string | undefined;
+  offer?: React.ReactNode;
+}) {
   const { text } = useBriefingView();
+  const age = writtenAt ? text("olderBriefing", { date: formatDate(writtenAt) }) : null;
   // The control that opened the sheet, so closing it puts focus back there.
   const opener = React.useRef<HTMLElement | null>(null);
   const readMore = React.useRef<HTMLButtonElement | null>(null);
@@ -94,6 +128,8 @@ function Written({ prose, sheet }: { prose: string; sheet: BriefingSheetState })
   const [lead, ...rest] = sections;
   return (
     <div className="flex max-w-[80ch] flex-col gap-4">
+      {offer}
+      {age && <p className="m-0 text-xs text-[var(--color-text-tertiary)]">{age}</p>}
       {lead && (
         <div className="flex flex-col gap-1.5">
           <h3 className={BRIEFING_LABEL}>{lead.title ?? text("shortVersion")}</h3>
@@ -125,6 +161,7 @@ function Written({ prose, sheet }: { prose: string; sheet: BriefingSheetState })
       <BriefingSheet
         sheet={sheet}
         sections={sections}
+        age={age}
         // Opened from a row: back to that row. Opened by a link: the "read the full briefing" control.
         returnFocus={() => (opener.current?.isConnected ? opener.current : readMore.current)}
       />
@@ -155,10 +192,13 @@ function SectionButton({ section, onClick }: { section: BriefingSection; onClick
 function BriefingSheet({
   sheet: { open, onOpen, title, summary },
   sections,
+  age,
   returnFocus,
 }: {
   sheet: BriefingSheetState;
   sections: BriefingSection[];
+  /** Says an older briefing is one, or null. */
+  age: string | null;
   returnFocus: () => HTMLElement | null;
 }) {
   const { text } = useBriefingView();
@@ -178,68 +218,68 @@ function BriefingSheet({
     return () => cancelAnimationFrame(frame);
   }, [isOpen, open]);
   return (
-    <Sheet open={isOpen} onOpenChange={(next) => !next && onOpen(null)}>
-      <SheetContent
-        side="right"
-        closeLabel={text("closeBriefing")}
-        aria-describedby={undefined}
-        className="w-full max-w-full sm:w-[40rem]"
-        onCloseAutoFocus={(e) => {
-          const target = returnFocus();
-          if (target?.isConnected) {
-            e.preventDefault();
-            target.focus();
-          }
-        }}
-      >
-        <SheetHeader className="gap-2 border-b border-[var(--color-border-default)] px-6 pb-3 pr-14 pt-5">
-          <SheetTitle className="text-lg">{title}</SheetTitle>
-          <p className="m-0 text-xs leading-relaxed text-[var(--color-text-tertiary)]">{summary}</p>
-          <nav aria-label={text("sectionsNav")} className="flex flex-wrap gap-x-4 gap-y-1">
-            {sections.map((s) => (
-              <button
-                key={s.slug}
-                type="button"
-                onClick={() => onOpen(s.slug)}
-                aria-current={open === s.slug ? "location" : undefined}
-                className={cn(
-                  "text-xs hover:text-[var(--color-text-primary)]",
-                  FOCUS,
-                  open === s.slug ? "font-semibold text-[var(--color-text-primary)]" : "text-[var(--color-text-secondary)]",
-                )}
-              >
+    <AdaptivePanel
+      open={isOpen}
+      onOpenChange={(next) => !next && onOpen(null)}
+      title={title}
+      titleClassName="mt-0.5 text-[18px] font-semibold leading-snug text-[var(--color-text-primary)]"
+      closeLabel={text("closeBriefing")}
+      onCloseAutoFocus={(e) => {
+        const target = returnFocus();
+        if (target?.isConnected) {
+          e.preventDefault();
+          target.focus();
+        }
+      }}
+    >
+      <div className="flex flex-col gap-2 border-b border-[var(--color-border-default)] px-4 py-3">
+        <p className="m-0 text-xs leading-relaxed text-[var(--color-text-tertiary)]">{summary}</p>
+        {age && <p className="m-0 text-xs leading-relaxed text-[var(--color-text-tertiary)]">{age}</p>}
+        <nav aria-label={text("sectionsNav")} className="flex flex-wrap gap-x-4 gap-y-1">
+          {sections.map((s) => (
+            <button
+              key={s.slug}
+              type="button"
+              onClick={() => onOpen(s.slug)}
+              aria-current={open === s.slug ? "location" : undefined}
+              className={cn(
+                "text-xs hover:text-[var(--color-text-primary)]",
+                FOCUS,
+                open === s.slug ? "font-semibold text-[var(--color-text-primary)]" : "text-[var(--color-text-secondary)]",
+              )}
+            >
+              {s.title ?? text("shortVersion")}
+            </button>
+          ))}
+        </nav>
+      </div>
+      <div ref={body} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-16 pt-5">
+        <div className="flex max-w-[70ch] flex-col gap-8">
+          {sections.map((s) => (
+            <section key={s.slug} id={`briefing-${s.slug}`} className="flex scroll-mt-4 flex-col gap-2">
+              <h3 tabIndex={-1} className="m-0 text-lg font-semibold text-[var(--color-text-primary)] focus:outline-none">
                 {s.title ?? text("shortVersion")}
-              </button>
-            ))}
-          </nav>
-        </SheetHeader>
-        <div ref={body} className="flex-1 overflow-y-auto overscroll-contain px-6 pb-16 pt-5">
-          <div className="flex max-w-[70ch] flex-col gap-8">
-            {sections.map((s) => (
-              <section key={s.slug} id={`briefing-${s.slug}`} className="flex scroll-mt-4 flex-col gap-2">
-                <h3 tabIndex={-1} className="m-0 text-lg font-semibold text-[var(--color-text-primary)] focus:outline-none">
-                  {s.title ?? text("shortVersion")}
-                </h3>
-                <SheetSection section={s} />
-              </section>
-            ))}
-            <p className="m-0 border-t border-[var(--color-border-default)] pt-4 text-[11px] text-[var(--color-text-tertiary)]">
-              {text("writtenByModel")}
-            </p>
-          </div>
+              </h3>
+              <SheetSection section={s} older={age !== null} />
+            </section>
+          ))}
+          <p className="m-0 border-t border-[var(--color-border-default)] pt-4 text-[11px] text-[var(--color-text-tertiary)]">
+            {text("writtenByModel")}
+          </p>
         </div>
-      </SheetContent>
-    </Sheet>
+      </div>
+    </AdaptivePanel>
   );
 }
 
-function SheetSection({ section }: { section: BriefingSection }) {
+function SheetSection({ section, older }: { section: BriefingSection; older: boolean }) {
   const { briefing, text } = useBriefingView();
   // The server writes these two sections from the same facts: the counts are said once, from the facts.
   if (section.kind === "break") return <BriefingBreaks />;
   if (section.kind === "shape") {
     // What the counts do not say: the added files the technical depth lists.
-    const listed = section.body.split("\n").filter((line) => line.startsWith("- ")).join("\n");
+    // An older briefing lists other files than the current counts measure.
+    const listed = older ? "" : section.body.split("\n").filter((line) => line.startsWith("- ")).join("\n");
     return (
       <>
         <p className="m-0 text-xs tabular-nums leading-relaxed text-[var(--color-text-secondary)]">{shapeText(briefing, text)}</p>

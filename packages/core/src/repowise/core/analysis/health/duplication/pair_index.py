@@ -66,8 +66,7 @@ MergedRow = tuple[int, int, int, int, int]
 
 
 def _analyzer_version() -> int:
-    # Imported at call time: engine imports the duplication package.
-    from ..engine import HEALTH_ANALYZER_VERSION
+    from ..version import HEALTH_ANALYZER_VERSION
 
     return HEALTH_ANALYZER_VERSION
 

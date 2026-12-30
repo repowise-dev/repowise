@@ -10,6 +10,7 @@ and are not listed.
 
 from __future__ import annotations
 
+from repowise.core.analysis.conftest_routes import _NAMES_FILENAME as _CONFTEST_NAMES
 from repowise.core.analysis.dead_code.token_cache import _CACHE_FILENAME as _DEAD_CODE_TOKENS
 from repowise.core.analysis.decisions.rationale_harvest import _FILENAME as _RATIONALE_HARVEST
 from repowise.core.analysis.doc_drift.extract_cache import _CACHE_FILENAME as _DOC_DRIFT_EXTRACT
@@ -24,6 +25,7 @@ from repowise.core.analysis.health.duplication.token_cache import (
 )
 from repowise.core.analysis.health.walk_cache import _CACHE_FILENAME as _HEALTH_WALK
 from repowise.core.analysis.knowledge_graph import KNOWLEDGE_GRAPH_FILENAME
+from repowise.core.analysis.test_reach.mock_facts import _CACHE_FILENAME as _TEST_MOCKS
 from repowise.core.ingestion.dynamic_hints.scan_cache import _CACHE_NAME as _DYNAMIC_HINT_SCANS
 from repowise.core.ingestion.framework_edges.scan_cache import _CACHE_FILENAME as _FRAMEWORK_SCAN
 from repowise.core.ingestion.git_commit_index import _DEEP_CACHE_GLOB, _WINDOW_CACHE_NAME
@@ -48,6 +50,7 @@ from repowise.core.workspace.extractors.http.file_reads import (
     CALL_READS_FILENAME,
     ROUTE_READS_FILENAME,
 )
+from repowise.core.workspace.kept_sites import SITE_READS_FILENAME
 from repowise.core.workspace.network_probe import PROBE_HITS_FILENAME
 
 __all__ = ["CARRIED_DIRS", "CARRIED_FILES", "CARRIED_GLOBS", "SEALED_FILES"]
@@ -68,9 +71,12 @@ SEALED_FILES: tuple[str, ...] = (
     _HEALTH_WALK,
     _DEAD_CODE_TOKENS,
     _DOC_DRIFT_EXTRACT,
+    _TEST_MOCKS,
+    _CONFTEST_NAMES,
     ROUTE_READS_FILENAME,
     CALL_READS_FILENAME,
     PROBE_HITS_FILENAME,
+    SITE_READS_FILENAME,
 )
 
 #: Single files directly under ``.repowise/``. ``wiki.db`` is a live SQLite

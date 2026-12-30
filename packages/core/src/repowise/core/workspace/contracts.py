@@ -24,6 +24,7 @@ from repowise.core.build_units.services import NO_SERVICES, RepoServices
 from repowise.core.code_origin import NON_SERVING_ORIGINS
 from repowise.core.fsutils import atomic_write_text
 from repowise.core.workspace.config import (
+    CONTRACTS_FILENAME,
     WORKSPACE_DATA_DIR,
     WorkspaceConfig,
     ensure_workspace_data_dir,
@@ -57,12 +58,13 @@ _log = logging.getLogger("repowise.workspace.contracts")
 # Constants
 # ---------------------------------------------------------------------------
 
-CONTRACTS_FILENAME = "contracts.json"
-
 #: ``repo_provenance`` key: "1" when the rows were read with wiki.db open.
 INDEXED_KEY = "indexed"
 #: ``repo_provenance`` key: which services the rows' files were placed in.
 SERVICES_FP_KEY = "services_fp"
+#: ``repo_provenance`` key: "1" when the rows replace those of another format and
+#: the working tree held changes HEAD does not show.
+EDITED_KEY = "edited"
 
 #: Artifact schema version. Bumped to 2 when contracts gained ``symbol_id``,
 #: to 3 when providers gained a signature-derived ``schema``, to 4 when a
@@ -154,6 +156,8 @@ SERVICES_FP_KEY = "services_fp"
 # A Compose service's settings are filled from the ``.env`` beside its file.
 # In JS and TS, a NestJS prefix is followed through a path alias, a parameter hides the
 # file's constant of its name, and a comment does not hide a call's verb.
+# A MyBatis XML statement is its own row, tied to the mapper method its ``namespace``
+# and ``id`` name; SQL only in a ``<sql>`` fragment it includes is a row with no method.
 CONTRACTS_VERSION = 21
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.
@@ -180,6 +184,7 @@ ROUTES_UNRESOLVED_STAT = "http_provider_unresolved"
 #: names the pattern syntax.
 TOPIC_PATTERN = "pattern"
 TOPIC_PATTERN_NATS = "nats"
+TOPIC_PATTERN_MQTT = "mqtt"
 TOPIC_PATTERN_GLOB = "glob"
 TOPIC_PATTERN_REGEX = "regex"
 
@@ -473,6 +478,63 @@ def _bind_by_line(contracts: list[Contract], index: RepoIndex) -> None:
             contract.symbol_id = symbol.symbol_id
 
 
+_JVM_SOURCE_LANGUAGES = frozenset({"java", "kotlin", "scala", "groovy"})
+
+
+def _jvm_package(file_path: str) -> str:
+    """The package a JVM source file's directories name, source root excluded."""
+    dirs = file_path.split("/")[:-1]
+    for i in range(len(dirs) - 2):
+        if dirs[i] == "src" and dirs[i + 2].lower() in _JVM_SOURCE_LANGUAGES:
+            dirs = dirs[i + 3 :]
+            break
+    return ".".join(dirs)
+
+
+def _mapper_method(index: RepoIndex, namespace: str, statement_id: str) -> IndexedSymbol | None:
+    """The method a MyBatis XML statement runs, or None.
+
+    The mapper file's ``namespace`` names the interface by its full name,
+    package included, and the statement's ``id`` the method on it. Ingestion
+    qualifies a JVM symbol by its file's path, whose directories are the
+    package, so the method's file sits in that exact package and its qualified
+    name ends with ``<namespace>.<interface>.<id>``. A name that resolves to
+    more than one — an overload, or two interfaces with the same full name — is
+    no answer: a wrong method is worse than none.
+    """
+    package, _, interface = namespace.rpartition(".")
+    tail = f"{namespace}.{interface}.{statement_id}"
+    found = [
+        s
+        for s in index.symbols_named(statement_id)
+        if s.kind in _CALLABLE_KINDS
+        and _jvm_package(s.file_path) == package
+        and (s.qualified_name == tail or (package and s.qualified_name.endswith(f".{tail}")))
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def _bind_mybatis_statements(contracts: list[Contract], index: RepoIndex) -> None:
+    """Bind a MyBatis XML statement's rows to the mapper method that runs them.
+
+    An XML file has no parsed symbols, so line binding finds nothing there;
+    the statement names its method instead — the mapper element's
+    ``namespace`` and the statement's ``id``, carried from the dialect in
+    ``meta``. A row whose SQL came from a ``<sql>`` fragment names no method
+    and stays unbound.
+    """
+    for contract in contracts:
+        if contract.symbol_id is not None or contract.contract_type != "data":
+            continue
+        meta = contract.meta or {}
+        namespace, statement = meta.get("namespace"), meta.get("id")
+        if not namespace or not statement:
+            continue
+        symbol = _mapper_method(index, namespace, statement)
+        if symbol is not None:
+            contract.symbol_id = symbol.symbol_id
+
+
 def bind_symbol_ids(
     contracts: list[Contract],
     index: RepoIndex | None,
@@ -489,7 +551,8 @@ def bind_symbol_ids(
     not settled it stays unbound, and ``meta["registered_in"]`` names the symbol
     around the registration. Any other contract binds by line, and which of the
     two lookups applies is the one thing its own shape decides: see
-    :data:`_DECLARED_ABOVE`.
+    :data:`_DECLARED_ABOVE`. A MyBatis XML statement binds to the mapper method
+    its ``namespace`` and ``id`` name (:func:`_bind_mybatis_statements`).
 
     *root* and *texts* are where a handler named through an import is read: the
     checkout, and the files of it already read. Without them only the index answers.
@@ -507,6 +570,7 @@ def bind_symbol_ids(
         routes = [c for c in unbound if c.role == "provider" and c.contract_type == "http"]
         _bind_routes(routes, index, RouteHandlers(index, root, texts))
         _bind_by_line(unbound, index)
+        _bind_mybatis_statements(unbound, index)
     for contract in contracts:
         bind_places(contract, index)
         if contract.symbol_id is None and (
@@ -1235,7 +1299,8 @@ async def _extract_one_repo(
     for extractor in extractors:
         wanted |= extractor.source_extensions()
     exclude = extraction.exclude
-    held = extraction.held
+    # Table contracts read files no index holds: larger SQL dumps, and includes of any language.
+    held = None if extraction.contract_config.detect_data else extraction.held
     files = await asyncio.to_thread(
         lambda: list(
             iter_source_files(repo_path, wanted, exclude, sql_contracts=True)
@@ -1368,6 +1433,9 @@ def _merge_repo_results(
     Walks the CURRENT repo set, so a repo that left the workspace or lost its
     index is never visited: that is the deletion, with no prune step to forget.
     """
+    from ..ingestion.change_detector import has_working_tree_changes
+
+    reformatted = prior.version != CONTRACTS_VERSION
     all_contracts: list[Contract] = []
     extraction_stats: dict[str, dict[str, int]] = {}
     provenance: dict[str, dict[str, str]] = {}
@@ -1381,6 +1449,9 @@ def _merge_repo_results(
                 "config_fp": config_fp,
                 SERVICES_FP_KEY: services_fps.get(alias, ""),
                 INDEXED_KEY: "1" if workspace_index and workspace_index.get(alias) else "",
+                EDITED_KEY: (
+                    "1" if reformatted and has_working_tree_changes(repo_paths[alias]) else ""
+                ),
             }
         else:
             # Rows, counters and stamp move as one unit, so the coverage ratio

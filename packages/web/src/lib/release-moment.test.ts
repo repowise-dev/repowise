@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, it } from "vitest";
+import { GLOBAL_NAV, WORKSPACE_NAV, repoNavItems } from "@/components/layout/nav-items";
 import {
   NEW_MARK_DAYS,
   activeNewRoutes,
@@ -10,17 +11,12 @@ import {
   linkPullRequests,
   navOwnsRoute,
   previewMoment,
-  readNewSurfaces,
   repoIdFromPath,
   resolveHighlightHref,
-  routeMatches,
-  startNewSurfaces,
-  tabOwnsRoute,
   takeUpgradeMoment,
   upgradeMoment,
   visitNewSurface,
 } from "./release-moment";
-import { GLOBAL_NAV, WORKSPACE_NAV, repoNavItems } from "@/components/layout/nav-items";
 
 const HL = (href: string | null) => ({ id: "x", title: "X", blurb: "", href });
 
@@ -74,74 +70,6 @@ describe("browsers from before the last-seen key", () => {
   });
 });
 
-describe("new surfaces", () => {
-  it("marks highlight routes until visited", () => {
-    startNewSurfaces("0.57.0", [HL("/repos/:id/chat"), HL("/settings"), HL(null)]);
-    const now = Date.now();
-    expect(activeNewRoutes(readNewSurfaces(), now)).toEqual(["/repos/:id/chat", "/settings"]);
-    visitNewSurface("/repos/abc/chat/42");
-    expect(activeNewRoutes(readNewSurfaces(), now)).toEqual(["/settings"]);
-  });
-
-  it("drops every mark after the window", () => {
-    startNewSurfaces("0.57.0", [HL("/settings")]);
-    const later = Date.now() + (NEW_MARK_DAYS + 1) * 24 * 60 * 60 * 1000;
-    expect(activeNewRoutes(readNewSurfaces(), later)).toEqual([]);
-  });
-
-  it("matches routes by segment", () => {
-    expect(routeMatches("/repos/:id/chat", "/repos/a/chat")).toBe(true);
-    expect(routeMatches("/settings", "/repos/a/settings")).toBe(false);
-    expect(routeMatches("/repos/:id/chat", "/repos/a")).toBe(false);
-  });
-});
-
-// The 0.62.0 Highlights as docs/CHANGELOG.md ships them: the marks below are
-// what an upgrade to it shows.
-const HIGHLIGHTS_0_62 = `
-- **Runtime evidence on the Performance tab** · Store a profile. → /repos/:id/code-health?tab=performance
-- **A repo report after the first index** · What Repowise found. → /repos/:id/report
-- **Usage & savings, rebuilt** · How much less your agents read. → /repos/:id/costs
-- **Faster, sharper agent calls** · First answers in about half the time.
-- **Setup that finishes itself** · \`repowise next --prompt setup\` hands the steps to your agent. → /settings/setup
-`;
-
-describe("nav marks", () => {
-  const routes = [...HIGHLIGHTS_0_62.matchAll(/→ (\/\S*)/g)].map((m) => m[1]!);
-  const marked = (items: { label: string; href: string; exact?: boolean }[]) =>
-    items.filter((i) => routes.some((r) => navOwnsRoute(r, i.href, i.exact))).map((i) => i.label);
-
-  it("marks the nav entry each 0.62 highlight lives under", () => {
-    expect(routes).toHaveLength(4);
-    expect(marked(repoNavItems("abc"))).toEqual(["Code Health", "Usage & savings"]);
-    expect(marked(GLOBAL_NAV)).toEqual(["Settings"]);
-    expect(marked(WORKSPACE_NAV)).toEqual([]);
-  });
-
-  it("marks the highlighted tab, and only that one", () => {
-    const route = "/repos/:id/code-health?tab=performance";
-    expect(tabOwnsRoute(route, "/repos/abc/code-health?tab=performance")).toBe(true);
-    expect(tabOwnsRoute(route, "/repos/abc/code-health?tab=findings")).toBe(false);
-    expect(tabOwnsRoute("/repos/:id/costs", "/repos/abc/costs?tab=x")).toBe(false);
-  });
-
-  it("keeps a tab's mark until that tab is opened", () => {
-    startNewSurfaces("0.62.0", [HL("/repos/:id/code-health?tab=performance")]);
-    visitNewSurface("/repos/abc/code-health");
-    visitNewSurface("/repos/abc/code-health?tab=findings");
-    expect(activeNewRoutes(readNewSurfaces(), Date.now())).toHaveLength(1);
-    visitNewSurface("/repos/abc/code-health?tab=performance");
-    expect(activeNewRoutes(readNewSurfaces(), Date.now())).toEqual([]);
-  });
-
-  it("lets neither the root nor an exact entry claim pages beneath it", () => {
-    expect(navOwnsRoute("/settings", "/")).toBe(false);
-    expect(navOwnsRoute("/workspace/estate", "/workspace", true)).toBe(false);
-    expect(navOwnsRoute("/workspace/estate", "/workspace/estate")).toBe(true);
-    expect(navOwnsRoute("/repos/:id", "/repos/abc/chat")).toBe(false);
-  });
-});
-
 describe("links", () => {
   it("resolves repo-scoped routes for the current repository only", () => {
     expect(resolveHighlightHref("/repos/:id/chat", "my repo")).toBe("/repos/my%20repo/chat");
@@ -172,16 +100,124 @@ describe("decideMoment", () => {
     expect(window.localStorage.getItem("repowise:last-seen-server-version")).toBeNull();
   });
 
-  it("starts the New marks only for a real upgrade", () => {
+  it("opens the dialog on a real upgrade with highlights", () => {
     window.localStorage.setItem("repowise:last-seen-server-version", "0.56.0");
     expect(decideMoment("0.57.0", [HL("/settings")], "")).toEqual({ moment: "dialog", preview: false });
-    expect(readNewSurfaces()?.routes).toEqual(["/settings"]);
   });
 
   it("stays quiet on a tour load and keeps the upgrade for the next session", () => {
     window.localStorage.setItem("repowise:last-seen-server-version", "0.56.0");
     expect(decideMoment("0.57.0", [], "?tour=1")).toEqual({ moment: "none", preview: false });
     expect(window.localStorage.getItem("repowise:last-seen-server-version")).toBe("0.56.0");
+  });
+});
+
+describe("New marks", () => {
+  // The 0.66.0 highlight routes.
+  const ROUTES = [
+    "/repos/:id/review",
+    "/repos/:id/overview",
+    "/repos/:id/docs",
+    "/repos/:id/code-health?tab=dead-code",
+    "/workspace/system-map",
+  ];
+  const HIGHLIGHTS = [...ROUTES.map(HL), HL(null)];
+  const marked = (version = "0.66.0") =>
+    [...GLOBAL_NAV, ...WORKSPACE_NAV, ...repoNavItems("abc")]
+      .filter((i) => activeNewRoutes(version).some((r) => navOwnsRoute(r, i.href, i.exact)))
+      .map((i) => i.href);
+  const upgrade = (from: string, to: string, highlights = HIGHLIGHTS) => {
+    window.localStorage.setItem("repowise:last-seen-server-version", from);
+    window.sessionStorage.clear();
+    return decideMoment(to, highlights, "");
+  };
+  const ALL = [
+    "/workspace/system-map",
+    "/repos/abc/overview",
+    "/repos/abc/review",
+    "/repos/abc/docs",
+    "/repos/abc/code-health",
+  ];
+
+  it("marks exactly the nav entries the highlights live under", () => {
+    upgrade("0.65.0", "0.66.0");
+    expect(marked()).toEqual(ALL);
+  });
+
+  it("clears a page's mark on a visit, whatever tab opens", () => {
+    upgrade("0.65.0", "0.66.0");
+    visitNewSurface("/repos/abc/code-health");
+    visitNewSurface("/repos/abc/docs/some/page");
+    visitNewSurface("/repos/abc");
+    visitNewSurface("/workspace");
+    expect(marked()).toEqual(ALL.slice(0, 3));
+  });
+
+  it("drops every mark after the window", () => {
+    upgrade("0.65.0", "0.66.0");
+    const day = 24 * 60 * 60 * 1000;
+    expect(activeNewRoutes("0.66.0", Date.now() + (NEW_MARK_DAYS - 1) * day)).toHaveLength(ROUTES.length);
+    expect(activeNewRoutes("0.66.0", Date.now() + (NEW_MARK_DAYS + 1) * day)).toEqual([]);
+  });
+
+  it("marks nothing on a first visit or a replay", () => {
+    decideMoment("0.66.0", HIGHLIGHTS, "?whats-new=preview");
+    decideMoment("0.66.0", HIGHLIGHTS, "");
+    expect(marked()).toEqual([]);
+  });
+
+  it("keeps a release's marks through its patches", () => {
+    upgrade("0.65.0", "0.66.0");
+    visitNewSurface("/repos/abc/review");
+    expect(upgrade("0.66.0", "0.66.1", []).moment).toBe("notice");
+    expect(marked("0.66.1")).toEqual(ALL.filter((href) => !href.endsWith("/review")));
+  });
+
+  describe("with the marks an earlier release stored", () => {
+    beforeEach(() => {
+      window.localStorage.setItem(
+        "repowise:new-surfaces",
+        JSON.stringify({
+          version: "0.65.0",
+          since: Date.now(),
+          routes: ["/repos/:id/decisions", "/repos/:id/overview"],
+          visited: ["/repos/:id/overview"],
+        }),
+      );
+    });
+
+    it("replaces them, visits included", () => {
+      upgrade("0.65.0", "0.66.0");
+      expect(marked()).toEqual(ALL);
+    });
+
+    it("ignores them before the upgrade is recorded, or when it has no highlights", () => {
+      window.localStorage.setItem("repowise:last-seen-server-version", "0.65.0");
+      expect(marked("0.65.0")).toEqual(["/repos/abc/decisions"]);
+      expect(marked()).toEqual([]);
+      decideMoment("0.66.0", HIGHLIGHTS, "?tour=1");
+      expect(marked()).toEqual([]);
+      decideMoment("0.66.0", HIGHLIGHTS, "");
+      expect(marked()).toEqual(ALL);
+      upgrade("0.66.0", "0.67.1", []);
+      expect(marked("0.67.1")).toEqual([]);
+      expect(marked("0.67.1.dev0")).toEqual([]);
+    });
+  });
+
+  it("reads a damaged value as no marks", () => {
+    for (const raw of ["{", "null", '{"routes":["/settings"],"visited":[]}']) {
+      window.localStorage.setItem("repowise:new-surfaces", raw);
+      expect(activeNewRoutes("0.66.0")).toEqual([]);
+    }
+  });
+
+  it("lets neither the root nor an exact entry claim pages beneath it", () => {
+    expect(navOwnsRoute("/settings", "/")).toBe(false);
+    expect(navOwnsRoute("/workspace/system-map", "/workspace", true)).toBe(false);
+    expect(navOwnsRoute("/workspace", "/workspace", true)).toBe(true);
+    expect(navOwnsRoute("/settings/setup", "/settings")).toBe(true);
+    expect(navOwnsRoute("/repos/:id", "/repos/abc/chat")).toBe(false);
   });
 });
 

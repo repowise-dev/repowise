@@ -32,7 +32,7 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import pairwise
+from itertools import count, pairwise
 from typing import Any
 
 import structlog
@@ -40,7 +40,7 @@ import structlog
 from ..entry_points import rank_entry_point_paths
 from ..nav_titles import recase
 from ..onboarding.grounding import check_grounding
-from .grouping import ConceptGroup
+from .grouping import ConceptGroup, _dirs_of
 
 logger = structlog.get_logger(__name__)
 
@@ -162,6 +162,11 @@ def subject_title(directory: str) -> str:
 
 
 def sibling_runs(group: ConceptGroup) -> list[tuple[str, int]]:
+    """:func:`sibling_dirs` of a group."""
+    return sibling_dirs(group.target_path, group.members)
+
+
+def sibling_dirs(target: str, members: Sequence[str]) -> list[tuple[str, int]]:
     """``(directory, files)`` for a group gathered from sibling directories.
 
     The grouper merges thin sibling directories into one page and targets it
@@ -172,13 +177,12 @@ def sibling_runs(group: ConceptGroup) -> list[tuple[str, int]]:
     savings. Counted per directory directly under the members' shared parent,
     largest first. Empty for a group its target contains.
     """
-    target = group.target_path
-    if all(m.startswith(target + "/") for m in group.members):
+    if all(m.startswith(target + "/") for m in members):
         return []
-    parent = _common_prefix(group.dirs)
+    parent = _common_prefix(_dirs_of(members))
     cut = len(parent) + 1 if parent else 0
     counts: Counter[str] = Counter()
-    for member in group.members:
+    for member in members:
         head, sep, _rest = member[cut:].partition("/")
         counts[f"{parent}/{head}".lstrip("/") if sep else parent] += 1
     if len(counts) < 2:
@@ -377,9 +381,7 @@ def disambiguate_titles(
         candidate = next(
             (q for q in _qualified_titles(title, target) if q.lower() not in used),
             None,
-        ) or next(
-            f"{title} {n}" for n in range(2, len(titled) + 3) if f"{title} {n}".lower() not in used
-        )
+        ) or next(f"{title} {n}" for n in count(2) if f"{title} {n}".lower() not in used)
         used.add(candidate.lower())
         out[i] = (candidate, target)
     return [t for t, _ in out]

@@ -13,6 +13,7 @@ import { DecisionAgentPanel } from "@/components/decisions/add-decision-button";
 import { DecisionsBoard } from "@/components/decisions/decision-review-wrapper";
 import { DecisionsLede } from "@/components/decisions/decisions-lede";
 import { getTranslations } from "next-intl/server";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 export const revalidate = 30;
 export const metadata: Metadata = { title: "Decisions" };
@@ -118,6 +119,7 @@ export default async function DecisionsPage({ params }: Props) {
 
   return (
     <PageShell
+      icon={<VIEW_ICONS.decisions />}
       title={t("title")}
       description={t("description")}
     >

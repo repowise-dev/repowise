@@ -23,8 +23,8 @@ from repowise.core.providers.llm.registry import (
     provider_is_usable,
     provider_kwargs,
     provider_required_envs,
-    repo_env_lookup,
 )
+from repowise.core.providers.llm.resolve import repo_getenv
 
 # --- drift guards ----------------------------------------------------------
 
@@ -278,10 +278,10 @@ def test_the_process_environment_wins_over_the_repo_env(tmp_path, monkeypatch):
     """One repo's ``.env`` must never answer for a sibling in a workspace."""
     monkeypatch.setenv("OPENAI_API_KEY", "sk-from-the-process")
     repo = _repo_with_env(tmp_path, "OPENAI_API_KEY=sk-from-the-repo-env\n")
-    assert repo_env_lookup(repo)("OPENAI_API_KEY") == "sk-from-the-process"
+    assert repo_getenv(repo)("OPENAI_API_KEY") == "sk-from-the-process"
 
 
 def test_the_repo_env_fills_a_gap_the_process_leaves(tmp_path, monkeypatch):
     _clear_keys(monkeypatch)
     repo = _repo_with_env(tmp_path, "OPENAI_API_KEY=sk-from-the-repo-env\n")
-    assert repo_env_lookup(repo)("OPENAI_API_KEY") == "sk-from-the-repo-env"
+    assert repo_getenv(repo)("OPENAI_API_KEY") == "sk-from-the-repo-env"

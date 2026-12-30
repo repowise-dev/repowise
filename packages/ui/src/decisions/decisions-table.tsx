@@ -249,7 +249,7 @@ function renderTitleCell(d: DecisionRecord, href: string, Link: React.ElementTyp
           className="mt-0.5 truncate text-xs italic text-[var(--color-text-tertiary)]"
           title={`${d.evidence_preview.source_quote}${
             d.evidence_preview.evidence_file
-              ? ` — ${d.evidence_preview.evidence_file}${
+              ? `, ${d.evidence_preview.evidence_file}${
                   d.evidence_preview.evidence_line != null
                     ? `:${d.evidence_preview.evidence_line}`
                     : ""

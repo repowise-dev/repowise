@@ -234,6 +234,8 @@ async def attach_workspace(
         if ws_root is None:
             return
         ws_config = WorkspaceConfig.load(ws_root)
+        for member in ws_config.left_out:
+            logger.warning(member.line)
         app_state.workspace_config = ws_config
         app_state.workspace_root = str(ws_root)
         ws_root_path = Path(ws_root)

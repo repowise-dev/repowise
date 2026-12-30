@@ -8,9 +8,12 @@ a variable the shared fixture does not move.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
+
+from tests.unit._cli_runner import split_runner
 
 
 @pytest.fixture(autouse=True)
@@ -32,13 +35,24 @@ def _unicode_terminal(monkeypatch):
 
 
 @pytest.fixture
+def repowise_on_path(tmp_path, monkeypatch) -> Path:
+    """A PATH whose one folder holds ``repowise``, with no environment activated."""
+    script = tmp_path / "on-path" / ("repowise.exe" if os.name == "nt" else "repowise")
+    script.parent.mkdir()
+    script.touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(script.parent))
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.delenv("CONDA_PREFIX", raising=False)
+    return script
+
+
+@pytest.fixture
 def instrumented(monkeypatch):
     """Run a command group under the root's telemetry wrapper.
 
     Returns ``run(group, args) -> (result, fields)``: the ``CliRunner`` result
     and the keyword arguments of the one ``command_run`` event recorded.
     """
-    from click.testing import CliRunner
 
     from repowise.cli._instrumented_group import InstrumentedGroup
     from repowise.cli.platform import telemetry
@@ -53,7 +67,7 @@ def instrumented(monkeypatch):
         telemetry.drain_command_outcome()
         root = InstrumentedGroup("repowise")
         root.add_command(group)
-        result = CliRunner(mix_stderr=False).invoke(root, [group.name, *args])
+        result = split_runner().invoke(root, [group.name, *args])
         assert len(recorded) == 1, result.output
         return result, recorded.pop()
 

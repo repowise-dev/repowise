@@ -122,7 +122,7 @@ export const ERRORS_COPY: ErrorsCopy = {
   connect: (tracker) =>
     `The code reports errors to ${tracker}, and no production error is stored. Connected, ` +
     "each error group names the function it was raised in.",
-  connectButton: "Copy prompt for your agent",
+  connectButton: "Copy prompt",
 };
 
 const sha7 = (sha: string) => sha.slice(0, 7);

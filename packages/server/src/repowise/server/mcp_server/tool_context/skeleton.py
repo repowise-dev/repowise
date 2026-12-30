@@ -132,6 +132,7 @@ async def _resolve_skeleton(
 
     from repowise.core.distill.skeleton import SkeletonSymbol
     from repowise.core.persistence.models import WikiSymbol
+    from repowise.core.private_paths import servable_path
     from repowise.server.mcp_server._symbol_lookup import symbol_id_variants
 
     repo_id = repository.id
@@ -154,9 +155,11 @@ async def _resolve_skeleton(
     pagerank = {name: pr or 0.0 for name, pr in pr_res.all() if name}
 
     repo_path = Path(str(repo_root))
-    abs_path = (repo_path / file_target).resolve()
+    abs_path = servable_path(repo_path, file_target)
+    if abs_path is None:
+        result_data["skeleton"] = {"error": "Source file is not one this server reads."}
+        return
     try:
-        abs_path.relative_to(repo_path.resolve())
         from repowise.core.ingestion.document_extractors import is_extracted_document
 
         if is_extracted_document(repo_path / file_target):

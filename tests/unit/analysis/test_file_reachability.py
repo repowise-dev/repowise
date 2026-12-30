@@ -225,21 +225,23 @@ def test_analyzer_flags_a_file_whose_only_in_edge_is_co_change():
     read a raw ``in_degree``, so a doc committed alongside a file counted as
     that file's importer and silenced the finding."""
     from repowise.core.analysis.dead_code import DeadCodeAnalyzer
+    from repowise.core.analysis.dead_code.passes.unreachable_files import UnreachableFilePass
 
     g = _graph(
         {"src/orphan.py": {}, "docs/notes.md": {"language": "markdown"}},
         [("docs/notes.md", "src/orphan.py", "co_changes")],
     )
-    findings = DeadCodeAnalyzer(g)._detect_unreachable_files(set())
-    assert "src/orphan.py" in {f.file_path for f in findings}
+    candidates = UnreachableFilePass(DeadCodeAnalyzer(g)).candidates(set())
+    assert "src/orphan.py" in {path for path, _ in candidates}
 
 
 def test_analyzer_flags_a_file_that_only_imports_itself():
     from repowise.core.analysis.dead_code import DeadCodeAnalyzer
+    from repowise.core.analysis.dead_code.passes.unreachable_files import UnreachableFilePass
 
     g = _graph({"src/orphan.py": {}}, [("src/orphan.py", "src/orphan.py", "imports")])
-    findings = DeadCodeAnalyzer(g)._detect_unreachable_files(set())
-    assert "src/orphan.py" in {f.file_path for f in findings}
+    candidates = UnreachableFilePass(DeadCodeAnalyzer(g)).candidates(set())
+    assert "src/orphan.py" in {path for path, _ in candidates}
 
 
 def test_the_predicate_is_the_only_thing_deciding_reachability():
@@ -271,6 +273,7 @@ def test_the_predicate_is_the_only_thing_deciding_reachability():
     ``_is_synthetic_node`` and ``_is_fixture_path`` are not represented.
     """
     from repowise.core.analysis.dead_code import DeadCodeAnalyzer
+    from repowise.core.analysis.dead_code.passes.unreachable_files import UnreachableFilePass
 
     g = _graph(
         {
@@ -293,8 +296,8 @@ def test_the_predicate_is_the_only_thing_deciding_reachability():
     whitelist = {"src/orphan.py"}
     rescues = analyzer._reachability_rescues(whitelist)
     flagged = {
-        f.file_path
-        for f in analyzer._detect_unreachable_files(whitelist)
+        path
+        for path, _ in UnreachableFilePass(analyzer).candidates(whitelist)
     }
     unreachable = {n for n in g.nodes() if not is_file_reachable(str(n), g, rescues)}
 

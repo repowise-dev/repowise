@@ -71,6 +71,35 @@ def test_agent_clis_get_no_rate_limiter(spec, monkeypatch):
     assert "rate_limiter" not in seen
 
 
+@pytest.mark.parametrize("kind", ["provider", "embedder"])
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (ModuleNotFoundError("No module named 'openai'", name="openai"), "pip install openai"),
+        (ModuleNotFoundError("No module named 'httpx'", name="httpx"), None),
+        (ModuleNotFoundError("No module named 'openai.types'", name="openai.types"), None),
+        (ImportError("cannot import name 'AsyncOpenAI' from 'openai'", name="openai"), None),
+    ],
+)
+def test_only_a_missing_sdk_gets_install_advice(
+    monkeypatch: pytest.MonkeyPatch, kind: str, failure: ImportError, expected: str | None
+) -> None:
+    from repowise.core.providers.embedding.registry import get_embedder
+
+    def fail_import(path: str) -> None:
+        assert path.endswith(".openai")
+        raise failure
+
+    monkeypatch.setattr("importlib.import_module", fail_import)
+    load = get_provider if kind == "provider" else get_embedder
+    with pytest.raises(ImportError) as caught:
+        load("openai")
+    if expected:
+        assert expected in str(caught.value)
+    else:
+        assert caught.value is failure
+
+
 # --- no provider or embedder lists in the web UI ----------------------------
 
 #: A quoted provider/embedder name, or one used as an object key. The UI reads

@@ -145,7 +145,8 @@ def parse_unified_diff(diff: str) -> dict[str, FileDiff]:
     """
     result: dict[str, FileDiff] = {}
     current: FileDiff | None = None
-    lines = diff.splitlines()
+    # Not splitlines(): a file name or a source line can hold a form feed or U+2028.
+    lines = diff.split("\n")
 
     def _record(path: str) -> FileDiff:
         entry = result.get(path)

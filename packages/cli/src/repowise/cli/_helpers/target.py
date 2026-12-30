@@ -193,6 +193,9 @@ class CommandTarget:
                 )
             if self.reason and self.auto_detected:
                 console_obj.print(f"[dim]  ({self.reason})[/dim]")
+            if self.ws_config is not None and not self.repo_filter:
+                for member in self.ws_config.left_out:
+                    console_obj.print(member.line, style="yellow", markup=False, soft_wrap=True)
             return
 
         # Single-repo mode — only narrate when the resolution was non-obvious.
@@ -313,6 +316,9 @@ def resolve_command_target(
             raise WorkspaceNotFound(
                 f"Found workspace config at {ws_root} but couldn't load it. Is it valid YAML?"
             )
+        left_out = ws_config.get_left_out(repo_alias) if repo_alias is not None else None
+        if left_out is not None:
+            raise click.UsageError(left_out.line)
         if repo_alias is not None and ws_config.get_repo(repo_alias) is None:
             available = ", ".join(ws_config.repo_aliases()) or "(none)"
             raise click.UsageError(

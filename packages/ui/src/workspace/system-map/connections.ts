@@ -67,14 +67,14 @@ export interface MapFilter {
   roles: ReadonlySet<LinkRole>;
 }
 
-/** Past this many linked parts, or lines, a drawing is a tangle. */
+/** Past this many linked parts, or lines, a drawing of boxes is a tangle. */
 const DRAWN_PARTS = 80;
 export const DRAWN_LINES = 200;
 
 /** Whether the lines of one kind can be drawn at all. */
 export const fitsMap = (links: readonly SystemLink[], role: LinkRole) => connectionsOf(links.filter((l) => l.role === role)).length <= DRAWN_LINES;
 
-/** Whether what the map starts with is small enough to draw; else the page lists systems. */
+/** Whether what the map starts with is small enough for boxes; else each part is a dot with its name. */
 export function isDrawable(view: SystemView): boolean {
   const { roles } = startingFilter(view);
   const lines = connectionsOf([...linksInside(view), ...view.others.filter((l) => roles.has(l.role))]);
@@ -97,7 +97,8 @@ export interface FilterOptions {
   roles: { role: LinkRole; count: number }[];
 }
 
-export function filterOptions(view: SystemView, copy: SystemPageCopy): FilterOptions {
+/** `every`: also the kinds with too many lines for a map of boxes. */
+export function filterOptions(view: SystemView, copy: SystemPageCopy, every = false): FilterOptions {
   const kinds = new Map<string, FilterOptions["kinds"][number]>();
   for (const p of placed(view)) {
     const word = copy.kind(p.kind);
@@ -108,7 +109,7 @@ export function filterOptions(view: SystemView, copy: SystemPageCopy): FilterOpt
   const lines = connectionsOf([...linksInside(view), ...view.others]);
   const roles = LINK_ROLES.map((role) => ({ role, count: lines.filter((l) => l.role === role).length }));
   // What joins too many parts to draw is only listed, part by part.
-  return { kinds: [...kinds.values()].sort((a, b) => b.count - a.count), roles: roles.filter((r) => r.count > 0 && (RUN_ROLES.includes(r.role) || fitsMap(view.others, r.role))) };
+  return { kinds: [...kinds.values()].sort((a, b) => b.count - a.count), roles: roles.filter((r) => r.count > 0 && (every || RUN_ROLES.includes(r.role) || fitsMap(view.others, r.role))) };
 }
 
 /** The parts the map draws. An image that matched no code is named in the note instead. */

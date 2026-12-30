@@ -11,7 +11,9 @@ import { listBlastRadiusChanges } from "@/lib/api/blast-radius";
 import type { ChangeCandidatesResponse } from "@repowise-dev/types/blast-radius";
 import { getProviders } from "@/lib/api/providers";
 import { getCommitHealthSummary } from "@/lib/api/git";
+import { PageReleaseNotice } from "@/components/layout/release-notice";
 import { NextStepHost } from "@/components/overview/next-step-host";
+import { syncStepOpen } from "@/components/setup/setup-rows";
 import { overviewAskSuggestions } from "@/lib/overview-ask";
 import { FirstIndexExperience } from "@/components/repos/first-index-experience";
 import { QuickActionsWrapper } from "@/components/dashboard/quick-actions-wrapper";
@@ -229,7 +231,8 @@ export default async function OverviewPage({ params, searchParams }: Props) {
   // here. Waiting on /setup instead held the whole page on its CLI probe, which
   // takes tens of seconds whenever its cache has expired.
   const view = actions === FAILED ? null : actions;
-  const docsStepOpen = (view?.horizons.week?.actions ?? []).some(
+  const setupActions = view?.horizons.week?.actions ?? [];
+  const docsStepOpen = setupActions.some(
     (a) => a.tier === "improve_signal" && a.rule === "docs_model_ready",
   );
 
@@ -258,6 +261,7 @@ export default async function OverviewPage({ params, searchParams }: Props) {
         header: (
           <>
             {header}
+            <PageReleaseNotice page="overview" />
             {/* A dialog: renders in a portal, so its slot here is only a mount point. */}
             <WelcomeMoment
               repoId={id}
@@ -278,7 +282,20 @@ export default async function OverviewPage({ params, searchParams }: Props) {
         // place of the seven-day line; a first visit keeps the line too.
         change: (weekLine, weekData) => <SinceYouLooked repoId={id} weekLine={weekLine} week={weekData} />,
         nextStep: (
-          <NextStepHost repoId={id} />
+          <NextStepHost
+            repoId={id}
+            repoName={repo.name}
+            hotspotPath={summary.top_hotspots[0]?.file_path ?? null}
+            first={
+              view?.setup
+                ? {
+                    setup: view.setup,
+                    syncOpen: syncStepOpen(setupActions),
+                    indexUpToDate: indexFreshness(repo) === "current",
+                  }
+                : null
+            }
+          />
         ),
         // Optional, so last: outside the working sequence.
         trailing: <PublishOverviewSection repoId={id} />,

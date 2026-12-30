@@ -6,6 +6,7 @@ emitting EXTENDS/IMPLEMENTS, ``reads``, and ``calls`` edges respectively.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
@@ -62,6 +63,13 @@ _BINDING_REFERENCE_KINDS = _BARE_REFERENCE_KINDS | {"variable", "constant"}
 #: partial-class passes below serve both. Call resolution and receiver typing
 #: stay per-language and are deliberately not gated on this.
 _DOTNET_LANGUAGES = frozenset({"csharp", "vbnet"})
+
+
+def _keep_line(lines: list[int], line: int) -> None:
+    """Put *line* in its place in the sorted *lines*, once."""
+    at = bisect_left(lines, line)
+    if at == len(lines) or lines[at] != line:
+        lines.insert(at, line)
 
 
 class ResolveMixin:
@@ -841,13 +849,10 @@ class ResolveMixin:
                 # wins, and the origin has to follow the confidence it
                 # explains.
                 lines = existing.setdefault("call_lines", [])
-                if rc.line not in lines:
-                    lines.append(rc.line)
-                    lines.sort()
+                _keep_line(lines, rc.line)
                 spawned = existing.setdefault("spawn_lines", []) if rc.spawned else None
-                if spawned is not None and rc.line not in spawned:
-                    spawned.append(rc.line)
-                    spawned.sort()
+                if spawned is not None:
+                    _keep_line(spawned, rc.line)
                 if rc.confidence > existing.get("confidence", 0):
                     existing["confidence"] = rc.confidence
                     existing["resolution_origin"] = rc.origin

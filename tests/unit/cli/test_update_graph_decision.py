@@ -47,6 +47,7 @@ def test_rebuild_index_records_graph_decision_in_run_state(monkeypatch, tmp_path
         full_generation=False,
         index_ahead=None,
         wiki_rebuild=False,
+        docs_base_lost=False,
         config=SimpleNamespace(git_changed=False, health_changed=False, generation_changed=False),
         renderer_changed=False,
         analyzer_changed=False,

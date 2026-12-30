@@ -39,6 +39,7 @@ from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import GraphNode
+from repowise.core.private_paths import NOT_SEARCHED, is_private_path, servable_path
 from repowise.core.repo_config import load_repo_config
 from repowise.core.support_paths import file_population, is_doc_or_config_path
 from repowise.server._test_flags import FileTestFlags
@@ -280,30 +281,46 @@ def _is_utf8(data: bytes) -> bool:
     return True
 
 
-def _git_paths(
-    root: Path, args: list[str], timeout: float, ok: tuple[int, ...]
-) -> list[str] | None:
-    """The NUL-separated paths a git command prints outside pruned dirs, or ``None`` on failure."""
+def _git_output(
+    root: Path, args: list[str], timeout: float, ok: tuple[int, ...], *, stdin: bytes | None = None
+) -> str | None:
+    """What a git command prints, or ``None`` on failure."""
     from repowise.server.mcp_server import _state
 
     if not _state.git_available():
         return None
+    stdin_args: dict[str, Any] = (
+        {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
+    )
     try:
         proc = subprocess.run(
             ["git", "-C", str(root), *args],
             capture_output=True,
-            stdin=subprocess.DEVNULL,
             timeout=timeout,
             check=False,
+            **stdin_args,
         )
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     if proc.returncode not in ok:
         return None
-    listed = proc.stdout.decode("utf-8", errors="replace").split("\0")
-    return [
-        p for p in dict.fromkeys(listed) if p and not PRUNED_DIRS.intersection(p.split("/")[:-1])
-    ]
+    return proc.stdout.decode("utf-8", errors="replace")
+
+
+def _git_paths(
+    root: Path, args: list[str], timeout: float, ok: tuple[int, ...], *, stdin: bytes | None = None
+) -> list[str] | None:
+    """The NUL-separated paths a git command prints, without pruned dirs and private
+    files, or ``None`` on failure."""
+    printed = _git_output(root, args, timeout, ok, stdin=stdin)
+    if printed is None:
+        return None
+    return [p for p in dict.fromkeys(printed.split("\0")) if p and not _pruned(p)]
+
+
+def _pruned(path: str) -> bool:
+    """Whether a line search leaves *path* out: in a pruned dir, or private."""
+    return not PRUNED_DIRS.isdisjoint(path.split("/")[:-1]) or is_private_path(path)
 
 
 def _listed_files(root: Path) -> list[str]:
@@ -312,9 +329,10 @@ def _listed_files(root: Path) -> list[str]:
     listed = _git_paths(root, args, 10, (0,))
     if listed is not None:
         return listed
-    return [
+    walked = (
         (Path(d) / f).relative_to(root).as_posix() for d, _, names in walk_repo(root) for f in names
-    ]
+    )
+    return [f for f in walked if not is_private_path(f)]
 
 
 # One line search's git grep answers, so the edit set's grep of a name also
@@ -338,44 +356,117 @@ def _files_holding(
     return memo[key]
 
 
+def _grep_patterns(needle: str) -> list[bytes] | None:
+    """Byte spellings of one literal, or None if git grep cannot preserve it."""
+    if "\n" in needle or "\0" in needle:
+        return None
+    patterns = [needle.encode()]
+    if not needle.isascii():
+        # Git strips the CR from a CRLF-terminated pattern read with -f.
+        if needle.endswith("\r"):
+            return None
+        with contextlib.suppress(UnicodeEncodeError):
+            patterns.append(needle.encode("latin-1"))
+    return patterns
+
+
 def _git_files_holding(
     root: Path, needle: str, *, word: bool = False, globs: tuple[str, ...] = ()
 ) -> list[str] | None:
     """The files :func:`_listed_files` would list whose bytes hold *needle*, via git grep.
 
     With *word*, only as a whole word; with *globs*, only files they match.
-    ``None`` when git cannot answer in time or for a needle that is not one
-    plain argument. git grep matches bytes, so a non-ASCII needle greps as its
-    UTF-8 bytes — and, as the one-byte encoding a non-UTF-8 text file most
-    likely holds it in, its latin-1 bytes too — while a file holding it in
-    some other encoding only the Python scan can report.
+    Return ``None`` when git cannot answer in time or match the needle literally.
+    Search for UTF-8 and, when possible, Latin-1 so the reader can report
+    matching non-UTF-8 files it could not scan.
     """
-    # A leading dash is safe: each pattern follows its own ``-e``.
-    if "\n" in needle or "\0" in needle:
+    patterns = _grep_patterns(needle)
+    if patterns is None:
         return None
     # Tracked files only: ``--untracked`` makes git walk and read the whole work
     # tree instead of the index, several times slower on a large checkout. The
     # untracked files are listed once (see :func:`_untracked_files`) and read here.
     args = ["-c", "grep.fullName=false", "grep", "-l", "-z", "--no-color", "-F"]
-    patterns = [needle]
-    if not needle.isascii():
-        with contextlib.suppress(UnicodeEncodeError):
-            patterns.append(needle.encode("latin-1").decode("utf-8", "surrogateescape"))
     if word:
         args += ["-w"]
-    args += [x for p in patterns for x in ("-e", p)]
+    stdin = None
+    if needle.isascii():
+        args += ["-e", needle]
+    else:
+        # Windows argv cannot carry arbitrary Latin-1 bytes.
+        args += ["-f", "-"]
+        stdin = b"\n".join(patterns) + b"\n"
     if globs:
         args += ["--", *globs]
     # Exit 1 is "no file matched".
-    tracked = _git_paths(root, args, _GIT_GREP_SECONDS, (0, 1))
+    tracked = _git_paths(root, args, _GIT_GREP_SECONDS, (0, 1), stdin=stdin)
     if tracked is None:
         return None
-    untracked = _untracked_holding(root, needle, word=word, globs=globs)
+    untracked = _untracked_holding(root, patterns, word=word, globs=globs)
     return None if untracked is None else tracked + untracked
 
 
+def files_holding_each(root: Path, names: list[str]) -> tuple[dict[str, set[str]], set[str]] | None:
+    """The files writing each of *names* as a whole word, from one git grep for
+    them all, and the names no file of the repository writes: none of them
+    unless every file was read. ``None`` when it did not finish.
+    """
+    args = ["-c", "grep.fullName=false", "grep", "-zowFa", "--no-color"]
+    args += [x for n in names for x in ("-e", n)]
+    printed = _git_output(root, args, _GIT_GREP_SECONDS, (0, 1))
+    untracked = _untracked_files(root)
+    added = None if untracked is None else _matches_in(root, untracked, names)
+    if printed is None or added is None:
+        return None
+    # ``path NUL match`` per line, once for every match.
+    hits = {tuple(line.split("\0", 1)) for line in printed.split("\n") if "\0" in line} | added
+    hits = {(f, m) for f, m in hits if not is_private_path(f)}
+    held: dict[str, set[str]] = {n: set() for n in names}
+    # A match can spell a shorter name too: ``Client`` in ``Client.get``.
+    spelled = {
+        m: [n for n in names if re.search(_word_bounded(n), m)] for m in {m for _f, m in hits}
+    }
+    for f, m in hits:
+        if not _pruned(f):
+            for n in spelled[m]:
+                held[n].add(f)
+    written = {n for found in spelled.values() for n in found}
+    # Another encoding spells a non-ASCII name in other bytes.
+    absent = {n for n in names if n not in written and n.isascii()}
+    return held, absent if absent and _reads_every_file(root, untracked) else set()
+
+
+def _matches_in(root: Path, files: list[str], names: list[str]) -> set[tuple[str, str]] | None:
+    """``(file, match)`` for each of *names* in *files*, as git grep would print
+    them: whole words, the longest of two that start together. ``None`` when one
+    could not be read in time."""
+    longest = b"|".join(re.escape(n.encode()) for n in sorted(names, key=len, reverse=True))
+    word = re.compile(rb"(?<![A-Za-z0-9_])(?:" + longest + rb")(?![A-Za-z0-9_])")
+    deadline = time.monotonic() + _GIT_GREP_SECONDS
+    hits: set[tuple[str, str]] = set()
+    for f in files:
+        holds = _holds(root / f, word) if time.monotonic() <= deadline else None
+        if holds is None:
+            return None
+        if holds:
+            hits |= {(f, m.decode()) for m in word.findall((root / f).read_bytes())}
+    return hits
+
+
+def _reads_every_file(root: Path, untracked: list[str]) -> bool:
+    """Whether git grep and *untracked* cover the repository: *root* is its top
+    folder, and it has no submodule, nested repository or file a sparse checkout
+    left out."""
+    if not (root / ".git").exists() or (root / ".gitmodules").exists():
+        return False
+    if any(f.endswith("/") for f in untracked):
+        return False
+    tracked = _git_output(root, ["ls-files", "-tz"], _GIT_GREP_SECONDS, (0,))
+    return tracked is not None and "\0S " not in f"\0{tracked}"
+
+
 def _untracked_holding(
-    root: Path, needle: str, *, word: bool, globs: tuple[str, ...]
+    root: Path, patterns: Sequence[bytes], *, word: bool, globs: tuple[str, ...]
 ) -> list[str] | None:
     """The untracked files git grep ``--untracked`` would add, matched in
     Python; ``None`` when they cannot all be read in the grep's time budget."""
@@ -384,12 +475,7 @@ def _untracked_holding(
         return None
     if globs:
         untracked = [f for f in untracked if any(fnmatch.fnmatchcase(f, g) for g in globs)]
-    # One pattern per encoding git grep would take as a ``-e`` argument.
-    raw = [needle.encode()]
-    if not needle.isascii():
-        with contextlib.suppress(UnicodeEncodeError):
-            raw.append(needle.encode("latin-1"))
-    body = b"(?:" + b"|".join(re.escape(r) for r in raw) + b")"
+    body = b"(?:" + b"|".join(re.escape(p) for p in patterns) + b")"
     held = re.compile(rb"(?<![A-Za-z0-9_])" + body + rb"(?![A-Za-z0-9_])" if word else body)
     # One pass per repo at a time, so each budget measures its own work and not
     # the prefetched passes it would share the interpreter with.
@@ -861,6 +947,7 @@ def _scan(
     not be all. *raw* is bytes every match holds, read to skip a file cheaply;
     ``None`` reads every file's text. *per_line* searches each line on its own
     (a regex query), skipping over-long lines."""
+    files = [f for f in files if not is_private_path(f)]
     run = _ScanRun(root, pattern, definition, raw, per_line)
     with contextlib.closing(_read_ahead(root, files[:MAX_SCAN_FILES])) as loads:
         for i, (rel, load) in enumerate(loads):
@@ -1026,25 +1113,31 @@ class _ScanRun:
     def serve(self, rel: str, found: list[tuple[int, str]], streamed: bool) -> None:
         """Add *rel*'s matching lines under the per-file and whole-scan caps."""
         tail = found[MAX_LINES_PER_FILE:]
-        self.per_file_capped += bool(tail)
         hits = _hit_kinds(rel, found[:MAX_LINES_PER_FILE], self.definition)
+        dropped = 0
         if len(self.rows) >= MAX_LINES:
             # Full: only definitions still earn a row, as they sort first.
             kept = [h for h in hits if h[2] == "definition"] if self.defs < MAX_LINES else []
-            self.overflow += len(hits) - len(kept)
+            dropped = len(hits) - len(kept)
             hits = kept
         if not hits:
+            self.per_file_capped += bool(tail)
+            self.overflow += dropped
             return
         # Only a file that serves lines pays for the guarded reader: its path
         # resolution is most of a scan's cost when paid for every file. A
-        # streamed file gets the reader's containment check without the read.
+        # streamed file gets the reader's path check without the read.
         if streamed:
-            servable = _resolves_inside(self.root, rel)
+            servable = servable_path(self.root, rel) is not None
         else:
             servable = read_repo_file_text(self.root, rel) is not None
         if not servable:
-            self.unreadable.append(rel)
+            # A link to a private file is left out like the file itself.
+            if servable_path(self.root, rel) is not None or not _resolves_inside(self.root, rel):
+                self.unreadable.append(rel)
             return
+        self.per_file_capped += bool(tail)
+        self.overflow += dropped
         self.defs += sum(h[2] == "definition" for h in hits)
         self.rows += [_line_row(rel, n, line, k) for n, line, k in hits]
         self.tails.append((rel, tail))
@@ -1245,7 +1338,10 @@ def _serve_lines(
         # A count, not a per-file map: the rows are under _meta.omitted, and a
         # map of mostly test files stays in the caller's context unread.
         response["lines_omitted"] = len(hidden)
+    if NO_SOURCE_PREFIX not in "".join(reasons):
+        reasons += _spelled_in_another_case(response, query, empty=not (rows or mixed))
     response["complete"] = not reasons
+    response["not_searched"] = NOT_SEARCHED
     if reasons:
         response["reasons"] = reasons
         # Lines from one name's edit set that may miss sites; the regex scan
@@ -1262,6 +1358,27 @@ def _serve_lines(
     _drop_pages_beside_definitions(response, every_page=not mixed)
     if shown:
         _reconcile_symbol_miss(response, literal_scan=literal_scan, query=query)
+
+
+def _spelled_in_another_case(response: dict, query: str, *, empty: bool) -> list[str]:
+    """Why a name without lines, *query* when *empty* or a part of it, is not
+    settled: ``results`` hold it in another case.
+
+    Symbols match case-blind and lines do not, so an empty list beside such a
+    symbol is not the name's every use.
+    """
+    names = response.get("unmatched") or ([query] if empty else [])
+    indexed = {
+        str(r.get("name")).lower(): r["name"]
+        for r in response.get("results") or ()
+        if isinstance(r, dict) and r.get("type") == "symbol" and r.get("name")
+    }
+    asked = [(name, _leaf(name.strip())) for name in names]
+    return [
+        f"{name} is spelled {indexed[leaf.lower()]} in the index, and lines match case: search that"
+        for name, leaf in asked
+        if indexed.get(leaf.lower(), leaf) != leaf
+    ]
 
 
 def _drop_pages_beside_definitions(response: dict, *, every_page: bool) -> None:
@@ -1748,6 +1865,7 @@ def _lines_after_budget(result: dict[str, Any]) -> None:
     if "lines_total" not in result and not dropped:
         return
     result["complete"] = False
+    result["not_searched"] = NOT_SEARCHED
     reasons = result.get("reasons") if isinstance(result.get("reasons"), list) else []
     result["reasons"] = [
         *(r.removeprefix(_ALL_BUT_TESTS) for r in reasons),

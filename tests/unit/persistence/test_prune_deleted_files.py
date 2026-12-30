@@ -27,7 +27,7 @@ from repowise.core.persistence.models import (
     SecurityFinding,
     WikiSymbol,
 )
-from repowise.core.pipeline.persist import prune_deleted_file_rows
+from repowise.core.pipeline.persist import HeldPrune, prune_deleted_file_rows
 from tests.unit.persistence.helpers import insert_repo
 from tests.unit.persistence.test_persist_prune import KEPT, STALE, _paths, _seed
 
@@ -92,6 +92,34 @@ async def test_deleted_file_is_pruned_from_every_table(async_session, repo_with_
 
     for model, column in FILE_SCOPED:
         assert await _paths(async_session, model, column, repo.id) == {KEPT}, model.__name__
+
+
+@pytest.mark.parametrize(
+    ("left", "git_row_stays"),
+    [({"left_index": {"web/own.py"}}, False), ({"outside_links": {"web/own.py"}}, True)],
+)
+async def test_a_path_that_left_the_index_is_matched_in_each_tables_own_spelling(
+    async_session, tmp_path: Path, left: dict, git_row_stays: bool
+):
+    """Git rows start at the git root, the other tables at the indexed folder."""
+    root = tmp_path / "web"
+    for path in (root / "own.py", root / "web" / "own.py"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x = 1\n", encoding="utf-8")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", ".")
+    repo = await insert_repo(async_session)
+    for path in ("web/own.py", "web/web/own.py"):
+        async_session.add(GitMetadata(repository_id=repo.id, file_path=path))
+    for path in ("own.py", "web/own.py"):
+        async_session.add(GraphMetric(repository_id=repo.id, node_id=path))
+    await async_session.flush()
+
+    await prune_deleted_file_rows(async_session, repo.id, root, **left)
+
+    assert await _paths(async_session, GraphMetric, GraphMetric.node_id, repo.id) == {"own.py"}
+    kept = {"web/own.py", "web/web/own.py"} if git_row_stays else {"web/own.py"}
+    assert await _paths(async_session, GitMetadata, GitMetadata.file_path, repo.id) == kept
 
 
 async def test_transient_parse_failure_prunes_nothing(async_session, repo_with_kept_file):
@@ -211,6 +239,57 @@ async def test_mass_deletion_is_refused_not_applied(async_session, repo_with_kep
     assert len(refusals) == 1
     assert "git_metadata" in refusals[0]
     assert len(await _paths(async_session, GitMetadata, GitMetadata.file_path, repo.id)) == 40
+
+
+@pytest.fixture
+def repo_after_bulk_delete(repo_with_kept_file: Path) -> Path:
+    """40 more files, committed and then deleted by the last commit."""
+    root = repo_with_kept_file
+    for i in range(40):
+        (root / f"src/module_{i}.js").write_text(f"export const m{i} = {i};\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "add modules")
+    _git(root, "rm", "-q", *(f"src/module_{i}.js" for i in range(40)))
+    _git(root, "commit", "-q", "-m", "drop modules")
+    return root
+
+
+async def _seed_modules(session, *extra: str) -> str:
+    repo = await insert_repo(session)
+    for path in (*(f"src/module_{i}.js" for i in range(40)), *extra):
+        session.add(GitMetadata(repository_id=repo.id, file_path=path))
+    await session.flush()
+    return repo.id
+
+
+@pytest.mark.parametrize("base_known", [True, False])
+async def test_a_committed_bulk_deletion_is_pruned(async_session, repo_after_bulk_delete, base_known):
+    """Asked of the sync base's tree, and of history when the store names no usable base."""
+    root = repo_after_bulk_delete
+    if base_known:
+        base = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD~1"], capture_output=True, text=True
+        ).stdout.strip()
+        (root / ".repowise").mkdir()
+        (root / ".repowise/state.json").write_text(f'{{"last_sync_commit": "{base}"}}')
+    repo_id = await _seed_modules(async_session, KEPT)
+    assert await prune_deleted_file_rows(async_session, repo_id, root) == (40, [])
+    assert await _paths(async_session, GitMetadata, GitMetadata.file_path, repo_id) == {KEPT}
+
+
+async def test_files_no_commit_deleted_are_held_whatever_a_commit_did(
+    async_session, repo_after_bulk_delete
+):
+    # Fewer than half of the files, but all that the commit left.
+    root = repo_after_bulk_delete
+    lost = [f"gen/{i}.js" for i in range(30)]
+    repo_id = await _seed_modules(async_session, *lost)
+    held = HeldPrune()
+    pruned, refusals = await prune_deleted_file_rows(async_session, repo_id, root, held=held)
+    assert pruned == 0
+    assert "30 of 30 files are missing" in refusals[0] and "gen/0.js" in refusals[0]
+    # A retry has to see these files come back, though only git's rows name them.
+    assert (held.missing, held.certain) == (set(lost), True)
 
 
 async def test_small_repo_can_still_lose_most_of_its_files(async_session, repo_with_kept_file):

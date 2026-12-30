@@ -30,7 +30,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { id, changeId } = await params;
   try {
     const change = await getChange(id, decodeURIComponent(changeId));
-    return { title: `${changeLabel(change)} — Change` };
+    return { title: `${changeLabel(change)} · Change` };
   } catch {
     return { title: "Change" };
   }
@@ -125,7 +125,7 @@ export default async function ChangeDetailPage({ params }: Props) {
   const prompt = changePromptInput(t, change);
 
   return (
-    <PageShell icon={<GitPullRequest />} title={change.title}>
+    <PageShell icon={<GitPullRequest />} title={change.title.replaceAll("`", "")}>
       <div className="-mt-2">
         <MetaLine change={change} />
       </div>

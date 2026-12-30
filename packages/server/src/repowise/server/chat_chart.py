@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
+from repowise.core.redaction import redact_secrets
 from repowise.server import chat_spec
 from repowise.server.chat_chart_part import ChartSource, chart_part
 from repowise.server.chat_datasets import catalog, dataset_names, get_dataset, load_rows
@@ -125,7 +126,10 @@ async def run_chart(
     try:
         loaded = await load_rows(name, repo)
     except Exception as exc:  # a read failure is the model's to report, not the turn's end
-        return {"error": f"{type(exc).__name__}: {exc}", "error_code": "tool_failed"}
+        return {
+            "error": f"{type(exc).__name__}: {redact_secrets(str(exc))}",
+            "error_code": "tool_failed",
+        }
     source = ChartSource(
         rows=loaded.rows,
         what=dataset.noun,

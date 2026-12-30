@@ -29,7 +29,7 @@ pytest tests/test_core.py
 
 ## Run these tests
 
-1 test measured by coverage, the rest inferred from imports.
+1 test measured by coverage, the rest inferred from the code graph.
 Coverage data is limited here, so the list is a floor.
 
 ```sh

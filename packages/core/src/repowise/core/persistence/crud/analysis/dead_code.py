@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from sqlalchemy import delete, not_, select, text
@@ -16,11 +16,13 @@ from repowise.core.analysis.dead_code.serving import (
     PRODUCTION_ORIGIN,
     CrossRepoLookup,
     ServedFinding,
+    coverage_line,
     finding_origins_from,
     is_safe,
     judged_split,
     production_language_counts,
     serve_findings,
+    split_listed,
     split_production,
     tier_of,
     top_files,
@@ -367,14 +369,39 @@ async def shown_production_findings(
     file_paths: Sequence[str] | None = None,
     kinds: Sequence[str] | None = None,
 ) -> tuple[list[ServedFinding], dict[str, int]]:
-    """The open findings every dead-code count reads: ``(production, {other origin: count})``.
+    """The open findings every dead-code count reads: ``(listed, {other origin: count})``.
 
-    The Dead code summary, the Ownership page's per-person dead lines, module
+    *listed* is the default list (:func:`split_listed`) in production code. The
+    Dead code summary, the Ownership page's per-person dead lines, module
     and component rollups, architecture boxes, the Overview and repository
     figures, graph node signals and the chat ``dead_code`` dataset all count
-    these, so their totals agree. ``file_paths`` scopes the read to those
-    files and ``kinds`` to those finding kinds.
+    these, so their totals agree. In a workspace, *lookup* and *alias* apply
+    the cross-repo cut first. ``file_paths`` scopes the read to those files and
+    ``kinds`` to those finding kinds.
     """
+    production, outside = await stored_production_findings(
+        session,
+        repository_id,
+        include_unverified=include_unverified,
+        lookup=lookup,
+        alias=alias,
+        file_paths=file_paths,
+        kinds=kinds,
+    )
+    return split_listed(production)[0], outside
+
+
+async def stored_production_findings(
+    session: AsyncSession,
+    repository_id: str,
+    *,
+    include_unverified: bool = False,
+    lookup: CrossRepoLookup | None = None,
+    alias: str | None = None,
+    file_paths: Sequence[str] | None = None,
+    kinds: Sequence[str] | None = None,
+) -> tuple[list[ServedFinding], dict[str, int]]:
+    """:func:`shown_production_findings` before the split."""
     q = select(DeadCodeFinding).where(
         *_shown_scope(repository_id, include_unverified),
         ungated(
@@ -391,11 +418,17 @@ async def shown_production_findings(
     return split_production(served, await finding_origins(session, repository_id, served))
 
 
-async def production_counts_by_repo(session: AsyncSession, kinds: Sequence[str]) -> dict[str, int]:
+async def production_counts_by_repo(
+    session: AsyncSession,
+    kinds: Sequence[str],
+    *,
+    cut_for: Callable[[str], Mapping[str, Any]] | None = None,
+) -> dict[str, int]:
     """Per repository, how many of :func:`shown_production_findings` are of *kinds*.
 
     One query for every repository, for the multi-repo dashboard, which reads
-    a fixed number of queries however many repositories it lists. *kinds* must
+    a fixed number of queries however many repositories it lists. *cut_for*
+    gives a repository's ``lookup`` and ``alias`` for the cross-repo cut. *kinds* must
     not include ``zombie_package``: a package's origin is its folder's, which
     :func:`finding_origins` reads per package.
     """
@@ -405,7 +438,14 @@ async def production_counts_by_repo(session: AsyncSession, kinds: Sequence[str])
         raise ValueError("zombie_package origins need finding_origins")
     h = HealthFileMetric
     result = await session.execute(
-        select(DeadCodeFinding.repository_id, DeadCodeFinding.file_path, h.code_origin)
+        select(
+            DeadCodeFinding.repository_id,
+            DeadCodeFinding.file_path,
+            DeadCodeFinding.kind,
+            DeadCodeFinding.confidence,
+            DeadCodeFinding.safe_to_delete,
+            h.code_origin,
+        )
         .outerjoin(
             h,
             (h.repository_id == DeadCodeFinding.repository_id)
@@ -418,17 +458,27 @@ async def production_counts_by_repo(session: AsyncSession, kinds: Sequence[str])
             ungated("dead_code", DeadCodeFinding.file_path, DeadCodeFinding.kind),
         )
     )
+    by_repo: dict[str, list[Any]] = {}
+    for row in result.all():
+        if (row.code_origin or path_origin(row.file_path)) == PRODUCTION_ORIGIN:
+            by_repo.setdefault(row.repository_id, []).append(row)
     counts: dict[str, int] = {}
-    for repo_id, path, stored in result.all():
-        if (stored or path_origin(path)) == PRODUCTION_ORIGIN:
-            counts[repo_id] = counts.get(repo_id, 0) + 1
+    for repo_id, rows in by_repo.items():
+        cut = cut_for(repo_id) if cut_for else {}
+        listed, _rest = split_listed(serve_findings(rows, cut.get("lookup"), cut.get("alias")))
+        counts[repo_id] = len(listed)
     return counts
 
 
-async def dead_file_paths(session: AsyncSession, repository_id: str) -> set[str]:
-    """Paths of the unreachable files the Dead code page counts, for box signals."""
-    findings, _outside = await shown_production_findings(session, repository_id)
-    return {f.file_path for f in findings if f.kind == "unreachable_file"}
+async def dead_file_paths(
+    session: AsyncSession, repository_id: str, cut: Mapping[str, Any] | None = None
+) -> set[str]:
+    """Paths of the unreachable files the Dead code page counts, for box signals;
+    *cut* is the cross-repo cut's ``lookup`` and ``alias``."""
+    findings, _outside = await shown_production_findings(
+        session, repository_id, kinds=("unreachable_file",), **(cut or {})
+    )
+    return {f.file_path for f in findings}
 
 
 async def get_dead_code_summary(
@@ -440,9 +490,10 @@ async def get_dead_code_summary(
     alias: str | None = None,
     top: int = 0,
 ) -> dict:
-    """Return aggregate dead code statistics over the findings a surface shows:
-    production code only, with the rest counted by origin in
-    ``outside_production``.
+    """Return aggregate dead code statistics over the default list
+    (:func:`split_listed`) in production code. ``need_a_look`` counts the stored
+    rest, which is the ``low`` tier of ``confidence_summary``, and
+    ``outside_production`` the findings elsewhere, by origin.
 
     With *top*, ``top_files`` lists that many files holding the strongest
     candidates (:func:`~repowise.core.analysis.dead_code.serving.top_files`).
@@ -451,12 +502,14 @@ async def get_dead_code_summary(
     ``judged_languages`` lists the production languages the passes judge and
     ``not_judged`` counts the production files of those no pass judges, so a
     zero over code never looked at reads as unresolved rather than clean.
+    ``coverage`` says which kinds were judged there and what no pass judges.
     In a workspace, *lookup* and *alias* apply the cross-repo cut first, so the
     counts match the list (:func:`serve_findings`).
     """
-    findings, outside_production = await shown_production_findings(
+    production, outside_production = await stored_production_findings(
         session, repository_id, include_unverified=include_unverified, lookup=lookup, alias=alias
     )
+    findings, rest = split_listed(production)
     gated = await gated_counts(
         session,
         "dead_code",
@@ -466,7 +519,7 @@ async def get_dead_code_summary(
         include_unverified=include_unverified,
     )
 
-    summary: dict[str, int] = {"high": 0, "medium": 0, "low": 0}
+    summary: dict[str, int] = {"high": 0, "medium": 0, "low": len(rest)}
     total_lines = 0
     by_kind: dict[str, int] = {}
 
@@ -482,12 +535,14 @@ async def get_dead_code_summary(
     # Totals sum the known counts; an unknown (NULL) count adds nothing.
     deletable = [f for f in findings if is_safe(f)]
     deletable_lines = sum(f.lines or 0 for f in deletable)
-    judged, not_judged = judged_split(await production_languages(session, repository_id))
+    languages = await production_languages(session, repository_id)
+    judged, not_judged = judged_split(languages)
 
     extra = {"top_files": top_files(findings, top)} if top else {}
     return {
         **extra,
         "total_findings": len(findings),
+        "need_a_look": len(rest),
         "confidence_summary": summary,
         "deletable_lines": deletable_lines,
         "safe_to_delete_count": len(deletable),
@@ -497,4 +552,5 @@ async def get_dead_code_summary(
         "outside_production": outside_production,
         "judged_languages": judged,
         "not_judged": not_judged,
+        "coverage": coverage_line(languages, private_listed=False, private_opt_in=None),
     }

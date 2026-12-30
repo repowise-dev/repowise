@@ -36,6 +36,7 @@ from repowise.cli.agent_adapters.base import SHELL_POSIX, dialect_for_hook_sourc
 from repowise.cli.exit_codes import IntendedExit
 from repowise.cli.helpers import find_repowise_repo_root
 from repowise.core.command_runner import UnrenderableCommandError, render_command
+from repowise.core.programs import user_environ
 
 
 @click.command(
@@ -133,6 +134,7 @@ def distill_command(
     proc = subprocess.run(
         argv,
         shell=use_shell,
+        env=user_environ(),
         capture_output=True,
         text=True,
         encoding="utf-8",

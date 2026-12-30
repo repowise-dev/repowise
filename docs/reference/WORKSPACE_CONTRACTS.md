@@ -54,7 +54,7 @@ Tables named in SQL strings are less certain than those an ORM declares. Diesel 
 
 | Type | Providers | Consumers |
 |------|-----------|-----------|
-| gRPC | `.proto` service definitions, Go, Java and Python servers, C# (gRPC-dotnet), Node grpc-js `server.addService`, NestJS `@GrpcMethod` | Client stubs in the same languages. Go: `NewXServiceClient(...)`, or any `NewXClient(...)` in a file that imports gRPC, Connect or a generated package. C#: also `AddGrpcClient<T>` and the class the client is injected into |
+| gRPC | `.proto` service definitions, Go, Java and Python servers, C# (gRPC-dotnet), Node grpc-js `server.addService`, NestJS `@GrpcMethod` | Client stubs in the same languages. Go: `NewXServiceClient(...)`, or any `NewXClient(...)` in a file that imports gRPC, Connect or a generated package. Node grpc-js: `new XClient(...)` in a file that imports `@grpc/grpc-js` or `grpc`. TypeScript and JavaScript: also Connect `createClient(XService, transport)`, with `createClient` imported from `@connectrpc/connect`. C#: also `AddGrpcClient<T>` and the class the client is injected into |
 | Topics | Kafka (Spring, kafka-clients, kafkajs, kafka-python, aiokafka, confluent-kafka for Python and .NET, sarama, kafka-go, franz-go), RabbitMQ (Spring AMQP, amqplib, pika, php-amqplib, Go amqp), NATS, Redis pub/sub and streams (JS/TS, Python, PHP, Go, Java, C#), BullMQ / Bull, Temporal task queues, SQS and SNS, Azure Service Bus (C#), NestJS `ClientProxy`, MassTransit, Laravel job dispatch | The matching workers, listeners and subscribers, plus RabbitMQ queue bindings and Laravel `ShouldQueue` classes |
 | Topics: C# integration events | Publishing an `IntegrationEvent` subclass the repo declares | `AddSubscription<T, TH>()`, `Subscribe<T, TH>()`, `IIntegrationEventHandler<T>` |
 | Topics: JMS | Spring `JmsTemplate` / `JmsMessagingTemplate` sends | `@JmsListener`, `receive` / `receiveAndConvert`, `DefaultMessageListenerContainer` |
@@ -132,7 +132,7 @@ Two ends link only when they can be one broker's destination. The same broker al
 
 A table has the id `data::<table>` and shows as a `db` edge in the [system graph](../scale/WORKSPACES.md#system-graph).
 
-**The name.** An ORM model with no explicit table name takes its library's default: the Prisma model name, the TypeORM class name in snake case, the Sequelize model name pluralized, the Eloquent class name in snake case and plural. In PHP, a query through a model of the repo (`Post::where(...)->get()`, or `$post->save()` on a parameter, property or variable that holds one) uses the model's table. A relation (`$user->posts()`) is not read.
+**The name.** An ORM model with no explicit table name takes its library's default: the Prisma model name, the TypeORM class name in snake case, the Sequelize model name pluralized, the Eloquent class name in snake case and plural, the Django `<app_label>_<model_name>` in lower case (`Meta.app_label` or `AppConfig.label` when set). In PHP, a query through a model of the repo (`Post::where(...)->get()`, or `$post->save()` on a parameter, property or variable that holds one) uses the model's table. A relation (`$user->posts()`) is not read.
 
 **Who links to whom.**
 
@@ -246,7 +246,7 @@ The other workspace results have routes too:
 |---|---|
 | Counts | Providers and consumers per repo, by contract type |
 | `unmatched_consumers` | One row per file, contract id and [reason](../scale/WORKSPACES.md#extraction-diagnostics). `sites` counts the places in the file that make the call |
-| `unmatched_counts` | The figure the CLI, the Contracts page and the estate report show: `total`, split `by_type`, with calls to `outside_hosts` apart |
+| `unmatched_counts` | The figure the CLI, the Contracts page and the Workspace report show: `total`, split `by_type`, with calls to `outside_hosts` apart |
 | `in_service_consumers` | Calls whose only provider is in the same service (`internal_only`). They are served, so they are counted apart |
 | `orphan_providers` | Endpoints no repo consumes |
 | `weak_link_count` | Links with a confidence of 0.4 or less |
@@ -295,6 +295,7 @@ The [breaking-change guard](../scale/WORKSPACES.md#breaking-change-guard) report
 
 - Fields are compared for proto, for typed signatures and for OpenAPI `3.0.x` to `3.2.x` within the boundary below.
 - Only repos read in both runs are compared. A repo whose index is missing or cannot be opened is left out with a warning in the log, not reported as removed.
+- The first update after an upgrade that reads contracts in a new way reports nothing for a repo still at the same commit with no uncommitted change. In a repo with changes it reports removed routes, methods and topics, and does not compare fields.
 - A widened request enum is compatible and stays quiet. A rename reads as a removal and an addition.
 - `GET /api/workspace/breaking-changes` takes `repo` and `severity`.
 

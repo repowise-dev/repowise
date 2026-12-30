@@ -31,7 +31,7 @@ export { ReadsColumn } from "./reads-column";
 export type { ReadItem, ReadBarSegment } from "./reads-column";
 
 export { BRIEFING_TOP, ChangeBriefing } from "./written-briefing";
-export type { BriefingSheetState, ChangeBriefingProps } from "./written-briefing";
+export type { BriefingSheetState, ChangeBriefingProps, OlderBriefing } from "./written-briefing";
 export { BreakRows, BriefingProvider, ChangeBriefingSkeleton, ChangeRows } from "./change-briefing";
 export type { BriefingLinks, BriefingView } from "./change-briefing";
 export {
@@ -39,6 +39,7 @@ export {
   breaksSummary,
   briefingEnglish,
   changesPending,
+  isOutsideComponents,
   noBreaksText,
   signalsText,
 } from "./change-briefing-model";

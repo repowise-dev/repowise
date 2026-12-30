@@ -58,6 +58,77 @@ def test_collects_follows_the_config(files, path, expected) -> None:
     assert read_js_test_roots(files.items()).collects(path) is expected
 
 
+def _scripts(**scripts: str) -> str:
+    return json.dumps({"scripts": scripts})
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "xo && node --test",
+        "c8 node --test",
+        "node --import tsx --test",
+        "node --enable-source-maps --env-file .env --test-reporter spec --test",
+        "tsx --test --test-reporter=spec",
+        'concurrently "node --test" "tsc -w"',
+    ],
+)
+def test_a_script_running_nodes_runner_collects_its_default_names(script: str) -> None:
+    roots = read_js_test_roots([("package.json", _scripts(test=script))])
+    for path in ("test.js", "lib/test.mjs", "lib/parse-test.cjs", "lib/test-parse.ts"):
+        assert roots.collects(path) is True, path
+    for path in ("index.js", "lib/latest.js", "lib/contest.js", "lib/testing.js"):
+        assert roots.collects(path) is False, path
+
+
+@pytest.mark.parametrize("script", ["xo && ava && tsd", "nyc ava --serial"])
+def test_a_script_running_ava_collects_its_default_names(script: str) -> None:
+    roots = read_js_test_roots([("package.json", _scripts(test=script))])
+    for path in ("test.js", "src/test.js", "source/test.mjs", "lib/test-parse.js"):
+        assert roots.collects(path) is True, path
+    for path in ("index.js", "lib/test.js", "lib/parse-test.js", "test.ts"):
+        assert roots.collects(path) is False, path
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "node test.js",
+        "node build.js --test",
+        "node --enable-source-maps scripts/build.js --test",
+        "node --test-only build.js --test",
+        "mocha",
+        "tsc",
+    ],
+)
+def test_a_script_running_neither_has_no_opinion(script: str) -> None:
+    assert read_js_test_roots([("package.json", _scripts(test=script))]).collects("test.js") is None
+
+
+def test_a_script_counts_beside_a_jest_config_and_for_its_own_folder_only() -> None:
+    script = ("app/package.json", _scripts(unit="node --test"))
+    for jest in (_JEST_CONFIG, "module.exports = { testMatch: getMatches() };\n"):
+        roots = read_js_test_roots([script, ("app/jest.config.js", jest)])
+        assert roots.collects("app/lib/test.js") is True
+        assert not roots.collects("app/lib/index.js")
+    assert read_js_test_roots([script]).collects("other/test.js") is None
+
+    both = json.dumps({"scripts": {"unit": "node --test"}, "jest": {"testMatch": ["**/*.it.js"]}})
+    roots = read_js_test_roots([("package.json", both)])
+    assert roots.collects("a.it.js") is True
+    assert roots.collects("test.js") is True
+
+
+def test_a_script_counts_beside_a_jest_key_that_names_no_tests() -> None:
+    package = {"scripts": {"unit": "node --test"}, "jest": {"testEnvironment": "node"}}
+    root = ("jest.config.json", '{"testMatch": ["**/*.it.js"]}')
+    roots = read_js_test_roots([root, ("app/package.json", json.dumps(package))])
+    assert roots.collects("app/test.js") is True
+    # What that Jest key collects stays unknown, so it still hides the config above it.
+    assert not roots.collects("app/a.it.js")
+    assert roots.collects("a.it.js") is True
+
+
 def test_nested_config_anchored_to_its_own_directory() -> None:
     roots = read_js_test_roots(
         [
@@ -116,8 +187,9 @@ def test_a_manifest_that_does_not_parse_leaves_its_folder_unknown() -> None:
     marked = read_js_test_roots([root, ("app/package.json", "\ufeff" + jest + "}")])
     assert marked.collects("app/a.unit.ts") is True
     # Nor does a broken manifest without a Jest key hide the config above it.
-    other = read_js_test_roots([root, ("app/package.json", '{"name": ')])
-    assert other.collects("app/a.it.ts") is True
+    for text in ('{"name": ', "[]"):
+        other = read_js_test_roots([root, ("app/package.json", text)])
+        assert other.collects("app/a.it.ts") is True
 
 
 def test_a_test_key_inside_a_plugin_option_is_not_the_test_block() -> None:

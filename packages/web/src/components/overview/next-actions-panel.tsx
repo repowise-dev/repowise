@@ -15,7 +15,7 @@ import { setupKey } from "@/components/setup/use-setup";
 import { INLINE_LINK } from "@repowise-dev/ui/shared/link-styles";
 
 /** The list's own words in the active locale. The actions' text is the server's. */
-function useNextActionsCopy(): NextActionsCopy {
+export function useNextActionsCopy(): NextActionsCopy {
   const t = useTranslations("overview.next");
   const tSeverity = useTranslations("overview.attention.severity");
   return useMemo(
@@ -53,7 +53,6 @@ function useNextActionsCopy(): NextActionsCopy {
       effort: (effort) => t(`effort.${effort}`),
       worthCheck: t("worthCheck"),
       inferred: t("inferred"),
-      openRow: (title) => t("openRow", { title }),
       moreFor: (title) => t("moreFor", { title }),
       // Same words as the attention rows' severity.
       severity: (severity) => tSeverity(severity),

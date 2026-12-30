@@ -10,20 +10,27 @@ const SheetTrigger = DialogPrimitive.Trigger;
 const SheetClose = DialogPrimitive.Close;
 const SheetPortal = DialogPrimitive.Portal;
 
+/** What stands behind every sheet that takes the page over. */
+export const SHEET_BACKDROP =
+  "fixed inset-0 z-[var(--z-modal)] bg-black/40 backdrop-blur-[1px] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0";
+
+/** One width for every right-hand sheet. */
+export const SIDE_SHEET_WIDTH = "md:max-w-[680px]";
+
+/**
+ * The ground of a right-hand sheet: the page's own plane, so it reads as more
+ * of the page, parted from it by the hairline edge and the shadow. Two planes
+ * sit too close to root to show inside it, so dark inset wells take the overlay
+ * ground and hovers take the translucent selection wash.
+ */
+export const SIDE_SHEET_GROUND =
+  "dark:[--color-bg-inset:var(--color-bg-overlay)] [--color-bg-elevated:var(--color-bg-selected)] bg-[var(--color-bg-root)]";
+
 const SheetOverlay = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Overlay>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay>
 >(({ className, ...props }, ref) => (
-  <DialogPrimitive.Overlay
-    ref={ref}
-    className={cn(
-      "fixed inset-0 z-[var(--z-modal)] bg-black/60 backdrop-blur-sm",
-      "data-[state=open]:animate-in data-[state=closed]:animate-out",
-      "data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
-      className,
-    )}
-    {...props}
-  />
+  <DialogPrimitive.Overlay ref={ref} className={cn(SHEET_BACKDROP, className)} {...props} />
 ));
 SheetOverlay.displayName = "SheetOverlay";
 
@@ -46,16 +53,18 @@ const SheetContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        "panel-surface fixed z-[var(--z-modal)] flex flex-col bg-[var(--color-bg-surface)] shadow-2xl",
+        "fixed z-[var(--z-modal)] flex flex-col shadow-2xl",
         "transition ease-in-out",
         "data-[state=open]:animate-in data-[state=closed]:animate-out",
         "data-[state=closed]:duration-200 data-[state=open]:duration-300",
         side === "left" && [
-          "inset-y-0 left-0 h-full w-[280px] border-r border-[var(--color-border-default)]",
+          "panel-surface inset-y-0 left-0 h-full w-[280px] border-r bg-[var(--color-bg-surface)] border-[var(--color-border-default)]",
           "data-[state=closed]:slide-out-to-left data-[state=open]:slide-in-from-left",
         ],
         side === "right" && [
-          "inset-y-0 right-0 h-full w-[280px] border-l border-[var(--color-border-default)]",
+          "inset-y-0 right-0 h-full w-full border-l border-[var(--color-border-default)]",
+          SIDE_SHEET_WIDTH,
+          SIDE_SHEET_GROUND,
           "data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right",
         ],
         className,

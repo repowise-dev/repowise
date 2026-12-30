@@ -107,8 +107,8 @@ Feed any other runner through the normalized JSON:
 coverage.py dynamic contexts like `tests/test_auth.py::TestLogin::test_ok|run`
 become test ids, and the `|setup`, `|run` and `|teardown` contexts of one test
 merge into its nodeid. A report with no contexts still stores the per-file
-aggregate, and `coverage add` says so. The map is capped at 2,000,000 (test,
-file) pairs, about 80,000 tests at 25 files each. Past the cap whole tests are
+aggregate, and `coverage add` says so. The map is capped at 5,000,000 (test,
+file) pairs, about 125,000 tests at 40 files each. Past the cap whole tests are
 left out, the CLI says how many, and test selection runs everything.
 
 ### Impacted tests

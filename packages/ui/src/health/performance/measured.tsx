@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import type {
   BenchmarkRow,
   BenchmarkRun,
@@ -16,9 +17,9 @@ import type {
 import { formatNumber, formatPercent, formatRelativeTimeOrNull } from "../../lib/format";
 import { CollapsibleSection } from "../../shared/collapsible-section";
 import { FilePath } from "../../shared/file-path";
+import { InfoTip } from "../../shared/info-tip";
 import { Segmented } from "../../shared/segmented";
 import { Sparkline } from "../sparkline";
-import { StatRibbon, type RibbonStat } from "../../stats/stat-ribbon";
 import { Skeleton } from "../../ui/skeleton";
 import type { AiPromptRequest } from "../ai-prompt-action";
 import { buildMeasuredFunctionsPrompt } from "../ai-prompts/measured-functions-prompt";
@@ -52,7 +53,6 @@ import type { StepAsks } from "./states";
 import {
   overviewRun,
   RunOverview,
-  SplitBar,
   WindowClaim,
   type LowSignalPromptBuilder,
 } from "./run-overview";
@@ -63,7 +63,6 @@ import {
   POSITION_TAG,
   runHistory,
   runSeconds,
-  runShares,
   secondsText,
   skippedText,
   truncatedCount,
@@ -75,49 +74,13 @@ import { TestsGroup } from "./test-costs";
 import { ACTION_LINK } from "../../shared/link-styles";
 
 /**
- * What stored profile runs measured, on the Performance tab: the run's status
- * strip, its ranked production functions, the unit-test runs apart, and every
+ * What stored profile runs measured, on the Performance tab: the run's time
+ * split, its ranked production functions, the unit-test runs apart, and every
  * stored run. A function with no row has no evidence, which is not the same
  * as cheap, so nothing here reads a missing value as zero.
  */
 
 const sha7 = (sha: string | null) => (sha ? sha.slice(0, 7) : null);
-
-/** Where the run spent its time: repo code, libraries, waits and the rest. Null without the split. */
-export function RunSplit({ run }: { run: MeasuredRun | null }) {
-  const shares = run ? runShares(run) : null;
-  if (!run || !shares) return null;
-  return (
-    <div className="max-w-xs">
-      <SplitBar shares={shares} legend label={`Where the ${run.workload_name} run spent its time`} />
-    </div>
-  );
-}
-
-/** The split for a lede's figure footer: null without a run that has one. */
-export function runSplitFooter(run: MeasuredRun | null): React.ReactNode {
-  return run?.repo_self_share != null ? <RunSplit run={run} /> : null;
-}
-
-/** The lede's sentence for the run: how much of it repo code can move. */
-export function RunSplitSentence({ run }: { run: MeasuredRun | null }) {
-  if (!run) return null;
-  if (run.repo_self_share == null) return <ChangedSince run={run} />;
-  return (
-    <p className="mt-2.5">
-      Repo code explains{" "}
-      <strong className="font-semibold tabular-nums text-[var(--color-text-primary)]">
-        {shareText(run.repo_self_share)}
-        {run.samples != null ? ` of ${formatNumber(run.samples)} samples` : ""}
-      </strong>{" "}
-      in <code className="font-mono text-[0.9em]">{run.workload_name}</code>. The rest is libraries,
-      waits and time outside indexed code; a fix in repo code moves that share and the library calls
-      it makes.
-      {run.note ? <span className="mt-1.5 block">{sentence(run.note)}</span> : null}
-      <ChangedSince run={run} />
-    </p>
-  );
-}
 
 /** The function that holds the run's time through a shared helper: where to start. */
 function CoveringLine({ run }: { run: MeasuredRun }) {
@@ -138,7 +101,7 @@ function CoveringLine({ run }: { run: MeasuredRun }) {
 function ChangedSince({ run }: { run: MeasuredRun }) {
   if (!run.changed_since?.length) return null;
   return (
-    <span className="mt-1.5 block">
+    <p className="mt-1.5 pl-10 text-xs text-[var(--color-text-tertiary)]">
       Changed since this run, so not ranked:{" "}
       {run.changed_since.map((c, i) => (
         <span key={c.symbol_id}>
@@ -148,7 +111,7 @@ function ChangedSince({ run }: { run: MeasuredRun }) {
         </span>
       ))}
       . Run the workload again to measure them.
-    </span>
+    </p>
   );
 }
 
@@ -158,63 +121,22 @@ function sentence(text: string): string {
   return body.endsWith(".") ? body : `${body}.`;
 }
 
-function commitSub(run: MeasuredRun, summary: EvidenceRunSummary | undefined): string | undefined {
-  const at = sha7(run.commit);
-  if (!at) return undefined;
-  if (summary?.freshness === "current") return `at ${at}, the indexed commit`;
-  if (summary?.freshness === "stale") return `at ${at}, not the indexed commit`;
-  return `at ${at}`;
-}
-
-function stripStats(run: MeasuredRun, runs: EvidenceRunSummary[] | undefined): RibbonStat[] {
-  const summary = runs?.find((r) => r.run_id === run.run_id);
-  const kinds = Array.from(new Set((runs ?? []).map((r) => humanizeToken(r.kind).toLowerCase())));
-  return [
-    {
-      label: "Workload",
-      value: run.workload_name,
-      sub: [workloadClassLabel(run.workload_class), summary?.tool].filter(Boolean).join(" · "),
-    },
-    {
-      label: "Repo code explains",
-      value: run.repo_self_share != null ? shareText(run.repo_self_share) : "",
-      sub: run.samples != null ? `of ${formatNumber(run.samples)} samples` : undefined,
-    },
-    {
-      label: "Measured",
-      value: formatRelativeTimeOrNull(run.measured_at, ""),
-      sub: commitSub(run, summary),
-    },
-    {
-      label: "Runs stored",
-      value: runs ? plural(runs.length, "run") : "",
-      sub: kinds.join(", ") || undefined,
-    },
-  ];
-}
-
-/** The meter: the share against one scale for the whole list, with its interval. */
+/** The meter: the share against one scale for the whole list. */
 function ShareMeter({
   row,
   scale,
 }: {
-  row: Pick<MeasuredRow, "share" | "share_low" | "share_high">;
+  row: Pick<MeasuredRow, "share">;
   scale: number;
 }) {
   if (row.share == null || scale <= 0) return null;
   const pct = (v: number) => `${Math.max(0, Math.min(100, (v / scale) * 100))}%`;
   return (
-    <div className="relative mt-1.5 h-1 rounded-full bg-[var(--color-bg-inset)]" aria-hidden="true">
+    <div className="relative h-2 rounded-full bg-[var(--color-bg-inset)]" aria-hidden="true">
       <span
         className="absolute inset-y-0 left-0 rounded-full bg-[var(--color-text-secondary)]"
         style={{ width: pct(row.share) }}
       />
-      {row.share_low != null && row.share_high != null ? (
-        <span
-          className="absolute -inset-y-0.5 border-x border-[var(--color-text-tertiary)]"
-          style={{ left: pct(row.share_low), width: pct(row.share_high - row.share_low) }}
-        />
-      ) : null}
     </div>
   );
 }
@@ -294,28 +216,66 @@ function MeasuredRowItem({
   const findings = row.on_static_findings ?? [];
   const interval = intervalText(row.share_low, row.share_high);
   const verdict = verdictText(row);
+  const [open, setOpen] = useState(false);
+  const detailId = useId();
+  const figures = [interval, row.samples != null ? plural(row.samples, "sample") : null].filter(Boolean).join(" · ");
   return (
-    <li className="group/row grid grid-cols-[28px_minmax(0,1fr)] gap-x-3 gap-y-2 px-1 py-3.5 hover:bg-[var(--color-bg-elevated)] lg:grid-cols-[28px_minmax(0,1fr)_210px_auto] lg:items-start">
-      <span className="pt-0.5 text-right font-mono text-xs tabular-nums text-[var(--color-text-tertiary)]">
+    <li className="group/row grid grid-cols-[28px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-1 py-2.5 hover:bg-[var(--color-bg-elevated)] lg:grid-cols-[28px_minmax(0,1fr)_minmax(0,1.2fr)_52px_auto]">
+      <span className="text-right font-mono text-xs tabular-nums text-[var(--color-text-tertiary)]">
         {formatNumber(row.rank)}
       </span>
       <div className="min-w-0">
-        <p className="font-mono text-[13px] font-medium text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
-          {name}
-        </p>
-        <a href={href} className={`mt-0.5 flex min-w-0 font-mono text-xs ${QUIET_LINK_CLS}`}>
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={detailId}
+          onClick={() => setOpen((v) => !v)}
+          className="flex max-w-full items-baseline gap-1.5 rounded text-left font-mono text-[13px] font-medium text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+        >
+          <ChevronRight
+            aria-hidden="true"
+            className={`h-3 w-3 shrink-0 self-center text-[var(--color-text-tertiary)] transition-transform ${open ? "rotate-90" : ""}`}
+          />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
+        </button>
+        <a href={href} className={`mt-0.5 flex min-w-0 pl-[18px] font-mono text-xs ${QUIET_LINK_CLS}`}>
           <FilePath path={rowLocation(row)} fold className="text-xs" />
         </a>
+      </div>
+      {run.ordering_only || row.share == null ? (
+        <span className="text-right font-mono text-xs text-[var(--color-text-tertiary)] lg:col-start-4">
+          rank {formatNumber(row.rank)}
+        </span>
+      ) : (
+        <>
+          <span className="text-right font-mono text-[13px] font-medium tabular-nums text-[var(--color-text-primary)] lg:order-1">
+            {shareText(row.share)}
+          </span>
+          <div className="col-span-2 col-start-2 lg:col-span-1 lg:col-start-auto">
+            <ShareMeter row={row} scale={scale} />
+          </div>
+        </>
+      )}
+      <div className="col-span-2 col-start-2 hidden lg:order-2 lg:col-span-1 lg:col-start-auto lg:flex lg:justify-end">
+        <RowPromptAction onClick={() => onPrompt(row)} subject={name} />
+      </div>
+      <div id={detailId} hidden={!open} className="col-span-2 col-start-2 pb-1 pl-[18px] lg:order-3 lg:[grid-column:2/-1]">
         {closure ? (
           // Before the verdict, as the CLI orders them: "its own code" reads as the closure's.
-          <p className="mt-1.5 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">Closure: {closure}</p>
+          <p className="mb-1.5 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">Closure: {closure}</p>
         ) : null}
         {verdict ? (
-          <p className="mt-1.5 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">{verdict}</p>
+          <p className="mb-1.5 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">{verdict}</p>
         ) : null}
         {row.database ? (
-          <p className="mt-1 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">
+          <p className="mb-1.5 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">
             Database: {databaseText(row.database)}
+          </p>
+        ) : null}
+        {row.share != null && !run.ordering_only ? (
+          <p className="font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">
+            <span>{figures}</span>
+            {time ? <span className="block">{time}</span> : null}
           </p>
         ) : null}
         <RowMeta row={row} run={run} />
@@ -332,39 +292,15 @@ function MeasuredRowItem({
             <EvidenceWordTag>No static finding</EvidenceWordTag>
           )}
         </p>
-      </div>
-      <div className="col-start-2 min-w-0 lg:col-start-auto">
-        {run.ordering_only || row.share == null ? (
-          <span className="font-mono text-xs text-[var(--color-text-tertiary)]">
-            rank {formatNumber(row.rank)}
-          </span>
-        ) : (
-          <>
-            <span className="font-mono text-[13px] font-medium tabular-nums text-[var(--color-text-primary)]">
-              {shareText(row.share)}
-            </span>{" "}
-            <span className="font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">
-              {[interval, row.samples != null ? plural(row.samples, "sample") : null]
-                .filter(Boolean)
-                .join(" · ")}
-            </span>
-            {time ? (
-              <span className="block font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">
-                {time}
-              </span>
-            ) : null}
-            <ShareMeter row={row} scale={scale} />
-          </>
-        )}
-      </div>
-      <div className="col-start-2 flex items-center lg:col-start-auto lg:justify-end">
-        <RowPromptAction onClick={() => onPrompt(row)} subject={name} />
+        <div className="mt-2 lg:hidden">
+          <RowPromptAction onClick={() => onPrompt(row)} subject={name} />
+        </div>
       </div>
     </li>
   );
 }
 
-/** The rows' heading and description, with the prompt for the rows shown. */
+/** The rows' heading, its description behind an info tip, with the prompt for the rows shown. */
 function RowsHead({
   heading,
   description,
@@ -380,9 +316,13 @@ function RowsHead({
     <div className="mb-3 flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
       <div className="min-w-0">
         {heading ? (
-          <h3 className="text-lg font-semibold text-[var(--color-text-primary)]">{heading}</h3>
-        ) : null}
-        <p className="mt-1 max-w-[70ch] text-xs text-[var(--color-text-secondary)]">{description}</p>
+          <h3 className="flex items-center gap-1.5 text-lg font-semibold text-[var(--color-text-primary)]">
+            {heading}
+            <InfoTip content={description} label="How this list is ranked" />
+          </h3>
+        ) : (
+          <p className="max-w-[70ch] text-xs text-[var(--color-text-secondary)]">{description}</p>
+        )}
       </div>
       <PromptForRowsButton
         count={count}
@@ -478,9 +418,9 @@ function MeasuredRows({
   const group = data?.measured ?? data?.measured_in_tests ?? null;
   const rows = group?.rows ?? [];
   const total = group?.total ?? 0;
-  // One scale for every bar: the widest interval. A row counts the libraries it
+  // One scale for every bar: the largest share. A row counts the libraries it
   // called, so it can be larger than the run's repo-code share.
-  const scale = Math.max(0, ...rows.map((r) => r.share_high ?? r.share ?? 0));
+  const scale = Math.max(0, ...rows.map((r) => r.share ?? 0));
   const promptFor = (subset: MeasuredRow[]): AiPromptRequest => ({
     title: "Prompt for your agent",
     description: `${plural(subset.length, "function")} measured in ${run.workload_name}, in rank order.`,
@@ -528,6 +468,7 @@ function MeasuredRows({
                 : null
             }
           />
+          <ChangedSince run={run} />
         </>
       )}
     </div>
@@ -1025,7 +966,7 @@ function secondsOf(view: RuntimeEvidenceView, runId: string): number | null {
   return summary ? runSeconds(summary) : null;
 }
 
-/** The picked workload: its strip with the lens and its header, then its ranked functions. */
+/** The picked workload: the lens and its header, then its ranked functions. */
 function LeadRun({
   view,
   adapter,
@@ -1060,27 +1001,40 @@ function LeadRun({
             />
           ) : null}
         </div>
-        <StatRibbon stats={stripStats(run, runs)} />
-        <WindowClaim claim={run.window?.claim} className="mt-2" />
-        <CoveringLine run={run} />
         {summary && runs ? (
-          <div className="mt-4">
-            <RunOverview
-              summary={summary}
-              measured={run}
-              runs={runs}
-              reference={view.referenceCommit}
-              lowSignalPrompt={lowSignalPrompt}
-            />
-          </div>
+          <RunOverview
+            summary={summary}
+            measured={run}
+            runs={runs}
+            reference={view.referenceCommit}
+            lowSignalPrompt={lowSignalPrompt}
+          />
+        ) : (
+          // The run's header is not read yet, or the host cannot list runs.
+          <p className="text-sm text-[var(--color-text-secondary)]">
+            <code className="font-mono text-[13px] text-[var(--color-text-primary)]">{run.workload_name}</code>
+            {[
+              run.repo_self_share != null ? `${shareText(run.repo_self_share)} in your code` : null,
+              run.samples != null ? plural(run.samples, "sample") : null,
+              run.measured_at ? `measured ${formatRelativeTimeOrNull(run.measured_at)}` : null,
+              run.commit ? `at ${sha7(run.commit)}` : null,
+            ]
+              .filter(Boolean)
+              .map((part) => ` · ${part}`)}
+          </p>
+        )}
+        <WindowClaim claim={run.window?.claim} className="mt-2" />
+        {run.note ? (
+          <p className="mt-2 text-xs text-[var(--color-text-secondary)]">{sentence(run.note)}</p>
         ) : null}
+        <CoveringLine run={run} />
       </div>
       <MeasuredRows
         key={run.run_id}
         adapter={adapter}
         run={run}
         seconds={secondsOf(view, run.run_id)}
-        heading={`Measured cost in ${run.workload_name}`}
+        heading="Where the time goes"
         description="Production functions ranked by self time with the libraries they call, waits excluded; total adds what each one calls. A share is of the whole run, with its interval. A function with no row has no evidence, which is not the same as cheap."
         onOpenCause={onOpenCause}
         onPrompt={onPrompt}
@@ -1164,8 +1118,8 @@ function nothingStored(view: RuntimeEvidenceView): boolean {
 
 /**
  * The runtime evidence block between the lede and the queue: why stored runs
- * rank nothing when they do not, the strip with the workload lens and the
- * run's header, the measured table, each production statement and route window's functions,
+ * rank nothing when they do not, the workload lens and the run's header,
+ * the measured table, each production statement and route window's functions,
  * the production error groups, each benchmark's results, then the unit-test run, the test time and
  * every stored run, closed. With no ranked workload the newest profile's
  * header still shows: its total, its split, and whether it carries enough

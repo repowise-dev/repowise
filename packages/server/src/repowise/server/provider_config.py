@@ -43,6 +43,7 @@ from repowise.core.providers.llm.resolve import (
     global_config_path,
     read_global_config,
     read_repo_config,
+    record_server_base_url,
     resolve_api_key,
     resolve_llm,
     save_repo_llm_selection,
@@ -128,15 +129,6 @@ def _config_path() -> Path:
 def _load_config() -> dict[str, Any]:
     """A fresh copy of the stored config. Writes go through ``update_global_config``."""
     return json.loads(json.dumps(dict(read_global_config())))
-
-
-def _redact_key(text: str) -> str:
-    """Redact API key material from *text* for logging/error responses."""
-    import re
-
-    # Matches common key prefixes: sk-..., sk-ant-..., sk-proj-..., etc.
-    # Keep first 3 chars to indicate presence, redact rest.
-    return re.sub(r"(sk-[A-Za-z0-9\-_]{4,})", "sk-***", text)
 
 
 # ---------------------------------------------------------------------------
@@ -412,19 +404,11 @@ def list_provider_status(
 
 
 def _base_url_unconfirmed(selection: LLMSelection, repo_path: str | Path | None) -> bool:
-    """Whether chat refuses the repo's config.yaml base URL until the user
-    confirms it (re-saving it from Settings does). No network."""
-    if not selection.base_url or selection.base_url_source != "config.yaml":
-        return False
-    from repowise.core.providers.llm.resolve import UntrustedBaseUrlError, llm_provider_kwargs
+    """Whether chat refuses the base URL the repo's own settings chose until the
+    user confirms it (re-saving it from Settings does). No network."""
+    from repowise.core.providers.llm.resolve import unconfirmed_address
 
-    try:
-        llm_provider_kwargs(selection, repo_path)
-    except UntrustedBaseUrlError:
-        return True
-    except ValueError:
-        return False
-    return False
+    return unconfirmed_address(selection, repo_path) is not None
 
 
 def get_active_provider(
@@ -455,14 +439,16 @@ def set_active_provider(
     *,
     repo_path: str | Path | None = None,
     base_url: Any = UNSET,
+    confirmed: bool = True,
 ) -> None:
     """Persist the active provider/model (and optionally base URL).
 
     With ``repo_id`` the choice goes to that repo's ``.repowise/config.yaml``
     (``repo_path`` is required), the file the CLI reads too. Without it the
     global default in ``provider_config.json`` is set. ``model`` is any
-    string, not only a catalog model. ``base_url`` left out keeps the current
-    one; ``None`` or ``""`` clears it.
+    string, not only a catalog model. ``base_url`` left out keeps the
+    provider's current one; ``None`` or ``""`` clears it. ``confirmed=False``
+    is a choice made over the network, which no key kept on this machine follows.
     """
     if provider_id not in _CATALOG_BY_ID:
         raise UnknownProviderError(f"Unknown provider: {provider_id}")
@@ -473,7 +459,7 @@ def set_active_provider(
         base_url if base_url is UNSET else validate_base_url(base_url),
     )
     if repo_id:
-        _save_repo_choice(choice, repo_id, repo_path)
+        _save_repo_choice(choice, repo_id, repo_path, confirmed)
     else:
         update_global_config(choice.apply_global)
 
@@ -501,6 +487,12 @@ class _Choice:
     base_url: Any
 
     def apply_global(self, config: dict[str, Any]) -> None:
+        previous = config.get("active_provider")
+        if previous != self.provider:
+            # An address belongs to the provider it was set for, and waits for it.
+            waiting = config.setdefault("base_urls", {})
+            _set_or_pop(waiting, previous, config.pop("active_base_url", None))
+            _set_or_pop(config, "active_base_url", waiting.pop(self.provider, None))
         config["active_provider"] = self.provider
         _set_or_pop(config, "active_model", self.model)
         if self.base_url is not UNSET:
@@ -514,14 +506,20 @@ def _set_or_pop(config: dict[str, Any], key: str, value: Any) -> None:
         config.pop(key, None)
 
 
-def _save_repo_choice(choice: _Choice, repo_id: str, repo_path: str | Path | None) -> None:
+def _save_repo_choice(
+    choice: _Choice, repo_id: str, repo_path: str | Path | None, confirmed: bool
+) -> None:
     if repo_path is None:
         raise ValueError(f"Repository {repo_id} has no local checkout to save the provider in.")
     _migrate_repo_selection(repo_id, repo_path)
     save_repo_llm_selection(repo_path, choice.provider, choice.model, choice.base_url)
-    if choice.base_url not in (UNSET, None):
+    if choice.base_url is UNSET:
+        return
+    if choice.base_url and confirmed:
         # Chosen here by the user, so stored keys may be sent to it.
         trust_base_url(repo_path, choice.base_url)
+    else:
+        record_server_base_url(repo_path, choice.provider, choice.base_url)
 
 
 def set_api_key(

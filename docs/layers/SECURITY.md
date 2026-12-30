@@ -54,7 +54,7 @@ page is `med`
 | `pickle_loads` | high | `pickle.loads` |
 | `subprocess_shell_true` | high | `subprocess.*` with `shell=True` |
 | `os_system` | high | `os.system` |
-| `hardcoded_password` | high | a quoted literal assigned to a name containing `password`, any case |
+| `hardcoded_password` | high | a quoted literal assigned to a name ending in `password`, any case, with or without a string type between them (`password: str = "..."`) |
 | `hardcoded_secret` | high | the same for `api_key`, `apikey`, `secret`, `token`, `access_key` |
 | `aws_access_key` | high | `AKIA`/`ASIA` + 16 chars, any variable name |
 | `github_token` | high | `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_` tokens |

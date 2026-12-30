@@ -614,6 +614,8 @@ export interface DeadCodeArtifactTiers {
   mode?: undefined;
   summary: {
     total_findings: number;
+    /** Stored findings `total_findings` leaves out; absent when there are none. */
+    need_a_look?: number;
     deletable_lines: number;
     /** Production files in languages no dead-code pass judges, by language. */
     not_judged?: Record<string, number>;

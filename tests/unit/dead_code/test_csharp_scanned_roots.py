@@ -14,6 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import networkx as nx
+import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
 from repowise.core.analysis.dead_code.csharp_scans import _is_type_finder, read_scans
@@ -220,6 +221,76 @@ def test_custom_export_attributes_reach_mef_roots(tmp_path: Path) -> None:
     assert "SubContextMenuEntry.cs" not in flagged
     assert "CSharpLanguage.cs" not in flagged
     assert "PlainDecorated.cs" in flagged
+
+
+def test_com_visible_true_holds_a_class_wherever_it_sits_in_an_attribute_list(
+    tmp_path: Path,
+) -> None:
+    guid = '[Guid("8A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D")]'
+    files = {
+        "Shell.csproj": '<Project Sdk="Microsoft.NET.Sdk" />\n',
+        "OverlayIcon.cs": f"[ComVisible(true)]\n{guid}\npublic class OverlayIcon {{ }}\n",
+        "Qualified.cs": (
+            "[System.Runtime.InteropServices.ComVisibleAttribute(true)]\npublic class Qualified { }\n"
+        ),
+        "ShortQualified.cs": (
+            "[global::System.Runtime.InteropServices.ComVisible(true)]\n"
+            "public class ShortQualified { }\n"
+        ),
+        "FirstInList.cs": (
+            '[ComVisible(true), Guid("1A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D")]\n'
+            "public class FirstInList { }\n"
+        ),
+        "LastInList.cs": (
+            '[Guid("2A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"), ComVisible(true)]\n'
+            "public class LastInList { }\n"
+        ),
+        "SplitList.cs": (
+            '[\n    Guid("3A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"),\n    ComVisible( true )\n]\n'
+            "public class SplitList { }\n"
+        ),
+        "TypeTarget.cs": "[type: ComVisible(visibility: true)]\npublic class TypeTarget { }\n",
+        "Hidden.cs": f"[ComVisible(false)]\n{guid}\npublic class Hidden {{ }}\n",
+        "HiddenInList.cs": (
+            '[Guid("4A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"), ComVisible(false)]\n'
+            "public class HiddenInList { }\n"
+        ),
+        "GuidOnly.cs": f"{guid}\npublic class GuidOnly {{ }}\n",
+        "LookAlike.cs": "[MyComVisible(true)]\npublic class LookAlike { }\n",
+        # A target other than type: applies to the whole list, never to the type.
+        "PropTarget.cs": (
+            '[property: DisplayName("X"), ComVisible(true)]\npublic record PropTarget(int X);\n'
+        ),
+        # Assembly-level files stay reachable; the public class is still an unused export.
+        "AsmList.cs": (
+            '[assembly: Guid("5A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"), ComVisible(true)]\n'
+            "public class AsmList { }\n"
+        ),
+        "ModList.cs": (
+            '[module: Guid("6A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"), ComVisible(true)]\n'
+            "public class ModList { }\n"
+        ),
+    }
+    flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
+    held = {
+        "OverlayIcon.cs",
+        "Qualified.cs",
+        "ShortQualified.cs",
+        "FirstInList.cs",
+        "LastInList.cs",
+        "SplitList.cs",
+        "TypeTarget.cs",
+    }
+    assert flagged.isdisjoint(held), flagged & held
+    assert {
+        "Hidden.cs",
+        "HiddenInList.cs",
+        "GuidOnly.cs",
+        "LookAlike.cs",
+        "PropTarget.cs",
+        "AsmList.cs",
+        "ModList.cs",
+    } <= flagged, flagged
 
 
 #: A repository's own type finder, the library assembly scans and Razor's
@@ -757,3 +828,89 @@ def test_a_view_names_a_component_class_without_the_ending(tmp_path: Path) -> No
         )
     flagged = _flagged(_report(tmp_path, {k: v.encode() for k, v in files.items()}))
     assert flagged == {"Components/Banner.cs"}
+
+
+_ATTRIBUTE_FILES = {
+    "Route.cs": (
+        "namespace App;\npublic class RouteAttribute : Attribute {}\n"
+        "public class GetRouteAttribute : RouteAttribute {}\n"
+    ),
+    "Marked.cs": '[Route("/a,b")]\npublic class Marked {}\n',
+    "Qualified.cs": "[App.RouteAttribute]\npublic class Qualified {}\n",
+    "Listed.cs": "[Serializable, Route]\npublic class Listed {}\n",
+    "Targeted.cs": "[type: Route]\npublic class Targeted {}\n",
+    "Derived.cs": "[GetRoute]\npublic class Derived {}\n",
+    "Static.cs": "[Route]\npublic static class Static {}\n",
+    "Child.cs": "public class Child : Marked {}\n",
+    "Part.cs": "public partial class Part {}\n",
+    "Part.Routes.cs": "[Route]\npublic partial class Part {}\n",
+    "Other.cs": "[Obsolete, Column]\npublic class Other {}\n",
+    "Plain.cs": "public class Plain {}\n",
+}
+_SCAN = (
+    "public class Host {{\n  public void Run(System.Reflection.Assembly asm) {{\n"
+    "    foreach (Type type in asm.GetTypes()) {{ if ({}) Add(type); }}\n  }}\n}}\n"
+)
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        "type.GetCustomAttributes(typeof(RouteAttribute), true).Length > 0",
+        "type.GetCustomAttribute<RouteAttribute>() != null",
+        "type.GetCustomAttributes<App.RouteAttribute>().Any()",
+        "type.GetCustomAttribute<global::App.RouteAttribute>() != null",
+        "type.IsDefined(typeof(RouteAttribute), false)",
+        "type.IsDefined(typeof(global::App.RouteAttribute))",
+        "Attribute.GetCustomAttribute(type, typeof(RouteAttribute)) != null",
+        "Attribute.IsDefined(type.GetTypeInfo(), typeof(RouteAttribute))",
+        "type.CustomAttributes.Any(a => a.AttributeType == typeof(RouteAttribute))",
+    ],
+)
+def test_types_carrying_an_attribute_a_scan_reads_are_used(tmp_path: Path, read: str) -> None:
+    sources = {rel: text.encode() for rel, text in _ATTRIBUTE_FILES.items()}
+    sources["Host.cs"] = _SCAN.format(read).encode()
+    flagged = _flagged(_report(tmp_path, sources))
+    assert flagged & _ATTRIBUTE_FILES.keys() - {"Route.cs"} == {"Other.cs", "Plain.cs"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # One type in hand is no scan, and a filter on an inert mark looks for the others.
+        "object Of(object o) => o.GetType().GetCustomAttribute<ColumnAttribute>();",
+        "object All(Assembly a) => a.GetTypes().Where(t => !t.IsDefined(typeof(ObsoleteAttribute)));",
+    ],
+)
+def test_reading_an_attribute_that_finds_no_type_keeps_nothing(tmp_path: Path, body: str) -> None:
+    sources = {
+        "Other.cs": _ATTRIBUTE_FILES["Other.cs"].encode(),
+        "Host.cs": f"public class Host {{ public {body} }}\n".encode(),
+    }
+    assert "Other.cs" in _flagged(_report(tmp_path, sources))
+
+
+@pytest.mark.parametrize(
+    ("read", "held"), [("ExcludeFromCodeCoverageAttribute", True), ("OtherAttribute", False)]
+)
+def test_a_type_whose_inert_attribute_a_scan_reads_is_never_deletion_ready(
+    tmp_path: Path, read: str, held: bool
+) -> None:
+    sources = {
+        "App.csproj": b'<Project Sdk="Microsoft.NET.Sdk"></Project>',
+        "Lib/Old.cs": (
+            b"namespace App.Lib;\n[ExcludeFromCodeCoverage]\npublic class Old {}\n"
+            b"public class Used { public void Go() {} }\n"
+        ),
+        "Main.cs": (
+            b"using App.Lib;\nnamespace App;\n"
+            b"class Run { Used u; void X(Used v) { v.Go(); } }\n"
+        ),
+        "Host.cs": (
+            "public class Host { public object All(Assembly a) => "
+            f"a.GetTypes().Where(t => t.IsDefined(typeof({read}))); }}\n"
+        ).encode(),
+    }
+    (finding,) = [f for f in _report(tmp_path, sources).findings if f.symbol_name == "Old"]
+    assert finding.safe_to_delete is not held, finding.evidence
+    assert held is any("Carries [ExcludeFromCodeCoverage]" in e for e in finding.evidence)

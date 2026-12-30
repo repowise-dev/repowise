@@ -68,6 +68,10 @@ Claude Code loads a schema only when the model asks for that tool, so it gets th
 | `+name` / `-name` alone | each client's default adjusted |
 | plain names | exactly those tools |
 
+`config set` and `agents add --tools` refuse a name that is no profile or tool, and
+`repowise doctor` reports one already saved. The server leaves such a name out; when
+every name in a list is unknown, each client gets its default.
+
 One setting, `mcp.tools`, sets it for every client:
 
 ```bash
@@ -120,6 +124,19 @@ Responses fit 24,000 characters (32,000 with a nonempty `include` for most tools
 
 A value outside a closed vocabulary (a misspelled `kind`, `include` key or `mode`) is dropped, never applied as a filter matching nothing, and named in `ignored_arguments` with the valid values. [Per-tool shapes](../reference/MCP_RESPONSE_FIELDS.md#ignored-arguments).
 
+### Private files
+
+The tools do not read these, in any folder:
+
+- `.git/` and `.repowise/`
+- `.env`, `.envrc`, `.env.*`, `.env-*`, `.env_*` and `*.env`
+- `.npmrc`, `.pypirc`, `.netrc`, `.pgpass`, `.git-credentials`, `.htpasswd`, `.aws/credentials`, `.docker/config.json`, `.kube/config`
+- `secret` and `secrets` with `.json`, `.toml`, `.yaml` or `.yml`, `service-account*.json`, `*.tfvars`
+- `*.key`, `*.pem` and private SSH keys (`id_rsa` and the like)
+- a copy of one (`id_rsa.bak`)
+
+Asked for by path, they answer that the path is private. Line searches and `references` skip them, and say so in `not_searched` next to `complete`, whether there was a match or not. Decisions are not mined from them, and a stored one that was is not served. Read as any other file: templates (`.env.example`, `prod.tfvars.sample`, `secrets.template.yaml`), a Helm chart's `charts/<name>/templates/secret.yaml`, `*.schema.json`, and `.key` translations in a folder such as `locales/` or `i18n/`. The web UI's file view follows the same rule.
+
 ### Parameters accepted but not advertised
 
 A parameter or `include` value marked "Accepted, not advertised" below is left out of the schema to save tokens. The server still validates and applies it when a call passes it.
@@ -165,10 +182,10 @@ Answers a how, where or why question in one call: hybrid retrieval over the wiki
 | `question` | string | required | One specific question in plain language, naming the behaviour, input or error. Split a multi-part task |
 | `scope` | string | none | Path prefix to restrict retrieval, e.g. `"src/auth/"` |
 | `include` | list[string] | none | `evidence` (full evidence, larger budget, ignored without an LLM provider), `diagnostics` (adds `retrieval_quality`) |
-| `identifiers` | list[string] | none | Fill it in on every call, guesses are fine: up to 12 code names (functions, classes, modules, config keys). They rank files as a retrieval leg of their own, beside the question's, and are never added to the question. A bare string is one name; blanks and exact repeats are dropped, and names past 12 or over 100 characters are counted in `_meta.ignored_arguments` |
+| `identifiers` | list[string] | none | Fill it in on every call, guesses are fine: up to 12 code names (functions, classes, modules, config keys). They rank files as a retrieval leg of their own, beside the question's, and are never added to the question. A bare string is one name; blanks and exact repeats are dropped, and names past 12 or over 100 characters are counted in `_meta.ignored_arguments`. A name that stands only in files the reply does not list comes back with its line in `identifiers_elsewhere`, one that stands in no file in `identifiers_not_found` |
 | `repo` | string | default repo | `"all"` not supported |
 
-**Returns** `answer`, `confidence`, `citations`, `symbol_bodies`, `candidate_files`, `best_guesses` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_answer)). On `low`, read the named rows, then `candidate_files`, before searching again. Without an LLM provider it answers from retrieval, marked `degraded`.
+**Returns** `answer`, `confidence`, `citations`, `symbol_bodies`, `candidate_files`, `best_guesses` ([fields](../reference/MCP_RESPONSE_FIELDS.md#get_answer)). On `low`, read the named rows, then `candidate_files`, before searching again. Without a model set up for repowise it answers from retrieval, marked `degraded`; an API key only found in the environment is named in `unused_key`, not used.
 
 A question about speed adds `measured`: up to 3 measured functions from stored runs, the same rows `get_health(include=["performance"])` lists. With nothing to rank, `measured` carries `status` (`no_runtime_data`, `no_program_run`, `stale`, `needs_update`, `ahead_of_index`, `not_ranked`) and the `command` to run.
 
@@ -237,7 +254,7 @@ get_symbol(symbol_id="repowise#a1b2c3d4e5f6", query="FAILED")
 
 ## `search_codebase`
 
-Hybrid search routed by query shape: identifiers hit the symbol index, paths resolve files, prose runs wiki-semantic search, and a grep pattern (`a|b|c` or a regex such as `enqueue\(`) serves the lines it matches. Use it for ranked hits, such as resolving an identifier to a `symbol_id`. For a question, use `get_answer`.
+Hybrid search routed by query shape: identifiers hit the symbol index, paths resolve files, prose runs wiki-semantic search, and a grep pattern (`a|b|c` or a regex such as `enqueue\(`) serves the lines it matches. A plain word (`routing`) with no symbol hits is answered from concept search, and `note` says so. A code-shaped miss (`foo_bar`) never falls back to pages. Use it for ranked hits, such as resolving an identifier to a `symbol_id`. For a question, use `get_answer`.
 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
@@ -414,14 +431,14 @@ Unreachable files, unused exports, unused internals and zombie packages, tiered 
 | Parameter | Type | Default | Meaning |
 |-----------|------|---------|---------|
 | `kind` | string | all | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method`, `zombie_package` |
-| `min_confidence` | float or string | `0.4` | Floor; or `"high"` (0.7), `"medium"` (0.4), `"low"` (0.0) |
-| `tier` | string | all | `high` (0.7+), `medium` (0.4 to 0.7), `low` |
+| `min_confidence` | float or string | `0.5` | Floor; or `"high"` (0.7), `"medium"` (0.5), `"low"` (everything stored, as `0.4`) |
+| `tier` | string | all | `high` (0.7+), `medium` (0.5 to 0.7), `low` (needs a look: listed on request, counted in `summary.need_a_look`) |
 | `safe_only` | bool | `false` | Deletion-ready only: drops runtime-load risk such as dynamic imports and framework-registered functions |
 | `limit` | int | `10` | Per tier, clamped to 25 |
 | `directory` | string | none | Path-prefix filter |
 | `owner` | string | none | Primary-owner filter |
 | `group_by` | string | none | `directory` or `owner` rollup |
-| `include_internals` | bool | `false` | Also scan private symbols (more false positives) |
+| `include_internals` | bool | `false` | Private symbols. Withheld for low precision, so they stay unlisted; `repowise dead-code --include-internals` lists them |
 | `include_zombie_packages` | bool | `true` | Monorepo package findings |
 | `no_unreachable` | bool | `false` | Skip unreachable-file findings |
 | `no_unused_exports` | bool | `false` | Skip unused-export findings |

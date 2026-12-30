@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select
 
+from repowise.core.analysis.dead_code.serving import split_listed
 from repowise.core.components.catalog import Catalog, Component, read_catalog
 from repowise.core.components.ownership import Activity, assess_component, build_activity
 from repowise.core.components.resolve import (
@@ -23,7 +25,7 @@ from repowise.core.components.resolve import (
 )
 from repowise.core.components.rollup import rollup_component
 from repowise.core.persistence.crud import code_file_rows, indexed_file
-from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
+from repowise.core.persistence.crud.analysis.dead_code import stored_production_findings
 from repowise.core.persistence.crud.repository import ANALYSIS_RAN_KEY, failed_stage
 from repowise.core.persistence.models import (
     DeadCodeFinding,
@@ -250,12 +252,18 @@ async def component_rollups(
     repository_id: str,
     files_by_component: dict[str, list[str]],
     test_files: set[str],
+    *,
+    cut: Mapping[str, Any] | None = None,
+    every_stored: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Rollup figures per component name, from one read of each fact table.
 
     The union of every component's files is read once per table (chunked
     ``IN``), and the dead-code run status once, whatever the batch size; the
     rows are then partitioned by file, so each component folds only its own.
+    *cut* is ``lookup`` and ``alias`` for the dead-code cross-repo cut.
+    *every_stored* counts the dead-code findings that need a look too, for a
+    comparison over time: a finding that ages onto the default list is not new.
     """
     files = sorted({f for paths in files_by_component.values() for f in paths})
     git = await _rows_for(
@@ -272,16 +280,20 @@ async def component_rollups(
     )
     # The findings the Dead code page counts: open, in production code.
     findings, _outside = (
-        await shown_production_findings(session, repository_id) if files else ([], {})
+        await stored_production_findings(session, repository_id, **(cut or {}))
+        if files
+        else ([], {})
     )
     in_batch = set(files)
-    dead = [(f.file_path, f.lines) for f in findings if f.file_path in in_batch]
+    findings = [f for f in findings if f.file_path in in_batch]
+    listed, rest = (findings, []) if every_stored else split_listed(findings)
+    rest_by_file = Counter(f.file_path for f in rest)
     ran = await dead_code_ran(session, repository_id) if files else False
     git_rows = {r.file_path: dict(r._mapping) for r in git}
     health_rows = {r[0].file_path: r[0] for r in health}
     dead_by_file: dict[str, list[tuple[str, int | None]]] = {}
-    for path, lines in dead:
-        dead_by_file.setdefault(path, []).append((path, lines))
+    for f in listed:
+        dead_by_file.setdefault(f.file_path, []).append((f.file_path, f.lines))
     return {
         name: rollup_component(
             paths,
@@ -289,6 +301,7 @@ async def component_rollups(
             git_rows=git_rows,
             health_rows=health_rows,
             dead_rows=[row for p in paths for row in dead_by_file.get(p, ())],
+            dead_need_a_look=[p for p in paths for _ in range(rest_by_file[p])],
             dead_code_ran=ran,
         )
         for name, paths in files_by_component.items()

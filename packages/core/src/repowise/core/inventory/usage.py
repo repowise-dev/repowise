@@ -434,9 +434,11 @@ async def _reached_from(session: Any, repository_id: str, roots: list[str]) -> s
 
 
 async def _unreachable_findings(session: Any, repository_id: str, files: set[str]) -> set[str]:
-    """*files* with an unreachable_file finding the dead-code surface serves:
-    open, of a shown kind, in no gated language."""
+    """*files* with an unreachable_file finding on the default dead-code list:
+    open, of a shown kind, in no gated language, and with no doubt that keeps it
+    off the list."""
     from repowise.core.analysis.dead_code.models import DeadCodeKind
+    from repowise.core.analysis.dead_code.serving import split_listed
     from repowise.core.persistence.crud import get_dead_code_findings
 
     unreachable: set[str] = set()
@@ -448,7 +450,7 @@ async def _unreachable_findings(session: Any, repository_id: str, files: set[str
             kind=DeadCodeKind.UNREACHABLE_FILE.value,
             file_paths=ordered[i : i + _CHUNK],
         )
-        unreachable.update(f.file_path for f in found)
+        unreachable.update(f.file_path for f in split_listed(found)[0])
     return unreachable
 
 

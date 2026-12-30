@@ -90,7 +90,7 @@ export function ConnectEvidenceState({
           agent profile a real run of the program and add it.
         </p>
         <AiPromptButton
-          label="Copy prompt for your agent"
+          label="Copy prompt"
           copyText={() => prompt()}
         />
       </div>
@@ -118,7 +118,7 @@ export function ConnectEvidenceState({
           </p>
         ) : null}
         <AiPromptButton
-          label="Copy prompt for your agent"
+          label="Copy prompt"
           copyText={() => prompt()}
         />
         {hint !== undefined ? (
@@ -185,7 +185,7 @@ export function GoodState({
   /** "worth doing now in production code", "in all code". */
   scope: string;
   analyzedCommit: string | null | undefined;
-  /** The accounting sentence for the scope. */
+  /** What the scope leaves to investigate. */
   children?: React.ReactNode;
 }) {
   const at = analyzedCommit ? ` at ${analyzedCommit.slice(0, 7)}` : "";

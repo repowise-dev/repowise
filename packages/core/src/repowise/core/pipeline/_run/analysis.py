@@ -17,7 +17,7 @@ from repowise.core.pipeline.phases._common import (
     limit_to_top_pagerank,
 )
 from repowise.core.pipeline.phases.analysis import INDEX_ONLY_RUN_REASON, STRUCTURAL_RUN_REASON
-from repowise.core.pipeline.progress import STAGE_ANALYSIS, emit_stage
+from repowise.core.pipeline.progress import STAGE_ANALYSIS, emit_stage, emit_warning
 from repowise.core.pipeline.resume import ResumePhase
 
 from .state import PipelineRun
@@ -32,6 +32,7 @@ async def run_analysis_phase(run: PipelineRun) -> None:
     run.skip_analysis = await _rehydrate_analysis(run)
     if not run.skip_analysis:
         await _compute_analysis(run)
+    _detect_api_contracts(run)
     _build_knowledge_graph(run)
     if run.resume_controller is not None and not run.skip_analysis:
         await _checkpoint_analysis(run)
@@ -39,7 +40,7 @@ async def run_analysis_phase(run: PipelineRun) -> None:
 
 def _limit_test_run(run: PipelineRun) -> None:
     # Same helper as ``run_generation`` so the two ``--test-run`` paths cannot drift.
-    if not (run.test_run and run.generate_docs):
+    if not run.limits_files:
         return
     run.parsed_files = limit_to_top_pagerank(
         run.parsed_files, run.graph_builder, n=TEST_RUN_FILE_LIMIT
@@ -67,7 +68,10 @@ async def _rehydrate_analysis(run: PipelineRun) -> bool:
     except Exception as exc:
         logger.warning("resume_rehydrate_analysis_failed_recomputing", error=str(exc))
         return False
-    if not await controller.has_completed_decision_extraction():
+    if run.defer_decisions:
+        run.decisions_deferred = True
+        run.decisions_read = await controller.decisions_read()
+    elif not await controller.has_completed_decision_extraction():
         await _backfill_decisions(run)
     return True
 
@@ -105,6 +109,23 @@ async def _backfill_decisions(run: PipelineRun) -> None:
         )
 
 
+async def _extract_decisions(run: PipelineRun) -> Any | None:
+    """Decision extraction beside the other analyses, or None when the caller does it later."""
+    if run.defer_decisions:
+        run.decisions_deferred = True
+        return None
+    return await _orch._run_decision_extraction(
+        run.repo_path,
+        llm_client=run.llm_client,
+        graph_builder=run.graph_builder,
+        git_meta_map=run.git_meta_map,
+        parsed_files=run.parsed_files,
+        source_map=run.source_map,
+        progress=run.progress,
+        no_model_reason=_no_model_reason(run),
+    )
+
+
 async def _compute_analysis(run: PipelineRun) -> None:
     """Run dead code, health, decisions and doc drift concurrently.
 
@@ -132,18 +153,10 @@ async def _compute_analysis(run: PipelineRun) -> None:
             run.parsed_files,
             repo_path=run.repo_path,
             coverage_report_paths=run.coverage_report_paths,
+            clone_scan=run.clone_scan,
             progress=progress,
         ),
-        _orch._run_decision_extraction(
-            run.repo_path,
-            llm_client=run.llm_client,
-            graph_builder=run.graph_builder,
-            git_meta_map=run.git_meta_map,
-            parsed_files=run.parsed_files,
-            source_map=run.source_map,
-            progress=progress,
-            no_model_reason=_no_model_reason(run),
-        ),
+        _extract_decisions(run),
         _orch._run_doc_drift_analysis(
             run.source_map,
             file_infos=run.file_infos,
@@ -159,6 +172,25 @@ async def _compute_analysis(run: PipelineRun) -> None:
     run.dead_code_failed = run.dead_code_report is None
     run.gen_dead_code_report = run.dead_code_report
     run.gen_decision_report = run.decision_report
+
+
+def _detect_api_contracts(run: PipelineRun) -> None:
+    """Flag framework-defined HTTP surfaces: the knowledge graph tags them and
+    they render as api_contract pages. The graph's own nodes stay as the
+    traverser flagged them, in an update too."""
+    from repowise.core.generation import detect_code_api_contracts as _detect_apis
+
+    progress = run.progress
+    try:
+        flipped = _detect_apis(run.parsed_files)
+        if flipped and progress:
+            progress.on_message("info", f"→ Detected {flipped} additional API contract file(s)")
+    except Exception as _api_err:
+        logger.warning("api_contract_detection_failed", error=str(_api_err))
+        emit_warning(
+            progress,
+            f"API contract detection skipped ({_api_err}); endpoint pages may be missing.",
+        )
 
 
 def _build_knowledge_graph(run: PipelineRun) -> None:
@@ -286,6 +318,7 @@ async def _checkpoint_analysis(run: PipelineRun) -> None:
             dead_code_failed=run.dead_code_failed,
             health_report=run.health_report,
             decision_report=run.decision_report,
+            decisions_deferred=run.decisions_deferred,
             doc_drift_report=run.doc_drift_report,
             git_metadata_list=run.git_metadata_list,
             vector_store=run.vector_store,

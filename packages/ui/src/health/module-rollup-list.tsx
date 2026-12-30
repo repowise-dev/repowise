@@ -132,7 +132,6 @@ export function ModuleRollupList({
         onSort={toggle}
         {...(onSelect ? { onRowClick: onSelect } : {})}
         stacked="sm"
-        bare
       />
       {modules.length > pageSize ? (
         <div className="border-t border-[var(--color-border-default)] px-3 py-2 text-xs text-[var(--color-text-tertiary)]">

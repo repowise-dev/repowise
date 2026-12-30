@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import sys
+from collections.abc import Callable
+from types import FrameType
+
 import pytest
 
 from repowise.core.analysis.health.biomarkers import FileContext
 from repowise.core.analysis.health.biomarkers.large_method import LargeMethodDetector
+from repowise.core.analysis.health.complexity import markup
 from repowise.core.analysis.health.complexity.models import FunctionComplexity
 from repowise.core.analysis.health.complexity.walker import walk_file
 
@@ -225,3 +230,45 @@ def test_a_ruby_chain_handed_a_symbol_proc_stays_code() -> None:
         + "\n    .map(&:name)\nend\n"
     )
     assert _only_function("m.rb", "ruby", source).markup_nloc == 0
+
+
+def test_an_argument_chain_that_starts_with_a_plain_call_keeps_that_row_code() -> None:
+    links = '    .option(\n      make(level)\n        .text("A")\n        .hint("B"))\n'
+    # Of the four rows only ``make(level)`` is code.
+    assert _js(links + _links('    .option("--d{i}", "D")')).markup_nloc == 27
+
+
+def _nested(depth: int) -> str:
+    """Schemas in schemas, each a chain in an argument of the one around it."""
+    chain = 'z.string().min(1).describe("leaf")'
+    for level in range(depth):
+        chain = f'z.object({{\n  k{level}: {chain}\n}}).min(1).describe("level {level}")'
+    return chain
+
+
+def _long(links: int) -> str:
+    """One chain of many links in an argument."""
+    argument = "z" + "".join(f'\n  .set("k{i}", {i})' for i in range(links))
+    return f'z.object({argument}).describe("long").min(1)'
+
+
+def _work(source: str) -> int:
+    """How many function calls inside ``markup`` one walk of *source* makes."""
+    calls = 0
+
+    def count(frame: FrameType, event: str, _arg: object) -> None:
+        nonlocal calls
+        calls += event == "call" and frame.f_code.co_filename == markup.__file__
+
+    previous = sys.getprofile()
+    sys.setprofile(count)
+    try:
+        walk_file("m.ts", "typescript", f"export const schema = {source};\n".encode())
+    finally:
+        sys.setprofile(previous)
+    return calls
+
+
+@pytest.mark.parametrize(("shape", "size"), [(_nested, 4), (_long, 60)])
+def test_the_work_grows_with_the_size_of_a_chain(shape: Callable[[int], str], size: int) -> None:
+    assert _work(shape(2 * size)) <= 2.2 * _work(shape(size))

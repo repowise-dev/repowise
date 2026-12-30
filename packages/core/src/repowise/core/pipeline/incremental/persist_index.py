@@ -27,6 +27,7 @@ from ._common import LogFn, _noop_log
 from .commits import persist_incremental_commits
 from .external_systems import refresh_external_systems
 from .health import persist_partial_health
+from .loaders import gone_git_paths
 from .prune import REQUIRED_PRUNE_RETRY_STEPS, PruneHoldError, prune_deleted_files
 from .routes import refresh_routes, refresh_sites
 
@@ -189,13 +190,30 @@ async def mark_tombstones(ctx: IncrementalPersist) -> None:
     # next full regeneration.
     from repowise.core.pipeline.persist import (
         mark_tombstone_pages,
+        outside_link_candidates,
         tombstone_candidates,
     )
+    from repowise.core.pipeline.persist.tombstones import mark_deferred_pages
 
     with timed(ctx.timings, "persist.tombstones"):
-        ctx.tombstoned_page_ids += await mark_tombstone_pages(
-            ctx.session, ctx.repo_id, tombstone_candidates(ctx.file_diffs)
+        gone = tombstone_candidates(ctx.file_diffs)
+        dropped = await outside_link_candidates(
+            ctx.session, ctx.repo_id, _outside_links(ctx) - {path for path, _ in gone}
         )
+        ctx.tombstoned_page_ids += await mark_tombstone_pages(
+            ctx.session, ctx.repo_id, gone + dropped
+        )
+        if dropped:
+            # No diff names these files, so nothing else tells the pages that cover them.
+            await mark_deferred_pages(
+                ctx.session,
+                ctx.repo_id,
+                scope="changed",
+                repo_path=Path(ctx.repo_path),
+                paths=[path for path, _ in dropped],
+                parsed_files=ctx.parsed_files,
+                graph_builder=ctx.graph_builder,
+            )
 
 
 async def rebuild_tree(ctx: IncrementalPersist) -> None:
@@ -233,36 +251,8 @@ async def persist_git(ctx: IncrementalPersist) -> None:
             ctx.git_decay_map,
             ctx.full_git_summary,
             keep_commit_health=not ctx.history_window_changed,
-            gone_paths=_deleted_paths(ctx),
+            gone_paths=gone_git_paths(ctx.repo_path, ctx.file_diffs),
         )
-
-
-def _deleted_paths(ctx: IncrementalPersist) -> set[str]:
-    """Paths this range deleted or renamed away that are gone from disk and git.
-
-    Keyed like ``git_metadata``: relative to the git root, which is not the
-    indexed directory when the index covers a subdirectory.
-    """
-    from repowise.core.pipeline.persist import _FileLiveness
-
-    if not ctx.repo_path:
-        return set()
-    liveness = _FileLiveness(ctx.repo_path, git_root_keyed=True)
-    top = liveness._git_toplevel()
-    try:
-        prefix = Path(ctx.repo_path).resolve().relative_to(top).as_posix() if top else ""
-    except ValueError:
-        return set()
-    candidates = {
-        f"{prefix}/{path}" if prefix else path
-        for fd in ctx.file_diffs or []
-        for path in (
-            fd.path if fd.status == "deleted" else None,
-            getattr(fd, "old_path", None) if fd.status == "renamed" else None,
-        )
-        if path
-    }
-    return {path for path in candidates if not liveness.is_live(path)}
 
 
 async def capture_commits(ctx: IncrementalPersist) -> None:
@@ -320,6 +310,18 @@ async def persist_nodes(ctx: IncrementalPersist) -> None:
         # This carries the fresh global metrics. The upsert gate compares the
         # snapshot with stored rows and only writes nodes whose values changed.
         await persist_graph_nodes(ctx.session, ctx.repo_id, ctx.graph_builder, timings=ctx.timings)
+
+    # A config-only or deletion-only update may have no partial health report.
+    # In that case the health writer will not run to align stored classifications.
+    if ctx.partial_health_report is None:
+        from repowise.core.persistence.crud import refresh_health_classifications
+
+        with timed(ctx.timings, "persist.health.classifications"):
+            await refresh_health_classifications(
+                ctx.session,
+                ctx.repo_id,
+                repo_root=ctx.repo_path,
+            )
 
 
 async def persist_health(ctx: IncrementalPersist) -> None:
@@ -418,7 +420,6 @@ async def backfill_related(ctx: IncrementalPersist) -> None:
             ctx.session,
             ctx.repo_id,
             import_edges=file_import_edges(ctx.graph_builder),
-            git_meta_map=ctx.git_meta_map,
             pagerank=ctx.graph_builder.pagerank(),
         )
     if changed_rel:
@@ -439,7 +440,12 @@ async def refresh_externals(ctx: IncrementalPersist) -> None:
     # Gated + no LLM (see refresh_external_systems).
     with timed(ctx.timings, "persist.external_systems"):
         await refresh_external_systems(
-            ctx.session, ctx.repo_id, ctx.repo_path, ctx.file_diffs, log=ctx.log
+            ctx.session,
+            ctx.repo_id,
+            ctx.repo_path,
+            ctx.file_diffs,
+            full_scope=ctx.reconcile_full_scope,
+            log=ctx.log,
         )
 
 
@@ -490,8 +496,11 @@ async def purge_retired_decisions(ctx: IncrementalPersist) -> None:
     from repowise.core.persistence.crud import (
         purge_proposed_decisions_by_source,
     )
+    from repowise.core.persistence.crud.decisions import purge_proposed_decisions_in_files
 
     await purge_proposed_decisions_by_source(ctx.session, ctx.repo_id, "code_comment")
+    if outside := _outside_links(ctx):
+        await purge_proposed_decisions_in_files(ctx.session, ctx.repo_id, outside)
     # Mined git archaeology records are kept here even on a history-window
     # change: this path never re-mines them, so purging would only lose them.
     # The docs update replaces them when it re-mines (see ``upsert_decisions``).
@@ -505,13 +514,28 @@ async def follow_adr_files(ctx: IncrementalPersist) -> None:
     await apply_adr_presence(ctx.session, ctx.repo_id, ctx.repo_path)
 
 
+async def refresh_governance(ctx: IncrementalPersist) -> None:
+    # Hotspots are ranked again on every update, and the steps above can retire
+    # a decision. A docs update does this after its own decision steps.
+    from repowise.core.pipeline.persist import refresh_governance_findings
+
+    with timed(ctx.timings, "persist.governance"):
+        await refresh_governance_findings(ctx.session, ctx.repo_id)
+
+
 def _files_came_or_went(ctx: IncrementalPersist) -> bool:
     """Whether a file was added, deleted or renamed: only then can an ADR move."""
     return any(fd.status != "modified" for fd in ctx.file_diffs or [])
 
 
+def _outside_links(ctx: IncrementalPersist) -> set[str]:
+    """The links this run's walk left out for leading out of the repository."""
+    stats = getattr(ctx.graph_builder, "traversal_stats", None)
+    return set(getattr(stats, "outside_links", None) or ())
+
+
 def _left_index(ctx: IncrementalPersist) -> set[str]:
-    """Documents the change detector dropped as no longer indexable, though on disk.
+    """Files no longer indexable though on disk: documents the change detector dropped.
 
     Only those: any other deleted path that still exists keeps its rows, as the
     disk-and-git liveness rule intends.
@@ -528,6 +552,9 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
     # After every step that upserts rows by path on purpose: the git step
     # indexes the changed *paths*, deleted ones included, so the prune has to
     # have the final say on what the store claims.
+    from ..persist import HeldPrune
+
+    held = HeldPrune()
     await prune_deleted_files(
         ctx.session,
         ctx.repo_id,
@@ -541,6 +568,8 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         health_report=ctx.partial_health_report,
         pruned=ctx.pruned_paths,
         left_index=_left_index(ctx),
+        outside_links=_outside_links(ctx),
+        held=held,
         skip=ctx.skip,
         log=ctx.log,
         degraded=ctx.degraded,
@@ -548,7 +577,7 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         timings=ctx.timings,
     )
     if ctx.prune_refusals:
-        raise PruneHoldError(ctx.failed_steps or ())
+        raise PruneHoldError(ctx.failed_steps or (), held=held)
 
 
 async def refresh_git_rollups(ctx: IncrementalPersist) -> None:
@@ -664,7 +693,8 @@ INDEX_STEPS: tuple[Step, ...] = (
     Step(
         "Tombstone marking",
         mark_tombstones,
-        when=lambda ctx: bool(ctx.file_diffs),
+        # The links also without a new commit: no diff names them.
+        when=lambda ctx: bool(ctx.file_diffs or _outside_links(ctx)),
         range_scoped=True,
     ),
     Step("Git persist", persist_git, when=_has_git_input, range_scoped=True),
@@ -725,17 +755,19 @@ PAGE_UPKEEP_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.full_generation_page_ids is not None,
     ),
     Step("Retired page sweep", sweep_retired, when=lambda ctx: ctx.deferred_page_scope is None),
-    Step("Related-pages backfill", backfill_related),
     DOCUMENT_SECTIONS_STEP,
-    Step("Page tree rebuild", rebuild_tree),
     Step(
         "Knowledge-graph persist",
         persist_knowledge_graph,
         when=lambda ctx: ctx.knowledge_graph_result is not None,
     ),
+    # After the sections, which are related pages too, and the layers, which place new files.
+    Step("Related-pages backfill", backfill_related),
+    Step("Page tree rebuild", rebuild_tree),
     Step("Decision purge", purge_retired_decisions),
     # Range-scoped: a failure leaves repair debt, so the range and its deletion are re-covered.
     Step("ADR file check", follow_adr_files, when=_files_came_or_went, range_scoped=True),
+    Step("Governance findings", refresh_governance),
     Step(
         "Deferred page staleness",
         defer_pages,
@@ -821,9 +853,21 @@ async def index_doc_sections_fts(ctx: IncrementalPersist) -> None:
         await fts.index_many(section_fts_rows(ctx.new_doc_pages))
 
 
+def _embeds(ctx: IncrementalPersist) -> bool:
+    # Never into the delete-only store: its mock embedder writes noise vectors.
+    return ctx.vector_store is not None and not ctx.vector_store_delete_only
+
+
 async def embed_doc_sections_vector(ctx: IncrementalPersist) -> None:
     from repowise.core.ingestion.document_sections import embed_section_pages
+    from repowise.core.persistence.vector_store import DEBT_FILENAME, owe_pages
+    from repowise.core.persistence.vector_store.numpy_store import holds_real_vectors
 
+    if not _embeds(ctx):
+        if holds_real_vectors(_vectors_dir(ctx)):
+            owed = _vectors_dir(ctx).parent / DEBT_FILENAME
+            owe_pages(owed, [page.id for page in ctx.new_doc_pages])
+        return
     with timed(ctx.timings, "persist.vectors"):
         await embed_section_pages(ctx.vector_store, ctx.new_doc_pages)
 
@@ -884,12 +928,8 @@ CLEANUP_STEPS: tuple[Step, ...] = (
     Step(
         "Document sections vector embedding",
         embed_doc_sections_vector,
-        # Never into the delete-only store: its mock embedder writes noise vectors.
-        when=lambda ctx: (
-            bool(ctx.new_doc_pages)
-            and ctx.vector_store is not None
-            and not ctx.vector_store_delete_only
-        ),
+        # A run over every file that embeds nothing leaves them to the next one that does.
+        when=lambda ctx: bool(ctx.new_doc_pages) and (_embeds(ctx) or ctx.reconcile_full_scope),
     ),
 )
 
@@ -1060,7 +1100,7 @@ async def start_background_work(ctx: IncrementalPersist, sf: Any) -> None:
     update, not only those with git changes: a backlog an earlier budget left
     drains here, and an empty window costs one query.
     """
-    from repowise.core.changes.summary import start_after_update
+    from repowise.core.changes.summary import background_spend_line, start_after_update
     from repowise.core.pipeline.commit_health import refresh_commit_health_after_update
 
     with timed(ctx.timings, "persist.commit_health"):
@@ -1073,7 +1113,9 @@ async def start_background_work(ctx: IncrementalPersist, sf: Any) -> None:
         )
     # Written by a detached process once this run releases its locks; nothing
     # when no model is configured.
-    await start_after_update(sf, ctx.repo_id, ctx.repo_path)
+    calls = await start_after_update(sf, ctx.repo_id, ctx.repo_path)
+    if calls:
+        ctx.log(background_spend_line(ctx.repo_path, calls))
 
 
 async def write_index(

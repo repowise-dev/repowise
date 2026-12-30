@@ -9,8 +9,21 @@ import pytest
 from repowise.cli.commands.update_cmd import command
 
 
+@pytest.fixture(autouse=True)
+def _last_index(monkeypatch) -> dict[str, bytes]:
+    """What each file held at the last index."""
+    stored: dict[str, bytes] = {}
+    monkeypatch.setattr(
+        "repowise.core.analysis.change_health.sources.read_blobs",
+        lambda _root, specs: {spec: stored[spec[1]] for spec in specs if spec[1] in stored},
+    )
+    return stored
+
+
 def _run(tmp_path, *paths: str, **overrides) -> SimpleNamespace:
     fields = {
+        "repo_path": tmp_path,
+        "base_ref": "abc",
         "analyzer_changed": False,
         "extraction_changed": False,
         "renderer_changed": False,
@@ -21,6 +34,7 @@ def _run(tmp_path, *paths: str, **overrides) -> SimpleNamespace:
         "file_diffs": [SimpleNamespace(path=p, old_path=None) for p in paths],
         "affected": SimpleNamespace(regenerate=[]),
         "stale_deterministic_ids": set(),
+        "docs_base_lost": False,
         "index_only": False,
         "source_map": {"src/a.py": b""},
         "state": {"docs_mode": "deterministic"},
@@ -30,6 +44,36 @@ def _run(tmp_path, *paths: str, **overrides) -> SimpleNamespace:
 
 def test_prose_only_change_keeps_stored_findings(tmp_path) -> None:
     assert command._dead_code_unchanged(_run(tmp_path, "README.md", "docs/guide.adoc"))
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "stands"),
+    [
+        (b"See src/a.py.", b"Read src/a.py first.", True),
+        (b"See src/a.py.", b"See src/b.py.", False),
+        (b"Plain words", b"See a.py", False),
+        (b"See a.py", None, False),
+        (b"Plain words", None, True),
+        (None, b"See a.py", False),
+    ],
+)
+def test_prose_that_names_other_files_reruns(tmp_path, _last_index, before, after, stands) -> None:
+    if before is not None:
+        _last_index["README.md"] = before
+    texts = {"src/a.py": b""} | ({} if after is None else {"README.md": after})
+    assert command._dead_code_unchanged(_run(tmp_path, "README.md", source_map=texts)) is stands
+
+
+def test_prose_that_moved_reruns_when_it_names_a_file(tmp_path, _last_index) -> None:
+    moved = [SimpleNamespace(path="docs/guide.md", old_path="guide.md")]
+    for text, stands in ((b"Plain words", True), (b"See ./a.py", False)):
+        _last_index["guide.md"] = text
+        run = _run(tmp_path, file_diffs=moved, source_map={"docs/guide.md": text})
+        assert command._dead_code_unchanged(run) is stands
+
+
+def test_prose_reruns_when_the_last_index_cannot_be_read(tmp_path) -> None:
+    assert not command._dead_code_unchanged(_run(tmp_path, "README.md", base_ref=None))
 
 
 def test_a_page_of_a_csharp_repository_reruns(tmp_path) -> None:

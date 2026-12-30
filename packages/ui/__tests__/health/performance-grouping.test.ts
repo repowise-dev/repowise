@@ -7,7 +7,6 @@ import {
   excludedReviews,
   facetAreaGroups,
 } from "../../src/health/performance/grouping";
-import { scopeAccount } from "../../src/health/performance/scope";
 import { verdictOf } from "../../src/health/performance/verdict";
 import { opportunity } from "./fixtures/performance";
 
@@ -76,68 +75,7 @@ describe("performance grouping", () => {
   });
 
   it("leads with the scope's own count, named for the scope", () => {
-    const groups = areaGroups(items);
-    expect(verdictOf("now", 4, groups)).toEqual({
-      value: 4,
-      unit: "changes worth making now",
-      areas: "Across 3 areas, led by pkg/server.",
-    });
-    expect(verdictOf("production", 1, groups.slice(0, 1)).unit).toBe("production cause");
-    expect(verdictOf("all", 938, []).areas).toBeNull();
-  });
-});
-
-describe("scope accounting", () => {
-  const counts = { now: 4, production: 430, all: 938 };
-
-  it("accounts for every hidden cause from the default queue", () => {
-    expect(scopeAccount("now", counts)).toEqual([
-      { count: 4, text: "worth doing now", scope: null },
-      { count: 426, text: "more production causes are not ready to act on", scope: "production" },
-      { count: 508, text: "are outside production code", scope: "all" },
-    ]);
-  });
-
-  it("names the scope first and links the others", () => {
-    expect(scopeAccount("production", counts).map((c) => [c.count, c.scope])).toEqual([
-      [430, null],
-      [4, "now"],
-      [508, "all"],
-    ]);
-    expect(scopeAccount("all", counts).map((c) => [c.count, c.scope])).toEqual([
-      [938, null],
-      [430, "production"],
-      [4, "now"],
-    ]);
-  });
-
-  it("counts a measured hotspot with no next step to investigate, outside worth doing now", () => {
-    // Stored `investigate`, so not in `now`: a production cause of its own clause.
-    const withInvestigate = { now: 1, production: 8, all: 9, investigate: 3 };
-    expect(scopeAccount("now", withInvestigate)).toEqual([
-      { count: 1, text: "worth doing now", scope: null },
-      { count: 3, text: "to investigate before acting", scope: "production" },
-      { count: 4, text: "more production causes are not ready to act on", scope: "production" },
-      { count: 1, text: "is outside production code", scope: "all" },
-    ]);
-    expect(scopeAccount("production", withInvestigate).map((c) => [c.count, c.scope])).toEqual([
-      [8, null],
-      [1, "now"],
-      [3, null],
-      [1, "all"],
-    ]);
-    expect(scopeAccount("all", withInvestigate).map((c) => [c.count, c.scope])).toEqual([
-      [9, null],
-      [8, "production"],
-      [1, "now"],
-      [3, "production"],
-    ]);
-  });
-
-  it("drops a clause with nothing behind it, but never the scope's own", () => {
-    expect(scopeAccount("now", { now: 0, production: 0, all: 3 })).toEqual([
-      { count: 0, text: "worth doing now", scope: null },
-      { count: 3, text: "are outside production code", scope: "all" },
-    ]);
+    expect(verdictOf("now", 4)).toEqual({ value: 4, unit: "changes worth making now" });
+    expect(verdictOf("production", 1).unit).toBe("production cause");
   });
 });

@@ -23,7 +23,6 @@ from repowise.cli.errors import reasoned_error
 from repowise.cli.helpers import (
     config_fingerprint,
     console,
-    get_head_commit,
     load_config,
     load_config_for_write,
     load_state,
@@ -44,6 +43,7 @@ from repowise.core.generation.styles import (
     resolve_style,
 )
 from repowise.core.pipeline.incremental.prune import PRUNE_HOLD_MESSAGE, PRUNE_REFUSED_AT
+from repowise.core.repo_config import config_dependency_fingerprints, move_config_fingerprints
 from repowise.core.settings.model import flag
 
 
@@ -73,10 +73,8 @@ async def _run_restyle(
     DB instead of re-blaming, and skips the health recompute — a style change
     affects prose only, never the graph, git signals, or health scores.
     """
-    from repowise.cli.commands.upgrade_flow import _reparse
+    from repowise.cli.commands.upgrade_flow import _reparse, _upgrade_cost_tracker
     from repowise.cli.helpers import get_db_url_for_repo
-    from repowise.cli.providers import build_cost_tracker, cost_tracking_disabled
-    from repowise.core.generation.cost_tracker import CostTracker
     from repowise.core.persistence import (
         FullTextSearch,
         create_engine,
@@ -95,9 +93,8 @@ async def _run_restyle(
     sf = create_session_factory(engine)
 
     async with get_session(sf) as session:
-        repo = await upsert_repository(
-            session, name=repo_path.name, local_path=str(repo_path), stamp_head=True
-        )
+        # Not a sync: the graph is reused, so the row keeps its indexed commit.
+        repo = await upsert_repository(session, name=repo_path.name, local_path=str(repo_path))
         repo_id = repo.id
 
     # Rehydrate the graph + git signals from SQL — no parse, no resolve, no blame.
@@ -110,7 +107,7 @@ async def _run_restyle(
         f"Re-parsed [cyan]{len(parsed_files)}[/cyan] files (graph + git reused from index)."
     )
 
-    cost_tracker = CostTracker() if cost_tracking_disabled() else build_cost_tracker(sf, repo_id)
+    cost_tracker = _upgrade_cost_tracker(sf, repo_id)
     provider._cost_tracker = cost_tracker
 
     # No prior_pages are passed: the style change would invalidate them all anyway,
@@ -185,6 +182,7 @@ def restyle_command(
     load_dotenv(repo_path)
     state = load_state(repo_path)
     cfg = load_config(repo_path)
+    config_before = (config_fingerprint(repo_path), config_dependency_fingerprints(repo_path))
     current = resolve_style(cfg.get("wiki_style"), repo_path=repo_path).name
 
     # No style given → show current + options and exit.
@@ -262,20 +260,20 @@ def restyle_command(
     )
 
     # Persist the new style. The default is removed (not written) to keep config
-    # tidy. Recompute the config fingerprint AFTER the write so the next
-    # `repowise update` doesn't see a config change and divert to a health rescore.
+    # tidy. The pages were just written in it, so the next `repowise update` owes
+    # nothing for it; an edit made before this run (an embedder: no page is
+    # embedded again here) stays pending.
     if style == DEFAULT_STYLE:
         _remove_config_key(repo_path, "wiki_style")
     else:
         save_config_partial(repo_path, wiki_style=style)
 
-    head = get_head_commit(repo_path)
-    state["last_sync_commit"] = head
     # A restyle rewrites every page with a model, so a template wiki stops
     # being one here. Without this, `update` keeps defaulting to index-only.
     state.update(docs_mode_state_fields("llm"))
     state["total_pages"] = len(generated_pages)
-    state["config_fingerprint"] = config_fingerprint(repo_path)
+    state.setdefault("config_fingerprint", config_before[0])
+    move_config_fingerprints(state, repo_path, config_before)
     save_state(repo_path, state)
 
     elapsed = time.monotonic() - start

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_delete
 from repowise.core.analysis.dead_code.risk_factors import (
-    RISK_CAP_CONFIDENCE,
+    LIST_FLOOR,
     SAFE_CONFIDENCE_THRESHOLD,
 )
 from repowise.core.analysis.finding_registry import excluded_types, status_of
@@ -115,7 +115,7 @@ def test_mcp_dead_code_tiers_are_the_engine_thresholds():
     from repowise.core.analysis.dead_code.serving import TIER_FLOORS
 
     assert TIER_FLOORS["high"] == SAFE_CONFIDENCE_THRESHOLD
-    assert TIER_FLOORS["medium"] == RISK_CAP_CONFIDENCE
+    assert TIER_FLOORS["medium"] == LIST_FLOOR
 
 
 def _metric(path: str, score: float, *, is_test: bool) -> SimpleNamespace:

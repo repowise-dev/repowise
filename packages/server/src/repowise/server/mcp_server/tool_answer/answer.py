@@ -58,8 +58,6 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 from repowise.core.persistence.database import get_session
-from repowise.core.registry import ToolRecipe
-from repowise.core.registry import mcp_tool_registry as mcp
 from repowise.server.mcp_server._answer_context import (
     _MAX_CHARS_PER_HIT_EXCERPT,
 )
@@ -250,7 +248,9 @@ from repowise.server.mcp_server.tool_answer.synthesis import (
     _normalize_scope,
     _resolve_provider_for_answer,
     _resolve_reasoning_for_answer,
+    _unused_key_note,
     has_small_window,
+    log_no_synthesis,
     synthesize,
 )
 from repowise.server.mcp_server.tool_answer.value_lines import value_line_anchor_hits
@@ -613,7 +613,14 @@ def _kept_keyless_reply(ask: _Ask, qhash: str) -> dict | None:
     )
     if served is not None and _resolve_provider_for_answer(getattr(ask.ctx, "path", None)):
         return None
-    return served
+    return served and _with_unused_key(served, ask.ctx)
+
+
+def _with_unused_key(payload: dict, ctx) -> dict:
+    """Name the found key this reply did not use. Set per call: settings may change."""
+    if line := _unused_key_note(getattr(ctx, "path", None)):
+        payload["unused_key"] = line
+    return payload
 
 
 #: Prefetches still running after their answer returned (the attach waits only
@@ -1296,6 +1303,9 @@ async def get_answer(
                 repo_id=ask.repo_id,
                 qhash=qhash,
             )
+        # After the reply is kept: the line depends on the settings of each call.
+        if payload.get("degraded") == "no-llm-provider":
+            _with_unused_key(payload, ctx)
         # An off-topic reply ranks nothing: the pool is where stray words landed.
         return _with_candidates(payload, resolved_pool if candidates else [])
 
@@ -1351,14 +1361,8 @@ async def get_answer(
     if provider is None:
         # Retrieval-only mode, logged loudly so nobody has to diff payload
         # shapes to notice synthesis is unplugged.
-        _log.warning(
-            "get_answer running WITHOUT synthesis: no LLM provider resolvable "
-            "(set REPOWISE_PROVIDER + its API key, or any supported API key)."
-        )
-        return await _degrade(
-            "no-llm-provider",
-            _NO_SYNTHESIS_NOTE,
-        )
+        log_no_synthesis(getattr(ctx, "path", None))
+        return await _degrade("no-llm-provider", _NO_SYNTHESIS_NOTE)
 
     prompt = await _user_prompt(
         ask,
@@ -1422,18 +1426,6 @@ _get_answer_raw = get_answer
 _projected_get_answer = projected_answer(_get_answer_raw)
 
 
-@mcp.tool(
-    surface_order=10,
-    artifact_type="answer",
-    presentation="answer",
-    recipes=(
-        ToolRecipe(
-            "answer_question",
-            'get_answer(question="how does X work?")',
-            ("get_answer",),
-        ),
-    ),
-)
 async def get_answer(
     question: str,
     scope: str | None = None,
@@ -1441,24 +1433,13 @@ async def get_answer(
     include: list[str] | None = None,
     identifiers: list[str] | None = None,
 ) -> dict:
-    """Answer a how, where, or why question in one evidence-grounded call;
-    guess likely code names in `identifiers`.
-
-    High confidence may be used directly; medium and low lead with the
-    evidence to verify. `candidate_files` ranks files worth opening that
-    the citations do not name.
-
-    Args:
-        question: One specific question naming the behaviour, input or error; split a multi-part task.
-        scope: Repository-relative path prefix; several, comma-separated, search their union.
-        repo: Usually omitted.
-        include: ["evidence"] expands evidence; ["diagnostics"] adds retrieval_quality.
-        identifiers: Always fill in, guesses are fine: up to 12 functions, classes, config keys.
-    """
-    return await _projected_get_answer(
-        question=question,
-        scope=scope,
-        repo=repo,
-        include=include,
-        identifiers=identifiers,
-    )
+    """Answer ``get_answer``. Agents read the signature and text in ``_declared.tool_answer``."""
+    # One memo for the whole call: retrieval and the projection grep the same tree.
+    with line_read_memo():
+        return await _projected_get_answer(
+            question=question,
+            scope=scope,
+            repo=repo,
+            include=include,
+            identifiers=identifiers,
+        )

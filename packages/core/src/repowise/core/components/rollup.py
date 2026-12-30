@@ -38,8 +38,11 @@ def rollup_component(
     health_rows: Mapping[str, Any],
     dead_rows: Iterable[tuple[str, int | None]],
     dead_code_ran: bool,
+    dead_need_a_look: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """Figures for one component from rows keyed by file path."""
+    """Figures for one component from rows keyed by file path. *dead_rows* are the
+    listed dead-code findings, *dead_need_a_look* the path of each one the list
+    leaves out."""
     paths = list(files)
     production = [p for p in paths if p not in test_files]
     return {
@@ -48,7 +51,9 @@ def rollup_component(
         "hotspots": _hotspots(paths, git_rows, health_rows),
         "bus_factor": _bus_factor(paths, git_rows),
         "test_reach": _test_reach(production, health_rows),
-        "dead_code": _dead_code(production, health_rows, dead_rows, dead_code_ran),
+        "dead_code": _dead_code(
+            production, health_rows, dead_rows, dead_need_a_look, dead_code_ran
+        ),
     }
 
 
@@ -211,6 +216,7 @@ def _dead_code(
     production: list[str],
     health_rows: Mapping[str, Any],
     dead_rows: Iterable[tuple[str, int | None]],
+    need_a_look: Iterable[str],
     ran: bool,
 ) -> dict[str, Any]:
     if not ran:
@@ -235,6 +241,8 @@ def _dead_code(
         + _gated_note(len(gated))
         + (f"; {len(unjudged)} file(s) in languages it does not judge excluded" if unjudged else ""),
     }
+    if rest := sum(1 for p in need_a_look if p in in_served):
+        out["need_a_look"] = rest
     if unjudged:
         out["not_judged_files"] = len(unjudged)
     if nloc:

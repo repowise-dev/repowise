@@ -5,11 +5,11 @@ import { usePathname } from "next/navigation";
 import { X } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { Callout } from "@repowise-dev/ui/shared/callout";
-import { useChangelog, useMetaVersion } from "@/lib/hooks/use-meta-version";
+import { useMetaVersion } from "@/lib/hooks/use-meta-version";
 import {
   decideMoment,
+  recordNewBrowser,
   rememberRepo,
-  startNewSurfaces,
   visitNewSurface,
   type UpgradeMoment,
 } from "@/lib/release-moment";
@@ -51,7 +51,6 @@ export function ReleaseMoment({ firstRepoId = null }: { firstRepoId?: string | n
           if (!open) setMoment("none");
         }}
         version={preview ? null : version}
-        fresh
       />
     </>
   );
@@ -60,6 +59,8 @@ export function ReleaseMoment({ firstRepoId = null }: { firstRepoId?: string | n
 function useReleaseMoment(firstRepoId: string | null) {
   const { meta } = useMetaVersion();
   const pathname = usePathname();
+  // In render, not an effect: a page's own effects may run before this one's.
+  useState(recordNewBrowser);
   const [moment, setMoment] = useState<UpgradeMoment>("none");
   const [preview, setPreview] = useState(false);
   const version = meta?.server_version ?? null;
@@ -85,16 +86,12 @@ function useReleaseMoment(firstRepoId: string | null) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [version]);
 
-  // A preview marks the newest entry's pages, which in a development build is
-  // the next release's.
-  const { entries } = useChangelog(preview);
-  const newest = entries[0];
-  useEffect(() => {
-    if (preview && newest) startNewSurfaces(newest.version, newest.highlights ?? []);
-  }, [preview, newest]);
-
+  // After the decision above, which may have just marked the page being read.
   useEffect(() => {
     if (pathname) visitNewSurface(pathname);
+  }, [pathname, version]);
+
+  useEffect(() => {
     rememberRepo(pathname, firstRepoId);
   }, [pathname, firstRepoId]);
 

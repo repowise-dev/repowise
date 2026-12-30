@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from ...code_origin import code_origin, path_origin
 from ...ingestion.symbol_identity import file_of_symbol
+from .constants import _WEAK_RESOLVER_LANGUAGES
 from .risk_factors import REVIEW_ONLY_KINDS, SAFE_CONFIDENCE_THRESHOLD, path_risk_factors
 
 if TYPE_CHECKING:
@@ -71,14 +72,14 @@ class GateFacts:
     def from_graph(
         cls,
         graph: Any,
-        paths: Iterable[str],
+        ready: list[Any],
         repo_root: Any | None = None,
         open_calls: OpenCalls | None = None,
     ) -> GateFacts:
-        """Facts for the files at *paths* (the findings still deletion-ready)."""
+        """Facts for the findings in *ready* (those still deletion-ready)."""
         file_languages = {
             path: (graph.nodes[path].get("language") or "") if graph.has_node(path) else ""
-            for path in paths
+            for path in {f.file_path for f in ready}
         }
         # Deferred: the ingestion package imports analysis modules at load time.
         from ...ingestion.framework_facts import convention_load_reasons
@@ -235,10 +236,10 @@ def effective_safe_to_delete(
 def weak_resolution_languages(graph: Any, languages: Iterable[str]) -> dict[str, str]:
     """Languages whose import or call resolution in this repo is weak evidence.
 
-    Two sources, both already reported elsewhere: the resolver's capability
-    table (``LanguageSpec.import_support``; anything short of ``full`` has
-    known gaps) and this repo's call-resolution basis, the per-language call
-    edges and guessed share ``get_dead_code`` reports as
+    Two sources, both already reported elsewhere: the languages the file pass
+    holds weak (``_WEAK_RESOLVER_LANGUAGES``: import support short of ``full``,
+    or file edges that miss common shapes) and this repo's call-resolution
+    basis, the per-language call edges and guessed share ``get_dead_code`` reports as
     ``call_resolution_basis``, computed here over edges whose origin is
     recorded. Fails closed: a language with no such edge is unknown, so weak.
     """
@@ -264,6 +265,8 @@ def _weakness(language: str, support: str, share: float | None) -> str | None:
             f"Imports in {language} are resolved with known gaps "
             f"(import support: {support}), so no importer is not proof of disuse"
         )
+    if language in _WEAK_RESOLVER_LANGUAGES:
+        return f"Imports in {language} miss common live shapes, so no importer is not proof of disuse"
     if share is None:
         return (
             f"No {language} call edge in this repository has a recorded resolution, "
@@ -292,7 +295,7 @@ def apply_deletion_gate(
     ready = [f for f in findings if f.safe_to_delete]
     if not ready:
         return findings
-    facts = GateFacts.from_graph(graph, {f.file_path for f in ready}, repo_root, open_calls)
+    facts = GateFacts.from_graph(graph, ready, repo_root, open_calls)
     for finding in ready:
         reasons = _blockers(_view_of(finding), facts)
         if reasons:

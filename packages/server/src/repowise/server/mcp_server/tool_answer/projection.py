@@ -26,6 +26,7 @@ from repowise.server.mcp_server.tool_answer.config import (
 )
 from repowise.server.mcp_server.tool_answer.errors import attach_errors
 from repowise.server.mcp_server.tool_answer.measured import attach_measured
+from repowise.server.mcp_server.tool_answer.named_lines import attach_named_lines, find_names
 from repowise.server.mcp_server.tool_answer.origin import wants_origin
 from repowise.server.mcp_server.tool_answer.pointers import attach_pointers
 from repowise.server.mcp_server.tool_answer.symbols import attach_truncation_contract
@@ -1057,12 +1058,12 @@ def _file_size(root: Path, path: str) -> tuple[int | None, int] | None:
     :data:`_LINE_COUNT_MAX_BYTES` so a huge file is never read to count them.
     """
     try:
-        abs_path = (root / path).resolve()
-        # An index row is not a trust boundary; refuse anything outside the repo.
-        abs_path.relative_to(root.resolve())
         from repowise.core.ingestion.document_extractors import is_extracted_document
+        from repowise.core.private_paths import servable_path
 
-        if not abs_path.is_file():
+        # An index row is not a trust boundary.
+        abs_path = servable_path(root, path)
+        if abs_path is None or not abs_path.is_file():
             return None
         size = abs_path.stat().st_size
         if size > _LINE_COUNT_MAX_BYTES:
@@ -1210,6 +1211,7 @@ def projected_answer(fn: Callable[..., Any]) -> Callable[..., Any]:
         identifiers: Any = None,
     ) -> dict[str, Any]:
         names, dropped = clean_identifiers(identifiers)
+        lookup = asyncio.create_task(find_names(repo, names))
         raw = await fn(
             question=question, scope=scope, repo=repo, include=include, identifiers=names
         )
@@ -1230,6 +1232,8 @@ def projected_answer(fn: Callable[..., Any]) -> Callable[..., Any]:
         # Read per call too: the newest error window leads a production-failure question.
         await attach_errors(payload, repo, question, scope)
         await attach_submodules_note(payload, repo, question)
+        # After every block that names files, so a file any of them lists is not repeated.
+        await attach_named_lines(payload, repo, scope, lookup)
         if slimmed:
             await _refresh_file_sizes(payload, repo, ranked=ranked)
         _stamp_completeness(payload)

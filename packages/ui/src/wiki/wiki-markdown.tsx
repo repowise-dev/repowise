@@ -141,7 +141,6 @@ function buildComponents(
   LinkComponent: WikiLinkComponent,
   pathIndex: PathIndex,
   buildPathHref: ((pageId: string) => string) | undefined,
-  mermaidSecurity: "strict" | "loose" = "loose",
 ): Components {
   const Link = LinkComponent;
   return {
@@ -205,7 +204,7 @@ function buildComponents(
       const trimmed = code.replace(/\n$/, "");
 
       if (lang === "mermaid") {
-        return <MermaidDiagram chart={trimmed} securityLevel={mermaidSecurity} flush />;
+        return <MermaidDiagram chart={trimmed} flush />;
       }
 
       return <ClientCodeBlock code={trimmed} language={lang} />;
@@ -323,9 +322,9 @@ function buildComponents(
       {children}
     </a>
   ),
-  strong: ({ children }) => {
+  strong: ({ node, children }) => {
     const name = extractText(children).trim();
-    const linked = resolve?.name(name);
+    const linked = node?.properties.dataPlain ? null : resolve?.name(name);
     return (
       <strong className="font-semibold text-[var(--color-text-primary)]">
         {linked ? (
@@ -345,6 +344,43 @@ function buildComponents(
   };
 }
 
+/** The part of a parsed page that `markPlainNames` reads. */
+interface TextNode {
+  type: string;
+  tagName?: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  children?: TextNode[];
+}
+
+/**
+ * Marks the bold names that get no link: one that already sits in a link, and
+ * one that its section has said before, so running text links a page once.
+ * Lists and tables are looked up, not read through: each name there keeps its link.
+ */
+function markPlainNames() {
+  return (tree: TextNode) => {
+    let said = new Set<string>();
+    const textOf = (node: TextNode): string => node.value ?? (node.children ?? []).map(textOf).join("");
+    const visit = (node: TextNode, prose: boolean, linked = false) => {
+      if (node.tagName === "strong") {
+        const name = textOf(node).trim();
+        if (linked || (prose && said.has(name))) node.properties = { ...node.properties, dataPlain: true };
+        said.add(name);
+        return;
+      }
+      const looked = /^(ul|ol|table)$/.test(node.tagName ?? "");
+      for (const child of node.children ?? []) visit(child, prose && !looked, linked || node.tagName === "a");
+    };
+    for (const block of tree.children ?? []) {
+      if (/^h[1-6]$/.test(block.tagName ?? "")) said = new Set();
+      else visit(block, block.tagName === "p" || block.tagName === "blockquote");
+    }
+  };
+}
+
+const REHYPE_PLUGINS = [markPlainNames];
+
 function extractText(node: unknown): string {
   if (typeof node === "string") return node;
   if (Array.isArray(node)) return node.map(extractText).join("");
@@ -357,9 +393,8 @@ function extractText(node: unknown): string {
 
 interface WikiMarkdownProps {
   /**
-   * The repository's own Markdown, not a generated page: diagrams render in
-   * Mermaid's strict mode, images show their alt text (`/file-content` serves
-   * text only).
+   * The repository's own Markdown, not a generated page: images show their
+   * alt text (`/file-content` serves text only).
    */
   repositoryFile?: boolean;
   content: string;
@@ -414,7 +449,6 @@ export function WikiMarkdown({
       LinkComponent,
       pathIndex,
       buildPathHref,
-      repositoryFile ? "strict" : "loose",
     );
     if (repositoryFile) {
       renderers.img = ({ alt }) => <>{alt}</>;
@@ -442,7 +476,7 @@ export function WikiMarkdown({
   // parent re-renders — sidebar toggles, hover state, etc. — don't re-parse it.
   return useMemo(
     () => (
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={REHYPE_PLUGINS} components={components}>
         {content}
       </ReactMarkdown>
     ),

@@ -1,5 +1,6 @@
 "use client";
 
+import { formatScore } from "@repowise-dev/types/health";
 import { useState } from "react";
 import { Check, ChevronDown, ChevronRight, Minus, Target, HelpCircle } from "lucide-react";
 import type {
@@ -61,7 +62,7 @@ export function DefectAccuracyCard({
           </span>
           <span className="text-xs text-[var(--color-text-secondary)]">
             {data.hits}/{data.k} lowest-health files were bug-fixed in the last {windowLabel}
-            {data.lift != null ? ` — ${data.lift}× the ${basePct}% baseline` : ""}
+            {data.lift != null ? `, ${data.lift}× the ${basePct}% baseline` : ""}
           </span>
         </button>
       </Card>
@@ -115,8 +116,8 @@ export function DefectAccuracyCard({
           That&apos;s{" "}
           <span className="font-semibold text-[var(--color-text-primary)]">
             {data.lift}× the repo&apos;s {basePct}% baseline
-          </span>{" "}
-          — a random file has a {basePct}% chance; a file the score flags has {pct}%.
+          </span>
+          : a random file has a {basePct}% chance; a file the score flags has {pct}%.
         </p>
       )}
 
@@ -174,7 +175,7 @@ export function DefectAccuracyCard({
                       </span>
                     </span>
                     <span className="shrink-0 tabular-nums text-[10px] text-[var(--color-text-tertiary)]">
-                      {f.score.toFixed(1)}
+                      {formatScore(f.score)}
                     </span>
                   </li>
                 ))}
@@ -185,7 +186,7 @@ export function DefectAccuracyCard({
           <p className="text-[10px] leading-snug text-[var(--color-text-tertiary)]">
             Based on {data.defect_files} recently bug-fixed files out of{" "}
             {data.scored_files} scored. This is an association on the indexed
-            history, not a forward prediction — recent bug-fix history is one of
+            history, not a forward prediction: recent bug-fix history is one of
             the score&apos;s many inputs.
           </p>
         </div>

@@ -191,7 +191,7 @@ NOT_RECURSION = [
     (
         "java",
         "A.java",
-        "class A {\n  A first() { return this; }\n  String val() { return first().val(); }\n"
+        "class A {\n  A first() { return this; }\n  Object val() { return first().val(\"\"); }\n"
         "  A val(String v) { return this; }\n}\n",
     ),
     # Namespaces are on no symbol: the bare `f` may be `detail::f`.
