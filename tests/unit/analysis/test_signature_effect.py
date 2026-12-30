@@ -56,6 +56,11 @@ def _effect(before: str, after: str, lang: str | None, kind: str | None = "funct
         ("def f(\n  a,  # it's\n  b=1,\n)", "def f(\n  a,\n  # b's default\n  b=1,\n)", "python"),
         # Rust lifetimes are not string quotes.
         ("fn f(x: &'a str) -> &'a str", "fn f(\n    x: &'a str,\n) -> &'a str", "rust"),
+        # `mut` on a by-value Rust receiver is local to the method body.
+        ("fn f(self)", "fn f(mut self)", "rust"),
+        ("fn f(mut self)", "fn f(self)", "rust"),
+        ("fn f(self: Box<Self>)", "fn f(mut self: Box<Self>)", "rust"),
+        ("fn f(mut self: Box<Self>)", "fn f(self: Box<Self>)", "rust"),
         # Go's grouped parameters are the same parameters.
         ("function F(a, b int)", "function F(a int, b int)", "go"),
         # Reordering keyword-only parameters moves nothing a caller passes by position.
@@ -252,6 +257,30 @@ def test_changes_every_existing_call_survives_are_compatible(before, after, lang
             "operator()(int a, int b) -> int",
             "cpp",
             "added the required `b`",
+        ),
+        (
+            "fn f(self)",
+            "fn f(&self)",
+            "rust",
+            "changed its receiver from `self` to `&self`",
+        ),
+        (
+            "fn f(self)",
+            "fn f()",
+            "rust",
+            "changed its receiver from `self` to `none`",
+        ),
+        (
+            "fn f()",
+            "fn f(self)",
+            "rust",
+            "changed its receiver from `none` to `self`",
+        ),
+        (
+            "fn f(self: Self)",
+            "fn f(mut self: Box<Self>)",
+            "rust",
+            "changed its receiver from `self: Self` to `mut self: Box<Self>`",
         ),
     ],
 )
