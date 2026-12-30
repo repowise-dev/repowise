@@ -59,7 +59,8 @@ def test_a_function_that_makes_a_ruby_method_ambiguous_patches(tmp_path: Path) -
     }
     repo = PatchedRepo(tmp_path, tree)
     for step in ({**tree, "q.sh": "x() { :; }\nsave!() { :; }\n"}, tree):
-        _, wrong, moved = repo.update(step)
+        plan, wrong, moved = repo.update(step)
+        assert plan.eligible, plan.reason
         assert not wrong, "\n".join(wrong)
         assert "s/a.rb" in moved
 
