@@ -189,32 +189,7 @@ class FastApiDialect:
                 # lives in its file and is not composed here.
                 parent = _router_identity(ctx, receiver, imports) or ""
             add_mounts(out, declare_module_mount(_NAMESPACE, target, prefix, parent))
-        # A sub-application mounts on an app as well as on a router, so the
-        # in-file parents here include `FastAPI()` bindings.
-        apps: RouterBindings | None = None
-        for m in code_matches(ctx, _MOUNT_RE):
-            args = balanced_args(ctx.content, m.end() - 1)
-            args_m = _MOUNT_ARGS_RE.match(args) or _MOUNT_KW_REVERSED_RE.match(args)
-            if not args_m:
-                continue
-            if imports is None:
-                imports = _python_imports(ctx.content)
-            if apps is None:
-                apps = router_bindings(ctx, imports, "APIRouter|FastAPI")
-            line = line_at(code, m.start())
-            target = _router_identity(ctx, apps.key(args_m.group("app"), line), imports)
-            if target is None:
-                continue
-            receiver = apps.key(m.group(1), line)
-            if receiver in apps.prefixes:
-                parent = _router_key(ctx.rel_path, receiver)
-            elif receiver in imports:
-                # Mounted on an app another module defines: that app's own
-                # mount comes first, as for an imported include_router parent.
-                parent = _router_identity(ctx, receiver, imports) or ""
-            else:
-                parent = ""
-            add_mounts(out, declare_module_mount(_NAMESPACE, target, args_m.group("path"), parent))
+        _add_app_mounts(ctx, code, imports, out)
         return out
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
@@ -241,6 +216,40 @@ class FastApiDialect:
                 if c is not None:
                     out.append(c)
         return out
+
+
+def _add_app_mounts(
+    ctx: ScanContext,
+    code: str,
+    imports: dict[str, tuple[str, str | None]] | None,
+    out: dict[str, str],
+) -> None:
+    # A sub-application mounts on an app as well as on a router, so the
+    # in-file parents here include `FastAPI()` bindings.
+    apps: RouterBindings | None = None
+    for m in code_matches(ctx, _MOUNT_RE):
+        args = balanced_args(ctx.content, m.end() - 1)
+        args_m = _MOUNT_ARGS_RE.match(args) or _MOUNT_KW_REVERSED_RE.match(args)
+        if not args_m:
+            continue
+        if imports is None:
+            imports = _python_imports(ctx.content)
+        if apps is None:
+            apps = router_bindings(ctx, imports, "APIRouter|FastAPI")
+        line = line_at(code, m.start())
+        target = _router_identity(ctx, apps.key(args_m.group("app"), line), imports)
+        if target is None:
+            continue
+        receiver = apps.key(m.group(1), line)
+        if receiver in apps.prefixes:
+            parent = _router_key(ctx.rel_path, receiver)
+        elif receiver in imports:
+            # Mounted on an app another module defines: that app's own
+            # mount comes first, as for an imported include_router parent.
+            parent = _router_identity(ctx, receiver, imports) or ""
+        else:
+            parent = ""
+        add_mounts(out, declare_module_mount(_NAMESPACE, target, args_m.group("path"), parent))
 
 
 def route_prefixes(ctx: ScanContext) -> RouterBindings:

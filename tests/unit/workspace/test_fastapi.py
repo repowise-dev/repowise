@@ -58,3 +58,17 @@ def test_mount_constant_with_local_rebinding_is_ambiguous():
 def test_adjacent_literals_can_be_read_before_an_incomplete_statement():
     assert route_literal('("/items" "/new")\nif (', 0) == "/items/new"
     assert route_literal('("/items" + suffix)', 0) is None
+
+
+def test_app_mount_skips_unresolved_target_and_keeps_local_child():
+    source = """child = FastAPI()
+def configure(app):
+    app.mount("/external", unknown.api)
+    app.mount("/local", child)
+@child.get("/health")
+def health(): pass
+"""
+    mounts = FastApiDialect().collect_mounts(ScanContext("shop", "main.py", ".py", source))
+    ctx = ScanContext("shop", "main.py", ".py", source, mounts)
+    (contract,) = FastApiDialect().extract(ctx)
+    assert contract.contract_id == "http::GET::/local/health"

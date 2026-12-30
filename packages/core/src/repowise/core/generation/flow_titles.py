@@ -48,17 +48,24 @@ def changed_route_pages(entries: Iterable[Entry], kept: Mapping[str, str]) -> se
         for pid, title in kept.items()
         if pid.startswith("flow_page:") and title.startswith(_ROUTE_PREFIX)
     }
-    routes: dict[tuple[str, str], list[str]] = {}
-    for entry in entries:
-        pid = f"flow_page:{entry.node}"
-        if entry.kind == ROUTE and pid in previous:
-            routes.setdefault((pid, route_path(entry.name)), []).append(entry.name)
+    routes = _routes_by_page_and_path(entries, previous)
     for (pid, _), names in routes.items():
         current = f"{_ROUTE_PREFIX}{joined_route(tuple(dict.fromkeys(names)))} is handled"
         title = previous.get(pid, "")
         if title == current or title.startswith(current + " ("):
             del previous[pid]
     return set(previous)
+
+
+def _routes_by_page_and_path(
+    entries: Iterable[Entry], kept: Mapping[str, str]
+) -> dict[tuple[str, str], list[str]]:
+    routes: dict[tuple[str, str], list[str]] = {}
+    for entry in entries:
+        pid = f"flow_page:{entry.node}"
+        if entry.kind == ROUTE and pid in kept:
+            routes.setdefault((pid, route_path(entry.name)), []).append(entry.name)
+    return routes
 
 
 def public_title(entry: Entry) -> str | None:

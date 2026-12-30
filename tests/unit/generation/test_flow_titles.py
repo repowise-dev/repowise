@@ -185,3 +185,16 @@ def test_changed_route_pages_compares_all_methods_on_the_same_path():
     entries = [Entry(node, ROUTE, f"{method} /orders") for method in ("GET", "POST")]
     assert changed_route_pages(entries, kept) == set()
     assert changed_route_pages(entries[:1], kept) == {pid}
+
+
+def test_changed_route_pages_keeps_a_matching_alias_and_flags_removed_routes():
+    from repowise.core.generation.flow_titles import changed_route_pages
+
+    node = "views.py::orders"
+    kept = {
+        f"flow_page:{node}": "How a request to GET /orders is handled (views.py)",
+        "flow_page:removed": "How a request to GET /old is handled",
+        "flow_page:other": "How other works",
+    }
+    entries = [Entry(node, ROUTE, f"GET /{path}") for path in ("orders", "orders", "alias")]
+    assert changed_route_pages(entries, kept) == {"flow_page:removed"}
