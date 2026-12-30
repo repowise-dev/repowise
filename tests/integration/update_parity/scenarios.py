@@ -2,9 +2,9 @@
 
 Each scenario starts from one first index of ``BASE`` and updates after each of its commits.
 A new scenario is one entry in ``SCENARIOS``: its edits, and in ``moves`` what each must
-change in an untouched file, as ``(label, file)``. Labels are those of ``store_compare``,
-from the fresh index before the commit to the fresh one after it: ``-row`` went, ``+row``
-came. ``pytest tests/integration/test_update_scenarios.py -k <commit name>`` runs one alone.
+change in an untouched file, as ``(label, row)``, the row by its file or its whole key.
+Labels and keys are those of ``store_compare``, from the fresh index before the commit to
+the fresh one after it: ``-row`` went, ``+row`` came. ``pytest tests/integration/test_update_scenarios.py -k <commit name>`` runs one alone.
 """
 
 from __future__ import annotations
@@ -140,6 +140,8 @@ _MORE_FILES = {
     "rules/bootstrap.py": "READY = True\n",
 }
 
+BUSIER_FILES = tuple(f"shop/rates{i}.py" for i in range(20))
+
 BASE = (Step(BEFORE[0].name, add({**FILES, **_MORE_FILES})), *BEFORE[1:])
 
 _DROP_QUERY = replace("shop/ledger.py", _READ, "    return (len(str(db)), account)")
@@ -187,14 +189,17 @@ SCENARIOS: tuple[tuple[Commit, ...], ...] = (
                 ),
             ),
             (
-                ("graph_edges.+row", "shop/invoice.py"),
-                ("graph_edges.+row", "web/src/receipt.ts"),
+                ("graph_edges.+row", "shop/invoice.py::invoice|shop/tax.py::vat|calls"),
+                ("graph_edges.+row", "web/src/receipt.ts::receipt|web/src/tax.ts::taxLine|calls"),
             ),
         ),
         Commit(
             "add_a_module_others_import",
             add({"shop/vouchers.py": "def redeem(voucher):\n    return len(voucher)\n"}),
-            (("graph_edges.+row", "shop/invoice.py"),),
+            (
+                ("graph_edges.+row", "shop/invoice.py|shop/vouchers.py|imports"),
+                ("graph_edges.+row", "shop/invoice.py::invoice|shop/vouchers.py::redeem|calls"),
+            ),
         ),
     ),
     (
@@ -212,7 +217,7 @@ SCENARIOS: tuple[tuple[Commit, ...], ...] = (
     (
         Commit(
             "outrank_untouched_hotspots",
-            add({f"shop/rates{i}.py": table("RATES", 310).lstrip() for i in range(20)}),
+            add(dict.fromkeys(BUSIER_FILES, table("RATES", 310).lstrip())),
             (
                 ("git_metadata.is_hotspot", "shop/stock.py"),
                 ("git_metadata.is_hotspot", "shop/tables.py"),
@@ -220,7 +225,7 @@ SCENARIOS: tuple[tuple[Commit, ...], ...] = (
         ),
         Commit(
             "drop_the_busier_files",
-            _delete(*(f"shop/rates{i}.py" for i in range(20))),
+            _delete(*BUSIER_FILES),
             (
                 ("git_metadata.is_hotspot", "shop/stock.py"),
                 ("git_metadata.is_hotspot", "shop/tables.py"),

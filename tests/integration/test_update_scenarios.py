@@ -6,12 +6,23 @@ may differ and the ``FINDINGS``: differences that are bugs, whose commits fail a
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from .update_parity.fixture_repo import branch, build
-from .update_parity.known_differences import FINDINGS, IN_SCENARIOS, KNOWN, matches, names
+from .update_parity.known_differences import (
+    FINDINGS,
+    IN_SCENARIOS,
+    KNOWN,
+    LEFT_BEHIND,
+    ROWS_OF,
+    matches,
+    names,
+)
 from .update_parity.replays import PYTEST_TIMEOUT, Replayed, replay, shown
 from .update_parity.scenarios import BASE, SCENARIOS
+from .update_parity.store_compare import unknown_files
 
 # The replay runs inside the first test that asks for it.
 pytestmark = pytest.mark.timeout(PYTEST_TIMEOUT)
@@ -55,11 +66,12 @@ _KNOWN = (*KNOWN, *IN_SCENARIOS)
 @pytest.mark.parametrize("name", _COMMITS)
 def test_the_commit_moves_a_file_it_does_not_touch(replays, name: str) -> None:
     replayed, commit = replays[name], _COMMITS[name]
-    for label, path in commit.moves:
-        assert path not in replayed.changed
+    for label, row in commit.moves:
+        assert row.partition("|")[0].partition("::")[0] not in replayed.stores.changed
         assert any(
-            matches(label, d.label) and path in d.row for d in replayed.moved
-        ), f"{label} of {path} stays. What {name} moves:\n{shown(replayed.moved)}"
+            matches(label, d.label) and (row == d.row or row in d.row.split("|"))
+            for d in replayed.moved
+        ), f"{label} of {row} stays. What {name} moves:\n{shown(replayed.moved)}"
 
 
 @pytest.mark.parametrize("name", [_marked(name) for name in _COMMITS])
@@ -76,7 +88,7 @@ def test_a_commit_with_a_finding_differs_in_nothing_else(replays, name: str) -> 
     wrong = []
     for label in (label for k in FINDINGS if name in (k.steps or ()) for label in k.labels):
         found = [d for d in new if names(label, d)]
-        if not found or ("*" not in label and len(found) > 1):
+        if len(found) != ROWS_OF.get((label, name), 1):
             wrong.append(f"{label}: {len(found)} differences\n{shown(found)}")
     assert not wrong, f"FINDINGS of {name} is off. A label without any is fixed:\n" + "\n".join(wrong)
 
@@ -95,3 +107,17 @@ def test_every_difference_of_the_scenarios_still_occurs(replays) -> None:
 def test_two_first_indexes_are_equal(replays) -> None:
     differences = replays["first"].unlisted(())
     assert not differences, shown(differences)
+
+
+def test_every_stored_file_is_compared_or_a_known_cache(replays) -> None:
+    for name, replayed in replays.items():
+        for store in replayed.stores[:2]:
+            left = re.compile(LEFT_BEHIND.get(name, "(?!)"))
+            files = [f for f in unknown_files(store) if not left.fullmatch(f)]
+            assert not files, (name, store)
+
+
+@pytest.mark.xfail(strict=True, reason="killed-temporary-file: the next update does not remove it")
+@pytest.mark.parametrize("name", LEFT_BEHIND)
+def test_a_killed_update_leaves_no_file_behind(replays, name: str) -> None:
+    assert not unknown_files(replays[name].stores.update)

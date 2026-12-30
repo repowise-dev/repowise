@@ -9,21 +9,26 @@ and ``when`` for those the stores say so of.
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from collections import Counter
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from typing import NamedTuple
 
+from .scenarios import BUSIER_FILES
 from .store_compare import Difference
 
 
 class Stores(NamedTuple):
-    """Both sides after a commit, and the updated store after each commit before it."""
+    """Both sides after a commit, the updated store after each commit before it, and the
+    files the commit changed."""
 
     update: Path
     fresh: Path
     earlier: tuple[Path, ...] = ()
+    changed: frozenset[str] = frozenset()
 
 
 class Known(NamedTuple):
@@ -170,10 +175,49 @@ BY_DESIGN = (
     ),
 )
 
+
+def _values(store: Path, query: str, key: str) -> list:
+    with closing(sqlite3.connect(store / "wiki.db")) as db:
+        return [row[0] for row in db.execute(query, (key,))]
+
+
+def _was_never_written(found: Difference, stores: Stores) -> bool:
+    path = found.row.partition(":")[2].partition("::")[0]
+    page = "SELECT id FROM wiki_pages WHERE id = ?"
+    return path not in stores.changed and not any(
+        _values(store, page, found.row) for store in stores.earlier
+    )
+
+
+def _only_the_update_has_it(found: Difference, _stores: Stores) -> bool:
+    return found.left is not None and found.right is None
+
+
+def _only_the_order_differs(found: Difference, _stores: Stores) -> bool:
+    return Counter(json.loads(found.left)) == Counter(json.loads(found.right))
+
+
 TO_FIX = (
     Known(
         "a function that becomes important gets no page of its own while its file is untouched",
-        ("page_fts[symbol_spotlight].+row", "wiki_pages[symbol_spotlight].+row"),
+        _at(
+            "symbol_spotlight:shop/tables.py::code",
+            "page_fts[symbol_spotlight].+row",
+            "wiki_pages[symbol_spotlight].+row",
+        ),
+        (
+            "add_files",
+            "delete_a_file",
+            "rename_a_file",
+            "test_an_untouched_file",
+            "edit_a_conftest",
+            "add_a_conftest_above_untouched_tests",
+            "mark_a_file_generated",
+            "edit_docs_only",
+            "edit_one_side_of_a_clone",
+            "break_a_clone",
+        ),
+        when=_was_never_written,
     ),
     Known(
         "the stored answer names the commit of the run before",
@@ -182,8 +226,14 @@ TO_FIX = (
     ),
     Known(
         "the snapshot of the commit that removes a path still counts it",
-        ("health_snapshots.average_health", "health_snapshots.per_file_scores_json/*"),
+        ("health_snapshots.average_health",),
         _MOVED,
+    ),
+    Known(
+        "the same, for the score of the path",
+        ("health_snapshots.per_file_scores_json/*",),
+        _MOVED,
+        when=_only_the_update_has_it,
     ),
     Known("the same", ("health_snapshots.production_average",), ("delete_a_file",)),
     Known(
@@ -233,6 +283,7 @@ TO_FIX = (
         "the files of a layer keep the order they were added in",
         ("knowledge_graph_layers.node_ids_json",),
         ("edit_docs_only", "edit_one_side_of_a_clone", "break_a_clone"),
+        when=_only_the_order_differs,
     ),
     Known(
         "a function keeps its recent commits after they leave the window",
@@ -252,11 +303,6 @@ TO_FIX = (
 )
 
 KNOWN = (*BY_DESIGN, *TO_FIX)
-
-
-def _values(store: Path, query: str, key: str) -> list:
-    with closing(sqlite3.connect(store / "wiki.db")) as db:
-        return [row[0] for row in db.execute(query, (key,))]
 
 
 def _went(status: str, key: str, stores: Stores) -> bool:
@@ -331,7 +377,11 @@ IN_SCENARIOS = (
 )
 
 # Differences the commits of ``scenarios.py`` found. Each commit named here is a strict
-# expected failure, and differs in nothing else: a label without ``*`` stands for one row.
+# expected failure, and differs in nothing else: a label stands for as many rows as
+# ``ROWS_OF`` says, or one.
+ROWS_OF = {("events.-row @ ownership_shift|shop|", "drop_the_busier_files"): 2}
+# The same, for a file: a kill between writing the new state and moving it into place.
+LEFT_BEHIND = {"killed_at_writing_state": r"[0-9a-f]{16}\.tmp"}
 _SUMMARY = _of(
     "performance_summaries.",
     "opportunities_total",
@@ -376,7 +426,9 @@ FINDINGS = (
             *_of("performance_summaries.summary_json/", "default_queue", "with_plan_total"),
             "performance_opportunities[io_in_loop].rank_position",
             "performance_opportunities[nested_loop_quadratic].rank_position",
-            "read_snapshots.payload_json/*",
+            "read_snapshots.payload_json/totals @ fix_first {",
+            "read_snapshots.payload_json/excluded @ fix_first_counts {",
+            *_at("fix_first_counts 8", *_of("read_snapshots.payload_json/", "in_scope", "inventory")),
             "refactoring_suggestions.rank_position",
         ),
         ("make_a_relation_a_plain_field",),
@@ -400,7 +452,8 @@ FINDINGS = (
                 "worst_performer_path",
                 "worst_performer_score",
             ),
-            "read_snapshots.payload_json/*",
+            "read_snapshots.payload_json/totals @ fix_first {",
+            "read_snapshots.payload_json/excluded @ fix_first_counts {",
         ),
         ("outrank_untouched_hotspots",),
     ),
@@ -429,13 +482,15 @@ FINDINGS = (
     ),
     Known(
         "removed-path-snapshot: the scores of the removed paths",
-        ("health_snapshots.per_file_scores_json/shop/rates*",),
+        _of("health_snapshots.per_file_scores_json/", *BUSIER_FILES),
         ("drop_the_busier_files",),
+        when=_only_the_update_has_it,
     ),
     Known(
         "removed-path-snapshot: the scores of the removed paths",
         _of("health_snapshots.per_file_scores_json/shop/", "accounts.py", "legacy.py"),
         ("delete_and_rename",),
+        when=_only_the_update_has_it,
     ),
     Known(
         "removed-path-snapshot: it also misses the files that are hotspots again, and the "
@@ -477,16 +532,17 @@ FINDINGS = (
             "killed_at_rows_committed",
             "killed_at_writing_state",
         ),
+        when=_only_the_order_differs,
     ),
     Known(
         "events: an update records what changed since the last index, a fresh one has no last",
-        ("events.-row @ dead_code_growth|shop|", "events.-row @ ownership_shift|shop|"),
-        ("outrank_untouched_hotspots",),
+        ("events.-row @ dead_code_growth|shop|", "events.jsonl"),
+        ("outrank_untouched_hotspots", "drop_the_busier_files"),
     ),
     Known(
-        "events: the same, with what the commits before recorded",
-        ("events.-row*",),
-        ("drop_the_busier_files",),
+        "events: the same, with one for each of the two commits",
+        ("events.-row @ ownership_shift|shop|",),
+        ("outrank_untouched_hotspots", "drop_the_busier_files"),
     ),
     Known(
         "module-page: an untouched page keeps the links it had",

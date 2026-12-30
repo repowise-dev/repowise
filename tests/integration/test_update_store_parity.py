@@ -26,7 +26,7 @@ from repowise.cli.main import cli
 from repowise.core.workspace.update import update_single_repo_index
 
 from .update_parity.fixture_repo import BEFORE, STEPS, build
-from .update_parity.known_differences import KNOWN, matches
+from .update_parity.known_differences import KNOWN, names
 from .update_parity.replays import PYTEST_TIMEOUT, Replayed, replay, shown
 from .update_parity.store_compare import unknown_files
 
@@ -1070,11 +1070,15 @@ def test_an_update_stores_what_a_fresh_index_stores(replays: dict[str, Replayed]
 
 @_replayed
 def test_every_known_difference_still_occurs(replays: dict[str, Replayed]) -> None:
-    found = {step: {d.label for d in replays[step].compared[0]} for step in _STEPS}
     gone = []
     for known in KNOWN:
         for pattern in known.labels:
-            steps = [s for s in _STEPS if any(matches(pattern, label) for label in found[s])]
+            steps = {
+                step
+                for step in _STEPS
+                for found in replays[step].compared[0]
+                if names(pattern, found) and known.covers(found, step, replays[step].stores)
+            }
             if known.steps is None and not steps:
                 gone.append(pattern)
             gone += [f"{pattern} after {s}" for s in known.steps or () if s not in steps]

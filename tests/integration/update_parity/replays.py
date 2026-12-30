@@ -33,16 +33,15 @@ class Replayed:
     name: str
     stores: Stores
     before: Path
-    changed: frozenset[str]
 
     @cached_property
     def compared(self) -> tuple[list[Difference], set[str]]:
-        return compare(self.stores.update, self.stores.fresh, self.changed)
+        return compare(self.stores.update, self.stores.fresh, self.stores.changed)
 
     @cached_property
     def moved(self) -> list[Difference]:
         """What the commit changes in a fresh index."""
-        return compare(self.before, self.stores.fresh, self.changed)[0]
+        return compare(self.before, self.stores.fresh, self.stores.changed)[0]
 
     def unlisted(self, known: Iterable[Known]) -> list[Difference]:
         """The differences no entry of *known* covers."""
@@ -112,18 +111,13 @@ def replay(
     found = {}
     for first, steps in chains:
         earlier = [out / "update" / "first"]
-        found["first"] = Replayed(
-            "first", Stores(earlier[0], fresh / first), fresh / first, frozenset()
-        )
+        found["first"] = Replayed("first", Stores(earlier[0], fresh / first), fresh / first)
         before = first
         for name, commit, _ in steps:
             store = out / "update" / name
-            found[name] = Replayed(
-                name,
-                Stores(store, fresh / commit, tuple(earlier)),
-                fresh / before,
-                changed_files(out / "source", before, commit),
-            )
+            changed = changed_files(out / "source", before, commit)
+            stores = Stores(store, fresh / commit, tuple(earlier), changed)
+            found[name] = Replayed(name, stores, fresh / before)
             earlier.append(store)
             before = commit
     return found
