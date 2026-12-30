@@ -63,7 +63,7 @@ class UnreadFiles:
         """
         doubted: set[str] = set()
         for turn in range(_MAX_READS):
-            # A failed read leaves a repo of cyclic trees behind: the next one must collect them.
+            # A failed read leaves a repo of cyclic trees behind: the next one collects them.
             with nullcontext() if turn else cyclic_gc_paused():
                 found = self._run(read)
             if not self._failures:
@@ -127,6 +127,8 @@ class UnreadFiles:
     def _run(self, read: Callable[[], T]) -> T:
         self._failures = []
         self._turned = set()
+        if self._last is not None:
+            self._last = self._last.with_traceback(None)  # its frames hold the read that failed
         try:
             return read()
         except Exception as exc:
