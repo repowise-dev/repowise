@@ -141,9 +141,13 @@ def evaluate_neighbours(
             markers |= _moved_gates(standing, stored, pf, was)
             if not markers:
                 continue
-            metric, findings, _ = evaluator.assess(pf, analyzer._walk_file(pf, run.vocab))
+            walk = analyzer._walk_file(pf, run.vocab)
+            if pf.file_info.path in analyzer.unread:  # an empty walk answers nothing
+                continue
+            metric, findings, _ = evaluator.assess(pf, walk)
         except Exception as exc:  # it keeps its stored rows, the others go on
             log.warning("health_neighbour_failed", path=pf.file_info.path, error=repr(exc))
+            analyzer.unread.add(pf.file_info.path)
             continue
         columns: dict[str, Any] = {"has_test_file": metric.has_test_file}
         if compared:

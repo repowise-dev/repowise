@@ -58,7 +58,7 @@ from .file_evaluator import _mark_deepest_block as _mark_deepest_block
 from .file_evaluator import _mark_function_facts as _mark_function_facts
 from .file_evaluator import walked_functions as walked_functions
 from .function_churn import FileChurn, as_rows, function_mod_p80, measure, remeasure
-from .models import HealthFileMetricData, HealthFindingData, HealthReport
+from .models import HealthFileMetricData, HealthFindingData, HealthReport, Usage
 from .neighbours import NeighbourFile, StoredSignals, evaluate_neighbours
 from .perf import (
     CallGraphIndex,
@@ -238,8 +238,7 @@ def _walk_request_or_empty(
     try:
         return _walk_request(analyzer, pf, vocab)
     except Exception as exc:
-        log.debug("health_walk_failed", path=pf.file_info.path, error=str(exc))
-        return FileComplexity(functions=[], classes=[])
+        return analyzer.walk_failed(pf, exc)
 
 
 def _cache_walk(
@@ -346,6 +345,8 @@ class HealthAnalyzer:
         # Supplied by a caller that already knows the roots its files sit under.
         self._package_roots_cache: set[str] | None = package_roots
         self._execution_graph_cache: CallGraphIndex | None = None
+        #: Files whose walk or judgement failed in this pass.
+        self.unread: set[str] = set()
         self.test_index = RepoTestIndex(self.graph, self.parsed_files, self._execution_graph)
         self.perf_stage = CrossFunctionPerfStage(
             self.graph, self._execution_graph, self._origins, self.parsed_files, self.read_source
@@ -737,9 +738,7 @@ class HealthAnalyzer:
             i = pending[j]
             pf = targets[i]
             if isinstance(result, BaseException):
-                # Like a failed walk in a thread: empty for this pass, never cached.
-                log.debug("health_walk_failed", path=pf.file_info.path, error=str(result))
-                results[i] = FileComplexity(functions=[], classes=[])
+                results[i] = self.walk_failed(pf, result)
             else:
                 results[i] = _cache_walk(self._walk_cache, requests[i][0], result)
             tick(pf)
@@ -769,8 +768,19 @@ class HealthAnalyzer:
         try:
             return _cache_walk(self._walk_cache, key, run_walk_job(job))
         except Exception as exc:
-            log.debug("health_walk_failed", path=pf.file_info.path, error=str(exc))
-            return FileComplexity(functions=[], classes=[])
+            return self.walk_failed(pf, exc)
+
+    def walk_failed(self, pf: Any, error: BaseException) -> FileComplexity:
+        """An empty walk for this pass, never cached, and the file noted as unread."""
+        log.debug("health_walk_failed", path=pf.file_info.path, error=str(error))
+        self.unread.add(pf.file_info.path)
+        return FileComplexity(functions=[], classes=[])
+
+    def _usage(self) -> Usage | None:
+        index = self._execution_graph()
+        if self.unread or index is None:
+            return None
+        return Usage(self.file_dependents(), dict(index.in_degree))
 
     def _score(
         self,
@@ -837,6 +847,7 @@ class HealthAnalyzer:
             neighbours=neighbours,
             function_facts=self._function_fact_rows(walked),
             function_tests=function_tests,
+            usage=self._usage(),
             repo_function_mod_p80=full_repo_fn_mod_p80,
             function_churn=function_churn,
             refactoring_suggestions=suggestions,

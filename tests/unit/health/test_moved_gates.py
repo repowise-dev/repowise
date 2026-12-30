@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import networkx as nx
 import pytest
 
-from repowise.core.analysis.health.engine import HealthAnalyzer, repo_dependents_p80
+from repowise.core.analysis.health import engine
+from repowise.core.analysis.health.engine import HealthAnalyzer
+from repowise.core.analysis.health.models import Usage
 from repowise.core.analysis.health.neighbours import (
     Standing,
     StoredFile,
@@ -15,9 +18,7 @@ from repowise.core.analysis.health.neighbours import (
     _moved_gates,
 )
 from repowise.core.analysis.health.perf.ranking import UNREACHABLE_BAR, hot_bar, moved_hot_functions
-from repowise.core.ingestion.cohesion import SAME_PACKAGE_HINT
 from repowise.core.pipeline.incremental.analysis import _files_of_moved_hot_functions
-from repowise.core.pipeline.incremental.stored_usage import StoredUsage
 
 _PATH = "src/a.py"
 _BRAIN = {"dependents_count": 5, "centrality_floor": 4, "ccn": 20}
@@ -92,40 +93,27 @@ def test_without_the_stored_graph_every_hot_function_and_every_finding_is_judged
     signals = {"old.py": StoredFile(True, ranked=True), "other.py": StoredFile(True)}
     now = {"a.py::f": 3, "b.py::g": 1, "c.py::h": 1, "d.py::i": 1, "e.py::j": 1}
     assert _files_of_moved_hot_functions(None, now, signals) == {"a.py", "old.py"}
-    assert _files_of_moved_hot_functions(StoredUsage({}, now), now, signals) == set()
+    assert _files_of_moved_hot_functions(Usage({}, now), now, signals) == set()
 
 
-def test_the_stored_usage_is_counted_as_the_analysis_counts_it() -> None:
-    """Same graph on both sides, so any difference would judge files again on every update."""
-    edges = [
-        ("a.py", "b.py", {"edge_type": "imports"}),
-        ("a.py", "b.py", {"edge_type": "type_use"}),
-        ("c.py", "b.py", {"edge_type": "imports"}),
-        ("c.py", "unparsed.py", {"edge_type": "imports"}),
-        ("a.py", "c.py", {"edge_type": "co_changes"}),
-        ("a.py", "external:os", {"edge_type": "imports"}),
-        ("x.go", "y.go", {"edge_type": "imports", "hint_source": SAME_PACKAGE_HINT}),
-        ("a.py::f", "b.py::g", {"edge_type": "calls", "resolution_origin": "same_file"}),
-        ("a.py::f", "b.py::g", {"edge_type": "calls", "resolution_origin": "same_file"}),
-        ("c.py::h", "b.py::g", {"edge_type": "calls", "resolution_origin": "global_unique"}),
-        ("b.py::g", "b.py::g", {"edge_type": "calls"}),
-    ]
+def _one_file(tmp_path: Path) -> HealthAnalyzer:
+    path = tmp_path / "a.py"
+    path.write_text("def f():\n    return 1\n", encoding="utf-8")
+    info = SimpleNamespace(path="a.py", abs_path=str(path), language="python", is_test=False)
     graph = nx.MultiDiGraph()
-    for path in ("a.py", "b.py", "c.py", "unparsed.py", "x.go", "y.go"):
-        graph.add_node(path, node_type="file")
-    graph.add_node("external:os", node_type="external", language="external")
-    graph.add_edges_from((u, v, dict(attrs)) for u, v, attrs in edges)
-    files = [
-        SimpleNamespace(file_info=SimpleNamespace(path=path, abs_path=path))
-        for path in ("a.py", "b.py", "c.py", "x.go", "y.go")
-    ]
-    builder = SimpleNamespace(graph=lambda: graph, previous_seed_edges={"edges": edges})
+    graph.add_node("a.py", node_type="file")
+    graph.add_node("b.py", node_type="file")
+    graph.add_edge("b.py", "a.py", edge_type="imports")
+    graph.add_edge("b.py::g", "a.py::f", edge_type="calls", resolution_origin="same_file")
+    parsed = SimpleNamespace(file_info=info, symbols=[], imports=[])
+    return HealthAnalyzer(graph, parsed_files=[parsed])
 
-    usage = StoredUsage.of(builder, {pf.file_info.path for pf in files})
-    analyzer = HealthAnalyzer(graph, parsed_files=files)
 
-    now = {path: n for path, n in analyzer.file_dependents().items() if n}
-    assert dict(usage.dependents) == now == {"b.py": 2}
-    assert repo_dependents_p80(usage.dependents) == 2
-    assert dict(usage.callers) == analyzer._execution_graph().in_degree == {"b.py::g": 1}
-    assert StoredUsage.of(SimpleNamespace(previous_seed_edges=None), set()) is None
+def test_a_pass_says_what_it_judged_by_only_when_it_read_every_file(tmp_path, monkeypatch) -> None:
+    assert _one_file(tmp_path).analyze().usage == Usage({"a.py": 1}, {"a.py::f": 1})
+
+    def fails(*_args):
+        raise OSError("in use")
+
+    monkeypatch.setattr(engine, "_walk_request", fails)
+    assert _one_file(tmp_path).analyze().usage is None

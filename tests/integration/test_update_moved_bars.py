@@ -20,6 +20,9 @@ from click.testing import CliRunner
 
 from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
+from repowise.core.analysis.health import engine
+from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
+from repowise.core.pipeline.incremental.graph_seed import _CACHE_NAME
 
 from .update_parity.store_compare import Difference, compare
 
@@ -242,17 +245,49 @@ def test_a_file_that_gains_or_loses_a_user_is_judged_again(tmp_path, monkeypatch
     assert not different, _shown(different)
 
 
-def test_users_added_before_the_commit_count_as_new_after_it(tmp_path, monkeypatch) -> None:
+_THIRD = {**_uses("taxes", "tax", range(2, 3)), **_uses("doubles", "double_pairs", range(2, 3))}
+_CROSSED = {(_BRAIN, "rules/taxes.py"), (_QUADRATIC, "rules/doubles.py")}
+
+
+@pytest.mark.parametrize("earlier_version", [False, True], ids=["", "earlier-version"])
+def test_users_added_before_the_commit_count_as_new_after_it(
+    tmp_path, monkeypatch, earlier_version
+) -> None:
     repo = _Repo(tmp_path, monkeypatch)
     repo.commit(_BASE)
     repo.init()
     # Stores the graph of the edit, and no health.
-    third = {**_uses("taxes", "tax", range(2, 3)), **_uses("doubles", "double_pairs", range(2, 3))}
-    repo.write(third)
+    repo.write(_THIRD)
     repo.run(repo.path, ("update", "--working-tree", "--no-workspace", "--no-agents"))
+    if earlier_version:  # whose snapshot does not say what its health was written for
+        path = repo.path / ".repowise" / _CACHE_NAME
+        snapshot = load_sealed_pickle(path, domain=_CACHE_NAME)
+        del snapshot["health_usage"]
+        dump_sealed_pickle(path, snapshot, domain=_CACHE_NAME)
 
-    different, findings = repo.follow(third)
-    assert {(_BRAIN, "rules/taxes.py"), (_QUADRATIC, "rules/doubles.py")} <= findings
+    different, findings = repo.follow(_THIRD)
+    assert findings >= _CROSSED
+    assert not different, _shown(different)
+
+
+def test_a_file_that_could_not_be_read_is_judged_by_the_next_update(tmp_path, monkeypatch) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+    walk = engine._walk_request
+
+    def fails(analyzer, pf, vocab):
+        if pf.file_info.path in {path for _, path in _CROSSED}:
+            raise OSError("in use")
+        return walk(analyzer, pf, vocab)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(engine, "_walk_request", fails)
+        repo.commit(_THIRD)
+        assert not _findings(repo.run(repo.path, _UPDATE)) & _CROSSED
+
+    different, findings = repo.follow({"rules/bootstrap.py": "READY = False\n"})
+    assert findings >= _CROSSED
     assert not different, _shown(different)
 
 

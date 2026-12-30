@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from repowise.core.pipeline.phase_timing import PhaseTimings, timed
 
 from ._common import LogFn, _noop_log
-from .stored_usage import StoredUsage
+
+if TYPE_CHECKING:
+    from repowise.core.analysis.health.models import Usage
 
 
 def _performance_only_config(config: dict | None, performance_only: set[str]) -> dict | None:
@@ -54,7 +56,7 @@ def _current_rows(
 
 
 def _files_of_moved_hot_functions(
-    usage: StoredUsage | None,
+    usage: Usage | None,
     callers: Mapping[str, int],
     stored_file_signals: Mapping[str, Any] | None,
 ) -> set[str]:
@@ -159,6 +161,7 @@ def run_partial_analysis(
             from repowise.core.analysis.health import HealthAnalyzer
             from repowise.core.analysis.health.config import HealthConfig
             from repowise.core.analysis.health.engine import repo_dependents_p80
+            from repowise.core.analysis.health.models import Usage
             from repowise.core.analysis.health.neighbours import Standing, StoredSignals
             from repowise.core.analysis.health.scope import scores_language
 
@@ -175,7 +178,10 @@ def run_partial_analysis(
                 )
             # A caller elsewhere, or the bar all callers set, makes a function hot or not
             # without an edge between its file and a changed one.
-            _usage = StoredUsage.of(graph_builder, parsed_paths)
+            _judged_by = (getattr(graph_builder, "previous_seed_edges", None) or {}).get(
+                "health_usage"
+            )
+            _usage = Usage(**_judged_by) if _judged_by else None
             _performance_changed |= (
                 _files_of_moved_hot_functions(
                     _usage, execution_index.in_degree, stored_file_signals

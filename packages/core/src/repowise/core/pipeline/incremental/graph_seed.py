@@ -184,7 +184,7 @@ def _loaded(cache: dict[str, Any]) -> dict[str, Any]:
     return {
         "nodes": cache["nodes"],
         "edges": cache["edges"],
-        "health_behind": cache.get("health_behind") is True,
+        "health_usage": cache.get("health_usage"),
     }
 
 
@@ -658,7 +658,7 @@ def _metric_memo(graph_builder: Any) -> dict[str, Any] | None:
 
 
 async def save_seed_edge_cache(
-    repo_path: Any, graph_builder: Any, *, health_behind: bool = False
+    repo_path: Any, graph_builder: Any, *, health_report: Any | None = None
 ) -> None:
     """Save a sealed full graph snapshot after the database commit succeeds.
 
@@ -667,13 +667,15 @@ async def save_seed_edge_cache(
     whose graph equals the snapshot it loaded, and that replayed its metrics,
     puts that file back instead of writing it again.
 
-    *health_behind* says the run stored no health for this graph, so the stored
-    health answers for an earlier one (:class:`~.stored_usage.StoredUsage`).
+    *health_report* is the health this run stored, if any. The snapshot keeps what it was
+    judged by (``health.models.Usage``), or that this is not known.
     """
     from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
     root = Path(repo_path).resolve()
     kept = root / ".repowise" / _KEPT_NAME
+    usage = getattr(health_report, "usage", None)
+    health_usage = usage._asdict() if usage else None
     try:
         stamp = await _database_stamp(root)
         if stamp is None:
@@ -697,8 +699,8 @@ async def save_seed_edge_cache(
             and len(previous.get("nodes", ())) == graph.number_of_nodes()
             and len(previous.get("edges", ())) == graph.number_of_edges()
         )
-        # Health that is behind on the kept file stays so until a run stores it.
-        unchanged = unchanged and (health_behind or not previous.get("health_behind"))
+        # The same graph with other health: a failed write, or the first that went well.
+        unchanged = unchanged and previous.get("health_usage") == health_usage
         # The kept file's memo is current when this run replayed it, or when
         # neither run has one.
         if unchanged and (
@@ -710,7 +712,6 @@ async def save_seed_edge_cache(
             return
         payload = {
             **header,
-            "health_behind": health_behind,
             # First, for size: pickle refers back to its first 256 strings in two bytes and
             # to later ones in five, and these repeat on every node and edge.
             "attribute_names": sorted(
@@ -721,6 +722,7 @@ async def save_seed_edge_cache(
             "edges": [
                 (source, target, dict(attrs)) for source, target, attrs in graph.edges(data=True)
             ],
+            "health_usage": health_usage,
         }
         if len(payload["edges"]) != edge_count:
             previous_snapshot = getattr(graph_builder, "previous_seed_edges", None)

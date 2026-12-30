@@ -1053,7 +1053,9 @@ async def save_graph_snapshot(ctx: IncrementalPersist) -> None:
         return
     with timed(ctx.timings, "persist.graph_seed_cache"):
         await save_seed_edge_cache(
-            ctx.repo_path, ctx.graph_builder, health_behind=not ctx.health_written
+            ctx.repo_path,
+            ctx.graph_builder,
+            health_report=ctx.partial_health_report if ctx.health_written else None,
         )
 
 

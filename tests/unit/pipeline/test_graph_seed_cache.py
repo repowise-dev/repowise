@@ -11,6 +11,7 @@ import networkx as nx
 import pytest
 from sqlalchemy import select
 
+from repowise.core.analysis.health.models import Usage
 from repowise.core.cache_seal import dump_sealed_pickle
 from repowise.core.ingestion import GraphBuilder
 from repowise.core.ingestion.external_calls import EXTERNAL_CALL_SITES_VERSION
@@ -722,24 +723,30 @@ async def test_an_unchanged_graph_replays_the_metrics_a_fresh_build_computes(
         await engine.dispose()
 
 
-@pytest.mark.parametrize("still_behind", [True, False])
-async def test_an_unchanged_graph_is_written_again_once_its_health_is_stored(
-    tmp_path: Path, monkeypatch, still_behind: bool
+_USAGE = {"dependents": {"a.py": 1}, "callers": {}}
+
+
+@pytest.mark.parametrize(
+    ("stored", "now"), [(None, None), (None, _USAGE), (_USAGE, _USAGE), (_USAGE, None)]
+)
+async def test_an_unchanged_graph_is_written_again_when_its_health_is_not_the_same(
+    tmp_path: Path, monkeypatch, stored: dict | None, now: dict | None
 ) -> None:
     root, engine, _sf = await _repo_db(tmp_path, monkeypatch)
     try:
         builder = await _update_after_a_memo(root)
-        # What an update of uncommitted edits left.
-        builder.previous_seed_edges["health_behind"] = True
+        builder.previous_seed_edges["health_usage"] = stored
         assert _replay(root, builder) is True
         writes = _count_writes(monkeypatch)
         builder.graph_nodes_written = builder.metrics_on_final_graph = True
 
-        await save_seed_edge_cache(root, builder, health_behind=still_behind)
+        await save_seed_edge_cache(
+            root, builder, health_report=SimpleNamespace(usage=now and Usage(**now))
+        )
 
-        assert len(writes) == (0 if still_behind else 1)
-        if not still_behind:
-            assert (await load_seed_edges(root))["health_behind"] is False
+        assert len(writes) == (0 if stored == now else 1)
+        if stored != now:
+            assert (await load_seed_edges(root))["health_usage"] == now
     finally:
         await engine.dispose()
 
