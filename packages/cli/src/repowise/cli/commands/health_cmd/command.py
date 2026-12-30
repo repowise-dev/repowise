@@ -303,6 +303,12 @@ def health_command(
 
     report, hotspots, languages = _load_report(repo_path, opts)
     metrics, scored, unanalysed = _scope_report(report, hotspots, opts)
+    if (opts.file_filter or opts.module_filter) and not metrics and unanalysed == 0:
+        if opts.file_filter:
+            err_console.print(f"[red]No file matched --file '{opts.file_filter}'.[/red]")
+        else:
+            err_console.print(f"[red]No file matched --module '{opts.module_filter}'.[/red]")
+        raise SystemExit(1)
     metrics_sorted = sorted(metrics, key=lambda m: m.score)
     # JSON explains the score with every finding it counted; the rest list
     # what MCP and the web UI list.
