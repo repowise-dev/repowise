@@ -1,0 +1,68 @@
+"""A test that starts or stops to call a function moves the finding of a file nobody edited."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing
+
+import pytest
+
+from tests.integration.test_update_moved_bars import _long, _Repo, _shown
+
+_CALC = "rules/calc.py"
+_CALLS = "    assert {name}(*range(12)) == 0\n"
+
+
+def _test_of(name: str) -> str:
+    return f"from rules.calc import {name}\n\n\ndef test_{name}():\n" + _CALLS.format(name=name)
+
+
+# ``first`` has a test, so the file counts as tested whatever happens to ``second``.
+_BASE = {
+    "rules/__init__.py": "",
+    _CALC: _long("first") + "\n\n" + _long("second").replace("total", "found"),
+    "rules/other.py": "def other(row):\n    return row\n",
+    "tests/test_first.py": _test_of("first"),
+}
+_SECOND = "tests/test_second.py"
+
+
+def _tiers(repo: _Repo) -> dict[str, str]:
+    with closing(sqlite3.connect(repo.path / ".repowise" / "wiki.db")) as db:
+        return dict(
+            db.execute(
+                "SELECT function_name, json_extract(details_json, '$.coverage_tier') "
+                "FROM health_findings WHERE biomarker_type = 'untested_complexity' "
+                "AND status = 'open' AND file_path = ?",
+                (_CALC,),
+            )
+        )
+
+
+def test_a_test_of_a_function_comes_and_goes(tmp_path, monkeypatch) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+    untested = _tiers(repo)
+    assert "second" in untested
+
+    different, _ = repo.follow({_SECOND: _test_of("second")})
+    assert not different, _shown(different)
+    assert _tiers(repo) != untested
+
+    different, _ = repo.follow({_SECOND: None})
+    assert not different, _shown(different)
+    assert _tiers(repo) == untested
+
+
+@pytest.mark.parametrize("missing", ["DELETE FROM function_facts", "UPDATE function_facts SET tests_json = NULL"])
+def test_a_function_without_a_stored_answer_is_judged(tmp_path, monkeypatch, missing) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+    with closing(sqlite3.connect(repo.path / ".repowise" / "wiki.db")) as db, db:
+        db.execute(missing)
+        db.execute("DELETE FROM health_findings WHERE biomarker_type = 'untested_complexity'")
+
+    different, _ = repo.follow({"rules/other.py": "def other(row):\n    return [row]\n"})
+    assert not [d for d in different if "untested_complexity" in d.label], _shown(different)

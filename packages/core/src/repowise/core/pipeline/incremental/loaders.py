@@ -261,6 +261,35 @@ async def load_stored_performance_callers(
         return None
 
 
+async def _stored_nearest_tests(
+    session: Any, repo_id: str
+) -> tuple[dict[str, dict[str, Any]], dict[str, set[str]]]:
+    """By file: the nearest test of each function that untested could be a finding, and
+    the functions too small for one."""
+    from sqlalchemy import select
+
+    from repowise.core.analysis.function_test_map import decode_tests
+    from repowise.core.analysis.health.crap import CRAP_THRESHOLD, crap_score
+    from repowise.core.ingestion.symbol_identity import file_of_symbol
+    from repowise.core.persistence.models import FunctionFact
+
+    nearest: dict[str, dict[str, Any]] = {}
+    small: dict[str, set[str]] = {}
+    rows = await session.execute(
+        select(FunctionFact.symbol_id, FunctionFact.ccn, FunctionFact.tests_json).where(
+            FunctionFact.repository_id == repo_id
+        )
+    )
+    for symbol, ccn, tests_json in rows:
+        path = file_of_symbol(symbol)
+        if ccn is not None and crap_score(ccn, 0.0) < CRAP_THRESHOLD:
+            small.setdefault(path, set()).add(symbol)
+        else:
+            tests = decode_tests(tests_json)
+            nearest.setdefault(path, {})[symbol] = tests[0] if tests else None
+    return nearest, small
+
+
 async def load_stored_file_signals(
     repo_path: Any, *, log: LogFn | None = None
 ) -> dict[str, Any] | None:
@@ -331,6 +360,7 @@ async def load_stored_file_signals(
                         continue
                     lines = {"line_start": row.line_start, "line_end": row.line_end}
                     dry[row.file_path] = ({**details, **lines}, row.status != "open")
+                nearest, small = await _stored_nearest_tests(session, repo.id)
                 files = await session.execute(
                     select(
                         HealthFileMetric.file_path,
@@ -346,6 +376,8 @@ async def load_stored_file_signals(
                         frozenset(partners.get(path, ())),
                         gated.get(path, {}),
                         path in ranked,
+                        nearest.get(path, {}),
+                        frozenset(small.get(path, ())),
                     )
                     for path, tested, pct in files
                 }
