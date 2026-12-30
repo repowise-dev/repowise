@@ -10,6 +10,7 @@ import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { ChevronDown, Search, X } from "lucide-react";
 import { cn } from "../lib/cn";
+import { formatNumber } from "../lib/format";
 import { Select, SelectContent, SelectValue } from "../ui/select";
 import { BAR_FOCUS } from "./segmented";
 
@@ -184,7 +185,7 @@ export function ListSelect<T extends string>({
             <SelectPrimitive.ItemText>{o.label}</SelectPrimitive.ItemText>
             {o.count !== undefined && (
               <span className="font-normal tabular-nums text-[var(--color-text-tertiary)]">
-                {o.count.toLocaleString()}
+                {formatNumber(o.count)}
               </span>
             )}
           </SelectPrimitive.Item>
