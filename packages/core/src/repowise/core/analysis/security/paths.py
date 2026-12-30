@@ -107,11 +107,21 @@ _HEURISTIC_SECRET_KINDS = frozenset(
 # Where a heuristic match is someone else's text, not a credential this repository
 # set: a copied library, a generator's output.
 _FOREIGN_TEXT_ORIGINS = frozenset({"vendored", "generated"})
-# Files of records or text a program reads, and a data folder's content:
-# ``api_key = "..."`` there is quoted data. Keyword matches only: a PEM key in a
-# JSON file is a service account's key file. Config formats (YAML, TOML, .env)
-# and HTML, whose inline script ships, are not on the list.
-_DATA_FILE_EXTENSIONS = (".json", ".jsonl", ".ndjson", ".csv", ".tsv", ".txt")
+# Files of records, logs, baselines or text a program reads, and a data folder's
+# content: ``api_key = "..."`` there is quoted data. Keyword matches only: a PEM
+# key in a JSON file is a service account's key file. Config formats (YAML, TOML,
+# .env), HTML (whose inline script ships), and ``.ipynb`` notebooks (whose code
+# cells execute) are not on the list.
+_DATA_FILE_EXTENSIONS = (
+    ".json",
+    ".jsonl",
+    ".ndjson",
+    ".csv",
+    ".tsv",
+    ".txt",
+    ".log",
+    ".baseline",
+)
 
 
 def is_provider_key(kind: str) -> bool:
