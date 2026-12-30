@@ -435,7 +435,10 @@ def _edit_plan(
         return None, False, f"{path}: parser grammar unavailable"
     if before is None:
         return None, False, f"{path}: new file or no earlier parse to compare"
-    if surface_fingerprint(before) == surface_fingerprint(parsed):
+    # A use of a function that a registering decorator registers takes the place of
+    # their registration edge, which only the refreshing patch draws again.
+    registers = before.registrars or parsed.registrars
+    if surface_fingerprint(before) == surface_fingerprint(parsed) and not registers:
         return before, False, None
     if not (_surface_patchable(before) and _surface_patchable(parsed)):
         return None, False, f"{path}: its dependency surface changed"
