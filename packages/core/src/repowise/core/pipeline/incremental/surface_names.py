@@ -274,6 +274,24 @@ def _go_clause_names(path: str, before: Any | None, after: Any | None, parses: C
     return names
 
 
+def _reordered(before: Any, after: Any) -> set[str]:
+    """The keys of :func:`~.surface.lookup_orders` whose entries on both sides changed places.
+
+    An entry that comes or goes is a changed fact of its own.
+    """
+    from .surface import lookup_orders
+
+    old, new = lookup_orders(before), lookup_orders(after)
+    moved: set[str] = set()
+    for key in old.keys() & new.keys():
+        both = set(old[key]) & set(new[key])
+        # The last of an entry's places counts, so an overload more is no new order.
+        was, now = ([e for e in dict.fromkeys(reversed(side[key])) if e in both] for side in (old, new))
+        if was != now:
+            moved.add(key)
+    return moved
+
+
 def _edit_names(before: Any | None, after: Any | None) -> tuple[set[str], bool, bool, set[str]]:
     """``(identifiers, via_importers, module_import_changed, import names)`` for one file's edit.
 
@@ -309,6 +327,10 @@ def _edit_names(before: Any | None, after: Any | None) -> tuple[set[str], bool, 
         fact_names, through_importers = _fact_names(fact)
         (import_names if fact[0] == "import" else names).update(fact_names)
         via_importers = via_importers or through_importers
+    if not moved:
+        reordered = _reordered(before, after)
+        module_import_changed = module_import_changed or "*" in reordered
+        names |= reordered - {"*", "default", "constructor"}
     return names, via_importers, module_import_changed, import_names - names
 
 
