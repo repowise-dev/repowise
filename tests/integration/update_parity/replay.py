@@ -83,6 +83,9 @@ def main(plan: dict) -> None:
             _checkout(repo, commit)
             if killed_at is not None:
                 _run(repo, UPDATE, killed_at)
+                # As if the next update came hours later: one within the hour spares them.
+                for left in store.glob("*.tmp"):
+                    os.utime(left, (1, 1))
             _run(repo, UPDATE)
             _keep(store, Path(out))
 

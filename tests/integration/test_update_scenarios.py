@@ -6,8 +6,6 @@ may differ and the ``FINDINGS``: differences that are bugs, whose commits fail a
 
 from __future__ import annotations
 
-import re
-
 import pytest
 
 from .update_parity.fixture_repo import branch, build
@@ -15,7 +13,6 @@ from .update_parity.known_differences import (
     FINDINGS,
     IN_SCENARIOS,
     KNOWN,
-    LEFT_BEHIND,
     ROWS_OF,
     matches,
     names,
@@ -112,12 +109,4 @@ def test_two_first_indexes_are_equal(replays) -> None:
 def test_every_stored_file_is_compared_or_a_known_cache(replays) -> None:
     for name, replayed in replays.items():
         for store in replayed.stores[:2]:
-            left = re.compile(LEFT_BEHIND.get(name, "(?!)"))
-            files = [f for f in unknown_files(store) if not left.fullmatch(f)]
-            assert not files, (name, store)
-
-
-@pytest.mark.xfail(strict=True, reason="killed-temporary-file: the next update does not remove it")
-@pytest.mark.parametrize("name", LEFT_BEHIND)
-def test_a_killed_update_leaves_no_file_behind(replays, name: str) -> None:
-    assert not unknown_files(replays[name].stores.update)
+            assert not unknown_files(store), (name, store)
