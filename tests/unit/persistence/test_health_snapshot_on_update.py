@@ -17,7 +17,9 @@ from sqlalchemy import select
 from repowise.core.persistence.crud import upsert_repository
 from repowise.core.persistence.models import HealthFileMetric, HealthFinding, HealthSnapshot
 from repowise.core.pipeline.incremental import persist_partial_health
+from repowise.core.pipeline.incremental.persist_index import snapshot_health
 from repowise.core.pipeline.persist import snapshot_health_from_store
+from repowise.core.pipeline.phase_timing import PhaseTimings
 
 
 async def _seed(session) -> str:
@@ -107,6 +109,10 @@ async def test_partial_health_persist_appends_a_snapshot(async_session) -> None:
     )
 
     await persist_partial_health(async_session, repo_id, report)
+    timings = PhaseTimings()
+    await snapshot_health(SimpleNamespace(session=async_session, repo_id=repo_id, timings=timings))
+
+    assert "persist.health.snapshot" in timings.totals
 
     (snap,) = await _snapshots(async_session, repo_id)
     # Both files, not only the one this run re-scored.

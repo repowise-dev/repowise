@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -93,8 +92,6 @@ class IncrementalPersist(PersistRun):
     vector_cleanup_ids: set[str] = field(default_factory=set)
     new_doc_pages: list[Any] = field(default_factory=list)
     health_written: bool = False
-    #: Before any write of the run, its health snapshot included.
-    started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     # Set when the cleanup steps opened the store for deletes alone.
     vector_store_delete_only: bool = False
     # Refusals from the deleted-file prune: the prune ran and stopped rather
@@ -596,10 +593,16 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         degraded=ctx.degraded,
         prune_refusals=ctx.prune_refusals,
         timings=ctx.timings,
-        run_started=ctx.started_at if ctx.health_written else None,
     )
     if ctx.prune_refusals:
         raise PruneHoldError(ctx.failed_steps or (), held=held)
+
+
+async def snapshot_health(ctx: IncrementalPersist) -> None:
+    from repowise.core.pipeline.persist import snapshot_health_from_store
+
+    with timed(ctx.timings, "persist.health.snapshot"):
+        await snapshot_health_from_store(ctx.session, ctx.repo_id)
 
 
 async def refresh_git_rollups(ctx: IncrementalPersist) -> None:
@@ -746,6 +749,8 @@ INDEX_STEPS: tuple[Step, ...] = (
     ),
     # Reports its own failures, one sub-step at a time.
     Step("Deleted-file prune", prune_deleted, guarded=False),
+    # After the prune, or the trend would count files that are gone.
+    Step("Health snapshot", snapshot_health, when=lambda ctx: ctx.health_written),
     # After the prune, so a handler never binds to a deleted file's symbol.
     Step("Route table refresh", refresh_route_table),
     Step("Entry list", refresh_entry_list),

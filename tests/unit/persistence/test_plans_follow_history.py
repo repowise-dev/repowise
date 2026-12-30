@@ -1,4 +1,4 @@
-"""An update composes plans and the health snapshot from the rows it leaves behind.
+"""An update composes plans from the rows it leaves behind.
 
 The git-derived findings of every file are judged again late in an update, and once more
 when a prune moves the ranks. A plan composed before that is ranked by findings that are gone.
@@ -6,21 +6,24 @@ when a prune moves the ranks. A plan composed before that is ranked by findings 
 
 from __future__ import annotations
 
-import json
 import subprocess
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+import pytest
+from sqlalchemy import select, text
 
 from repowise.core.analysis.health.models import HealthFileMetricData, HealthReport
 from repowise.core.persistence import crud
 from repowise.core.persistence.models import (
     GitMetadata,
     HealthFinding,
-    HealthSnapshot,
     RefactoringOpportunity,
 )
-from repowise.core.pipeline.incremental import persist_partial_health, prune_deleted_files
+from repowise.core.pipeline.incremental import (
+    health,
+    persist_partial_health,
+    prune_deleted_files,
+)
 from tests.unit.persistence.helpers import insert_repo
 from tests.unit.persistence.test_prune_deleted_files import _Graph
 from tests.unit.server.test_refactoring_opportunities import _plan
@@ -89,11 +92,6 @@ async def test_plans_are_composed_from_the_findings_the_update_leaves(async_sess
 async def test_a_prune_that_moves_the_ranks_is_followed(async_session, tmp_path) -> None:
     busier = {f"gone{i}.py": 20 for i in range(6)}
     repo = await _seed(async_session, tmp_path, {_IDLE: 9, "src/a.py": 0, **busier})
-    started = datetime.now(UTC)
-    await crud.save_health_snapshot(
-        async_session, repo.id, hotspot_health=None, average_health=1.0,
-        worst_performer_path="gone0.py", worst_performer_score=1.0,
-    )  # fmt: skip
 
     def skip(step: str, exc: Exception) -> None:
         raise AssertionError(step) from exc
@@ -110,9 +108,43 @@ async def test_a_prune_that_moves_the_ranks_is_followed(async_session, tmp_path)
         degraded=None,
         timings=None,
         left_index=set(busier),
-        run_started=started,
     )
 
     assert await _plans_are_current(async_session, repo.id)
-    (snapshot,) = (await async_session.execute(select(HealthSnapshot))).scalars()
-    assert json.loads(snapshot.per_file_scores_json).keys() == {_IDLE, "src/a.py"}
+
+
+@pytest.mark.parametrize(
+    ("module", "part"),
+    [
+        (crud, "recompute_git_percentiles"),
+        (health, "refresh_unchanged_history"),
+        (crud, "finalize_performance_opportunities"),
+    ],
+)
+async def test_a_failed_statement_after_the_prune_keeps_the_prune(
+    async_session, tmp_path, monkeypatch, module, part
+) -> None:
+    repo = await _seed(async_session, tmp_path, {_IDLE: 9, "src/a.py": 0, "gone.py": 20})
+
+    async def broken(session, *_args, **_kwargs):
+        await session.execute(text("DELETE FROM health_file_metrics"))
+        await session.execute(text("SELECT no_such_column FROM git_metadata"))
+
+    monkeypatch.setattr(module, part, broken)
+    await prune_deleted_files(
+        async_session,
+        repo.id,
+        tmp_path,
+        _Graph(),
+        {_IDLE, "src/a.py"},
+        health_report=None,
+        skip=lambda _step, _exc: None,
+        log=lambda _message: None,
+        degraded=None,
+        timings=None,
+        left_index={"gone.py"},
+    )
+
+    # What the failed part wrote is undone, what the prune deleted is not.
+    metrics = await crud.get_health_metrics(async_session, repo.id)
+    assert {m.file_path for m in metrics} == {_IDLE, "src/a.py"}

@@ -38,11 +38,17 @@ INDEX_ORDER = [
     "_analyzed_commit",
     "finalize_performance_opportunities",
     "finalize_refactoring_opportunities",
+    "snapshot_health_from_store",
     "apply_fix_rollups",
 ]
-#: The same when every step fails: the queue rebuild stops at its first half, and
+#: The same when every step fails: the queue rebuild stops at its first half, health that
+#: was not written gets no snapshot, and
 #: new dead code is checked on the stored evidence because health could not.
-INDEX_ORDER_FAILING = [x for x in INDEX_ORDER if x != "finalize_refactoring_opportunities"]
+INDEX_ORDER_FAILING = [
+    x
+    for x in INDEX_ORDER
+    if x not in ("finalize_refactoring_opportunities", "snapshot_health_from_store")
+]
 INDEX_ORDER_FAILING.insert(
     INDEX_ORDER_FAILING.index("persist_partial_health") + 1, "refresh_ran_findings"
 )
@@ -189,6 +195,7 @@ def install_shared_steps(rec: StepRecorder, *, prune_ret: tuple[int, list[str]] 
     rec.patch(crud, "replace_doc_drift_guarded")
     rec.patch(persist, "persist_graph_nodes")
     rec.patch(health, "persist_partial_health", where=reexported)
+    rec.patch(persist, "snapshot_health_from_store")
     rec.patch(persist, "persist_incremental_symbols")
     rec.patch(persist, "persist_incremental_security_findings")
     rec.patch(persist, "persist_incremental_edges")

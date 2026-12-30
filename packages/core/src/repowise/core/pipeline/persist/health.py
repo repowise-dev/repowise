@@ -147,9 +147,10 @@ async def snapshot_health_from_store(
         )
         fields = snapshot_fields(kpis, metrics, findings)
         if fields is not None:
-            await save_health_snapshot(
-                session, repo_id, **fields, rewrite_since=rewrite_since
-            )
+            async with session.begin_nested():
+                await save_health_snapshot(
+                    session, repo_id, **fields, rewrite_since=rewrite_since
+                )
     except Exception as exc:
         logger.warning("health_snapshot_skipped", error=str(exc))
         return False

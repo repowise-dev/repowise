@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterable
 from contextlib import suppress
-from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -187,7 +186,6 @@ async def prune_deleted_files(
     left_index: set[str] | None = None,
     outside_links: set[str] | None = None,
     held: HeldPrune | None = None,
-    run_started: datetime | None = None,
 ) -> None:
     """Drop file-scoped rows for deleted files, then rebuild the queues built from them.
 
@@ -203,7 +201,6 @@ async def prune_deleted_files(
     not rebuilt afterwards. A graph that cannot be read skips the prune.
 
     *left_index*, *outside_links* and *held* are passed through: see prune_deleted_file_rows.
-    With *run_started*, the health snapshot this run took is taken again.
     """
     pruned_count = 0
     try:
@@ -254,18 +251,21 @@ async def prune_deleted_files(
         return
     # The git step ranks the table without the files this range deleted; a row the
     # prune removed on other evidence moves the ranks again, and the
-    # percentile-gated history markers with them.
+    # percentile-gated history markers with them. Each part in its own savepoint: on
+    # Postgres a failed statement would take the prune down with it.
     try:
         from repowise.core.persistence.crud import recompute_git_percentiles
 
-        await recompute_git_percentiles(session, repo_id)
+        async with session.begin_nested():
+            await recompute_git_percentiles(session, repo_id)
     except Exception as exc:
         skip("Git ranks after prune", exc)
     try:
         from .health import refresh_unchanged_history
 
         with timed(timings, "persist.health.history"):
-            await refresh_unchanged_history(session, repo_id, repo_path, skip_paths=set())
+            async with session.begin_nested():
+                await refresh_unchanged_history(session, repo_id, repo_path, skip_paths=set())
     except Exception as exc:
         # Best-effort, as in the health step: the next update re-derives it.
         log(f"[yellow]History refresh after the prune skipped: {exc}[/yellow]")
@@ -279,19 +279,17 @@ async def prune_deleted_files(
         )
         from repowise.core.pipeline.persist import _analyzed_commit
 
-        analyzed_commit = await _analyzed_commit(session, repo_id)
-        await finalize_performance_opportunities(
-            session,
-            repo_id,
-            analyzed_commit=analyzed_commit,
-            plan_policy=getattr(health_report, "performance_plan_policy", None),
-            execution_roles=getattr(health_report, "execution_roles", None),
-        )
-        await finalize_refactoring_opportunities(session, repo_id, analyzed_commit=analyzed_commit)
+        async with session.begin_nested():
+            analyzed_commit = await _analyzed_commit(session, repo_id)
+            await finalize_performance_opportunities(
+                session,
+                repo_id,
+                analyzed_commit=analyzed_commit,
+                plan_policy=getattr(health_report, "performance_plan_policy", None),
+                execution_roles=getattr(health_report, "execution_roles", None),
+            )
+            await finalize_refactoring_opportunities(
+                session, repo_id, analyzed_commit=analyzed_commit
+            )
     except Exception as exc:
         skip("Queue rebuild after prune", exc)
-    if run_started is not None:
-        from repowise.core.pipeline.persist import snapshot_health_from_store
-
-        # The run's own snapshot still counts the files that are gone.
-        await snapshot_health_from_store(session, repo_id, rewrite_since=run_started)

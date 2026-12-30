@@ -542,9 +542,3 @@ async def persist_partial_health(
             await finalize_refactoring_opportunities(
                 session, repo_id, analyzed_commit=analyzed_commit
             )
-    # The store now holds the merged repository, so the snapshot describes the
-    # whole of it, not this run's changed files.
-    from repowise.core.pipeline.persist import snapshot_health_from_store
-
-    with timed(timings, "persist.health.snapshot"):
-        await snapshot_health_from_store(session, repo_id)
