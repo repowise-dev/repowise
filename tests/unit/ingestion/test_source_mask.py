@@ -141,6 +141,115 @@ def test_a_slash_after_bang_or_plus_still_opens_a_regex(text: str, expected: str
     assert masked == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            'const a = i++ /* gap */ / 2; fetch("/api/x");',
+            'const a = i++           / 2; fetch("      ");',
+        ),
+        (
+            'const a = x! /* gap */ / 2; fetch("/api/x");',
+            'const a = x!           / 2; fetch("      ");',
+        ),
+        (
+            "const a = i++ // gap\n / 2; fetch('/api/x');",
+            "const a = i++       \n / 2; fetch('      ');",
+        ),
+        (
+            "const a = x! // gap\n / 2; fetch('/api/x');",
+            "const a = x!       \n / 2; fetch('      ');",
+        ),
+        (
+            'const a = i /* gap */ ++ / 2; fetch("/api/x");',
+            'const a = i           ++ / 2; fetch("      ");',
+        ),
+        (
+            'const a = (x)! / 2; fetch("/api/x");',
+            'const a = (x)! / 2; fetch("      ");',
+        ),
+        (
+            'const a = fn()! / 2; fetch("/api/x");',
+            'const a = fn()! / 2; fetch("      ");',
+        ),
+        (
+            'const a = obj.if()! / 2; fetch("/api/x");',
+            'const a = obj.if()! / 2; fetch("      ");',
+        ),
+        (
+            'const a = this.#return! / 2; fetch("/api/x");',
+            'const a = this.#return! / 2; fetch("      ");',
+        ),
+        (
+            'const a = x\u200c++ / 2; fetch("/api/x");',
+            'const a = x\u200c++ / 2; fetch("      ");',
+        ),
+        (
+            'const a = x\u200d++ / 2; fetch("/api/x");',
+            'const a = x\u200d++ / 2; fetch("      ");',
+        ),
+        (
+            'const a = x\u200c! / 2; fetch("/api/x");',
+            'const a = x\u200c! / 2; fetch("      ");',
+        ),
+        (
+            'const a = x\u200d! / 2; fetch("/api/x");',
+            'const a = x\u200d! / 2; fetch("      ");',
+        ),
+    ],
+    ids=[
+        "increment-block-comment",
+        "non-null-block-comment",
+        "increment-line-comment",
+        "non-null-line-comment",
+        "increment-comment-before-operator",
+        "grouped-non-null",
+        "call-non-null",
+        "member-if-call-non-null",
+        "private-return-field",
+        "zwnj-increment",
+        "zwj-increment",
+        "zwnj-non-null",
+        "zwj-non-null",
+    ],
+)
+def test_postfix_division_through_comments_private_names_and_ident_parts(
+    text: str, expected: str
+) -> None:
+    masked = mask_source(text, ".ts", strings=True)
+
+    assert len(masked) == len(text)
+    assert masked == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("if (ok) !/x/.test(s)", "if (ok) !/  .test(s)"),
+        ("while (ok) !/x/.test(s)", "while (ok) !/  .test(s)"),
+        ("for (;;) !/x/.test(s)", "for (;;) !/  .test(s)"),
+        ("with (o) !/x/.test(s)", "with (o) !/  .test(s)"),
+        ("if (ok)!/x/.test(s)", "if (ok)!/  .test(s)"),
+        ("if (ok) /* gap */ !/x/.test(s)", "if (ok)           !/  .test(s)"),
+    ],
+    ids=[
+        "if-unary-regex",
+        "while-unary-regex",
+        "for-unary-regex",
+        "with-unary-regex",
+        "minified-if-unary-regex",
+        "if-comment-then-unary-regex",
+    ],
+)
+def test_a_slash_after_unary_bang_on_a_control_body_opens_a_regex(
+    text: str, expected: str
+) -> None:
+    masked = mask_source(text, ".ts", strings=True)
+
+    assert len(masked) == len(text)
+    assert masked == expected
+
+
 def test_postfix_slash_scan_keeps_offsets_and_stays_linear() -> None:
     line = 'const a = i++ / 2; const b = x! / 2; fetch("/api/x"); !/x/.test(s);\n'
     text = line * 4000
