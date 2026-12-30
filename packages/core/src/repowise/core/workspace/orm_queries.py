@@ -881,6 +881,9 @@ class _Reader:
         #: Each read: (returned value, depth budget it had, whether it gave up below).
         self._memo: dict[tuple[Any, ...], tuple[_Value | None, int, bool]] = {}
         self._cuts = 0
+        #: Per call node, :meth:`_Walker.target`'s answer. It rests on the node, its module,
+        #: the repo's texts and the stored graph, never on what a read binds.
+        self.targets: dict[ast.Call, _Function | None] = {}
         #: Sends whose first FROM the reader cannot place: (function, line, value).
         self.unplaced: list[tuple[_Function, int, _Value]] = []
         self._running: list[_Function] = []
@@ -2417,6 +2420,12 @@ class _Walker:
 
     def target(self, node: ast.Call) -> _Function | None:
         """The one repo function *node* calls, when the helper-caller rule places it."""
+        if node not in self.r.targets:
+            self.r.targets[node] = self.find_target(node)
+        return self.r.targets[node]
+
+    def find_target(self, node: ast.Call) -> _Function | None:
+        """:meth:`target`, read anew."""
         from .statement_sites import _calls, _partial_of
 
         func = node.func

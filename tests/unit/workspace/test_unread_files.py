@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -545,3 +546,18 @@ def test_the_warning_says_what_is_missing_and_why(
         f"{version}, which runs repowise, cannot parse them: newer.py",
         "Some database queries in 1 file(s) may be missing, because reading them failed: bad.py",
     ]
+
+
+def test_only_the_first_read_holds_the_collector_off() -> None:
+    """A read that starts again must free the trees of the one that failed."""
+    unread, collecting = UnreadFiles({"app/a.py"}), []
+
+    def read() -> None:
+        collecting.append(gc.isenabled())
+        if "app/a.py" not in unread:
+            with unread.reading("app/a.py"):
+                raise ValueError
+
+    unread.read(read)
+    assert collecting == [False, True]
+    assert gc.isenabled()

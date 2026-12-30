@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Container, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any, TypeVar
+
+from repowise.core.gc_pause import cyclic_gc_paused
 
 _log = logging.getLogger(__name__)
 
@@ -60,8 +62,10 @@ class UnreadFiles:
         Raises the failure when no file explains it.
         """
         doubted: set[str] = set()
-        for _ in range(_MAX_READS):
-            found = self._run(read)
+        for turn in range(_MAX_READS):
+            # A failed read leaves a repo of cyclic trees behind: the next one must collect them.
+            with nullcontext() if turn else cyclic_gc_paused():
+                found = self._run(read)
             if not self._failures:
                 return self._with_doubted_back(read, found, doubted)
             # A file that fails on its own code is the cause. Without one, the failure
