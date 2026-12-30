@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ListSearch, ListSelect, ListToolbar } from "../../src/shared/list-toolbar.js";
 import { Segmented } from "../../src/shared/segmented.js";
 
@@ -97,6 +97,27 @@ describe("ListSelect", () => {
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Language" }), { key: "Enter" });
     expect(screen.getByRole("option", { name: /Python/ })).toHaveTextContent((1131).toLocaleString());
     expect(screen.getByRole("option", { name: /Go/ })).toHaveAttribute("data-state", "checked");
+  });
+
+  it("hides the focus ring after a pointer choice and keeps it for the keyboard", async () => {
+    render(<Bar />);
+    const trigger = screen.getByRole("combobox", { name: "Language" });
+
+    choose(/Python/);
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(trigger).not.toHaveClass("after:hidden");
+
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const go = screen.getByRole("option", { name: /Go/ });
+    fireEvent.pointerDown(go, { pointerType: "mouse" });
+    fireEvent.pointerUp(go, { pointerType: "mouse" });
+    fireEvent.click(go);
+    expect(trigger).toHaveTextContent("Go");
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(trigger).toHaveClass("after:hidden");
+
+    fireEvent.blur(trigger);
+    expect(trigger).not.toHaveClass("after:hidden");
   });
 
   it("names a value that is not among the options", () => {

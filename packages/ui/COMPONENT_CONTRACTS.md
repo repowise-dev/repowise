@@ -57,8 +57,8 @@ boxes and no fills. A form field in a dialog or on a settings page keeps its box
 
 `ListToolbar` takes `size`: `md` (44px, the default) heads a page, `sm` (36px)
 a list inside the app. Put a table straight under a small bar, whose hairline is
-the table's top edge. Below the `sm` breakpoint the search takes its own line
-and every row is 44px. Anything else on the bar can read its height from
+the table's top edge. Below the `sm` breakpoint the search takes its own line.
+On a touch device of any width every row is 44px and the field text 16px. Anything else on the bar can read its height from
 `--bar-h`.
 
 | `ListSearch` prop | Type | Required | Notes |

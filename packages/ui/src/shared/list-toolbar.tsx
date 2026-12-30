@@ -6,7 +6,7 @@
  * inside `ListToolbar`, in that order.
  */
 
-import { useRef, type ComponentProps, type ReactNode } from "react";
+import { useRef, useState, type ComponentProps, type ReactNode } from "react";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { ChevronDown, Search, X } from "lucide-react";
 import { cn } from "../lib/cn";
@@ -18,8 +18,8 @@ const HAIRLINE = "border-[var(--color-border-hover)]";
 /**
  * `md` (44px) heads a page, `sm` (36px) a list inside the app. The parts read
  * the height from `--bar-h` and overlap the row's hairline by a pixel, so an
- * underline replaces it. On a phone the search takes its own line, and both
- * sizes are 44px tall, for touch.
+ * underline replaces it. On a phone the search takes its own line. Anywhere
+ * touch is the main input, both sizes are 44px tall.
  */
 export function ListToolbar({
   size = "md",
@@ -36,7 +36,7 @@ export function ListToolbar({
         "flex flex-wrap gap-x-5 border-b text-[14px] text-[var(--color-text-secondary)] [--bar-h:2.75rem] sm:flex-nowrap sm:gap-x-7",
         HAIRLINE,
         // A small bar is the table's top edge at every width.
-        size === "sm" ? "sm:text-[13px] sm:[--bar-h:2.25rem]" : "max-sm:border-b-0",
+        size === "sm" ? "sm:text-[13px] sm:pointer-fine:[--bar-h:2.25rem]" : "max-sm:border-b-0",
         className,
       )}
     >
@@ -74,7 +74,7 @@ export function ListSearch({
         aria-hidden
         className="pointer-events-none absolute left-0 h-4 w-4 text-[var(--color-text-tertiary)]"
       />
-      {/* 16px on a phone, or iOS zooms the page on focus. The line under the
+      {/* 16px on touch, or iOS zooms the page on focus. The line under the
           field is its focus mark, so the global ring is off. */}
       <input
         ref={ref}
@@ -82,7 +82,7 @@ export function ListSearch({
         aria-label={label}
         {...(value === undefined ? {} : { value })}
         {...(onChange ? { onChange: (e) => onChange(e.target.value) } : {})}
-        className="h-full w-full min-w-0 appearance-none bg-transparent pl-[26px] text-[16px] text-[var(--color-text-primary)] outline-hidden! placeholder:text-[var(--color-text-tertiary)] sm:text-[length:inherit] [&::-webkit-search-cancel-button]:hidden"
+        className="h-full w-full min-w-0 appearance-none bg-transparent pl-[26px] text-[16px] text-[var(--color-text-primary)] focus:outline-hidden! placeholder:text-[var(--color-text-tertiary)] sm:pointer-fine:text-[length:inherit] [&::-webkit-search-cancel-button]:hidden"
         {...input}
       />
       {value && (
@@ -95,7 +95,7 @@ export function ListSearch({
           }}
           className={cn(
             BAR_FOCUS,
-            "flex h-full w-11 shrink-0 items-center justify-center text-[var(--color-text-tertiary)] transition-colors after:inset-x-0 hover:text-[var(--color-text-primary)] max-sm:-mr-3.5 sm:w-7",
+            "-mr-3.5 flex h-full w-11 shrink-0 items-center justify-center text-[var(--color-text-tertiary)] transition-colors after:inset-x-0 hover:text-[var(--color-text-primary)] sm:pointer-fine:mr-0 sm:pointer-fine:w-7",
           )}
         >
           <X aria-hidden className="h-3.5 w-3.5" />
@@ -131,6 +131,12 @@ export function ListSelect<T extends string>({
   /** For a page that pins a palette: the menu renders in `<body>`, outside it. */
   menuClassName?: string;
 }) {
+  // Closing the menu focuses the trigger from script, and a browser then shows
+  // the ring to someone who typed in the search and picked by mouse. So the
+  // last input used on the dropdown decides.
+  const [byPointer, setByPointer] = useState(false);
+  const onPointer = () => setByPointer(true);
+  const onKeyboard = () => setByPointer(false);
   return (
     <Select
       value={value || EMPTY}
@@ -138,9 +144,16 @@ export function ListSelect<T extends string>({
     >
       <SelectPrimitive.Trigger
         aria-label={label}
+        onPointerDown={onPointer}
+        onKeyDownCapture={onKeyboard}
+        // Leaving the closed dropdown: the next visit starts over.
+        onBlur={(e) => {
+          if (e.currentTarget.dataset.state === "closed") setByPointer(false);
+        }}
         className={cn(
           BAR_FOCUS,
-          "-mb-px flex h-[var(--bar-h)] min-w-0 items-center gap-1.5 whitespace-nowrap border-b-[1.5px] border-transparent transition-colors hover:text-[var(--color-text-primary)] data-[state=open]:text-[var(--color-text-primary)] max-sm:ml-auto max-sm:min-w-11 max-sm:justify-end sm:shrink-0",
+          byPointer && "after:hidden",
+          "-mb-px flex h-[var(--bar-h)] min-w-11 items-center justify-end gap-1.5 whitespace-nowrap border-b-[1.5px] border-transparent transition-colors hover:text-[var(--color-text-primary)] data-[state=open]:text-[var(--color-text-primary)] max-sm:ml-auto sm:shrink-0",
           value !== options[0]?.value && "font-medium text-[var(--color-text-primary)]",
         )}
       >
@@ -152,6 +165,10 @@ export function ListSelect<T extends string>({
       </SelectPrimitive.Trigger>
       <SelectContent
         align="end"
+        onPointerDown={onPointer}
+        onKeyDownCapture={onKeyboard}
+        // Escape closes the menu before the handler above sees it.
+        onEscapeKeyDown={onKeyboard}
         className={cn(
           "max-h-[min(24rem,var(--radix-select-content-available-height))] min-w-[12rem] rounded-lg",
           HAIRLINE,
@@ -162,7 +179,7 @@ export function ListSelect<T extends string>({
           <SelectPrimitive.Item
             key={o.value}
             value={o.value || EMPTY}
-            className="flex cursor-default select-none items-center justify-between gap-6 rounded-[5px] px-2.5 py-1.5 text-[13px] text-[var(--color-text-secondary)] outline-none! data-[highlighted]:bg-[var(--color-selection-wash)] data-[highlighted]:text-[var(--color-text-primary)] data-[state=checked]:font-medium data-[state=checked]:text-[var(--color-text-primary)] max-sm:min-h-11"
+            className="flex cursor-default select-none items-center justify-between gap-6 rounded-[5px] px-2.5 py-1.5 text-[13px] text-[var(--color-text-secondary)] focus:outline-hidden! data-[highlighted]:bg-[var(--color-selection-wash)] data-[highlighted]:text-[var(--color-text-primary)] data-[state=checked]:font-medium data-[state=checked]:text-[var(--color-text-primary)] min-h-11 sm:pointer-fine:min-h-0"
           >
             <SelectPrimitive.ItemText>{o.label}</SelectPrimitive.ItemText>
             {o.count !== undefined && (
