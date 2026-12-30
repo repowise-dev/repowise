@@ -47,6 +47,16 @@ def test_generic_path_does_not_link_to_another_repo(consumer_path, provider_path
     assert _links(contracts) == []
 
 
+@pytest.mark.parametrize("client", ["feign", "microprofile"])
+def test_a_setting_key_ending_in_location_host_is_not_the_pages_own_origin(client: str) -> None:
+    meta = {"base_stripped": True, "base_token": "services.location.host", "client": client}
+    contracts = [
+        _http("web", "provider", "/health", service="api"),
+        _http("web", "consumer", "/health", **meta),
+    ]
+    assert _links(contracts) == []
+
+
 def test_generic_path_links_where_the_base_names_the_repo() -> None:
     contracts = [
         _http("backend", "provider", "/health"),

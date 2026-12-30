@@ -171,8 +171,9 @@ class ContractConfig:
     manual_links: list[ManualContractLink] = field(default_factory=list, metadata=_MATCHING)
     # Map a consumer base token or absolute host to the repo alias it targets,
     # so a ``fetch(`${API_BASE}/users`)`` whose base resolves to ``backend`` links
-    # to that service as an exact match. Keys are env-var identifiers
-    # (``API_BASE``, ``VITE_API_URL``) or hosts (``api.example.com``).
+    # to that service as an exact match. Keys are base tokens (``API_BASE``,
+    # ``services.billing.url``) or hosts (``api.example.com``). ``repo:token``
+    # sets a token for the calls of one repo and wins over ``token``.
     service_bases: dict[str, str] = field(default_factory=dict, metadata=_MATCHING)
     # Extra glob patterns (added to the built-in test/spec defaults) whose files
     # are skipped during contract extraction.

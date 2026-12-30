@@ -501,6 +501,24 @@ def test_service_bases_win_over_the_map() -> None:
     assert link.provider_repo == "b"
 
 
+# A call whose code gives its setting a default is placed by another branch of the matcher.
+@pytest.mark.parametrize("default", [{}, {"default_base": "/v1", "host": "localhost"}])
+@pytest.mark.parametrize(
+    ("bases", "targets"),
+    [
+        ({"web:API_URL": "b"}, ["b", None]),
+        ({"API_URL": "a", "web:API_URL": "b"}, ["b", "a"]),
+        ({"API_URL": "a"}, ["a", "a"]),
+    ],
+)
+def test_a_service_bases_key_of_one_repo_places_that_repos_calls_alone(
+    default: dict[str, str], bases: dict[str, str], targets: list[str | None]
+) -> None:
+    calls = [_http(r, "consumer", "/x", base_token="API_URL", **default) for r in ("web", "admin")]
+    annotate_consumer_targets(calls, bases, _names())
+    assert [c.meta.get("target_repo") for c in calls] == targets
+
+
 def test_a_token_resolves_through_an_env_entry() -> None:
     contracts = [
         _http("a", "provider", "/x"),

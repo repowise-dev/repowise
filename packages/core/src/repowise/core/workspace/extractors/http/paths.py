@@ -259,13 +259,17 @@ DEFAULT_BASE_KEY = "default_base"
 HOST_ONLY_KEY = "base_host_only"
 
 
-def base_token_identifier(base_token: str) -> str:
+def base_token_identifier(base_token: str, bound_bases: Collection[str] = ()) -> str:
     """Reduce a base expression to its trailing identifier for config lookup.
+
+    A token in *bound_bases* is a setting key (``services.billing.url``), kept whole.
 
     ``import.meta.env.VITE_API_URL`` -> ``VITE_API_URL``; ``process.env.API_BASE``
     -> ``API_BASE``; ``apiUrl`` -> ``apiUrl``. Empty when the token holds no
     identifier (e.g. a bare string concatenation).
     """
+    if base_token in bound_bases:
+        return base_token
     ids = _IDENTIFIER_RE.findall(base_token)
     return ids[-1] if ids else ""
 
@@ -337,7 +341,7 @@ def names_a_target(host: str | None, base_token: str, bound_bases: Collection[st
     """
     if host is not None and host not in LOCALHOST_HOSTS:
         return True
-    ident = base_token_identifier(base_token)
+    ident = base_token_identifier(base_token, bound_bases)
     return bool(ident) and ident in bound_bases
 
 
@@ -348,6 +352,7 @@ def consumer_meta(
     base_token: str = "",
     host: str | None = None,
     host_prefix: str | None = None,
+    bound_bases: Collection[str] = (),
 ) -> dict:
     """Build a consumer contract's ``meta`` dict.
 
@@ -359,7 +364,7 @@ def consumer_meta(
     meta: dict = {"method": method, "path": norm_path, "client": client}
     if base_token:
         meta["base_stripped"] = True
-        ident = base_token_identifier(base_token)
+        ident = base_token_identifier(base_token, bound_bases)
         if ident:
             meta["base_token"] = ident
     if host:

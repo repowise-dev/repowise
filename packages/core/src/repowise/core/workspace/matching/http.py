@@ -195,7 +195,8 @@ def _resolve_consumer_target(
     settled the target (its ``source``: ``service_bases``, ``repo_alias`` or a
     service-name source such as ``compose``):
 
-    - ``service_bases`` (host or ``${BASE}`` token) wins first;
+    - ``service_bases`` (host or ``${BASE}`` token, a token also as ``repo:token``)
+      wins first;
     - a host equal to a workspace repo alias, or an internal-DNS host whose
       leading label is a repo alias (``backend.svc.cluster.local``), is internal;
     - a host or internal-DNS label the service-name map places, and a base
@@ -232,10 +233,15 @@ def _instead_of_default(
     """Where the setting of *consumer* leads when it is given a value: its host is the default's."""
     token = consumer.meta["base_token"].lower()
     given = values.of(consumer)
-    if (repo := service_bases.get(token)) is not None:
+    if (repo := _given(service_bases, consumer.repo, token)) is not None:
         path = given.value_path if given is not None and given.repo == repo else None
         return ServiceName(token, ENV, repo, VIA_SERVICE_BASES, "", path)
     return given if consumer.meta.get("host") not in service_bases else None
+
+
+def _given(service_bases: dict[str, str], repo: str, token: str) -> str | None:
+    """The repo ``service_bases`` gives a call of *repo* on the lower-cased base *token*."""
+    return service_bases.get(f"{repo}:{token}".lower(), service_bases.get(token))
 
 
 def _token_target(
@@ -245,8 +251,7 @@ def _token_target(
     token = consumer.meta.get("base_token")
     if token:
         mapped = names.lookup(token, ENV)
-        if token.lower() in service_bases:
-            repo = service_bases[token.lower()]
+        if (repo := _given(service_bases, consumer.repo, token.lower())) is not None:
             path = None  # no file places the key at *repo*: a base path may be guessed
             if mapped is not None and mapped.repo == repo:
                 path = mapped.value_path or ""
@@ -268,7 +273,9 @@ def annotate_consumer_targets(
 
     Mutates the contracts in place so both :func:`..match_contracts` and the
     diagnostics builder read one resolution. ``service_bases`` maps a base token
-    or host (case-insensitive) to a repo alias and always wins; *names* is the
+    or host (case-insensitive) to a repo alias and always wins; a ``repo:token``
+    key is read for the calls of that repo alone, before ``token``, and
+    ``repo:host`` is not read. *names* is the
     workspace's :class:`..service_names.ServiceNameMap`, read after the repo
     aliases. A target that is a workspace repo also gets ``target_via`` (the
     source that placed it) and, from a service-name source, ``target_evidence``
@@ -622,7 +629,8 @@ def aims_elsewhere(consumer: Contract) -> bool:
     An unresolved env var or SDK ``baseURL`` (``${RAG_API_URL}/health``) or an
     unmapped hostname may name another program entirely. The local machine and
     the page's own origin are no such evidence, and a target the host or base
-    resolved settles it.
+    resolved settles it. A Feign or MicroProfile client has no page, so its
+    setting key (``services.location.host``) is never that origin.
     """
     meta = consumer.meta
     if meta.get("target_repo"):
@@ -630,7 +638,8 @@ def aims_elsewhere(consumer: Contract) -> bool:
     host = meta.get("host")
     # ``${env.API_URL || location.origin}``: the configured name comes first.
     token = fallback_operands(meta.get("base_token") or "")[0].lower()
-    if token and not _PAGE_ORIGIN_RE.search(token):
+    server = meta.get("client") in ("feign", "microprofile")
+    if token and (server or not _PAGE_ORIGIN_RE.search(token)):
         return True
     return bool(host) and host not in LOCALHOST_HOSTS
 
