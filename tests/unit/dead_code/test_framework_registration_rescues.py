@@ -356,3 +356,77 @@ def test_a_deprecation_marker_is_not_a_registration():
 def test_a_qualified_annotation_type_is_not_a_receiver():
     # ``@java.lang.Deprecated``-style: a capitalised last segment names a type.
     assert _reported("@org.example.Marker") == (True, True)
+
+
+def test_medusa_convention_files_are_rescued(tmp_path: Path):
+    """Medusa 2 conventional folders are loaded by the runtime, not imported."""
+    import json
+
+    from repowise.core.ingestion.framework_facts import convention_load_reasons
+
+    (tmp_path / "package.json").write_text(
+        json.dumps({"dependencies": {"@medusajs/framework": "^2.0.0", "@medusajs/medusa": "^2.0.0"}})
+    )
+    loaded = [
+        "medusa-config.ts",
+        "src/workflows/sync-brands.ts",
+        "src/links/brand-product.ts",
+        "src/api/store/brands/route.ts",
+        "src/api/middlewares.ts",
+        "src/subscribers/order-placed.ts",
+        "src/jobs/sync.ts",
+        "src/modules/brand/index.ts",
+        "src/modules/brand/service.ts",
+        "src/admin/widgets/brand-widget.tsx",
+    ]
+    unloaded = ["src/api/helpers/format.ts", "src/utils/misc.ts"]
+    for rel in [*loaded, *unloaded]:
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("export const x = 1;\n")
+
+    reasons = convention_load_reasons(tmp_path, [*loaded, *unloaded])
+    assert set(reasons) == set(loaded)
+
+
+def test_medusa_folders_without_dependency_are_not_rescued(tmp_path: Path):
+    """A plain project with ``src/links`` or ``src/workflows`` is not Medusa."""
+    import json
+
+    from repowise.core.ingestion.framework_facts import convention_load_reasons
+
+    (tmp_path / "package.json").write_text(json.dumps({"dependencies": {"express": "^4.18.0"}}))
+    paths = ["src/workflows/sync-brands.ts", "src/links/brand-product.ts", "src/api/route.ts"]
+    for rel in paths:
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("export const x = 1;\n")
+
+    assert convention_load_reasons(tmp_path, paths) == {}
+
+
+def test_medusa_monorepo_rescues_only_the_medusa_app(tmp_path: Path):
+    """Conventions are rooted at the ``package.json`` that depends on Medusa."""
+    import json
+
+    from repowise.core.ingestion.framework_facts import convention_load_reasons
+
+    (tmp_path / "package.json").write_text(json.dumps({"private": True}))
+    (tmp_path / "apps" / "backend").mkdir(parents=True)
+    (tmp_path / "apps" / "backend" / "package.json").write_text(
+        json.dumps({"dependencies": {"@medusajs/framework": "^2.0.0"}})
+    )
+    (tmp_path / "apps" / "storefront").mkdir(parents=True)
+    (tmp_path / "apps" / "storefront" / "package.json").write_text(
+        json.dumps({"dependencies": {"react": "^19.0.0"}})
+    )
+
+    backend_file = "apps/backend/src/workflows/sync-brands.ts"
+    storefront_file = "apps/storefront/src/links/unrelated.ts"
+    for rel in (backend_file, storefront_file):
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("export const x = 1;\n")
+
+    reasons = convention_load_reasons(tmp_path, [backend_file, storefront_file])
+    assert set(reasons) == {backend_file}

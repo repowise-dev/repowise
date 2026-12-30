@@ -10,6 +10,7 @@ from pathlib import Path
 from .astro import ASTRO, astro_facts
 from .base import FrameworkFacts, _js
 from .expo_router import EXPO_ROUTER
+from .medusa import MEDUSA
 from .next import NEXT_APP, NEXT_PAGES
 from .npm import NpmManifest, npm_manifests
 from .nuxt import NUXT, nuxt_facts
@@ -28,6 +29,7 @@ JS_FRAMEWORKS: tuple[FrameworkFacts, ...] = (
     ASTRO,
     EXPO_ROUTER,
     VITE_PAGES,
+    MEDUSA,
 )
 
 
