@@ -43,7 +43,15 @@ __all__ = [
     "HealthReport",
     "Severity",
     "health_analyzer_changed",
+    "health_stamp",
 ]
+
+
+def health_stamp(report: Any) -> int:
+    """The ``health_analyzer_version`` to store with a full pass's rows: 0, which makes the
+    next update re-score every file, unless the pass ran and read them all."""
+    complete = report is not None and not getattr(report, "unread", None)
+    return HEALTH_ANALYZER_VERSION if complete else 0
 
 
 def health_analyzer_changed(state: dict[str, Any]) -> bool:

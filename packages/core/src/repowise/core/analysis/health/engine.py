@@ -208,8 +208,8 @@ def _walk_request(
     path = pf.file_info.abs_path
     language = pf.file_info.language
     source = analyzer.read_source(path)
-    if source is None:
-        return FileComplexity(functions=[], classes=[])
+    if source is None:  # parsed a moment ago, so in use or gone
+        raise OSError("no longer readable")
     origin = analyzer._origins[pf.file_info.path] = analyzer._origin(pf, source)
     sql_dialect = configured_sql_dialect(pf.file_info)
     sql_statements = language != "sql" or walks_statements(origin)
@@ -345,7 +345,7 @@ class HealthAnalyzer:
         # Supplied by a caller that already knows the roots its files sit under.
         self._package_roots_cache: set[str] | None = package_roots
         self._execution_graph_cache: CallGraphIndex | None = None
-        #: Files whose walk or judgement failed in this pass.
+        #: Files this pass could not read, though another may (:meth:`note_unread`).
         self.unread: set[str] = set()
         self.test_index = RepoTestIndex(self.graph, self.parsed_files, self._execution_graph)
         self.perf_stage = CrossFunctionPerfStage(
@@ -771,10 +771,16 @@ class HealthAnalyzer:
             return self.walk_failed(pf, exc)
 
     def walk_failed(self, pf: Any, error: BaseException) -> FileComplexity:
-        """An empty walk for this pass, never cached, and the file noted as unread."""
+        """An empty walk for this pass, never cached."""
         log.debug("health_walk_failed", path=pf.file_info.path, error=str(error))
-        self.unread.add(pf.file_info.path)
+        self.note_unread(pf, error)
         return FileComplexity(functions=[], classes=[])
+
+    def note_unread(self, pf: Any, error: BaseException) -> None:
+        """Remember a file another run can read. Any other error comes again with the same
+        text, and a fresh index has it too."""
+        if isinstance(error, OSError | MemoryError):
+            self.unread.add(pf.file_info.path)
 
     def _usage(self) -> Usage | None:
         index = self._execution_graph()
@@ -849,6 +855,7 @@ class HealthAnalyzer:
             function_tests=function_tests,
             # A partial pass that had no stored answers to compare judged only its own files.
             usage=self._usage() if changed_files is None or stored is not None else None,
+            unread=frozenset(self.unread),
             repo_function_mod_p80=full_repo_fn_mod_p80,
             function_churn=function_churn,
             refactoring_suggestions=suggestions,

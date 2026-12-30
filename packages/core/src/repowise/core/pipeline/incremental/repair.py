@@ -17,6 +17,16 @@ from repowise.core.git_sha import is_sha_prefix
 _REPAIR_MAX_COMMITS = 500
 
 
+#: The steps whose failure leaves health rows a fresh index has not.
+_HEALTH_STEPS = frozenset({"Health analysis", "Health persist"})
+
+
+def owes_health(steps: Any) -> bool:
+    """Whether *steps*, of a range that will not be covered again, leave health behind.
+    Only a re-score of every file repairs that."""
+    return isinstance(steps, list) and not _HEALTH_STEPS.isdisjoint(steps)
+
+
 def record_repair_marker(new_state: dict, prior_state: dict, failed_steps: list[str]) -> None:
     """Record, or clear, the commit range this update failed to fully persist.
 
@@ -51,6 +61,8 @@ def record_repair_marker(new_state: dict, prior_state: dict, failed_steps: list[
         # The graph record must not say all of it was stored (``graph_rebuild_tried``).
         if isinstance(new_state.get("graph_update"), dict):
             new_state["graph_update"].pop("built_by", None)
+        if owes_health(failed_steps):
+            new_state["health_analyzer_version"] = 0
         return
     # Union, not replace: the marker names one range, so it has to name
     # everything still unrepaired in it. Run 1 failing the git persist and run 2

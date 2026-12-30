@@ -129,7 +129,7 @@ class _Repo:
         _git(self.path, "add", "-A", day=self.day)
         _git(self.path, "commit", "-q", "-m", f"feat: day {self.day}", day=self.day)
 
-    def run(self, repo: Path, args: tuple[str, ...]) -> Path:
+    def run(self, repo: Path, args: tuple[str, ...], *, exits: int = 0) -> Path:
         store = repo / ".repowise"
         store.mkdir(exist_ok=True)
         # Owners are stored under a digest with this key, drawn anew for each store.
@@ -139,7 +139,7 @@ class _Repo:
         )
         try:
             result = CliRunner().invoke(cli, [*args, str(repo)], catch_exceptions=False)
-            assert result.exit_code == 0, result.output
+            assert result.exit_code == exits, result.output
         finally:
             release_update_lock(repo)
         return store
@@ -307,6 +307,55 @@ def test_a_file_that_could_not_be_read_is_judged_by_the_next_update(tmp_path, mo
 
     different, findings = repo.follow({"rules/bootstrap.py": "READY = False\n"})
     assert findings >= _CROSSED
+    assert not different, _shown(different)
+
+
+@pytest.mark.parametrize("fails", ["the-pass", "one-file"])
+def test_a_changed_file_whose_pass_failed_is_judged_by_the_next_update(
+    tmp_path, monkeypatch, fails
+) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+
+    def broken(*_args, **_kwargs):
+        raise OSError("in use")
+
+    edited = "rules/pricing.py"
+    walk = engine._walk_request
+    with monkeypatch.context() as patched:
+        if fails == "the-pass":
+            patched.setattr(engine.HealthAnalyzer, "analyze", broken)
+        else:
+            patched.setattr(
+                engine,
+                "_walk_request",
+                lambda analyzer, pf, vocab: (
+                    broken() if pf.file_info.path == edited else walk(analyzer, pf, vocab)
+                ),
+            )
+        repo.commit({edited: "def price(row):\n    return row\n"})
+        repo.run(repo.path, _UPDATE)
+
+    different, findings = repo.follow({"rules/bootstrap.py": "READY = False\n"})
+    assert (_BRAIN, edited) not in findings
+    assert not different, _shown(different)
+
+
+def test_a_first_index_without_health_gets_it_from_the_next_update(tmp_path, monkeypatch) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+
+    def broken(*_args, **_kwargs):
+        raise OSError("in use")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(engine.HealthAnalyzer, "analyze_async", broken)
+        patched.setattr(engine.HealthAnalyzer, "analyze", broken)
+        assert not _findings(repo.run(repo.path, _INIT, exits=2))
+
+    different, findings = repo.follow({"rules/bootstrap.py": "READY = False\n"})
+    assert findings >= _AT_THE_BAR
     assert not different, _shown(different)
 
 

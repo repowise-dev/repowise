@@ -15,6 +15,7 @@ import pytest
 
 from repowise.core.pipeline.incremental.repair import (
     _REPAIR_MAX_COMMITS,
+    owes_health,
     record_repair_marker,
     resolve_repair_base,
     unchecked_repair_marker,
@@ -87,6 +88,22 @@ def test_no_marker_without_a_pointer_to_diff_back_to():
     new_state: dict = {}
     record_repair_marker(new_state, {}, ["Git persist"])
     assert "pending_repair" not in new_state
+
+
+def test_health_without_a_range_to_repair_owes_a_re_score_of_every_file():
+    new_state: dict = {"health_analyzer_version": 7}
+    record_repair_marker(new_state, {}, ["Git persist"])
+    assert new_state["health_analyzer_version"] == 7
+    record_repair_marker(new_state, {}, ["Git persist", "Health analysis"])
+    assert new_state["health_analyzer_version"] == 0
+
+
+@pytest.mark.parametrize(
+    ("steps", "owed"),
+    [(["Health persist"], True), (["Git persist"], False), (None, False), ("Health persist", False)],
+)
+def test_only_a_dropped_range_with_health_in_it_owes_a_re_score(steps, owed):
+    assert owes_health(steps) is owed
 
 
 # --- resolve_repair_base --------------------------------------------------

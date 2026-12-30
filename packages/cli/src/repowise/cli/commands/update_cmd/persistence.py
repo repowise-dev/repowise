@@ -845,6 +845,7 @@ def _persist_index_only_update(
     content_snapshot: dict[str, str] | None = None,
     content_docs_pending: bool = False,
     dead_code_failed: bool = False,
+    health_failed: bool = False,
 ) -> None:
     """Persist the index-only update (graph + symbols + git + dead-code + health + KG),
     save state, and print the completion line. No LLM regeneration.
@@ -905,6 +906,7 @@ def _persist_index_only_update(
             partial_health_report,
             changed_paths,
             dead_code_failed=dead_code_failed,
+            health_failed=health_failed,
             doc_drift_report=doc_drift_report,
             file_diffs=file_diffs,
             knowledge_graph_result=knowledge_graph_result,

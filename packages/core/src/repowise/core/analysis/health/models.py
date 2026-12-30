@@ -312,3 +312,5 @@ class HealthReport:
     # What this pass judged every file by. None when it could not read some file, so the
     # next update does not take the stored rows for its answer.
     usage: Usage | None = None
+    # Files it could not read this time: the next update has to judge them again.
+    unread: frozenset[str] = frozenset()

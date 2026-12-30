@@ -154,6 +154,8 @@ class RepoUpdateResult:
     # reached the store, so the caller can stamp ``last_full_rescore_at`` /
     # ``health_analyzer_version``.
     health_rescored: bool = False
+    # True when it should have been and was not: the caller stamps a re-score as owed.
+    health_owed: bool = False
     # True when every tracked file's security findings were rescanned with this
     # build's scanner, so the caller can stamp ``security_scanner_version``.
     security_rescanned: bool = False
@@ -346,6 +348,8 @@ async def _incremental_repo_update(
         persisted_paths(file_diffs, graph_builder),
         # The pass always runs here, so no report means it raised.
         dead_code_failed=dead_code_report is None,
+        # A re-score of every file follows when it did not run here.
+        health_failed=bool(file_diffs) and partial_health_report is None and not rescore_health,
         doc_drift_report=doc_drift_report,
         current_graph_file_paths={pf.file_info.path for pf in parsed_files},
         # Tombstones pages for deleted/renamed paths.
@@ -361,8 +365,8 @@ async def _incremental_repo_update(
         timings=timings,
     )
 
-    # Ceiling: a failed re-score leaves the changed files' stored health as it
-    # was until the next re-score; the result says health was not re-scored.
+    # A failed re-score leaves the changed files' stored health as it was: the
+    # result says so, and the next update re-scores.
     rescored_report = None
     if rescore_health:
         with timed(timings, "rescore"):
@@ -409,6 +413,8 @@ async def _incremental_repo_update(
         # The re-score reads git rows from the store: scored over rows that did
         # not land, it is not stamped, so the next run re-scores with the walk.
         health_rescored=rescored_report is not None and "Git persist" not in failed_steps,
+        health_owed=(rescore_health and rescored_report is None)
+        or marker.get("health_analyzer_version") == 0,
         security_rescanned=security_rescanned,
         graph_update=getattr(graph_builder, "incremental_graph_decision", None),
         pending_repair=marker.get("pending_repair"),
@@ -732,12 +738,17 @@ async def update_single_repo_index(
     if reason is None:
         # Re-cover a range an earlier update failed to persist, as the
         # single-repo update does.
-        from ...pipeline.incremental.repair import resolve_repair_base, unchecked_repair_marker
+        from ...pipeline.incremental.repair import (
+            owes_health,
+            resolve_repair_base,
+            unchecked_repair_marker,
+        )
 
         base_ref, give_up = resolve_repair_base(repo_path, state, str(base_ref), None)
         if give_up is not None:
             _log.warning("workspace_update: %s dropping a pending repair: %s", alias, give_up)
-            state.pop("pending_repair", None)
+            dropped = state.pop("pending_repair", None) or {}
+            rescore_health = rescore_health or owes_health(dropped.get("steps"))
         # A marker git could not check was not re-covered: keep it for the next update.
         unrepaired = unchecked_repair_marker(state, base_ref, give_up)
         incremental_result, update_error = await _try_incremental_update(
@@ -905,6 +916,7 @@ async def _full_index_update(
     """Run the full index-only pipeline; a failure becomes an error result."""
     alias = repo_path.name
     try:
+        from ...analysis.health import health_stamp
         from ...pipeline.full_index import index_repo_full
 
         result = await index_repo_full(
@@ -937,6 +949,7 @@ async def _full_index_update(
             git_history_refreshed=getattr(result, "git_summary", None) is not None,
             # The full pipeline scores every file with this build's analyzer.
             health_rescored=getattr(result, "health_report", None) is not None,
+            health_owed=not health_stamp(getattr(result, "health_report", None)),
             # The full pipeline scans every file with this build's scanner.
             security_rescanned=True,
         )
