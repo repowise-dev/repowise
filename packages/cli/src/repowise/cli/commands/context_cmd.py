@@ -196,8 +196,11 @@ def _exit_if_none_resolved(payload: dict) -> None:
     cards = payload.get("targets") or {}
     if not cards or payload.get("dropped_targets"):
         return
-    if all(card.get("error") for card in cards.values()):
-        raise failed_exit("not_found")
+    errors = [card.get("error") for card in cards.values()]
+    if all(errors):
+        # The tool catches a lookup that raised and words it this way on the card.
+        crashed = all(error.startswith("Internal error") for error in errors)
+        raise failed_exit("internal" if crashed else "not_found")
 
 
 @click.command("context")

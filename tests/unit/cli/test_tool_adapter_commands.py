@@ -21,13 +21,14 @@ from __future__ import annotations
 import contextlib
 import json
 
+import click
 import pytest
 from click.testing import CliRunner
 
 from repowise.cli.commands import _tool_adapters as _ta
 from repowise.cli.commands.ask_cmd import ask_command
 from repowise.cli.commands.ask_cmd import project as project_ask
-from repowise.cli.commands.context_cmd import context_command
+from repowise.cli.commands.context_cmd import _exit_if_none_resolved, context_command
 from repowise.cli.commands.context_cmd import project as project_context
 from repowise.cli.commands.symbol_cmd import project as project_symbol
 from repowise.cli.commands.symbol_cmd import symbol_command
@@ -987,6 +988,19 @@ def test_context_with_a_dropped_target_does_not_claim_nothing_resolved(monkeypat
         "_meta": {},
     }
     _invoke(monkeypatch, context_command, ["a.py", "nope"], repo, payload)
+
+
+def test_context_reports_a_lookup_that_raised_apart_from_a_missing_target():
+    crash = {"error": "Internal error resolving 'a.py': OSError"}
+    for cards, reason in (
+        ({"a.py": crash}, "internal"),
+        ({"nope": _miss("nope")}, "not_found"),
+        ({"a.py": crash, "nope": _miss("nope")}, "not_found"),
+    ):
+        with pytest.raises(click.exceptions.Exit) as exc:
+            _exit_if_none_resolved({"targets": cards})
+        assert exc.value.exit_code == 1
+        assert exc.value.reason == reason
 
 
 def test_why_renders_the_archaeology_it_falls_back_to(monkeypatch, repo):
