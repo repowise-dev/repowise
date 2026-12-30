@@ -167,6 +167,17 @@ class TestFeignInterfaces:
         (c,) = contracts(RATES_CLIENT.replace("${rates.url}", url))
         assert (c.meta["path"], c.meta["base_token"]) == (path, token)
 
+    def test_an_http_exchange_url_placeholder_is_no_setting_key(self) -> None:
+        # Its url is composed as a path, so the row starts with ``/``.
+        source = """@HttpExchange(url = "${services.billing.url}/v1")
+interface Billing {
+    @GetExchange("/latest")
+    String latest();
+}
+"""
+        (c,) = contracts(source)
+        assert (c.contract_id, c.meta.get("base_token")) == ("http::GET::/{param}/v1/latest", None)
+
     def test_a_kotlin_url_template_is_no_setting_key(self) -> None:
         # Kotlin puts a constant's value in ``${}``: the last word names the base, as for any base.
         source = """@FeignClient(name = "billing", url = "${ApiUrls.BILLING}")

@@ -465,7 +465,11 @@ _PLACEHOLDER_RE = re.compile(r"\$\{([^${}:]+)(?::(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})
 def _setting_rows(
     ctx: ScanContext, rows: list[ClientCallMatch]
 ) -> tuple[list[ClientCallMatch], set[str]]:
-    """*rows* with the default of each leading placeholder dropped, and the setting keys."""
+    """*rows* with the default of each leading placeholder dropped, and the setting keys.
+
+    Only a Feign ``url`` or a MicroProfile ``baseUri`` leads a row: an
+    ``@HttpExchange`` row starts with ``/``, so its placeholder is never taken.
+    """
     if ctx.suffix not in JAVA:
         return rows, set()
     out, keys = [], set()
