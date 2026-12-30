@@ -6,7 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit._graph_parity import PatchedRepo, parse_in_process
+from tests.unit._graph_parity import (
+    PatchedRepo,
+    differences,
+    graph_of,
+    parse_in_process,
+    write_files,
+)
 
 _MANIFEST = '{"name": "app", "devDependencies": {"@sveltejs/kit": "2", "svelte": "5"}}'
 
@@ -156,3 +162,31 @@ def test_a_new_order_in_a_component_patches_to_the_full_graph(
         plan, wrong, _ = repo.update({**tree, path: text})
         assert plan.eligible, plan.reason
         assert not wrong, "\n".join(wrong)
+
+
+def test_a_word_of_the_markup_reaches_nothing(tmp_path: Path) -> None:
+    """``track`` stands in the text and in a comment of the page, and names nothing there."""
+    page = {"src/routes/notes/+page.svelte": "<!-- track --><p class='track'>track the stores</p>\n"}
+    files = {**_APP, **page}
+    repo = PatchedRepo(tmp_path, files)
+    renamed = _swapped("src/lib/stores.ts", "function track()", "function follow()")
+    plan, wrong, _ = repo.update({**files, **renamed})
+    assert plan.eligible, plan.reason
+    assert not wrong, "\n".join(wrong)
+    assert page.keys().isdisjoint(plan.scope)
+
+
+def test_no_resolver_reads_the_text_of_a_component(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A patch looks for names in the parse of a component alone, so its text must decide nothing."""
+    from repowise.core.ingestion.graph import GraphBuilder
+    from repowise.core.pipeline.incremental import build_repo_graph
+
+    write_files(tmp_path, _APP)
+    read = graph_of(build_repo_graph(tmp_path, [], collect_sources=True)[2])
+    given = GraphBuilder.set_source_map
+
+    def without_components(self: GraphBuilder, sources: dict[str, bytes] | None) -> None:
+        given(self, {p: b"\n" if p.endswith(".svelte") else s for p, s in (sources or {}).items()})
+
+    monkeypatch.setattr(GraphBuilder, "set_source_map", without_components)
+    assert not differences(graph_of(build_repo_graph(tmp_path, [], collect_sources=True)[2]), read)
