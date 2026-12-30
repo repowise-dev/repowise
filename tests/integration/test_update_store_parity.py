@@ -982,6 +982,107 @@ def test_an_update_that_leaves_the_graph_unchanged_keeps_its_snapshot(
     _assert_store_matches_init(tmp_path, monkeypatch, incremental, "control-changed")
 
 
+# Renaming ``old`` to ``later`` takes one unchanged file's call edge away and gives
+# another one: the edge count stays, so only the rows show a store left behind.
+# Both reach it through a package that re-exports it, so nothing else ties them to it.
+_RENAMED_CALLEE = {
+    "src/app/__init__.py": "",
+    "src/app/util.py": "def old(value):\n    return value + 1\n",
+    "src/app/api.py": "from app.util import *\n",
+    "src/app/loses.py": "from app.api import old\n\n\ndef loses(value):\n    return old(value)\n",
+    "src/app/gains.py": (
+        "from app.api import later\n\n\ndef gains(value):\n    return later(value)\n"
+    ),
+    "src/app/other.py": "def other(value):\n    return value\n",
+    "pyproject.toml": "[project]\nname = 'renamed'\n",
+    ".gitignore": ".repowise/\n",
+}
+
+
+async def _raises_async(*_args: object, **_kwargs: object) -> None:
+    raise RuntimeError("the write failed")
+
+
+def _fail_edges(patch: pytest.MonkeyPatch) -> None:
+    patch.setattr("repowise.core.pipeline.persist.persist_incremental_edges", _raises_async)
+
+
+def _fail_nodes(patch: pytest.MonkeyPatch) -> None:
+    patch.setattr("repowise.core.pipeline.persist.persist_graph_nodes", _raises_async)
+
+
+def _hold_the_snapshot_open(patch: pytest.MonkeyPatch) -> None:
+    """The snapshot can be read, not moved, replaced or removed: another program has it open."""
+    name = "graph_seed_edges.pkl"
+    replace, unlink = os.replace, Path.unlink
+
+    def held(path: object) -> bool:
+        return Path(str(path)).name == name
+
+    def replace_(src, dst, *args, **kwargs):
+        if held(src) or held(dst):
+            raise PermissionError("file is in use")
+        return replace(src, dst, *args, **kwargs)
+
+    def unlink_(self, *args, **kwargs):
+        if held(self):
+            raise PermissionError("file is in use")
+        return unlink(self, *args, **kwargs)
+
+    patch.setattr(os, "replace", replace_)
+    patch.setattr(Path, "unlink", unlink_)
+
+
+@pytest.mark.parametrize(
+    ("fault", "reverted"),
+    [
+        (_fail_edges, False),
+        (_fail_nodes, False),
+        # The snapshot left in place is of the graph the revert brings back.
+        (_hold_the_snapshot_open, True),
+    ],
+)
+def test_an_update_after_one_that_lost_the_graph_matches_init(
+    tmp_path: Path, monkeypatch, fault, reverted: bool
+) -> None:
+    """After an update that could not write its graph rows, or not replace the graph
+    snapshot, the next one starts without a snapshot and ends as init's."""
+    repo = tmp_path / "incremental" / "repo"
+    repo.mkdir(parents=True)
+    _write(repo, _RENAMED_CALLEE)
+    _git(repo, "init", "-q")
+    _commit(repo, "seed")
+    runner = CliRunner()
+    monkeypatch.setenv("REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
+    _invoke(runner, repo, *_INIT)
+    update = ("update", "--index-only", "--no-workspace", "--no-agents")
+
+    before = _RENAMED_CALLEE["src/app/util.py"]
+    _write(repo, {"src/app/util.py": before.replace("old", "later")})
+    _commit(repo, "refactor: rename old")
+    with monkeypatch.context() as patch:
+        fault(patch)
+        _invoke(runner, repo, *update)
+
+    if reverted:
+        _write(repo, {"src/app/util.py": before})
+    _write(repo, {"src/app/other.py": _RENAMED_CALLEE["src/app/other.py"] + "\n\nOTHER = 1\n"})
+    _commit(repo, "feat: a constant")
+    _invoke(runner, repo, *update)
+
+    _assert_store_matches_init(tmp_path, monkeypatch, repo, "control")
+    calls = {edge[:2] for edge in _store(repo)["graph_edges"] if edge[2] == "calls"}
+    caller, callee = ("loses", "old") if reverted else ("gains", "later")
+    assert calls == {(f"src/app/{caller}.py::{caller}", f"src/app/util.py::{callee}")}
+    assert _graph_update(repo)["reason"] == "no valid persisted graph snapshot"
+
+    # The run above stored the graph and may save it again.
+    _write(repo, {"src/app/other.py": _RENAMED_CALLEE["src/app/other.py"] + "\n\nOTHER = 2\n"})
+    _commit(repo, "feat: another constant")
+    _invoke(runner, repo, *update)
+    assert _graph_update(repo)["mode"] == "patch", _graph_update(repo)
+
+
 def test_governance_findings_follow_the_hotspots_on_an_index_update(
     tmp_path: Path, monkeypatch
 ) -> None:

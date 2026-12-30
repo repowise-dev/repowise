@@ -30,6 +30,9 @@ _CACHE_VERSION = 2
 # (:func:`invalidate_seed_edge_cache`). A work file, not a cache: nothing
 # carries it between runs, and every update removes it.
 _KEPT_NAME = _CACHE_NAME + ".kept"
+# Beside a snapshot that could not be removed (another process holds it open):
+# no load trusts the snapshot until a save has replaced it.
+_VOID_NAME = _CACHE_NAME + ".void"
 
 
 def invalidate_seed_edge_cache(repo_path: Any, *, keep: bool = False) -> bool:
@@ -59,7 +62,24 @@ def invalidate_seed_edge_cache(repo_path: Any, *, keep: bool = False) -> bool:
         path.unlink(missing_ok=True)
     except OSError as exc:
         log.warning("graph_seed_cache_invalidate_failed", path=str(path), error=str(exc))
+        # Raises when this fails too: the store must not move under a snapshot that stays.
+        (index / _VOID_NAME).touch()
     return False
+
+
+def _read_snapshot(root: Path, failed_event: str) -> Any | None:
+    """The sealed snapshot of *root*, or ``None`` when absent, void or unreadable."""
+    index = root / ".repowise"
+    if (index / _VOID_NAME).exists():
+        log.info("graph_seed_cache_skipped", reason="snapshot was invalidated but not removed")
+        return None
+    try:
+        return load_sealed_pickle(index / _CACHE_NAME, domain=_CACHE_NAME)
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        log.warning(failed_event, error=str(exc))
+        return None
 
 
 async def _database_stamp(repo_path: Path) -> tuple[str, int, str] | None:
@@ -208,15 +228,8 @@ async def load_seed_edges(repo_path: Any) -> dict[str, list] | None:
     if not await _external_calls_current(root, repo_id):
         log.info("graph_seed_cache_skipped", reason="external call sites are not current")
         return None
-    cache_path = root / ".repowise" / _CACHE_NAME
-    try:
-        cache = load_sealed_pickle(cache_path, domain=_CACHE_NAME)
-    except FileNotFoundError:
-        return None
-    except Exception as exc:
-        log.warning("graph_seed_cache_unavailable", error=str(exc))
-        return None
-    if not _seed_identity_matches(
+    cache = _read_snapshot(root, "graph_seed_cache_unavailable")
+    if cache is None or not _seed_identity_matches(
         cache,
         repo_id=repo_id,
         edge_count=edge_count,
@@ -239,15 +252,8 @@ async def load_seed_edges_for_reconciliation(repo_path: Any) -> dict[str, list] 
     stamp = await _database_stamp(root)
     if stamp is None or stamp[1] == 0:
         return None
-    cache_path = root / ".repowise" / _CACHE_NAME
-    try:
-        cache = load_sealed_pickle(cache_path, domain=_CACHE_NAME)
-    except FileNotFoundError:
-        return None
-    except Exception as exc:
-        log.warning("graph_seed_reconciliation_unavailable", error=str(exc))
-        return None
-    if not _seed_identity_matches(
+    cache = _read_snapshot(root, "graph_seed_reconciliation_unavailable")
+    if cache is None or not _seed_identity_matches(
         cache,
         repo_id=stamp[0],
         edge_count=stamp[1],
@@ -691,6 +697,7 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
             or (memo is None and not getattr(graph_builder, "kept_snapshot_has_memo", False))
         ):
             os.replace(kept, root / ".repowise" / _CACHE_NAME)
+            (root / ".repowise" / _VOID_NAME).unlink(missing_ok=True)
             log.info("graph_seed_cache_unchanged", edges=edge_count)
             return
         payload = {
@@ -733,6 +740,7 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
         if memo is not None:
             payload["metrics"] = memo
         dump_sealed_pickle(root / ".repowise" / _CACHE_NAME, payload, domain=_CACHE_NAME)
+        (root / ".repowise" / _VOID_NAME).unlink(missing_ok=True)
         log.info("graph_seed_cache_saved", nodes=len(payload["nodes"]), edges=edge_count)
     except Exception as exc:
         # The cache is optional; the next update can always rebuild from sources.

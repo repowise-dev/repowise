@@ -28,8 +28,23 @@ from .commits import persist_incremental_commits
 from .external_systems import refresh_external_systems
 from .health import persist_partial_health
 from .loaders import gone_git_paths
-from .prune import REQUIRED_PRUNE_RETRY_STEPS, PruneHoldError, prune_deleted_files
+from .prune import (
+    PRUNE_FAILURE_STEP,
+    REQUIRED_PRUNE_RETRY_STEPS,
+    SYNTHETIC_PRUNE_STEP,
+    PruneHoldError,
+    prune_deleted_files,
+)
 from .routes import refresh_routes, refresh_sites
+
+#: The steps that write or delete ``graph_nodes`` and ``graph_edges`` rows.
+GRAPH_ROW_STEPS = frozenset({
+    "Config scope reconciliation",
+    "Graph nodes persist",
+    "Graph edges persist",
+    PRUNE_FAILURE_STEP,
+    SYNTHETIC_PRUNE_STEP,
+})
 
 
 @dataclass(kw_only=True)
@@ -83,8 +98,11 @@ class IncrementalPersist(PersistRun):
     # than failing. The caller uses them to hold the sync pointer (#5410).
     prune_refusals: list[str] = field(default_factory=list)
     retry_prune: bool = False
+    # A step that writes graph rows failed: the store may not hold this run's graph.
+    graph_rows_skipped: bool = False
 
     def skip(self, step: str, exc: Exception, *, range_scoped: bool = False) -> None:
+        self.graph_rows_skipped |= step in GRAPH_ROW_STEPS
         super().skip(step, exc, range_scoped=range_scoped)
         self.check_prune_retry_step(step, exc)
 
@@ -1035,9 +1053,10 @@ async def save_graph_snapshot(ctx: IncrementalPersist) -> None:
     """Save the graph the store now holds, for the next update to diff and seed from.
 
     After the transaction commits and its engine is disposed. A failed save
-    only costs the next update a full reconcile. Skipped when the graph was
-    short: the files outside the change set kept their rows, so the graph no
-    longer describes the store, and a snapshot of it would hide that.
+    only costs the next update a full reconcile. Skipped when a snapshot would
+    hide that the store holds another graph: a step that writes graph rows
+    failed, or the graph was short and the files outside the change set kept
+    their rows.
     """
     from repowise.core.pipeline.persist.graph import _graph_is_complete
 
@@ -1047,6 +1066,7 @@ async def save_graph_snapshot(ctx: IncrementalPersist) -> None:
     if (
         not incremental_graph_enabled()
         or ctx.graph_builder is None
+        or ctx.graph_rows_skipped
         or not _graph_is_complete(ctx.graph_builder, ctx.parsed_files or [])
     ):
         discard_set_aside_seed(ctx.repo_path)
