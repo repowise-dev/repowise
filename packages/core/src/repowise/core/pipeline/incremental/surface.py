@@ -31,7 +31,7 @@ from typing import Any
 
 from repowise.core.analysis.public_api import forwards
 from repowise.core.ingestion.lang_helpers import swift
-from repowise.core.ingestion.models import Symbol
+from repowise.core.ingestion.models import TS_JS_LANGUAGES, Symbol
 from repowise.core.ingestion.nested_identity import members_of_shared_names
 from repowise.core.ingestion.type_engine.facts import Header, unpack_header, visible_digest
 from repowise.core.ingestion.type_engine.reads import PAIRED
@@ -199,6 +199,22 @@ def _symbol_key(sym: Any) -> tuple:
     return tuple(tuple(v) if isinstance(v, list) else v for v in values)
 
 
+def lookup_orders(parsed: Any) -> dict[str, list[Any]]:
+    """The orders in *parsed* another file's lookup depends on.
+
+    A lookup by file and name keeps one of what the file declares or passes on under that
+    name: the ids and modules, by name. Under ``*`` are the files of its ``export *``.
+    """
+    orders: dict[str, list[Any]] = {}
+    for sym in parsed.symbols:
+        orders.setdefault(sym.name, []).append(sym.id)
+    if parsed.file_info.language in TS_JS_LANGUAGES:
+        for imp in parsed.imports:
+            for name in imp.imported_names if forwards(imp, parsed) else ():
+                orders.setdefault(name, []).append(imp.module_path)
+    return {name: found for name, found in orders.items() if len(found) > 1}
+
+
 def surface_fingerprint(parsed: Any) -> str:
     """Hash of everything other files can observe about *parsed*.
 
@@ -247,6 +263,7 @@ def surface_fingerprint(parsed: Any) -> str:
             ),
             key=repr,
         ),
+        sorted(lookup_orders(parsed).items()),
         # Calls tell two classes of one name in a file apart by their lines.
         members_of_shared_names(parsed.symbols),
         # What the type engine reads of a file: more than its symbols (operators,
