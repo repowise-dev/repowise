@@ -23,6 +23,9 @@ from click.testing import CliRunner
 
 from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
+from repowise.core.ingestion.change_detector import FileDiff
+from repowise.core.pipeline.incremental import rebuild_graph_and_git
+from repowise.core.pipeline.incremental.changes import NO_SNAPSHOT, GraphDelta, Unknown
 from repowise.core.workspace.update import update_single_repo_index
 
 from .update_parity.fixture_repo import BEFORE, STEPS, build
@@ -197,10 +200,19 @@ def _store(repo: Path) -> dict[str, list[tuple]]:
         }
 
 
-@pytest.mark.parametrize("update_args", [("--index-only",), ()], ids=["index-only", "docs"])
+@pytest.mark.parametrize(
+    ("update_args", "graph_delta_known"),
+    [(("--index-only",), True), ((), True), (("--index-only",), False)],
+    ids=["index-only", "docs", "graph-delta-unknown"],
+)
 def test_update_store_matches_init_at_the_same_commit(
-    tmp_path: Path, monkeypatch, update_args: tuple[str, ...]
+    tmp_path: Path, monkeypatch, update_args: tuple[str, ...], graph_delta_known: bool
 ) -> None:
+    if not graph_delta_known:
+        monkeypatch.setattr(
+            "repowise.core.pipeline.incremental.graph._graph_delta",
+            lambda *_args, **_kwargs: Unknown(NO_SNAPSHOT),
+        )
     incremental = tmp_path / "incremental" / "repo"
     _seed(incremental)
     runner = CliRunner()
@@ -1146,6 +1158,36 @@ def test_a_file_that_never_parses_does_not_keep_a_lost_graph_lost(
         _invoke(runner, repo, *update)
         assert _graph_update(repo)["mode"] == mode, _graph_update(repo)
     _assert_store_matches_init(tmp_path, monkeypatch, repo, "control", exit_code=2)
+
+
+def test_a_rebuild_says_what_it_moved_in_the_graph(tmp_path: Path, monkeypatch) -> None:
+    """An awaited call that becomes a scheduled one on the same line keeps its stored
+    row, and is the one edge that moved."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    job = (
+        "import asyncio\n\n\nasync def work():\n    return 1\n\n\n"
+        "async def run():\n    await work()\n"
+    )
+    _write(repo, {"src/job.py": job, "src/other.py": "def other():\n    return 1\n"})
+    _git(repo, "init", "-q")
+    _commit(repo, "seed")
+    monkeypatch.setenv("REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
+    _invoke(CliRunner(), repo, *_INIT)
+    _write(repo, {"src/job.py": job.replace("await work()", "asyncio.create_task(work())")})
+    _commit(repo, "perf: schedule the work")
+
+    change = FileDiff("src/job.py", "modified", None, None, None, None)
+    _, _, builder, *_ = asyncio.run(
+        rebuild_graph_and_git(repo, [change], {}, [], patch_graph=True)
+    )
+
+    assert isinstance(builder.graph_delta, GraphDelta), builder.graph_delta
+    moved = [e for e in builder.graph_delta.edges if (e.after or {}).get("edge_type") == "calls"]
+    assert [(e.source, e.target) for e in moved] == [("src/job.py::run", "src/job.py::work")]
+    (edge,) = moved
+    assert edge.before["call_lines"] == edge.after["call_lines"] == [9]
+    assert "spawn_lines" not in edge.before and edge.after["spawn_lines"] == [9]
 
 
 def test_governance_findings_follow_the_hotspots_on_an_index_update(
