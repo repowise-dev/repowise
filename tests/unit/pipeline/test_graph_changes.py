@@ -17,6 +17,7 @@ from repowise.core.pipeline.incremental.changes import (
     GraphDelta,
     Unknown,
     compare_graphs,
+    moved_counts,
 )
 from repowise.core.pipeline.incremental.graph import _graph_delta
 
@@ -123,3 +124,12 @@ def test_a_comparison_that_fails_leaves_what_moved_unknown(tmp_path: Path) -> No
     delta = _graph_delta(tmp_path, builder, [], seeded=True, retry_prune=False, log=print)
 
     assert delta == Unknown(FAILED)
+
+
+def test_the_record_of_a_run_holds_counts_or_the_reason() -> None:
+    graph = _graph()
+    before = _snapshot(graph)
+    graph.remove_node("b.py::f")
+
+    assert moved_counts(compare_graphs(graph, before)) == {"nodes": 1, "edges": 1}
+    assert moved_counts(Unknown(REPAIR)) == {"unknown": REPAIR}

@@ -973,6 +973,7 @@ def test_an_update_that_leaves_the_graph_unchanged_keeps_its_snapshot(
     assert _graph_update(incremental)["mode"] == "patch", _graph_update(incremental)
     record = _graph_update(incremental)
     assert record["metrics"] == "reused"
+    assert record["moved"] == {"nodes": 0, "edges": 0}
     assert record["edited_files"] == 1 < record["indexed_files"]
     timings = _timings(incremental)
     assert "rebuild.metrics" not in timings

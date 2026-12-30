@@ -97,3 +97,10 @@ def compare_graphs(graph: Any, previous: Mapping[str, list]) -> GraphDelta:
             files = (owner_file(n, gone.get(n) or new_nodes.get(n)) for n in (u, v))
             edges.append(MovedEdge(u, v, attrs, None, *files))
     return GraphDelta(tuple(nodes), tuple(edges))
+
+
+def moved_counts(delta: GraphDelta | Unknown) -> dict[str, int | str]:
+    """*delta* for the run's record: how much moved, or why that is unknown."""
+    if isinstance(delta, Unknown):
+        return {"unknown": delta.reason}
+    return {"nodes": len(delta.nodes), "edges": len(delta.edges)}
