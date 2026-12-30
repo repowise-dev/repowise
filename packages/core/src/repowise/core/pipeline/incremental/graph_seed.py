@@ -180,7 +180,15 @@ def _seed_identity_matches(
     return True
 
 
-async def load_seed_edges(repo_path: Any) -> dict[str, list] | None:
+def _loaded(cache: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "nodes": cache["nodes"],
+        "edges": cache["edges"],
+        "health_behind": cache.get("health_behind") is True,
+    }
+
+
+async def load_seed_edges(repo_path: Any) -> dict[str, Any] | None:
     """The full persisted graph snapshot, or ``None`` to force a full build."""
     root = Path(repo_path).resolve()
     if not _incremental_cache_is_enabled(root):
@@ -224,10 +232,10 @@ async def load_seed_edges(repo_path: Any) -> dict[str, list] | None:
     ):
         return None
     log.info("graph_seed_cache_hit", nodes=len(cache["nodes"]), edges=len(cache["edges"]))
-    return {"nodes": cache["nodes"], "edges": cache["edges"]}
+    return _loaded(cache)
 
 
-async def load_seed_edges_for_reconciliation(repo_path: Any) -> dict[str, list] | None:
+async def load_seed_edges_for_reconciliation(repo_path: Any) -> dict[str, Any] | None:
     """Load a DB-current snapshot for preserving rows omitted by a full build.
 
     Unlike :func:`load_seed_edges`, this does not require the current parser
@@ -254,7 +262,7 @@ async def load_seed_edges_for_reconciliation(repo_path: Any) -> dict[str, list] 
         fingerprint=stamp[2],
     ):
         return None
-    return {"nodes": cache["nodes"], "edges": cache["edges"]}
+    return _loaded(cache)
 
 
 async def _persisted_graph_ids(
@@ -649,13 +657,18 @@ def _metric_memo(graph_builder: Any) -> dict[str, Any] | None:
     return {"code": _metric_memo_code(), **memo}
 
 
-async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
+async def save_seed_edge_cache(
+    repo_path: Any, graph_builder: Any, *, health_behind: bool = False
+) -> None:
     """Save a sealed full graph snapshot after the database commit succeeds.
 
     The snapshot carries the run's global metrics, which an update whose graph
     comes out the same replays (:func:`confirm_kept_snapshot`). An update
     whose graph equals the snapshot it loaded, and that replayed its metrics,
     puts that file back instead of writing it again.
+
+    *health_behind* says the run stored no health for this graph, so the stored
+    health answers for an earlier one (:class:`~.stored_usage.StoredUsage`).
     """
     from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
@@ -684,6 +697,8 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
             and len(previous.get("nodes", ())) == graph.number_of_nodes()
             and len(previous.get("edges", ())) == graph.number_of_edges()
         )
+        # Health that is behind on the kept file stays so until a run stores it.
+        unchanged = unchanged and (health_behind or not previous.get("health_behind"))
         # The kept file's memo is current when this run replayed it, or when
         # neither run has one.
         if unchanged and (
@@ -695,6 +710,7 @@ async def save_seed_edge_cache(repo_path: Any, graph_builder: Any) -> None:
             return
         payload = {
             **header,
+            "health_behind": health_behind,
             # First, for size: pickle refers back to its first 256 strings in two bytes and
             # to later ones in five, and these repeat on every node and edge.
             "attribute_names": sorted(

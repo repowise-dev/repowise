@@ -38,14 +38,19 @@ def _performance_only_config(config: dict | None, performance_only: set[str]) ->
     return out
 
 
-def _aged_rows(
+def _current_rows(
     paths: Iterable[str],
     stored_git_meta: dict[str, dict],
     git_decay_map: dict[str, dict] | None,
+    git_meta_map: dict[str, dict],
 ) -> dict[str, dict]:
-    """The stored git rows of *paths* under this run's time-dependent fields."""
+    """The stored git rows of *paths* under what this run read: the time-dependent
+    fields, or the whole row when it read all history again."""
     aged = git_decay_map or {}
-    return {path: {**stored_git_meta.get(path, {}), **aged.get(path, {})} for path in paths}
+    return {
+        path: {**stored_git_meta.get(path, {}), **aged.get(path, {}), **git_meta_map.get(path, {})}
+        for path in paths
+    }
 
 
 def _files_of_moved_hot_functions(
@@ -192,7 +197,11 @@ def run_partial_analysis(
             _health_scope = _health_changed | _performance_changed | _sink_files
             # Scored files that are gone: nothing to walk, but the files they used or
             # were a clone or a test of are judged without them.
-            _gone = (stored_file_signals or {}).keys() - parsed_paths
+            _gone = (stored_file_signals or {}).keys() & {
+                fd.path if fd.status == "deleted" else fd.old_path
+                for fd in file_diffs
+                if fd.status in ("deleted", "renamed")
+            }
             _health_analyzer = HealthAnalyzer(
                 graph_builder.graph(),
                 git_meta_map=git_meta_map,
@@ -216,7 +225,9 @@ def run_partial_analysis(
                     }
                     _stored = StoredSignals(
                         files=_idle,
-                        git_meta=_aged_rows(_idle, stored_git_meta, git_decay_map),
+                        git_meta=_current_rows(
+                            _idle, stored_git_meta, git_decay_map, git_meta_map
+                        ),
                         co_change_known=bool(git_decay_map),
                         config=_analyzer_config,
                         standing=None

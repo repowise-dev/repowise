@@ -118,13 +118,7 @@ class _Repo:
         _git(self.path, "config", "core.autocrlf", "false")
 
     def commit(self, files: dict[str, str | None]) -> None:
-        for rel, text in files.items():
-            path = self.path / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if text is None:
-                path.unlink()
-            else:
-                path.write_text(text, encoding="utf-8", newline="\n")
+        self.write(files)
         self.day += 1
         _git(self.path, "add", "-A", day=self.day)
         _git(self.path, "commit", "-q", "-m", f"feat: day {self.day}", day=self.day)
@@ -152,10 +146,21 @@ class _Repo:
         shutil.copytree(self.path, repo, ignore=shutil.ignore_patterns(".repowise"))
         return self.run(repo, _INIT)
 
-    def follow(self, files: dict[str, str | None]) -> tuple[list[Difference], set[tuple]]:
+    def write(self, files: dict[str, str | None]) -> None:
+        for rel, text in files.items():
+            path = self.path / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if text is None:
+                path.unlink()
+            else:
+                path.write_text(text, encoding="utf-8", newline="\n")
+
+    def follow(
+        self, files: dict[str, str | None], *flags: str
+    ) -> tuple[list[Difference], set[tuple]]:
         """Commit *files* and update. What differs from a fresh index, and its findings."""
         self.commit(files)
-        store, fresh = self.run(self.path, _UPDATE), self.fresh()
+        store, fresh = self.run(self.path, (*_UPDATE, *flags)), self.fresh()
         found = compare(store, fresh)[0]
         return [d for d in found if _of_health(d)], _findings(fresh)
 
@@ -237,6 +242,20 @@ def test_a_file_that_gains_or_loses_a_user_is_judged_again(tmp_path, monkeypatch
     assert not different, _shown(different)
 
 
+def test_users_added_before_the_commit_count_as_new_after_it(tmp_path, monkeypatch) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+    # Stores the graph of the edit, and no health.
+    third = {**_uses("taxes", "tax", range(2, 3)), **_uses("doubles", "double_pairs", range(2, 3))}
+    repo.write(third)
+    repo.run(repo.path, ("update", "--working-tree", "--no-workspace", "--no-agents"))
+
+    different, findings = repo.follow(third)
+    assert {(_BRAIN, "rules/taxes.py"), (_QUADRATIC, "rules/doubles.py")} <= findings
+    assert not different, _shown(different)
+
+
 def _table(rows: int, n: int) -> str:
     return "T = {\n" + "".join(f"    'k{i}': {i + n},\n" for i in range(rows)) + "}\n"
 
@@ -267,17 +286,18 @@ def test_an_untested_hotspot_follows_its_users(tmp_path, monkeypatch) -> None:
     assert not different, _shown(different)
 
 
-def test_an_untested_hotspot_follows_its_rank(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("flags", [(), ("--refresh-git", "--defer-docs")], ids=["", "refresh-git"])
+def test_an_untested_hotspot_follows_its_rank(tmp_path, monkeypatch, flags) -> None:
     repo = _Repo(tmp_path, monkeypatch)
     _with_a_busy_file(repo, users=4)
     assert _UNTESTED in _findings(repo.init())
 
     busier = [f"rules/rates{i}.py" for i in range(30)]
-    different, findings = repo.follow({path: _table(600, 0) for path in busier})
+    different, findings = repo.follow({path: _table(600, 0) for path in busier}, *flags)
     assert _UNTESTED not in findings
     assert not different, _shown(different)
 
-    different, findings = repo.follow(dict.fromkeys(busier))
+    different, findings = repo.follow(dict.fromkeys(busier), *flags)
     assert _UNTESTED in findings
     assert not different, _shown(different)
 

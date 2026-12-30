@@ -722,6 +722,28 @@ async def test_an_unchanged_graph_replays_the_metrics_a_fresh_build_computes(
         await engine.dispose()
 
 
+@pytest.mark.parametrize("still_behind", [True, False])
+async def test_an_unchanged_graph_is_written_again_once_its_health_is_stored(
+    tmp_path: Path, monkeypatch, still_behind: bool
+) -> None:
+    root, engine, _sf = await _repo_db(tmp_path, monkeypatch)
+    try:
+        builder = await _update_after_a_memo(root)
+        # What an update of uncommitted edits left.
+        builder.previous_seed_edges["health_behind"] = True
+        assert _replay(root, builder) is True
+        writes = _count_writes(monkeypatch)
+        builder.graph_nodes_written = builder.metrics_on_final_graph = True
+
+        await save_seed_edge_cache(root, builder, health_behind=still_behind)
+
+        assert len(writes) == (0 if still_behind else 1)
+        if not still_behind:
+            assert (await load_seed_edges(root))["health_behind"] is False
+    finally:
+        await engine.dispose()
+
+
 @pytest.mark.parametrize(
     "change",
     ["edge", "test_flag", "language"],
