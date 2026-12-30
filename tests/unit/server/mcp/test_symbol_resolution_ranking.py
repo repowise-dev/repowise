@@ -9,9 +9,11 @@ declaration and the declaration links to it.
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import select
 
-from repowise.core.persistence.models import Repository, WikiSymbol
+from repowise.core.persistence.models import GraphEdge, GraphNode, Repository, WikiSymbol
 from repowise.server.mcp_server._symbol_lookup import (
+    body_kinds,
     match_note,
     resolve_symbol_rows,
     symbol_rank_key,
@@ -54,6 +56,10 @@ ROWS = [
     ("svc/other.go", "streamer", "streamer", "svc.other.streamer", "variable", "go", None),
     ("core/Gate.h", "Gate::Admit", "Admit", "core.Gate.Gate.Admit", "method", "cpp", "Gate"),
     ("core/Gate.cpp", "Gate::Admit", "Admit", "core.Gate.Gate.Admit", "method", "cpp", "Gate"),
+    ("q.py", "make::Queue", "Queue", "q.make.Queue", "class", "python", "make"),
+    ("q.py", "make::Queue::put", "put", "q.make.Queue.put", "method", "python", "make::Queue"),
+    ("pkg/queue.py", "Queue", "Queue", "pkg.queue.Queue", "class", "python", None),
+    ("pkg/queue.py", "Queue::put", "put", "pkg.queue.Queue.put", "method", "python", "Queue"),
 ]
 
 
@@ -76,6 +82,14 @@ async def repository(session, populated_db) -> Repository:
                 parent_name=parent,
             )
         )
+    # The pairing of the declaration, as an index run stores it.
+    session.add(
+        GraphNode(
+            repository_id=repo.id, node_id="core/Gate.h::Gate::Admit", node_type="symbol",
+            name="Admit", kind="method", file_path="core/Gate.h", language="cpp",
+            community_meta_json='{"defined_by": "core/Gate.cpp::Gate::Admit"}',
+        )
+    )  # fmt: skip
     await session.flush()
     return repo
 
@@ -98,6 +112,11 @@ async def test_a_definition_leads_its_header_declaration(session, repository) ->
     ids = await _ids(session, repository, "Gate.Admit")
     assert ids[0] == "core/Gate.cpp::Gate::Admit"
     assert set(ids) == {"core/Gate.cpp::Gate::Admit", "core/Gate.h::Gate::Admit"}
+
+
+async def test_a_class_of_a_file_leads_one_that_a_function_defines(session, repository) -> None:
+    assert (await _ids(session, repository, "Queue.put"))[0] == "pkg/queue.py::Queue::put"
+    assert (await _card(session, repository, "Queue"))["docs"]["file_path"] == "pkg/queue.py"
 
 
 def test_rank_key_reads_a_class_qualifier_against_the_qualified_name() -> None:
@@ -214,3 +233,54 @@ async def test_a_case_only_mismatch_under_a_dotted_type_head_is_noted(session, r
     assert [r.symbol_id for r in rows] == ["pkg/metrics.py::Exporter::get"]
     assert "case" in match_note("metrics.EXPORTER::get", rows[0], 1)
     assert match_note("metrics.Exporter::get", rows[0], 1) is None
+
+
+@pytest.mark.parametrize(
+    ("language", "paths"),
+    [
+        ("python", ("pkg/a.py", "pkg/b.py")),
+        ("go", ("a/a.go", "b/b.go")),
+        ("cpp", ("a/a.cpp", "b/b.cpp")),
+        # A header that the other file does not include declares another function.
+        ("cpp", ("a/a.h", "b/b.cpp")),
+    ],
+)
+async def test_two_unrelated_functions_of_one_name_stay_two(session, repository, language, paths) -> None:
+    for path in paths:
+        for name in ("launch", f"use_{path[0]}"):
+            session.add(
+                WikiSymbol(
+                    repository_id=repository.id, file_path=path, symbol_id=f"{path}::{name}", name=name,
+                    qualified_name=name, kind="function", signature=f"{name}()", start_line=1,
+                    end_line=2, language=language,
+                )
+            )  # fmt: skip
+            session.add(
+                GraphNode(
+                    repository_id=repository.id, node_id=f"{path}::{name}", node_type="symbol",
+                    name=name, kind="function", file_path=path, language=language,
+                )
+            )  # fmt: skip
+        session.add(
+            GraphEdge(
+                repository_id=repository.id, source_node_id=f"{path}::use_{path[0]}",
+                target_node_id=f"{path}::launch", edge_type="calls", confidence=0.93,
+            )
+        )  # fmt: skip
+    await session.flush()
+
+    rows = list(await session.scalars(select(WikiSymbol).where(WikiSymbol.name == "launch")))
+    assert len(rows) == 2
+    assert await body_kinds(session, repository.id, rows) == {}
+    card = await _resolve_one_target(
+        session, repository, "launch", {"docs", "callers"}, True, exclude_spec=None
+    )
+    served = card["docs"]["file_path"]
+    assert [row["symbol_id"] for row in card["callers"]] == [f"{served}::use_{served[0]}"]
+    (other,) = set(paths) - {served}
+    assert other in str(card["docs"]["candidates"])
+    for path in paths:
+        card = await _resolve_one_target(
+            session, repository, f"{path}::launch", {"callers"}, True, exclude_spec=None
+        )
+        assert [row["symbol_id"] for row in card["callers"]] == [f"{path}::use_{path[0]}"]

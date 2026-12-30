@@ -11,7 +11,7 @@ export default async function RepoPluginsSettingsPage({ params }: Props) {
   const { id } = await params;
   const tg = await getTranslations("settings.groups");
   return (
-    <SettingsGroup title={tg("plugins.title")} description={tg("plugins.description")}>
+    <SettingsGroup className="gap-6" title={tg("plugins.title")} description={tg("plugins.description")}>
       <PluginsSettingsPanel repoId={id} />
     </SettingsGroup>
   );

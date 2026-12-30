@@ -92,6 +92,21 @@ class TestImports:
         assert fmt.imported_names == ["fmt"]
         assert [b.local_name for b in fmt.bindings] == ["fmt"]
 
+    def test_import_in_an_await_head(self, parser) -> None:
+        src = b"""<script>
+  import Plain from './Plain.svelte';
+</script>
+<Plain />
+{#await import('./Chart.svelte') then { default: Chart }}
+  <Chart data={[1]} />
+{/await}
+"""
+        result = parser.parse_file(_file(), src)
+        assert [(i.module_path, i.is_relative) for i in result.imports] == [
+            ("./Plain.svelte", True),
+            ("./Chart.svelte", True),
+        ]
+
 
 class TestCalls:
     def test_script_calls_are_extracted(self, parsed) -> None:
@@ -276,6 +291,27 @@ class TestNodeSubpathImports:
         assert (
             resolve_import("#lib/api", "src/routes/Page.svelte", "svelte", ctx) == "src/lib/api.ts"
         )
+
+    def test_a_condition_for_the_sources_answers_when_the_build_output_is_not_there(
+        self, tmp_path
+    ) -> None:
+        targets = {
+            "app-dev": "./src/models/index.ts",
+            "types": "./dist/types/models.d.ts",
+            "default": "./dist/models.js",
+        }
+        source = {"src/models/index.ts", "src/main.ts"}
+        ctx = self._ctx(tmp_path, {"imports": {"#models": targets}}, source)
+        assert resolve_import("#models", "src/main.ts", "typescript", ctx) == "src/models/index.ts"
+
+        built = self._ctx(tmp_path, {"imports": {"#models": targets}}, source | {"dist/models.js"})
+        assert resolve_import("#models", "src/main.ts", "typescript", built) == "dist/models.js"
+
+    def test_a_target_in_a_dot_folder_keeps_its_dot(self, tmp_path) -> None:
+        ctx = self._ctx(
+            tmp_path, {"imports": {"#mocks/*": "./.mocks/*"}}, {".mocks/user.ts", "src/main.ts"}
+        )
+        assert resolve_import("#mocks/user", "src/main.ts", "typescript", ctx) == ".mocks/user.ts"
 
     def test_unmatched_alias_falls_through_to_external(self, tmp_path) -> None:
         ctx = self._ctx(

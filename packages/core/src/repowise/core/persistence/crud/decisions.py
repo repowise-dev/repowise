@@ -15,7 +15,11 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.decisions.lifecycle import DECISION_STATUS_ORDER, RETIRED_STATUSES
-from repowise.core.analysis.decisions.provenance import compute_confidence, rank_for_source
+from repowise.core.analysis.decisions.provenance import (
+    compute_confidence,
+    holds_private_text,
+    rank_for_source,
+)
 from repowise.core.analysis.decisions.scope import SCOPE_BASIS_STATED
 
 from ..decision_graph import scope_modules, sync_links_from_record
@@ -38,9 +42,12 @@ from .decision_identity import (  # noqa: F401
     identity_quote_for,
 )
 from .decision_ingest import bulk_upsert_decisions  # noqa: F401
+from .decision_private import servable_rows
 from .decision_repairs import (  # noqa: F401
     note_deleted_decisions,
+    purge_private_decisions,
     purge_proposed_decisions_by_source,
+    purge_proposed_decisions_in_files,
     purge_proposed_decisions_outside_files,
     reconcile_decision_confidence,
     reconcile_source_ranks,
@@ -275,8 +282,11 @@ async def upsert_decision(
 
 
 async def get_decision(session: AsyncSession, decision_id: str) -> DecisionRecord | None:
-    """Return a DecisionRecord by primary key, or None."""
-    return await session.get(DecisionRecord, decision_id)
+    """Return a DecisionRecord by primary key, or None when absent or not servable."""
+    rec = await session.get(DecisionRecord, decision_id)
+    if rec is not None and holds_private_text(rec.source, rec.evidence_file):
+        return None
+    return rec
 
 
 async def list_decisions(
@@ -320,7 +330,9 @@ async def list_decisions(
       entirely machine guesses.
     * ``"recent"`` — the previous behaviour, newest first.
     """
-    q = select(DecisionRecord).where(DecisionRecord.repository_id == repository_id)
+    q = select(DecisionRecord).where(
+        DecisionRecord.repository_id == repository_id, await servable_rows(session)
+    )
     if status is not None:
         q = q.where(DecisionRecord.status == status)
     else:
@@ -411,7 +423,7 @@ async def count_decisions_by_status(
     Statuses absent from the table are zero-filled, so the shape is stable.
     """
     q = select(DecisionRecord.status, func.count(DecisionRecord.id)).where(
-        DecisionRecord.repository_id == repository_id
+        DecisionRecord.repository_id == repository_id, await servable_rows(session)
     )
     q = q.where(DecisionRecord.status != "dismissed")
     if not include_proposed:

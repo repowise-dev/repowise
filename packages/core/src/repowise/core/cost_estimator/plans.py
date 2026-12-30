@@ -18,7 +18,7 @@ from repowise.core.generation import GENERATION_LEVELS
 from repowise.core.generation.selection import SelectionInputs, select_pages
 from repowise.core.generation.selection.selector import near_clone_paths
 
-from .types import PageTypePlan
+from .types import ModuleSize, PageTypePlan
 
 log = structlog.get_logger(__name__)
 
@@ -64,7 +64,6 @@ def build_generation_plan(
     pagerank = graph_builder.pagerank()
     betweenness = graph_builder.betweenness_centrality()
     community = graph_builder.community_detection()
-    sccs = list(graph_builder.strongly_connected_components())
     try:
         community_info_map = graph_builder.community_info() or {}
     except Exception:
@@ -83,7 +82,6 @@ def build_generation_plan(
             betweenness=betweenness,
             community=community,
             community_info=community_info_map,
-            sccs=sccs,
             git_meta_map=git_meta_map,
             config=config,
             kg_modules=kg_modules,
@@ -92,11 +90,12 @@ def build_generation_plan(
     )
 
     counts = selection.counts()
-    counts["module_page"] = _written_module_pages(
+    module_sizes = _written_module_sizes(
         selection.module_groups,
         [p for p in code_files if p.file_info.path not in drop],
         graph_builder,
     )
+    counts["module_page"] = len(module_sizes)
 
     plans: list[PageTypePlan] = []
     # Preserve the level-ordered output the prior implementation
@@ -105,7 +104,6 @@ def build_generation_plan(
         "api_contract",
         "symbol_spotlight",
         "file_page",
-        "scc_page",
         "module_page",
         "repo_overview",
         "infra_page",
@@ -120,6 +118,7 @@ def build_generation_plan(
                     folder_coverage=(
                         selection.folder_coverage if page_type == "file_page" else []
                     ),
+                    sizes=module_sizes if page_type == "module_page" else [],
                 )
             )
 
@@ -145,11 +144,11 @@ def build_generation_plan(
     return plans
 
 
-def _written_module_pages(groups: list[Any], code_files: list[Any], graph_builder: Any) -> int:
-    """How many of *groups* level 4 writes: one with no file that defines or imports
-    anything, and no parts, gets no page."""
+def _written_module_sizes(
+    groups: list[Any], code_files: list[Any], graph_builder: Any
+) -> list[ModuleSize]:
     from repowise.core.analysis.dead_code.file_reachability import file_dependency_neighbors
-    from repowise.core.generation.page_generator.levels import written_module_groups
+    from repowise.core.generation.page_generator.levels import written_module_sizes
 
     graph = graph_builder.graph()
     has_material = {
@@ -157,7 +156,8 @@ def _written_module_pages(groups: list[Any], code_files: list[Any], graph_builde
         or bool(file_dependency_neighbors(graph, p.file_info.path, incoming=False))
         for p in code_files
     }
-    return len(written_module_groups(list(groups), has_material))
+    size_bytes = {p.file_info.path: p.file_info.size_bytes for p in code_files}
+    return written_module_sizes(list(groups), has_material, size_bytes)
 
 
 def _onboarding_plan(
@@ -170,7 +170,7 @@ def _onboarding_plan(
     the docs and entry points generation reads, so a slot whose gate fails
     still counts here. A deterministic gate is judged on the signals this plan
     holds (files, graph, git metadata); one reading anything else would be
-    judged without it.
+    judged without it. So a file's origin is its path's here, not its content's.
     """
     from repowise.core.generation.onboarding import OnboardingSignals
     from repowise.core.generation.onboarding import iter_specs as _iter_onboarding
@@ -189,7 +189,6 @@ def _onboarding_plan(
             pagerank=graph_builder.pagerank(),
             betweenness=graph_builder.betweenness_centrality(),
             community=graph_builder.community_detection(),
-            sccs=tuple(graph_builder.strongly_connected_components()),
             git_meta_map=git_meta_map,
         )
         for spec in deterministic:

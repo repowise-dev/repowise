@@ -15,6 +15,7 @@ import { useChatHandoff } from "../chat/chat-handoff";
 import { ViewToggle } from "./code-health-controls";
 import type { AiPromptFlavor } from "./ai-prompt-builder";
 import { formatNumber } from "../lib/format";
+import { INLINE_LINK } from "../shared/link-styles";
 
 export interface AiPromptModalProps {
   open: boolean;
@@ -119,7 +120,7 @@ function FetchedPromptText({ load, pre }: { load: PromptLoad; pre: ReactNode }) 
               pane.current?.focus();
               load.retry();
             }}
-            className="rounded font-medium text-[var(--color-accent-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+            className={`rounded font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${INLINE_LINK}`}
           >
             Retry
           </button>

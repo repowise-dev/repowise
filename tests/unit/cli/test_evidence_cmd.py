@@ -11,7 +11,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from click.testing import CliRunner
 from sqlalchemy import select
 
 from repowise.cli.commands import evidence_cmd
@@ -27,6 +26,7 @@ from repowise.core.persistence.models import (
     SymbolHotness,
     WikiSymbol,
 )
+from tests.unit._cli_runner import split_runner
 from tests.unit.evidence.test_profile_formats import _pprof
 
 
@@ -141,7 +141,7 @@ def _write(root: Path, **fields) -> Path:
 
 
 def _add(*args: str):
-    return CliRunner(mix_stderr=False).invoke(evidence_cmd.evidence_group, ["add", *args])
+    return split_runner().invoke(evidence_cmd.evidence_group, ["add", *args])
 
 
 def _json(result) -> dict:
@@ -671,7 +671,7 @@ def test_jfr_print_text_is_read_up_to_four_times_the_size_cap(indexed) -> None:
 
 
 def _status(*args: str):
-    return CliRunner(mix_stderr=False).invoke(evidence_cmd.evidence_group, ["status", *args])
+    return split_runner().invoke(evidence_cmd.evidence_group, ["status", *args])
 
 
 def test_status_names_the_newest_run_of_each_workload(indexed) -> None:
@@ -1306,7 +1306,7 @@ def test_mixed_formats_in_one_run_are_refused_as_json(indexed) -> None:
 
 
 def _tests(*args: str):
-    return CliRunner(mix_stderr=False).invoke(evidence_cmd.evidence_group, ["tests", *args])
+    return split_runner().invoke(evidence_cmd.evidence_group, ["tests", *args])
 
 
 def test_tests_lists_the_slowest_tests_of_the_stored_junit_run(indexed) -> None:

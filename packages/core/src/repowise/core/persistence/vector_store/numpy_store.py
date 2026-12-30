@@ -231,6 +231,17 @@ def read_vector_manifest(store_dir: str | Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def holds_real_vectors(store_dir: str | Path) -> bool:
+    """Whether the store holds a real embedder's vectors, which a keyless run must not replace."""
+    from repowise.core.providers.embedding.base import MockEmbedder
+
+    manifest = read_vector_manifest(store_dir) or {}
+    return bool(manifest.get("segments")) and manifest.get("dim") not in (
+        None,
+        MockEmbedder.dimensions,
+    )
+
+
 def read_recorded_vector_dim(store_dir: str | Path) -> int | None:
     """The width the store's vectors have, or ``None`` when it holds none."""
     manifest = read_vector_manifest(store_dir)
@@ -776,6 +787,7 @@ class NumpyVectorStore(VectorStore):
         # hide the old one's vectors. ``reindex`` rebuilds every row, so it
         # passes False: it is the fix.
         self._refuse_legacy = refuse_legacy
+        self._replace_other_model = False
         # ``_state_lock`` guards the loaded view and is held only to search it
         # or swap in a new one, never while reading files, so a search on the
         # event loop never waits behind a reload. ``_refresh_lock`` keeps one
@@ -1082,6 +1094,10 @@ class NumpyVectorStore(VectorStore):
         current = embedder_identity(self._embedder)
         return recorded is None or current is None or recorded == current
 
+    def enable_reindex_replacement(self) -> None:
+        """Replace another model's segments on the first committed reindex write."""
+        self._replace_other_model = True
+
     async def holds_other_model(self) -> bool:
         """Whether the store holds vectors from a model other than this embedder's.
 
@@ -1198,6 +1214,21 @@ class NumpyVectorStore(VectorStore):
             ordered = list(self._ordered)
         live = _live_rows([seg.meta for seg in ordered])
         return {page_id for page_id in page_ids if page_id in live}
+
+    async def stored_texts(self, page_ids: set[str]) -> dict[str, tuple[str, str]]:
+        """The ``(title, snippet)`` each stored id was embedded with; no vector is read."""
+        await self.open()
+        with self._state_lock:
+            ordered = list(self._ordered)
+
+        def read() -> dict[str, tuple[str, str]]:
+            return {
+                page_id: (ordered[si].meta.titles[row], ordered[si].snippet(row))
+                for page_id, (si, row) in _live_rows([seg.meta for seg in ordered]).items()
+                if page_id in page_ids
+            }
+
+        return await asyncio.to_thread(read)
 
     async def copy_vectors(self, mapping: dict[str, str]) -> set[str]:
         """Copy stored rows to new ids in one commit, without embedding.
@@ -1437,7 +1468,15 @@ class NumpyVectorStore(VectorStore):
         """``(segments to keep, width, embedder)`` for writing *rows*."""
         current = embedder_identity(self._embedder)
         width = self._write_width(rows, dim)
-        if dim is not None and dim != width:
+        # Compare against the locked manifest each time. Once the switch is
+        # published, subsequent batches keep the new model's segments.
+        switching_model = (
+            self._replace_other_model
+            and current is not None
+            and identity is not None
+            and identity != current
+        )
+        if (dim is not None and dim != width) or switching_model:
             if self.decision_rekey_pending():
                 raise RuntimeError(
                     "Cannot replace the vector store while a decision rekey is pending"
@@ -1451,7 +1490,7 @@ class NumpyVectorStore(VectorStore):
                 current,
             )
             names, identity = [], None
-        # A store written by another model of the same width is kept, not
+        # Outside reindex, another model's same-width vectors are kept, not
         # dropped: one scoped write (a serve job, a doctor repair) must not take
         # every other page out of search. It is marked mixed instead, so
         # holds_current_vectors is false for both models and neither reuses a

@@ -30,13 +30,15 @@ import importlib
 import importlib.util
 import os
 import re
-import shutil
 import subprocess
 import sys
 import sysconfig
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+
+from repowise.core.programs import find_program
+from repowise.core.source_checkout import checkout_root
 
 __all__ = [
     "EXTRAS",
@@ -75,7 +77,7 @@ EXTRAS: dict[str, Extra] = {
     "litellm": Extra(
         name="litellm",
         modules=("litellm",),
-        fallback_requirements=("litellm>=1.90.7,<2",),
+        fallback_requirements=("litellm>=1.101.3,<2",),
         size="about 215 MB",
     ),
 }
@@ -174,11 +176,8 @@ def requirements(extra: str) -> tuple[str, ...]:
 
 
 def _editable() -> bool:
-    """Whether ``repowise`` runs from a source checkout rather than an installed wheel.
-
-    Read from where the code lives, the rule ``repowise doctor``'s update
-    check uses: a wheel always lands under ``site-packages``/``dist-packages``.
-    """
+    """Whether ``repowise`` runs from outside ``site-packages``/``dist-packages``,
+    where a wheel lands: a source checkout, or a copy no installer manages."""
     import repowise.core
 
     parts = {part.lower() for part in Path(repowise.core.__file__).resolve().parts}
@@ -240,7 +239,7 @@ def plan_packages(
     *,
     method: str | None = None,
     python: str | None = None,
-    which=shutil.which,
+    which=find_program,
     has_pip: bool | None = None,
     writable: bool | None = None,
     externally_managed: bool | None = None,
@@ -268,7 +267,7 @@ def _command(
     # Bare names: the process resolves them on PATH, and the printed command
     # stays short. The interpreter is a full path, since it is the target.
     uv_pip = ("uv", "pip", "install", "--python", python, *reqs)
-    pip = (python, "-m", "pip", "install", *reqs)
+    pip = (python, "-P", "-m", "pip", "install", *reqs)
     has_uv = which("uv") is not None
     if method == UV_TOOL:
         return uv_pip, None if has_uv else "uv is not on PATH"
@@ -391,18 +390,11 @@ def plan_plugin(
     return replace(plan, keep=_uv_tool_keep(receipt, (*installed, package)))
 
 
-def _checkout_plugin(package: str, start: Path | None = None) -> Path | None:
-    """``plugins/<package>`` in the source checkout repowise runs from, None when absent.
-
-    Looked for in every directory above *start* (default this module's file),
-    so it is found from wherever the checkout sits.
-    """
-    here = (start or Path(__file__)).resolve()
-    for parent in here.parents:
-        candidate = parent / "plugins" / package
-        if (candidate / "pyproject.toml").is_file():
-            return candidate
-    return None
+def _checkout_plugin(package: str) -> Path | None:
+    """``plugins/<package>`` in the source checkout repowise runs from, None when absent."""
+    root = checkout_root()
+    local = root / "plugins" / package if root else None
+    return local if local and (local / "pyproject.toml").is_file() else None
 
 
 def _checkout_requirements(local: Path) -> tuple[tuple[str, ...], bool]:

@@ -161,6 +161,7 @@ def test_mcp_cli_streamable_http_prints_workspace_summary(
     assert f"Workspace: {workspace.resolve()}" in output
     assert "Default repo: api" in result.output
     assert "Repos: api, web" in result.output
+    assert "Per-project URL: http://127.0.0.1:7341/mcp?repo=<alias>" in output
     assert "Warning: No .repowise directory" not in result.output
     assert captured == {
         "transport": "streamable-http",
@@ -396,7 +397,7 @@ def test_a_group_from_startup_is_unwrapped_too(monkeypatch, isolated_run_mcp) ->
 
     from repowise.server.mcp_server import _server
 
-    def boom(_names):
+    def boom(_names, **_kwargs):
         raise ExceptionGroup("startup", [PermissionError("wiki.db is not writable")])
 
     monkeypatch.setattr("repowise.server.mcp_server.ensure_surface", boom)

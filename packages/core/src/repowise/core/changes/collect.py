@@ -870,6 +870,7 @@ async def _decisions(session: Any, repo_id: str, paths: list[str]) -> list[dict[
     from sqlalchemy import select
 
     from repowise.core.persistence.crud.authority import accepted_decision_ids
+    from repowise.core.persistence.crud.decision_private import servable_rows
     from repowise.core.persistence.models import DecisionNodeLink, DecisionRecord
 
     if not paths:
@@ -887,6 +888,7 @@ async def _decisions(session: Any, repo_id: str, paths: list[str]) -> list[dict[
                 DecisionNodeLink.repository_id == repo_id,
                 DecisionNodeLink.link_type == "file",
                 DecisionNodeLink.node_id.in_(paths),
+                await servable_rows(session),
             )
         )
     ).all()
@@ -1035,16 +1037,49 @@ async def _production(session: Any | None, repo_id: str, paths: Sequence[str]) -
     return [p for p in paths if origins[p] == "production"]
 
 
-async def change_structure(session: Any, repo_id: str, repo_root: Path | str, row: Any) -> Any:
+def _own_paths(pair: Any, row: Any) -> Any:
+    """*pair* narrowed to the paths *row* stores, for an unnamed merge.
+
+    Such a merge may have had changes it carried split out as their own
+    (:mod:`.reconstruct`); it keeps only the files of the commits left to it,
+    while its diff against the first parent still holds theirs. Reading the
+    whole diff would count their structure twice. A capped file list is left
+    whole (a floor, not the change's files). Ceiling: a path both a split-out
+    change and the merge's own commits touched still reads its whole diff;
+    the upgrade is a diff over the merge's own commits only.
+    """
+    from dataclasses import replace
+
+    from repowise.core.changes.reconstruct import KIND_MERGE
+    from repowise.core.changes.store import stored_files
+
+    if getattr(row, "identity_kind", None) != KIND_MERGE:
+        return pair
+    own = {p for p, _, _ in stored_files(row.files_json)}
+    if len(own) < (row.files_changed or 0):
+        return pair
+    kept = [c for c in pair.changes if c.head_path in own or c.base_path in own]
+    return pair if len(kept) == len(pair.changes) else replace(pair, changes=kept)
+
+
+async def change_structure(
+    session: Any, repo_id: str, repo_root: Path | str, row: Any, *, api: bool = True
+) -> Any:
     """The stored change *row*'s :class:`~.structure.StructureFacts`, without the
-    rest of its checklist: what a summary is told, so it never contradicts them."""
+    rest of its checklist: what a summary is told, so it never contradicts them.
+    Without *api*, its interface is not compared, which is most of the cost: a
+    window compares its own two ends instead (:mod:`.interface`)."""
     from repowise.core.analysis.change_review import ChangeManifestEntry
 
     root = str(repo_root)
-    pair = await asyncio.to_thread(_pair, root, row.head_sha)
-    api = await _guard(_api_inputs(session, repo_id, root, pair, _statuses(pair, (), ())))
+    pair = _own_paths(await asyncio.to_thread(_pair, root, row.head_sha), row)
+    compared: Any = Unavailable("not compared")
+    if api:
+        compared = await _guard(
+            _api_inputs(session, repo_id, root, pair, _statuses(pair, (), ()))
+        )
     manifest = [ChangeManifestEntry.from_file_change(c) for c in pair.changes]
-    return await _structure(session, repo_id, root, pair, manifest, api)
+    return await _structure(session, repo_id, root, pair, manifest, compared)
 
 
 async def _production_links(
@@ -1113,13 +1148,16 @@ async def _dependencies(root: str, pair: Any, entries: Sequence[Any]) -> tuple[A
         rows = await asyncio.to_thread(
             dependency_rows, GitRevisionSource(root), pair.base_sha or None, head, entries
         )
+    except ValueError as exc:  # the reader's own why: too many, unread or unparsed manifests
+        return None, str(exc)
     except Exception as exc:  # a manifest the parsers cannot read costs this fact only
         return None, f"could not be read: {type(exc).__name__}"
     return rows, None
 
 
 def _api_facts(api: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """The public API rows from the parsed sides, or ``None`` and why they were not compared."""
+    """The public API rows from the parsed sides, or ``None`` and why they were
+    not compared."""
     from repowise.core.changes import structure as st
 
     if isinstance(api, st.ApiInputs):
@@ -1131,7 +1169,8 @@ def _api_facts(api: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
             if api.unparsed
             else None
         )
-        return st.api_rows(st.api_impact(api), api), missed
+        impact = st.api_impact(api)
+        return st.api_rows(impact, api), missed
     return None, api.reason if isinstance(api, Unavailable) else "not compared"
 
 

@@ -9,10 +9,10 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
-import subprocess
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,6 +38,7 @@ from repowise.core.ingestion.tech_stack import detect_build_commands, detect_tec
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.fix_first import load_fix_first, without_sources
 from repowise.core.persistence.crud.analysis.performance import measured_hotspot_ids
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.models import (
     DecisionRecord,
     GitMetadata,
@@ -118,14 +119,10 @@ class EditorFileDataFetcher:
 
         kg_layers, kg_tour = await self._get_kg_data()
 
-        # The stamp must report the commit the index was built against, not
-        # the live HEAD: a rebase fires the regeneration hook per replayed
-        # commit while the index underneath is unchanged, so a live-HEAD
-        # stamp walks forward on its own and silently misdates everything
-        # below it. Fall back to the shell-out only when the column is empty
-        # (pre-backfill indexes).
-        stored_commit = ((repo.head_commit or "")[:7]) if repo else ""
-        # The date likewise is the index's sync time, never the render time.
+        # The index's sync time, never the render time. The API reports it; the
+        # files name neither date nor commit: they are often tracked in git, where
+        # either would change them on every sync and conflict between branches.
+        # The MCP ``_meta`` envelope reports freshness instead.
         synced_at = crud.index_synced_at(repo)
         from repowise.core.analysis.decisions.policy_store import layer_mode
 
@@ -137,7 +134,6 @@ class EditorFileDataFetcher:
         return EditorFileData(
             repo_name=repo_name,
             indexed_at=synced_at.strftime("%Y-%m-%d") if synced_at else "unknown",
-            indexed_commit=stored_commit or _get_head_short_sha(self._repo_path),
             architecture_summary=(
                 await self._get_architecture_summary() if "architecture" in s else ""
             ),
@@ -231,11 +227,7 @@ class EditorFileDataFetcher:
             page_type="repo_overview",
             limit=1,
         )
-        if not pages:
-            return ""
-        content = pages[0].content or ""
-        skip_preamble = _is_structure_only(pages[0])
-        return _extract_sentences(content, max_sentences=1, skip_preamble=skip_preamble)
+        return overview_lead(pages[0]) if pages else ""
 
     async def _get_key_modules(self) -> list[KeyModule]:
         """Top modules by PageRank with owner from git metadata."""
@@ -433,7 +425,11 @@ class EditorFileDataFetcher:
         pinned_ids = await pinned_decision_ids(self._session, self._repo_id)
         accepted = (
             select(DecisionRecord)
-            .where(DecisionRecord.repository_id == self._repo_id, accepted_predicate())
+            .where(
+                DecisionRecord.repository_id == self._repo_id,
+                accepted_predicate(),
+                await servable_rows(self._session),
+            )
             # Pinned first, so the window below always holds them, and named
             # decisions before agreements, so agreements never crowd them out.
             .order_by(
@@ -730,22 +726,6 @@ class EditorFileDataFetcher:
 # ------------------------------------------------------------------
 
 
-def _get_head_short_sha(repo_path: Path) -> str:
-    """Return the short SHA of HEAD, or empty string if not a git repo."""
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=repo_path,
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            text=True,
-            timeout=5,
-        )
-        return result.stdout.strip() if result.returncode == 0 else ""
-    except Exception:
-        return ""
-
-
 def _is_all_emphasis(paragraph: str) -> bool:
     """True when one emphasis span wraps the whole paragraph."""
     p = paragraph.strip()
@@ -765,6 +745,13 @@ def _is_structure_only(page: object) -> bool:
     page furniture, not prose about what the module is for.
     """
     return getattr(page, "provider_name", "") == "template"
+
+
+def overview_lead(page: Any, sentences: int = 1) -> str:
+    """What a repository is, in the first *sentences* of its repo_overview page."""
+    return _extract_sentences(
+        page.content or "", max_sentences=sentences, skip_preamble=_is_structure_only(page)
+    )
 
 
 def _extract_sentences(text: str, max_sentences: int, *, skip_preamble: bool = False) -> str:

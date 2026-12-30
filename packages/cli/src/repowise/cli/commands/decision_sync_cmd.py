@@ -163,7 +163,9 @@ def _quote(rec, evidence: list) -> str:
     return (chosen or "").strip()
 
 
-def build_item(rec, evidence: list, *, acceptance_evidence: list[str] | None = None) -> ds.PushResult:
+def build_item(
+    rec, evidence: list, *, acceptance_evidence: list[str] | None = None
+) -> ds.PushResult:
     """One record as a payload, or as ``skipped`` with the reason it cannot go.
 
     Evidence is the record's own references or, with none, whatever its
@@ -281,7 +283,7 @@ async def _apply(
         session,
         repo_id,
         decisions,
-        index_read=answer.payload.get("index_read") is True,
+        index_read=ds.can_retire_missing(answer.payload),
         sent_ids={h for h in sent.values() if h},
         unreadable_ids=ds.unreadable_ids(refused),
         person_only=person_only,
@@ -349,9 +351,7 @@ def _sync_once(repo_path: Path, gate: _Gate) -> str | None:
     got: dict[str, Any] = {}
     if answer.available:
         result = run_async(
-            _in_store(
-                repo_path, lambda s, rid: _apply(s, rid, answer, sent, gate.person_only)
-            )
+            _in_store(repo_path, lambda s, rid: _apply(s, rid, answer, sent, gate.person_only))
         )
         got = result.outcome
     return _sync_line(pushed, got, stopped or answer.error)

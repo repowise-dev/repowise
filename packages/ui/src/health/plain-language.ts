@@ -115,7 +115,7 @@ const BY_BIOMARKER: Record<string, PlainIssue> = {
     why: "Many paths through it, and few of them run under test.",
   },
   prior_defect: {
-    title: "Fixed for bugs often",
+    title: "Had a recent bug fix",
     why: "Files with past bug fixes tend to get more.",
   },
   churn_risk: {
@@ -139,8 +139,8 @@ const BY_BIOMARKER: Record<string, PlainIssue> = {
     why: "Parallel edits collide and get merged wrongly.",
   },
   ownership_risk: {
-    title: "No clear owner",
-    why: "Nobody is clearly responsible for it.",
+    title: "Changed by several people",
+    why: "Its history is spread out, so no one may know all of it.",
   },
 };
 

@@ -14,7 +14,7 @@ from repowise.server.mcp_server._budget import (
 from repowise.server.mcp_server._helpers import (
     _decision_body,
 )
-from repowise.server.mcp_server._why_relevance import question_terms
+from repowise.server.mcp_server._why_relevance import question_terms, topic_names_subject
 from repowise.server.mcp_server.tool_why.caps import _MAX_AFFECTED_FILES
 
 
@@ -157,11 +157,9 @@ def names_the_subject(record: Any, terms: list[str]) -> bool:
 
     A record that cleared the floor on words its body names in passing (a
     dead-code rule that mentions SQLite and PostgreSQL) is not why the store
-    uses SQLite. Presence is the substring test the floor itself uses, and a
-    question with no content terms passes everything.
+    uses SQLite. :func:`topic_names_subject` judges it over the plain values.
     """
-    topic = " ".join([record.title, *json.loads(record.tags_json)]).lower()
-    return not terms or any(t in topic for t in terms)
+    return topic_names_subject(record.title, json.loads(record.tags_json), terms)
 
 
 def title_only_off_topic(

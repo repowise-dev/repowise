@@ -31,7 +31,8 @@ def project(payload: dict, question: str) -> dict:
 
     ==================  ===========================================
     kept                answer, confidence, grounding,
-                        measured (whole), citations, quotes,
+                        measured (whole), covering_tests, unused_key,
+                        citations, quotes,
                         fallback_targets, candidate_files,
                         best_guesses (without their
                         excerpts), next_action_hint, note,
@@ -84,8 +85,17 @@ def project(payload: dict, question: str) -> dict:
     # ``note`` and ``next_action_hint`` say what to do next, and ``grounding``
     # is a trust axis in its own right ("extracted" is content-grounded, so it
     # can be cited without a verifying read). ``measured`` holds a speed
-    # answer's rows, which the answer names ("rows in `measured`").
-    for key in ("grounding", "next_action_hint", "note", "omission_marker", "measured"):
+    # answer's rows, which the answer names ("rows in `measured`"), and
+    # ``covering_tests`` the tests a question asked for.
+    for key in (
+        "grounding",
+        "next_action_hint",
+        "note",
+        "omission_marker",
+        "measured",
+        "covering_tests",
+        "unused_key",
+    ):
         if payload.get(key):
             out[key] = payload[key]
     # ``note`` names the blocks it wants read — "symbol_bodies carries the full
@@ -135,9 +145,11 @@ def ask_command(
 ) -> None:
     """Answer a question about this codebase, with citations.
 
-    The same synthesis the get_answer MCP tool performs: hybrid retrieval
-    followed by an LLM answer over what it found, so this command costs an
-    LLM call where the other read-only commands do not.
+    The same answer the get_answer MCP tool gives: hybrid retrieval, then a
+    written answer over what it found. The writing costs one LLM call and needs
+    a model set up for repowise (`repowise config set provider`). Without one
+    the ranked evidence is printed and no model writes an answer. An API key that is only
+    found in the environment is named, not used.
     """
     fmt = _ta.resolve_format_for(fmt, full)
     repo_path, workspace_root = _ta.resolve_indexed_target(
@@ -188,6 +200,8 @@ def _render(projected: dict) -> None:
     else:
         console.print("[yellow]No answer synthesised for that question.[/yellow]")
 
+    if projected.get("covering_tests"):
+        click.echo(f"\n{_ta.as_cli_prose(projected['covering_tests'])}")
     _render_measured(projected.get("measured"))
 
     confidence = projected.get("confidence") or "?"
@@ -202,6 +216,8 @@ def _render(projected: dict) -> None:
         # before citing one") and the degraded-retrieval reason live only
         # here, so a table path that skips it drops the caveat on the answer.
         console.print(f"[dim]{_ta.as_cli_prose(str(projected['note']))}[/dim]")
+    if projected.get("unused_key"):
+        click.echo(projected["unused_key"])
     if projected.get("dropped_blocks"):
         console.print(
             f"[dim]Not shown: {', '.join(projected['dropped_blocks'])}. "

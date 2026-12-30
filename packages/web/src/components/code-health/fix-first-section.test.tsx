@@ -18,7 +18,8 @@ vi.mock("@repowise-dev/ui/health", async (importOriginal) => {
     ...mod,
     FixFirstList: (props: ListProps) => {
       listProps.onTriage = props.onTriage;
-      return createElement(mod.FixFirstList, props);
+      // Rendered open: the section starts folded, and its rows are hidden until opened.
+      return createElement(mod.FixFirstList, { ...props, defaultOpen: true });
     },
   };
 });

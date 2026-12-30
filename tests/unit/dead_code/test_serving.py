@@ -7,12 +7,13 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from repowise.core.analysis.dead_code.risk_factors import (
-    RISK_CAP_CONFIDENCE,
+    LIST_FLOOR,
     SAFE_CONFIDENCE_THRESHOLD,
 )
 from repowise.core.analysis.dead_code.serving import (
     DEFAULT_EXCLUDED_KINDS,
     DETAIL_FIELDS,
+    EVERYTHING_STORED,
     SUMMARY_SCOPE,
     TIER_FLOORS,
     FindingFilters,
@@ -23,14 +24,17 @@ from repowise.core.analysis.dead_code.serving import (
     cross_repo_cut,
     dead_code_finding_id,
     excluded_kinds,
+    finding_order,
     is_safe,
     last_meaningful_change,
     merge_summary_counts,
+    need_a_look_text,
     rollup_by_directory,
     rollup_by_owner,
     safe_only_note,
     serialize_finding,
     serve_findings,
+    split_listed,
     summary_counts,
 )
 
@@ -82,7 +86,7 @@ def _filters(**overrides) -> FindingFilters:
 def test_tier_floors_are_the_engine_thresholds() -> None:
     assert TIER_FLOORS == {
         "high": SAFE_CONFIDENCE_THRESHOLD,
-        "medium": RISK_CAP_CONFIDENCE,
+        "medium": LIST_FLOOR,
         "low": 0.0,
     }
 
@@ -100,15 +104,46 @@ def test_excluded_kinds_follow_the_scope_flags() -> None:
 def test_apply_filters_reads_rows_and_mappings_alike() -> None:
     namespaces = [SimpleNamespace(**r) for r in _ROWS]
     for rows in (_ROWS, namespaces):
-        assert len(apply_filters(rows, _filters(min_confidence=0.4))) == 4
+        assert len(apply_filters(rows, _filters(min_confidence=LIST_FLOOR))) == 4
         assert len(apply_filters(rows, _filters(kind="unreachable_file"))) == 1
         assert len(apply_filters(rows, _filters(excluded_kinds={"unused_export"}))) == 1
         assert len(apply_filters(rows, _filters(directory="src/a/"))) == 2
         assert len(apply_filters(rows, _filters(owner="grace"))) == 1
 
 
+def test_the_stored_floor_asks_for_everything_stored() -> None:
+    # A cut takes a row under the floor it was stored at; the command that
+    # promises "N more" has to list it.
+    assert _filters(min_confidence=EVERYTHING_STORED).applied()["min_confidence"] == 0.4
+    kept = apply_filters(_ROWS, _filters(min_confidence=EVERYTHING_STORED))
+    listed, rest = split_listed(_ROWS)
+    assert len(kept) == len(listed) + len(rest) == len(_ROWS)
+    assert [f["file_path"] for f in rest] == ["lib/four.py"]
+
+
+def test_need_a_look_text_counts_one_and_many() -> None:
+    assert need_a_look_text(0, "x") is None
+    assert need_a_look_text(1, "x") == "1 more needs a look: x"
+    assert need_a_look_text(12, "x") == "12 more need a look: x"
+
+
+def test_the_order_is_confidence_then_lines_then_path() -> None:
+    rows = [
+        _row("b.py", 0.9, lines=5),
+        _row("a.py", 0.9, lines=5),
+        _row("z.py", 0.9, lines=50),
+        _row("y.py", 0.95, lines=1),
+    ]
+    assert [r["file_path"] for r in sorted(rows, key=finding_order)] == [
+        "y.py",
+        "z.py",
+        "a.py",
+        "b.py",
+    ]
+
+
 def test_applied_echoes_only_what_differs_from_the_defaults() -> None:
-    defaults = _filters(min_confidence=RISK_CAP_CONFIDENCE, excluded_kinds=DEFAULT_EXCLUDED_KINDS)
+    defaults = _filters(min_confidence=LIST_FLOOR, excluded_kinds=DEFAULT_EXCLUDED_KINDS)
     assert defaults.applied() == {}
     summary: dict = {}
     defaults.summarize(summary)
@@ -124,13 +159,17 @@ def test_applied_echoes_only_what_differs_from_the_defaults() -> None:
     }
 
 
-def test_build_summary_counts_every_shown_finding() -> None:
+def test_build_summary_counts_the_list_and_what_needs_a_look() -> None:
     summary = build_summary(summary_counts(_ROWS), 2, _filters(), {})
-    assert summary["total_findings"] == 5
+    assert summary["total_findings"] == 4
+    assert summary["need_a_look"] == 1
     assert summary["filtered_findings"] == 2
-    assert summary["by_kind"] == {"unused_export": 4, "unreachable_file": 1}
-    assert list(summary)[:5] == [
+    assert summary["by_kind"] == {"unused_export": 4}
+    # With nothing left out the key costs an answer no tokens.
+    assert "need_a_look" not in build_summary(summary_counts(_ROWS[:2]), 2, _filters(), {})
+    assert list(summary)[:6] == [
         "total_findings",
+        "need_a_look",
         "filtered_findings",
         "deletable_lines",
         "safe_to_delete_count",
@@ -356,8 +395,8 @@ def test_cut_findings_are_tiered_by_their_lowered_confidence() -> None:
 
 def test_the_floor_and_safe_only_read_the_cut_confidence() -> None:
     # 0.95 * 0.3 = 0.28: below the default floor once cut, so not listed.
-    kept = serve_findings(_ROWS, _Lookup(), "api", _filters(min_confidence=RISK_CAP_CONFIDENCE))
-    assert all(f.confidence >= RISK_CAP_CONFIDENCE for f in kept)
+    kept = serve_findings(_ROWS, _Lookup(), "api", _filters(min_confidence=LIST_FLOOR))
+    assert all(f.confidence >= LIST_FLOOR for f in kept)
     assert "src/a/two.py" not in {f.file_path for f in kept}
     assert serve_findings(_ROWS, _Lookup(), "api", _filters(safe_only=True)) == []
 
@@ -379,6 +418,15 @@ def test_recommendation_never_points_at_an_empty_tier() -> None:
     assert advice([_row("src/x.py", 0.1)]).startswith("Only 'low' tier findings")
 
 
+def test_an_empty_list_with_more_to_look_at_is_no_all_clear() -> None:
+    empty = build_tiers([], 25, None)
+    assert compute_impact(empty)["recommendation"].startswith("No dead code found")
+    assert compute_impact(empty, 3)["recommendation"] == (
+        "Nothing sure enough to list matches your filters. "
+        "3 more need a look: min_confidence=0.4."
+    )
+
+
 def test_merged_per_repo_counts_equal_counting_everything_at_once() -> None:
     parts = [summary_counts(_ROWS[:2]), summary_counts([]), summary_counts(_ROWS[2:])]
     merged = merge_summary_counts(parts)
@@ -393,7 +441,13 @@ def test_summary_safe_counts_drop_what_the_cross_repo_cut_withdraws() -> None:
     cut = summary_counts(served)
     assert cut["safe_to_delete_count"] == sum(f["safe_to_delete"] for f in _served(_ROWS))
     assert cut["safe_to_delete_count"] <= plain["safe_to_delete_count"]
-    assert cut["total_findings"] == plain["total_findings"]
+    # What the cut takes off the list is still counted, as needing a look.
+    assert cut["total_findings"] < plain["total_findings"]
+    assert (
+        cut["total_findings"] + cut["need_a_look"]
+        == plain["total_findings"] + plain["need_a_look"]
+        == len(_ROWS)
+    )
 
 
 def test_the_cut_never_makes_a_finding_safe() -> None:
@@ -409,7 +463,8 @@ def test_coverage_line_names_what_no_pass_judges() -> None:
     line = coverage_line({"rust": 3}, private_listed=False, private_opt_in="--include-internals")
     assert line == (
         "Judged for Rust: unreachable files, unused exports, zombie packages. "
-        "Not judged: methods, fields and constants; "
+        "Not judged: methods, fields, constants, type aliases, "
+        "items in files declared with `mod` and exports of entry-point files; "
         "other private symbols unless --include-internals (never Rust)."
     )
     # A surface that never lists private symbols offers no switch for them.
@@ -421,8 +476,26 @@ def test_coverage_line_names_what_no_pass_judges() -> None:
         {"typescript": 9, "python": 4}, private_listed=True, private_opt_in="--include-internals"
     )
     assert mixed is not None
-    assert "Not judged: methods, fields and constants (Python)." in mixed
+    assert mixed.endswith(
+        "Not judged: methods, fields, constants (Python), type aliases (TypeScript) "
+        "and exports of entry-point files."
+    )
     assert "private" not in mixed
+    # C# methods have a pass of their own.
+    csharp = coverage_line({"csharp": 9, "go": 4}, private_listed=True, private_opt_in=None)
+    assert csharp is not None
+    assert "zombie packages, C# methods (private ones too, no Unity code). Not judged: methods (Go)," in csharp
+
+
+def test_coverage_line_names_type_aliases_where_the_parser_reads_them() -> None:
+    from repowise.core.analysis.dead_code import serving
+
+    for lang in ("dart", "pascal"):  # Pascal's aliases are told apart after the node type.
+        line = serving.coverage_line({lang: 2}, private_listed=True, private_opt_in=None)
+        assert line is not None and "type aliases" in line
+    java = serving.coverage_line({"java": 2}, private_listed=True, private_opt_in=None)
+    assert java is not None
+    assert "interfaces" in java and "type aliases" not in java and "`mod`" not in java
 
 
 def test_coverage_line_skips_languages_that_make_no_claim() -> None:
@@ -490,3 +563,20 @@ def test_every_unit_a_pass_judges_belongs_to_an_exempt_language():
     )
 
     assert set(_EXEMPT_LANGUAGE_UNITS) <= _DEAD_CODE_EXEMPT_LANGUAGES
+
+
+def test_production_language_counts_reads_the_stored_origin_before_the_path():
+    from repowise.core.analysis.dead_code.serving import production_language_counts
+
+    rows = [
+        ("src/a.py", "python"),
+        ("src/b.py", "python"),
+        ("src/c.ts", "typescript"),
+        ("tests/test_a.py", "python"),
+        ("src/gen.py", "python"),
+        ("README.md", None),
+    ]
+    origins = {"src/gen.py": "generated", "tests/test_a.py": None}
+    out = production_language_counts(rows, origins)
+    assert out == {"python": 2, "typescript": 1}
+    assert list(out) == ["python", "typescript"]

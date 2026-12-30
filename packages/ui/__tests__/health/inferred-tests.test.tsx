@@ -153,6 +153,27 @@ describe("InferredTestsView", () => {
     expect(screen.getByText(/misses code a framework invokes/)).toBeInTheDocument();
   });
 
+  it("counts as weak exactly the files the chart marks, by the weak health bands", () => {
+    const data = response({
+      files: [
+        row({ file_path: "src/at-risk.py", health_score: 3 }),
+        row({ file_path: "src/needs-work.py", health_score: 5.4 }),
+        row({ file_path: "src/fair-low.py", health_score: 5.5 }),
+        row({ file_path: "src/fair.py", health_score: 6.7 }),
+        row({ file_path: "src/reached.py", reached: true, health_score: 3 }),
+      ],
+    });
+    const { container } = render(
+      <InferredTestsView data={data} untestedFindings={[]} onOpenFile={vi.fn()} />,
+    );
+
+    const marked = [...container.querySelectorAll("circle[data-file]")]
+      .filter((c) => c.getAttribute("class")?.includes("--color-error"))
+      .map((c) => c.getAttribute("data-file"));
+    expect(marked).toEqual(["src/at-risk.py", "src/needs-work.py"]);
+    expect(screen.getByText("weak files").parentElement?.textContent).toContain("2");
+  });
+
   it("counts the hero from the listed rows, not from the findings", () => {
     // A finding for a reached file, and one for a well-scored unreached file:
     // neither may move the count, which describes the list below it.
@@ -208,7 +229,7 @@ describe("InferredTestsView", () => {
     // Both sides named, and the denominator is files rather than lines: there
     // is no line-level evidence behind this basis to count.
     expect(screen.getByText("1 of 2 files")).toBeInTheDocument();
-    expect(screen.getByText(/the graph finds no test for the other\s+1/)).toBeInTheDocument();
+    expect(screen.getByText(/the graph finds no\s+test for\s+1\./)).toBeInTheDocument();
   });
 
   it("reads in one line under the figure, the rest behind How this is counted", () => {
@@ -250,6 +271,25 @@ describe("InferredTestsView", () => {
     expect(screen.getAllByText("src/b.py").length).toBeGreaterThan(0);
     expect(screen.queryAllByText("src/api_pb2.py")).toHaveLength(0);
     expect(screen.getByText(/1 file that owes no test is left out/)).toBeInTheDocument();
+  });
+
+  it("counts a file the graph cannot answer for apart, never as a gap", () => {
+    const files = [
+      row({ file_path: "src/a.py", reached: true, health_score: 8 }),
+      row({ file_path: "src/b.py", health_score: 3 }),
+      row({ file_path: "src/deep.py", health_score: 2, cannot_tell: true }),
+    ];
+    render(
+      <InferredTestsView
+        data={response({ files, files_not_reached: 1, files_cannot_tell: 1 })}
+        untestedFindings={[]}
+        onOpenFile={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByText("src/b.py").length).toBeGreaterThan(0);
+    expect(screen.queryAllByText("src/deep.py")).toHaveLength(0);
+    expect(screen.getByText(/For 1 more it cannot tell/)).toBeInTheDocument();
   });
 
   it("says the ranking was trimmed rather than letting it read as the repo", () => {
@@ -414,6 +454,19 @@ describe("TestsReachingList", () => {
     expect(screen.queryByText(/No test reaches this file/)).not.toBeInTheDocument();
   });
 
+  it("says the graph cannot tell when only a chain of imports leads to the file", async () => {
+    render(
+      <TestsReachingList
+        filePath="src/a.py"
+        cacheKey="k-chain"
+        fetcher={async () => answer({ reached: false, tests: [], via: null, cannot_tell: true })}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByText(/The graph cannot tell/)).toBeInTheDocument());
+    expect(screen.queryByText(/No test reaches this file/)).not.toBeInTheDocument();
+  });
+
   it("names the static limits when nothing reaches the file", async () => {
     render(
       <TestsReachingList
@@ -445,7 +498,7 @@ describe("TestsReachingList", () => {
     await waitFor(() =>
       expect(screen.getByText("124 test files")).toBeInTheDocument(),
     );
-    expect(screen.getByText(/listing 2 of 124/)).toBeInTheDocument();
+    expect(screen.getByText("2 of 124 listed")).toBeInTheDocument();
   });
 
   it("renders nothing when the host has not wired the endpoint", () => {

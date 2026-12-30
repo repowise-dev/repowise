@@ -7,5 +7,5 @@ export default async function LegacyC4Redirect({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  redirect(`/repos/${id}/knowledge-graph`);
+  redirect(`/repos/${id}/knowledge-graph?view=code`);
 }

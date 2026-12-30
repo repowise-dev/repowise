@@ -12,6 +12,11 @@ export function changeLabel(c: Pick<ChangeListItem, "forge_ref" | "id">): string
   return c.forge_ref ?? (c.id.length > 19 ? c.id.slice(0, 19) : c.id);
 }
 
+/** The fragment that names one interface row on a change page (`#api:<symbol_id>`). */
+export function apiAnchor(symbolId: string): string {
+  return `api:${symbolId}`;
+}
+
 export type CommitsView = "changes" | "commits";
 
 /**
@@ -175,4 +180,13 @@ export function healthDeltaLabels(t: (key: string) => string): HealthDeltaLabels
     partial: t("healthLabels.partial"),
     stale: t("healthLabels.stale"),
   };
+}
+
+export function changeHref(repoId: string, changeId: string): string {
+  return `/repos/${repoId}/changes/${encodeURIComponent(changeId)}`;
+}
+
+/** A change id as a reader scans it: a full commit sha cut to seven characters. */
+export function shortChangeId(id: string): string {
+  return id.replace(/\b([0-9a-f]{7})[0-9a-f]{33}\b/g, "$1");
 }

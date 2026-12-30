@@ -111,7 +111,7 @@ naming the tool for each question kind:
 
 - `AGENTS.md`, and the shared instruction block Cursor, Copilot, Kiro, opencode
   and Hermes receive (`agent_targets/instructions.py`), lead with
-  `AGENT_STEER`: call a Repowise tool first for any question about the
+  `AGENT_STEER`: call a Repowise MCP tool first for any question about the
   codebase.
 - `CLAUDE.md`, the workspace `CLAUDE.md` and the Claude Code session-start hook
   lead with `AGENT_STEER_DEFERRED`. Claude Code defers MCP tool schemas, so
@@ -127,7 +127,7 @@ sections after it stores a run.
 
 | Section | Default | Source | Cap |
 |---------|---------|--------|-----|
-| Header | always | Date and commit, then the call-first line. A `Scope:` line only when the index lacks a model, has essential Git history only, or has a model upgrade pending | — |
+| Header | always | The call-first line. A tracked file changes only when its content does. A `Scope:` line only when the index lacks a model, has essential Git history only, or has a model upgrade pending | — |
 | `how_to_work` | on | Static: one line per moment (rename, edit, finish), distill, settings, the record-a-decision command. A speed-work line only while a stored run ranks a function | 7 lines |
 | `decisions` | on | Whether accepted decisions govern files (folded into the edit line), then the pinned ones by title. With none in force (mode `full`), one line asking the agent to offer the user a `repowise decision discover` pass once setup is finished, until they decline it (`repowise next --dismiss decisions`) | 5 pins, 80 chars each |
 | `architecture` | off | Lead sentence of the `repo_overview` wiki page | 1 sentence |
@@ -242,7 +242,8 @@ and the root `.mcp.json` are always written.
 
 Only the Claude integration implements `register_client`. Codex and VS Code
 read project-local config. The distill rewrite hook is machine-wide too, and
-`offer_distill_rewrite_hook` asks about it separately (on by default).
+`offer_distill_rewrite_hook` asks about it separately, after the finish panel (on
+by default).
 
 `--no-editor-setup` turns off both groups. Only `.repowise/` is written,
 including `.repowise/mcp.json`, which no editor reads unless pointed at it and
@@ -351,7 +352,6 @@ generator gets. Include `_editor_block.j2` or start from:
 
 ```jinja2
 ## Project Context (Repowise)
-Last indexed: {{ data.indexed_at }}.
 
 {% if data.architecture_summary %}
 ### Architecture

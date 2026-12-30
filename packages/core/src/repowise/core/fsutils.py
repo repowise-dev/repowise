@@ -80,7 +80,7 @@ def atomic_write_text(
             if fsync:
                 f.flush()
                 os.fsync(f.fileno())
-        Path(tmp).replace(path)
+        replace_with_retry(tmp, path)
     except Exception:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -183,8 +183,24 @@ def repo_relative(
             return Path(path).resolve().relative_to(Path(root).resolve()).as_posix()
         p = path if isinstance(path, PurePath) else Path(path)
         return p.relative_to(root).as_posix()
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):  # before Python 3.13 a looped link is a RuntimeError
         return None
+
+
+def link_leaves(path: str | os.PathLike[str], root: str | os.PathLike[str]) -> bool:
+    """Whether *path* is a link (symlink or Windows junction) to something not under *root*,
+    or to itself.
+
+    One ``lstat`` for a plain file or folder; only a link is resolved.
+    """
+    try:
+        found = os.lstat(path)
+    except OSError:
+        return False
+    is_link = stat.S_ISLNK(found.st_mode) or (
+        os.name == "nt" and found.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    )
+    return is_link and repo_relative(path, root, resolve=True) is None
 
 
 def strip_dir_prefix(path: str, base: str) -> str:

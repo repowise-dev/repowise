@@ -18,9 +18,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.dead_code.serving import is_safe, serve_findings
+from repowise.core.analysis.dead_code.serving import is_safe, serve_findings, split_listed
 from repowise.core.analysis.finding_registry import excluded_types, split_gated
 from repowise.core.analysis.health.aggregation import NLOC_NULL_REASON
+from repowise.core.analysis.health.marks import counts_in_score
 from repowise.core.analysis.health.signals import file_signals
 from repowise.core.analysis.health.trends import file_trend
 from repowise.core.analysis.patch_coverage import file_on_disk_freshness
@@ -34,7 +35,6 @@ from repowise.core.persistence.decision_graph import get_governing_decisions
 from repowise.core.persistence.models import (
     DeadCodeFinding,
     GitFunctionBlame,
-    Page,
     WikiSymbol,
 )
 from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
@@ -50,6 +50,7 @@ from repowise.server.routers.code_health import (
 from repowise.server.routers.git import _hotspot_from_row
 from repowise.server.schemas.files import PinDocResponse
 from repowise.server.schemas.git import file_attribution_fields
+from repowise.server.services.document_symbols import DOCUMENT_SYMBOL_LIMIT, load_document_symbols
 
 router = APIRouter(
     prefix="/api/repos",
@@ -313,20 +314,7 @@ async def pin_file_doc(
         raise HTTPException(status_code=404, detail=f"File not found: {file_path}")
 
     page_id = f"file_page:{file_path}"
-    page = await crud.get_page(session, page_id)
-    if page is not None and page.repository_id != repo_id:
-        # ``Page.id`` is ``"{page_type}:{target_path}"`` and therefore global, so
-        # two repositories holding the same path share one id. The doc tab
-        # already refuses to read the other repository's row
-        # (``file_detail``); pinning it was still possible, which let one
-        # repository's Doc tab mark another repository's page as pinned.
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"A page for {file_path} already belongs to a different "
-                "repository; refusing to pin it"
-            ),
-        )
+    page = await crud.get_page(session, repo_id, page_id)
     if page is None:
         # Lightweight "wanted" row: template provenance means it reads as
         # unwritten (so the heuristics know there is nothing yet), and the
@@ -352,7 +340,7 @@ async def pin_file_doc(
         # so the old doc is revived as stale: selection picks it up and
         # regenerates it.
         page.freshness_status = "stale"
-    page = await crud.set_page_pinned(session, page_id, True)
+    page = await crud.set_page_pinned(session, repo_id, page_id, True)
     if page is None:
         raise HTTPException(status_code=404, detail="Page not found")
     await session.commit()
@@ -415,14 +403,7 @@ async def file_detail(
         raise HTTPException(status_code=404, detail=f"File not indexed: {file_path}")
 
     # --- Wiki page ref ----------------------------------------------------
-    # A primary-key get, not a three-column filter: ``Page.id`` *is*
-    # ``"{page_type}:{target_path}"`` (see the model docstring), so the row this
-    # predicate described was always reachable by key. The repo check stays
-    # because one database can hold several repositories while the page id is
-    # unique across the table.
-    page_row = await session.get(Page, f"file_page:{file_path}")
-    if page_row is not None and page_row.repository_id != repo_id:
-        page_row = None
+    page_row = await crud.get_page(session, repo_id, f"file_page:{file_path}")
     wiki_page = (
         {
             "id": page_row.id,
@@ -440,16 +421,21 @@ async def file_detail(
     )
 
     # --- Health -----------------------------------------------------------
-    findings = await crud.get_health_findings(
-        session, repo_id, file_path=file_path, include_unverified=True
+    detected = await crud.get_health_findings(
+        session, repo_id, file_path=file_path, status="all", include_unverified=True
     )
+    findings = [f for f in detected if f.status == "open"]
     # The score counts every finding; one a gate or file hold keeps back is left
     # out of the list and breakdown, and ``gated`` says how many and why.
     # History markers are held from the list only: the breakdown and the lead
     # sum what the score counted.
     held_files = {metric.file_path: metric} if metric is not None else None
     scored, _ = split_gated(
-        "health", findings, kind="biomarker_type", files=held_files, hold_history=False
+        "health",
+        [f for f in detected if counts_in_score(f)],
+        kind="biomarker_type",
+        files=held_files,
+        hold_history=False,
     )
     findings, gated = split_gated("health", findings, kind="biomarker_type", files=held_files)
     snapshots = await crud.list_health_snapshots(
@@ -635,6 +621,9 @@ async def file_detail(
         .scalars()
         .all()
     )
+    listed, _need_a_look = split_listed(
+        serve_findings(dead_rows, **cross_repo_cut_inputs(request, repo_id))
+    )
     dead_code = [
         {
             "id": f.id,
@@ -645,12 +634,15 @@ async def file_detail(
             "lines": f.lines,
             "safe_to_delete": is_safe(f),
         }
-        for f in serve_findings(dead_rows, **cross_repo_cut_inputs(request, repo_id))
+        for f in listed
     ]
 
+    document_symbols = await load_document_symbols(session, repo_id, repo.local_path, file_path)
     return {
         "file_path": file_path,
         "wiki_page": wiki_page,
+        "document_symbols": document_symbols[:DOCUMENT_SYMBOL_LIMIT],
+        "document_symbol_count": len(document_symbols),
         "health": health,
         "git": git,
         "coverage": coverage,

@@ -51,7 +51,8 @@ RATIO_FLOOR: dict[str, float] = {
     # diffs saved a median 26% per distilled output.
     "git_diff": 0.20,
     "git_diff_stat": 0.50,
-    "search_results": 0.40,
+    # Up to 200 matches are all shown, so only the repeated paths go.
+    "search_results": 0.10,
     "file_listing": 0.60,
     "file_read": 0.60,
     "logs": 0.50,

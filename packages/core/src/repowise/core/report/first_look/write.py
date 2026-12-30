@@ -57,6 +57,7 @@ async def render_document(
     app_url: str | None = None,
     flavor: str = "generic",
     prompts: bool = True,
+    facts: Any | None = None,
 ) -> dict[str, Any]:
     """The document the ``first-look-*`` renderers read.
 
@@ -68,13 +69,23 @@ async def render_document(
     carry none. The whole-report prompt lists the open items.
     """
     documents = await render_documents(
-        session, repository_id, report, flavors=(flavor,), app_url=app_url, prompts=prompts
+        session,
+        repository_id,
+        report,
+        flavors=(flavor,),
+        app_url=app_url,
+        prompts=prompts,
+        facts=facts,
     )
     return documents[flavor]
 
 
 async def _item_prompts(
-    session: Any, repository_id: str, report: FirstLookReport, flavors: Sequence[str]
+    session: Any,
+    repository_id: str,
+    report: FirstLookReport,
+    flavors: Sequence[str],
+    facts: Any | None = None,
 ) -> dict[str, dict[str, str]]:
     """Each listed item's prompt (:func:`.model.section_cap` per section) by flavor, then item id."""
     from repowise.core.analysis.actions.engine import actions_by_id
@@ -82,7 +93,9 @@ async def _item_prompts(
 
     name = report.repo.get("name")
     # Read the facts once; each action prompt would otherwise read them again.
-    actions = actions_by_id(await load_repo_facts(session, repository_id))
+    if facts is None:
+        facts = await load_repo_facts(session, repository_id)
+    actions = actions_by_id(facts)
     rendered: dict[str, dict[str, str]] = {flavor: {} for flavor in flavors}
     for item in (i for block in report.sections for i in block.items[: section_cap(block.key)]):
         try:
@@ -106,11 +119,13 @@ async def render_documents(
     flavors: Sequence[str],
     app_url: str | None = None,
     prompts: bool = True,
+    facts: Any | None = None,
 ) -> dict[str, dict[str, Any]]:
     """:func:`render_document` for each of *flavors*, by flavor, in one pass.
 
     The index's facts and each listed item's payload are read once and every
-    flavor's prompt is rendered from them. An item whose payload cannot be
+    flavor's prompt is rendered from them (*facts*, when the caller already
+    read them). An item whose payload cannot be
     read gets no prompt in any flavor, as :func:`render_document` leaves it out.
     """
     from .living import LivingReport
@@ -124,7 +139,7 @@ async def render_documents(
         report = with_prose(report)
         to_json, statuses = report.to_json, {}
     rendered = (
-        await _item_prompts(session, repository_id, report, flavors)
+        await _item_prompts(session, repository_id, report, flavors, facts)
         if prompts and flavors
         else {flavor: {} for flavor in flavors}
     )
@@ -156,6 +171,8 @@ async def build_report(
     *,
     setup: Any | None = None,
     unavailable: Mapping[str, str] | None = None,
+    facts: Any | None = None,
+    cross_repo: Mapping[str, Any] | None = None,
 ) -> FirstLookReport:
     """The report at the index now, with its template text: what every writer starts from.
 
@@ -166,7 +183,13 @@ async def build_report(
     if setup is None and repo_root is not None:
         setup = await _setup_facts(session, repository_id, repo_root)
     report = await collect_first_look(
-        session, repository_id, repo_root, setup=setup, unavailable=unavailable
+        session,
+        repository_id,
+        repo_root,
+        setup=setup,
+        unavailable=unavailable,
+        facts=facts,
+        cross_repo=cross_repo,
     )
     return dataclasses.replace(report, prose=template_prose(report))
 
@@ -182,6 +205,7 @@ async def write_first_look(
     setup: Any | None = None,
     app_url: str | None = None,
     unavailable: Mapping[str, str] | None = None,
+    cross_repo: Mapping[str, Any] | None = None,
 ) -> FirstLookReport:
     """Collect the report for *repository_id*, write its prose, and store it.
 
@@ -191,17 +215,30 @@ async def write_first_look(
     the report. *setup* is this machine's setup facts (read here from
     *repo_root* when not given); *app_url* is the running web app's origin,
     for links in the rendered files. *unavailable* names sections this store
-    has no inputs for (:func:`.collect.collect_first_look`).
+    has no inputs for (:func:`.collect.collect_first_look`). *cross_repo* is
+    :attr:`~.context.FirstLookContext.cross_repo`.
 
     *provider* is the configured model provider. Given one, with
     ``report.first_look.llm`` on, one model call rewrites the prose
     (:func:`.llm.rewrite_prose`) and the stamp names the model and its cost. A
     run meant to cost nothing passes no provider.
     """
+    from repowise.core.persistence.crud.analysis.actions import load_repo_facts
+
     root = Path(repo_root) if repo_root is not None else None
     if settings is None:
         settings = first_look_settings(root) if root is not None else FirstLookSettings()
-    report = await build_report(session, repository_id, root, setup=setup, unavailable=unavailable)
+    # The items and their prompts are written from one read of the facts.
+    facts = await load_repo_facts(session, repository_id, **(cross_repo or {}))
+    report = await build_report(
+        session,
+        repository_id,
+        root,
+        setup=setup,
+        unavailable=unavailable,
+        facts=facts,
+        cross_repo=cross_repo,
+    )
     if provider is not None and settings.enabled and settings.llm:
         report = await _rewrite(report, provider, settings, root)
     if not (store and settings.enabled):
@@ -209,7 +246,7 @@ async def write_first_look(
     await store_report(session, repository_id, report)
     await session.commit()
     if root is not None:
-        await write_files(session, repository_id, root, report, app_url=app_url)
+        await write_files(session, repository_id, root, report, app_url=app_url, facts=facts)
     return report
 
 
@@ -242,12 +279,13 @@ async def write_files(
     report: FirstLookReport,
     *,
     app_url: str | None = None,
+    facts: Any | None = None,
 ) -> Path:
     """Write *report* as JSON, Markdown and HTML; returns the HTML path."""
     from repowise.core.report.render import report_renderers
 
     write_report_file(repo_root, report)
-    doc = await render_document(session, repository_id, report, app_url=app_url)
+    doc = await render_document(session, repository_id, report, app_url=app_url, facts=facts)
     for suffix, renderer in RENDERED.items():
         path = rendered_path(repo_root, suffix)
         path.write_text(report_renderers.get(renderer)(doc), encoding="utf-8", newline="\n")

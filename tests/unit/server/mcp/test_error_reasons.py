@@ -27,6 +27,7 @@ _ROOT = Path(mcp_server_pkg.__file__).parent
 _NOT_A_CALL_ANSWER = {
     # Shapes picked by _shape_exception, which notes the reason for all of them.
     ("_failure_shield.py", "_shape_not_indexed"),
+    ("_failure_shield.py", "_no_index_in_the_shell"),
     ("_failure_shield.py", "_shape_store_unavailable"),
     ("_failure_shield.py", "_shape_unknown_repo"),
     ("_failure_shield.py", "_shape_stale_index"),
@@ -46,6 +47,7 @@ _NOT_A_CALL_ANSWER = {
     ("tool_context/resolution.py", "_git_metadata"),
     ("tool_context/resolution.py", "_legacy_community_id"),
     ("tool_context/resolution.py", "_not_found"),
+    ("tool_context/resolution.py", "_private"),
     ("tool_context/context.py", "_per_target_results"),
     ("tool_context/sections.py", "_tombstone_section"),
     ("tool_context/skeleton.py", "_resolve_skeleton"),

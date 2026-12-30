@@ -8,9 +8,11 @@ repowise doctor --repair   # fix what it safely can
 repowise status            # what is indexed, and how far behind HEAD
 ```
 
-`doctor --repair` reconciles drift between the database and the search stores,
-re-registers a stuck Claude Code MCP entry, and refreshes the config of every
-wired agent. It does not rewrite stale pages: `repowise update` does that.
+`doctor --repair` updates an index that is behind HEAD (the code index only, no
+model or paid embedding calls), reconciles drift between the database and the
+search stores, re-registers a stuck Claude Code MCP entry, and refreshes the
+config of every wired agent. Pages a model wrote, or a paid embedder reads, wait
+for the next `repowise update`, which needs no repair first.
 
 ## Install
 
@@ -50,6 +52,14 @@ model call for the ones you have, even if you switched provider.
 means the run did not finish (run `repowise init --resume`) or the repo is
 Index only (run `repowise update --full`).
 
+**`Cannot list the folder ...`.** The user running repowise may not open that
+folder, so the run stops with exit code 1 and leaves the stored index as it
+was, instead of treating the files in it as deleted. Restore read and search
+access (`chmod u+rx <folder>`), or exclude the folder in `.repowiseIgnore`,
+then run the command again. A folder git tracks nothing in, such as a
+service's private data folder, is skipped with a warning. Without git, every
+unlistable folder that is not excluded stops the run.
+
 **Memory or time on a very large repository.** Options, roughly in order of
 effect:
 
@@ -81,12 +91,19 @@ once. Commits init did not scan for health are scanned by the next
 `repowise update`.
 
 **An update of a very large repository takes as long as the first index.**
-Every update reads the repository and runs repo-wide analysis. The graph is
-patched in place for body-only edits in Java, Python, JavaScript, TypeScript,
-Go, C#, Kotlin, Rust, Ruby, PHP, Scala and Swift. Changed imports, exports or
-signatures, added, removed or renamed files, and other languages take the
-full rebuild. `state.json` records under `graph_update` which path ran and
-why. Set `REPOWISE_INCREMENTAL_GRAPH=0` to always rebuild the graph in full.
+Every update reads the repository and runs repo-wide analysis. In most
+languages a body-only edit updates the graph in place. Larger edits can rebuild
+it. `state.json` says
+which ran, under `graph_update`. Set `REPOWISE_INCREMENTAL_GRAPH=0` to always
+rebuild. Which edits are patched, per language:
+[updating the graph after an edit](../architecture/graph-algorithms.md#updating-the-graph-after-an-edit).
+
+**"The index at ... is damaged and cannot be read."** SQLite cannot read
+`.repowise/wiki.db`. Move `wiki.db`, `wiki.db-wal` and `wiki.db-shm` (those
+that exist) to another folder, then run `repowise init` again. Wiki pages and
+decisions stored only in that file are not carried over. With `--format json` a
+command prints this as `error` and `remedy`. `risk` and the gates, which also
+answer without an index, name the damage on stderr and go on.
 
 **Indexing cost more than expected.** `repowise init --dry-run` shows the
 estimate without writing a wiki, `--test-run` generates for the top 10 files
@@ -95,7 +112,7 @@ you hit provider rate limits.
 
 ## Answers
 
-**The agent does not see the repowise tools.** Restart the host; most read MCP
+**The agent does not see the repowise tools.** Restart the host, since most read MCP
 config only at startup. Then `repowise doctor --repair`, then re-run
 `repowise agents add --target=<id> --yes` for your host.
 
@@ -104,6 +121,11 @@ on PATH, the host cannot start the server. Run the fix the row gives
 (`uv tool update-shell`, `pipx ensurepath`, or activate the virtual
 environment), then restart the host. `repowise agents refresh` repoints a
 pinned path that no longer exists.
+
+**Codex does not see the repowise tools.** Codex ignores the project's
+`.codex/config.toml` until you trust the folder. Run `codex` once in the
+repository and trust it, then restart Codex. `codex mcp list` should then show
+`repowise`. See [Codex](../agent/CODEX.md).
 
 **The agent answers from an old version of the code.** Every MCP response
 carries the indexed commit and warns when it trails `HEAD`. Run
@@ -122,6 +144,11 @@ embedder is configured, so search is full-text only. Set `REPOWISE_EMBEDDER`
 `repowise reindex`. `reindex` makes embedding calls only, no LLM calls, and
 also repairs a corrupted vector store.
 
+**`update` says "Search vectors left unchanged".** The index was refreshed, but
+this run could not set up the embedder that built the vectors. Set its API key,
+or install its package. The next `repowise update` embeds the pages that
+changed. Until then, full-text search covers them.
+
 ## FAQ
 
 **Do I need an API key?** No. Without one, repowise builds the graph, git
@@ -129,14 +156,16 @@ history, code health, dead code, change risk and a full wiki rendered from
 structure. Every MCP tool works; `get_answer` and `search_codebase` answer
 from the structural pages. A key, or a keyless provider such as `ollama`,
 `claude_cli` or `codex_cli`, adds model-written subsystem pages, decision
-mining, `repowise ask` and dashboard chat.
+mining, written answers from `repowise ask` and dashboard chat. `ask` uses a key
+once it is set up: `repowise config set provider <name>`.
 
 **Where does the key go?** In `.repowise/.env`, which is gitignored.
 `generate`, `update` and the MCP server load it. `repowise init` saves the key
 it ran with there unless you pass `--no-save-key`.
 
-**Will `--yes` spend money?** Only if a key is available and you did not pass
-`--no-prose`. `repowise init --yes --no-prose` never calls a model.
+**Will `--yes` spend money?** Only if you chose a model: `--provider`,
+`--model`, `--prose` or a configured provider. A key that is only set in the
+environment is named, not used. `repowise init --yes --no-prose` never calls a model.
 
 **The dashboard shows no repositories.** The API and the dashboard must use
 the same database. Check `REPOWISE_DB_URL` on the API and `REPOWISE_API_URL`
@@ -146,3 +175,9 @@ when you run them separately.
 **How do I remove repowise?** `repowise uninstall --dry-run` lists everything
 it wrote; `repowise uninstall` asks what to remove. The index is not selected
 by default because rebuilding it is the expensive part.
+
+## Still stuck?
+
+Ask on [Discord](https://discord.gg/cQVpuDB6rh), or open an issue on
+[GitHub](https://github.com/repowise-dev/repowise/issues) with the output of
+`repowise doctor`.

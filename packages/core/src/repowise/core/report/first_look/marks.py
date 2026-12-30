@@ -528,6 +528,7 @@ def _member_status(
     """One member's status in the finding vocabulary (plus ``snoozed`` and
     :data:`_GONE`), its reason and its snooze end."""
     from repowise.core.analysis.actions.engine import answer_holds
+    from repowise.core.persistence.crud.analysis.refactoring import plan_is_gone
 
     if m.store == "action":
         record = stored.actions.get(m.ref)
@@ -552,7 +553,7 @@ def _member_status(
         if found is None:
             return missing, None, None
         status, why, note = found
-        return (_GONE if status == "resolved" and why == _GONE else status), note, None
+        return (_GONE if plan_is_gone(status, why) else status), note, None
     rows = {
         "health_finding": stored.health,
         "performance": stored.performance,

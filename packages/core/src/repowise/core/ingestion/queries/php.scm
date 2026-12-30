@@ -23,14 +23,9 @@
   name: (name) @symbol.name
 ) @symbol.def
 
+; A method without a visibility is public
 (method_declaration
-  (visibility_modifier) @symbol.modifiers
-  name: (name) @symbol.name
-  parameters: (formal_parameters) @symbol.params
-) @symbol.def
-
-; Fallback: methods without explicit visibility (defaults to public in PHP)
-(method_declaration
+  (visibility_modifier)? @symbol.modifiers
   name: (name) @symbol.name
   parameters: (formal_parameters) @symbol.params
 ) @symbol.def
@@ -94,50 +89,4 @@
 (include_expression (binary_expression (encapsed_string (string_content) @import.module))) @import.statement
 (include_once_expression (binary_expression (encapsed_string (string_content) @import.module))) @import.statement
 
-; ---------------------------------------------------------------------------
-; Calls
-; ---------------------------------------------------------------------------
-
-; Function call: func(args)
-(function_call_expression
-  function: (name) @call.target
-  (arguments) @call.arguments
-) @call.site
-
-; Qualified function call: Namespace\func(args)
-(function_call_expression
-  function: (qualified_name
-    (name) @call.target
-  )
-  (arguments) @call.arguments
-) @call.site
-
-; Method call: $obj->method(args). The receiver is a `variable_name` whose own
-; text keeps the sigil (`$this`), which the parser normalises.
-(member_call_expression
-  object: (_) @call.receiver
-  name: (name) @call.target
-  (arguments) @call.arguments
-) @call.site
-
-; Static call: ClassName::method(args). `scope:` is a `relative_scope` for
-; self/static/parent and a `name` for an explicit class.
-(scoped_call_expression
-  scope: (_) @call.receiver
-  name: (name) @call.target
-  (arguments) @call.arguments
-) @call.site
-
-; Constructor: new ClassName(args)
-(object_creation_expression
-  (qualified_name
-    (name) @call.target
-  )
-  (arguments) @call.arguments
-) @call.site
-
-; Constructor (simple name): new ClassName(args)
-(object_creation_expression
-  (name) @call.target
-  (arguments) @call.arguments
-) @call.site
+; Calls are read by the lowering (parser/flow/php_expr.py), with what each one runs.

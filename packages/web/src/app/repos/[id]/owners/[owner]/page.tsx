@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
-import { Users } from "lucide-react";
 import { PageShell } from "@repowise-dev/ui/shared/page-shell";
 import { OwnerAvatar } from "@repowise-dev/ui/owners/owner-avatar";
 import { OwnerProfileView } from "@repowise-dev/ui/owners/owner-profile";
@@ -12,6 +11,7 @@ import { ApiClientError } from "@/lib/api/client";
 import { getOwnerProfile } from "@/lib/api/owners";
 import { WhatDependsOnThem } from "@/components/owners/what-depends-on-them";
 import { buildOwnershipLabels } from "@/components/owners/ownership-labels";
+import { VIEW_ICONS } from "@repowise-dev/ui/view-icons";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("views.contributors");
@@ -48,7 +48,7 @@ export default async function OwnerProfilePage({
   if (!profile) {
     return (
       <PageShell
-        icon={<Users />}
+        icon={<VIEW_ICONS.ownership />}
         title={t("profileTitle")}
       >
         <EmptyState

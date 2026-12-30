@@ -50,12 +50,13 @@ from collections.abc import Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from functools import cached_property
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 from ...ingestion.resolvers.dotnet.namespace_map import STRING_OR_COMMENT_PATTERN
 from ...ingestion.type_names import bare_type_name
 from .constants import VIEW_COMMENT, VIEW_SUFFIXES, never_flag_match
 from .csharp_scans import TAG_HELPER_CONTRACT, read_scans
+from .decorator_rules import attribute_names, unknown_mark
 from .file_reachability import CSHARP_SUFFIX, has_dependency_importer
 
 #: Sources a C# type can be named from. ``.vb`` because a mixed solution can
@@ -66,8 +67,6 @@ _SCANNED_SUFFIXES: tuple[str, ...] = (".cs", ".vb", ".xaml", ".axaml", ".razor",
 _TYPE_KINDS: frozenset[str] = frozenset({"class", "interface", "struct", "enum", "record"})
 
 #: A string literal (kept, so a ``//`` in a URL is not a comment) or a comment.
-#: Verbatim and raw strings are not lexed; a quote inside one can leave a later
-#: comment on the same line unblanked, which only costs a finding.
 _STRING_OR_COMMENT = re.compile(STRING_OR_COMMENT_PATTERN.encode(), re.DOTALL)
 _IDENT = re.compile(rb"[A-Za-z_][A-Za-z0-9_]*")
 _MEMBER = re.compile(rb"\.\s*([A-Za-z_][A-Za-z0-9_]*)")
@@ -144,12 +143,23 @@ _EXPORT_ATTRIBUTES: frozenset[str] = frozenset(
         for ending in ("", "Attribute")
     }
 )
-#: The attribute's own name, before its type or call arguments:
-#: ``Ns.RegisterSingleton`` of ``Ns.RegisterSingleton<IFoo, Foo>(Duplicate = ...)``.
-_ATTRIBUTE_NAME = re.compile(r"\s*([A-Za-z_][\w.]*)")
 _INHERITED_EXPORT_ATTRIBUTES: frozenset[str] = frozenset(
     {"InheritedExport", "InheritedExportAttribute"}
 )
+#: ``[ComVisible(true)]``: COM clients create the class, so nothing in the
+#: repository has to. Matched anywhere in one bracketed list (the parser keeps a
+#: list as one decorator), with a ``type:`` target, a ``global::`` or namespace
+#: qualifier, or ``visibility: true``. A comma or the attribute inside a string or
+#: comment in the list is not lexed, and ``[assembly: ComVisible(true)]`` is out
+#: of scope: it would hold every public type.
+_COM_VISIBLE = re.compile(
+    r"(?:^(?:\s*type\s*:)?|,)\s*(?:[A-Za-z_]\w*::)?(?:[A-Za-z_]\w*\.)*"
+    r"ComVisible(?:Attribute)?\s*\(\s*(?:visibility\s*:\s*)?true\s*\)"
+)
+#: A list target other than ``type:`` (``assembly:``, ``property:``...): it applies
+#: to the whole list, so ComVisible in it never marks the type. ``global::`` is a
+#: qualifier, not a target.
+_NON_TYPE_TARGET = re.compile(r"\s*(?!type\b)[A-Za-z_]\w*\s*:(?!:)")
 _HERITAGE_EDGE_TYPES: frozenset[str] = frozenset({"extends", "implements"})
 
 
@@ -404,7 +414,13 @@ def _defined_symbols(graph: Any, path: str) -> Iterable[dict]:
 
 
 def _is_extension_method(data: dict) -> bool:
-    return data.get("kind") == "method" and bool(_THIS_PARAM.search(data.get("signature") or ""))
+    if data.get("kind") != "method":
+        return False
+    # A static extension member has no ``this`` parameter; its receiver is
+    # recorded beside the signature instead.
+    return bool(_THIS_PARAM.search(data.get("signature") or "")) or bool(
+        data.get("extension_receiver")
+    )
 
 
 def _is_assembly_level(blob: bytes | None, declares_types: bool) -> bool:
@@ -505,13 +521,17 @@ def build_csharp_named_types(
     return frozenset(names.named | found)
 
 
-def _attribute_bases(data: dict) -> set[str]:
+def _attributes(data: dict) -> set[str]:
     """``Export`` for ``[System.ComponentModel.Composition.Export(typeof(I))]``."""
-    return {
-        match.group(1).rsplit(".", 1)[-1]
+    return attribute_names(data.get("decorators") or ())
+
+
+def _com_visible(data: dict) -> bool:
+    """Whether a leading attribute list marks the type ``[ComVisible(true)]``."""
+    return any(
+        not _NON_TYPE_TARGET.match(str(text)) and _COM_VISIBLE.search(str(text))
         for text in data.get("decorators") or ()
-        if (match := _ATTRIBUTE_NAME.match(str(text)))
-    }
+    )
 
 
 def _heritage_names(graph: Any, parsed_files: Mapping[str, Any]) -> dict[tuple[str, str], set[str]]:
@@ -580,15 +600,24 @@ def _reaches_base(
     return bool(seen & bases)
 
 
+class Discovered(NamedTuple):
+    """What the runtime finds without its name being written."""
+
+    #: ``(file, type)`` of each type found.
+    types: frozenset[tuple[str, str]]
+    #: Every attribute a scan reads, inert ones too: ``Obsolete`` for ``ObsoleteAttribute``.
+    attributes: frozenset[str]
+
+
 def scanned_implementations(
     graph: Any, source_map: Mapping[str, bytes], parsed_files: Mapping[str, Any] | None = None
-) -> frozenset[tuple[str, str]]:
-    """``(file, class)`` for each concrete C# class the runtime discovers by type.
+) -> Discovered:
+    """The C# types the runtime discovers by type or attribute.
 
     A class qualifies when it inherits, directly or transitively, from a type a
-    scan collects (:func:`.csharp_scans.read_scans`), carries MEF ``[Export]``, ends in a name
-    an assembly's types are registered by, or
-    derives from a type carrying ``[InheritedExport]``. Above the class itself
+    scan collects (:func:`.csharp_scans.read_scans`), carries an attribute a scan
+    reads, MEF ``[Export]`` or ``[ComVisible(true)]``, ends in a name an
+    assembly's types are registered by, or derives from a type carrying ``[InheritedExport]``. Above the class itself
     the walk is by simple name, so same-named bases union their parents, and a
     type parameter (``GetExports<T>`` inside the host's own generic method)
     matches nothing: a wider match only widens a rescue. A library base class
@@ -598,44 +627,52 @@ def scanned_implementations(
     heritage = _heritage_names(graph, parsed_files or {})
     by_name = _parents_by_name(heritage)
 
-    export_attr_names = set(_EXPORT_ATTRIBUTES)
-    inherited_export_attr_names = set(_INHERITED_EXPORT_ATTRIBUTES)
-    for data in types:
-        name = data.get("name")
-        if not name or data.get("kind") not in ("class", "record"):
-            continue
-        key = _class_key(data)
-        if _reaches_base(key, heritage, by_name, _EXPORT_ATTRIBUTES):
-            export_attr_names.add(name)
-            if name.endswith("Attribute"):
-                export_attr_names.add(name[: -len("Attribute")])
-        if _reaches_base(key, heritage, by_name, _INHERITED_EXPORT_ATTRIBUTES):
-            inherited_export_attr_names.add(name)
-            if name.endswith("Attribute"):
-                inherited_export_attr_names.add(name[: -len("Attribute")])
+    def spellings(attributes: AbstractSet[str]) -> set[str]:
+        """What a class writes to carry one of *attributes* or an attribute deriving one."""
+        names = set(attributes)
+        for data in types if attributes else ():
+            if data.get("kind") in ("class", "record") and _reaches_base(
+                _class_key(data), heritage, by_name, attributes
+            ):
+                names.add(data.get("name") or "")
+        return {name.removesuffix("Attribute") for name in names} - {""}
 
     scans = read_scans(graph, source_map)
+    export_attr_names = spellings(_EXPORT_ATTRIBUTES)
+    # ``!t.IsDefined(typeof(ObsoleteAttribute))`` looks for the other types, so reading an inert
+    # one proves no use. The deletion gate still holds back what carries it.
+    read_attr_names = spellings({a for a in scans.attributes if unknown_mark("csharp", [a])})
+    # Reading an attribute finds it on a derived class too, unless its reader opts out.
+    handed_down = spellings(_INHERITED_EXPORT_ATTRIBUTES) | read_attr_names
     bases = scans.types | {
-        data.get("name") or ""
-        for data in types
-        if _attribute_bases(data) & inherited_export_attr_names
+        data.get("name") or "" for data in types if _attributes(data) & handed_down
     }
     if TAG_HELPER_CONTRACT in bases:
         export_attr_names |= _TAG_HELPER_ATTRIBUTES
     if scans.by_interface:
         bases |= _used_interfaces(types, heritage, source_map)
     classes = [data for data in types if _is_concrete_class(data)]
-    out = {
+    # Any type, static ones too: a reader of attributes need not create it.
+    marked = [d for d in types if _attributes(d) & read_attr_names]
+    fragments = {d.get("name") for d in marked if "partial" in (d.get("modifiers") or ())}
+    out = {_class_key(d) for d in marked} | {
+        _class_key(d)
+        for d in types
+        if d.get("name") in fragments and "partial" in (d.get("modifiers") or ())
+    }
+    out |= {
         _class_key(d)
         for d in classes
-        if _attribute_bases(d) & export_attr_names or (d.get("name") or "").endswith(scans.suffixes)
+        if _attributes(d) & export_attr_names
+        or (d.get("name") or "").endswith(scans.suffixes)
+        or _com_visible(d)
     }
-    if not bases:
-        return frozenset(out)
-    out.update(
-        _class_key(d) for d in classes if _reaches_base(_class_key(d), heritage, by_name, bases)
-    )
-    return frozenset(out)
+    if bases:
+        out.update(
+            _class_key(d) for d in classes if _reaches_base(_class_key(d), heritage, by_name, bases)
+        )
+    read = frozenset(name.removesuffix("Attribute") for name in scans.attributes)
+    return Discovered(frozenset(out), read)
 
 
 def _used_interfaces(

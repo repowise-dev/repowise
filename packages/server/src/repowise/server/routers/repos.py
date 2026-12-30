@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import io
 import logging
+import os
 import zipfile
+from collections.abc import Awaitable, Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.fs_walk import UnlistableDirectoryError
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.dead_code import shown_production_findings
 from repowise.core.persistence.database import get_session
@@ -23,8 +28,17 @@ from repowise.core.persistence.models import (
     Page,
     Repository,
 )
+from repowise.core.private_paths import servable_path
+from repowise.core.redaction import redact_secrets
 from repowise.server.auth import Action, authorize_repo, checks_repo_access, read_route
-from repowise.server.deps import get_db_session, get_fts, request_principal, verify_api_key
+from repowise.server.deps import (
+    cross_repo_cut_inputs,
+    enforce_every_repo_scope,
+    get_db_session,
+    get_fts,
+    request_principal,
+    verify_api_key,
+)
 from repowise.server.job_executor import execute_job
 from repowise.server.routers._repo_generate import (
     GenerateRequestBody,
@@ -93,6 +107,22 @@ def _sent_metadata(body: RepoCreate) -> tuple[str | None, str | None]:
     )
 
 
+async def _is_registered(request: Request, session: AsyncSession, local_path: str) -> bool:
+    """Whether the checkout at *local_path*, however it is spelled, belongs to a
+    repository of this server or to a workspace member, indexed or not."""
+
+    def spelled(path: str | Path) -> str:
+        return os.path.normcase(Path(path).resolve())
+
+    state = request.app.state
+    known = [path for path in await session.scalars(select(Repository.local_path)) if path]
+    ws_config = getattr(state, "workspace_config", None)
+    ws_root = getattr(state, "workspace_root", None)
+    if ws_config is not None and ws_root is not None:
+        known += [Path(ws_root) / entry.path for entry in ws_config.repos]
+    return spelled(local_path) in {spelled(path) for path in known}
+
+
 async def _new_row_metadata(
     session: AsyncSession, body: RepoCreate
 ) -> tuple[str | None, str | None]:
@@ -111,6 +141,20 @@ async def _new_row_metadata(
     )
 
 
+async def _primary_settings_json(session: AsyncSession, local_path: str) -> str | None:
+    repo = await crud.get_repository_by_path(session, local_path)
+    return repo.settings_json if repo is not None else None
+
+
+async def _settings_to_store(
+    body: RepoCreate, load_stored: Callable[[], Awaitable[str | None]]
+) -> dict[str, Any] | None:
+    if body.settings is None:
+        return None
+    sent = body.settings.model_dump(exclude_unset=True)
+    return save_settings(body.local_path, sent, stored_settings(await load_stored()))
+
+
 @router.post("", response_model=RepoResponse, status_code=201)
 async def create_repo(
     body: RepoCreate,
@@ -126,11 +170,13 @@ async def create_repo(
     configured — is enqueued immediately; the created job's id is returned
     as ``initial_job_id`` so clients can attach to its progress stream.
     """
-    if body.settings is not None:
-        # A style picked at registration lands in config.yaml like a PATCH.
-        body.settings = save_settings(body.local_path, body.settings, {})
+    if await _is_registered(request, session, body.local_path):
+        await enforce_every_repo_scope(request)
     if not body.index:
         # Metadata-only registration: per-repo storage is created on first index.
+        settings = await _settings_to_store(
+            body, lambda: _primary_settings_json(session, body.local_path)
+        )
         url, branch = _sent_metadata(body)
         repo = await crud.upsert_repository(
             session,
@@ -138,13 +184,20 @@ async def create_repo(
             local_path=body.local_path,
             url=url,
             default_branch=branch,
-            settings=body.settings,
+            settings=settings,
         )
         return repo_response(repo)
 
-    from repowise.server.repo_db import ensure_repo_registration, upsert_registry_row
+    from repowise.server.repo_db import (
+        canonical_settings_json,
+        ensure_repo_registration,
+        upsert_registry_row,
+    )
 
     app_state = request.app.state
+    settings = await _settings_to_store(
+        body, lambda: canonical_settings_json(app_state, body.local_path)
+    )
 
     sent_url, sent_branch = _sent_metadata(body)
     url, branch = await _new_row_metadata(session, body)
@@ -156,7 +209,7 @@ async def create_repo(
         name=body.name,
         url=url,
         default_branch=branch,
-        settings=body.settings,
+        settings=settings,
     )
 
     # Apply any metadata updates to the canonical row (registration itself
@@ -169,11 +222,11 @@ async def create_repo(
                 repo.url = sent_url
             if sent_branch is not None:
                 repo.default_branch = sent_branch
-            if body.settings is not None:
+            if settings is not None:
                 import json as _json
 
                 repo.settings_json = _json.dumps(
-                    crud.keep_analysis_ran(repo.settings_json, body.settings)
+                    crud.keep_analysis_ran(repo.settings_json, settings)
                 )
             await repo_session.flush()
             response = repo_response(repo)
@@ -190,7 +243,7 @@ async def create_repo(
             local_path=body.local_path,
             url=stored_url,
             default_branch=stored_branch,
-            settings=body.settings,
+            settings=settings,
         )
         await session.commit()
 
@@ -284,14 +337,15 @@ async def repos_summary(
     repos = await list_repos(request, session)
 
     # Workspace repos keep their own wiki.db, so fan out; an unreadable one reads as zeros.
-    stats = await _summary_rows_for(session)
+    cut_for = functools.partial(cross_repo_cut_inputs, request)
+    stats = await _summary_rows_for(session, cut_for)
     ws_sessions: dict = getattr(request.app.state, "workspace_sessions", {})
     for repo_id, ws_factory in ws_sessions.items():
         if repo_id in stats:
             continue
         try:
             async with ws_factory() as ws_session:
-                stats.update(await _summary_rows_for(ws_session))
+                stats.update(await _summary_rows_for(ws_session, cut_for))
         except Exception:  # one unreadable store must not fail the whole list
             logger.debug("repos_summary_workspace_db_unreadable", extra={"repo": repo_id})
 
@@ -342,7 +396,9 @@ async def update_repo(
     row_settings = None
     if body.settings is not None:
         row_settings = save_settings(
-            repo.local_path, body.settings, stored_settings(repo.settings_json)
+            repo.local_path,
+            body.settings.model_dump(exclude_unset=True),
+            stored_settings(repo.settings_json),
         )
     if body.name is not None:
         repo.name = body.name
@@ -397,14 +453,16 @@ async def _drop_repo_routing(app_state: Any, repo_id: str) -> None:
         logger.debug("registry_row_delete_failed", extra={"repo_id": repo_id})
 
 
-async def _clear_repo_vectors(app_state: Any, repo_id: str) -> None:
+async def _clear_repo_vectors(app_state: Any, repo_id: str, repo_path: str | Path) -> None:
     from repowise.server.search_helpers import resolve_repo_vector_store
 
     try:
         # create=True: a keyless server opens the store too. Its search
         # resolver skips keyless stores, and a later keyed open would serve
         # the deleted rows.
-        store = await resolve_repo_vector_store(app_state, repo_id, create=True)
+        store = await resolve_repo_vector_store(
+            app_state, repo_id, repo_path=repo_path, create=True
+        )
         if store is None:
             return
         stored = await store.list_page_ids()
@@ -426,25 +484,23 @@ async def delete_repo(
     if repo_id.startswith("ws:") and _forget_workspace_member(app_state, repo_id[3:]):
         return {"ok": True, "deleted_pages": 0}
 
-    await _get_repo_or_404(session, repo_id)
-
-    # Collect page IDs before CASCADE deletes the Page rows
+    repo = await _get_repo_or_404(session, repo_id)
+    repo_path = repo.local_path
     page_ids = await crud.list_page_ids(session, repo_id)
 
-    # Clean up FTS index (FTS5 virtual table has no FK cascade). Use the
-    # repo's own FTS instance when it lives in a per-repo database.
+    # Search stores have their own transactions. Commit first so a failed SQL
+    # delete can't leave a live repository without its search entries.
+    await crud.delete_repository(session, repo_id)
+    await session.commit()
+
     repo_fts = getattr(app_state, "workspace_fts", {}).get(repo_id) or fts
     if repo_fts is not None:
-        await repo_fts.delete_many(page_ids)
+        try:
+            await repo_fts.for_repository(repo_id).delete_many(page_ids)
+        except SQLAlchemyError:
+            logger.warning("repo_fts_delete_failed", extra={"repo_id": repo_id}, exc_info=True)
 
-    # Clear the repo's vector rows too (pages and decisions alike: the store
-    # belongs to this repository). Left in place, semantic search kept
-    # returning pages the database no longer has.
-    await _clear_repo_vectors(app_state, repo_id)
-
-    # Delete repository — CASCADE handles all child ORM tables
-    await crud.delete_repository(session, repo_id)
-
+    await _clear_repo_vectors(app_state, repo_id, repo_path)
     await _drop_repo_routing(app_state, repo_id)
     return {"ok": True, "deleted_pages": len(page_ids)}
 
@@ -457,6 +513,7 @@ async def _scalar_or(session: AsyncSession, stmt: Any, default: Any) -> Any:
 @router.get("/{repo_id}/stats", response_model=RepoStatsResponse)
 async def get_repo_stats(
     repo_id: str,
+    request: Request,
     session: AsyncSession = Depends(get_db_session),
 ) -> RepoStatsResponse:
     """Get aggregate stats for a repository."""
@@ -476,7 +533,7 @@ async def get_repo_stats(
     docs = await docs_split(session, repo_id)
     # The Dead code page's count: open findings in production code.
     unused_exports, _outside = await shown_production_findings(
-        session, repo_id, kinds=("unused_export",)
+        session, repo_id, kinds=("unused_export",), **cross_repo_cut_inputs(request, repo_id)
     )
     dead_export_count = len(unused_exports)
 
@@ -770,6 +827,9 @@ async def preflight_index(
 
     try:
         file_count = await asyncio.to_thread(count_files, repo_path, exclude_patterns)
+    except UnlistableDirectoryError as exc:
+        # The index job would stop on the same folder.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception:
         logger.exception("preflight_file_count_failed", extra={"repo_id": repo_id})
         file_count = 0
@@ -780,7 +840,11 @@ async def preflight_index(
 
         plans = approximate_generation_plan(file_count, coverage_pct=coverage_pct)
         est = estimate_cost(plans, provider["name"], provider["model"], repo_path=repo_path)
-        estimate = {"total_pages": est.total_pages, **cost_fields(est), "coverage_pct": coverage_pct}
+        estimate = {
+            "total_pages": est.total_pages,
+            **cost_fields(est),
+            "coverage_pct": coverage_pct,
+        }
 
     return {"provider": provider, "file_count": file_count, "estimate": estimate}
 
@@ -816,15 +880,11 @@ def _launch_job_task(request: Request, job_id: str, repo_id: str) -> None:
     session_factory = _resolve_repo_session_factory(app_state, repo_id)
 
     async def _mark_terminal(status: str, reason: str) -> None:
+        expected = ("pending",) if status == "cancelled" else ("pending", "running")
         try:
-            from repowise.core.persistence.crud import update_job_status
-
             async with get_session(session_factory) as session:
-                await update_job_status(
-                    session,
-                    job_id,
-                    status,
-                    error_message=reason[:500],
+                await crud.finish_job_if_status(
+                    session, job_id, expected_statuses=expected, status=status, reason=reason[:500]
                 )
         except Exception:
             logger.exception("fallback_job_failure_record_failed", extra={"job_id": job_id})
@@ -840,7 +900,9 @@ def _launch_job_task(request: Request, job_id: str, repo_id: str) -> None:
         # an async request handler so a fresh task is fine. Hold a strong ref
         # so garbage collection doesn't drop the task mid-flight.
         _t = asyncio.create_task(
-            _mark_terminal("failed", f"Failed to launch background task: {exc}")
+            _mark_terminal(
+                "failed", f"Failed to launch background task: {redact_secrets(str(exc))}"
+            )
         )
         app_state.background_tasks.add(_t)
         _t.add_done_callback(app_state.background_tasks.discard)
@@ -866,9 +928,9 @@ def _launch_job_task(request: Request, job_id: str, repo_id: str) -> None:
         bg_tasks.discard(t)
         job_tasks.pop(job_id, None)
         if t.cancelled():
-            # execute_job normally records "cancelled" itself; this covers a
-            # cancel that landed before its try block was entered.
-            _fire_and_track(_mark_terminal("cancelled", "Cancelled by user"))
+            # A worker that reached the claim handles its own row. The
+            # fallback only covers a task cancelled before it could start.
+            _fire_and_track(_mark_terminal("cancelled", "Worker cancelled"))
             return
         exc = t.exception()
         if exc is not None:
@@ -929,32 +991,6 @@ async def _is_indexed_file(session: AsyncSession, repo_id: str, file_path: str) 
     return bool(await crud.get_health_metrics(session, repo_id, file_paths=[file_path]))
 
 
-# Credential-bearing file names refused wherever they appear in the path
-# (not just the first segment): indexed or not, the file-content endpoint must
-# never hand these out. Ordinary source and config files stay readable.
-_CREDENTIAL_FILE_NAMES = frozenset(
-    {
-        ".env",
-        "id_rsa",
-        "id_dsa",
-        "id_ecdsa",
-        "id_ed25519",
-        "secrets.yml",
-        "secrets.yaml",
-        "secrets.json",
-    }
-)
-
-
-def _is_credential_file_name(name: str) -> bool:
-    """True for ``.env``, any ``.env.*`` variant, or a known secrets file, in any case.
-
-    Case-insensitive file systems (Windows, macOS) open ``.ENV`` as ``.env``.
-    """
-    folded = name.casefold()
-    return folded in _CREDENTIAL_FILE_NAMES or folded.startswith(".env.")
-
-
 @router.get("/{repo_id}/file-content")
 async def get_file_content(
     repo_id: str,
@@ -963,28 +999,15 @@ async def get_file_content(
 ) -> PlainTextResponse:
     """Return raw file content from the repository's local checkout.
 
-    Only files the indexer actually recorded are servable. Containment in the
-    repo root is not a sufficient guard on its own: ``.repowise/.env`` (the
-    user's provider API keys) and ``.git/config`` live inside the root too, so
-    the endpoint was an exfiltration path for anything under the checkout.
+    Only files the indexer recorded are servable, and never a private one
+    (:mod:`repowise.core.private_paths`).
     """
     repo = await _get_repo_or_404(session, repo_id)
 
-    # Backs up the index membership test below. Only credential directories are
-    # named; other dot-paths (e.g. `.github/`) are indexed and readable.
-    segments = file_path.replace("\\", "/").split("/")
-    if segments and segments[0].casefold() in (".git", ".repowise"):
-        raise HTTPException(status_code=400, detail="Invalid file path")
-
-    # Credential-bearing names are refused in any directory, not only at the
-    # root: ``config/.env`` or ``deploy/id_rsa`` is as sensitive as ``.env``.
-    if any(_is_credential_file_name(segment) for segment in segments if segment):
-        raise HTTPException(status_code=400, detail="Invalid file path")
-
-    # Cheap containment first: an out-of-tree probe shouldn't cost three queries.
-    base = Path(repo.local_path).resolve()
-    target = (base / file_path).resolve()
-    if not target.is_relative_to(base):
+    # Private files (`.env`, `.git/`, `.repowise/`) are refused even when
+    # indexed; other dot-paths (`.github/`) are readable.
+    target = servable_path(repo.local_path, file_path)
+    if target is None:
         raise HTTPException(status_code=400, detail="Invalid file path")
 
     if not await _is_indexed_file(session, repo_id, file_path):

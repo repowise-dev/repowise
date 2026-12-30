@@ -11,14 +11,17 @@ import random
 import re
 from pathlib import Path
 
-from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
+import pytest
+
+from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind, mentions
 from repowise.core.analysis.dead_code.file_reachability import is_file_reachable
-from repowise.core.analysis.dead_code.name_occurrences import (
+from repowise.core.analysis.dead_code.mentions import (
     _PATH_TOKEN_RE,
     IDENTIFIER_RE,
-    _targets_in,
+    JS_IDENTIFIER_RE,
+    Mentions,
     _targets_named_by,
-    occurrence_files,
+    split_words,
 )
 from repowise.core.analysis.dead_code.passes.unreachable_files import UnreachableFilePass
 from repowise.core.analysis.dead_code.passes.unused_exports import UnusedExportPass
@@ -41,7 +44,7 @@ _SAMPLES = [
 
 def _fuzz_blobs(count: int = 300) -> list[bytes]:
     rng = random.Random(1234)
-    alphabet = b"ab_Z09-+@~./ \n\"'(){}:\x00\xc3\xa9"
+    alphabet = b"ab_Z09$-+@~./ \n\"'(){}:\x00\xc3\xa9"
     return [bytes(rng.choice(alphabet) for _ in range(rng.randint(0, 200))) for _ in range(count)]
 
 
@@ -50,7 +53,18 @@ def test_path_token_regex_matches_the_reference_regex():
         assert _PATH_TOKEN_RE.findall(blob) == _REFERENCE_PATH_TOKEN_RE.findall(blob)
 
 
-def test_targets_in_matches_a_per_match_scan():
+@pytest.mark.parametrize("piece", [1, 7, 1 << 18])
+def test_one_split_holds_every_kind_of_token(monkeypatch, piece):
+    monkeypatch.setattr(mentions, "_PIECE_BYTES", piece)
+    for blob in _SAMPLES + _fuzz_blobs():
+        plain, js = split_words(blob, is_js=False), split_words(blob, is_js=True)
+        assert plain.names == set(IDENTIFIER_RE.findall(blob))
+        assert plain.paths == js.paths == set(_PATH_TOKEN_RE.findall(blob))
+        assert js.names == set(JS_IDENTIFIER_RE.findall(blob))
+        assert js.parts == plain.names - js.names
+
+
+def test_namers_match_a_per_match_scan():
     wanted = {"src/a.py": {"src/a.py"}, "src/a": {"src/a.py"}, "b.json": {"b.json"}}
     tails = {"a.py", "a", "b.json"}
     blob = b"run src/a.py then ./b.json and src/a.py again; src/a b.json"
@@ -59,10 +73,11 @@ def test_targets_in_matches_a_per_match_scan():
         for m in _REFERENCE_PATH_TOKEN_RE.finditer(blob)
         for t in _targets_named_by(m.group().decode("ascii"), wanted, tails, "")
     }
-    assert _targets_in(blob, wanted, tails, "") == reference == {"src/a.py", "b.json"}
+    named = Mentions({"run.sh": blob}).namers(reference)
+    assert named == {"src/a.py": ["run.sh"], "b.json": ["run.sh"]}
 
 
-def test_occurrence_files_matches_a_per_match_scan():
+def test_writers_match_a_per_match_scan():
     blobs = _SAMPLES + _fuzz_blobs()
     source = {f"f{i}.py": blob for i, blob in enumerate(blobs)}
     names = {b"words", b"pkg", b"abZ", b"leading", b"missing"}
@@ -71,9 +86,7 @@ def test_occurrence_files_matches_a_per_match_scan():
         for m in IDENTIFIER_RE.finditer(blob):
             if m.group() in names:
                 reference.setdefault(m.group(), set()).add(path)
-    found = occurrence_files(source, names)
-    assert found == reference
-    assert list(found) == list(reference)
+    assert Mentions(source).writers(names) == reference
 
 
 def test_unreachable_file_pass_judges_files_not_symbols():
@@ -83,7 +96,7 @@ def test_unreachable_file_pass_judges_files_not_symbols():
     g.remove_edge("lonely.py", "lonely.py::f")
     meta = {"lonely.py": {"commit_count_90d": 0, "last_commit_at": _old_date(400)}}
     analyzer = DeadCodeAnalyzer(g, git_meta_map=meta)
-    assert [f.file_path for f in UnreachableFilePass(analyzer).run(set())] == ["lonely.py"]
+    assert [path for path, _ in UnreachableFilePass(analyzer).candidates(set())] == ["lonely.py"]
     report = analyzer.analyze({"detect_unused_exports": False, "detect_unused_internals": False})
     unreachable = [f.file_path for f in report.findings if f.kind is DeadCodeKind.UNREACHABLE_FILE]
     assert unreachable == ["lonely.py"]

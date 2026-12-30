@@ -112,6 +112,8 @@ class TestPythonOverloads:
             fi.path: parser.parse_file(fi, Path(fi.abs_path).read_bytes())
             for fi in FileTraverser(tmp_path).traverse()
         }
+        [imported] = parsed["c.py"].imports
+        imported.resolved_file = imported.bindings[0].source_file = "a.py"
         resolver = CallResolver(
             parsed, {"b.py": {"a.py"}, "c.py": {"a.py"}}, repo_path=str(tmp_path)
         )

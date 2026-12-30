@@ -2,10 +2,8 @@
 
 C++ spells a construction and a conversion like a call, so a bare call can
 land on a class, one of its constructors or a type alias. The constructions
-written without a call (``new T(..)``, ``new T{..}``, ``T{..}``, ``T v(..)``,
-``T v{..}``) are call sites too, with the type as target, and bind by the first
-rule; one that lands on anything but a class or its constructor (a function,
-an alias) draws no edge. Two rules settle a call:
+written without a call (``new T(..)``, ``T v(..)``) are call sites too, with the
+type as target, and bind by the first rule. Two rules settle a call:
 
 - ``T()``, ``T(x)`` and ``T(a, b)`` on a repository class that declares
   constructors call the one whose parameters admit that argument count, chosen
@@ -32,8 +30,8 @@ from itertools import accumulate
 from .call_receiver_typing._shared import _FUNCTION_KINDS
 from .models import CallSite, Symbol
 from .resolved_call import ResolvedCall
-from .return_types import signature_parameter_range, signature_parameters
-from .symbol_identity import erased_type, id_segment_name, outer_scope
+from .return_types import signature_parameter_range
+from .symbol_identity import id_segment_name, outer_scope
 from .type_names import bare_type_name, strip_type_arguments
 
 # The C++ kinds a function-style cast can construct; an enum cast calls nothing.
@@ -92,10 +90,6 @@ class CppConstructionMixin:
         callee = self._symbols_by_id.get(resolved.callee_id)
         if callee is None or call.receiver_name or call.receiver_call:
             return resolved
-        if call.is_construction and self._cpp_builds_no_class(callee):
-            # ``new T(..)``, ``T v(..)`` or ``T{..}`` builds a class: a same-named
-            # function, variable or alias is not what ran.
-            return None
         if callee.language != "cpp":
             return resolved
         if callee.kind == "type_alias":
@@ -106,58 +100,12 @@ class CppConstructionMixin:
         if not members and callee.kind in _CONSTRUCTIBLE_KINDS:
             # No user constructor: the construction is named by its class.
             return resolved
-        copied = self._cpp_implicitly_copied(resolved, callee, members, call)
-        if copied is not None:
-            return replace(resolved, callee_id=copied)
         found = self._deciding_members(
             self._cpp_runnable_constructors(members, resolved.caller_id),
             call.argument_count,
             call.argument_types,
         )
         return replace(resolved, callee_id=found[0]) if len(found) == 1 else None
-
-    def _cpp_implicitly_copied(
-        self, resolved: ResolvedCall, callee: Symbol, members: _Members, call: CallSite
-    ) -> str | None:
-        """The class *call* builds from a value of itself with no user constructor, if any.
-
-        One argument read as the class itself takes the copy or move
-        constructor over any conversion. A class that declares neither has
-        them implicitly, and the class names that construction; a temporary
-        of the class initializes the object directly (C++17), whatever it
-        declares. A constructor template could take the argument as closely,
-        and a name two classes share may mean the other one: neither is read.
-        """
-        if call.argument_count != 1 or not call.argument_types:
-            return None
-        class_id = (
-            (self._redirect_to_definition(resolved) or resolved).callee_id
-            if callee.kind in _CONSTRUCTIBLE_KINDS
-            else self._cpp_constructed_class(callee)
-        )
-        if class_id is None:
-            return None
-        name = self._symbols_by_id[class_id].name
-        argument = call.argument_types[0] or ""
-        if argument.removeprefix("const ").rstrip("&") != name:
-            return None
-        declared = {
-            i for _, i, _ in self._declared_types_named(name) if not self._cpp_function_local(i[0])
-        }
-        if len(declared) != 1:
-            return None
-        temporary = not argument.endswith("&")
-        copies = any(self._cpp_may_copy(m, name, temporary) for m, _ in members)
-        return None if copies else class_id
-
-    def _cpp_may_copy(self, constructor: str, name: str, temporary: bool) -> bool:
-        """Can user *constructor* of class *name* take its value: a template, or a copy or move
-        of a named value?"""
-        symbol = self._symbols_by_id[constructor]
-        if symbol.template_parameters:
-            return True
-        first = (signature_parameters(symbol.signature or "") or [""])[0]
-        return not temporary and erased_type(self._cpp_unaliased(first)).rstrip("&") == name
 
     def _cpp_runnable_constructors(self, members: _Members, caller_id: str) -> _Members:
         """*members* less those a construction in *caller_id* can never run.
@@ -181,14 +129,6 @@ class CppConstructionMixin:
                 )
                 not in scopes
             )
-        )
-
-    def _cpp_builds_no_class(self, callee: Symbol) -> bool:
-        """Is C or C++ *callee* neither a class nor a constructor, so no construction reaches it?"""
-        return (
-            callee.language in ("c", "cpp")
-            and callee.kind not in _CONSTRUCTIBLE_KINDS
-            and not self._is_cpp_constructor(callee)
         )
 
     def _cpp_mark_unrunnable(self, path: str, constructors: list[Symbol]) -> None:
@@ -277,7 +217,7 @@ class CppConstructionMixin:
             members = self._cpp_constructors[key] = tuple(ranges.items())
         return members
 
-    def _cpp_one_constructed_type(self, candidates: set[str], call: CallSite) -> str | None:
+    def _cpp_one_constructed_type(self, candidates: set[str]) -> str | None:
         """The one class *candidates* construct, when they are a class and its own constructors.
 
         The class stands for the set; ``_cpp_type_name_callee`` then picks the

@@ -16,6 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from repowise.core.workspace.contract_places import rows_by_function
 from repowise.core.workspace.package_reach import package_link_reaches
 
 _log = logging.getLogger("repowise.mcp.enrichment")
@@ -81,6 +82,12 @@ def _strongest_first(partner: dict) -> Any:
     return -partner["strength"]
 
 
+def _provider_end(row: dict, prefix: str = "") -> tuple[str, str, str]:
+    """``(repo, file, contract id)`` of a provider contract, or of a link's provider end."""
+    file = row.get("provider_file") if prefix else row.get("file_path")
+    return str(row.get(f"{prefix}repo")), str(file), str(row.get("contract_id"))
+
+
 class CrossRepoEnricher:
     """In-memory lookup for cross-repo signals."""
 
@@ -103,6 +110,8 @@ class CrossRepoEnricher:
 
     def _reset(self) -> None:
         """Empty every signal and index, as if no artifact had been read."""
+        # A new one per load, and `adopt` takes it over: what a cache compares.
+        self.revision = object()
         self._co_changes: list[dict] = []
         self._total_co_changes: int = 0
         self._package_deps: list[dict] = []
@@ -157,11 +166,13 @@ class CrossRepoEnricher:
     @classmethod
     def for_workspace(cls, ws_root: Path) -> CrossRepoEnricher:
         """The enricher over every artifact a workspace update wrote under *ws_root*."""
-        from repowise.core.workspace.breaking_change import BREAKING_CHANGES_FILENAME
-        from repowise.core.workspace.config import WORKSPACE_DATA_DIR
-        from repowise.core.workspace.conformance import CONFORMANCE_FILENAME
-        from repowise.core.workspace.contracts import CONTRACTS_FILENAME
-        from repowise.core.workspace.system_graph import SYSTEM_GRAPH_FILENAME
+        from repowise.core.workspace.config import (
+            BREAKING_CHANGES_FILENAME,
+            CONFORMANCE_FILENAME,
+            CONTRACTS_FILENAME,
+            SYSTEM_GRAPH_FILENAME,
+            WORKSPACE_DATA_DIR,
+        )
 
         data_dir = Path(ws_root) / WORKSPACE_DATA_DIR
         return cls(
@@ -419,9 +430,9 @@ class CrossRepoEnricher:
             )
 
         for contract in self._contracts:
-            symbol_id = contract.get("symbol_id")
-            if symbol_id:
-                self._contract_symbol_index[symbol_id].append(contract)
+            for row in rows_by_function(contract):
+                if row.get("symbol_id"):
+                    self._contract_symbol_index[row["symbol_id"]].append(row)
             key = (
                 contract.get("repo"),
                 contract.get("file_path"),
@@ -435,11 +446,28 @@ class CrossRepoEnricher:
             if isinstance(line, int) and line > 0:
                 self._contract_lines_index[key].append(line)
 
+        self._index_registrars()
+
         _log.debug(
             "Contract enricher loaded: %d contracts, %d links",
             len(self._contracts),
             len(self._contract_links),
         )
+
+    def _index_registrars(self) -> None:
+        """Index each route with no handler symbol, and its links, under the function that
+        registers it."""
+        registrars: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+        for contract in self._contracts:
+            meta = contract.get("meta")
+            symbol_id = meta.get("registered_in") if isinstance(meta, dict) else None
+            if isinstance(symbol_id, str) and not contract.get("symbol_id"):
+                self._contract_symbol_index[symbol_id].append(contract)
+                registrars[_provider_end(contract)].add(symbol_id)
+        for link in self._contract_links if registrars else ():
+            if not link.get("provider_symbol_id"):
+                for symbol_id in registrars.get(_provider_end(link, "provider_"), ()):
+                    self._link_provider_symbol_index[symbol_id].append(link)
 
     def _load_system_graph(self, system_graph_path: Path) -> None:
         """Parse ``system_graph.json`` (read-only pass-through to views)."""
@@ -879,7 +907,7 @@ class CrossRepoEnricher:
         return self._contract_consumer_index.get((repo_alias, file_path), [])
 
     def get_contracts_for_symbol(self, symbol_id: str) -> list[dict]:
-        """Contracts bound to this ingestion symbol id, across every repo.
+        """Contracts bound to this ingestion symbol id, or registered by it, across every repo.
 
         A symbol id is repo-relative, so the same string can name a symbol in
         more than one repo; the caller decides what to do with several hits.
@@ -887,7 +915,7 @@ class CrossRepoEnricher:
         return self._contract_symbol_index.get(symbol_id, [])
 
     def get_contract_links_by_provider_symbol(self, symbol_id: str) -> list[dict]:
-        """Contract links whose provider is this symbol, i.e. its consumers."""
+        """Contract links whose provider this symbol is or registers, i.e. its consumers."""
         return self._link_provider_symbol_index.get(symbol_id, [])
 
     def get_contract_summary(self) -> dict:
@@ -901,6 +929,16 @@ class CrossRepoEnricher:
             "total_links": len(self._contract_links),
             "by_type": dict(by_type),
         }
+
+    def count_links_between_repos(self) -> int:
+        """Contract links whose two ends are in different repositories.
+
+        A link that does not name both of them is malformed and is not counted.
+        """
+        ends = (
+            (link.get("provider_repo"), link.get("consumer_repo")) for link in self._contract_links
+        )
+        return sum(bool(a and b and a != b) for a, b in ends)
 
 
 async def reload_enricher(enricher: CrossRepoEnricher, registry: Any) -> None:

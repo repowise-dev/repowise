@@ -24,7 +24,10 @@ Pure string work over the indexed signatures. No source, no graph.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
+
+from ..ingestion.return_types import parameter_list_start
 
 #: Values for :attr:`SignatureEffect.effect`, loosest to strictest.
 EFFECT_NONE = "none"  # same contract, different text
@@ -136,7 +139,7 @@ class _Notes:
 def _quotes(lang: str | None) -> str:
     # Rust's ``'a`` is a lifetime, never a string.
     quotes = '"' if lang == "rust" else "\"'"
-    return quotes + "`" if lang in ("javascript", "typescript") else quotes
+    return quotes + "`" if lang in ("javascript", "typescript", "go") else quotes
 
 
 def _strip_comments(text: str, lang: str | None) -> str:
@@ -173,26 +176,176 @@ def _strip_comments(text: str, lang: str | None) -> str:
     return "".join(out)
 
 
+#: A Java or Kotlin annotation (``@Nonnull``, ``@Size(max = 2)``): no call site sees it.
+_JVM_ANNOTATION = re.compile(r"@(?!interface\b)[\w.:]+(?:\((?:[^()]|\([^()]*\))*\))?\s*")
+#: A C# attribute (``[NotNull]``, ``[Range(0, 1)]``), which opens a signature or a parameter.
+_CS_ATTRIBUTE = re.compile(r"(?:(?<=[(,])\s*|^\s*)(?:\[[A-Za-z][\w.]*(?:\([^\]]*\))?\]\s*)+")
+#: ``string?``: on a reference type the mark is a compiler hint, on a value type another type.
+_CS_NULLABLE = re.compile(r"(?P<type>\b\w+|[>\]]) ?\?(?=[\s,>)\[\]]|$)")
+_CS_VALUE_TYPES = frozenset(
+    [
+        "bool",
+        "byte",
+        "sbyte",
+        "short",
+        "ushort",
+        "int",
+        "uint",
+        "long",
+        "ulong",
+        "nint",
+        "nuint",
+        "char",
+        "float",
+        "double",
+        "decimal",
+        "DateTime",
+        "DateTimeOffset",
+        "DateOnly",
+        "TimeOnly",
+        "TimeSpan",
+        "Guid",
+        "Half",
+        "Int128",
+        "UInt128",
+        "BigInteger",
+        "CancellationToken",
+        "KeyValuePair",
+    ]
+)
+
+#: The framework's names for the C# keywords: ``Write(Int32 n)`` is ``Write(int n)``.
+_CS_ALIASES = {
+    "Boolean": "bool", "Byte": "byte", "SByte": "sbyte", "Int16": "short", "UInt16": "ushort",
+    "Int32": "int", "UInt32": "uint", "Int64": "long", "UInt64": "ulong", "Char": "char",
+    "Single": "float", "Double": "double", "Decimal": "decimal", "String": "string",
+    "Object": "object",
+}  # fmt: skip
+_CS_ALIAS = re.compile(rf"(?<![\w.])(?:System\.)?(?P<alias>{'|'.join(_CS_ALIASES)})(?=[\[\]?,>)\s]|$)")
+
 #: Go's ``any`` is an alias of ``interface{}`` (Go 1.18), so a rewrite between them is no change.
 _GO_EMPTY_INTERFACE = re.compile(r"\binterface\s*\{\s*\}")
 
 
+#: A space no token needs: one beside punctuation. Two words keep theirs
+#: (``unsigned int``), and so do two signs that would join into another
+#: operator (``a + ++b`` is not ``a++ + b``, ``a & &b`` is not ``a && b``).
+_LOOSE_SPACE = re.compile(r"(?!(?<=(?P<sign>[+&-])) (?P=sign))(?:(?<![\w$]) | (?![\w$]))")
+#: Rust's ``& &T`` is ``&&T``, and its parameters have no default to hold an operator.
+_RUST_LOOSE_SPACE = re.compile(r"(?<![\w$]) | (?![\w$])")
+_SPACES = re.compile(r"\s+")
+
+
+def _sub_outside_strings(
+    pattern: re.Pattern[str],
+    repl: str | Callable[[re.Match[str]], str],
+    text: str,
+    lang: str | None,
+) -> str:
+    string = rf"(?P<quote>[{_quotes(lang)}])(?:\\.|(?!(?P=quote))[^\\])*(?P=quote)"
+
+    def replaced(m: re.Match[str]) -> str:
+        if m["quote"]:
+            return m[0]
+        return repl if isinstance(repl, str) else repl(m)
+
+    return re.sub(f"{string}|{pattern.pattern}", replaced, text, flags=re.DOTALL)
+
+
+def _tight(text: str, lang: str | None) -> str:
+    """Normalized *text* without the spacing a formatter decides, to compare by:
+    ``(c:Pen)=>void`` and ``(c: Pen) => void`` read the same. Strings stay exact."""
+    return _sub_outside_strings(
+        _RUST_LOOSE_SPACE if lang == "rust" else _LOOSE_SPACE, "", text, lang
+    )
+
+
 def _normalize(signature: str, lang: str | None) -> str:
-    text = re.sub(r"\s+", " ", _strip_comments(signature or "", lang)).strip()
-    return _GO_EMPTY_INTERFACE.sub("any", text) if lang == "go" else text
+    text = _sub_outside_strings(_SPACES, " ", _strip_comments(signature or "", lang), lang).strip()
+    if lang == "go":
+        return _sub_outside_strings(_GO_EMPTY_INTERFACE, "any", text, lang)
+    if lang in ("java", "kotlin"):
+        return _sub_outside_strings(_JVM_ANNOTATION, "", text, lang)
+    if lang == "csharp":
+        text = _sub_outside_strings(_CS_ATTRIBUTE, "", text, lang)
+        text = _sub_outside_strings(_CS_ALIAS, lambda m: _CS_ALIASES[m["alias"]], text, lang)
+        return _sub_outside_strings(_CS_NULLABLE, _without_hint, text, lang)
+    return text
 
 
-def _top_level(text: str, lang: str | None) -> list[bool] | None:
+def _without_hint(m: re.Match[str]) -> str:
+    """A C# nullable mark kept only where it names another type: ``int?``, or
+    ``KeyValuePair<K, V>?`` by the name its type arguments follow.
+
+    CEILING: a struct or enum outside :data:`_CS_VALUE_TYPES` reads as a
+    reference type, so ``Color`` becoming ``Color?`` is missed; the text does
+    not say which it is, and most such marks are nullable hints being added.
+    """
+    name = m["type"]
+    if name.endswith(">"):
+        depth, at = 0, m.end("type")
+        while at and (depth or at == m.end("type")):
+            at -= 1
+            depth += {">": 1, "<": -1}.get(m.string[at], 0)
+        if depth:  # the split of ``KeyValuePair <K, V>? p`` left its name behind
+            return m.group()
+        name = re.split(r"[^\w]", m.string[:at].rstrip())[-1]
+    return m.group() if name in _CS_VALUE_TYPES else m["type"]
+
+
+def _top_level_mask(text: str, lang: str | None) -> list[bool] | None:
     """Per character, whether it sits outside every bracket and string.
 
-    ``None`` when brackets or quotes do not balance. ``<`` opens a generic only
-    right after a name (``Map<``), never in Python, and never as ``<<``/``<=``/``<-``,
-    so shifts and comparisons in a default value stay operators.
+    ``None`` when brackets or quotes do not balance. ``<-`` is Go's channel
+    arrow. Elsewhere it is first read as a generic with a negative argument
+    (``Ranged<-10, 10>``). A ``<-`` generic that does not close (``a<-1`` in a
+    default) is read again as a comparison, one at a time, so the generics
+    around it keep their reading. CEILING: a ``a<-1`` default followed later
+    by a ``>`` (``x = a<-1, y = b > 0``) balances as a generic and hides the
+    comma, the same way ``x = a<b, y = c>d`` always has. Telling them apart
+    needs types.
+    """
+    operators: set[int] = set()
+    while True:
+        top, unclosed = _top_level(text, lang, operators)
+        if top is not None or unclosed is None:
+            return top
+        operators.add(unclosed)
+
+
+def _opens_generic(text: str, i: int, lang: str | None, operators: set[int]) -> bool:
+    """Whether the ``<`` at ``i`` opens a generic, not a shift or comparison."""
+    prev = text[i - 1] if i else ""
+    after = text[i + 1 : i + 2]
+    return (
+        lang != "python"
+        and (prev.isalnum() or prev in "_.$")
+        and after not in ("<", "=")
+        and not (after == "-" and (lang == "go" or i in operators))
+    )
+
+
+def _top_level(
+    text: str, lang: str | None, operators: set[int]
+) -> tuple[list[bool] | None, int | None]:
+    """One reading of ``_top_level_mask``. ``<`` opens a generic only right after a
+    name (``Map<``), never in Python, and never as ``<<``/``<=``, so shifts and
+    comparisons in a default value stay operators. ``operators`` holds the ``<-``
+    positions already read as comparisons.
+
+    On a failed reading, also returns the position of the ``<-`` generic that
+    did not close, when that is what failed, so the caller can retry it alone.
     """
     top = [False] * len(text)
-    stack: list[str] = []
+    stack: list[tuple[str, int]] = []
     quotes = _quotes(lang)
     quote: str | None = None
+
+    def unclosed_arrow() -> int | None:
+        if stack and stack[-1][0] == "<" and text[stack[-1][1] + 1 : stack[-1][1] + 2] == "-":
+            return stack[-1][1]
+        return None
+
     i = 0
     while i < len(text):
         ch = text[i]
@@ -206,29 +359,27 @@ def _top_level(text: str, lang: str | None) -> list[bool] | None:
         elif ch in quotes:
             quote = ch
         elif ch in "([{":
-            stack.append(ch)
-        elif (
-            ch == "<"
-            and lang != "python"
-            and (prev.isalnum() or prev in "_.$")
-            # ``<-`` is Go's channel arrow (``chan<- int``), never a generic.
-            and text[i + 1 : i + 2] not in ("<", "=", "-")
-        ):
-            stack.append("<")
-        elif ch == ">" and stack and stack[-1] == "<" and prev not in ("=", "-"):
+            stack.append((ch, i))
+        elif ch == "<" and _opens_generic(text, i, lang, operators):
+            stack.append(("<", i))
+        elif ch == ">" and stack and stack[-1][0] == "<" and prev not in ("=", "-"):
             stack.pop()
         elif ch in _PAIRS:
-            if not stack or stack[-1] != _PAIRS[ch]:
-                return None
+            if not stack or stack[-1][0] != _PAIRS[ch]:
+                return None, unclosed_arrow()
             stack.pop()
         else:
             top[i] = not stack
         i += 1
-    return None if stack or quote is not None else top
+    if quote is not None:
+        return None, None
+    if stack:
+        return None, unclosed_arrow()
+    return top, None
 
 
 def _split(text: str, lang: str | None, seps: str = ",") -> list[str] | None:
-    top = _top_level(text, lang)
+    top = _top_level_mask(text, lang)
     if top is None:
         return None
     parts: list[str] = []
@@ -251,15 +402,17 @@ def _split(text: str, lang: str | None, seps: str = ",") -> list[str] | None:
 
 
 def _find_top(text: str, lang: str | None, needle: str) -> int | None:
-    top = _top_level(text, lang)
+    top = _top_level_mask(text, lang)
     if top is None:
         return None
     for i, ch in enumerate(text):
         if ch != needle or not top[i]:
             continue
-        # ``==``, ``!=``, ``<=``, ``>=``, ``=>`` and ``:=`` are not defaults.
+        # ``==``, ``!=``, ``<=``, ``>=``, ``=>`` and ``:=`` are not defaults; the
+        # ``>`` of ``Array<T>=[]`` closes a generic, so it is not top level.
         if needle == "=" and (
-            text[i - 1 : i] in ("=", "!", "<", ">", ":") or text[i + 1 : i + 2] in ("=", ">")
+            (text[i - 1 : i] in ("=", "!", "<", ">", ":") and top[i - 1])
+            or text[i + 1 : i + 2] in ("=", ">")
         ):
             continue
         return i
@@ -309,7 +462,7 @@ def _parse_signature(sig: str, lang: str | None, kind: str | None) -> _Signature
         start = close + 1
     elif (m := _CALL_OPERATOR.search(sig)) is not None:
         start = m.end()
-    open_at = sig.find("(", start)
+    open_at = parameter_list_start(sig, start)
     if open_at < 0:
         return None
     close = _close_paren(sig, open_at, lang)
@@ -473,7 +626,7 @@ def _parse_colon(text: str, position: int, lang: str | None) -> _Param:
         param.name = f"<destructured:{position}>"
     else:
         param.optional = text.endswith("?")
-        param.name = text.rstrip("?").strip() or f"<anonymous:{position}>"
+        param.name = _tight(text.rstrip("?").strip(), lang) or f"<anonymous:{position}>"
     return param
 
 
@@ -557,6 +710,14 @@ def _passability(params: list[_Param], lang: str | None) -> list[_Param]:
 # ---------------------------------------------------------------------------
 
 
+#: ``Card = memo(Inner)``: what the call returns takes the parameters, not the call's
+#: arguments, so no claim is made, not even on a function written inside the call
+#: (``forwardRef`` adds a parameter of its own). ``f = (a) => ..`` and ``f = function (a) ..`` do state theirs.
+_WRAPPED = re.compile(
+    r"[\w$]+\s*(?::[^=(]*)?=[\s(]*(?!(?:async|function)\b)[A-Za-z_$][\w$.]*\s*[(<]"
+)
+
+
 def classify_signature_change(
     before: str, after: str, language: str | None = None, kind: str | None = None
 ) -> SignatureEffect:
@@ -568,8 +729,11 @@ def classify_signature_change(
     """
     lang = (language or "").lower() or None
     lhs, rhs = _normalize(before, lang), _normalize(after, lang)
-    if lhs == rhs:
+    if _tight(lhs, lang) == _tight(rhs, lang):
         return SignatureEffect(EFFECT_NONE, "only whitespace or comments changed")
+
+    if lang in ("javascript", "typescript") and (_WRAPPED.match(lhs) or _WRAPPED.match(rhs)):
+        return SignatureEffect(EFFECT_NONE, "a wrapped function does not state its parameters")
 
     # ``async`` is a real contract: a caller that did not await now gets a
     # coroutine, and one that did now awaits a plain value.
@@ -590,7 +754,7 @@ def classify_signature_change(
 
 
 def _compare_receivers(old: str | None, new: str | None, lang: str | None, notes: _Notes) -> None:
-    if old == new:
+    if _tight(old or "", lang) == _tight(new or "", lang):
         return
     if lang == "python":
         # ``K.f(a)`` stops working once ``f`` needs an instance.
@@ -648,7 +812,7 @@ def _compare_params(
     arrived_args = new_var.get("args")
     if arrived_args is not None and "args" not in old_var:
         for gone in removed:
-            if gone.type.replace(" ", "") == arrived_args.type.replace(" ", "") + "[]":
+            if _tight(gone.type, lang) == _tight(arrived_args.type, lang) + "[]":
                 removed.remove(gone)
                 old_var["args"] = arrived_args
                 notes.add(EFFECT_COMPATIBLE, f"now takes `{gone.name}` as varargs")
@@ -708,14 +872,17 @@ def _compare_pair(
         notes.add(EFFECT_COMPATIBLE, f"`{name}` is now optional")
     elif q.required and not p.required:
         notes.add(EFFECT_BREAKING, f"`{name}` is now required")
-    elif p.has_default and q.has_default and p.default != q.default:
+    elif (
+        p.has_default and q.has_default and _tight(p.default, lang) != _tight(q.default, lang)
+    ):
         notes.add(EFFECT_COMPATIBLE, f"changed the default of `{name}`")
     _compare_type(p.type, q.type, lang, _label(name), notes)
 
 
 def _compare_type(old: str, new: str, lang: str | None, subject: str | None, notes: _Notes) -> None:
     """A parameter's type (``subject`` names it) or, with ``subject=None``, the return."""
-    if old == new:
+    tight_old, tight_new = _tight(old, lang), _tight(new, lang)
+    if tight_old == tight_new:
         return
     if lang in _LENIENT_TYPE_LANGUAGES:
         if subject is None:
@@ -729,7 +896,9 @@ def _compare_type(old: str, new: str, lang: str | None, subject: str | None, not
         notes.add(EFFECT_UNKNOWN, f"{'declared' if new else 'dropped'} {what}")
     elif old.startswith("{") and old.endswith("}") and new.startswith("{") and new.endswith("}"):
         _compare_members(old, new, lang, notes)
-    elif _widens(old, new, lang) if subject else _widens(new, old, lang):
+    elif (
+        _widens(tight_old, tight_new, lang) if subject else _widens(tight_new, tight_old, lang)
+    ):
         # A parameter accepting more, or a return promising less, keeps every call.
         verb = "widened" if subject else "narrowed"
         notes.add(EFFECT_COMPATIBLE, f"{verb} {what} from `{old}` to `{new}`")
@@ -740,8 +909,31 @@ def _compare_type(old: str, new: str, lang: str | None, subject: str | None, not
         notes.add(EFFECT_BREAKING, f"changed {what} from `{old}` to `{new}`")
 
 
+#: A bounded Java wildcard, which accepts the bare type argument and more.
+_WILDCARD = re.compile(r"\?(?:extends|super) ")
+
+
+def _outer_wildcards(text: str) -> tuple[str, dict[int, str]]:
+    """A Java type without the wildcards of its own type arguments, and ``{where
+    one stood in it: the wildcard}``. One deeper down stays:
+    ``List<List<String>>`` is no ``List<List<? extends String>>``."""
+    out, last, found = "", 0, {}
+    for m in _WILDCARD.finditer(text):
+        before = text[: m.start()]
+        if before.count("<") - before.count(">") == 1:
+            out += text[last : m.start()]
+            found[len(out)], last = m.group(), m.end()
+    return out + text[last:], found
+
+
 def _widens(narrow: str, wide: str, lang: str | None) -> bool:
-    """Whether every member of the union *narrow* is a member of the union *wide*."""
+    """Whether every member of the union *narrow* is a member of the union
+    *wide*, or Java's *wide* is *narrow* with more wildcards for its type arguments.
+    Both are :func:`_tight`."""
+    if lang == "java":
+        (bare, had), (same, has) = _outer_wildcards(narrow), _outer_wildcards(wide)
+        if bare == same:
+            return len(has) > len(had) and had.items() <= has.items()
     lhs, rhs = _split(narrow, lang, seps="|"), _split(wide, lang, seps="|")
     return lhs is not None and rhs is not None and set(lhs) < set(rhs)
 
@@ -762,7 +954,7 @@ def _members(literal: str, lang: str | None) -> dict[str, tuple[bool, str]] | No
             name, mtype = part[:at].strip(), part[at + 1 :].strip()
         else:
             name, mtype = part.strip(), ""
-        out[name.rstrip("?").strip()] = (name.endswith("?"), mtype)
+        out[_tight(name.rstrip("?").strip(), lang)] = (name.endswith("?"), mtype)
     return out
 
 

@@ -6,7 +6,8 @@ baseline, by item id as :func:`.staleness.compare` does) and reads each item's
 status from the stores a mark writes to (:func:`.marks.item_statuses`). An
 item the index no longer lists stays in place while a person's answer holds it
 (done, acknowledged, a false positive, snoozed), and moves to the baseline's
-``resolved`` list once nothing does. An item the baseline never had is marked
+``resolved`` list once nothing does, unless its rule only lists the head of a
+ranking (``rank.RANKED_RULES``), which says nothing about a fix. An item the baseline never had is marked
 ``new``. Prose a model wrote for the baseline is kept for every item, section
 and summary whose facts have not changed since.
 """
@@ -19,10 +20,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .llm import describes_section
+from .llm import describes_section, text_facts
 from .marks import ItemStatus, item_statuses
-from .model import FirstLookReport, Item, SectionBlock
-from .rank import order_items, section_key, top_items
+from .model import FirstLookReport, Item, SectionBlock, section_cap
+from .rank import RANKED_RULES, order_items, section_key, top_items
 from .staleness import compare
 from .text import WRITER, item_text, template_prose
 
@@ -132,31 +133,40 @@ def _model_written(baseline: FirstLookReport | None) -> bool:
 def _kept_sections(
     report: FirstLookReport, baseline: FirstLookReport, same: set[str]
 ) -> dict[str, str]:
-    """The baseline's section intros whose sections hold the same unchanged items."""
+    """The baseline's section intros whose sections hold the same unchanged items
+    and counts."""
     was = (baseline.prose or {}).get("sections") or {}
-    old = {b.key: {i.id for i in b.items} for b in baseline.sections}
+    old = {b.key: ({i.id for i in b.items}, dict(b.facts)) for b in baseline.sections}
     out = {}
     for block in report.sections:
         ids = {i.id for i in block.items}
         # An intro that only describes its section is not kept, so the template's
         # conclusion replaces it.
         intro = was.get(block.key)
-        if intro and not describes_section(intro) and ids <= same and ids == old.get(block.key):
+        unmoved = ids <= same and (ids, dict(block.facts)) == old.get(block.key)
+        if intro and unmoved and not describes_section(intro):
             out[block.key] = intro
     return out
 
 
 def _repo_facts(report: FirstLookReport) -> tuple[Any, ...]:
-    """The repo-level facts a summary or headline may state.
+    """The repo-level and section facts a summary or headline may state.
 
-    Item fingerprints do not cover these, so a model's summary written at index
-    time is kept only while the health score, its band and the headline facts
-    are what it was written from; otherwise the template states the live ones.
+    The items do not cover these, so a model's summary written at index time is
+    kept only while the health score, its band, the file count, the headline
+    facts and every section's counts are what it was written from; otherwise the
+    template states the live ones.
     The raw score, not the printed one: a summary written before the model was
     kept off the score may have rounded it.
     """
     health = report.repo.get("health") or {}
-    return health.get("score"), health.get("band"), report.repo.get("headline_facts") or None
+    return (
+        health.get("score"),
+        health.get("band"),
+        report.repo.get("files"),
+        report.repo.get("headline_facts") or None,
+        {b.key: dict(b.facts) for b in report.sections},
+    )
 
 
 def _prose(report: FirstLookReport, baseline: FirstLookReport | None) -> dict[str, Any]:
@@ -165,11 +175,17 @@ def _prose(report: FirstLookReport, baseline: FirstLookReport | None) -> dict[st
     if not _model_written(baseline):
         return prose
     was = baseline.prose
-    before = {i.id: i.fingerprint for i in baseline.items()}
-    same = {i.id for i in report.items() if before.get(i.id) == i.fingerprint}
+    # Not the fingerprint: it keys a person's answer, and a rule may key it on
+    # less than its text states (a stale decision on its id alone).
+    before = {i.id: text_facts(i) for i in baseline.items()}
+    same = {i.id for i in report.items() if before.get(i.id) == text_facts(i)}
+    # The model wrote only the items a page shows; the rest hold the template's
+    # text of that release, so today's replaces it.
+    written = {i.id for b in baseline.sections for i in b.items[: section_cap(b.key)]}
     items = _texts(baseline)
     prose["items"] = {
-        k: (items[k] if k in same and items.get(k) else v) for k, v in prose["items"].items()
+        k: (items[k] if k in same & written and items.get(k) else v)
+        for k, v in prose["items"].items()
     }
     prose["sections"].update(_kept_sections(report, baseline, same))
     unchanged = set(before) == {i.id for i in report.items()} == same
@@ -186,6 +202,7 @@ async def _current(
     store_missing: bool,
     app_url: str | None,
     unavailable: Mapping[str, str] | None,
+    cross_repo: Mapping[str, Any] | None,
 ) -> tuple[FirstLookReport, FirstLookReport | None, bool]:
     """The report at the index now, the stored one, and whether this call stored it."""
     from .write import build_report, write_first_look
@@ -193,10 +210,17 @@ async def _current(
     baseline = await load_baseline(session, repository_id, root)
     if baseline is None and store_missing:
         current = await write_first_look(
-            session, repository_id, root, app_url=app_url, unavailable=unavailable
+            session,
+            repository_id,
+            root,
+            app_url=app_url,
+            unavailable=unavailable,
+            cross_repo=cross_repo,
         )
         return current, current, True
-    report = await build_report(session, repository_id, root, unavailable=unavailable)
+    report = await build_report(
+        session, repository_id, root, unavailable=unavailable, cross_repo=cross_repo
+    )
     return report, baseline, False
 
 
@@ -251,6 +275,7 @@ async def build_living(
     store_missing: bool = False,
     app_url: str | None = None,
     unavailable: Mapping[str, str] | None = None,
+    cross_repo: Mapping[str, Any] | None = None,
 ) -> LivingReport:
     """The report at the index now, against the stored one, with every item's status.
 
@@ -259,11 +284,12 @@ async def build_living(
     is its own baseline. *unavailable* maps a section key to why this store
     holds no inputs for it (:func:`.collect.collect_first_look`): the section
     is listed as unavailable instead of collected, and a baseline's items in
-    it are left out (neither carried nor resolved).
+    it are left out (neither carried nor resolved). *cross_repo* is
+    :attr:`.context.FirstLookContext.cross_repo`.
     """
     root = Path(repo_root) if repo_root is not None else None
     current, baseline, wrote = await _current(
-        session, repository_id, root, store_missing, app_url, unavailable
+        session, repository_id, root, store_missing, app_url, unavailable, cross_repo
     )
     if baseline is None:
         statuses = await item_statuses(session, repository_id, current.items())
@@ -291,7 +317,11 @@ async def build_living(
         changed=frozenset(found.changed),
         carried=frozenset(i.id for i in carried),
         baseline=baseline,
-        resolved=tuple(i for i in dropped if statuses[i.id].status == "resolved"),
+        resolved=tuple(
+            i
+            for i in dropped
+            if statuses[i.id].status == "resolved" and i.rule not in RANKED_RULES
+        ),
         wrote_baseline=wrote,
     )
 

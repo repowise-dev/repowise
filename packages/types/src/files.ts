@@ -278,9 +278,20 @@ export interface FilesIndexResponse {
   loc_null_reason?: string;
 }
 
+export interface DocumentSymbolRef {
+  symbol_id: string;
+  name: string;
+  kind: string;
+  file_path: string;
+  line: number;
+  section: string;
+}
+
 export interface FileDetailResponse {
   file_path: string;
   wiki_page: FileWikiPageRef | null;
+  document_symbols?: DocumentSymbolRef[];
+  document_symbol_count?: number;
   health: FileDetailHealth;
   git: FileDetailGit | null;
   coverage: FileDetailCoverage | null;

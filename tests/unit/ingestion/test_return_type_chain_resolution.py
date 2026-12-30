@@ -93,10 +93,13 @@ def test_return_type_chain_retargets_to_declared_type(
     before = control.resolve_file(path, [call])
     after = treatment.resolve_file(path, [call])
 
-    assert not any(edge.origin.startswith("return_type_") for edge in before)
+    # An engine types every chain itself.
+    typed = language in ("cpp", "csharp", "java", "typescript")
+    origin = "type_engine" if typed else "return_type_"
+    assert typed or not any(edge.origin.startswith(origin) for edge in before)
     assert len(after) == 1
     assert after[0].callee_id.endswith(f"::{expected_type}::{outer}")
-    assert after[0].origin.startswith("return_type_")
+    assert after[0].origin.startswith(origin)
 
 
 def test_java_unknown_member_gets_no_bare_name_edge(tmp_path: Path) -> None:
@@ -122,31 +125,7 @@ def test_java_unknown_member_gets_no_bare_name_edge(tmp_path: Path) -> None:
     assert after == []
 
 
-def test_java_ambiguous_overload_return_gets_no_edge(tmp_path: Path) -> None:
-    source = (
-        "class First { void run() {} }\nclass Second { void run() {} }\n"
-        "class Factory {\n First make(int value) { return new First(); }\n"
-        " Second make(String value) { return new Second(); }\n}\n"
-        "class Use { void go() { new Factory().make(1).run(); } }\n"
-    )
-    parsed = _parse(tmp_path, "Example.java", "java", source)
-    call = next(
-        c
-        for c in parsed["Example.java"].calls
-        if c.target_name == "run" and getattr(c, "receiver_call", None) and c.line == 7
-    )
-
-    before = CallResolver(parsed, {}, return_type_chain_languages=frozenset()).resolve_file(
-        "Example.java", [call]
-    )
-    after = CallResolver(parsed, {}, return_type_chain_languages=frozenset({"java"})).resolve_file(
-        "Example.java", [call]
-    )
-
-    assert before == after == []
-
-
-def test_cpp_future_get_can_refuse_a_bare_name_fallback(tmp_path: Path) -> None:
+def test_cpp_future_get_has_no_bare_name_fallback(tmp_path: Path) -> None:
     source = (
         "template<typename T> struct future {}; struct Wrong { int get() {} }; "
         "future<int> make() { return {}; } void use() { make().get(); }"
@@ -158,15 +137,7 @@ def test_cpp_future_get_can_refuse_a_bare_name_fallback(tmp_path: Path) -> None:
         if c.target_name == "get" and getattr(c, "receiver_call", None)
     )
 
-    before = CallResolver(parsed, {}, return_type_chain_languages=frozenset()).resolve_file(
-        "example.cpp", [call]
-    )
-    after = CallResolver(parsed, {}, return_type_chain_languages=frozenset({"cpp"})).resolve_file(
-        "example.cpp", [call]
-    )
-
-    assert len(before) == 1
-    assert after == []
+    assert CallResolver(parsed, {}).resolve_file("example.cpp", [call]) == []
 
 
 @pytest.mark.parametrize(
@@ -215,12 +186,7 @@ def test_unbound_global_return_type_preserves_legacy_fallback(
 
 
 def test_only_audited_lanes_are_enabled_by_default() -> None:
-    assert (
-        frozenset(
-            {"apex", "cpp", "csharp", "dart", "go", "java", "kotlin", "python", "typescript"}
-        )
-        == PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES
-    )
+    assert frozenset({"apex", "dart", "go"}) == PRODUCTION_RETURN_TYPE_CHAIN_LANGUAGES
 
 
 def test_module_level_chain_keeps_structural_receiver(tmp_path: Path) -> None:
@@ -257,6 +223,10 @@ def _python_chain_edges(tmp_path: Path, use_source: str) -> set[tuple[int, str]]
         )
     )
     parsed.update(_parse(tmp_path, "app/run.py", "python", use_source))
+    for imported in parsed["app/run.py"].imports:
+        imported.resolved_file = "jobs/confirm.py"
+        for binding in imported.bindings:
+            binding.source_file = "jobs/confirm.py"
     imports = {"jobs/confirm.py": set(), "app/run.py": {"jobs/confirm.py"}}
     resolver = CallResolver(parsed, imports, repo_path=str(tmp_path))
     calls = parsed["app/run.py"].calls
@@ -275,10 +245,11 @@ def test_python_chain_on_a_call_result_never_binds_a_module_function(tmp_path: P
     assert edges == set()
 
 
-def test_python_chain_keeps_a_bare_name_method(tmp_path: Path) -> None:
+def test_python_chain_reads_what_the_call_hands_back(tmp_path: Path) -> None:
+    # ``make(1)`` is a number, and the only ``start`` here is a job's.
     edges = _python_chain_edges(tmp_path, "def make(x):\n    return x\n\nmake(1).start()\n")
 
-    assert edges == {(4, "app/run.py::make"), (4, "jobs/confirm.py::Job::start")}
+    assert edges == {(4, "app/run.py::make")}
 
 
 def test_python_chain_on_a_repo_function_may_reach_a_module_function(tmp_path: Path) -> None:
@@ -377,16 +348,6 @@ def test_a_table_admits_only_its_own_lane(tmp_path: Path) -> None:
         parsed, {}, repo_path=str(tmp_path), return_type_chain_languages=frozenset()
     ).resolve_file("Example.java", [call])
     assert not any(edge.origin.startswith("return_type_") for edge in resolved)
-
-
-def test_java_is_the_only_language_carrying_a_chain_head_table() -> None:
-    """The no-op-elsewhere argument, enforced rather than remembered."""
-    from repowise.core.ingestion.languages.registry import REGISTRY
-
-    populated = {
-        spec.tag for spec in REGISTRY.all_specs() if spec.external_return_types
-    }
-    assert populated == {"java"}
 
 
 def test_java_external_chain_head_is_exempt_when_the_repo_declares_the_name(
@@ -721,7 +682,7 @@ def test_csharp_chain_binds_the_extensions_its_links_return(tmp_path: Path) -> N
 
     assert edges[("Must", 1)][0] == "Rules.cs::Rules::Must"
     assert edges[("WithMessage", 1)][0] == "Rules.cs::Rules::WithMessage#2"
-    assert edges[("When", 1)] == ("Rules.cs::Rules::When", "receiver_extension_global")
+    assert edges[("When", 1)] == ("Rules.cs::Rules::When", "type_engine")
 
 
 def test_csharp_chain_binds_an_inherited_interface_member(tmp_path: Path) -> None:
@@ -729,7 +690,7 @@ def test_csharp_chain_binds_an_inherited_interface_member(tmp_path: Path) -> Non
 
     assert edges[("SetValidator", 1)] == (
         "Syntax.cs::IRuleBuilder::SetValidator",
-        "return_type_import",
+        "type_engine",
     )
 
 
@@ -752,8 +713,8 @@ def test_csharp_chain_on_a_repository_type_without_the_member_refuses(tmp_path: 
     assert ("When", 2) not in edges
 
 
-def test_csharp_chain_on_a_type_with_an_external_base_keeps_the_fallback(tmp_path: Path) -> None:
-    """The external base may declare the member, so nothing is proven."""
+def test_csharp_chain_on_a_type_with_an_external_base_makes_no_edge(tmp_path: Path) -> None:
+    """The external base declares the member, no other type of the repo does."""
     edges = _csharp_chain_edges(
         tmp_path,
         "Plain.Make().Flush();",
@@ -765,7 +726,7 @@ def test_csharp_chain_on_a_type_with_an_external_base_keeps_the_fallback(tmp_pat
         },
     )
 
-    assert edges[("Flush", 0)][0] == "Plain.cs::Sink::Flush"
+    assert ("Flush", 0) not in edges
 
 
 def test_csharp_chain_on_a_builtin_type_refuses(tmp_path: Path) -> None:
@@ -1065,6 +1026,11 @@ def _last_line_callees(tmp_path: Path, language: str, body: str) -> set[str]:
         ("kotlin", "val r = Factory.other()\nr.load()", "a.kt::Other::load"),
         ("kotlin", 'val r = build("a") { }\nr.load()', "a.kt::Repo::load"),
         ("kotlin", 'val r = build("a") {\n    println("x")\n}\nr.load()', "a.kt::Repo::load"),
+        ("kotlin", "val r = makeRepo()\n    .let { Other() }\nr.load()", "a.kt::Other::load"),
+        ("kotlin", "val r = makeRepo()\n    ?.let { Other() }\nr.load()", "a.kt::Other::load"),
+        ("kotlin", "val r = makeRepo()\n    as Other\nr.load()", "a.kt::Other::load"),
+        ("kotlin", 'val r = build("a") { }.let { Other() }\nr.load()', "a.kt::Other::load"),
+        ("kotlin", "val r = mk(1)\nr.load()", "a.kt::Repo::load"),
         ("swift", "let r = try makeRepo()\nr.load()", "a.swift::Repo::load"),
         ("swift", "let r = await Factory.other()\nr.load()", "a.swift::Other::load"),
         ("swift", "let r = try? makeRepo()\nr?.load()", "a.swift::Repo::load"),
@@ -1074,6 +1040,9 @@ def _last_line_callees(tmp_path: Path, language: str, body: str) -> set[str]:
         ("swift", "guard let r = findRepo() else { return }\nr.load()", "a.swift::Repo::load"),
         ("swift", "while let r = findRepo() {\nr.load()", "a.swift::Repo::load"),
         ("swift", "if let o = makeRepo(), let r = findRepo() {\nr.load()", "a.swift::Repo::load"),
+        ("swift", "let r = try makeRepo()\n    as! Other\nr.load()", "a.swift::Other::load"),
+        ("swift", "if case let .some(r) = findRepo() {\nr.load()", "a.swift::Repo::load"),
+        ("swift", "let r = mk(a: 1)\nr.load()", "a.swift::Repo::load"),
     ],
 )
 def test_kotlin_and_swift_local_takes_the_type_its_call_returns(
@@ -1085,18 +1054,10 @@ def test_kotlin_and_swift_local_takes_the_type_its_call_returns(
 @pytest.mark.parametrize(
     ("language", "body"),
     [
-        ("kotlin", "val r = makeRepo()\n    .let { Other() }"),
-        ("kotlin", "val r = makeRepo()\n    ?.let { Other() }"),
         ("swift", "var r = try makeRepo()\n    .other()"),
         ("kotlin", "val r = makeRepo()\n    ?: Other()"),
-        ("kotlin", "val r = makeRepo()\n    as Other"),
-        ("kotlin", 'val r = build("a") { }.let { Other() }'),
         ("kotlin", 'val r = build("a") { } ?: Other()'),
-        ("swift", "let r = try makeRepo()\n    as! Other"),
         ("swift", "let r = makeRepo() { Other() }"),
-        ("swift", "if case let .some(r) = findRepo() {"),
-        ("kotlin", "val r = mk(1)"),  # overloads of one arity that return different types
-        ("swift", "let r = mk(a: 1)"),
         ("kotlin", "val r = gen()"),  # a type parameter is no class
     ],
 )
@@ -1174,6 +1135,10 @@ def _kotlin_chain_callees(tmp_path: Path, body: str) -> set[str]:
             },
         ),
         ("Response.Builder().build()", {"a.kt::Response::Builder", "a.kt::Builder::build"}),
+        ("client.mk(1).send()", {"a.kt::Client::mk#1(Int)", "a.kt::Request::send"}),
+        ("client.request().let { it }.send()", {"a.kt::Client::request", "a.kt::Request::send"}),
+        ("client.request().apply { }.send()", {"a.kt::Client::request", "a.kt::Request::send"}),
+        ("client.request()!!.send()", {"a.kt::Client::request", "a.kt::Request::send"}),
     ],
 )
 def test_kotlin_call_chained_on_a_call_takes_the_type_the_inner_call_returns(
@@ -1231,10 +1196,7 @@ def test_kotlin_member_call_never_binds_a_property_of_the_name(
 @pytest.mark.parametrize(
     "body",
     [
-        "client.mk(1).send()",  # overloads of one arity that return different types
         "client.gen().send()",  # a type parameter is no class
-        "client.request().let { it }.send()",  # a scope function is external
-        "client.request().apply { }.send()",
         "remote.fetch().send()",  # the head is not declared in the repo
         "remote.fetch()?.send()",
     ],
@@ -1250,45 +1212,28 @@ def test_kotlin_chained_call_without_a_typed_inner_call_binds_nothing(
 @pytest.mark.parametrize(
     ("body", "inner"),
     [
-        ("client.request().send()", ("request", "client", 0)),
-        ("client.request()?.send()", ("request", "client", 0)),
-        ("client.mk(1).send()", ("mk", "client", 1)),
-        ("Response.Builder().build()", ("Builder", "Response", 0)),
-        ("this.request().send()", ("request", "this", 0)),
-        ("make().send()", ("make", None, 0)),
+        ("client.request().send()", "request"),
+        ("client.request()?.send()", "request"),
+        ("client.mk(1).send()", "mk"),
+        ("Response.Builder().build()", "Builder"),
+        ("this.request().send()", "request"),
+        ("make().send()", "make"),
+        ("a.b.request().send()", "request"),
+        ("client.request()!!.send()", "request"),
+        ("client.request().let { it }.send()", "let"),
+        ("client.request() { }.send()", "request"),
     ],
 )
-def test_kotlin_outer_call_of_a_chain_is_a_site_carrying_its_inner_call(
-    tmp_path: Path, body: str, inner: tuple[str, str | None, int]
+def test_kotlin_outer_call_of_a_chain_is_a_site_naming_its_inner_call(
+    tmp_path: Path, body: str, inner: str
 ) -> None:
     text = _KOTLIN_CHAINS.replace("{body}", body)
     parsed = _parse(tmp_path, "a.kt", "kotlin", text)
-    outer = next(c for c in parsed["a.kt"].calls if c.receiver_call and c.target_name != "extra")
+    outer = next(c for c in parsed["a.kt"].calls if c.target_name in ("send", "build"))
 
-    assert (
-        outer.receiver_name,
-        outer.receiver_call.target_name,
-        outer.receiver_call.receiver_name,
-        outer.receiver_call.argument_count,
-    ) == (None, *inner)
-
-
-@pytest.mark.parametrize(
-    "body",
-    [
-        "a.b.request().send()",  # a dotted path is not a receiver the resolver can type
-        "client.request()!!.send()",
-        "client.request().let { it }.send()",
-        "client.request() { }.send()",
-    ],
-)
-def test_kotlin_chain_whose_inner_call_cannot_be_described_is_not_a_site(
-    tmp_path: Path, body: str
-) -> None:
-    text = _KOTLIN_CHAINS.replace("{body}", body)
-    parsed = _parse(tmp_path, "a.kt", "kotlin", text)
-
-    assert not [c for c in parsed["a.kt"].calls if c.target_name == "send"]
+    assert outer.receiver_name is None
+    assert outer.receiver_call is not None
+    assert outer.receiver_call.target_name == inner
 
 
 _DART_FIELD_REPO = (
@@ -1545,13 +1490,13 @@ def test_cpp_chain_binds_the_method_its_return_type_declares(tmp_path: Path) -> 
     assert _cpp_chain_edges(tmp_path, source, "name") == ["example.cpp::Rule::name"]
 
 
-def test_cpp_chain_keeps_a_name_one_class_declares(tmp_path: Path) -> None:
+def test_cpp_chain_on_an_unknown_type_skips_a_name_one_class_declares(tmp_path: Path) -> None:
     source = (
         "struct Rule { const char* name() const { return 0; } };\n"
         "Ext make() { return {}; }\nvoid use() { make().name(); }\n"
     )
 
-    assert _cpp_chain_edges(tmp_path, source, "name") == ["example.cpp::Rule::name"]
+    assert _cpp_chain_edges(tmp_path, source, "name") == []
 
 
 def test_cpp_chain_counts_same_named_classes_in_two_namespaces(tmp_path: Path) -> None:
@@ -1694,7 +1639,7 @@ def test_cpp_chain_types_the_value_its_head_yields(tmp_path: Path, body: str, ou
     assert edges == ["use.cpp::Vec3::LengthSq"]
 
 
-def test_cpp_chain_on_a_template_parameter_return_binds_nothing(tmp_path: Path) -> None:
+def test_cpp_chain_on_a_template_parameter_return_takes_the_argument(tmp_path: Path) -> None:
     body = (
         "template <class Vec3> class Holder {\npublic:\n  Vec3 Get() const { return v; }\n  Vec3 v;\n};\n"
         "void use(const Holder<Quat>& holder)\n{\n  holder.Get().LengthSq();\n}\n"
@@ -1704,7 +1649,7 @@ def test_cpp_chain_on_a_template_parameter_return_binds_nothing(tmp_path: Path) 
         tmp_path, {"use.cpp": _CPP_VECTORS + body}, {"use.cpp": set()}, "LengthSq"
     )
 
-    assert edges == []
+    assert edges == ["use.cpp::Quat::LengthSq"]
 
 
 def test_cpp_chain_types_a_static_member_called_through_its_class(tmp_path: Path) -> None:

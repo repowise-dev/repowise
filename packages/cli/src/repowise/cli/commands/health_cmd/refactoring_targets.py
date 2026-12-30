@@ -22,7 +22,7 @@ from rich.table import Table
 
 from repowise.cli.helpers import console
 from repowise.core.analysis.health.effort import EFFORT_WEIGHT, effort_bucket
-from repowise.core.analysis.health.models import primary_finding
+from repowise.core.analysis.health.models import work_lead
 
 
 def _suggestion_to_dict(s: object) -> dict[str, Any]:
@@ -127,7 +127,7 @@ def _render_stored_refactoring_targets(
         return not (module_filter and not path.startswith(module_filter))
 
     async def _read() -> dict[str, Any] | None:
-        async with repo_index_session(Path(repo_path)) as opened:
+        async with repo_index_session(Path(repo_path), required=True) as opened:
             if opened is None:
                 return None
             session, repo_id = opened
@@ -227,7 +227,7 @@ def _render_plan_recipe(repo_path: Path, plan_id: str, *, fmt: str) -> bool:
     from .persist import _read_store
 
     async def _read() -> dict[str, Any] | None:
-        async with repo_index_session(Path(repo_path)) as opened:
+        async with repo_index_session(Path(repo_path), required=True) as opened:
             if opened is None:
                 return None
             session, repo_id = opened
@@ -281,7 +281,7 @@ def _build_targets(
         m = metric_by_path.get(path)
         nloc = m.nloc if m is not None else 0
         score = m.score if m is not None else 10.0
-        primary = primary_finding(fs)
+        primary = work_lead(fs)
         # None means every finding here is advisory, which deducts nothing and
         # so names no work for a table ranked by impact over effort.
         if primary is None:
@@ -711,7 +711,7 @@ def _plan_detail_console(p: dict) -> list[str]:
         out.append(
             f"    [dim]import cycle of {ev.get('cycle_size')} files "
             f"({ev.get('edge_count')} edges), cut {len(cuts)} edge(s)"
-            f"{_idiom_note(pl)}[/dim]"
+            f"{_inside_note(pl)}[/dim]"
         )
         for e in cuts:
             out.append(f"    [dim]-[/dim] invert {e['from']} -> {e['to']}")
@@ -783,7 +783,7 @@ def _plan_detail_md(p: dict) -> list[str]:
         cuts = pl.get("cut_edges", [])
         out.append(
             f"    - import cycle of {ev.get('cycle_size')} files, cut {len(cuts)} edge(s)"
-            f"{_idiom_note(pl)}:"
+            f"{_inside_note(pl)}:"
         )
         for e in cuts:
             out.append(f"      - invert {e['from']} -> {e['to']}")
@@ -802,9 +802,9 @@ def _plan_detail_md(p: dict) -> list[str]:
     return out
 
 
-def _idiom_note(pl: dict) -> str:
-    """Marks a cycle the detector judged idiomatic, so its cut reads as optional."""
-    return " (same directory, idiomatic; optional)" if pl.get("idiom") else ""
+def _inside_note(pl: dict) -> str:
+    """Marks a cycle that stays inside one folder, so its cut reads as optional."""
+    return " (inside one folder; optional)" if pl.get("inside_folder") else ""
 
 
 def _helper_site(pl: dict) -> str:

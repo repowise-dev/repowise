@@ -2,9 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/wiki/mermaid-diagram", () => ({
-  MermaidDiagram: ({ securityLevel }: { securityLevel: string }) => (
-    <figure data-security={securityLevel} />
-  ),
+  MermaidDiagram: ({ chart }: { chart: string }) => <figure>{chart}</figure>,
 }));
 
 import { FileDocTab } from "../../src/files/file-doc-tab";
@@ -28,14 +26,55 @@ describe("FileDocTab", () => {
     expect(screen.getByText("<div>x</div>")).toBeVisible();
     expect(article.querySelector("div")).toBeNull();
     expect(article.nextElementSibling).toBe(screen.getByText("References"));
+    expect(screen.queryByRole("heading", { name: "Code this document refers to" })).toBeNull();
   });
 
-  it("preserves plain fences, runs diagrams strict and shows image alt text", () => {
+  it("links code mentioned in the document before the incoming references", () => {
+    render(
+      <FileDocTab
+        wikiPage={null}
+        docSlot="Guide"
+        referencesPanel={references}
+        symbolHref={(id) => `/symbols/${encodeURIComponent(id)}`}
+        documentSymbols={[
+          {
+            symbol_id: "invoice.py::render",
+            name: "render",
+            kind: "method",
+            file_path: "invoice.py",
+            line: 4,
+            section: "Invoice",
+          },
+          {
+            symbol_id: "util.py::parse_config",
+            name: "parse_config",
+            kind: "function",
+            file_path: "util.py",
+            line: 5,
+            section: "Invoice",
+          },
+        ]}
+      />,
+    );
+    const section = screen.getByRole("heading", {
+      name: "Code this document refers to",
+    }).parentElement;
+    expect(screen.getByRole("article").nextElementSibling).toBe(section);
+    expect(section?.nextElementSibling).toBe(screen.getByText("References"));
+    expect(screen.getByRole("link", { name: "render" })).toHaveAttribute(
+      "href", "/symbols/invoice.py%3A%3Arender",
+    );
+    expect(screen.getByRole("link", { name: "parse_config" })).toHaveAttribute(
+      "href", "/symbols/util.py%3A%3Aparse_config",
+    );
+  });
+
+  it("preserves plain fences, draws diagrams and shows image alt text", () => {
     const content = "~~~\na   b\n~~~\n\n~~~mermaid\ngraph LR\n~~~\n\n![Logo](logo.png)";
     render(<FileDocTab wikiPage={null} docSlot={<WikiMarkdown repositoryFile content={content} />} />);
     const article = screen.getByRole("article");
     expect(article.querySelector("pre code")?.textContent).toBe("a   b\n");
-    expect(article.querySelector("figure")?.dataset.security).toBe("strict");
+    expect(article.querySelector("figure")).toHaveTextContent("graph LR");
     expect(article.querySelector("img")).toBeNull();
     expect(screen.getByText("Logo")).toBeVisible();
   });
@@ -49,12 +88,12 @@ describe("FileDocTab", () => {
     expect(screen.getByRole("article").querySelector("pre code")?.textContent).toBe("x  y\n");
   });
 
-  it("leaves generated pages on loose diagrams and no extra pre", () => {
+  it("draws the diagrams of generated pages, and keeps the lines of a plain fence", () => {
     const content = "~~~mermaid\ngraph LR\n~~~\n\n~~~\nplain\n~~~";
     render(<FileDocTab wikiPage={null} docSlot={<WikiMarkdown content={content} />} />);
     const article = screen.getByRole("article");
-    expect(article.querySelector("figure")?.dataset.security).toBe("loose");
-    expect(article.querySelector("pre")).toBeNull();
+    expect(article.querySelector("figure")).toHaveTextContent("graph LR");
+    expect(article.querySelector("pre")).toHaveTextContent("plain");
   });
 
   it("accepts an empty document", () => {

@@ -1,4 +1,4 @@
-"""The ecosystem table: package-name edges for npm, composer and Python, and service markers."""
+"""The ecosystem table: package-name edges for npm, composer and Python."""
 
 from __future__ import annotations
 
@@ -10,12 +10,7 @@ import pytest
 from repowise.core.workspace.config import ManualContractLink
 from repowise.core.workspace.contracts import _build_manual_links
 from repowise.core.workspace.cross_repo import CrossRepoOverlay
-from repowise.core.workspace.extractors.service_boundary import detect_service_boundaries
-from repowise.core.workspace.manifests import (
-    ECOSYSTEMS,
-    SERVICE_MARKERS,
-    detect_package_dependencies,
-)
+from repowise.core.workspace.manifests import detect_package_dependencies
 from repowise.core.workspace.system_graph import build_system_graph
 
 
@@ -167,7 +162,6 @@ class TestCMakePaths:
         assert (edge.source, edge.target, edge.kind) == ("server", "shared", "package")
         assert (edge.weight, edge.match_type, edge.strategy) == (1, "exact", "manifest")
         assert edge.contract_refs == ["cmake_path:CMakeLists.txt"]
-        assert "CMakeLists.txt" not in SERVICE_MARKERS
 
         links = _build_manual_links([
             ManualContractLink("server", "shared", "package", "package::shared")
@@ -374,6 +368,66 @@ class TestPythonNames:
         )
         assert _deps({"lib": lib, "api": api}) == [("api", "lib", "pyproject.toml", "pip_path", "")]
 
+    def test_an_editable_requirements_install_resolves_by_path(self, tmp_path: Path) -> None:
+        lib, api = tmp_path / "lib", tmp_path / "api"
+        _text(lib / "pyproject.toml", '[project]\nname = "lib"\n')
+        _text(api / "requirements-dev.txt", "-e ../lib\n")
+        assert _deps({"lib": lib, "api": api}) == [
+            ("api", "lib", "requirements-dev.txt", "pip_path", "")
+        ]
+
+    def test_every_requirements_path_spelling_installs_the_sibling(self, tmp_path: Path) -> None:
+        lib, api = tmp_path / "lib", tmp_path / "api"
+        _text(lib / "pyproject.toml", '[project]\nname = "lib"\n')
+        _text(api / "requirements.txt", "--editable=../lib\n\n# the extras too\n../lib[dev]\n")
+        assert _deps({"lib": lib, "api": api}) == [("api", "lib", "requirements.txt", "pip_path", "")]
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            '../lib ; python_version >= "3.9"',
+            '-e ../lib[dev]; sys_platform == "win32"',
+            "../lib --config-settings=editable_mode=compat",
+        ],
+    )
+    def test_what_follows_a_requirements_path_is_not_part_of_it(
+        self, tmp_path: Path, line: str
+    ) -> None:
+        lib, api = tmp_path / "lib", tmp_path / "api"
+        _text(lib / "pyproject.toml", '[project]\nname = "lib"\n')
+        _text(api / "requirements.txt", line + "\n")
+        assert _deps({"lib": lib, "api": api}) == [("api", "lib", "requirements.txt", "pip_path", "")]
+
+    def test_a_utf16_requirements_file_installs_its_paths(self, tmp_path: Path) -> None:
+        lib, api = tmp_path / "lib", tmp_path / "api"
+        _text(lib / "pyproject.toml", '[project]\nname = "lib"\n')
+        api.mkdir()
+        (api / "requirements.txt").write_bytes("-e ../lib\n".encode("utf-16"))
+        assert _deps({"lib": lib, "api": api}) == [("api", "lib", "requirements.txt", "pip_path", "")]
+
+    def test_requirements_options_and_urls_install_no_path(self, tmp_path: Path) -> None:
+        lib, api = tmp_path / "lib", tmp_path / "api"
+        _text(lib / "pyproject.toml", '[project]\nname = "lib"\n')
+        _text(
+            api / "requirements.txt",
+            "-r ../common.txt\n"
+            "-c ../constraints.txt\n"
+            "--index-url https://example.com/simple\n"
+            "git+https://example.com/lib.git#egg=lib\n"
+            "-e git+https://example.com/lib.git\n",
+        )
+        assert _deps({"lib": lib, "api": api}) == []
+
+    def test_a_requirements_path_inside_the_same_repo_installs_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        lib, api = tmp_path / "lib", tmp_path / "api"
+        _text(lib / "pyproject.toml", '[project]\nname = "lib"\n')
+        _text(api / "pyproject.toml", '[project]\nname = "api"\n')
+        _text(api / "tools" / "pyproject.toml", '[project]\nname = "tools"\n')
+        _text(api / "requirements.txt", "-e ./tools\n")
+        assert _deps({"lib": lib, "api": api}) == []
+
     def test_a_malformed_manifest_yields_nothing_from_it(self, tmp_path: Path) -> None:
         lib, api = tmp_path / "lib", tmp_path / "api"
         _text(lib / "pyproject.toml", '[project]\nname = "lib"\n')
@@ -381,18 +435,4 @@ class TestPythonNames:
         _text(api / "requirements.txt", "lib\n")
         assert _deps({"lib": lib, "api": api}) == [
             ("api", "lib", "requirements.txt", "pip_package", "lib")
-        ]
-
-
-class TestServiceMarkers:
-    def test_markers_come_from_the_table(self) -> None:
-        assert {m for eco in ECOSYSTEMS for m in eco.markers} == SERVICE_MARKERS
-        assert "composer.json" in SERVICE_MARKERS
-
-    def test_a_composer_package_is_a_service_boundary(self, tmp_path: Path) -> None:
-        pkg = tmp_path / "services" / "billing"
-        _json(pkg / "composer.json", {"name": "acme/billing"})
-        (pkg / "Invoice.php").write_text("<?php\n", encoding="utf-8")
-        assert [b.service_path for b in detect_service_boundaries(tmp_path)] == [
-            "services/billing"
         ]

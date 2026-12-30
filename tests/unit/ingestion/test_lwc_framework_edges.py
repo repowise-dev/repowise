@@ -164,7 +164,7 @@ def test_lwc_bundles_are_linked_bound_and_anchored(tmp_path: Path) -> None:
     method = f"{cls}::ThingController::getThings#0"
     assert graph.has_edge(parent_js, cls)
     call = graph.get_edge_data(f"{parent_js}::Parent::handleClick", method)
-    assert (call["edge_type"], call["resolution_origin"]) == ("calls", "import_scoped")
+    assert (call["edge_type"], call["resolution_origin"]) == ("calls", "type_engine")
     child_cls = f"{_LWC}/childComp/childComp.js::ChildComp"
     assert graph.get_edge_data(child_cls, method)["edge_type"] == "framework_binds"
     assert not graph.has_edge(f"{_LWC}/parent/__tests__/parent.test.js", cls)

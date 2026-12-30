@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.dead_code.serving import serve_findings
+from repowise.core.analysis.dead_code.serving import serve_findings, split_listed
 from repowise.core.analysis.finding_registry import GateLayer, preview_label
 from repowise.core.analysis.related_work import related_work
 from repowise.core.persistence import crud
@@ -102,8 +102,11 @@ async def get_related_work(
     performance, _ = await list_performance_opportunities(
         session, repo_id, file_paths=tuple(paths), limit=_ROWS_CEILING
     )
-    dead_code = await crud.get_dead_code_findings(
+    dead_rows = await crud.get_dead_code_findings(
         session, repo_id, file_paths=paths, limit=_ROWS_CEILING
+    )
+    dead_code, _need_a_look = split_listed(
+        serve_findings(dead_rows, **cross_repo_cut_inputs(request, repo_id))
     )
     body = related_work(
         paths,
@@ -111,14 +114,17 @@ async def get_related_work(
         fix_first=queue.items,
         refactoring=refactoring,
         performance=performance,
-        dead_code=serve_findings(dead_code, **cross_repo_cut_inputs(request, repo_id)),
+        dead_code=dead_code,
     ).as_dict()
-    # One file's rows share its language, so a lens carries one label. Fix
+    # One file's rows share its language, so a lens carries one label at most. Fix
     # first mixes layers, so it carries none.
     for entry in body["files"]:
         for lens, block in entry["lenses"].items():
             layer = _LENS_LAYER.get(lens)
-            if layer and (note := preview_label(layer, entry["file_path"])):
+            if layer is None:
+                continue
+            notes = (preview_label(layer, entry["file_path"], i["kind"]) for i in block["items"])
+            if note := next(filter(None, notes), None):
                 block["preview"] = note
     return body
 

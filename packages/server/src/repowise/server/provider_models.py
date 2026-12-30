@@ -28,10 +28,11 @@ from repowise.core.providers.llm.resolve import (
     UntrustedBaseUrlError,
     llm_provider_kwargs,
     resolve_llm,
+    same_url,
     without_credentials,
 )
 from repowise.core.providers.llm.specs import PROVIDER_SPECS
-from repowise.server.provider_config import _redact_key
+from repowise.core.redaction import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +116,7 @@ def _target(
     spec = PROVIDER_SPECS[provider_id]
     selection = resolve_llm(repo_path, provider=provider_id, override_source="request")
     default_model = selection.model or spec.default_model
-    probing = bool(base_url) and not _same_url(base_url, selection.base_url)
+    probing = bool(base_url) and not same_url(base_url, selection.base_url)
     try:
         # A probe replaces the saved URL, so that URL's trust does not matter.
         kwargs = llm_provider_kwargs(
@@ -129,10 +130,6 @@ def _target(
         if spec.api_key_envs:
             kwargs["api_key"] = LOCAL_SERVER_API_KEY
     return default_model, kwargs, None
-
-
-def _same_url(a: str | None, b: str | None) -> bool:
-    return (a or "").rstrip("/") == (b or "").rstrip("/")
 
 
 def _catalog_only(spec: Any, default_model: str, error: str) -> dict[str, Any]:
@@ -198,7 +195,7 @@ def _fetch(provider_id: str, kwargs: dict[str, Any]) -> _Fetched:
         if spec.api_key_envs and not secret:
             message = f"Add an API key for {spec.label} to list its models."
         else:
-            message = f"{spec.label} is not set up: {exc}"
+            message = f"{spec.label} is not set up: {redact_secrets(str(exc))}"
         return _failed(provider_id, _redact(message, secret, base_url))
     try:
         options = _discover(provider)
@@ -287,6 +284,13 @@ _DESCRIBERS = (
 
 
 _USERINFO = re.compile(r"(https?://)[^/\s@]+@")
+# A provider quotes a rejected key cut short. Elsewhere this would eat words such as ``sk-learn``.
+_SHORT_KEY = re.compile(r"(?<![A-Za-z0-9])sk-[\w-]{4,}")
+
+
+def redact_provider_error(text: str) -> str:
+    """:func:`redact_secrets`, and the short ``sk-`` pieces only a provider's answer holds."""
+    return redact_secrets(_SHORT_KEY.sub("[redacted]", text))
 
 
 def _redact(text: str, secret: Any, base_url: str | None = None) -> str:
@@ -296,7 +300,7 @@ def _redact(text: str, secret: Any, base_url: str | None = None) -> str:
     text = _USERINFO.sub(r"\1", text)
     if secret and secret != LOCAL_SERVER_API_KEY:
         text = text.replace(str(secret), "***")
-    return _redact_key(text)
+    return redact_provider_error(text)
 
 
 _NUMBER = re.compile(r"\d+")

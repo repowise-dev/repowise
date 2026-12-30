@@ -136,7 +136,7 @@ describe("FilesIndex", () => {
 
     expect(sentenceUnder("Every file")).toHaveTextContent("2 files, sorted by dependents");
 
-    fireEvent.click(screen.getByRole("button", { name: "Tests" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Tests" }));
     expect(sentenceUnder("Every file")).toHaveTextContent("1 file, sorted by dependents");
     // The map still draws both: the toolbar scopes the table, not the canvas.
     expect(keyRow()).toHaveTextContent("2 items at the repository root");

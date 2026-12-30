@@ -15,7 +15,7 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.health.coverage.freshness import coverage_freshness
@@ -23,6 +23,7 @@ from repowise.core.analysis.test_reachability import MAX_TESTS_PER_TARGET, rank_
 from repowise.core.analysis.test_selection import expand_test_scopes
 from repowise.core.exclusion import is_excluded
 from repowise.core.persistence.crud.analysis.coverage_map import map_is_truncated
+from repowise.core.persistence.crud.analysis.index_presence import on_indexed_file
 from repowise.core.persistence.models import CoverageFile, Repository
 
 _BASIS_ORDER = {"measured": 0, "inferred": 1}
@@ -166,7 +167,7 @@ async def _read_aggregate(
     A count and the newest row, not the full summary: this is an aside on
     every PR-mode call and needs no figures.
     """
-    scope = CoverageFile.repository_id == repository_id
+    scope = and_(CoverageFile.repository_id == repository_id, on_indexed_file(CoverageFile))
     try:
         count = (
             await session.execute(select(func.count()).select_from(CoverageFile).where(scope))
@@ -212,6 +213,29 @@ async def _stale_measured_tests(
     return {
         f: "test_file_changed" if (Path(local_path) / f).is_file() else "test_file_missing"
         for f in sorted(files & (since or set()))
+    }
+
+
+def without_missing_tests(impact: dict[str, Any], deleted: Collection[str] = ()) -> dict[str, Any]:
+    """*impact* with only the tests that can still run, its totals recounted.
+
+    Leaves out a row whose test file is gone since the measured run, and one in
+    *deleted* (files the change removes). The full population stays on
+    :func:`analyze_test_impact`, whose agent readers are told why a row is stale.
+    """
+    rows = [
+        r
+        for r in impact["recommendations"]
+        if r["stale_reason"] != "test_file_missing"
+        and (r["test_file"] or r["test_id"].split("::", 1)[0]) not in deleted
+    ]
+    return impact | {
+        "recommendations": rows,
+        "recommendations_total": len(rows),
+        "recommendations_emitted": len(rows),
+        "recommendations_by_primary_basis": {
+            basis: sum(r["basis"] == basis for r in rows) for basis in ("measured", "inferred")
+        },
     }
 
 

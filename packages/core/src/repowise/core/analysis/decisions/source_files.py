@@ -7,7 +7,9 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from repowise.core.fs_walk import PRUNED_DIRS, walk_repo
+from repowise.core.fsutils import link_leaves
 from repowise.core.ingestion.traverser import is_output_dir
+from repowise.core.private_paths import is_private_path
 
 # fs_walk's never-source set. The decision walks also pass ``is_output_dir``
 # as ``prune``: a bundled ``dist``/``build`` copy of a source file would double
@@ -87,7 +89,7 @@ def tracked_files(repo_path: Path) -> set[Path] | None:
             continue
         try:
             tracked.add((repo_path / rel).resolve())
-        except OSError:
+        except (OSError, RuntimeError):  # a looped link
             continue
     return tracked or None
 
@@ -105,7 +107,9 @@ def iter_source_files(repo_path: Path) -> Iterator[Path]:
     tracked = tracked_files(repo_path)
 
     for dirpath, dirnames, filenames in walk_repo(
-        repo_path, prune_dirs=_SKIP_DIRS, prune=is_output_dir
+        repo_path,
+        prune_dirs=_SKIP_DIRS,
+        prune=lambda d: is_output_dir(d) or link_leaves(d, repo_path),
     ):
         # Skip setuptools build metadata: PKG-INFO embeds the README
         # verbatim, so example marker lines in docs become spurious
@@ -114,9 +118,13 @@ def iter_source_files(repo_path: Path) -> Iterator[Path]:
 
         for fname in filenames:
             fpath = Path(dirpath) / fname
+            if is_private_path(fpath.relative_to(repo_path).as_posix()):
+                continue
             if fpath.suffix.lower() in _BINARY_EXTENSIONS:
                 continue
             if tracked is not None and not _is_tracked(fpath, tracked):
+                continue
+            if link_leaves(fpath, repo_path):
                 continue
             yield fpath
 
@@ -124,12 +132,14 @@ def iter_source_files(repo_path: Path) -> Iterator[Path]:
 def _is_tracked(fpath: Path, tracked: set[Path]) -> bool:
     try:
         return fpath.resolve() in tracked
-    except OSError:
+    except (OSError, RuntimeError):
         return False
 
 
 def extract_leading_prose(repo_path: Path, file_path: str) -> str:
     """Return the leading module docstring / header comment block of a file."""
+    if is_private_path(file_path):
+        return ""
     p = repo_path / file_path
     try:
         text = p.read_text(encoding="utf-8", errors="replace")

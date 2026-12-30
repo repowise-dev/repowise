@@ -2,6 +2,23 @@
 
 All notable changes to the Repowise Claude Code plugin are documented here.
 
+## 0.66.0
+
+### Added
+- `/repowise:dead-code` takes "methods" (`--kind unused_method`, C# only) and "all" (`--min-confidence 0.4`), and the dead-code cleanup skill lists `kind="unused_method"` (#8042, #8818).
+
+### Changed
+- `/repowise:init` builds the documentation from code unless a provider is chosen or configured. A key that is only found is named, not used (#8225).
+- `/repowise:dead-code` and the cleanup skill use the 0.5 default, read a finding's evidence in place of the date of its last commit, and take whole files last, since those are never marked safe to delete (#8818).
+- `/repowise:doctor` says that `--repair` brings an index behind HEAD up to date without paid calls (#8497).
+
+## 0.65.0
+
+### Changed
+- The codebase-exploration skill, `/repowise:context` and the README read the `path:start-end` a reply names instead of calling `get_symbol`, which stays for restoring an omission ref (#7711).
+- `/repowise:decision` and the architectural-decisions skill run the discovery pass: records with the best evidence first (at most 10), no code edits in that run, and up to 5 rules the busiest files clearly follow while few decisions are in force (#7719).
+- `/repowise:init` and `/repowise:reindex` list the `litellm` embedder, with `LITELLM_EMBEDDING_MODEL` and the cloud's credentials for Bedrock, Azure OpenAI or Vertex (#7397).
+
 ## 0.64.0
 
 ### Added

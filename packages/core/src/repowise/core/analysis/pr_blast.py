@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import math
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -45,26 +45,6 @@ def rank_tests_by_reach(by_file: Mapping[str, Iterable[str]]) -> list[str]:
     return sorted(reach, key=lambda t: (-reach[t], t))
 
 
-#: Prefixes that name a module for its slot in a dispatch table, not for
-#: its subject, so its tests are named after the subject alone: ``tool_dead_code``
-#: is tested by ``test_dead_code``, not ``test_tool_dead_code``.
-_ROLE_PREFIXES = ("tool_", "get_")
-
-#: Below this, a stripped stem is too generic to be evidence of anything.
-_MIN_STEM_LENGTH = 3
-
-
-def _subject_names(path: str) -> list[str]:
-    """*path*, and *path* with a dispatch-role prefix stripped from its file name."""
-    head, _, name = path.rpartition("/")
-    stem = name.split(".", 1)[0]
-    out = [path]
-    for prefix in _ROLE_PREFIXES:
-        if stem.startswith(prefix) and len(stem) - len(prefix) >= _MIN_STEM_LENGTH:
-            out.append(f"{head}/{name[len(prefix):]}" if head else name[len(prefix) :])
-    return out
-
-
 async def untested_files(session: AsyncSession, repo_id: str, paths: list[str]) -> list[str]:
     """The code files among *paths* nothing can be shown to test, in their order.
 
@@ -83,12 +63,22 @@ class FileTests:
     ``new`` (a file the index has not seen, which no index can vouch for
     either way), ``not_applicable`` (generated, vendored, build, tooling or
     docs example code, or a migration: no test is owed,
-    :func:`~repowise.core.code_origin.owes_a_test`), ``tested`` or ``untested``.
+    :func:`~repowise.core.code_origin.owes_a_test`), ``tested``, ``cannot_tell``
+    (only a chain of imports leads from a test to it) or ``untested``.
     The three test tuples are the evidence, strongest first; any one makes
     the file ``tested``.
     """
 
-    state: Literal["test", "not_code", "type_only", "new", "not_applicable", "tested", "untested"]
+    state: Literal[
+        "test",
+        "not_code",
+        "type_only",
+        "new",
+        "not_applicable",
+        "tested",
+        "cannot_tell",
+        "untested",
+    ]
     #: Tests with a per-test coverage row for the file (execution proof).
     covered_by: tuple[str, ...] = ()
     #: Test files that reach it in the dependency graph (a recorded edge).
@@ -182,29 +172,29 @@ def judge_file_tests(
     reached: Mapping[str, Iterable[str]],
     test_files: frozenset[str],
     indexed_files: frozenset[str] | tuple[()],
+    unknown: Collection[str] = (),
 ) -> dict[str, FileTests]:
-    """``tested`` or ``untested`` for each of *candidates* (code files
+    """``tested``, ``cannot_tell`` or ``untested`` for each of *candidates* (code files
     :func:`settle_file_tests` left), from its evidence, strongest first.
 
     *covered* is each file's tests with a per-test coverage row, *reached* the
     test files reaching it in the dependency graph (``tests_reaching_by_tier``
     with ``helpers=True``); a name match against *test_files* is the third
-    signal. A file with none is ``untested``. Whether an untested file declares
+    signal. A file with none is ``untested``, or ``cannot_tell`` when it is among
+    *unknown* (the graph cannot answer for it either way). Whether an untested file declares
     only types (``type_only``) needs its source, so it is the caller's.
     """
-    from repowise.core.analysis.test_reachability import tests_matching_by_name
+    from repowise.core.analysis.test_reachability import tests_named_for
 
-    subjects = {p: _subject_names(p) for p in candidates}
-    named = tests_matching_by_name(
-        sorted({n for ns in subjects.values() for n in ns}),
-        test_files,
-        indexed_files,
-    )
+    candidates = list(candidates)
+    named = tests_named_for(candidates, test_files, indexed_files)
     rows: dict[str, FileTests] = {}
-    for p, names in subjects.items():
-        by_name = tuple(dict.fromkeys(t for n in names if n in named for t in named[n].tests))
+    for p in candidates:
+        # The graph's rule has already weighed the names of a file it cannot answer for.
+        by_name = tuple(named[p].tests) if p in named and p not in unknown else ()
         evidence = (tuple(covered.get(p, ())), tuple(reached.get(p, ())), by_name)
-        rows[p] = FileTests("tested" if any(evidence) else "untested", *evidence)
+        silent = "cannot_tell" if p in unknown else "untested"
+        rows[p] = FileTests("tested" if any(evidence) else silent, *evidence)
     return rows
 
 
@@ -245,32 +235,38 @@ async def _code_file_tests(
 ) -> dict[str, FileTests]:
     """:func:`file_tests` for code files that are not tests themselves."""
     from repowise.core.analysis.test_reachability import (
+        any_tests_reaching,
         read_under,
-        tests_reaching_by_tier,
         type_only_files,
     )
     from repowise.core.persistence.crud import covered_source_files
 
     covered = await covered_source_files(session, repo_id, set(candidates))
-    # With the helper, barrel and package hops: silence here is about to
-    # become "untested", so every tier that can show a test loads the file
-    # runs first. Degrades to "no signal" and never raises: a failed walk
-    # must not turn into a false accusation.
+    # The answer the Tests page gives. Degrades to "cannot tell" and never
+    # raises: a failed walk must not turn into a false accusation.
+    walked = True
     try:
-        found = await tests_reaching_by_tier(
-            session, repo_id, candidates, test_files=set(test_files), helpers=True
-        )
-        reached = {p: by.tests for p, by in found.items()}
+        found = await any_tests_reaching(session, repo_id, candidates)
     except Exception:
-        reached = {}
+        found, walked = {}, False
+    unknown = {p for p, row in found.items() if row.state == "cannot_tell"}
+    reached = {
+        p: row.reached.tests if row.reached else row.mocked_by
+        for p, row in found.items()
+        if p not in unknown and not (row.reached and row.reached.via == "name-match")
+    }
     rows = judge_file_tests(
         candidates,
         covered=covered,
         reached=reached,
         test_files=test_files,
         indexed_files=indexed_files,
+        unknown=unknown,
     )
-    gaps = [p for p, row in rows.items() if row.state == "untested"]
+    if not walked:
+        silent = FileTests("cannot_tell")
+        rows = {p: silent if row.state == "untested" else row for p, row in rows.items()}
+    gaps = [p for p, row in rows.items() if row.state in ("untested", "cannot_tell")]
     if gaps:
         root = (
             await session.execute(select(Repository.local_path).where(Repository.id == repo_id))
@@ -334,6 +330,7 @@ class PRBlastRadiusAnalyzer:
         exclude_spec: Any = None,
         *,
         with_graph: bool = False,
+        deleted: Collection[str] = (),
     ) -> dict:
         """Return full blast-radius analysis for the given changed files.
 
@@ -348,6 +345,9 @@ class PRBlastRadiusAnalyzer:
             through (``via``), and add ``affected_signals``: per affected
             file, its hotspot verdict, health score and module. Off by
             default, so the MCP reply that reuses this analysis keeps its size.
+            A screen's ``test_impact`` holds only tests that can still run.
+        deleted:
+            The paths the change removes: a test among them is not one to run.
         """
         if exclude_spec is None:
             repo_path = (
@@ -395,7 +395,14 @@ class PRBlastRadiusAnalyzer:
         structural_impact_score = self._compute_overall_risk(direct_risks, transitive_affected)
         from repowise.core.code_origin import path_origin
 
-        result = {
+        extras: dict[str, Any] = {}
+        if with_graph:
+            from repowise.core.analysis.test_impact import without_missing_tests
+
+            test_impact = without_missing_tests(test_impact, deleted)
+            extras = await self._screen_extras(all_affected_paths, changed_files, test_impact)
+        is_test = {s["path"]: s["is_test"] for s in extras.get("affected_signals", [])}
+        return {
             "direct_risks": direct_risks,
             "transitive_affected": transitive_affected,
             "cochange_warnings": cochange_warnings,
@@ -405,12 +412,13 @@ class PRBlastRadiusAnalyzer:
             # Non-test dependents floor the band, as MCP's ``may_break`` total does.
             **structural_impact_contract(
                 structural_impact_score,
-                dependents=sum(path_origin(e["path"]) != "test" for e in transitive_affected),
+                dependents=sum(
+                    not is_test.get(e["path"], path_origin(e["path"]) == "test")
+                    for e in transitive_affected
+                ),
             ),
+            **extras,
         }
-        if with_graph:
-            result.update(await self._screen_extras(all_affected_paths, changed_files, test_impact))
-        return result
 
     async def _screen_extras(
         self, affected: list[str], changed_files: list[str], test_impact: dict
@@ -602,11 +610,14 @@ class PRBlastRadiusAnalyzer:
         has none of them, and a screen says so rather than calling it untested
         or unowned. A doc or config file the graph skips still has history.
         """
+        from repowise.core.code_origin import origins_of
+
         if not paths:
             return []
         hotspot: dict[str, bool] = {}
         indexed: set[str] = set()
         health: dict[str, tuple[float | None, str | None]] = {}
+        stored: dict[str, str | None] = {}
         # Chunked: a branch can reach thousands of files and SQLite caps bound
         # parameters per statement.
         for i in range(0, len(paths), 500):
@@ -618,15 +629,19 @@ class PRBlastRadiusAnalyzer:
                 )
             ):
                 hotspot[path] = bool(is_hot)
-            for path, score, module in await self._session.execute(
+            for path, score, module, origin in await self._session.execute(
                 select(
-                    HealthFileMetric.file_path, HealthFileMetric.score, HealthFileMetric.module
+                    HealthFileMetric.file_path,
+                    HealthFileMetric.score,
+                    HealthFileMetric.module,
+                    HealthFileMetric.code_origin,
                 ).where(
                     HealthFileMetric.repository_id == self._repo_id,
                     HealthFileMetric.file_path.in_(chunk),
                 )
             ):
                 health[path] = (score, module)
+                stored[path] = origin
             indexed.update(
                 (
                     await self._session.execute(
@@ -637,13 +652,14 @@ class PRBlastRadiusAnalyzer:
                     )
                 ).scalars()
             )
+        origins = origins_of(paths, stored)
         return [
             {
                 "path": p,
                 "is_hotspot": hotspot.get(p),
                 "health_score": health.get(p, (None, None))[0],
                 "module": health.get(p, (None, None))[1],
-                "is_test": p in test_files,
+                "is_test": p in test_files or origins[p] == "test",
                 "indexed": p in indexed or p in hotspot or p in health,
             }
             for p in paths

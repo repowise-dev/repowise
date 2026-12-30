@@ -2,21 +2,30 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.dead_code.risk_factors import (
-    RISK_CAP_CONFIDENCE,
-)
+from repowise.core.analysis.dead_code.risk_factors import LIST_FLOOR
 from repowise.core.analysis.dead_code.serving import (
+    EVERYTHING_STORED,
+    TIER_FLOORS,
     FindingFilters,
     ServedFinding,
+    finding_order,
     serve_findings,
     split_production,
+    tier_of,
 )
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.dead_code import finding_origins
-from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
+from repowise.server.deps import (
+    cross_repo_cut_inputs,
+    get_db_session,
+    may_reach_object_repo,
+    verify_api_key,
+)
 from repowise.server.routers._unverified import UnverifiedQuery
 from repowise.server.schemas import (
     DeadCodeAnalyzeResponse,
@@ -48,7 +57,18 @@ async def list_dead_code(
     repo_id: str,
     request: Request,
     kind: str | None = Query(None, description="Filter by finding kind"),
-    min_confidence: float = Query(RISK_CAP_CONFIDENCE, ge=0.0, le=1.0),
+    min_confidence: float | None = Query(
+        None,
+        ge=0.0,
+        le=1.0,
+        description=(
+            f"Open findings start at {LIST_FLOOR}, the list; {EVERYTHING_STORED} adds those that "
+            "need a look. Another status returns every finding with it."
+        ),
+    ),
+    tier: Literal["high", "medium", "low"] | None = Query(
+        None, description="One tier only; low is the findings that need a look."
+    ),
     status: str = Query("open"),
     safe_only: bool = Query(False),
     limit: int = Query(100, ge=1, le=500),
@@ -56,15 +76,18 @@ async def list_dead_code(
     session: AsyncSession = Depends(get_db_session),
 ) -> list[DeadCodeFindingResponse]:
     """List dead code findings for a repository."""
-    # The cut only lowers confidence, so the SQL floor keeps a superset.
+    # No SQL floor: a request for everything stored includes the rows a cut lowered.
     rows = await crud.get_dead_code_findings(
         session,
         repo_id,
         kind=kind,
-        min_confidence=min_confidence,
         status=status,
         include_unverified=include_unverified,
     )
+    if tier == "low":
+        min_confidence = TIER_FLOORS["low"]
+    elif min_confidence is None:
+        min_confidence = LIST_FLOOR if status == "open" else EVERYTHING_STORED
     filters = FindingFilters(
         kind=None, safe_only=safe_only, min_confidence=min_confidence, directory=None, owner=None
     )
@@ -73,7 +96,9 @@ async def list_dead_code(
     findings, _outside = split_production(
         findings, await finding_origins(session, repo_id, findings)
     )
-    findings.sort(key=lambda f: -f.confidence)
+    if tier:
+        findings = [f for f in findings if tier_of(f.confidence) == tier]
+    findings.sort(key=finding_order)
     return [_response(f) for f in findings[:limit]]
 
 
@@ -163,7 +188,8 @@ async def resolve_finding(
         )
 
     finding = await crud.update_dead_code_status(session, finding_id, body.status, body.note)
-    if finding is None:
+    # Raising rolls the update back.
+    if finding is None or not await may_reach_object_repo(request, session, finding.repository_id):
         raise HTTPException(status_code=404, detail="Finding not found")
     repo_id = finding.repository_id
     return _response(serve_findings([finding], **cross_repo_cut_inputs(request, repo_id))[0])

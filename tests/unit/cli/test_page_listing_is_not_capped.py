@@ -80,6 +80,26 @@ async def _build_repo(tmp_path: Path) -> Path:
                 for i in range(PAGE_TOTAL)
             ],
         )
+        await session.execute(
+            insert(Page),
+            {
+                "created_at": base,
+                "updated_at": base,
+                "id": "document_section:README.md#overview",
+                "repository_id": repo.id,
+                "page_type": "document_section",
+                "title": "Overview",
+                "content": "Body.",
+                "summary": "",
+                "target_path": "README.md",
+                "source_hash": "",
+                "model_name": "mock",
+                "provider_name": "mock",
+                "freshness_status": "fresh",
+                "input_tokens": 5,
+                "output_tokens": 5,
+            },
+        )
         await session.commit()
     await engine.dispose()
     return repo_path
@@ -92,7 +112,8 @@ def test_status_counts_every_page_and_its_tokens(tmp_path: Path) -> None:
     counts, total_tokens = asyncio.run(status_cmd._query_pages(repo_path))
 
     assert counts["file_page"] == PAGE_TOTAL
-    assert total_tokens == PAGE_TOTAL * 3
+    assert counts["document_section"] == 1
+    assert total_tokens == PAGE_TOTAL * 3, "a document section is not a page"
 
 
 def test_export_walks_past_the_old_cap(tmp_path: Path) -> None:

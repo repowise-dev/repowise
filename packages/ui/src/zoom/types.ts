@@ -24,6 +24,13 @@ export interface ZoomMetrics {
   on_flow_count: number;
 }
 
+/** A file that starts the code. */
+export interface ZoomEntryFile {
+  path: string;
+  /** The walkthrough of what it starts, or null when no page follows it. */
+  walkthrough_page_id: string | null;
+}
+
 export interface ZoomNode {
   id: string;
   parent_id: string | null;
@@ -55,6 +62,9 @@ export interface ZoomNode {
    *  first. One id = the node lies wholly inside that container; several =
    *  it spans them (curated layers cut across deployables). Optional. */
   container_ids?: string[];
+  /** Up to eight of the files `metrics.entry_point_count` counts, best first.
+   *  Optional: an older server omits it. */
+  entry_files?: ZoomEntryFile[];
 }
 
 /** An aggregated edge between two sibling subtrees under a shared parent. */

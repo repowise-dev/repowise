@@ -148,6 +148,10 @@ _CJS_WRITES = [
     "Object.assign(module.exports, { run });",
     'Object.defineProperty(exports, "run", { value: run });',
     'Object.defineProperty(module.exports, "run", { value: run });',
+    "module[`exports`] = { run };",
+    "module.exports.api.run = run;",
+    "exports.api.run = run;",
+    'Object.defineProperty(module, "exports", { value: { run } });',
 ]
 
 
@@ -180,3 +184,51 @@ def test_export_shape_still_reads_a_commonjs_default() -> None:
     assert export_shape("src/mod.js", frozenset({"run"}), blob) == frozenset({"default"})
     read_only = b"export const run = 1;\nconst prev = module.exports;\n"
     assert export_shape("src/mod.ts", frozenset({"run"}), read_only) == frozenset({"run"})
+
+
+def test_module_augmentation_member_is_not_a_file_export() -> None:
+    # A FormKit/Vue/Pinia augmentation merges into the package's types. It is
+    # not an export of this file, so "no importers" says nothing about it.
+    src = """
+declare module "@formkit/inputs" {
+  export interface FormKitInputProps {
+    userSelect: { type: "userSelect"; value?: string };
+  }
+}
+"""
+    assert _symbols(src)["FormKitInputProps"] == "private"
+
+
+def test_augmentation_does_not_demote_the_files_own_exports() -> None:
+    src = """
+declare module "vue-router" {
+  export interface RouteMeta { title?: string }
+}
+export const install = () => {};
+export interface Options { strict: boolean }
+"""
+    vis = _symbols(src)
+    assert vis["RouteMeta"] == "private"
+    assert vis["install"] == "public"
+    assert vis["Options"] == "public"
+
+
+def test_namespace_members_stay_public() -> None:
+    # ``export namespace X {}`` is a real declaration of this file.
+    src = """
+export namespace Shapes {
+  export interface Square { side: number }
+}
+"""
+    assert _symbols(src)["Square"] == "public"
+
+
+def test_declare_module_with_identifier_name_keeps_exported_members_public() -> None:
+    # The old ``declare module Foo {}`` form names a module of this file, not a
+    # package augmentation, so its exported members stay public.
+    src = """
+declare module Legacy {
+  export interface Thing { a: number }
+}
+"""
+    assert _symbols(src)["Thing"] == "public"

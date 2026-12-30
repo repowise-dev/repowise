@@ -842,7 +842,10 @@ def _dead_candidate(c: _Collector, f: Any, excluded: frozenset[str]) -> bool:
 
 
 async def _dead_code(c: _Collector) -> None:
-    """High-tier ``unused_export`` and ``unreachable_file`` with no runtime contradiction."""
+    """High-tier unused exports with no runtime contradiction.
+
+    No whole file: it is a candidate to check, not work to order.
+    """
     from repowise.core.analysis.dead_code.serving import is_safe
     from repowise.core.analysis.finding_registry import excluded_types
 
@@ -856,7 +859,6 @@ async def _dead_code(c: _Collector) -> None:
         safe = bool(f.safe_to_delete) and is_safe(f)
         lines = int(f.lines or 0)
         ref = dead_code_ref(kind, symbol, path)
-        what = f"{symbol} in {path}" if symbol else path
         c.add(
             (Member("dead_code", ref),),
             theme="dead-code",
@@ -864,7 +866,7 @@ async def _dead_code(c: _Collector) -> None:
             rule=kind,
             layer="dead_code",
             identity=ref,
-            title=("Delete " if safe else "Verify, then delete ") + what,
+            title=f"{'Delete' if safe else 'Verify, then delete'} {symbol} in {path}",
             path=path,
             locations=[_location(path, symbol, f.start_line, f.end_line)],
             facts=c.facts(path, lines_removed=lines, confidence=float(f.confidence)),
@@ -877,8 +879,9 @@ async def _dead_code(c: _Collector) -> None:
 
 
 async def _dead_rows(c: _Collector) -> list[Any]:
-    """Open ``unused_export`` and ``unreachable_file`` rows as every surface serves them."""
+    """Open ``unused_export`` rows as every surface serves them."""
     from repowise.core.analysis.dead_code.serving import serve_findings
+    from repowise.core.persistence.crud.analysis.index_presence import finding_in_index
     from repowise.core.persistence.models import DeadCodeFinding as D
 
     rows = list(
@@ -887,14 +890,15 @@ async def _dead_rows(c: _Collector) -> list[Any]:
                 select(D).where(
                     D.repository_id == c.report.repository_id,
                     D.status.in_(_UNRESOLVED),
-                    D.kind.in_(("unused_export", "unreachable_file")),
+                    finding_in_index(D),
+                    D.kind == "unused_export",
                 )
             )
         ).scalars()
     )
     cut = c.report.cross_repo or {}
     served = serve_findings(rows, cut.get("lookup"), cut.get("alias"))
-    return sorted(served, key=lambda f: (f.file_path, f.kind, f.symbol_name or ""))
+    return sorted(served, key=lambda f: (f.file_path, f.symbol_name or ""))
 
 
 # ---------------------------------------------------------------------------
@@ -960,6 +964,7 @@ async def _test_gap_rows(c: _Collector, marker: str) -> list[Any]:
         _filter_excluded_paths,
         health_exclude_spec,
     )
+    from repowise.core.persistence.crud.analysis.index_presence import finding_in_index
     from repowise.core.persistence.crud.analysis.shown import shown
     from repowise.core.persistence.models import HealthFinding as H
 
@@ -977,6 +982,7 @@ async def _test_gap_rows(c: _Collector, marker: str) -> list[Any]:
         .where(
             H.repository_id == rid,
             H.status.in_(_UNRESOLVED),
+            finding_in_index(H),
             H.biomarker_type == marker,
             shown("health", H.biomarker_type, H.file_path, requested=[marker]),
         )

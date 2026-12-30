@@ -12,7 +12,6 @@ export * from "./graph-truncation-banner";
 export * from "./graph-canvas-shell";
 export * from "./graph-scope-breadcrumb";
 export * from "./graph-flow";
-export * from "./graph-flow-panel";
 export * from "./edge-provenance";
 export * from "./context";
 export * from "./elk-layout";
