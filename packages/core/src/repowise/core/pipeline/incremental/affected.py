@@ -48,7 +48,7 @@ MAX_SCOPE_SHARE = 0.2
 # The share where every file to redo is in one of these languages, measured on repositories
 # of each: a patch of half the files takes 60 to 75% of the time of a full build.
 _MAX_MEASURED_SCOPE_SHARE = 0.5
-_MEASURED_LANGUAGES = frozenset({"python", "typescript", "javascript", "go"})
+_MEASURED_LANGUAGES = frozenset({"python", "typescript", "javascript", "go", "svelte"})
 # A scope of a few files is always cheap, whatever the repository's size.
 SCOPE_FLOOR = 8
 
@@ -553,6 +553,12 @@ _MOCKED_LANGUAGES = frozenset({"typescript", "javascript"})
 
 _NAME_WORD = re.compile(r"[\w$]+")
 
+#: Languages whose files are resolved from their parse alone: no resolver reads their text,
+#: so a word of the markup or a comment binds nothing.
+_READ_BY_SITES = frozenset({"svelte"})
+_SITE_NAMES = ("scope_name", "namespace")
+_SITE_LISTS = ("argument_types", "argument_names", "supplied_props")
+
 # What may stand on either side of a spelled word for it to be the whole word.
 _WORD_BYTES = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
 
@@ -594,6 +600,28 @@ def _files_spelling(
         and _resolvable(parsed)
         and _spells(source_map.get(path), exact, folded)
     }
+
+
+def _parsed_words(parsed: Any) -> Iterator[str]:
+    """The words of every name *parsed* can look up. An import's path is not one: it is resolved again."""
+    for site in (*parsed.calls, *parsed.references, *parsed.task_uses):
+        while site is not None:
+            named = (site.target_name, site.receiver_name, *(getattr(site, field, None) for field in _SITE_NAMES))
+            listed = (name for field in _SITE_LISTS for name in getattr(site, field, None) or ())
+            yield from (word for name in (*named, *listed) if name for word in _NAME_WORD.findall(name))
+            site = getattr(site, "receiver_call", None)
+    others = [*parsed.exports, *parsed.export_aliases, *parsed.export_aliases.values()]
+    others += [sym.signature.replace(sym.name, " ", 1) for sym in parsed.symbols if sym.signature]
+    others += [name for rel in parsed.heritage for name in (rel.parent_name, rel.written)]
+    others += [name for ref in parsed.type_refs for name in (ref.type_name, ref.qualifier)]
+    for imp in parsed.imports:
+        others += [*imp.imported_names, *(name for b in imp.bindings for name in (b.local_name, b.exported_name))]
+    yield from (word for name in others if name for word in _NAME_WORD.findall(name))
+
+
+def _files_with_sites_of(parsed_files: dict[str, Any], names: Collection[str]) -> set[str]:
+    """Files whose parse holds one of *names*."""
+    return {path for path, pf in parsed_files.items() if not names.isdisjoint(_parsed_words(pf))}
 
 
 def _files_naming(parsed_files: dict[str, Any], names: Collection[str]) -> set[str]:
@@ -928,7 +956,12 @@ def expand_scope(
         if pf.file_info.language not in READS_KEPT or pf.file_info.language in _C_LANGUAGES
     }
     kept = {p: pf for p, pf in parsed_files.items() if p not in unread}
-    spelling = _files_spelling(unread, source_map, names - include_only, plan.stems, scope)
+    read_by_text = {p: pf for p, pf in unread.items() if pf.file_info.language not in _READ_BY_SITES}
+    spelling = _files_spelling(read_by_text, source_map, names - include_only, plan.stems, scope)
+    at_sites = {p: pf for p, pf in unread.items() if p not in read_by_text}
+    spelling |= _files_with_sites_of(at_sites, names - include_only)
+    # Only a type is ever looked up by a file's name.
+    spelling |= _files_typed_by_name(at_sites, (), plan.stems)
     edited = {*plan.scope, *rerouted}
     scope |= _without_other_languages(spelling, plan, edited, parsed_files, source_map)
     exact = {p: pf for p, pf in kept.items() if pf.file_info.language in EXACT_TYPE_LANGUAGES}
