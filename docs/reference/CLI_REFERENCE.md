@@ -467,6 +467,8 @@ Plus the [shared options](#shared-options-ask-context-symbol-why).
 `community`, `decisions`, `health`, `skeleton`, `skeleton+`, `doc_drift`, `symbols`, `changes`, `provenance`,
 `suspects`, `files` (on a directory: every file and its tests), `facts` (a symbol's fact row and tests).
 
+When none of the targets can be resolved, the output still names each one and the command exits 1. With at least one found it exits 0.
+
 ---
 
 ### `repowise symbol SYMBOL_ID`

@@ -929,6 +929,66 @@ def test_context_prints_the_marker_that_recovers_truncated_content(monkeypatch, 
     assert "repowise expand abc123" in result.stdout
 
 
+def _miss(name: str) -> dict:
+    """The card for a name that resolved to nothing; the tool leaves its key off it."""
+    return {"error": f"Target not found: '{name}'"}
+
+
+#: One found target and one missing, as ``get_context`` answers: no card repeats its key.
+HALF_FOUND_PAYLOAD = {
+    "targets": {"a.py": {"type": "file", "docs": {"title": "File: a.py"}}, "nope": _miss("nope")},
+    "_meta": {},
+}
+
+
+def test_context_names_an_unknown_target_and_exits_non_zero(monkeypatch, repo):
+    payload = {"targets": {"nope": _miss("nope")}, "_meta": {}}
+    result = _invoke(monkeypatch, context_command, ["nope"], repo, payload, expect_exit=1)
+    assert "nope: Target not found: 'nope'" in result.stdout
+
+
+def test_context_json_card_carries_the_requested_name(monkeypatch, repo):
+    payload = {"targets": {"nope": _miss("nope")}, "_meta": {}}
+    result = _invoke(
+        monkeypatch, context_command, ["nope", "--format", "json"], repo, payload, expect_exit=1
+    )
+    assert json.loads(result.stdout)["targets"] == {"nope": {"target": "nope", **_miss("nope")}}
+
+
+def test_context_full_exits_non_zero_when_nothing_resolved(monkeypatch, repo):
+    """The raw reply is emitted untouched; only the status changes."""
+    payload = {"targets": {"nope": _miss("nope"), "nah": _miss("nah")}, "_meta": {}}
+    result = _invoke(
+        monkeypatch, context_command, ["nope", "nah", "--full"], repo, payload, expect_exit=1
+    )
+    assert json.loads(result.stdout) == payload
+
+
+def test_context_with_one_known_target_exits_zero_and_shows_the_missing_one(monkeypatch, repo):
+    args = ["a.py", "nope"]
+    table = _invoke(monkeypatch, context_command, args, repo, HALF_FOUND_PAYLOAD).stdout
+    assert "File: a.py" in table
+    assert "nope: Target not found: 'nope'" in table
+
+    result = _invoke(
+        monkeypatch, context_command, [*args, "--format", "json"], repo, HALF_FOUND_PAYLOAD
+    )
+    cards = json.loads(result.stdout)["targets"]
+    assert {key: card["target"] for key, card in cards.items()} == {"a.py": "a.py", "nope": "nope"}
+    assert cards["nope"]["error"] == "Target not found: 'nope'"
+
+
+def test_context_with_a_dropped_target_does_not_claim_nothing_resolved(monkeypatch, repo):
+    """A target cut to fit the budget was not looked up in vain."""
+    payload = {
+        "targets": {"nope": _miss("nope")},
+        "truncated": True,
+        "dropped_targets": ["a.py"],
+        "_meta": {},
+    }
+    _invoke(monkeypatch, context_command, ["a.py", "nope"], repo, payload)
+
+
 def test_why_renders_the_archaeology_it_falls_back_to(monkeypatch, repo):
     result = _invoke(monkeypatch, why_command, ["a.py"], repo, WHY_UNGOVERNED_PAYLOAD)
     assert "Git archaeology" in result.stdout
