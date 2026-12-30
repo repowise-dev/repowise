@@ -42,8 +42,8 @@ _APP = {
         '<Icon name="x" on:click={() => track()} />{$count}<Late />\n'
     ),
     "src/routes/+page.ts": 'import { track } from "$lib/stores";\nexport const load = () => track();\n',
-    # Names a component it never imports.
-    "src/routes/about/+page.svelte": "<Banner />\n",
+    # Names components it never imports.
+    "src/routes/about/+page.svelte": "<Banner /><Über />\n",
 }
 
 _OPEN = "  export function open() { return 1; }\n"
@@ -100,6 +100,11 @@ def _swapped(path: str, old: str, new: str) -> dict[str, str]:
             {"src/lib/Banner.svelte": "<p>hi</p>\n"},
             {"src/routes/about/+page.svelte"},
             id="a-component-used-without-an-import-appears",
+        ),
+        pytest.param(
+            {"src/lib/Über.svelte": "<p>hi</p>\n"},
+            {"src/routes/about/+page.svelte"},
+            id="a-component-with-a-name-outside-ascii-appears",
         ),
         pytest.param(
             {"src/lib/Icon.svelte": None},
@@ -176,8 +181,21 @@ def test_a_word_of_the_markup_reaches_nothing(tmp_path: Path) -> None:
     assert page.keys().isdisjoint(plan.scope)
 
 
+def test_a_new_page_reaches_no_other_page(tmp_path: Path) -> None:
+    """Every page is a component called ``page``; declaring the name is not looking it up."""
+    repo = PatchedRepo(tmp_path, _APP)
+    page = "src/routes/blog/+page.svelte"
+    plan, wrong, _ = repo.update({**_APP, page: _APP["src/routes/+page.svelte"]})
+    assert not wrong, "\n".join(wrong)
+    assert plan.scope == (page,)
+
+
 def test_no_resolver_reads_the_text_of_a_component(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A patch looks for names in the parse of a component alone, so its text must decide nothing."""
+    """A patch looks for names in the parse of a component, so its text must decide nothing.
+
+    It may decide what stays inside the file: whether a function calls itself.
+    """
+    from repowise.core.ingestion.call_receiver_typing import ReceiverTypingMixin
     from repowise.core.ingestion.graph import GraphBuilder
     from repowise.core.pipeline.incremental import build_repo_graph
 
@@ -188,5 +206,9 @@ def test_no_resolver_reads_the_text_of_a_component(tmp_path: Path, monkeypatch: 
     def without_components(self: GraphBuilder, sources: dict[str, bytes] | None) -> None:
         given(self, {p: b"\n" if p.endswith(".svelte") else s for p, s in (sources or {}).items()})
 
+    text_of = ReceiverTypingMixin._text_of
     monkeypatch.setattr(GraphBuilder, "set_source_map", without_components)
+    monkeypatch.setattr(
+        ReceiverTypingMixin, "_text_of", lambda self, p: "" if p.endswith(".svelte") else text_of(self, p)
+    )
     assert not differences(graph_of(build_repo_graph(tmp_path, [], collect_sources=True)[2]), read)

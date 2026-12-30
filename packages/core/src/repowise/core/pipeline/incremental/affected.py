@@ -553,8 +553,8 @@ _MOCKED_LANGUAGES = frozenset({"typescript", "javascript"})
 
 _NAME_WORD = re.compile(r"[\w$]+")
 
-#: Languages whose files are resolved from their parse alone: no resolver reads their text,
-#: so a word of the markup or a comment binds nothing.
+#: Languages whose files are resolved from their parse: a word of the markup or a comment
+#: binds nothing. The text only tells whether a function calls itself.
 _READ_BY_SITES = frozenset({"svelte"})
 _SITE_NAMES = ("scope_name", "namespace")
 _SITE_LISTS = ("argument_types", "argument_names", "supplied_props")
@@ -610,7 +610,8 @@ def _parsed_words(parsed: Any) -> Iterator[str]:
             listed = (name for field in _SITE_LISTS for name in getattr(site, field, None) or ())
             yield from (word for name in (*named, *listed) if name for word in _NAME_WORD.findall(name))
             site = getattr(site, "receiver_call", None)
-    others = [*parsed.exports, *parsed.export_aliases, *parsed.export_aliases.values()]
+    # What a file declares it does not look up: every ``+page.svelte`` is a component ``page``.
+    others = [*parsed.export_aliases, *parsed.export_aliases.values()]
     others += [sym.signature.replace(sym.name, " ", 1) for sym in parsed.symbols if sym.signature]
     others += [name for rel in parsed.heritage for name in (rel.parent_name, rel.written)]
     others += [name for ref in parsed.type_refs for name in (ref.type_name, ref.qualifier)]
