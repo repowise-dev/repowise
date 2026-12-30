@@ -153,7 +153,8 @@ def _fact_names(fact: tuple) -> tuple[set[str], bool]:
         _, name, parent, language, _key = fact
         if parent and _unspelled(name, language):
             return set(_words(parent)), False
-        return set(_words(name, parent)), _unspelled(name, language)
+        # A shell function may be called ``..``: no word, so the whole name is looked for.
+        return set(_words(name, parent)) or {name}, _unspelled(name, language)
     if kind == "import":
         names = set(_words(*fact[2]))
         for local, exported in fact[3]:

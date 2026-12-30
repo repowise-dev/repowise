@@ -1125,6 +1125,7 @@ ping_host() {
 check() {
   ping_host
   fetch
+  ..
 }
 """),
     (
@@ -1134,7 +1135,7 @@ check() {
         _swap("imports", "bin/run.sh", "../lib/util", "../lib/net.sh"),
         _swap("body", "lib/log.sh", 'echo "$1"', 'echo "log: $1"'),
         Edit("move_file", move=(("lib/log.sh", "lib/print.sh"),)),
-        Edit("add_file", add=(("lib/late.sh", "late() {\n  ping_host\n}\n"), ("old/lib/net.sh", "fetch() { :; }\n"))),
+        Edit("add_file", add=(("lib/late.sh", "late() {\n  ping_host\n}\n..() { cd ..; }\n"), ("old/lib/net.sh", "fetch() { :; }\n"))),
         Edit("remove_file", remove=("lib/extra.sh",)),
     ),
     without=frozenset({"return_type", "field_type", "base_class", "initialiser"}),
