@@ -25,8 +25,9 @@ class StoredUsage:
             return None
         graph = graph_builder.graph()
         dependents, callers = _count(previous["edges"])
-        # The bar is over the files health reads. One the graph has and this run did not
-        # parse was not among them; one that is gone was.
+        # The bar is over the files health parses, and every run parses all of them. One the
+        # graph has and this run did not parse (a data file) was not among them; one that is
+        # gone was.
         return cls(
             {p: n for p, n in dependents.items() if p in parsed_paths or p not in graph}, callers
         )
