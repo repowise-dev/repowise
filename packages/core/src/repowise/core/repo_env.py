@@ -54,6 +54,8 @@ _PROCESS_ONLY_VARS = frozenset(
         # The cache key belongs to the machine, not to a repo.
         "REPOWISE_CACHE_HMAC_KEY",
         "REPOWISE_CACHE_KEY_PATH",
+        # The host chooses how to steer its agents, not the checkout.
+        "REPOWISE_NO_CALL_FIRST",
         "SSH_ASKPASS",
         "JAVA_TOOL_OPTIONS",
         "JDK_JAVA_OPTIONS",

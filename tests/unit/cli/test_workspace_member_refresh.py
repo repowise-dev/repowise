@@ -58,6 +58,23 @@ def test_second_refresh_skips_every_unchanged_member(tmp_path, refreshed):
     assert refreshed == []
 
 
+def test_call_first_opt_out_invalidates_member_refresh(tmp_path, refreshed, monkeypatch):
+    ws_config = _ws(tmp_path, "api")
+    _refresh(tmp_path, ws_config)
+    refreshed.clear()
+
+    monkeypatch.setenv("REPOWISE_NO_CALL_FIRST", "1")
+    _refresh(tmp_path, ws_config)
+    assert refreshed == ["api"]
+    refreshed.clear()
+    monkeypatch.setenv("REPOWISE_NO_CALL_FIRST", "yes")
+    _refresh(tmp_path, ws_config)
+    assert refreshed == []
+    monkeypatch.delenv("REPOWISE_NO_CALL_FIRST")
+    _refresh(tmp_path, ws_config)
+    assert refreshed == ["api"]
+
+
 def test_a_write_to_one_store_refreshes_only_that_member(tmp_path, refreshed):
     ws_config = _ws(tmp_path, "api", "web")
     _refresh(tmp_path, ws_config)

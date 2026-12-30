@@ -1759,7 +1759,8 @@ including `distill` and `expand`. `SessionStart` keeps freshness, setup and
 decision context. `SubagentStart` has nothing else to say and emits no output.
 This does not change `CLAUDE.md`, other editors' rules or the Codex startup hook.
 
-The switch is not saved. Pass it on later refreshes too. To restore the
+The switch is process-only, not read from `.repowise/.env`. Pass it on
+later refreshes too. To restore the
 instruction, unset it for the hooks and rerun the same file commands without it.
 
 `REPOWISE_SKIP_EDITOR_SETUP` makes `init` skip machine-wide editor config
