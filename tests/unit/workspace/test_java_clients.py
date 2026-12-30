@@ -528,6 +528,65 @@ class Client {
 }
 """
 
+URI_FUNCTIONS = """import org.springframework.web.reactive.function.client.WebClient;
+
+class Client {
+    private static final String STOCK = "/stock";
+
+    void run(String id, String kind) {
+        webClient.get().uri(uri -> uri.path("/settings/" + id).queryParam("kind", kind).build()).retrieve();
+        webClient.get().uri(b -> b.path("/owners/{ownerId}/pets")
+                .queryParamIfPresent("kind", Optional.ofNullable(kind)).build(id)).retrieve();
+        webClient.get().uri((b) -> b.path(STOCK).query("sort=name").queryParams(params).build()).retrieve();
+        webClient.delete().uri(b -> b
+                // the open cart, its lines :) and the user's (see below
+                .path("/carts/" + id + "/lines") /* all, of them ( */
+                .build()).retrieve();
+    }
+}
+"""
+
+# Each function hides a part of the path, or may change it.
+URI_FUNCTIONS_REFUSED = """import org.springframework.web.reactive.function.client.WebClient;
+
+class Client {
+    private static final String BASED = ApiPaths.BASE + "/based";
+    private static final String TAILED = "/tailed" + Paths.SUFFIX;
+    private static final String ABSOLUTE = "http://cart:8080/absolute";
+
+    void run(String id, String path, String suffix) {
+        String local = "/local/" + id + suffix;
+        String led = suffix + "/led-local";
+        String formatted = String.format("/formatted-local%s", suffix);
+        webClient.get().uri(b -> b.path(BASED).build()).retrieve();
+        webClient.get().uri(b -> b.path(TAILED).build()).retrieve();
+        webClient.get().uri(b -> b.path(local).build()).retrieve();
+        webClient.get().uri(b -> b.path(led).build()).retrieve();
+        webClient.get().uri(b -> b.path(formatted).build()).retrieve();
+        webClient.get().uri(b -> b.path(ABSOLUTE).build()).retrieve();
+        webClient.get().uri(b -> b.path("http://cart:8080/host").build()).retrieve();
+        webClient.get().uri(b -> b.path("/query?k=1").build()).retrieve();
+        webClient.get().uri(b -> b.replacePath("/replaced").build()).retrieve();
+        webClient.get().uri(b -> other.path("/another-object").build()).retrieve();
+        webClient.get().uri(b -> b.path("/resolved").build() // then, resolved
+                .resolve(suffix)).retrieve();
+        webClient.get().uri(b -> { return b.path("/block").build(); }).retrieve();
+        webClient.get().uri(this::address).retrieve();
+        webClient.get().uri(b -> b.path("/a").path("/b").build()).retrieve();
+        webClient.get().uri(b -> b.path("/segments").pathSegment(id).build()).retrieve();
+        webClient.get().uri(b -> b.host("other").path("/elsewhere").build()).retrieve();
+        webClient.get().uri(b -> b.path("/unbuilt")).retrieve();
+        webClient.get().uri(b -> b.path("/built").build().resolve(suffix)).retrieve();
+        webClient.get().uri(b -> b.path("/glued" + suffix).build()).retrieve();
+        webClient.get().uri(b -> b.path("/glued/" + id + suffix).build()).retrieve();
+        webClient.get().uri(b -> b.path(suffix + "/led").build()).retrieve();
+        webClient.get().uri(b -> b.path("/formatted%s".formatted(suffix)).build()).retrieve();
+        webClient.get().uri(b -> b.path("/called/" + load(id)).build()).retrieve();
+        webClient.get().uri(b -> b.path(path).build()).retrieve();
+    }
+}
+"""
+
 KOTLIN_WEBCLIENT = """import org.springframework.web.reactive.function.client.WebClient
 
 class InventoryClient(private val webClient: WebClient) {
@@ -635,11 +694,23 @@ class TestSpringRequestClients:
         assert file_rows(WEBCLIENT_FIELD_BASE) == [("http::GET::/pets/visits", "visits-service")]
 
     def test_restclient_verb_steps_and_refusals(self) -> None:
-        # A builder function, a URL built by a call and a variable verb emit nothing.
+        # A URL built by a call and a variable verb emit nothing.
         assert file_rows(RESTCLIENT_SHAPES) == [
             ("http::POST::/orders", None),
             ("http::PATCH::/orders/{param}", None),
+            ("http::GET::/orders", None),
         ]
+
+    def test_a_uri_function_names_the_path_it_builds(self) -> None:
+        assert file_rows(URI_FUNCTIONS) == [
+            ("http::GET::/settings/{param}", None),
+            ("http::GET::/owners/{param}/pets", None),
+            ("http::GET::/stock", None),
+            ("http::DELETE::/carts/{param}/lines", None),
+        ]
+
+    def test_a_uri_function_that_hides_a_part_of_the_path_emits_nothing(self) -> None:
+        assert file_rows(URI_FUNCTIONS_REFUSED) == []
 
     def test_kotlin_templates_resolve(self) -> None:
         assert file_rows(KOTLIN_WEBCLIENT, "InventoryClient.kt") == [

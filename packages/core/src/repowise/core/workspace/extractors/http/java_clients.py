@@ -15,6 +15,13 @@ Five call shapes, each with its own source for the verb:
   template may be reached through a getter (``proxy.getRestTemplate()``).
 * Spring ``WebClient`` and ``RestClient``: ``client.get().uri(url, vars)``, the
   verb step (or ``.method(HttpMethod.X)``) directly before the ``uri`` step.
+  A ``uri(b -> b.path(P).queryParam(...).build())`` function names the path
+  ``P``: a literal, a name the file sets once to a literal, or a join that opens
+  with a literal and puts each name after a ``/``. Any other function is refused,
+  as are ``://`` or ``?`` in ``P`` and a chain over 2000 characters. Ceilings:
+  the text after a name is not checked (``"/a/" + id + "-x"``), another file's
+  constant in a join reads as a parameter, and a parameter that shares its name
+  with a constant reads as that constant.
 * Apache HttpClient: ``new HttpPost(url)``, the class naming the verb.
 
 A helper constructed with its base URL in another file
@@ -43,6 +50,8 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
+from functools import cache, partial
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from repowise.core.ingestion.framework_routes import (
@@ -59,9 +68,12 @@ from repowise.core.ingestion.framework_routes import (
 )
 from repowise.core.workspace.origins import ContractOrigin
 
+from ..calls import call_arguments_uncommented
 from ..langs import JAVA, KOTLIN
 from ..strings import (
     JAVA_SYNTAX,
+    NAME_RE,
+    _parse_literal,
     call_arguments,
     match_paren,
     resolve_string,
@@ -112,6 +124,11 @@ _SPRING_REQUEST_RE = re.compile(
     r"\.\s*(?:(?P<verb>get|post|put|delete|patch|head|options)\s*\(\s*\)"
     r"|method\s*\(\s*(?P<method>[\w.]+)\s*\))\s*\.\s*uri\s*\("
 )
+
+# A `.uri(...)` function whose body is a chain on its parameter (`b -> b.`).
+_URI_FUNCTION_RE = re.compile(r"\(?\s*(\w+)\s*(?:\)\s*)?->\s*\1(?=\s*\.)")
+# The builder steps after `path(...)` that leave the path as it is.
+_QUERY_STEPS = frozenset({"query", "queryParam", "queryParamIfPresent", "queryParams"})
 
 # Apache HttpClient 4 and 5: the request class names the verb.
 _APACHE_REQUEST_RE = re.compile(r"\bnew\s+Http(Get|Post|Put|Delete|Patch|Head|Options)\s*\(")
@@ -265,21 +282,62 @@ def _request_entities(content: str) -> dict[str, tuple[str, str]]:
     return out
 
 
-def spring_request_calls(content: str) -> Iterator[ClientCallMatch]:
+def _built_path(argument: str, constants: Callable[[], dict[str, str]]) -> str | None:
+    """The ``P`` of ``b -> b.path(P).queryParam(...).build()``, else ``None``."""
+    head = _URI_FUNCTION_RE.match(argument)
+    if head is None:
+        return None
+    steps = list(_chain_steps(argument, head.end()))
+    names = [name for name, _ in steps]
+    if names[:1] != ["path"] or names[-1] != "build" or not _QUERY_STEPS.issuperset(names[1:-1]):
+        return None
+    if match_paren(argument, steps[-1][1]) != len(argument) - 1:
+        return None
+    args = call_arguments(argument, steps[0][1])
+    if not args or len(args) != 1:
+        return None
+    return args[0] if _whole_segments(args[0], constants) else None
+
+
+def _whole_segments(expression: str, constants: Callable[[], dict[str, str]]) -> bool:
+    """Whether every part of the path *expression* names is a whole segment.
+
+    True for one path literal, for a name the file sets to one, and for a join
+    that opens with one and puts each name after a literal ending in ``/``.
+    """
+    if NAME_RE.fullmatch(expression):
+        return _is_path_literal(constants().get(expression, ""))
+    pieces = [piece.strip() for piece in split_top_level(expression, "+")]
+    return _is_path_literal(pieces[0]) and all(
+        _is_path_literal(after) or (before.endswith('/"') and NAME_RE.fullmatch(after))
+        for before, after in pairwise(pieces)
+    )
+
+
+def _is_path_literal(text: str) -> bool:
+    """Whether *text* is one ``"..."`` literal that holds no host and no query."""
+    parsed = _parse_literal(text, JAVA_SYNTAX)
+    if parsed is None or parsed[1] != '"':
+        return False
+    return "://" not in parsed[2] and "?" not in parsed[2]
+
+
+def spring_request_calls(ctx: ScanContext) -> Iterator[ClientCallMatch]:
     """``WebClient`` and ``RestClient`` requests: a verb step, then ``.uri(url, ...)``.
 
-    A ``.uri(builder -> ...)`` function names no URL this can read and is
-    refused when it is resolved.
+    A ``.uri(builder -> ...)`` function names a URL only as :func:`_built_path`
+    reads it; any other function is refused when it is resolved.
     """
-    for m in _SPRING_REQUEST_RE.finditer(content):
+    constants = cache(partial(string_constants, ctx.content, JAVA_SYNTAX))
+    for m in _SPRING_REQUEST_RE.finditer(ctx.content):
         verb = m.group("verb")
         method = verb.upper() if verb else method_from_argument(m.group("method"))
-        args = call_arguments(content, m.end() - 1)
+        args = call_arguments_uncommented(ctx, m.end() - 1)
         if method is None or not args:
             continue
         yield ClientCallMatch(
             client="webclient",
-            url=args[0],
+            url=_built_path(args[0], constants) or args[0],
             offset=m.start(),
             method=method,
             origin=ContractOrigin.CLIENT_CALL,
@@ -430,7 +488,7 @@ class JavaClientsDialect:
         content = ctx.content
         named = [*feign_calls(content), *java_net_http_calls(content)]
         if ctx.has_any(("WebClient", "RestClient")):
-            named.extend(spring_request_calls(content))
+            named.extend(spring_request_calls(ctx))
         if ctx.has_any(("org.apache.http", "org.apache.hc")):
             named.extend(apache_calls(content))
         # `.put`/`.delete` on any receiver could be a collection, so a URL with
