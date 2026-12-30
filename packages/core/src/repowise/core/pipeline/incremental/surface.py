@@ -54,7 +54,7 @@ from .moved_types import MovedTypes, moved_types
 # which the patch clears and re-derives. Template dialects (``{% extends %}``)
 # are not parsed, so no file resolves through one. SQL gives other files its
 # declared names, and to dbt models its path, both through the shared resolvers.
-PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "go", "csharp", "kotlin", "rust", "ruby", "php", "scala", "swift", "c", "cpp", "objectivec", "shell", "dockerfile", "html", "sql"})
+PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "go", "csharp", "kotlin", "rust", "ruby", "php", "scala", "swift", "c", "cpp", "objectivec", "shell", "dockerfile", "html", "sql", "svelte"})
 
 # Prose no parser extracts from. Its only edges are ``documents`` links, which
 # the builder re-derives for every doc on every build and no resolver reads
@@ -72,7 +72,7 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 # the build checks afterwards that no file's include reach moved
 # (:mod:`.include_reach`). Data files come and go too, by :func:`_gives_its_path`.
 SURFACE_PATCH_LANGUAGES = frozenset(
-    {"python", "typescript", "javascript", "c", "cpp", "go", "rust", "html", "sql"}
+    {"python", "typescript", "javascript", "c", "cpp", "go", "rust", "html", "sql", "svelte"}
 )
 
 
@@ -114,6 +114,8 @@ class PatchPlan:
     or re-filed (``counted_names``, the types among them ``counted_types``).
     ``moved_types`` are the types a base or a type reference of an unedited file finds
     differently (:mod:`.moved_types`).
+    ``without_engine`` are the edited files whose names changed and whose language has no
+    type engine (a component file): a typed call finds such a name only through an import.
     ``engine_reads`` is what the last build saved of the typed calls, for the check on
     moved includes (:mod:`.include_reach`).
     ``unindexed_moved`` says a file outside the index was added or removed: an
@@ -139,6 +141,7 @@ class PatchPlan:
     switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
     roots_changed: frozenset[str] = frozenset()
     declarations: frozenset[tuple[Any, ...]] = frozenset()
+    without_engine: frozenset[str] = frozenset()
     retyped: frozenset[str] = frozenset()
     engine_reads: bytes | None = None
     value_members: frozenset[str] = frozenset()
@@ -594,6 +597,7 @@ def plan_patch(
         cross_names=keys.cross_names,
         import_names=keys.import_names,
         switched=keys.switched,
+        without_engine=keys.without_engine,
         retyped=keys.retyped,
         value_members=keys.value_members,
         languages=keys.languages,

@@ -14,6 +14,8 @@ changed by name. An unchanged file can only resolve differently when
   type references are compared with those names, not its text; in Python,
   TypeScript and JavaScript they are followed (:mod:`.moved_types`);
 * it imports a file whose default export changed;
+* its typed calls follow an import into a file no type engine reads (a component) whose
+  names changed;
 * its typed calls rest on a declaration the edit changed, or on one it now adds
   where a name was looked for in vain: the last build saved what each file read
   (:mod:`repowise.core.ingestion.type_engine.stored_reads`).
@@ -32,7 +34,11 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import Any
 
-from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES, TEMPORAL_EDGE_TYPES
+from repowise.core.ingestion.models import (
+    CONTAINMENT_EDGE_TYPES,
+    TEMPORAL_EDGE_TYPES,
+    TS_JS_LANGUAGES,
+)
 
 from ._common import logger
 
@@ -453,9 +459,9 @@ def _may_reroute(
 
 
 def _family(parsed: Any) -> str:
-    """The language whose resolver reads *parsed*'s imports; JS and TS share one."""
+    """The language whose resolver reads *parsed*'s imports; JS, TS and components share one."""
     language = parsed.file_info.language
-    return "typescript" if language == "javascript" else language
+    return "typescript" if language in TS_JS_LANGUAGES else language
 
 
 def _rerouted_files(
@@ -830,6 +836,30 @@ def _moved_imports(
     return moved | {("imports", path) for _, path, _ in moved}
 
 
+def _imports_without_engine(
+    plan: Any,
+    targets_of: Callable[[str], list[tuple[str, ...]]],
+    resolutions: dict[str, tuple],
+    parsed_files: dict[str, Any],
+) -> set[tuple[str, ...]]:
+    """The keys of the imports that lead to a file of ``plan.without_engine``, in any file
+    whose typed calls are kept.
+
+    A typed call asks such a file for a name, not for a declaration an engine keeps, and
+    may ask through the import of a file that passes the name on.
+    """
+    if not plan.without_engine:
+        return set()
+    edited = set(plan.scope)
+    keys: set[tuple[str, ...]] = set()
+    for path in _files_with_reads(parsed_files, ()):
+        found = targets_of(path) if path in edited else [saved[2] for saved in resolutions[path][1]]
+        for imp, targets in zip(parsed_files[path].imports, found, strict=True):
+            if not plan.without_engine.isdisjoint(targets):
+                keys.add(("import", path, imp.module_path))
+    return keys
+
+
 def expand_scope(
     graph_builder: Any,
     plan: Any,
@@ -912,6 +942,7 @@ def expand_scope(
     scope |= _files_naming(parsed_files, plan.site_names)
     scope |= _files_naming(unread, plan.value_members)
     changed = plan.declarations | _moved_imports(plan, rerouted, targets_of, resolutions, parsed_files)
+    changed |= _imports_without_engine(plan, targets_of, resolutions, parsed_files)
     resting = _files_resting_on(parsed_files, engine_reads, changed, scope)
     if resting is None:
         return PatchPlan(False, reason="no record of what typed calls were read from")
