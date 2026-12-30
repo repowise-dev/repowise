@@ -19,6 +19,28 @@ export interface SegmentOption<T extends string> {
   hint?: string | undefined;
 }
 
+/** The focus ring of a control on a `ListToolbar`: snug around its text, since a ring at the bar's full height covers the hairline. */
+export const BAR_FOCUS =
+  "relative outline-none! after:pointer-events-none after:absolute after:-inset-x-1.5 after:inset-y-2 after:rounded-md focus-visible:after:outline-2 focus-visible:after:outline-[var(--color-focus-ring)]";
+
+const LOOK = {
+  box: {
+    group: "flex-wrap self-start rounded-md border border-[var(--color-border-default)] p-0.5",
+    option:
+      "gap-1.5 rounded px-2.5 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]",
+    active: "bg-[var(--color-bg-elevated)] font-semibold",
+    idle: "font-medium",
+  },
+  // On a `ListToolbar`: its height and font size, with the underline on its
+  // hairline. The `before` area gives a short word a 44px target on touch.
+  line: {
+    group: "gap-x-5",
+    option: `${BAR_FOCUS} -mb-px h-[var(--bar-h)] gap-1.5 whitespace-nowrap border-b-[1.5px] before:absolute before:inset-y-0 before:left-1/2 before:w-[calc(100%+1.25rem)] before:min-w-11 before:-translate-x-1/2`,
+    active: "border-[var(--color-tab-active)] font-medium",
+    idle: "border-transparent",
+  },
+};
+
 /**
  * One axis, one control: a radiogroup of mutually exclusive options. A
  * disabled option stays visible with its reason rather than vanishing, so the
@@ -34,12 +56,16 @@ export function Segmented<T extends string>({
   value,
   options,
   onChange,
+  variant = "box",
 }: {
   label: string;
   value: T;
   options: SegmentOption<T>[];
   onChange: (value: T) => void;
+  /** `line` is the look inside a `ListToolbar`: plain text, the chosen one underlined. */
+  variant?: "box" | "line";
 }) {
+  const look = LOOK[variant];
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   // The disabled option whose reason is showing.
   const [reasonFor, setReasonFor] = useState<T | null>(null);
@@ -70,7 +96,7 @@ export function Segmented<T extends string>({
         role="radiogroup"
         aria-label={label}
         onKeyDown={onKeyDown}
-        className="inline-flex max-w-full flex-wrap self-start rounded-md border border-[var(--color-border-default)] p-0.5"
+        className={`inline-flex max-w-full ${look.group}`}
       >
         {options.map((o, i) => {
           const active = o.value === value && !o.disabledReason;
@@ -95,12 +121,12 @@ export function Segmented<T extends string>({
                 e.preventDefault();
                 setReasonFor(o.value);
               }}
-              className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)] ${
+              className={`inline-flex items-center transition-colors ${look.option} ${
                 active
-                  ? "bg-[var(--color-bg-elevated)] font-semibold text-[var(--color-text-primary)]"
+                  ? `${look.active} text-[var(--color-text-primary)]`
                   : o.disabledReason
-                    ? "cursor-help font-medium text-[var(--color-text-tertiary)]"
-                    : "font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]"
+                    ? `cursor-help ${look.idle} text-[var(--color-text-tertiary)]`
+                    : `${look.idle} text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]`
               }`}
             >
               {o.label}

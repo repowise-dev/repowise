@@ -41,6 +41,44 @@ Renders an inline error card with retry affordance.
 
 ---
 
+## `shared/list-toolbar` — `ListToolbar`, `ListSearch`, `ListSelect`
+
+The bar above a list: search, choices and dropdowns on one hairline, with no
+boxes and no fills. A form field in a dialog or on a settings page keeps its box
+(`Input`, `Select`).
+
+```tsx
+<ListToolbar size="sm">
+  <ListSearch label="Filter files by path" value={query} onChange={setQuery} />
+  <Segmented variant="line" label="Kind of file" value={kind} options={KINDS} onChange={setKind} />
+  <ListSelect label="Language" value={language} options={languages} onChange={setLanguage} />
+</ListToolbar>
+```
+
+`ListToolbar` takes `size`: `md` (44px, the default) heads a page, `sm` (36px)
+a list inside the app. Put a table straight under a small bar, whose hairline is
+the table's top edge. Below the `sm` breakpoint the search takes its own line.
+On a touch device of any width every row is 44px and the field text 16px. Anything else on the bar can read its height from
+`--bar-h`.
+
+| `ListSearch` prop | Type | Required | Notes |
+|------|------|----------|-------|
+| `label` | `string` | yes | Accessible name. |
+| `value` / `onChange` | `string` / `(value: string) => void` | no | Controlled, with a clear button once there is text. Leave both out for a plain form field. |
+| the rest | `<input>` props | no | `placeholder`, `name`, `onKeyDown` and so on. |
+
+| `ListSelect` prop | Type | Required | Notes |
+|------|------|----------|-------|
+| `label` | `string` | yes | Accessible name. |
+| `value` / `onChange` | `T` / `(value: T) => void` | yes | |
+| `options` | `{ value: T; label: string; count?: number }[]` | yes | The first option is the resting one, and its value may be `""`. Any other shows in primary ink. |
+| `menuClassName` | `string` | no | The menu renders in `<body>`: pass the palette class on a page that pins one. |
+
+`Segmented` (`shared/segmented`) takes `variant`: `box` (the default) anywhere,
+`line` only inside a `ListToolbar`.
+
+---
+
 ## `shared/responsive-table` — `ResponsiveTable<T>`
 
 The shared table primitive with a column-priority API. Priority 1
