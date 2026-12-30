@@ -1,10 +1,11 @@
 """Findings of files an update did not change but another file moved.
 
-A test added or rewired changes whether an untouched file has a test, and an
-edit to one side of a clone changes the other side's duplication. The pass works
-both out for the whole repository anyway, so the files whose stored answer moved
-get the markers reading it again, and nothing else: they never join the changed
-files, whose history and blame this run holds.
+A test added or rewired changes whether an untouched file has a test, an edit to
+one side of a clone changes the other side's duplication, and an import or a
+commit anywhere moves who is among the most used or most changed files. The pass
+works all of it out for the whole repository anyway, so the files whose stored
+answer moved get the markers reading it again, and nothing else: they never join
+the changed files, whose history and blame this run holds.
 """
 
 from __future__ import annotations
@@ -17,9 +18,11 @@ from typing import TYPE_CHECKING, Any
 import structlog
 
 from .biomarkers.base import FileContext
+from .biomarkers.brain_method import BIOMARKER as BRAIN_METHOD
 from .biomarkers.dry_violation import BIOMARKER as DRY_VIOLATION
 from .biomarkers.duplicated_assertion_block import BIOMARKER as ASSERTION_BLOCK
 from .biomarkers.registry import registered_biomarkers
+from .biomarkers.untested_hotspot import BIOMARKER as UNTESTED_HOTSPOT
 from .complexity.walker import detect_inline_tests
 from .file_evaluator import FileEvaluator, _RunConfig
 from .models import HealthFindingData
@@ -31,6 +34,10 @@ if TYPE_CHECKING:
 TEST_MARKERS: frozenset[str] = frozenset({"untested_hotspot", "untested_complexity"})
 #: Markers read off the file's clone pairs.
 CLONE_MARKERS: frozenset[str] = frozenset({DRY_VIOLATION.name, ASSERTION_BLOCK.name})
+#: Detectors with a ``gate``: the file's place in the repository, which its own text does
+#: not say. A new gated marker is one more entry here.
+GATED_DETECTORS = (BRAIN_METHOD, UNTESTED_HOTSPOT)
+GATED_MARKERS: frozenset[str] = frozenset(d.name for d in GATED_DETECTORS)
 
 log = structlog.get_logger(__name__)
 
@@ -47,6 +54,34 @@ class StoredFile:
     dry_triaged: bool = False
     #: The files its ``duplicated_assertion_block`` findings name.
     assertion_partners: frozenset[str] = frozenset()
+    #: The details of its open ``GATED_MARKERS`` findings, by marker.
+    gated: Mapping[str, tuple[Mapping[str, Any], ...]] = field(default_factory=dict)
+    #: It has an open finding that stands only in a hot function (``RANKED_MARKERS``).
+    ranked: bool = False
+
+
+@dataclass(frozen=True)
+class Standing:
+    """What the gates read of every file: who uses it, and its history."""
+
+    dependents: Mapping[str, int]
+    dependents_p80: int | None
+    git_meta: Mapping[str, dict]
+
+    def gates(self, path: str, language: str) -> dict[str, Mapping[str, Any]]:
+        """What each gate that lets the file through says of it, by marker."""
+        ctx = FileContext(
+            file_path=path,
+            language=language,
+            nloc=0,
+            has_test_file=False,
+            module=None,
+            git_meta=self.git_meta.get(path) or {},
+            dependents_count=self.dependents.get(path, 0),
+            repo_dependents_p80=self.dependents_p80,
+        )
+        found = ((d.name, d.gate(ctx)) for d in GATED_DETECTORS)
+        return {name: says for name, says in found if says is not None}
 
 
 @dataclass(frozen=True)
@@ -62,6 +97,9 @@ class StoredSignals:
     #: The repository's config: the pass's own also switches off markers on the
     #: files it only re-reads for performance.
     config: dict | None = None
+    #: Where each file stood when the index was written. ``None`` when that is not known:
+    #: every file a gate lets through now is then read.
+    standing: Standing | None = None
 
 
 @dataclass(frozen=True)
@@ -85,13 +123,14 @@ def evaluate_neighbours(
     # look, failed or ran out of time has no answer to compare.
     diagnostics = evaluator.dup_report.diagnostics
     compared = bool(diagnostics) and not diagnostics.get("timed_out")
-    readable = TEST_MARKERS | CLONE_MARKERS
+    readable = TEST_MARKERS | CLONE_MARKERS | GATED_MARKERS
     others = [b.name for b in registered_biomarkers() if b.name not in readable]
     evaluator = dataclasses.replace(
         evaluator,
         run=dataclasses.replace(run, disabled=[*run.disabled, *others]),
         git_meta=stored.git_meta,
     )
+    standing = Standing(analyzer.file_dependents(), evaluator.dependents_p80, stored.git_meta)
     out = []
     for pf in analyzer._target_files(None):
         was = stored.files.get(pf.file_info.path)
@@ -99,11 +138,16 @@ def evaluate_neighbours(
             continue
         try:
             markers = _moved_markers(evaluator, stored, pf, was, compared)
+            markers |= _moved_gates(standing, stored, pf, was)
             if not markers:
                 continue
-            metric, findings, _ = evaluator.assess(pf, analyzer._walk_file(pf, run.vocab))
+            walk = analyzer._walk_file(pf, run.vocab)
+            if pf.file_info.path in analyzer.unread:  # an empty walk answers nothing
+                continue
+            metric, findings, _ = evaluator.assess(pf, walk)
         except Exception as exc:  # it keeps its stored rows, the others go on
             log.warning("health_neighbour_failed", path=pf.file_info.path, error=repr(exc))
+            analyzer.unread.add(pf.file_info.path)
             continue
         columns: dict[str, Any] = {"has_test_file": metric.has_test_file}
         if compared:
@@ -136,6 +180,25 @@ def _moved_markers(
     ):
         moved |= {DRY_VIOLATION.name}
     return moved
+
+
+def _moved_gates(
+    standing: Standing, stored: StoredSignals, pf: Any, was: StoredFile
+) -> frozenset[str]:
+    """The gated markers whose gate opened, shut, or says something else of the file."""
+    path, language = pf.file_info.path, pf.file_info.language
+    now = standing.gates(path, language)
+    moved = {
+        marker
+        for marker, findings in was.gated.items()
+        if marker not in now
+        or any(finding.get(key) != value for finding in findings for key, value in now[marker].items())
+    }
+    # No finding is stored for a shut gate, nor for a file with nothing to say behind an open one.
+    silent = now.keys() - was.gated.keys()
+    if silent and stored.standing is not None:
+        silent -= stored.standing.gates(path, language).keys()
+    return frozenset(moved | silent)
 
 
 def _test_moved(evaluator: FileEvaluator, pf: Any, was: StoredFile) -> bool:

@@ -81,7 +81,13 @@ def persist_index(run: InitRun) -> None:
         if cache_incremental_graph and run.result.graph_builder is not None:
             from repowise.core.pipeline.incremental.graph_seed import save_seed_edge_cache
 
-            run_async(save_seed_edge_cache(run.repo_path, run.result.graph_builder))
+            run_async(
+                save_seed_edge_cache(
+                    run.repo_path,
+                    run.result.graph_builder,
+                    health_report=run.result.health_report,
+                )
+            )
         # Persistence has its own callback; fold its warnings into the run record.
         run.run_warnings.extend(persist_callback.warnings)
         # Read last: every stage writes into the one table.

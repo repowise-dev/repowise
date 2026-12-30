@@ -124,7 +124,7 @@ async def test_graph_seed_persist_follows_the_switch(repo, monkeypatch, enabled:
 
     calls = []
 
-    async def record_save(repo_path, builder):
+    async def record_save(repo_path, builder, **_health):
         calls.append((repo_path, builder))
 
     monkeypatch.setattr(graph_seed, "save_seed_edge_cache", record_save)

@@ -165,11 +165,15 @@ async def _put_in_function_churn(
 def _numbers_moved(refreshed: Any, stored: Any) -> bool:
     """Whether the stored row's numbers differ from the re-scored ones.
 
-    Includes a row whose split was never recorded, so the first update after
+    Each score on its own: a performance finding of a file this run did not change moves
+    only that one. Includes a row whose split was never recorded, so the first update after
     the split ships backfills it without touching any finding.
     """
     return (
-        _differs(refreshed.score, stored.score, 2)
+        any(
+            _differs(getattr(refreshed, column), getattr(stored, column), 2)
+            for column in ("score", "defect_score", "maintainability_score", "performance_score")
+        )
         or _differs(refreshed.structure_deduction, stored.structure_deduction, 3)
         or _differs(refreshed.history_deduction, stored.history_deduction, 3)
     )
@@ -374,10 +378,9 @@ async def persist_partial_health(
     performance_paths = sorted(
         set(getattr(report, "performance_authoritative_paths", None) or ()) - set(changed_paths)
     )
-    # Nothing analysed: a deletion-only update runs no health analysis, so it
-    # has no role map to restamp stored roles with. Roles, like performance
-    # findings, refresh on the next run that analyses any file.
-    if not changed_paths and not performance_paths:
+    # Nothing scored and nothing moved in another file. Stored roles refresh on the
+    # next run that scores any file.
+    if not changed_paths and not performance_paths and not getattr(report, "neighbours", None):
         # Measured functions still follow the new commit and any deleted ones.
         with timed(timings, "persist.health.hotness"):
             await refresh_symbol_hotness(
