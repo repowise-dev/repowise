@@ -588,8 +588,10 @@ class _WalkOptions:
     derive_environment_facts: bool
 
 
-async def _build_file_infos(traverser: Any, progress: ProgressCallback | None) -> list[Any]:
-    """Walk the tree and build a FileInfo per path, in walk order.
+async def _build_file_infos(
+    traverser: Any, progress: ProgressCallback | None
+) -> tuple[list[Any], list[Path]]:
+    """Walk the tree and build a FileInfo per path, in walk order; also every walked path.
 
     It runs in a thread, which keeps the event loop responsive. Results stay in walk order, matching
     the update path's rebuild (pipeline/incremental.py): files reach
@@ -624,7 +626,7 @@ async def _build_file_infos(traverser: Any, progress: ProgressCallback | None) -
         )
     finally:
         left.set()
-    return [info for info in infos if info is not None]
+    return [info for info in infos if info is not None], all_paths
 
 
 def _filter_file_infos(file_infos: list[Any], walk: _WalkOptions) -> list[Any]:
@@ -639,12 +641,13 @@ async def _traverse_stage(
     repo_path: Path,
     walk: _WalkOptions,
     progress: ProgressCallback | None,
-) -> tuple[Any, list[Any], Any]:
+) -> tuple[Any, list[Any], Any, list[Path]]:
     """Walk, describe the repo, record structural episodes, then filter.
 
-    Returns ``(traverser, file_infos, repo_structure)``; *file_infos* is in
+    Returns ``(traverser, file_infos, repo_structure, walked)``; *file_infos* is in
     walk order with ``skip_tests`` / ``skip_infra`` applied, while
-    *repo_structure* describes the unfiltered walk.
+    *repo_structure* describes the unfiltered walk and *walked* is every path of it,
+    indexed or not.
     """
     from repowise.core.ingestion import FileTraverser
 
@@ -654,7 +657,7 @@ async def _traverse_stage(
         include_submodules=walk.include_submodules,
         include_nested_repos=walk.include_nested_repos,
     )
-    file_infos = await _build_file_infos(traverser, progress)
+    file_infos, walked = await _build_file_infos(traverser, progress)
     repo_structure = traverser.get_repo_structure(file_infos)
 
     # Structural episodes ride the walk that just finished: nested-repo names
@@ -668,7 +671,7 @@ async def _traverse_stage(
     file_infos = _filter_file_infos(file_infos, walk)
     # The threaded walk skips ``traverse()``, which is what counts languages.
     traverser.stats.lang_counts = dict(Counter(f.language for f in file_infos))
-    return traverser, file_infos, repo_structure
+    return traverser, file_infos, repo_structure, walked
 
 
 def _parse_in_process(
@@ -1190,7 +1193,7 @@ async def _run_ingestion(
         skip_infra=skip_infra,
         derive_environment_facts=derive_environment_facts,
     )
-    traverser, file_infos, repo_structure = await _traverse_stage(repo_path, walk, progress)
+    traverser, file_infos, repo_structure, walked = await _traverse_stage(repo_path, walk, progress)
 
     # Reported now rather than at the end of the phase: the graph build and
     # metrics below can take minutes on a large repo.
@@ -1203,6 +1206,22 @@ async def _run_ingestion(
     # renders: files in these languages index without symbols.
     _report_missing_grammars(getattr(traverser, "stats", None), progress)
     _report_query_compilation_failures(getattr(traverser, "stats", None), progress)
+
+    from repowise.core.pipeline.incremental.feature import incremental_graph_enabled
+
+    patches = incremental_graph_enabled()
+    config_inputs = None
+    if patches:
+        # Before the build reads its manifests, as an update does: an edit racing the
+        # build then leaves the record older, not newer.
+        from repowise.core.pipeline.incremental.config_inputs import record_inputs
+
+        def record() -> Any:
+            paths = [path.relative_to(traverser.repo_root).as_posix() for path in walked]
+            nested = include_submodules or include_nested_repos
+            return record_inputs(repo_path, paths, prune_nested_git=not nested)
+
+        config_inputs = await asyncio.to_thread(record)
 
     parsed_files, source_map = await _parse_stage(
         repo_path,
@@ -1222,9 +1241,7 @@ async def _run_ingestion(
     _wire_tsconfig(graph_builder, repo_path, parsed_files, walk, progress)
     await _build_graph(graph_builder, len(file_infos), progress)
     # Persist resolver side data unless graph patching is turned off.
-    from repowise.core.pipeline.incremental.feature import incremental_graph_enabled
-
-    if incremental_graph_enabled():
+    if patches:
         from repowise.core.pipeline.incremental.graph_seed import invalidate_seed_edge_cache
         from repowise.core.pipeline.incremental.resolution_cache import save_resolutions
 
@@ -1236,6 +1253,7 @@ async def _run_ingestion(
             parsed_files,
             graph_builder.import_resolutions,
             source_map,
+            config_inputs=config_inputs,
             engine_reads=graph_builder.engine_reads,
             build_reads=graph_builder.build_reads,
         )
@@ -1295,7 +1313,7 @@ async def reparse_for_resume(
         skip_infra=skip_infra,
         derive_environment_facts=derive_environment_facts,
     )
-    traverser, file_infos, repo_structure = await _traverse_stage(repo_path, walk, progress)
+    traverser, file_infos, repo_structure, _walked = await _traverse_stage(repo_path, walk, progress)
     parsed_files, source_map = await _parse_stage(
         repo_path,
         file_infos,
