@@ -113,7 +113,7 @@ async def test_update_graph_converges_with_init_graph(tmp_path: Path) -> None:
     )
 
 
-async def test_opt_out_update_does_not_touch_incremental_graph_caches(
+async def test_opt_out_update_removes_the_snapshot_and_keeps_the_resolutions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _build_git_repo(tmp_path)
@@ -133,11 +133,12 @@ async def test_opt_out_update_does_not_touch_incremental_graph_caches(
         git_tier="full",
     )
 
-    assert seed.read_bytes() == b"existing seed snapshot"
+    # The store moves on without it, and a later update would compare with it.
+    assert not seed.exists()
     assert resolutions.read_bytes() == b"existing resolution snapshot"
 
 
-async def test_update_does_not_touch_incremental_caches_when_opted_out(
+async def test_update_keeps_only_the_resolutions_when_opted_out(
     tmp_path: Path, monkeypatch
 ) -> None:
     _build_git_repo(tmp_path)
@@ -145,7 +146,7 @@ async def test_update_does_not_touch_incremental_caches_when_opted_out(
     index.mkdir()
     seed_path = index / "graph_seed_edges.pkl"
     resolutions_path = index / "resolved_imports.pkl"
-    seed_path.write_bytes(b"existing seed is untouched when opt-out")
+    seed_path.write_bytes(b"existing seed")
     resolutions_path.write_bytes(b"existing resolutions are untouched when opt-out")
     monkeypatch.setenv("REPOWISE_INCREMENTAL_GRAPH", "0")
 
@@ -157,7 +158,7 @@ async def test_update_does_not_touch_incremental_caches_when_opted_out(
         git_tier="full",
     )
 
-    assert seed_path.read_bytes() == b"existing seed is untouched when opt-out"
+    assert not seed_path.exists()
     assert resolutions_path.read_bytes() == b"existing resolutions are untouched when opt-out"
 
 
@@ -172,6 +173,7 @@ async def test_missing_patch_seed_is_invalidated_before_full_rebuild(
     graph_builder = SimpleNamespace(
         compute_metrics_parallel=AsyncMock(),
         update_co_change_edges=lambda _meta: None,
+        traversed_file_paths=set(),
     )
 
     async def missing_seed(_repo_path: Path) -> None:

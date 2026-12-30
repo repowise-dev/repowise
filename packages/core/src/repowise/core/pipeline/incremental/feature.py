@@ -14,7 +14,8 @@ def incremental_graph_enabled() -> bool:
 
     On by default: an ineligible change still takes the full rebuild.
     ``REPOWISE_INCREMENTAL_GRAPH=0`` turns it off, and then no seed or
-    resolved-import cache is read or written.
+    resolved-import cache is read or written. The seed snapshot is removed: the
+    update moves the store past it.
     """
     return os.environ.get(_INCREMENTAL_GRAPH_ENV, "1") != "0"
 

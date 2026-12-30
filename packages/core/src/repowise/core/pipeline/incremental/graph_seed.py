@@ -278,26 +278,20 @@ async def stored_unparsed_rows(
     unparsed = sorted(traversed - parsed)
     if not unparsed:
         return None
-    root = Path(repo_path).resolve()
-    stamp = await _database_stamp(root)
-    if stamp is None:
-        return None
     try:
-        return await _query_rows_of_files(root, stamp[0], unparsed)
+        return await _query_rows_of_files(Path(repo_path).resolve(), unparsed)
     except (SQLAlchemyError, OSError) as exc:
         log.warning("graph_seed_unparsed_rows_unread", error=str(exc))
         return None
 
 
-async def _query_rows_of_files(
-    repo_path: Path, repo_id: str, paths: list[str]
-) -> dict[str, list]:
+async def _query_rows_of_files(repo_path: Path, paths: list[str]) -> dict[str, list] | None:
     from sqlalchemy import or_, select
 
     from repowise.core.ingestion.models import TEMPORAL_EDGE_TYPES
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.database import resolve_db_url
-    from repowise.core.persistence.models import GraphEdge, GraphNode
+    from repowise.core.persistence.models import GraphEdge, GraphNode, Repository
 
     size = 400  # each id is bound twice, and SQLite caps the variables of one query
     nodes: dict[str, dict] = {}
@@ -305,6 +299,13 @@ async def _query_rows_of_files(
     engine = create_engine(resolve_db_url(repo_path))
     try:
         async with get_session(create_session_factory(engine)) as session:
+            repo_id = (
+                await session.execute(
+                    select(Repository.id).where(Repository.local_path == str(repo_path))
+                )
+            ).scalar_one_or_none()
+            if repo_id is None:
+                return None
             for i in range(0, len(paths), size):
                 chunk = paths[i : i + size]
                 rows = await session.execute(

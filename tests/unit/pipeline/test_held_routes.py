@@ -470,8 +470,8 @@ def test_a_file_that_never_parses_does_not_stop_the_early_read(
     reads.clear()
     _write(repo, {"api/more.py": FILES["api/app.py"].replace("/users", "/more")})
     _update(repo)
-    # With no graph snapshot an update cannot tell which Go edges the store kept, so it reads twice.
-    assert reads == [True, False]
+    # The store has no rows of it, so the graph is known to be whole without a snapshot too.
+    assert reads == [True]
     updated = _stored(repo)
     assert "/more" in _paths(updated)
     assert updated == _reread(repo)
@@ -486,7 +486,9 @@ def test_a_file_that_stops_parsing_keeps_the_rows_its_stored_symbols_give(
     _write(repo, {"api/app.py": FILES["api/app.py"].replace("/users", "/people")})
     _update(repo)
     assert refused
-    # Read early for the pages, then against the symbols the store kept.
+    # Read early for the pages, then against the symbols the store kept: no snapshot here,
+    # so the graph is short of them.
+    assert not (repo / ".repowise" / "graph_seed_edges.pkl").exists()
     assert reads == [True, False]
     updated = _stored(repo)
     assert "/people" in _paths(updated)
