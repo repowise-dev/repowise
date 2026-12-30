@@ -392,3 +392,18 @@ struct Box<T>: Wrapper {
         ("Box::plain", "Wrapper::decode#0"),
         ("Box::bounded", "Wrapper::decode#0~2"),
     }
+
+
+@pytest.mark.parametrize(
+    "value, expected", [("Accepted", "Box::decode#0~2"), ("Other", "Box::decode#0")]
+)
+def test_concrete_argument_selects_matching_extension(tmp_path, value, expected):
+    source = """
+protocol Marker {}
+struct Accepted: Marker {}
+struct Other {}
+struct Box<T> {}
+extension Box { func decode() -> Int { 1 } }
+extension Box where T: Marker { func decode() -> Int { 2 } }
+""" + f"func run(_ box: Box<{value}>) -> Int {{ box.decode() }}"
+    assert _calls(tmp_path, {"F.swift": source}) == {("run", expected)}

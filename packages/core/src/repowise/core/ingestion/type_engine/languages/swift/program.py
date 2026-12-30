@@ -685,13 +685,6 @@ class Program:
 
         return self.index.answer(("sw value", member.id), compute, None)
 
-    def keeps(self, info: TypeInfo, t: Type, relations: Relations) -> bool:
-        """Whether *t* is what the ``where`` clause of the extension *info* asks for."""
-        if t is None or info.kind != "impl":
-            return True
-        fixed = self.index.bindings(info, t) if t[0] == "c" else {}
-        return self.satisfied(info.key, info.fragments[0].decl.bounds, fixed, relations, extension=True)
-
     def satisfied(
         self, owner: str, bounds: Any, fixed: Any, relations: Relations, *, extension: bool = False
     ) -> bool:
