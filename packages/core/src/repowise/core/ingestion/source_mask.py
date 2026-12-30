@@ -18,6 +18,27 @@ _JS_LIKE = frozenset({".ts", ".tsx", ".js", ".jsx", ".mjs", ".mts", ".cts", ".cj
 # enough to stop a ``/\\)/`` corrupting a parenthesis scan.
 _REGEX_PRECEDERS = frozenset("(,=:[!&|?{};+-*%~^<>")
 
+# ``return!/x/`` is the minified form of ``return !/x/``: unary NOT, not a
+# TypeScript non-null assertion. Other keywords that introduce an expression
+# read the same way; a name that can end an expression (``x!``, ``this!``) does not.
+_UNARY_BANG_KEYWORDS = frozenset(
+    {
+        "await",
+        "case",
+        "delete",
+        "do",
+        "else",
+        "in",
+        "instanceof",
+        "new",
+        "return",
+        "throw",
+        "typeof",
+        "void",
+        "yield",
+    }
+)
+
 # A ``<`` after one of these opens a JSX tag, where a tag name follows it: the characters of
 # ``_REGEX_PRECEDERS`` that no comparison follows.
 _TAG_PRECEDERS = frozenset("(,=:[!&|?{};>}")
@@ -108,6 +129,50 @@ def _opens_tag(text: str, i: int, prev_sig: str) -> bool:
     return not (k and text[k - 1] == ".")
 
 
+def _postfix_update(text: str, i: int, sign: str) -> bool:
+    """Whether the ``/`` at *i* follows postfix ``++`` or ``--`` (*sign* is that character).
+
+    ``i++ / 2`` divides. ``a + /x/`` and ``a+ +/x/`` stay regexes: the two signs of a
+    postfix update are consecutive, and a value (an identifier, ``)`` or ``]``) stands
+    immediately before them. Prefix ``++ /x/`` keeps the existing regex reading.
+    """
+    j = i
+    while j and text[j - 1].isspace():
+        j -= 1
+    if j < 2 or text[j - 1] != sign or text[j - 2] != sign:
+        return False
+    k = j - 2
+    return bool(k) and (text[k - 1].isalnum() or text[k - 1] in "$_)]")
+
+
+def _postfix_bang(text: str, i: int) -> bool:
+    """Whether the ``/`` at *i* follows TypeScript's postfix non-null ``!``.
+
+    ``x! / 2``, ``arr[0]! / 2`` and ``fn()! / 2`` divide. ``!/x/`` and ``return!/x/``
+    do not: that ``!`` is unary NOT, including the minified form with no space
+    after ``return``. ``this.return!`` names a member, so it is postfix.
+    """
+    j = i
+    while j and text[j - 1].isspace():
+        j -= 1
+    if j < 2 or text[j - 1] != "!":
+        return False
+    prev = text[j - 2]
+    if prev in ")]":
+        return True
+    if not (prev.isalnum() or prev in "_$"):
+        return False
+    start = j - 2
+    while start and (text[start - 1].isalnum() or text[start - 1] in "_$"):
+        start -= 1
+    word = text[start : j - 1]
+    if word not in _UNARY_BANG_KEYWORDS:
+        return True
+    while start and text[start - 1].isspace():
+        start -= 1
+    return bool(start) and text[start - 1] == "."
+
+
 def _opens_regex(text: str, i: int, prev_sig: str, in_tag: bool) -> bool:
     """Whether the ``/`` at *i* opens a regex literal.
 
@@ -115,10 +180,18 @@ def _opens_regex(text: str, i: int, prev_sig: str, in_tag: bool) -> bool:
     braced attribute (``<A b={x} />``). Both follow a character that precedes a regex. *in_tag* is
     true where the scan is inside a tag, outside the braces of its attributes; without it a
     ``}`` before ``/>`` is a block or an object that ends a line, and the ``/`` opens a regex.
+
+    Postfix ``++`` / ``--`` and TypeScript's non-null ``!`` end an expression, so a ``/``
+    after them divides (``i++ / 2``, ``x! / 2``). A unary ``!`` still opens a regex
+    (``!/x/``, ``return !/x/``, ``return!/x/``).
     """
     if i and text[i - 1] == "<":
         return False
     if in_tag and prev_sig == "}" and text[i + 1 : i + 2] == ">":
+        return False
+    if prev_sig in "+-" and _postfix_update(text, i, prev_sig):
+        return False
+    if prev_sig == "!" and _postfix_bang(text, i):
         return False
     return prev_sig in _REGEX_PRECEDERS
 
