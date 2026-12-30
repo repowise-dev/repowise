@@ -5,8 +5,21 @@ import { EmptyState } from "../shared/empty-state";
 import { VirtualizedTable } from "../shared/virtualized-table";
 import type { WorkspacePackageDepEntry } from "@repowise-dev/types/workspace";
 
+const DEFAULT_BASIS_LABELS: Record<string, string> = {
+  unique_workspace_package_name: "Matched by package name",
+  unique_workspace_coordinate: "Matched by Maven coordinate",
+};
+
+export function formatResolutionBasis(
+  basis: string,
+  labels?: Record<string, string>,
+): string {
+  return labels?.[basis] ?? DEFAULT_BASIS_LABELS[basis] ?? basis.replace(/_/g, " ");
+}
+
 interface PackageDepsTableProps {
   deps: WorkspacePackageDepEntry[];
+  basisLabels?: Record<string, string>;
 }
 
 // Column-priority hide classes, mirroring the shared ResponsiveTable scale:
@@ -14,7 +27,7 @@ interface PackageDepsTableProps {
 // always-visible columns (priority 1) carry no hide class.
 const HIDE_BELOW_MD = "max-md:hidden";
 
-export function PackageDepsTable({ deps }: PackageDepsTableProps) {
+export function PackageDepsTable({ deps, basisLabels }: PackageDepsTableProps) {
   if (deps.length === 0) {
     return (
       <EmptyState
@@ -66,7 +79,7 @@ export function PackageDepsTable({ deps }: PackageDepsTableProps) {
         <span>{d.kind}</span>
         {d.resolution_basis ? (
           <span className="block text-[var(--color-text-tertiary)]">
-            {d.resolution_basis}
+            {formatResolutionBasis(d.resolution_basis, basisLabels)}
           </span>
         ) : null}
       </td>
