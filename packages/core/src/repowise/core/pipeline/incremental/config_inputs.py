@@ -372,7 +372,8 @@ def _digest(root: Path, path: str) -> str | None:
         text = raw.decode("utf-8")
         name = PurePosixPath(path).name
         view = (_PROJECTORS.get(name) or _SOURCE_PROJECTORS[name])(text, file, root)
-        blob = json.dumps(view, sort_keys=True, default=str)
+        # Of two ``exports`` patterns that match alike, the resolver takes the first.
+        blob = json.dumps(view, sort_keys=name != "package.json", default=str)
     except Exception:
         return "raw:" + hashlib.sha256(raw).hexdigest()
     return "view:" + hashlib.sha256(blob.encode()).hexdigest()

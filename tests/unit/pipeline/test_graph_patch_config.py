@@ -463,6 +463,30 @@ def test_package_json_raw_text_reader_is_part_of_the_view(tmp_path: Path) -> Non
     _assert_equals_full(tree, patched, tmp_path / "full")
 
 
+def test_the_order_of_exports_is_part_of_the_view(tmp_path: Path) -> None:
+    """Both patterns match ``lib/x.js`` with one prefix, and the first one answers."""
+    tree = tmp_path / "repo"
+    patterns = [("./*", "./a/*.ts"), ("./*.js", "./b/*.ts")]
+    _write(
+        tree,
+        {
+            "package.json": json.dumps({"private": True, "workspaces": ["packages/*"]}),
+            "packages/lib/package.json": json.dumps({"name": "lib", "exports": dict(patterns)}),
+            "packages/lib/a/x.js.ts": "export const x = 1;\n",
+            "packages/lib/b/x.ts": "export const x = 2;\n",
+            "app.ts": "import { x } from 'lib/x.js';\nconsole.log(x);\n",
+        },
+    )
+    first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+    assert first.graph().has_edge("app.ts", "packages/lib/a/x.js.ts")
+
+    swapped = json.dumps({"name": "lib", "exports": dict(reversed(patterns))})
+    patched = _update(tree, _snapshot(first), {"packages/lib/package.json": swapped})
+
+    assert patched.graph().has_edge("app.ts", "packages/lib/b/x.ts")
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
 def test_a_failing_config_check_falls_back(
     indexed: tuple[Path, dict[str, list]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
