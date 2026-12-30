@@ -446,12 +446,8 @@ FINDINGS = (
         when=_only_the_update_has_it,
     ),
     Known(
-        "removed-path-snapshot: it also misses the files that are hotspots again, and the "
-        "stored answer names the commit before",
-        (
-            *_of("health_snapshots.", "history_average", "hotspot_health"),
-            "read_snapshots.payload_json/basis",
-        ),
+        "removed-path-snapshot: the share of history in the scores",
+        ("health_snapshots.history_average",),
         ("drop_the_busier_files",),
     ),
     Known(
