@@ -1752,8 +1752,8 @@ to refresh the Hermes block in an indexed project:
 REPOWISE_NO_CALL_FIRST=1 repowise agents add --target hermes --scope project -y
 ```
 
-If `AGENTS.md` also has a `REPOWISE_AGENTS` block, refresh that block too
-with `REPOWISE_NO_CALL_FIRST=1 repowise update --agents --index-only`.
+If `AGENTS.md` also has a generated “Codebase Intelligence” section, refresh
+it with `REPOWISE_NO_CALL_FIRST=1 repowise update --agents --index-only`.
 The file is shared by all its readers. Both blocks keep their other guidance,
 including `distill` and `expand`. `SessionStart` keeps freshness, setup and
 decision context. `SubagentStart` has nothing else to say and emits no output.
