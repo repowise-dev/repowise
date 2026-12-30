@@ -390,8 +390,8 @@ async def hotspot_rows(
     Nothing is read when no function is hot. A read that fails leaves every
     hotspot without a row (listed, never leading), never the health write.
 
-    Ceiling: the row is stored as of this finalize, which runs before the
-    index writes function blame and the per-test map and before this finalize
+    Ceiling: the row is stored as of this finalize, which runs before a
+    full index writes function blame, before the per-test map and before this finalize
     reconciles the causes, so its ``owner``, ``last_change``, map-backed
     ``tests`` and ``on_static_findings`` can lag one update (none of them
     decides the step or the lead; Fix first shows no owner). No ``slower``:

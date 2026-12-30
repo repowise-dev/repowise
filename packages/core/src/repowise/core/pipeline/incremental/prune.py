@@ -258,10 +258,13 @@ async def prune_deleted_files(
     try:
         from repowise.core.persistence.crud import recompute_git_percentiles
 
+        await recompute_git_percentiles(session, repo_id)
+    except Exception as exc:
+        skip("Git ranks after prune", exc)
+    try:
         from .health import refresh_unchanged_history
 
         with timed(timings, "persist.health.history"):
-            await recompute_git_percentiles(session, repo_id)
             await refresh_unchanged_history(session, repo_id, repo_path, skip_paths=set())
     except Exception as exc:
         # Best-effort, as in the health step: the next update re-derives it.

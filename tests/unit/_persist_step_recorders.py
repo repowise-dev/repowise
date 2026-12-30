@@ -64,6 +64,7 @@ INDEX_FAILURES = [
         "Graph edges persist",
         "External systems refresh",
         "Synthetic graph node prune",
+        "Git ranks after prune",
         "Queue rebuild after prune",
         "Git rollups",
     )
