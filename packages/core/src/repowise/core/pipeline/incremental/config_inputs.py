@@ -28,8 +28,9 @@ configs, lockfiles, assets and data files.
   such as a version bump. For ``package.json``, ``pyproject.toml``,
   ``go.mod`` and ``CMakeLists.txt`` the last build records a digest of what
   its readers can consume
-  (:func:`record_inputs`), and an edit that leaves the digest and the detected
-  tech stack unchanged leaves the graph unchanged. A Gradle script in Kotlin
+  (:func:`record_inputs`), and an edit that leaves the digest, the dependencies
+  between workspace members and the detected tech stack unchanged leaves the
+  graph unchanged. A Gradle script in Kotlin
   is indexed source, so its digest (source sets, the modules and builds it
   names) only ever refuses a patch. So is a ``Package.swift`` (targets, packages
   it takes in by path).
@@ -216,9 +217,9 @@ def _opened_unindexed(path: str, language: str | None) -> bool:
 # --- what the build reads from the manifests it does open --------------------
 
 # Top-level package.json fields no graph step reads. The dependency fields'
-# versions feed only the tech stack, which is compared on its own; their names
-# also say which JS framework loads files by convention, so those are kept, as
-# is Nuxt's version, which says whether its default source directory is app/.
+# versions feed only the tech stack, which is compared on its own; the names a
+# step looks for (which JS framework loads files by convention) are kept, as is
+# Nuxt's version, which says whether its default source directory is app/.
 _NPM_UNREAD = frozenset(
     {
         "version", "description", "keywords", "author", "contributors", "maintainers",
@@ -248,23 +249,34 @@ _PYPROJECT_UNREAD_TOOLS = frozenset(
 )
 
 
-def _package_json(text: str, _path: Path, _root: Path) -> object:
+def _package_json(text: str, path: Path, _root: Path) -> object:
+    from repowise.core.config_text import load_json
     from repowise.core.ingestion.framework_edges.test_runner_setup import (
         leaves_its_directory,
         setup_specs,
     )
-    from repowise.core.ingestion.framework_facts import NUXT, parse_npm_manifest
+    from repowise.core.ingestion.framework_facts import (
+        NPM_DEP_FIELDS,
+        NPM_READ_PACKAGES,
+        NUXT,
+        parse_npm_manifest,
+    )
 
-    data = json.loads(text)
+    # The build's own reader: it skips a manifest nested too deep.
+    data = load_json(text, path)
     manifest = parse_npm_manifest(data)
-    dependency_names = sorted(manifest.dependencies) if manifest else []
     versions = manifest.versions if manifest else {}
     read_versions = {p: versions[p] for p in NUXT.npm_packages if p in versions}
+    # By field: the React Router reader looks in two of them only.
+    read_names: dict[str, list[str]] = {}
     if isinstance(data, dict):
+        for field in NPM_DEP_FIELDS:
+            block = data.get(field)
+            read_names[field] = sorted(NPM_READ_PACKAGES.intersection(block if isinstance(block, dict) else ()))
         data = {k: v for k, v in data.items() if k not in _NPM_UNREAD}
     # The test-runner handler scans the raw text, at any depth.
     raw = text.encode()
-    return [data, setup_specs(raw), leaves_its_directory(raw), dependency_names, read_versions]
+    return [data, setup_specs(raw), leaves_its_directory(raw), read_names, read_versions]
 
 
 def _without(table: object, unread: frozenset[str]) -> object:
@@ -379,6 +391,18 @@ def _digest(root: Path, path: str) -> str | None:
     return "view:" + hashlib.sha256(blob.encode()).hexdigest()
 
 
+def _member_dependencies(root: Path) -> dict[str, list[str]]:
+    """The workspace members each workspace member depends on, which the build units read.
+
+    Which names are members is known only from all the files, so the digest of one
+    ``package.json`` cannot hold them.
+    """
+    from repowise.core.ingestion.resolvers.ts_workspace import build_workspace_info
+
+    members = build_workspace_info(root)
+    return {name: sorted(info["dependencies"] & members.keys()) for name, info in members.items()}
+
+
 def stack_names(root: Path) -> list[str]:
     """The tech stack names that pick the framework-edge handlers."""
     from repowise.core.ingestion.tech_stack import detect_tech_stack
@@ -405,7 +429,8 @@ def record_inputs(
     try:
         files = {path: _digest(root, path) for path in sorted(set(paths)) if _is_recorded(path)}
         builds = recorded_checked_in_builds(root, prune_nested_git=prune_nested_git)
-        return {"files": files, "stack": stack_names(root), "builds": builds}
+        members = _member_dependencies(root)
+        return {"files": files, "members": members, "stack": stack_names(root), "builds": builds}
     except Exception:
         return None
 
@@ -439,6 +464,8 @@ def inputs_refusal(
     missing = sorted(set(views) - set(now))
     if missing:
         return f"{missing[0]}: no record of what the last build read from it"
+    if record.get("members") != current.get("members"):
+        return "a dependency between two workspace packages changed"
     if record.get("stack") != current.get("stack"):
         return "the detected tech stack changed"
     if "builds" not in record:
