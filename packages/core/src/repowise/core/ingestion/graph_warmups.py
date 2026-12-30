@@ -464,17 +464,37 @@ def _warmup_swift(ctx: ResolverContext) -> None:
     # Not with the C/C++ stamps: a repo whose headers are all Objective-C runs
     # no C/C++ warmup. This one runs after it, so its reset keeps these.
     _stamp_xcode_bridging_headers(ctx, graph)
+    swift_paths: list[str] = []
+    attributed_paths: set[str] = set()
     for path, parsed in parsed_files.items():
         if parsed.file_info.language != "swift":
             continue
+        swift_paths.append(path)
         src = _read_warmup_source(path, parsed, source_map)
         if src is None:
             continue
-        if not _SWIFT_ENTRY_RE.search(src):
-            continue
+        if _SWIFT_ENTRY_RE.search(src):
+            attributed_paths.add(path)
+
+    for path in attributed_paths:
+        parsed_files[path].file_info.is_entry_point = True
+        parsed_files[path].file_info.is_application_main = True
         node = graph.nodes.get(path)
         if node is not None:
             node["is_entry_point"] = True
+            node["is_application_main"] = True
+
+    if attributed_paths:
+        from pathlib import PurePosixPath
+
+        for path in swift_paths:
+            if path in attributed_paths:
+                continue
+            if PurePosixPath(path).name == "App.swift":
+                parsed_files[path].file_info.is_entry_point = False
+                node = graph.nodes.get(path)
+                if node is not None:
+                    node["is_entry_point"] = False
 
 
 def _warmup_dotnet(ctx: ResolverContext) -> None:

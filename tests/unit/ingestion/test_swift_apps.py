@@ -587,3 +587,73 @@ def test_a_long_chain_is_not_followed_to_its_end_for_every_link(one, line: str) 
 
     one(_chain(line, 5))
     assert steps(800) < 2.6 * steps(400)
+
+
+# -- Entry points ------------------------------------------------------------
+
+
+def _swift_entry_graph(tmp_path: Path, files: dict[str, str]):
+    import networkx as nx
+
+    from repowise.core.ingestion.graph_warmups import _warmup_swift
+
+    parsed = _parsed(tmp_path, files)
+    graph = nx.DiGraph()
+    source_map = {}
+    for path, pf in parsed.items():
+        by_pattern = Path(path).name in ("main.swift", "App.swift")
+        pf.file_info.is_entry_point = pf.file_info.is_entry_point or by_pattern
+        graph.add_node(
+            path,
+            node_type="file",
+            is_entry_point=pf.file_info.is_entry_point,
+            is_application_main=pf.file_info.is_application_main,
+        )
+        source_map[path] = (tmp_path / path).read_bytes()
+    ctx = type("Ctx", (), {"graph": graph, "parsed_files": parsed, "source_map": source_map})()
+    _warmup_swift(ctx)
+    return graph, parsed
+
+
+def test_swift_attributed_entry_beats_plain_app_swift(tmp_path: Path) -> None:
+    graph, _ = _swift_entry_graph(
+        tmp_path,
+        {
+            "Sources/App/App.swift": "enum Constants { static let title = \"Hi\" }\n",
+            "Sources/App/DemoApp.swift": "@main struct DemoApp {}\n",
+        },
+    )
+    assert graph.nodes["Sources/App/DemoApp.swift"]["is_entry_point"] is True
+    assert graph.nodes["Sources/App/DemoApp.swift"]["is_application_main"] is True
+    assert graph.nodes["Sources/App/App.swift"]["is_entry_point"] is False
+
+
+def test_swift_main_swift_stays_entry_point_alongside_attribute(tmp_path: Path) -> None:
+    graph, _ = _swift_entry_graph(
+        tmp_path,
+        {
+            "Sources/Tool/main.swift": "print(\"hi\")\n",
+            "Sources/App/DemoApp.swift": "@UIApplicationMain class AppDelegate {}\n",
+        },
+    )
+    assert graph.nodes["Sources/Tool/main.swift"]["is_entry_point"] is True
+    assert graph.nodes["Sources/App/DemoApp.swift"]["is_entry_point"] is True
+    assert graph.nodes["Sources/App/DemoApp.swift"]["is_application_main"] is True
+
+
+def test_swift_attributed_app_swift_keeps_entry_point(tmp_path: Path) -> None:
+    graph, _ = _swift_entry_graph(
+        tmp_path,
+        {"Sources/App/App.swift": "@NSApplicationMain class AppDelegate {}\n"},
+    )
+    assert graph.nodes["Sources/App/App.swift"]["is_entry_point"] is True
+    assert graph.nodes["Sources/App/App.swift"]["is_application_main"] is True
+
+
+def test_swift_package_without_attributes_keeps_app_swift_as_entry(tmp_path: Path) -> None:
+    graph, _ = _swift_entry_graph(
+        tmp_path,
+        {"Sources/App/App.swift": "enum Constants {}\n"},
+    )
+    assert graph.nodes["Sources/App/App.swift"]["is_entry_point"] is True
+    assert graph.nodes["Sources/App/App.swift"]["is_application_main"] is False
