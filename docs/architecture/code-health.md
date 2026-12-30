@@ -864,6 +864,10 @@ range of commits would not do: a revert takes a file out of it whose rows the in
 wrote. A pass over every file is owed again only when it raised. What it could not read waits
 for an edit or the weekly re-score, so one bad file does not cost every update a full pass.
 
+`untested_complexity` reads each function's nearest test. A test or a call anywhere can move it,
+so the update compares the stored one (`function_facts.tests_json`) with the new one and judges
+the file again where they differ.
+
 ---
 
 ## 10. Persistence schema
