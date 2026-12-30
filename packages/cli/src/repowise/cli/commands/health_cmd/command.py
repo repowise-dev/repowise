@@ -19,7 +19,7 @@ import click
 from rich.table import Table
 
 from repowise.cli._setup import configure_cli_logging
-from repowise.cli.errors import no_index_error, reasoned_error
+from repowise.cli.errors import failed_exit, no_index_error, reasoned_error
 from repowise.cli.helpers import (
     console,
     err_console,
@@ -513,7 +513,7 @@ def _ensure_filter_matched(report_metrics: Sequence[Any], opts: _Options) -> Non
         err_console.print(f"[red]No file matched --file '{opts.file_filter}'.[/red]")
     else:
         err_console.print(f"[red]No file matched --module '{opts.module_filter}'.[/red]")
-    raise SystemExit(1)
+    raise failed_exit("not_found")
 
 
 def _scope_report(
