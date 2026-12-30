@@ -5,6 +5,7 @@ from __future__ import annotations
 import click
 
 from repowise.cli.commands import _tool_adapters as _ta
+from repowise.cli.errors import failed_exit
 from repowise.cli.output import emit_json
 
 #: ``include`` blocks the tool accepts, as ``--include`` choices.
@@ -258,7 +259,7 @@ def context_command(
         _ta.print_index_note(payload, fmt)
     cards = (projected.get("targets") or {}).values()
     if cards and all(card.get("error") for card in cards):
-        raise SystemExit(1)
+        raise failed_exit("not_found")
 
 
 def _fix_signal(fix: dict) -> str:
