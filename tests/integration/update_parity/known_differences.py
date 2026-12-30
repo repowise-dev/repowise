@@ -3,21 +3,39 @@
 The test fails for a difference that is not here, and for an entry that no longer occurs:
 a fix deletes its entry. A label that ends in ``*`` stands for everything that starts so.
 ``steps`` limits an entry to the commits it is known for; it must then occur at each.
+``when`` limits it to the rows it holds for, read from the stores.
 """
 
 from __future__ import annotations
 
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from pathlib import Path
 from typing import NamedTuple
+
+from .store_compare import Difference
+
+
+class Stores(NamedTuple):
+    """Both sides after a commit, and the updated store after each commit before it."""
+
+    update: Path
+    fresh: Path
+    earlier: tuple[Path, ...] = ()
 
 
 class Known(NamedTuple):
     reason: str
     labels: tuple[str, ...]
     steps: tuple[str, ...] | None = None
+    when: Callable[[Difference, Stores], bool] | None = None
 
-    def covers(self, label: str, step: str) -> bool:
-        return (self.steps is None or step in self.steps) and any(
-            matches(pattern, label) for pattern in self.labels
+    def covers(self, found: Difference, step: str, stores: Stores) -> bool:
+        return (
+            (self.steps is None or step in self.steps)
+            and any(matches(pattern, found.label) for pattern in self.labels)
+            and (self.when is None or self.when(found, stores))
         )
 
 
@@ -224,3 +242,218 @@ TO_FIX = (
 )
 
 KNOWN = (*BY_DESIGN, *TO_FIX)
+
+
+def _values(store: Path, query: str, key: str) -> list:
+    with closing(sqlite3.connect(store / "wiki.db")) as db:
+        return [row[0] for row in db.execute(query, (key,))]
+
+
+def _is_resolved(found: Difference, stores: Stores) -> bool:
+    status = "SELECT status FROM performance_opportunities WHERE opportunity_id = ?"
+    key = found.row.rpartition("|")[2]
+    return _values(stores.update, status, key) == ["resolved"] and not _values(
+        stores.fresh, status, key
+    )
+
+
+def _went_and_came_back(found: Difference, stores: Stores) -> bool:
+    status = "SELECT status FROM refactoring_suggestions WHERE public_id = ?"
+    key = found.row.rpartition("|")[2]
+    return (
+        found.right is None
+        and _values(stores.update, status, key) == ["open"]
+        and any("open" not in _values(store, status, key) for store in stores.earlier)
+    )
+
+
+def _page_is_equal(found: Difference, stores: Stores) -> bool:
+    content = "SELECT content FROM wiki_pages WHERE id = ?"
+    ours = _values(stores.update, content, found.row)
+    return len(ours) == 1 and ours == _values(stores.fresh, content, found.row)
+
+
+def _is_cut_from_an_unwritten_page(found: Difference, stores: Stores) -> bool:
+    content = "SELECT content FROM wiki_pages WHERE id = ?"
+    (ours,) = _values(stores.update, content, found.row)
+    (theirs,) = _values(stores.fresh, content, found.row)
+    before = _values(stores.earlier[-1], content, found.row)
+    return before == [ours] != [theirs] and found.left in ours and found.right in theirs
+
+
+# By design too, but only the commits of ``scenarios.py`` show them.
+IN_SCENARIOS = (
+    Known(
+        "an opportunity that went stays as a resolved row, the history of the queue",
+        ("performance_opportunities[*",),
+        when=lambda found, stores: found.label.endswith("].-row") and _is_resolved(found, stores),
+    ),
+    Known(
+        "a plan that went and came back keeps the time of it",
+        ("refactoring_suggestions.status_changed_at",),
+        when=_went_and_came_back,
+    ),
+    Known(
+        "the commit a flow page was written at, on a page that says the same",
+        ("wiki_pages[flow_page].metadata_json/sources_commit",),
+        when=_page_is_equal,
+    ),
+    Known(
+        "the summary is cut from the content, which an index-only update does not write again",
+        ("page_fts[onboarding].summary", "wiki_pages[onboarding].summary"),
+        when=_is_cut_from_an_unwritten_page,
+    ),
+)
+
+# Differences the commits of ``scenarios.py`` found. Each commit named here is a strict
+# expected failure, and differs in nothing but these labels.
+FINDINGS = (
+    Known(
+        "brain-method-bar: a file nobody touched is not judged again when the repository's "
+        "bar for dependents rises",
+        ("health_findings[brain_method].-row",),
+        ("raise_the_bar_for_much_used_code",),
+    ),
+    Known(
+        "central-function-bar: a function out of reach of the change is not judged again when "
+        "the repository's bar for callers rises",
+        (
+            "health_file_metrics.performance_score",
+            "health_findings[nested_loop_quadratic].-row",
+            "performance_opportunities[nested_loop_quadratic].-row",
+            *_of(
+                "performance_summaries.",
+                "opportunities_total",
+                "summary_json/actionability",
+                "summary_json/boundary",
+                "summary_json/context",
+                "summary_json/proof",
+            ),
+        ),
+        ("raise_the_bar_for_much_used_code",),
+    ),
+    Known(
+        "django-model-field: a file that reads a model is not judged again when the relation "
+        "becomes a plain field",
+        (
+            "health_file_metrics.performance_score",
+            "health_findings[lazy_load_in_loop].-row",
+            "performance_opportunities[io_in_loop].rank_position",
+            "performance_opportunities[lazy_load_in_loop].-row",
+            "performance_opportunities[nested_loop_quadratic].rank_position",
+            *_of(
+                "performance_summaries.",
+                "opportunities_total",
+                "summary_json/actionability",
+                "summary_json/boundary",
+                "summary_json/context",
+                "summary_json/default_queue",
+                "summary_json/proof",
+                "summary_json/with_plan_total",
+            ),
+            *_of("read_snapshots.payload_json/", "excluded", "in_scope", "inventory", "totals"),
+            *_of("refactoring_suggestions.", "-row", "rank_position"),
+        ),
+        ("make_a_relation_a_plain_field",),
+    ),
+    Known(
+        "untested-hotspot: a file that stops being a hotspot because others got busier keeps "
+        "the finding and the score",
+        (
+            "component_snapshots.facts_json/health",
+            *_of("health_file_metrics.", "defect_score", "score", "structure_deduction"),
+            "health_findings[untested_hotspot].-row",
+            *_of(
+                "health_snapshots.",
+                "average_health",
+                "per_file_scores_json/shop/tables.py",
+                "production_average",
+                "structure_average",
+                "worst_performer_path",
+                "worst_performer_score",
+            ),
+            *_of("read_snapshots.payload_json/", "excluded", "totals"),
+        ),
+        ("outrank_untouched_hotspots",),
+    ),
+    Known(
+        "entry-points: the list keeps a file that is no entry point any more, and findings "
+        "keep what they say about being reached from one",
+        (
+            "health_findings[io_in_loop].details_json/reliable_entry_reachability",
+            "kg_project_meta.entry_points_json",
+            "performance_opportunities[io_in_loop].details_json/facets",
+            "performance_opportunities[io_in_loop].details_json/reliable_entry_reachability",
+            "refactoring_suggestions.evidence_json/reliable_entry_reachability",
+        ),
+        ("raise_the_bar_for_much_used_code",),
+    ),
+    Known(
+        "removed-path-snapshot: the snapshot of the commit that removes a path still counts it",
+        (
+            *_of(
+                "health_snapshots.",
+                "average_health",
+                "maintainability_average",
+                "per_file_scores_json/*",
+                "production_average",
+                "structure_average",
+            ),
+        ),
+        ("drop_the_busier_files", "delete_and_rename"),
+    ),
+    Known(
+        "removed-path-snapshot: it also misses the files that are hotspots again",
+        _of("health_snapshots.", "history_average", "hotspot_health"),
+        ("drop_the_busier_files",),
+    ),
+    Known(
+        "removed-path-snapshot: the stored answer names the commit of the run before",
+        ("read_snapshots.payload_json/basis",),
+        ("drop_the_busier_files",),
+    ),
+    Known(
+        "tour-hotspot: the tour misses a file that is a hotspot again",
+        _of("knowledge_graph_tour_steps[file_page].", "depth", "reason", "target_path", "title"),
+        ("drop_the_busier_files",),
+    ),
+    Known(
+        "prior-defect-share: a finding of an untouched file keeps the share of files below it",
+        _of("health_findings[prior_defect].", "details_json/prior_defect_pct", "reason"),
+        ("add_a_module_others_import", "outrank_untouched_hotspots", "force_push"),
+    ),
+    Known(
+        "layer-order: the files of a layer keep the order they were added in",
+        ("knowledge_graph_layers.node_ids_json",),
+        (
+            "remove_a_sink_call",
+            "put_the_sink_call_back",
+            "shorten_a_clone",
+            "make_the_clone_whole_again",
+            "commit_to_be_dropped",
+            "killed_at_writing_rows",
+            "killed_at_rows_committed",
+            "killed_at_writing_state",
+        ),
+    ),
+    Known(
+        "events: an update records what changed since the last index, a fresh one has no last",
+        ("events.-row",),
+        ("outrank_untouched_hotspots", "drop_the_busier_files"),
+    ),
+    Known(
+        "module-page: an untouched page keeps the links it had",
+        ("wiki_pages[module_page].metadata_json/backlinks",),
+        ("raise_the_bar_for_much_used_code",),
+    ),
+    Known(
+        "module-page: stale until ``update --full`` when it names a file that is gone",
+        ("wiki_pages[module_page].freshness_status",),
+        ("delete_and_rename",),
+    ),
+    Known(
+        "page-version: how often the onboarding page was written",
+        ("wiki_pages[onboarding].version",),
+        ("raise_the_bar_for_much_used_code",),
+    ),
+)
