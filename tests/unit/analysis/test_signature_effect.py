@@ -258,6 +258,30 @@ def test_changes_every_existing_call_survives_are_compatible(before, after, lang
             "cpp",
             "added the required `b`",
         ),
+        (
+            "fn f(self)",
+            "fn f(&self)",
+            "rust",
+            "changed its receiver from `self` to `&self`",
+        ),
+        (
+            "fn f(self)",
+            "fn f()",
+            "rust",
+            "changed its receiver from `self` to `none`",
+        ),
+        (
+            "fn f()",
+            "fn f(self)",
+            "rust",
+            "changed its receiver from `none` to `self`",
+        ),
+        (
+            "fn f(self: Self)",
+            "fn f(mut self: Box<Self>)",
+            "rust",
+            "changed its receiver from `self: Self` to `mut self: Box<Self>`",
+        ),
     ],
 )
 def test_changes_that_can_break_a_call_are_breaking(before, after, lang, reason):
@@ -539,10 +563,6 @@ def test_spacing_around_punctuation_is_no_change(before, after, lang):
         ("func f(a struct{A int `x, y`})", "func f(a struct{A int `x,y`})", "go"),
         ("f(int & a)", "f(int && a)", "cpp"),
         ("fn f(&self)", "fn f(& mut self)", "rust"),
-        ("fn f(self)", "fn f(&self)", "rust"),
-        ("fn f(self)", "fn f()", "rust"),
-        ("fn f()", "fn f(self)", "rust"),
-        ("fn f(self: Self)", "fn f(mut self: Box<Self>)", "rust"),
         ("fn f(x: & &A)", "fn f(x: &A)", "rust"),
         ("F(int a)", "F(int ? a)", "csharp"),
         ("F(List<int?> a)", "F(List<int> a)", "csharp"),
