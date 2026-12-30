@@ -390,26 +390,6 @@ _REACHED = "reliable_entry_reachability"
 
 FINDINGS = (
     Known(
-        "brain-method-bar: a file nobody touched is not judged again when the repository's "
-        "bar for dependents rises",
-        _at("rules/billing.py|", "health_findings[brain_method].-row"),
-        ("raise_the_bar_for_much_used_code",),
-    ),
-    Known(
-        "central-function-bar: a function out of reach of the change is not judged again when "
-        "the repository's bar for callers rises",
-        (
-            *_at(
-                "rules/pairs.py",
-                "health_file_metrics.performance_score",
-                "health_findings[nested_loop_quadratic].-row",
-                "performance_opportunities[nested_loop_quadratic].-row",
-            ),
-            *_SUMMARY,
-        ),
-        ("raise_the_bar_for_much_used_code",),
-    ),
-    Known(
         "django-model-field: a file that reads a model is not judged again when the relation "
         "becomes a plain field",
         (
@@ -430,30 +410,6 @@ FINDINGS = (
             "refactoring_suggestions.rank_position",
         ),
         ("make_a_relation_a_plain_field",),
-    ),
-    Known(
-        "untested-hotspot: a file that stops being a hotspot because others got busier keeps "
-        "the finding and the score",
-        (
-            *_at(
-                "shop/tables.py",
-                *_of("health_file_metrics.", "defect_score", "score", "structure_deduction"),
-                "health_findings[untested_hotspot].-row",
-            ),
-            "component_snapshots.facts_json/health",
-            *_of(
-                "health_snapshots.",
-                "average_health",
-                "per_file_scores_json/shop/tables.py",
-                "production_average",
-                "structure_average",
-                "worst_performer_path",
-                "worst_performer_score",
-            ),
-            "read_snapshots.payload_json/totals @ fix_first {",
-            "read_snapshots.payload_json/excluded @ fix_first_counts {",
-        ),
-        ("outrank_untouched_hotspots",),
     ),
     Known(
         "entry-points: the list keeps a file that is no entry point any more, and findings "
