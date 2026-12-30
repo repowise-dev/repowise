@@ -10,7 +10,9 @@ from tests.unit._graph_parity import PatchedRepo, parse_in_process
 
 _OPEN = "export function open() { return 1; }\n"
 _QUEUE = "export class Queue { open() { return 2; } }\n"
-_CALLER = '<script lang="ts">\n  import { open } from "%s";\n  function go() { open(); }\n</script>\n'
+_MAKE = "export function constructor() { return 1; }\n"
+_MADE = "export class Queue { constructor() {} }\n"
+_CALLER = '<script lang="ts">\n  import { constructor, open } from "%s";\n  function go() { open(); constructor(); }\n</script>\n'
 
 
 @pytest.mark.parametrize("caller", ["Page.svelte", "Page.vue"])
@@ -33,6 +35,12 @@ _CALLER = '<script lang="ts">\n  import { open } from "%s";\n  function go() { o
             "src/hub.ts",
             "export * from './b';\nexport * from './a';\n",
             id="two-star-exports",
+        ),
+        pytest.param(
+            {"src/util.ts": _MAKE + _MADE, "src/P": "./util"}, "src/util.ts", _MADE + _MAKE, id="a-constructor"
+        ),
+        pytest.param(
+            {"src/util.ts": _MAKE, "src/P": "./util"}, "src/util.ts", _MAKE + _MADE, id="a-constructor-comes"
         ),
         pytest.param(
             {

@@ -292,6 +292,17 @@ def _reordered(before: Any, after: Any) -> set[str]:
     return moved
 
 
+def _overtaken(before: Any, after: Any) -> set[str]:
+    """The module-level names a lookup by file and name now ends at another symbol for.
+
+    A member of the same name can take the place: a constructor that comes is no name an
+    edit is followed by, while an exported function called ``constructor`` is.
+    """
+    last = [{sym.name: sym.id for sym in parsed.symbols} for parsed in (before, after)]
+    outside = {sym.name for parsed in (before, after) for sym in parsed.symbols if not sym.parent_name}
+    return {name for name in outside if last[0].get(name) != last[1].get(name)}
+
+
 def _edit_names(before: Any | None, after: Any | None) -> tuple[set[str], bool, bool, set[str]]:
     """``(identifiers, via_importers, module_import_changed, import names)`` for one file's edit.
 
@@ -330,7 +341,7 @@ def _edit_names(before: Any | None, after: Any | None) -> tuple[set[str], bool, 
     if not moved:
         reordered = _reordered(before, after)
         module_import_changed = module_import_changed or "*" in reordered
-        names |= reordered - {"*", "default", "constructor"}
+        names |= (reordered | _overtaken(before, after)) - {"*", "default"}
     return names, via_importers, module_import_changed, import_names - names
 
 
