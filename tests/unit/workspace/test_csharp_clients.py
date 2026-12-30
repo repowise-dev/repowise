@@ -69,6 +69,38 @@ def test_typed_and_named_client_bases_place_the_host() -> None:
     )
 
 
+def test_a_client_named_with_nameof_takes_its_registered_base() -> None:
+    found = _consumers({
+        "Program.cs": """
+            services.AddHttpClient(nameof(CatalogReader), c => c.BaseAddress = new Uri("http://catalog-api/api/"));
+            services.AddHttpClient(nameof(Clients.Orders))
+                .ConfigureHttpClient(c => c.BaseAddress = new Uri("http://ordering-api"));
+        """,
+        "CatalogReader.cs": """
+            public class CatalogReader(IHttpClientFactory factory)
+            {
+                public async Task<string> Items()
+                {
+                    var client = factory.CreateClient(nameof(CatalogReader));
+                    return await client.GetStringAsync("items/all");
+                }
+
+                public async Task<string> Orders()
+                {
+                    var orders = factory.CreateClient("Orders");
+                    return await orders.GetStringAsync("/orders/last");
+                }
+            }
+        """,
+    })
+    assert found[("CatalogReader.cs", 7)] == (
+        "http::GET::/api/items/all", "catalog-api", ContractOrigin.INSTANCE_BASE
+    )
+    assert found[("CatalogReader.cs", 13)] == (
+        "http::GET::/orders/last", "ordering-api", ContractOrigin.INSTANCE_BASE
+    )
+
+
 def test_a_type_registered_with_an_unread_base_takes_none() -> None:
     found = _consumers({
         "WebApp.cs": """
