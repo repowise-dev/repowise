@@ -102,6 +102,17 @@ class TestGetWorkingTreeChanges:
         assert diffs["util.py"].status == "deleted"
         assert diffs["util.py"].new_parsed is None
 
+    def test_staged_rename_to_a_skipped_path_deletes_the_old_one(self, repo: Path) -> None:
+        r = gitpython.Repo(repo)
+        r.git.mv("util.py", "util.py.bak")
+        r.close()
+
+        diffs = _by_path(ChangeDetector(repo).get_working_tree_changes())
+
+        assert set(diffs) == {"util.py"}
+        assert diffs["util.py"].status == "deleted"
+        assert [s.name for s in diffs["util.py"].symbol_diff.removed] == ["helper"]
+
     def test_untracked_paths_the_index_would_skip_are_dropped(self, repo: Path) -> None:
         # repowise's own state dir is the one that matters: it changes on every
         # update, so letting it through would make each update schedule the next.
@@ -148,6 +159,13 @@ class TestHasWorkingTreeChanges:
 
     def test_true_for_a_tracked_edit(self, repo: Path) -> None:
         (repo / "main.py").write_text("def alpha():\n    return 99\n", encoding="utf-8")
+
+        assert has_working_tree_changes(repo) is True
+
+    def test_true_for_a_staged_rename_to_a_skipped_path(self, repo: Path) -> None:
+        r = gitpython.Repo(repo)
+        r.git.mv("util.py", "util.py.bak")
+        r.close()
 
         assert has_working_tree_changes(repo) is True
 

@@ -212,6 +212,9 @@ class ChangeDetector:
                 # then apply the same source/output filter as root indexing.
                 path = self._within(item.b_path) or self._within(item.a_path) or ""
                 if not path or not _counts_as_change(path, self.repo_path, output_dirs, item):
+                    gone = _renamed_away(self, item, self.repo_path, output_dirs)
+                    if gone is not None:
+                        results.append(self._removed_diff(item, gone))
                     continue
                 results.append(self._file_diff_from_item(item))
             untracked = self._untracked_files(repo)
@@ -496,6 +499,12 @@ class ChangeDetector:
                 symbol_diff=sym_diff,
             )
         )
+
+    def _removed_diff(self, item: object, path: str) -> FileDiff:
+        """A deletion of *path*, the old side of *item*, read from its blob."""
+        old_parsed = self._parse_blob(item.a_blob, path) if item.a_blob else None
+        sym_diff = SymbolDiff(removed=list(old_parsed.symbols)) if old_parsed else None
+        return FileDiff(path, "deleted", path, old_parsed, None, sym_diff)
 
     def _unindexable_as_deleted(self, diff: FileDiff) -> FileDiff:
         """Report a document whose new version cannot be indexed as a deletion.
@@ -978,6 +987,8 @@ def has_working_tree_changes(repo_path: Path) -> bool:
             path = detector._within(item.b_path) or detector._within(item.a_path)
             if path and _counts_as_change(path, repo_path, output_dirs, item):
                 return True
+            if _renamed_away(detector, item, repo_path, output_dirs) is not None:
+                return True
         return any(
             _counts_as_change(p.replace("\\", "/"), repo_path, output_dirs)
             for p in detector._untracked_files(repo)
@@ -987,6 +998,22 @@ def has_working_tree_changes(repo_path: Path) -> bool:
         return False
     finally:
         repo.close()
+
+
+def _renamed_away(
+    detector: ChangeDetector, item: object, repo_path: Path, output_dirs: dict[Path, bool]
+) -> str | None:
+    """The old path of a rename to a path the index skips, when the old one is indexed.
+
+    ``git mv app.py app.py.bak`` leaves nothing to index at the new path, but
+    the rows of ``app.py`` still have to go, as they would for a deletion.
+    """
+    if item.change_type != "R":
+        return None
+    old = detector._within(item.a_path)
+    if not old or old == detector._within(item.b_path):
+        return None
+    return old if _counts_as_change(old, repo_path, output_dirs, item) else None
 
 
 def _counts_as_change(
