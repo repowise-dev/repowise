@@ -46,6 +46,12 @@ from __future__ import annotations
 # written elsewhere, an unread mark, a folder where nothing is reached, a
 # language whose resolution is weak.
 #
+# v51 (0.67): an update judges the findings of files nobody edited again when what
+# they depend on moves: the most used files and functions, the nearest test of a
+# function, the call that reaches an asserting helper, a model's relations, the
+# ranks of the git history. An index from before may hold such a finding out of
+# date, with nothing left that moves, so it is re-scored once.
+#
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file, and before v51 on ``engine.py``.
-HEALTH_ANALYZER_VERSION = 50
+HEALTH_ANALYZER_VERSION = 51

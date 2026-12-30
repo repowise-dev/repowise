@@ -63,10 +63,11 @@ class StoredFile:
     gated: Mapping[str, tuple[Mapping[str, Any], ...]] = field(default_factory=dict)
     #: It has an open finding that stands only in a hot function (``RANKED_MARKERS``).
     ranked: bool = False
-    #: The nearest test each of its functions was judged by, by symbol. A function too small
-    #: for ``NEAREST_TEST_MARKERS`` whatever tests it stays out, and is in ``small``.
+    #: The nearest test each of its functions was judged by, by symbol, and the functions
+    #: whose stored tests say nothing. One too small for ``NEAREST_TEST_MARKERS`` whatever
+    #: tests it is in neither.
     nearest_tests: Mapping[str, MappedTest | None] = field(default_factory=dict)
-    small: frozenset[str] = frozenset()
+    unmapped: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -238,17 +239,15 @@ def _nearest_by_file(evaluator: FileEvaluator) -> dict[str, dict[str, MappedTest
 
 
 def _nearest_moved(now: Mapping[str, MappedTest | None], was: StoredFile) -> bool:
-    """Whether a function that can carry the finding has another nearest test. One the
-    index holds no row for counts too: what it was judged by is not known."""
+    """Whether a function that can carry the finding has another nearest test, or one now
+    and an unknown one before."""
 
     def judged(test: MappedTest | None) -> tuple[int, str] | None:
         # Another test of the same file, as near, reads the same.
         return None if test is None else (test.hops, file_of_symbol(test.selector))
 
-    return any(
+    return not was.unmapped.isdisjoint(now) or any(
         judged(now.get(symbol)) != judged(test) for symbol, test in was.nearest_tests.items()
-    ) or any(
-        symbol not in was.nearest_tests and symbol not in was.small for symbol in now
     )
 
 

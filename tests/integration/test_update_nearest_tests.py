@@ -55,14 +55,22 @@ def test_a_test_of_a_function_comes_and_goes(tmp_path, monkeypatch) -> None:
     assert _tiers(repo) == untested
 
 
-@pytest.mark.parametrize("missing", ["DELETE FROM function_facts", "UPDATE function_facts SET tests_json = NULL"])
-def test_a_function_without_a_stored_answer_is_judged(tmp_path, monkeypatch, missing) -> None:
+@pytest.mark.parametrize("stored", [None, "{not json"], ids=["never-mapped", "unreadable"])
+def test_a_function_without_a_stored_answer_is_judged(tmp_path, monkeypatch, stored) -> None:
     repo = _Repo(tmp_path, monkeypatch)
     repo.commit(_BASE)
     repo.init()
     with closing(sqlite3.connect(repo.path / ".repowise" / "wiki.db")) as db, db:
-        db.execute(missing)
-        db.execute("DELETE FROM health_findings WHERE biomarker_type = 'untested_complexity'")
+        # ``second`` has no test, so an answer read as "no test" would say nothing moved.
+        facts = db.execute(
+            "UPDATE function_facts SET tests_json = ? WHERE symbol_id = ?",
+            (stored, f"{_CALC}::second"),
+        )
+        found = db.execute(
+            "DELETE FROM health_findings WHERE biomarker_type = 'untested_complexity' "
+            "AND function_name = 'second'"
+        )
+        assert (facts.rowcount, found.rowcount) == (1, 1)
 
     different, _ = repo.follow({"rules/other.py": "def other(row):\n    return [row]\n"})
     assert not [d for d in different if "untested_complexity" in d.label], _shown(different)
