@@ -48,7 +48,7 @@ MAX_SCOPE_SHARE = 0.2
 # The share where every file to redo is in one of these languages, measured on repositories
 # of each: a patch of half the files takes 60 to 75% of the time of a full build.
 _MAX_MEASURED_SCOPE_SHARE = 0.5
-_MEASURED_LANGUAGES = frozenset({"python", "typescript", "javascript", "go", "svelte"})
+_MEASURED_LANGUAGES = frozenset({"python", "typescript", "javascript", "go"})
 # A scope of a few files is always cheap, whatever the repository's size.
 SCOPE_FLOOR = 8
 
