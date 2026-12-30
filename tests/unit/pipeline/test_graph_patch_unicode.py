@@ -29,7 +29,8 @@ def _named(files: dict[str, str], name: str, caller: str = "") -> dict[str, str]
     }
 
 
-@pytest.mark.parametrize("name", ["名前", "Écrire", "größe", "имя"])
+# The last two hold combining marks, which cut them into several words.
+@pytest.mark.parametrize("name", ["名前", "имя", "हिन्दी", "cafe\u0301"])
 @pytest.mark.parametrize(("files", "caller"), [(_GO, "p/run.go"), (_C, "b.c")], ids=["go", "c"])
 def test_a_name_that_comes_or_goes_updates_to_the_full_graph(
     files: dict[str, str], caller: str, name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
