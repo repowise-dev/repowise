@@ -217,7 +217,8 @@ def run_partial_analysis(
                 repo_root=repo_path,
                 coverage_map=coverage_map,
             )
-            if _health_scope or _gone:
+            # Any change can move the graph: a deleted manifest takes the imports it resolved.
+            if file_diffs:
                 _analyzer_config = HealthConfig.analyzer_config(
                     repo_path, [pf.file_info.path for pf in parsed_files]
                 )

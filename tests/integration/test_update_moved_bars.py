@@ -119,6 +119,8 @@ class _Repo:
         self.path.mkdir(parents=True)
         _git(self.path, "init", "-q", "-b", "main")
         _git(self.path, "config", "core.autocrlf", "false")
+        # Or each commit also changes the config an index writes there.
+        (self.path / ".git" / "info" / "exclude").write_text(".repowise/\n", encoding="utf-8")
 
     def commit(self, files: dict[str, str | None]) -> None:
         self.write(files)
@@ -379,4 +381,33 @@ def test_a_commit_that_only_deletes_judges_the_files_that_stay(tmp_path, monkeyp
     )
     assert untested in findings
     assert not findings & {clone, (_BRAIN, "rules/billing.py")}
+    assert not different, _shown(different)
+
+
+def test_a_deleted_file_health_does_not_score_moves_the_uses_it_resolved(
+    tmp_path, monkeypatch
+) -> None:
+    args = [f"a{i}" for i in range(12)]
+    body = "".join(f"\tif {a} > 1 {{\n" + f"\t\ttotal += {a}\n" * 6 + "\t}\n" for a in args)
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(
+        {
+            "go.mod": "module acme.io/shop\n\ngo 1.22\n",
+            "lib/bill.go": (
+                "package lib\n\ntype Rate struct{ V int }\n\n"
+                f"func Bill({', '.join(args)} int) int {{\n\ttotal := 0\n{body}\treturn total\n}}\n"
+            ),
+            **{
+                f"app{i}/use.go": (
+                    f'package app{i}\n\nimport "acme.io/shop/lib"\n\nvar T = lib.Rate{{V: {i}}}\n'
+                )
+                for i in range(4)
+            },
+        }
+    )
+    bill = (_BRAIN, "lib/bill.go")
+    assert bill in _findings(repo.init())
+
+    different, findings = repo.follow({"go.mod": None})
+    assert bill not in findings
     assert not different, _shown(different)
