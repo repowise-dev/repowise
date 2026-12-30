@@ -397,12 +397,18 @@ def _render_distribution_line(dist: dict) -> None:
     console.print("[dim]Distribution (by code volume):[/dim] " + " · ".join(parts) + "\n")
 
 
-def _render_badge(average_health: object, share: float | None = None) -> None:
+def _render_badge(
+    average_health: object, share: float | None = None, fmt: str = "table"
+) -> None:
     """Print ready-to-paste health-badge Markdown for a README.
 
     Emits a static shields badge for the current score (immediately usable) and
     documents the live endpoint form for a running Repowise server / hosted repo.
     """
+    import json
+
+    import click
+
     from repowise.core.analysis.health.grading import (
         BADGE_UNKNOWN_COLOR,
         BAND_BADGE_COLOR,
@@ -411,20 +417,43 @@ def _render_badge(average_health: object, share: float | None = None) -> None:
     )
 
     if not isinstance(average_health, (int, float)):
+        if fmt == "json":
+            click.echo(
+                json.dumps(
+                    {"score": None, "error": "No health score yet. Run `repowise init` first."},
+                    indent=2,
+                )
+            )
+            return
         console.print("[yellow]No health score yet. Run `repowise init` first.[/yellow]")
         return
-    band = headline_band(float(average_health), share)
+    score = float(average_health)
+    band = headline_band(score, share)
     # Neutral, not green, when too little of the repo was analysed for a band.
     color = BAND_BADGE_COLOR[band] if band is not None else BADGE_UNKNOWN_COLOR
-    msg = f"{format_score(float(average_health))}/10"
+    msg = f"{format_score(score)}/10"
     static = f"https://img.shields.io/badge/health-{msg.replace('/', '%2F')}-{color}"
-    console.print("[bold]Static badge (current score):[/bold]")
-    console.print(f"  ![code health]({static})")
-    console.print("\n[bold]Live badge[/bold] [dim](running Repowise server or hosted repo):[/dim]")
-    console.print(
-        "  ![code health](https://img.shields.io/endpoint?url="
+    static_md = f"![code health]({static})"
+    live_md = (
+        "![code health](https://img.shields.io/endpoint?url="
         "<SERVER>/api/repos/<REPO_ID>/health/badge.json)"
     )
+    if fmt == "json":
+        click.echo(
+            json.dumps(
+                {
+                    "score": round(score, 2),
+                    "static_badge": static_md,
+                    "live_badge": live_md,
+                },
+                indent=2,
+            )
+        )
+        return
+    console.print("[bold]Static badge (current score):[/bold]")
+    console.print(f"  {static_md}")
+    console.print("\n[bold]Live badge[/bold] [dim](running Repowise server or hosted repo):[/dim]")
+    console.print(f"  {live_md}")
 
 
 def _render_defect_accuracy_line(report: Any) -> None:

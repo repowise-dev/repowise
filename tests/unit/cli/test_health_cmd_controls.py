@@ -449,3 +449,52 @@ def test_fix_first_verify_line_discloses_capped_test_count() -> None:
     full_out = console_full.file.getvalue()
     assert f"verify: {full_cmd}" in full_out
     assert "tests that reach it" not in full_out
+
+
+def test_health_badge_supports_json_format() -> None:
+    """``--badge --format json`` emits JSON with score and badges; plain ``--badge`` stays Markdown."""
+    import json
+
+    from repowise.core.analysis.health.models import HealthFileMetricData
+    from repowise.core.analysis.health.scoring import compute_kpis
+
+    metrics = [
+        HealthFileMetricData(
+            file_path="app.py",
+            score=9.5,
+            max_ccn=1,
+            max_nesting=1,
+            nloc=10,
+            has_test_file=True,
+            defect_score=9.5,
+        )
+    ]
+    report = SimpleNamespace(metrics=metrics, findings=[], kpis=compute_kpis(metrics, set()))
+    runner = CliRunner()
+    with runner.isolated_filesystem():
+        Path(".repowise").mkdir()
+        with (
+            patch.object(health_module, "resolve_command_target") as resolve,
+            patch.object(health_module, "_load_stored_report", return_value=(report, set(), {})),
+            patch.object(health_module, "_render_defect_accuracy_line"),
+            patch.object(health_module, "err_console", Console(file=io.StringIO())),
+        ):
+            resolve.return_value = SimpleNamespace(
+                is_workspace=False,
+                repo_path=Path("."),
+                narrow=lambda *a, **k: Path("."),
+            )
+            json_res = runner.invoke(health_command, ["--badge", "--format", "json"])
+            assert json_res.exit_code == 0, json_res.output
+            data = json.loads(json_res.stdout)
+            assert data["score"] == 9.5
+            assert data["static_badge"].startswith("![code health](https://img.shields.io/badge/health-")
+            assert data["live_badge"].startswith("![code health](https://img.shields.io/endpoint?")
+
+            console_md = Console(file=io.StringIO(), width=400, force_terminal=False)
+            with patch("repowise.cli.commands.health_cmd.summary.console", console_md):
+                md_res = runner.invoke(health_command, ["--badge"])
+                assert md_res.exit_code == 0, md_res.output
+            md_out = console_md.file.getvalue()
+            assert "Static badge (current score):" in md_out
+            assert "Live badge" in md_out
