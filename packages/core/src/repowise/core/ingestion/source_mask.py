@@ -23,6 +23,9 @@ _REGEX_PRECEDERS = frozenset("(,=:[!&|?{};+-*%~^<>")
 _TAG_PRECEDERS = frozenset("(,=:[!&|?{};>}")
 
 
+# ECMAScript line terminators.
+_LINE_BREAKS = frozenset("\n\r\u2028\u2029")
+
 # Keywords an expression follows: a ``!``, ``++`` or ``--`` after one is a prefix operator.
 _PREFIX_KEYWORDS = frozenset(
     {
@@ -139,7 +142,7 @@ def _operand_end(text: str, end: int, spans: list[tuple[int, int]]) -> int:
     *spans* are the masked spans so far, which hold the comments.
     """
     k = len(spans)
-    while end and text[end - 1] != "\n":
+    while end and text[end - 1] not in _LINE_BREAKS:
         if text[end - 1] == "!" or text[end - 1].isspace():
             end -= 1
             continue
@@ -148,7 +151,7 @@ def _operand_end(text: str, end: int, spans: list[tuple[int, int]]) -> int:
         if not k or spans[k - 1][1] != end or not text.startswith("/*", spans[k - 1][0]):
             return end
         start = spans[k - 1][0]
-        if "\n" in text[start:end]:
+        if not _LINE_BREAKS.isdisjoint(text[start:end]):
             return 0
         end = start
     return 0
@@ -172,9 +175,10 @@ def _ends_postfix(text: str, last: int, spans: list[tuple[int, int]]) -> bool:
     operand = text[max(end - 1, 0) : end]
     if operand == ")":
         return text[end] in "+-!" and text[last + 1].isspace()
-    if operand == "]":
+    if operand and operand in "]\"'`":
         return True
-    named = operand.isalnum() or operand in ("_", "$")
+    # ``isidentifier`` also takes a combining mark, which ``isalnum`` does not.
+    named = bool(operand) and (operand == "$" or f"_{operand}".isidentifier())
     return named and not _ends_in_keyword(text, end, _PREFIX_KEYWORDS)
 
 
@@ -300,9 +304,7 @@ def mask_source(text: str, suffix: str, *, strings: bool = False) -> str:
             spans.append((i, end))
             i = end
             continue
-        if ch == "/" and _opens_regex(
-            text, i, prev_sig, prev_at, in_tag and not tag_braces, spans
-        ):
+        if ch == "/" and _opens_regex(text, i, prev_sig, prev_at, in_tag and not tag_braces, spans):
             end = _JS_REGEX_REST.match(text, i + 1).end()
             spans.append((i + 1, end))
             prev_at = -1

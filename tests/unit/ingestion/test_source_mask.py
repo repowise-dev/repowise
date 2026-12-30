@@ -117,6 +117,9 @@ _CALL = '; fetch("/api/x");\n'
         "a = o\n  .return! / 2",
         "a = o.#in! / 2",
         "a = $! / 2",
+        "a = e\u0301++ / 2",
+        'a = "x"! / 2',
+        "a = `x`! / 2",
     ],
 )
 def test_a_slash_after_a_postfix_operator_divides(head: str) -> None:
@@ -151,6 +154,10 @@ def test_a_comment_beside_a_postfix_operator_does_not_hide_it(strings: bool) -> 
         "return ++",
         "a\n++",
         "a /*\n*/ ++",
+        "a\r!",
+        "a\u2028!",
+        "a\u2029++",
+        "a /*\r*/ ++",
         "a\n!",
         "a // b\n!",
         "if (a) !",
