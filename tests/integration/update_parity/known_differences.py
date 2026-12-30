@@ -259,8 +259,6 @@ TO_FIX = (
         (
             "health_findings[change_entropy].details_json/change_entropy_pct",
             "health_findings[change_entropy].reason",
-            "health_findings[untested_hotspot].details_json/dependents_count",
-            "health_findings[untested_hotspot].reason",
         ),
         _COUNT_CHANGED,
     ),

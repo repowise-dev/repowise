@@ -851,6 +851,13 @@ drops those of deleted files, takes the percentile again and judges every file b
 the stored counts (`refresh_unchanged_history`). An index without the counts keeps its bar
 until the next full index.
 
+Some markers need a much-used file or function: `brain_method`, `untested_hotspot`,
+`nested_loop_quadratic`, `hot_path_sync_io`. An import, a call or a commit anywhere can move
+an untouched file across that bar, or move the bar. The update compares the counts of the
+stored graph with the new ones and judges the files on either side of a crossing again
+(`neighbours.py` for the first two, the performance closure for the others). Without a
+stored graph it judges every file that is over the bar or has such a finding.
+
 ---
 
 ## 10. Persistence schema

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -10,6 +10,7 @@ from typing import Any
 from repowise.core.pipeline.phase_timing import PhaseTimings, timed
 
 from ._common import LogFn, _noop_log
+from .stored_usage import StoredUsage
 
 
 def _performance_only_config(config: dict | None, performance_only: set[str]) -> dict | None:
@@ -45,6 +46,24 @@ def _aged_rows(
     """The stored git rows of *paths* under this run's time-dependent fields."""
     aged = git_decay_map or {}
     return {path: {**stored_git_meta.get(path, {}), **aged.get(path, {})} for path in paths}
+
+
+def _files_of_moved_hot_functions(
+    usage: StoredUsage | None,
+    callers: Mapping[str, int],
+    stored_file_signals: Mapping[str, Any] | None,
+) -> set[str]:
+    """Files with a function that became hot, stopped being hot or is hot with other
+    callers. Without the stored *usage*, every file with a hot function or a finding
+    that needs one."""
+    from repowise.core.analysis.health.perf.ranking import moved_hot_functions
+    from repowise.core.ingestion.symbol_identity import file_of_symbol
+
+    was = usage.callers if usage is not None else {}
+    moved = {file_of_symbol(symbol) for symbol in moved_hot_functions(was, callers)}
+    if usage is None:
+        moved |= {path for path, file in (stored_file_signals or {}).items() if file.ranked}
+    return moved
 
 
 def run_partial_analysis(
@@ -134,7 +153,8 @@ def run_partial_analysis(
             from repowise.core.analysis.execution_graph import ExecutionGraphIndex
             from repowise.core.analysis.health import HealthAnalyzer
             from repowise.core.analysis.health.config import HealthConfig
-            from repowise.core.analysis.health.neighbours import StoredSignals
+            from repowise.core.analysis.health.engine import repo_dependents_p80
+            from repowise.core.analysis.health.neighbours import Standing, StoredSignals
             from repowise.core.analysis.health.scope import scores_language
 
             _health_changed = {
@@ -148,6 +168,15 @@ def run_partial_analysis(
                 _performance_changed |= (
                     execution_index.affected_files(historical_callers) & parsed_paths
                 )
+            # A caller elsewhere, or the bar all callers set, makes a function hot or not
+            # without an edge between its file and a changed one.
+            _usage = StoredUsage.of(graph_builder, parsed_paths)
+            _performance_changed |= (
+                _files_of_moved_hot_functions(
+                    _usage, execution_index.in_degree, stored_file_signals
+                )
+                & parsed_paths
+            )
             # A loop owner the closure re-scores keeps a cross-function finding
             # only if the pass walks the sink its calls reach, and the closure
             # walks back to an owner without following the owner's other calls.
@@ -161,6 +190,9 @@ def run_partial_analysis(
                 & parsed_paths
             ) - _performance_changed
             _health_scope = _health_changed | _performance_changed | _sink_files
+            # Scored files that are gone: nothing to walk, but the files they used or
+            # were a clone or a test of are judged without them.
+            _gone = (stored_file_signals or {}).keys() - parsed_paths
             _health_analyzer = HealthAnalyzer(
                 graph_builder.graph(),
                 git_meta_map=git_meta_map,
@@ -170,7 +202,7 @@ def run_partial_analysis(
                 repo_root=repo_path,
                 coverage_map=coverage_map,
             )
-            if _health_scope:
+            if _health_scope or _gone:
                 _analyzer_config = HealthConfig.analyzer_config(
                     repo_path, [pf.file_info.path for pf in parsed_files]
                 )
@@ -187,6 +219,13 @@ def run_partial_analysis(
                         git_meta=_aged_rows(_idle, stored_git_meta, git_decay_map),
                         co_change_known=bool(git_decay_map),
                         config=_analyzer_config,
+                        standing=None
+                        if _usage is None
+                        else Standing(
+                            _usage.dependents,
+                            repo_dependents_p80(_usage.dependents),
+                            stored_git_meta,
+                        ),
                     )
                 _analyzer_config = _performance_only_config(
                     _analyzer_config, (_performance_changed | _sink_files) - _health_changed
@@ -202,7 +241,8 @@ def run_partial_analysis(
                         for pf in parsed_files
                         if pf.file_info.path in _health_changed
                         and scores_language(pf.file_info.language)
-                    },
+                    }
+                    | _gone,
                     stored=_stored,
                 )
                 # The closure exists only to refresh interprocedural performance.
