@@ -17,6 +17,7 @@ from repowise.core.ingestion.symbol_identity import file_of_symbol
 NO_SNAPSHOT = "no graph snapshot of the store"
 SHORT_GRAPH = "the graph is short of a file or a pass"
 REPAIR = "the update repairs an earlier one"
+FAILED = "the graph comparison failed"
 
 
 class MovedNode(NamedTuple):

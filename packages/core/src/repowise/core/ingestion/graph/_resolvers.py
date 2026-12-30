@@ -65,11 +65,15 @@ _BINDING_REFERENCE_KINDS = _BARE_REFERENCE_KINDS | {"variable", "constant"}
 _DOTNET_LANGUAGES = frozenset({"csharp", "vbnet"})
 
 
-def _keep_line(lines: list[int], line: int) -> None:
-    """Put *line* in its place in the sorted *lines*, once."""
+def _with_line(lines: list[int], line: int) -> list[int]:
+    """The sorted *lines* with *line* among them, once.
+
+    A new list: a seeded edge shares its own with the snapshot it is compared with.
+    """
     at = bisect_left(lines, line)
-    if at == len(lines) or lines[at] != line:
-        lines.insert(at, line)
+    if at < len(lines) and lines[at] == line:
+        return lines
+    return [*lines[:at], line, *lines[at:]]
 
 
 class ResolveMixin:
@@ -848,11 +852,11 @@ class ResolveMixin:
                 # Several call sites collapse onto one edge; the strongest
                 # wins, and the origin has to follow the confidence it
                 # explains.
-                lines = existing.setdefault("call_lines", [])
-                _keep_line(lines, rc.line)
-                spawned = existing.setdefault("spawn_lines", []) if rc.spawned else None
-                if spawned is not None:
-                    _keep_line(spawned, rc.line)
+                existing["call_lines"] = _with_line(existing.get("call_lines") or [], rc.line)
+                if rc.spawned:
+                    existing["spawn_lines"] = _with_line(
+                        existing.get("spawn_lines") or [], rc.line
+                    )
                 if rc.confidence > existing.get("confidence", 0):
                     existing["confidence"] = rc.confidence
                     existing["resolution_origin"] = rc.origin

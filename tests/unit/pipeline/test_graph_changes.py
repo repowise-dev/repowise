@@ -9,7 +9,9 @@ from types import SimpleNamespace
 import networkx as nx
 import pytest
 
+from repowise.core.ingestion.graph._resolvers import _with_line
 from repowise.core.pipeline.incremental.changes import (
+    FAILED,
     NO_SNAPSHOT,
     REPAIR,
     SHORT_GRAPH,
@@ -86,6 +88,16 @@ def test_an_edge_that_changed_type_is_gone_and_new() -> None:
     assert [(e.after or {}).get("edge_type") for e in delta.edges] == ["references", None]
 
 
+def test_a_call_line_added_to_a_seeded_edge_leaves_the_snapshot_alone() -> None:
+    """The graph is seeded with the snapshot's own lists."""
+    before = [2, 5]
+
+    assert _with_line(before, 3) == [2, 3, 5]
+    assert _with_line(before, 7) == [2, 5, 7]
+    assert _with_line(before, 5) == [2, 5]
+    assert before == [2, 5]
+
+
 def _builder(**attrs) -> SimpleNamespace:
     graph = _graph()
     return SimpleNamespace(
@@ -110,6 +122,15 @@ def test_what_moved_is_unknown_when_the_store_may_hold_another_graph(
     (tmp_path / ".repowise").mkdir()
     (tmp_path / ".repowise" / "state.json").write_text(json.dumps(state), encoding="utf-8")
 
-    delta = _graph_delta(tmp_path, _builder(**builder), [], seeded=seeded, retry_prune=retry)
+    delta = _graph_delta(tmp_path, _builder(**builder), [], seeded=seeded, retry_prune=retry, log=print)
 
     assert delta == expected
+
+
+def test_a_comparison_that_fails_leaves_what_moved_unknown(tmp_path: Path) -> None:
+    builder = _builder()
+    builder.previous_seed_edges["edges"].append("no edge")
+
+    delta = _graph_delta(tmp_path, builder, [], seeded=True, retry_prune=False, log=print)
+
+    assert delta == Unknown(FAILED)

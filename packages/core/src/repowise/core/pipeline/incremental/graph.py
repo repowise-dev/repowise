@@ -10,7 +10,15 @@ from typing import Any
 from repowise.core.pipeline.phase_timing import PhaseTimings, timed
 
 from ._common import LogFn, _noop_log, logger
-from .changes import NO_SNAPSHOT, REPAIR, SHORT_GRAPH, GraphDelta, Unknown, compare_graphs
+from .changes import (
+    FAILED,
+    NO_SNAPSHOT,
+    REPAIR,
+    SHORT_GRAPH,
+    GraphDelta,
+    Unknown,
+    compare_graphs,
+)
 from .loaders import rank_fresh_git_rows
 
 
@@ -1317,6 +1325,7 @@ def _graph_delta(
     *,
     seeded: bool,
     retry_prune: bool,
+    log: LogFn,
 ) -> GraphDelta | Unknown:
     """What this update moved in the graph (:mod:`.changes`).
 
@@ -1336,7 +1345,12 @@ def _graph_delta(
         return Unknown(REPAIR)
     if graph_builder.graph_unmoved:
         return GraphDelta()
-    return compare_graphs(graph_builder.graph(), previous)
+    try:
+        return compare_graphs(graph_builder.graph(), previous)
+    except Exception as exc:
+        # The update is good without it: every reader has a full pass.
+        log(f"[yellow]Graph comparison skipped: {exc}[/yellow]")
+        return Unknown(FAILED)
 
 
 async def rebuild_graph_and_git(
@@ -1486,6 +1500,7 @@ async def rebuild_graph_and_git(
             parsed_files,
             seeded=seed_edges is not None,
             retry_prune=retry_prune,
+            log=log,
         )
     # Nothing after this point changes the graph, so the metrics describe the
     # graph the snapshot will hold (init primes them before its co-change
