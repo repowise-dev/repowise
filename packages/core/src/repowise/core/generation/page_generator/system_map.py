@@ -18,8 +18,8 @@ import structlog
 from repowise.core.analysis.c4.containers import assign_containers
 from repowise.core.analysis.external_systems import build_declaration_links
 from repowise.core.build_units.services import NO_SERVICES, RepoServices, services_of_index
-from repowise.core.code_origin import code_origin
 from repowise.core.ingestion.languages.registry import REGISTRY
+from repowise.core.run_origins import origins_of_run
 from repowise.core.support_paths import is_support_path
 
 from ..architecture_map import SystemMap, build_system_map
@@ -31,12 +31,17 @@ _CODE_LANGUAGES = REGISTRY.code_languages()
 
 def build_run_system_map(run: Any) -> SystemMap | None:
     """The system map for *run*, or ``None`` when the structure cannot support one."""
+    origins = origins_of_run(run)
+    # Production code only, by the origin the health pass gives a file. Test,
+    # tooling, generated, vendored, build, docs-example and data files are never
+    # a box: a monorepo's fixture apps and release scripts drew in place of the
+    # product.
     files = {
         pf.file_info.path: pf.file_info.language
         for pf in run.parsed_files
         if pf.file_info.language in _CODE_LANGUAGES
         and not is_support_path(pf.file_info.path)
-        and _ships(run, pf)
+        and origins[pf.file_info.path] == "production"
     }
     if not files:
         return None
@@ -90,26 +95,6 @@ def _generated_module_targets(run: Any) -> set[str]:
         if page_type == "module_page" and target:
             targets.add(target)
     return targets
-
-
-def _ships(run: Any, pf: Any) -> bool:
-    """Whether *pf* is production code by its origin, read as the health pass reads it.
-
-    Test, tooling, generated, vendored, build, docs-example and data files are
-    never a box: a monorepo's fixture apps and release scripts drew in place of
-    the product.
-    """
-    path = pf.file_info.path
-    return (
-        code_origin(
-            path,
-            run.source_map.get(path),
-            is_test=bool(pf.file_info.is_test),
-            project=run.repo_name,
-            repo_root=run.repo_path,
-        )
-        == "production"
-    )
 
 
 def _database_clients(external_systems: list[dict], graph: Any) -> dict[str, str]:
