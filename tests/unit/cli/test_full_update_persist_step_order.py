@@ -295,10 +295,10 @@ async def test_range_scoped_failures_are_recorded_for_repair(repo, monkeypatch):
         "Tombstone marking",
         "Git persist",
         "Dead-code persist",
-        "Health persist",
         "Symbol persist",
-        "Security persist",
         "Graph edges persist",
+        "Health persist",
+        "Security persist",
         "External systems refresh",
         "Full-text search indexing",
     ]

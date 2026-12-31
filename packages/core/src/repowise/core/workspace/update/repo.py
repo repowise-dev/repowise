@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from ...gc_pause import full_gc_spaced
 from ...ingestion.git_indexer import GIT_HISTORY_VERSION_KEY, git_history_stale
 from ...ingestion.git_indexer._constants import _DEFAULT_COMMIT_LIMIT
 from ...pipeline.incremental.prune import (
@@ -535,9 +536,11 @@ def _changed_file_diffs(
         )
         working_tree_paths = sorted(dirty)
 
-    file_diffs = merge_file_diffs(
-        detector.get_changed_files(base_ref, head),
-        working_tree_diffs,
+    file_diffs = detector.with_undone_commits(
+        merge_file_diffs(detector.get_changed_files(base_ref, head), working_tree_diffs),
+        base_ref,
+        state.get("last_sync_commit"),
+        head,
     )
     file_diffs = detector.with_claim_changes(file_diffs, claim_changes)
     if not include_working_tree and state.get("working_tree_paths"):
@@ -571,6 +574,7 @@ async def _partial_analysis(
         load_stored_file_signals,
         load_stored_function_mod_p80,
         load_stored_git_meta,
+        load_stored_model_reads,
         load_stored_performance_callers,
         run_doc_drift_partial,
         run_partial_analysis,
@@ -584,6 +588,7 @@ async def _partial_analysis(
         # Repo-wide p80, so the Function Hotspot gate scores against the full repo.
         stored_function_mod_p80 = await load_stored_function_mod_p80(repo_path, log=_log.info)
         stored_file_signals = await load_stored_file_signals(repo_path, log=_log.info)
+        stored_model_reads = await load_stored_model_reads(repo_path, log=_log.info)
         performance_changed_paths = {diff.path for diff in file_diffs}
         performance_changed_paths.update(
             diff.old_path for diff in file_diffs if getattr(diff, "old_path", None)
@@ -592,7 +597,12 @@ async def _partial_analysis(
             repo_path, performance_changed_paths, log=_log.info
         )
         # Without a coverage_map the changed files would lose their stored coverage.
-        stored_coverage_map = await load_stored_coverage_map(repo_path, log=_log.info)
+        stored_coverage_map, coverage_moved = await load_stored_coverage_map(
+            repo_path,
+            indexed={pf.file_info.path for pf in parsed_files},
+            added=any(diff.status in ("added", "renamed") for diff in file_diffs),
+            log=_log.info,
+        )
 
     partial_health_report, dead_code_report = run_partial_analysis(
         repo_path,
@@ -606,7 +616,9 @@ async def _partial_analysis(
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=stored_function_mod_p80,
         stored_file_signals=stored_file_signals,
+        stored_model_reads=stored_model_reads,
         coverage_map=stored_coverage_map,
+        coverage_moved=coverage_moved,
         log=_log.info,
         health=health,
         timings=timings,
@@ -872,20 +884,21 @@ async def _try_incremental_update(
     from ...ingestion.document_extractors import DocumentExtractionError
 
     try:
-        result = await _incremental_repo_update(
-            repo_path,
-            state=state,
-            base_ref=base_ref,
-            exclude_patterns=exclude_patterns,
-            include_working_tree=include_working_tree,
-            force_full_git=git_history_stale(state),
-            products_sink=products_sink,
-            # A history re-walk moves every file's git rows; re-score them all,
-            # as ``update_cmd.persistence.full_rescore_due`` does.
-            rescore_health=rescore_health
-            or (GIT_HISTORY_VERSION_KEY in state and git_history_stale(state)),
-            rescan_security=rescan_security,
-        )
+        with full_gc_spaced():
+            result = await _incremental_repo_update(
+                repo_path,
+                state=state,
+                base_ref=base_ref,
+                exclude_patterns=exclude_patterns,
+                include_working_tree=include_working_tree,
+                force_full_git=git_history_stale(state),
+                products_sink=products_sink,
+                # A history re-walk moves every file's git rows; re-score them all,
+                # as ``update_cmd.persistence.full_rescore_due`` does.
+                rescore_health=rescore_health
+                or (GIT_HISTORY_VERSION_KEY in state and git_history_stale(state)),
+                rescan_security=rescan_security,
+            )
     except PruneHoldError as exc:
         return RepoUpdateResult(
             alias=repo_path.name, updated=False, error=str(exc),

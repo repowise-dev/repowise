@@ -97,7 +97,7 @@ def test_prose_changes_are_not_spliced_and_dead_code_can_be_skipped(monkeypatch)
 
     monkeypatch.setattr("repowise.core.analysis.health.HealthAnalyzer", FakeAnalyzer)
     parsed = [
-        SimpleNamespace(file_info=SimpleNamespace(path=p, language=lang))
+        SimpleNamespace(file_info=SimpleNamespace(path=p, abs_path=p, language=lang))
         for p, lang in (("a.py", "python"), ("README.md", "markdown"))
     ]
     diffs = [SimpleNamespace(path=p, status="modified") for p in ("a.py", "README.md")]
@@ -207,7 +207,10 @@ def test_the_walk_reaches_the_sinks_of_every_rescored_loop_owner(monkeypatch) ->
     monkeypatch.setattr("repowise.core.analysis.health.HealthAnalyzer", FakeAnalyzer)
     monkeypatch.setattr("repowise.core.analysis.communities.file_community_labels", lambda _b: {})
     paths = ("changed.py", "owner.py", "mid.py", "sink.py")
-    parsed = [SimpleNamespace(file_info=SimpleNamespace(path=p, language="python")) for p in paths]
+    parsed = [
+        SimpleNamespace(file_info=SimpleNamespace(path=p, abs_path=p, language="python"))
+        for p in paths
+    ]
     builder = SimpleNamespace(graph=lambda: graph, community_detection=lambda: {})
 
     health, _dead = analysis.run_partial_analysis(
@@ -216,6 +219,7 @@ def test_the_walk_reaches_the_sinks_of_every_rescored_loop_owner(monkeypatch) ->
         {},
         parsed,
         [SimpleNamespace(path="changed.py", status="modified")],
+        stored_model_reads={},
         dead_code=False,
     )
 

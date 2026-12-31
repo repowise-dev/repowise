@@ -205,10 +205,10 @@ async def test_every_failing_step_degrades_and_only_range_scoped_ones_are_marked
         "Tombstone marking",
         "Git persist",
         "Dead-code persist",
-        "Health persist",
         "Symbol persist",
-        "Security persist",
         "Graph edges persist",
+        "Health persist",
+        "Security persist",
         "External systems refresh",
         "Tombstone full-text removal",
     ]

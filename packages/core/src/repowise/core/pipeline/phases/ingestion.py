@@ -650,12 +650,17 @@ async def _traverse_stage(
     indexed or not.
     """
     from repowise.core.ingestion import FileTraverser
+    from repowise.core.ingestion.file_records import drop_records
 
+    # A full index trusts nothing kept: records it cannot delete, it does not use.
+    index_dir = repo_path / ".repowise"
+    records_dir = index_dir if drop_records(index_dir) else None
     traverser = FileTraverser(
         repo_path,
         extra_exclude_patterns=walk.exclude_patterns or None,
         include_submodules=walk.include_submodules,
         include_nested_repos=walk.include_nested_repos,
+        records_dir=records_dir,
     )
     file_infos, walked = await _build_file_infos(traverser, progress)
     repo_structure = traverser.get_repo_structure(file_infos)

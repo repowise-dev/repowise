@@ -47,6 +47,7 @@ from repowise.core.workspace.contracts import (
 if TYPE_CHECKING:
     from repowise.core.build_units.services import RepoServices
     from repowise.core.workspace.breaking_change import BreakingChange
+    from repowise.core.workspace.repo_index import StoredSymbols
 
 _log = logging.getLogger("repowise.workspace.repo_contracts")
 
@@ -112,14 +113,17 @@ def drop_repo_contracts(repo_path: Path) -> None:
 
 
 async def run_repo_contract_extraction(
-    repo_path: Path, walked: WalkedTree | None = None
+    repo_path: Path,
+    walked: WalkedTree | None = None,
+    symbols: StoredSymbols | None = None,
 ) -> RepoContractsResult:
     """Extract and match *repo_path*'s contracts into ``.repowise/contracts.json``.
 
     Raises on failure; the file is written atomically, so a failed run leaves
     the previous one in place. Does not read ``contracts.in_repo``: the
     caller gates on it before importing this module. *walked* is used only
-    while the repo still holds what it says.
+    while the repo still holds what it says, and *symbols*, the stored ones this
+    process already read, while the store does.
     """
     from .contracts import _extraction_config_fingerprint
     from .extractors.masstransit import MessageTypeIndex
@@ -195,7 +199,14 @@ async def run_repo_contract_extraction(
         else None
     )
     store, indexed = await _extract(
-        repo_path, alias, contract_config, head, excludes, services, held
+        repo_path,
+        alias,
+        contract_config,
+        head,
+        excludes,
+        services,
+        held,
+        symbols,
     )
     store.repo_provenance = {
         alias: {
@@ -324,9 +335,11 @@ async def _extract(
     excludes: list[str],
     services: RepoServices,
     held: Mapping[str, bytes | None] | None = None,
+    symbols: StoredSymbols | None = None,
 ) -> tuple[ContractStore, bool]:
     """The contracts of all of *repo_path*, matched within itself, and whether
-    wiki.db was read. *held* is the files to read in place of a walk.
+    wiki.db was read. *held* is the files to read in place of a walk, *symbols* the
+    stored ones the run already read.
 
     The caller writes them; this saves what each file held
     (``route_reads.pkl``, ``call_reads.pkl``, ``probe_hits.pkl``) for the next run."""
@@ -354,7 +367,7 @@ async def _extract(
     # its code origin; without an index the regex dialects stand alone.
     indexed = _has_index(repo_path)
     try:
-        index = await open_repo_index(alias, repo_path)
+        index = await open_repo_index(alias, repo_path, symbols)
     except LookupError:
         index = None  # wiki.db with no repository row: read without it
     workspace_index = WorkspaceIndex({alias: index} if index is not None else {})

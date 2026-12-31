@@ -118,6 +118,7 @@ class _Repo:
 
     def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         self.root, self.monkeypatch, self.day = root, monkeypatch, 0
+        self.exits = (0,)
         self.path = root / "update" / "repo"
         self.path.mkdir(parents=True)
         _git(self.path, "init", "-q", "-b", "main")
@@ -141,7 +142,7 @@ class _Repo:
         )
         try:
             result = CliRunner().invoke(cli, [*args, str(repo)], catch_exceptions=False)
-            assert result.exit_code == 0, result.output
+            assert result.exit_code in self.exits, result.output
         finally:
             release_update_lock(repo)
         return store

@@ -71,8 +71,8 @@ class Kotlin:
 
     # -- Names -------------------------------------------------------------
 
-    def called(self, name: str) -> str:
-        return name.strip("`")
+    def called(self, names: set[str]) -> Iterable[str]:
+        return {name.strip("`") for name in names}
 
     def spelled(self, info: TypeInfo) -> str:
         return info.name

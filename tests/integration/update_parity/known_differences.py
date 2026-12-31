@@ -246,11 +246,6 @@ TO_FIX = (
         ("dead_code_findings.age_days",),
         ("edit_docs_only",),
     ),
-    Known(
-        "a function whose last caller is gone keeps an empty list of tests",
-        ("function_facts.tests_json",),
-        ("delete_a_file",),
-    ),
 )
 
 KNOWN = (*BY_DESIGN, *TO_FIX)
@@ -331,36 +326,9 @@ IN_SCENARIOS = (
 # expected failure, and differs in nothing else: a label stands for as many rows as
 # ``ROWS_OF`` says, or one.
 ROWS_OF = {("events.-row @ ownership_shift|shop|", "drop_the_busier_files"): 2}
-_SUMMARY = _of(
-    "performance_summaries.",
-    "opportunities_total",
-    *(f"summary_json/{key}" for key in ("actionability", "boundary", "context", "proof")),
-)
 _REACHED = "reliable_entry_reachability"
 
 FINDINGS = (
-    Known(
-        "django-model-field: a file that reads a model is not judged again when the relation "
-        "becomes a plain field",
-        (
-            *_at(
-                "crm/tickets.py",
-                "health_file_metrics.performance_score",
-                "health_findings[lazy_load_in_loop].-row",
-                "performance_opportunities[lazy_load_in_loop].-row",
-                "refactoring_suggestions.-row",
-            ),
-            *_SUMMARY,
-            *_of("performance_summaries.summary_json/", "default_queue", "with_plan_total"),
-            "performance_opportunities[io_in_loop].rank_position",
-            "performance_opportunities[nested_loop_quadratic].rank_position",
-            "read_snapshots.payload_json/totals @ fix_first {",
-            "read_snapshots.payload_json/excluded @ fix_first_counts {",
-            *_at("fix_first_counts 8", *_of("read_snapshots.payload_json/", "in_scope", "inventory")),
-            "refactoring_suggestions.rank_position",
-        ),
-        ("make_a_relation_a_plain_field",),
-    ),
     Known(
         "entry-points: the list keeps a file that is no entry point any more, and findings "
         "keep what they say about being reached from one",

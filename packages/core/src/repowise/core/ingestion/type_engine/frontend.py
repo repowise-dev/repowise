@@ -6,7 +6,7 @@ files or make an edge. A rule two languages need moves into the core.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
@@ -101,9 +101,10 @@ class FrontEnd(Protocol):
     def visible(self, extension: MemberInfo, at: Place, index: Index) -> bool:
         """Whether *extension* is imported at *at*."""
 
-    def called(self, name: str) -> str:
-        """What the declared *name* and a call of it have in common, for a language that
-        keeps functions apart by name (``save()``) or ignores case."""
+    def called(self, names: set[str]) -> Iterable[str]:
+        """What each of the declared *names* and a call of it have in common, for a language
+        that keeps functions apart by name (``save()``) or ignores case. All at once, for
+        the reason in :meth:`~.index.Index.own_names`."""
 
     def spelled(self, info: TypeInfo) -> str:
         """The name a type derived from *info* writes for it, as :func:`~.index.head` gives it."""

@@ -229,6 +229,22 @@ def _build_skipped_generated_metrics(
     return gen_metrics
 
 
+def _set_modules(metrics: list[Any], repo_path: Any) -> None:
+    """Give each row the module ``backfill_module_attribution`` would, from the same roots."""
+    if not metrics or repo_path is None:
+        return
+    from repowise.core.ingestion.package_roots import module_for
+    from repowise.core.ingestion.traverser import FileTraverser
+
+    try:
+        roots = FileTraverser(Path(repo_path)).package_root_dirs()
+    except Exception as exc:  # the next update gives them one
+        logger.warning("generated_modules_skipped", error=str(exc))
+        return
+    for metric in metrics:
+        metric.module = module_for(metric.file_path, roots)
+
+
 def _reset_generated_metric_row(row: Any, analyzed_commit: str | None) -> None:
     row.code_origin = "generated"
     row.score = None
@@ -280,6 +296,7 @@ async def persist_skipped_generated_placeholders(
         .scalars()
         .all()
     }
+    _set_modules([m for m in gen_metrics if m.file_path not in existing], repo_path)
     for m in gen_metrics:
         if m.file_path in existing:
             _reset_generated_metric_row(existing[m.file_path], analyzed_commit)
@@ -295,6 +312,7 @@ async def persist_skipped_generated_placeholders(
                     has_test_file=False,
                     is_test=False,
                     code_origin="generated",
+                    module=m.module,
                     analyzed_commit=analyzed_commit,
                 )
             )
@@ -331,10 +349,12 @@ async def _persist_health_subsystems(
         save_refactoring_suggestions,
         write_function_facts,
     )
+    from repowise.core.persistence.crud.analysis.health import save_model_reads
 
     findings = list(getattr(hr, "findings", None) or [])
     async with session.begin_nested():
         await save_health_findings(session, repo_id, findings)
+        await save_model_reads(session, repo_id, hr)
         await leave_out_false_positives(session, repo_id)
         await save_refactoring_suggestions(
             session,
@@ -487,11 +507,12 @@ async def save_full_health_report(
         # Minimal placeholders are recorded without wholesale replacement (#6303).
         if gen_metrics:
             await _save_skipped_generated_placeholders(
-                session, repo_id, gen_metrics, analyzed_commit
+                session, repo_id, gen_metrics, analyzed_commit, repo_path=repo_path
             )
         return False
 
     if gen_metrics:
+        _set_modules(gen_metrics, repo_path)
         metrics.extend(gen_metrics)
 
     await save_health_metrics(session, repo_id, metrics, analyzed_commit=analyzed_commit)

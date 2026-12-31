@@ -5,8 +5,6 @@ Every value is made up and joined from parts, so no scanner reads one here.
 
 from __future__ import annotations
 
-import time
-
 import httpx
 import pytest
 
@@ -15,6 +13,7 @@ from repowise.core.providers.embedding.ollama import _refusal_detail
 from repowise.core.providers.llm.agent_cli import tail
 from repowise.core.providers.llm.base import ProviderError
 from repowise.core.redaction import redact_secrets
+from tests.unit._timing import assert_linear_growth
 
 _RUN = "Ab3dEf6hIj9kLm2nOp5qRs8tUv1wXy4zAb3dEf6h"
 
@@ -94,10 +93,7 @@ def test_a_key_is_blanked_after_a_name_joined_to_it() -> None:
 
 @pytest.mark.parametrize("piece", ["ey" + "J-", "github" + "_pat_", "xox" + "b-", "sk" + "-", "a:"])
 def test_a_long_line_of_repeats_takes_no_time(piece: str) -> None:
-    text = piece * 20_000
-    started = time.perf_counter()
-    redact_secrets(text)
-    assert time.perf_counter() - started < 2
+    assert_linear_growth(redact_secrets, piece * 5000, piece * 20_000)
 
 
 def test_text_is_blanked_before_it_is_cut() -> None:
