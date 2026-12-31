@@ -1238,14 +1238,27 @@ def test_an_interrupted_update_keeps_the_rows_it_pruned(indexed: Path, monkeypat
 def test_a_file_that_stops_parsing_without_a_snapshot_keeps_its_rows(
     indexed: Path, monkeypatch
 ) -> None:
+    from repowise.core.pipeline import persist
+
     (indexed / ".repowise" / "graph_seed_edges.pkl").unlink()
     _never_parse(monkeypatch, "loses.py")
     before = _graph_ids(indexed)
     _write(indexed, {_LEAVES: _RENAMED_CALLEE[_LEAVES] + "\n"})
     _commit(indexed, "style: a blank line")
-    _invoke(CliRunner(), indexed, *_UPDATE, exit_code=2)
+    built = []
+    prune = persist.prune_graph_rows_without_snapshot
 
+    async def spied(session, repo_id, graph_builder, *args):
+        built.append(set(graph_builder.graph().nodes))
+        await prune(session, repo_id, graph_builder, *args)
+
+    monkeypatch.setattr(persist, "prune_graph_rows_without_snapshot", spied)
+    _invoke(CliRunner(), indexed, *_UPDATE)
+
+    symbol = f"{_LEAVES}::loses"
+    assert [symbol in nodes for nodes in built] == [False], "the prune must meet a short graph"
     nodes, edges = _graph_ids(indexed)
+    assert (symbol,) in nodes
     assert set(before[0]) <= set(nodes)
     assert set(before[1]) <= set(edges)
 
