@@ -43,6 +43,7 @@ import hashlib
 import threading
 import weakref
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -78,16 +79,23 @@ def subgraph_signature(graph) -> str:
     unweighted, and the subgraph constructors already filtered edges by type.
     """
     h = hashlib.sha256()
-    for node in sorted(graph.nodes()):
-        h.update(node.encode("utf-8", "replace"))
-        h.update(b"\x00")
+    nodes = sorted(graph.nodes())
+    _hash_terminated(h, nodes)
     h.update(b"\x01")
-    for u, v in sorted(graph.edges()):
-        h.update(u.encode("utf-8", "replace"))
-        h.update(b"\x00")
-        h.update(v.encode("utf-8", "replace"))
-        h.update(b"\x00")
+    if graph.is_directed():
+        # ``sorted(graph.edges())``'s order, without a tuple per edge.
+        _hash_terminated(h, (f"{u}\x00{v}" for u in nodes for v in sorted(graph.adj[u])))
+    else:
+        _hash_terminated(h, (f"{u}\x00{v}" for u, v in sorted(graph.edges())))
     return h.hexdigest()
+
+
+def _hash_terminated(h, items) -> None:
+    """Feed *h* each of *items* followed by a NUL, encoded a block at a time."""
+    items = iter(items)
+    while block := list(islice(items, 4096)):
+        block.append("")
+        h.update("\x00".join(block).encode("utf-8", "replace"))
 
 
 def fingerprints(items) -> frozenset[int]:

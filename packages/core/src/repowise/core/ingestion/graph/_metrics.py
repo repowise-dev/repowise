@@ -15,6 +15,7 @@ snapshot. The structural graph stays available for traversal.
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import cached_property
 from typing import Any, NamedTuple
 
 import networkx as nx
@@ -65,6 +66,32 @@ def is_test_to_test_edge(g: nx.DiGraph, u: str, v: str) -> bool:
     return bool(g.nodes[u].get("is_test") and g.nodes[v].get("is_test"))
 
 
+def _induced(
+    g: nx.DiGraph, nodes: list[str], keep_edge: Callable[[str, str, dict], bool]
+) -> nx.DiGraph:
+    """``g.subgraph(nodes).copy()`` less the edges *keep_edge* refuses, built in one pass.
+
+    Node, successor and predecessor order are the copy's, since scores are summed
+    and sampled in that order. Attribute dicts are *g*'s own: read-only.
+    """
+    sub = g.__class__()
+    sub.graph.update(g.graph)
+    kept, succ, pred = sub._node, sub._adj, sub._pred
+    data, adjacency = g._node, g._adj
+    # The view decides the node order, as it does for ``copy``.
+    for node in g.subgraph(nodes):
+        kept[node] = data[node]
+        succ[node] = {}
+        pred[node] = {}
+    for u in kept:
+        out = succ[u]
+        for v, attrs in adjacency[u].items():
+            if v in kept and keep_edge(u, v, attrs):
+                out[v] = attrs
+                pred[v][u] = attrs
+    return sub
+
+
 def without_non_code_edges(g: nx.DiGraph) -> nx.DiGraph:
     """Read-only view of *g* minus doc links and ``co_changes``: the edges no code dependency runs on."""
     return nx.subgraph_view(
@@ -102,15 +129,34 @@ class _CommunityKey(NamedTuple):
     edges: frozenset[int]
 
 
-def _symbol_community_input(builder: Any, undirected: nx.Graph) -> _CommunityKey:
-    """The symbol partition input's :class:`_CommunityKey`."""
-    from ._centrality_cache import fingerprints
+class _SymbolCommunityKey:
+    """:class:`_CommunityKey` of the symbol partition input.
 
-    return _CommunityKey(
-        signature=builder._centrality_cache.signature("symbol_communities", undirected),
-        nodes=fingerprints(undirected.nodes()),
-        edges=fingerprints(f"{u}\0{v}" for u, v in undirected.edges()),
-    )
+    The fingerprints are made on first read: an unchanged input matches by
+    signature alone, and they cost more than the signature does.
+    """
+
+    def __init__(self, signature: str, undirected: nx.Graph) -> None:
+        self.signature = signature
+        self._graph = undirected
+
+    @cached_property
+    def nodes(self) -> frozenset[int]:
+        from ._centrality_cache import fingerprints
+
+        return fingerprints(self._graph.nodes())
+
+    @cached_property
+    def edges(self) -> frozenset[int]:
+        from ._centrality_cache import fingerprints
+
+        return fingerprints(f"{u}\0{v}" for u, v in self._graph.edges())
+
+
+def _symbol_community_input(builder: Any, undirected: nx.Graph) -> _SymbolCommunityKey:
+    """The symbol partition input's key."""
+    signature = builder._centrality_cache.signature("symbol_communities", undirected)
+    return _SymbolCommunityKey(signature, undirected)
 
 
 class MetricsMixin:
@@ -189,15 +235,13 @@ class MetricsMixin:
                 for n, d in g.nodes(data=True)
                 if d.get("node_type", "file") in ("file", "external")
             ]
-            sub = g.subgraph(file_nodes).copy()
             # A file never depends on itself; a self-loop only feeds PageRank
             # the node's own rank back to it.
-            edges_to_remove = [
-                (u, v)
-                for u, v, d in sub.edges(data=True)
-                if u == v or d.get("edge_type") in NON_CODE_EDGE_TYPES
-            ]
-            sub.remove_edges_from(edges_to_remove)
+            sub = _induced(
+                g,
+                file_nodes,
+                lambda u, v, d: u != v and d.get("edge_type") not in NON_CODE_EDGE_TYPES,
+            )
             self._file_subgraph_cache = sub
             return sub
 
@@ -242,16 +286,9 @@ class MetricsMixin:
                 return self._symbol_subgraph_cache
             g = self.graph()
             symbol_nodes = [n for n, d in g.nodes(data=True) if d.get("node_type") == "symbol"]
-            sub = g.subgraph(symbol_nodes).copy()
-            edges_to_remove = [
-                (u, v)
-                for u, v, d in sub.edges(data=True)
-                # Was ("calls", "extends", "implements"), which dropped
-                # method_implements — so Go structural interface satisfaction
-                # never contributed to symbol centrality.
-                if d.get("edge_type") not in SYMBOL_USE_EDGE_TYPES
-            ]
-            sub.remove_edges_from(edges_to_remove)
+            sub = _induced(
+                g, symbol_nodes, lambda _u, _v, d: d.get("edge_type") in SYMBOL_USE_EDGE_TYPES
+            )
             self._symbol_subgraph_cache = sub
             return sub
 
@@ -465,12 +502,11 @@ class MetricsMixin:
         from repowise.core.analysis.communities import community_code_fingerprint
 
         try:
-            hit = self._centrality_cache.lookup_communities(
-                kind,
-                signature=key.signature,
-                code=community_code_fingerprint(),
-                nodes=key.nodes,
-                edges=key.edges,
+            code = community_code_fingerprint()
+            lookup = self._centrality_cache.lookup_communities
+            # By signature first: only a changed input needs its fingerprints.
+            hit = lookup(kind, signature=key.signature, code=code) or lookup(
+                kind, signature=key.signature, code=code, nodes=key.nodes, edges=key.edges
             )
         except Exception as exc:
             log.debug("community_cache_lookup_failed", kind=kind, error=str(exc))
