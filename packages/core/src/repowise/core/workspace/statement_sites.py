@@ -45,7 +45,8 @@ vendored and build files issue no production statements and are skipped
 (``code_origin``).
 
 :func:`refresh_statement_sites` is the one entry point the CLI and the hosted
-indexer call, with their own session.
+indexer call, with their own session. A caller that has no reader for the table
+leaves it out with :func:`without_statement_sites`.
 """
 
 from __future__ import annotations
@@ -59,6 +60,8 @@ import re
 import sys
 from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import groupby
@@ -3276,6 +3279,24 @@ async def read_statement_sites(
     return attach_functions(sites, spans)
 
 
+_LEFT_OUT: ContextVar[bool] = ContextVar("statement_sites_left_out", default=False)
+
+
+@contextmanager
+def without_statement_sites() -> Iterator[None]:
+    """Leave the table empty in the indexes and updates run inside: nothing is read for it.
+
+    For a caller with no reader for the table: ``get_flows`` and ``repowise
+    evidence`` are its readers. The rows and their stamp go together, so the table
+    reads as never read, and the next update that runs outside fills it.
+    """
+    reset = _LEFT_OUT.set(True)
+    try:
+        yield
+    finally:
+        _LEFT_OUT.reset(reset)
+
+
 async def refresh_statement_sites(
     session: Any,
     repo_id: str,
@@ -3301,9 +3322,11 @@ async def refresh_statement_sites(
     index just walked with its bytes, where it has them
     (:mod:`repowise.core.pipeline.held_files`); None walks the repo. *graph* is
     ``refresh_route_table``'s. *origins* is the ``code_origin`` by path of a run that
-    has yet to store it.
+    has yet to store it. Inside :func:`without_statement_sites` it empties the table
+    and returns None.
     """
     from repowise.core.persistence.crud.statement_sites import (
+        clear_statement_sites,
         list_statement_sites,
         replace_statement_sites,
         stamp_sites_fingerprint,
@@ -3311,6 +3334,10 @@ async def refresh_statement_sites(
     )
     from repowise.core.pipeline.persist.graph import graph_code_in_store
 
+    if _LEFT_OUT.get():
+        async with session.begin_nested():
+            await clear_statement_sites(session, repo_id)
+        return None
     repo_path = Path(repo_path)
     if not repo_path.is_dir():
         return None
@@ -3365,4 +3392,5 @@ __all__ = [
     "refresh_statement_sites",
     "sites_fingerprint",
     "sites_relevant",
+    "without_statement_sites",
 ]
