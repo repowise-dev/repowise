@@ -1230,6 +1230,12 @@ def can_pair_as_test(path: str, known_tests: Collection[str] = ()) -> bool:
     return not path.endswith("IT.java") or path in known_tests or is_test_path(path)
 
 
+# The name rules below are asked for every test a file may have, so what they
+# read from one path is worked out once.
+_PATHS_KEPT = 65536
+
+
+@lru_cache(maxsize=_PATHS_KEPT)
 def paired_test_names(rel_path: str) -> frozenset[str]:
     """Filenames a test for *rel_path* would conventionally carry, any directory."""
     p = PurePath(rel_path)
@@ -1264,11 +1270,21 @@ def qualifier_cuts(test_name: str) -> frozenset[str]:
     )
 
 
+@lru_cache(maxsize=_PATHS_KEPT)
+def _qualified_affixes(rel_path: str) -> tuple[int, tuple[tuple[str, str], ...]]:
+    """The length of *rel_path*'s stem, and what a qualified test name for it starts and ends with."""
+    p = PurePath(rel_path)
+    return len(p.stem), tuple((f"{head}{p.stem}", tail) for head, tail in _paired_affixes(p))
+
+
+@lru_cache(maxsize=_PATHS_KEPT)
+def _file_name(path: str) -> str:
+    return PurePath(path).name
+
+
 def _qualified_name(test_name: str, rel_path: str) -> bool:
     """*test_name* is a paired name for *rel_path* with a qualifier after the stem."""
-    p = PurePath(rel_path)
-    for head, tail in _paired_affixes(p):
-        lead = f"{head}{p.stem}"
+    for lead, tail in _qualified_affixes(rel_path)[1]:
         if len(test_name) <= len(lead) + len(tail) + 1:
             continue
         if not (test_name.startswith(lead) and test_name.endswith(tail)):
@@ -1290,15 +1306,15 @@ def names_test_for(test_path: str, rel_path: str, siblings: Collection[str] = ()
     """
     if not can_pair_as_test(test_path):
         return False
-    name = PurePath(test_path).name
+    name = _file_name(test_path)
     if name in paired_test_names(rel_path):
         return True
     if not _qualified_name(name, rel_path):
         return False
-    own = len(PurePath(rel_path).stem)
+    own = _qualified_affixes(rel_path)[0]
     return not any(
         name in paired_test_names(other)
-        or (len(PurePath(other).stem) > own and _qualified_name(name, other))
+        or (_qualified_affixes(other)[0] > own and _qualified_name(name, other))
         for other in siblings
         if other != rel_path
     )

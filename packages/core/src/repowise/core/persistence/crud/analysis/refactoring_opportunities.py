@@ -436,11 +436,12 @@ async def finalize_refactoring_opportunities(
     live_plans = [row for row in plan_rows if row.status in _LIVE_PLAN_STATUSES]
     findings = list(
         (
+            # Columns, not objects: every finding of the repository is read here, never written.
             await session.execute(
                 # Ordered by the natural key: without it the rows came back in
                 # whichever index the planner chose, and the per-file finding
                 # id lists stored with each opportunity followed that order.
-                select(HealthFinding)
+                select(*HealthFinding.__table__.columns)
                 .where(HealthFinding.repository_id == repository_id)
                 .order_by(
                     HealthFinding.file_path,
@@ -450,9 +451,7 @@ async def finalize_refactoring_opportunities(
                     HealthFinding.public_id,
                 )
             )
-        )
-        .scalars()
-        .all()
+        ).all()
     )
     # A marked finding whose code is fixed waits in the table and weighs on nothing.
     findings = [finding for finding in findings if is_detected(finding)]

@@ -39,7 +39,7 @@ from repowise.core.analysis.health.refactoring.recommendations import (
     target_symbol_ids,
     with_step_verify,
 )
-from repowise.core.analysis.test_collection import narrow_scopes
+from repowise.core.analysis.test_collection import narrow_scopes, read_once
 from repowise.core.analysis.test_reachability import (
     cached_file_paths,
     cached_test_files,
@@ -94,9 +94,15 @@ async def hydrate_recommendations(
     metrics = (
         list(metric_rows)
         if metric_rows is not None
-        else await get_health_metrics(session, repository_id)
+        else await read_once(
+            session,
+            ("health_metrics", repository_id),
+            lambda: get_health_metrics(session, repository_id),
+        )
     )
-    centrality = await get_in_degrees(session, repository_id)
+    centrality = await read_once(
+        session, ("in_degrees", repository_id), lambda: get_in_degrees(session, repository_id)
+    )
     plans = await _validation_plans(
         session,
         repository_id,
@@ -222,7 +228,15 @@ async def validation_inputs(
     if not every_symbol:
         symbol_plans = [item for item in suggestions if hubs.intersection(affected_files(item))]
         symbol_files = [path for path in target_files if path in hubs]
-    runs = await _test_runs(checkout, test_files)
+    of_tests = frozenset(test_files)
+    runs = await read_once(
+        session, ("test_runs", checkout, of_tests), lambda: _test_runs(checkout, test_files)
+    )
+    churn = await read_once(
+        session,
+        ("test_churn", repository_id, of_tests),
+        lambda: _test_churn(session, repository_id, test_files),
+    )
     evidence = await _validation_evidence(
         session,
         repository_id,
@@ -238,7 +252,7 @@ async def validation_inputs(
             function_tests=await tests_in_files(session, repository_id, target_files),
             test_runs=runs,
             timed=await _timed_targets(session, repository_id, checkout, suggestions),
-            test_churn=await _test_churn(session, repository_id, test_files),
+            test_churn=churn,
         ),
     )
     return ValidationInputs(

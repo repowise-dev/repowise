@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Literal, NamedTuple
 
 from repowise.core.analysis.execution_graph import UNRELIABLE_EXECUTION_ORIGINS
@@ -185,7 +186,7 @@ def rank_reaching(
     """
     path_of = file_of_symbol(target)
     names = paired_test_names(path_of)
-    dirs = set(path_of.split("/")[:-1])
+    dirs = _directories(path_of)
     reach = reach or {}
     if edited is None:
         edited = {file_of_symbol(c) for c in changed}
@@ -200,11 +201,17 @@ def rank_reaching(
             test not in direct and path not in direct,
             -distance.callers if distance else 0,
             path.rsplit("/", 1)[-1] not in names,
-            -len(dirs & set(path.split("/")[:-1])),
+            -len(dirs & _directories(path)),
             test,
         )
 
     return sorted(tests, key=key)
+
+
+@lru_cache(maxsize=65536)
+def _directories(path: str) -> frozenset[str]:
+    """The directory names in *path*: a test is ranked once per file it reaches."""
+    return frozenset(path.split("/")[:-1])
 
 
 def _owners(

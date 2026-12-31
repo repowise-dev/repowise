@@ -9,10 +9,11 @@ rows.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from io import BytesIO, TextIOWrapper
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
@@ -83,6 +84,13 @@ async def _answer(
     if need.kind == "declared":
         return await _edges_from(session, repo_id, keys, ["defines"])
     if need.kind == "callers":
+        held = session.info.get(_HELD_CALLERS)
+        # A level of one statement is a cheap seek; a wider one says the walk
+        # covers much of the graph, and the walks after it will as well.
+        if held is not None and repo_id not in held and len(keys) > _IN_BATCH:
+            held[repo_id] = await _load_callers(session, repo_id)
+        if held is not None and repo_id in held:
+            return held[repo_id].edges_into(keys)
         return await _edges_into(
             session, repo_id, keys, sorted(EXECUTION_EDGE_TYPES), UNRELIABLE_CALL_ORIGINS
         )
@@ -95,6 +103,42 @@ async def _answer(
     if need.kind == "chained":
         return (await _cached_chained_files(session, repo_id)).intersection(keys)
     return await _known_files(session, repo_id, keys)
+
+
+#: ``session.info`` entry :func:`callers_held` keeps the call edges under, by repository.
+_HELD_CALLERS = "test_reach_callers"
+
+
+@contextlib.contextmanager
+def callers_held(session: AsyncSession) -> Iterator[None]:
+    """Within the block, one wide call walk reads every caller at once and the walks
+    after it answer from that. The block must not write the graph."""
+    session.info[_HELD_CALLERS] = {}
+    try:
+        yield
+    finally:
+        session.info.pop(_HELD_CALLERS, None)
+
+
+async def _load_callers(session: AsyncSession, repo_id: str) -> ImportGraph:
+    """Every edge a ``callers`` need reads (:func:`_edges_into`), in one statement."""
+    params: dict[str, Any] = {"repo_id": repo_id}
+    ets = _in_clause("e", sorted(EXECUTION_EDGE_TYPES), params)
+    edges = _reliable_filter(UNRELIABLE_CALL_ORIGINS, params) + _runs_filter(params)
+    rows = await session.execute(
+        text(
+            "SELECT DISTINCT source_node_id, target_node_id FROM graph_edges "
+            f"WHERE repository_id = :repo_id AND edge_type IN ({ets}){edges}"
+            f"{_LEGACY_CONFTEST_FILTER}"
+        ),
+        params,
+    )
+    callers: dict[str, list[str]] = {}
+    ids: dict[str, str] = {}
+    for source, target in rows:
+        # One string per symbol, not one per edge.
+        callers.setdefault(target, []).append(ids.setdefault(source, source))
+    return ImportGraph({t: tuple(s) for t, s in callers.items()})
 
 
 async def call_graph_from_db(session: AsyncSession, repo_id: str) -> CallGraphView:
@@ -715,6 +759,7 @@ async def tests_reaching_by_tier(
     hubs: Collection[str] = frozenset(),
     helpers: bool = False,
     groups: Mapping[str, Collection[str]] | None = None,
+    rank: bool = True,
 ) -> dict[str, ReachedBy]:
     """:func:`tests_reaching`, also saying which tier answered each target.
 
@@ -746,6 +791,8 @@ async def tests_reaching_by_tier(
     *import_graph* (:func:`load_import_graph`) answers the import tier's
     levels from memory, for a caller that walks deep or more than once.
 
+    ``rank=False`` lists the tests by path, for a caller that asks only which.
+
     The walk is :func:`~.walk.tier_walk`, by default without those: the call walk
     first, then the import walk seeded with only the targets it left
     unanswered, so the weaker tier never speaks over the stronger one and
@@ -773,6 +820,7 @@ async def tests_reaching_by_tier(
         helpers=helpers,
         hubs=hubs,
         groups=groups,
+        rank=rank,
     )
     return await drive(walk, session, repo_id, import_graph=import_graph)
 
@@ -1001,6 +1049,16 @@ def _runs_filter(params: dict[str, Any]) -> str:
     return f" AND NOT (type_only = :never_runs AND ({sources}))"
 
 
+def _reliable_filter(excluded: Collection[str], params: dict[str, Any]) -> str:
+    """SQL leaving out the edges resolved in one of the *excluded* ways; binds into *params*."""
+    if not excluded:
+        return ""
+    # NULL means the row predates the vocabulary, not "unknown", so it has
+    # to survive the filter, and a bare NOT IN would drop it.
+    bad = _in_clause("o", sorted(excluded), params)
+    return f" AND (resolution_origin IS NULL OR resolution_origin NOT IN ({bad}))"
+
+
 #: Edges a test file writes itself: imports and references, not the wiring a
 #: test runner adds (a conftest or setup file reaches every test under it).
 _AUTHORED_EDGE_TYPES = sorted(FILE_DEPENDENCY_EDGE_TYPES - {"framework"})
@@ -1085,13 +1143,7 @@ async def _edges_into(
     """
     shared: dict[str, Any] = {"repo_id": repo_id}
     ets = _in_clause("e", edge_types, shared)
-    origin_filter = ""
-    if excluded_origins:
-        # NULL means the row predates the vocabulary, not "unknown", so it has
-        # to survive the filter, and a bare NOT IN would drop it.
-        bad = _in_clause("o", sorted(excluded_origins), shared)
-        origin_filter = f" AND (resolution_origin IS NULL OR resolution_origin NOT IN ({bad}))"
-    origin_filter += _runs_filter(shared)
+    origin_filter = _reliable_filter(excluded_origins, shared) + _runs_filter(shared)
     out: list[tuple[str, str]] = []
     # Each target is in one batch only, so a pair is distinct across batches too.
     targets = list(dict.fromkeys(targets))

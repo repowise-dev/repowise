@@ -1473,3 +1473,47 @@ async def test_a_group_label_reaches_every_test_its_files_reach(async_session):
     per_file = await by_tier(async_session, repo.id, files, call_depth=0)
     assert set(closure["src/"].all_tests) == {t for r in per_file.values() for t in r.all_tests}
     assert closure["src/"].entries["tests/test_imports.py"] == frozenset({"src/c.py"})
+
+
+async def test_one_lookup_reads_the_callers_once_and_answers_the_same(async_session, monkeypatch):
+    """A wide level reads every call edge at once, by the same rules as a read per level."""
+    from repowise.core.analysis.test_collection import one_test_lookup
+    from repowise.core.analysis.test_reach import db
+
+    repo = await insert_repo(async_session)
+    tests, sources = ["tests/test_a.py", "tests/test_b.py"], ["src/a.py", "src/b.py", "src/c.py"]
+    await _seed(
+        async_session,
+        repo.id,
+        nodes=dict.fromkeys(tests, True) | dict.fromkeys(sources, False),
+        edges=[
+            *_calls("tests/test_a.py", "src/a.py"),
+            *_calls("tests/test_b.py", "src/b.py", origin="global_unique"),
+            ("src/c.py", "src/c.py::run", "defines"),
+            ("src/a.py::run", "src/c.py::run", "calls", "import_scoped"),
+        ],
+    )
+    plain = await by_tier(async_session, repo.id, sources)
+    assert set(plain) == {"src/a.py", "src/c.py"}
+
+    loads = []
+    load, level = db._load_callers, db._edges_into
+
+    async def _load(session, repo_id):
+        loads.append(repo_id)
+        return await load(session, repo_id)
+
+    async def _level(session, repo_id, targets, edge_types, origins):
+        assert not origins, "a call level was read on its own"
+        return await level(session, repo_id, targets, edge_types, origins)
+
+    with one_test_lookup(async_session):
+        # A narrow level stays a seek.
+        assert await by_tier(async_session, repo.id, ["src/c.py"]) == {"src/c.py": plain["src/c.py"]}
+        monkeypatch.setattr(db, "_load_callers", _load)
+        monkeypatch.setattr(db, "_edges_into", _level)
+        monkeypatch.setattr(db, "_IN_BATCH", 1)
+        assert await by_tier(async_session, repo.id, sources) == plain
+        assert await by_tier(async_session, repo.id, sources) == plain
+    assert loads == [repo.id]
+    assert db._HELD_CALLERS not in async_session.info
