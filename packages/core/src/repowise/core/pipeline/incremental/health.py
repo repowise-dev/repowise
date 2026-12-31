@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -92,7 +93,14 @@ async def refresh_unchanged_history(
         for r in refreshed
         if _history_findings_moved(r, findings_by_path.get(r.file_path, []), markers)
     ]
-    if not metric_writes and not finding_writes:
+    rewritten = {r.file_path for r in finding_writes}
+    says = [
+        moved
+        for r in refreshed
+        if r.file_path not in rewritten
+        for moved in _moved_says(r, findings_by_path.get(r.file_path, []), markers)
+    ]
+    if not metric_writes and not finding_writes and not says:
         return 0
 
     # One savepoint over both: a file whose findings were rewritten but whose
@@ -111,6 +119,8 @@ async def refresh_unchanged_history(
             )
         if metric_writes:
             await upsert_health_metrics(session, repo_id, metric_writes)
+        for held, now in says:
+            held.reason, held.details_json = now
     logger.debug(
         "health_history_refreshed",
         repo_id=repo_id,
@@ -227,6 +237,38 @@ def _history_findings_moved(
         }
 
     return key(refreshed.findings) != key(stored_findings)
+
+
+def _moved_says(
+    refreshed: Any, stored_findings: list[Any], markers: frozenset[str]
+) -> list[tuple[Any, tuple[str, str]]]:
+    """The stored findings that stand but quote an old rank, with the reason and details now.
+
+    Another file's commit moves the ranks, so a rewrite here would give a new id to a finding
+    nobody touched. One of several of a marker is left out: nothing says which is which.
+    """
+
+    from repowise.core.analysis.health.history_refresh import detail_map
+
+    def single(findings: Any) -> dict[tuple, Any]:
+        by_key: dict[tuple, list[Any]] = {}
+        for f in findings:
+            if f.biomarker_type in markers:
+                key = (f.biomarker_type, getattr(f, "function_name", None))
+                by_key.setdefault(key, []).append(f)
+        return {key: found[0] for key, found in by_key.items() if len(found) == 1}
+
+    now = single(refreshed.findings)
+    out = []
+    for key, held in single(stored_findings).items():
+        if key not in now:
+            continue
+        was = detail_map(held)
+        # The stored details also carry the finding's anchor.
+        details = was | (now[key].details or {})
+        if held.reason != now[key].reason or details != was:
+            out.append((held, (now[key].reason, json.dumps(details))))
+    return out
 
 
 def _any_resolved(findings: list[Any], markers: frozenset[str]) -> bool:
