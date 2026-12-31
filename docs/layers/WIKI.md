@@ -174,8 +174,9 @@ tombstone for 30 days, and a renamed file's as a redirect. Page counts and
 freshness shares leave tombstones out.
 
 `--cascade-budget N` caps how many pages a single update may regenerate from
-cascading changes. It is adaptive when unset, which is what you want except on a
-very large refactor commit. The pages it leaves stale are listed in the warning;
+cascading changes. Unset, it is adaptive in a wiki a model writes, which is what
+you want except on a very large refactor commit, and a wiki built from code has no
+cap. The pages it leaves stale are listed in the warning;
 `repowise update --full` refreshes all of them.
 
 Pages also carry a freshness status of `fresh`, `stale`, `expired` or `unknown`.

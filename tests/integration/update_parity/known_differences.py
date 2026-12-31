@@ -101,12 +101,10 @@ BY_DESIGN = (
     Known(
         "an update rewrites the pages of changed files, and leaves the others as they are",
         (
-            *_of("page_fts[file_page].", "content", "summary"),
             *_of("page_fts[module_page].", "content", "digest"),
             "page_fts[onboarding].content",
             *_of("page_fts[repo_overview].", "content", "summary"),
             "wiki_pages[api_contract].metadata_json/backlinks",
-            *_of("wiki_pages[file_page].", "content", "source_hash", "summary"),
             *_of(
                 "wiki_pages[file_page].metadata_json/",
                 "backlinks",

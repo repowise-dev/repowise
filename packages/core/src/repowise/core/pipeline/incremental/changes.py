@@ -7,7 +7,7 @@ when it is :class:`Unknown`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -97,6 +97,31 @@ def compare_graphs(graph: Any, previous: Mapping[str, list]) -> GraphDelta:
             files = (owner_file(n, gone.get(n) or new_nodes.get(n)) for n in (u, v))
             edges.append(MovedEdge(u, v, attrs, None, *files))
     return GraphDelta(tuple(nodes), tuple(edges))
+
+
+def files_with_moved_links(delta: GraphDelta) -> set[str]:
+    """Both files of every edge between two files that *delta* added, dropped or rewrote.
+
+    A call that only moved to another line links the same two files and is left out.
+    """
+    files: set[str] = set()
+    for edge in delta.edges:
+        between_files = (edge.source, edge.target) == (edge.source_file, edge.target_file)
+        if edge.source_file != edge.target_file and (
+            between_files or edge.before is None or edge.after is None
+        ):
+            files |= {edge.source_file, edge.target_file}
+    return files
+
+
+def files_with_unstored_links(graph: Any, stored: Collection[tuple[str, str, str]]) -> set[str]:
+    """The same from the store's file-to-file edges, for a run whose delta is unknown."""
+    current = {
+        (u, v, edge_type)
+        for u, v, edge_type in graph.edges(data="edge_type", default="imports")
+        if edge_type not in TEMPORAL_EDGE_TYPES and "::" not in u and "::" not in v
+    }
+    return {path for u, v, _ in current.symmetric_difference(stored) for path in (u, v)}
 
 
 def moved_counts(delta: GraphDelta | Unknown) -> dict[str, int | str]:
