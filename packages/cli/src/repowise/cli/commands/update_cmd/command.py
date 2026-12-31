@@ -433,6 +433,12 @@ def _surface_reindex_recommendation(repo_path, verdict, *, emitter: Any, dry_run
     "--dry-run", is_flag=True, default=False, help="Show affected pages without regenerating."
 )
 @click.option(
+    "--render-budget",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Max stale pages built from code to render this run; resume on the next update.",
+)
+@click.option(
     "--workspace",
     "-w",
     is_flag=True,
@@ -587,6 +593,7 @@ def update_command(
     include_working_tree: bool = False,
     defer_docs: bool = False,
     refresh_git: bool = False,
+    render_budget: int | None = None,
 ) -> None:
     """Incrementally update the index and pages for files changed since the last sync.
 
@@ -609,6 +616,7 @@ def update_command(
         verbose=verbose,
         include_working_tree=include_working_tree,
         defer_docs=defer_docs,
+        render_budget=render_budget,
     )
     started = time.time()
     # Before the run: it can index a repo, which changes what no path resolves to.
@@ -865,6 +873,8 @@ def _emit_done(
             from repowise.cli.commands._page_freshness import stale_page_count
 
             extra.update(docs_deferred=True, stale_pages=run_async(stale_page_count(run.repo_path)))
+        if "pending_render_pages" in run.state:
+            extra["render_backlog"] = run.state["pending_render_pages"]
         run.emitter.done(
             ok=outcome not in (UpdateOutcome.PRUNE_REFUSED, UpdateOutcome.MEMBERS_FAILED),
             pages_generated=pages_generated,
@@ -907,6 +917,11 @@ def _resolve_target(opts: UpdateOptions):
 
 
 def _validate_update_options(opts: UpdateOptions) -> None:
+    if opts.render_budget is not None and (opts.render_budget < 1 or opts.full or opts.defer_docs):
+        raise reasoned_error(
+            "--render-budget requires a positive budget without --full or --defer-docs.",
+            reason="invalid_render_budget",
+        )
     if opts.refresh_git and opts.full:
         raise reasoned_error(
             "--refresh-git keeps the current index scope; use --full separately to upgrade it.",
@@ -927,6 +942,11 @@ def _validate_update_options(opts: UpdateOptions) -> None:
 
 
 def _update_workspace_target(opts: UpdateOptions, run: UpdateRun, target) -> UpdateOutcome:
+    if opts.render_budget is not None:
+        raise reasoned_error(
+            "--render-budget supports one repo at a time; pass --no-workspace.",
+            reason="render_budget_needs_one_repo",
+        )
     if opts.refresh_git:
         raise reasoned_error(
             "--refresh-git supports one repo at a time. Pass its path and --no-workspace.",
@@ -1321,6 +1341,7 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
         and not run.analyzer_changed
         and not run.history_stale
         and not run.refresh_git
+        and not state.get("pending_render_pages")
         and not run.claim_changes
     )
     run.git_is_current = current_but_config and not run.config.changed
@@ -1859,6 +1880,7 @@ def _nothing_to_do(run: UpdateRun) -> bool:
         or run.stale_db_paths
         or run.stale_deterministic_ids
         or run.fill_file_pages
+        or run.state.get("pending_render_pages")
         or PRUNE_REFUSED_AT in run.state
     )
 
@@ -2051,11 +2073,7 @@ def _working_tree_only(run: UpdateRun) -> bool:
         and run.head
         and run.head == run.base_ref
         and run.index_ahead is None
-        and not (
-            run.config.health_changed
-            or run.full_generation
-            or rework_pending(run)
-        )
+        and not (run.config.health_changed or run.full_generation or rework_pending(run))
     )
 
 
@@ -2504,27 +2522,80 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     )
 
 
-def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePages) -> None:
-    from .deterministic import (
-        load_prior_page_ids,
-        persist_deterministic_pages,
+def _load_backlog_inputs(run: UpdateRun) -> None:
+    """Fill in stored facts for the files this run did not re-index.
+
+    A backlog render reaches pages far from the diff, so it needs every file's
+    complexity and Git history. Unreadable history fails the run: saving it would
+    move ``last_sync_commit`` past changed files whose pages still read as fresh.
+    """
+    from .deterministic import hydrate_symbol_complexity, with_stored_git_meta
+
+    paths = [pf.file_info.path for pf in run.parsed_files]
+    hydrate_symbol_complexity(
+        run.repo_path,
+        run.parsed_files,
+        set(paths) - {fd.path for fd in run.file_diffs},
     )
+    complete_git_meta = with_stored_git_meta(run.repo_path, run.git_meta_map, paths)
+    if complete_git_meta is None:
+        raise RuntimeError("Stored Git history unreadable; completion was not recorded.")
+    run.render_git_meta = complete_git_meta
+
+
+def _record_render_backlog(run: UpdateRun, out: _TemplatePages, *, clean: bool) -> None:
+    """Count the stale pages a budgeted render left for the next update."""
+    if "render_stale_ids" not in out.render_stats:
+        # Without the plan nothing can be rendered or marked stale, and the
+        # changed files' pages would silently keep last run's text while
+        # last_sync_commit advanced past them.
+        raise RuntimeError("Documentation render planning failed; completion was not recorded.")
+    stale_ids = out.render_stats["render_stale_ids"]
+    selected: set[str] = stale_ids if isinstance(stale_ids, set) else set()
+    backlog = len(selected - {p.page_id for p in out.pages})
+    out.render_stats["render_backlog"] = backlog
+    out.renderer_render_ok = backlog == 0 and clean and not run.knowledge_graph_outdated
+    run.state["pending_render_pages"] = backlog
+    if not out.renderer_render_ok:
+        console.print(f"  Pages built from code still pending: {backlog}")
+
+
+def _record_full_render(run: UpdateRun, out: _TemplatePages, *, clean: bool) -> None:
+    """Judge an unbudgeted render, which clears the backlog when it succeeds."""
+    must_render = run.renderer_changed or run.wiki_rebuild or run.state.get("pending_render_pages")
+    out.renderer_render_ok = not must_render or (
+        bool(out.pages) and clean and not run.knowledge_graph_outdated
+    )
+    if out.renderer_render_ok:
+        run.state.pop("pending_render_pages", None)
+
+
+def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePages) -> None:
+    from .deterministic import load_prior_page_ids, persist_deterministic_pages
 
     _stage(run, "generate")
-    prior_ids = load_prior_page_ids(run.repo_path, content_paths=run.affected.regenerate)
-    full_scope = run.full_generation or run.renderer_changed
+    budgeted = opts.render_budget is not None
+    if budgeted or run.state.get("pending_render_pages"):
+        _load_backlog_inputs(run)
+    prior_ids = load_prior_page_ids(
+        run.repo_path,
+        content_paths=() if budgeted else run.affected.regenerate,
+        load_revisions=budgeted,
+    )
+    full_scope = (
+        run.full_generation or run.renderer_changed or bool(run.state.get("pending_render_pages"))
+    )
 
     degraded = run.degraded
     degraded_before_render = len(degraded)
     with timed(run.timings, "render"):
         out.pages = _render_template_page_set(opts, run, out, prior_ids, full_scope)
-    out.renderer_render_ok = not (run.renderer_changed or run.wiki_rebuild) or (
-        bool(out.pages)
-        and len(degraded) == degraded_before_render
-        # Rendered without layers: the next run renders the wiki again.
-        and not run.knowledge_graph_outdated
-    )
-    if run.config.generation_changed and len(degraded) > degraded_before_render:
+    clean = len(degraded) == degraded_before_render
+    if budgeted:
+        _record_render_backlog(run, out, clean=clean)
+    else:
+        _record_full_render(run, out, clean=clean)
+    if run.config.generation_changed and not clean:
         raise RuntimeError(
             "Page generation for the whole wiki failed; the previous "
             "state was retained so the next update retries."
@@ -2541,7 +2612,7 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
                 repo_path=run.repo_path,
                 generated_pages=out.pages,
                 # Cascade-reached pages the render did not touch.
-                decay_paths=run.affected.decay_only,
+                decay_paths=[] if budgeted else run.affected.decay_only,
                 degraded=degraded,
             )
         console.print(
@@ -2577,6 +2648,32 @@ def _render_template_page_set(
 
     assert run.config is not None
     kg_data = run.kg_data
+    # A caller that only needs the plain render passes a bare options object.
+    render_budget = getattr(opts, "render_budget", None)
+    if render_budget is not None:
+        return regenerate_deterministic_pages(
+            repo_path=run.repo_path,
+            parsed_files=run.parsed_files,
+            source_map=run.source_map,
+            graph_builder=run.graph_builder,
+            repo_structure=run.repo_structure,
+            git_meta_map=run.render_git_meta,
+            regenerate_paths=run.affected.regenerate,
+            cfg=run.cfg,
+            concurrency=opts.concurrency,
+            degraded=run.degraded,
+            dead_code_report=run.dead_code_report,
+            prior_page_ids=prior_ids,
+            full_scope=True,
+            kg_data=kg_data,
+            stats_out=out.render_stats,
+            render_budget=render_budget,
+            changed_paths={fd.path for fd in run.file_diffs},
+            template_changed=(
+                run.renderer_changed or run.wiki_rebuild or run.config.generation_changed
+            ),
+            embed_during_generation=not run.config.generation_changed,
+        )
     pages = regenerate_deterministic_pages(
         repo_path=run.repo_path,
         parsed_files=run.parsed_files,
@@ -2639,6 +2736,11 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
         _store_left_behind(pages.render_stats, config_vector_store)
         or (not run.index_lost and _waits_for_another_model(run))
     )
+    stale_ids = pages.render_stats.get("render_stale_ids")
+    if isinstance(stale_ids, set):
+        from .deterministic import mark_render_backlog
+
+        mark_render_backlog(run.repo_path, stale_ids - {p.page_id for p in pages.pages})
     if template_wiki and pages.renderer_render_ok:
         record_wiki_rebuilt(run)
     _persist_index_only_update(
@@ -2691,9 +2793,11 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
         # A deferred-docs run still finished the traversal, git and health
         # work the config edit asked for; only the generation bucket stays
         # stale, so the next run re-renders pages without re-indexing (#5944).
+        # A render batch that stopped short leaves it stale the same way.
         stale_config_buckets=(
             ("generation",)
-            if config.generation_changed and (pages.docs_deferred or config_embed_failed)
+            if config.generation_changed
+            and (pages.docs_deferred or not pages.renderer_render_ok or config_embed_failed)
             else ()
         ),
         # Kept, the next update reads the config as changed and embeds again,
@@ -2755,7 +2859,10 @@ def _full_generation_page_ids(
     full_render = run.config.generation_changed or (
         (run.renderer_changed or run.wiki_rebuild) and pages.renderer_render_ok
     )
-    if template_wiki and full_render and not pages.docs_deferred:
+    if template_wiki and full_render and pages.renderer_render_ok and not pages.docs_deferred:
+        page_ids = pages.render_stats.get("render_page_ids")
+        if isinstance(page_ids, set):
+            return page_ids
         return {page.page_id for page in pages.pages}
     return None
 
@@ -3141,7 +3248,8 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
     # step keeps its null pointer, so the next update diffs the same files again.
     if head and not (run.content_snapshot is not None and docs.failed_steps):
         state["last_sync_commit"] = head
-        state["last_docs_commit"] = head
+        if not state.get("pending_render_pages"):
+            state["last_docs_commit"] = head
     # After a failed step only a repair range is left, which names neither files that
     # went back since an earlier stopped run nor files without a commit.
     if not docs.failed_steps or (run.index_ahead is None and run.content_snapshot is None):
@@ -3311,6 +3419,7 @@ def run_update(
     include_working_tree: bool = False,
     defer_docs: bool = False,
     refresh_git: bool = False,
+    render_budget: int | None = None,
 ) -> UpdateOutcome:
     """Incrementally update wiki pages for files changed since last sync.
 
@@ -3353,6 +3462,7 @@ def run_update(
         include_working_tree=include_working_tree,
         defer_docs=defer_docs,
         refresh_git=refresh_git,
+        render_budget=render_budget,
     )
     _validate_update_options(opts)
     from repowise.cli.providers.vector_store import warn_truncated_embed_pages
@@ -3424,6 +3534,13 @@ def _update_single_repo(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
             console.print("[yellow]Dry run: the index would be rebuilt. No changes made.[/yellow]")
             return _emit_done(run, UpdateOutcome.DRY_RUN)
         opts = rebuild_everything(opts, run)
+    if opts.render_budget is not None and (
+        not run.index_only or resolve_docs_mode(run.state) != "deterministic"
+    ):
+        raise reasoned_error(
+            "--render-budget requires documentation built from code and --index-only or --no-docs.",
+            reason="render_budget_needs_template_wiki",
+        )
     if not opts.defer_docs:
         resolve_wiki_rebuild(opts, run)
     _collect_working_tree(opts, run)

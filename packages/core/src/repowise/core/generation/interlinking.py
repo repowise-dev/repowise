@@ -331,6 +331,8 @@ def attach_wiki_links_and_backlinks(
     pages: list[GeneratedPage],
     parsed_files: Iterable[Any] | None = None,
     prior_page_ids: Any = None,
+    *,
+    index: LinkIndex | None = None,
     prior_titles: Mapping[str, str] | None = None,
 ) -> None:
     """Populate ``metadata['wiki_links']`` and ``metadata['backlinks']``.
@@ -349,8 +351,9 @@ def attach_wiki_links_and_backlinks(
     if not pages:
         return
 
-    index = LinkIndex.build(pages, parsed_files)
-    index.add_prior_page_ids(prior_page_ids)
+    if index is None:
+        index = LinkIndex.build(pages, parsed_files)
+        index.add_prior_page_ids(prior_page_ids)
     index.add_prior_titles(prior_titles or {})
 
     # First pass — resolve forward links per page.
