@@ -56,6 +56,7 @@ from .state import (
     check_repo_staleness,
     clear_stale_update_pending,
     commit_ts,
+    get_head_commit,
     member_error,
     owe_rescore,
     read_repo_state,
@@ -348,6 +349,8 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
 
             try:
                 update_started = time.monotonic()
+                # Another update may have indexed a newer commit since this repo was selected.
+                new_head = get_head_commit(path) or new_head
                 repo_state = read_repo_state(path)
                 # A graph other code built is rebuilt, and moves every score.
                 rebuild = graph_outdated(path)
@@ -371,31 +374,31 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
                     result.phase_timings = {"run": time.monotonic() - update_started}
                 if result.prune_refused:
                     _save_prune_hold(path, result.failed_steps, result.prune_held)
+                result.alias = alias
+                result.first_time_indexed = first_time and result.updated
+
+                if result.updated and new_head:
+                    if result.redone_paths is not None:
+                        result.uncommitted_reads = await asyncio.to_thread(
+                            uncommitted_reads,
+                            read_repo_state(path),
+                            ChangeDetector(path),
+                            result.redone_paths,
+                            failed=result.pending_repair is not None,
+                        )
+                    _write_repo_state(path, alias, new_head, first_time, result)
+                    if short and not graph_outdated(path, tried_counts=False):
+                        owe_rescore(path)
+                    # Keep the DB freshness stamp in lockstep with last_sync_commit.
+                    # The no-relevant-changes incremental path returns updated=True
+                    # without re-running DB persistence, so the row would otherwise
+                    # lag HEAD; a no-op when persistence already stamped it.
+                    await reconcile_repo_head_commit(path, new_head)
+                    # Drop any stale pending marker now that we've advanced to
+                    # new_head (a bailed sibling update may have written one).
+                    clear_stale_update_pending(path, new_head)
             finally:
                 _release_lock(path)
-            result.alias = alias
-            result.first_time_indexed = first_time and result.updated
-
-            if result.updated and new_head:
-                if result.redone_paths is not None:
-                    result.uncommitted_reads = await asyncio.to_thread(
-                        uncommitted_reads,
-                        read_repo_state(path),
-                        ChangeDetector(path),
-                        result.redone_paths,
-                        failed=result.pending_repair is not None,
-                    )
-                _write_repo_state(path, alias, new_head, first_time, result)
-                if short and not graph_outdated(path, tried_counts=False):
-                    owe_rescore(path)
-                # Keep the DB freshness stamp in lockstep with last_sync_commit.
-                # The no-relevant-changes incremental path returns updated=True
-                # without re-running DB persistence, so the row would otherwise
-                # lag HEAD; a no-op when persistence already stamped it.
-                await reconcile_repo_head_commit(path, new_head)
-                # Drop any stale pending marker now that we've advanced to
-                # new_head (a bailed sibling update may have written one).
-                clear_stale_update_pending(path, new_head)
 
             # Update workspace config entry
             if result.updated:
