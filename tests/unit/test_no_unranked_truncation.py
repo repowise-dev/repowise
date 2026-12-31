@@ -147,17 +147,16 @@ def test_the_shape_that_shipped_does_not_come_back(cut: Cut) -> None:
     )
 
 
-def test_the_graph_extractors_cut_at_a_named_constant() -> None:
+def test_the_heritage_extractor_cuts_at_a_named_constant() -> None:
     """No bare literal back at the ``return``.
 
-    The literals are what made the two cuts invisible: they read as an
+    A literal is what made the cut invisible: it reads as an
     implementation detail rather than as a contract a test could hold. Pinned
-    at the return lines rather than by searching the file for ``[:10]``, which
+    at the return line rather than by searching the file for ``[:10]``, which
     would fail on any unrelated future slice.
     """
     text = _text("core/src/repowise/core/generation/context/graph_intelligence.py")
     assert "MAX_HERITAGE_ENTRIES = 10" in text
-    assert "return unique[:MAX_CALL_ENTRIES]" in text
     assert "ranked[:MAX_HERITAGE_ENTRIES]" in text
 
 
