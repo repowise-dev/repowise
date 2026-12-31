@@ -880,6 +880,8 @@ for an edit or the weekly re-score, so one bad file does not cost every update a
 `untested_complexity` reads each function's nearest test. A test or a call anywhere can move it,
 so the update compares the stored one (`function_facts.tests_json`) with the new one and judges
 the file again where they differ.
+It and `coverage_gap` also name a test file to extend, which can be the test of another function
+or one paired by name. The update works that file out again for each stored finding.
 
 ---
 

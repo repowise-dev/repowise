@@ -42,6 +42,7 @@ from ...pipeline.parse_pool import PENDING, ParseWorkerCrashError, run_with_dead
 from ...stats import percentile
 from ..dead_code.file_reachability import file_dependency_neighbors
 from ..execution_roles import ExecutionRoles
+from ..function_test_map import nearest_in_files
 from ..graph_view import ImportEdgeView
 from .asserts.lexicon import AssertVocabulary
 from .asserts.oracle_reach import collect_cross_file_oracles
@@ -904,6 +905,7 @@ class HealthAnalyzer:
             split_partial_types=build_split_partial_types(self.graph),
             dataflow_cache=dataflow_cache,
             function_tests=function_tests,
+            nearest_tests=nearest_in_files(function_tests or {}),
             paired_test_files=paired_test_index(self.test_index.all_test_files()),
         )
 

@@ -41,6 +41,8 @@ NEAREST_TEST_MARKERS: frozenset[str] = frozenset({"untested_complexity"})
 COVERAGE_MARKERS: frozenset[str] = frozenset(
     {"coverage_gap", "coverage_gradient", "untested_complexity", "untested_hotspot"}
 )
+#: Markers whose findings name a test file to extend.
+NAMED_TEST_MARKERS: frozenset[str] = frozenset({"coverage_gap", "untested_complexity"})
 #: Markers read off the file's clone pairs.
 CLONE_MARKERS: frozenset[str] = frozenset({DRY_VIOLATION.name, ASSERTION_BLOCK.name})
 #: Detectors with a ``gate``: the file's place in the repository, which its own text does
@@ -74,6 +76,8 @@ class StoredFile:
     unmapped: frozenset[str] = frozenset()
     #: The line and branch percentages it was scored with.
     coverage: tuple[float | None, float | None] = (None, None)
+    #: The test file its open ``NAMED_TEST_MARKERS`` findings say to extend, by their lines.
+    named_tests: Mapping[tuple[int | None, int | None], str | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -160,6 +164,8 @@ def evaluate_neighbours(
             markers |= _moved_gates(standing, stored, pf, was)
             if nearest is not None and _nearest_moved(nearest.get(pf.file_info.path, {}), was):
                 markers |= NEAREST_TEST_MARKERS
+            if _named_test_moved(evaluator, pf, was, (nearest or {}).get(pf.file_info.path, {})):
+                markers |= NAMED_TEST_MARKERS
             if _coverage_moved(analyzer.coverage_map, stored, pf.file_info.path, was):
                 markers |= COVERAGE_MARKERS
             if not markers:
@@ -263,6 +269,25 @@ def _nearest_moved(now: Mapping[str, MappedTest | None], was: StoredFile) -> boo
     return not was.unmapped.isdisjoint(now) or any(
         judged(now.get(symbol)) != judged(test) for symbol, test in was.nearest_tests.items()
     )
+
+
+def _named_test_moved(
+    evaluator: FileEvaluator, pf: Any, was: StoredFile, nearest: Mapping[str, MappedTest | None]
+) -> bool:
+    """Whether a finding would name another test file: the one of its function, or else the
+    file's own (``FileEvaluator._nearest_tests``)."""
+    if not was.named_tests or pf.file_info.is_test:
+        return False
+    path, index = pf.file_info.path, evaluator.analyzer._execution_graph()
+    of_file = evaluator.file_test(path)
+    for (start, end), named in was.named_tests.items():
+        symbol = None
+        if index is not None and start is not None:
+            symbol = index.resolve_function(path, start, func_end=end)
+        test = nearest.get(symbol) if symbol is not None else None
+        if named != (file_of_symbol(test.selector) if test is not None else of_file):
+            return True
+    return False
 
 
 def _coverage_moved(
