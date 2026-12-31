@@ -624,8 +624,8 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         timings=ctx.timings,
     )
     if paired:
-        # Also those a run without a health write kept (``unpaired``): their graph nodes
-        # went then, so the prune does not see them.
+        # Also those an earlier run left waiting: their graph nodes went then, so the
+        # prune does not see them.
         await delete_file_rows(ctx.session, ctx.repo_id, gone)
     if ctx.prune_refusals:
         raise PruneHoldError(ctx.failed_steps or (), held=held)

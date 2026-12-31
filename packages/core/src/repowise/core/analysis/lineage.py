@@ -140,8 +140,10 @@ def _carry_file_renames(
 ) -> list[FunctionBody]:
     """Carry an id whose file was renamed; return the old functions left unpaired."""
     removed: list[FunctionBody] = []
+    # A row left waiting after an unfinished pass may have been continued by that pass.
+    carried = set(lineage.values())
     for sid, body in old_by_id.items():
-        if sid in lineage:
+        if sid in lineage or _lineage_of(body) in carried:
             continue
         target = _renamed(sid, renames)
         if target != sid and target in new_by_id and target not in lineage:

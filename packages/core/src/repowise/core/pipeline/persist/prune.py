@@ -293,6 +293,19 @@ class _FileLiveness:
             self._committed.update((path, path in found) for path in new)
         return frozenset(path for path in paths if self._committed[path])
 
+    def named_again(self, removed: Collection[str]) -> frozenset[str]:
+        """Those of the *removed* files whose removal a later update will read.
+
+        ``HEAD`` still has the file, so the commit comes later, or a commit removed it
+        and that range is owed. A file that was never committed is not named again.
+        """
+        from repowise.core.git_refs import held_by_commit
+
+        if not removed:
+            return frozenset()
+        held = held_by_commit(str(self.base), "HEAD", removed) or frozenset()
+        return held | self.deleted_by_commit(removed)
+
     def key(self, path: str) -> str | None:
         """An index-relative *path* as this instance's rows spell it; None when they cannot."""
         try:
@@ -396,8 +409,9 @@ async def prune_deleted_file_rows(
 
     *held* is filled with what the refusals were judged on.
 
-    *unpaired* are files whose ``function_facts`` stay: the health write that covers
-    this change still has to read where their functions went, maybe in a later update.
+    *unpaired* are the files this range deleted or renamed away when no health write has
+    read where their functions went. Their ``function_facts`` stay for the update that
+    will (:meth:`_FileLiveness.named_again`).
 
     Returns ``(deleted_path_count, refusals)``, where a refusal is a one-line
     explanation of a floor guard that fired, for the caller's degraded report.
@@ -541,7 +555,8 @@ async def prune_deleted_file_rows(
     # the target's measures the payoff keeps.
     await _resolve_plans_of_deleted_files(session, repo_id, _dead, liveness)
     # Keyed on the symbol: a deleted file's rows are one key range of the id.
-    await delete_file_rows(session, repo_id, dead_paths.difference(unpaired))
+    waiting = liveness.named_again((dead_paths - gone).intersection(unpaired))
+    await delete_file_rows(session, repo_id, dead_paths - waiting)
     # Keyed on the DOCUMENT. The incremental drift pass scopes its write to the
     # documents it read, so a deleted one is never in scope and its rows would
     # outlive the file without this. ``_FileLiveness`` asks disk and

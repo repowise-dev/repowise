@@ -342,25 +342,81 @@ async def test_function_facts_of_a_deleted_file_are_pruned(async_session, repo_w
     }
 
 
-async def test_unpaired_function_facts_wait_and_are_not_current_code(
-    async_session, repo_with_kept_file
-):
-    """Kept for the health write that pairs them; nobody reads them as indexed functions."""
-    from repowise.core.persistence.crud import stored_bodies, write_function_facts
+def _remove_stale(repo: Path, how: str) -> None:
+    """STALE as it left the checkout; it was written once in each case."""
+    (repo / STALE).parent.mkdir(parents=True, exist_ok=True)
+    (repo / STALE).write_text("export const main = () => {};\n", encoding="utf-8")
+    if how != "never committed":
+        _git(repo, "add", STALE)
+        _git(repo, "commit", "-q", "-m", "add stale")
+        _git(repo, "rm", "-q", "--cached", STALE)
+    (repo / STALE).unlink()
+    if how == "committed":
+        _git(repo, "commit", "-q", "-m", "drop stale")
 
+
+@pytest.mark.parametrize(
+    ("how", "paired", "waits"),
+    [
+        # The commit that removes it comes later, or its health is owed.
+        ("uncommitted", False, True),
+        ("committed", False, True),
+        # No commit will ever name it.
+        ("never committed", False, False),
+        ("uncommitted", True, False),
+        ("committed", True, False),
+    ],
+)
+async def test_function_facts_wait_for_the_write_that_pairs_them(
+    async_session, repo_with_kept_file, how, paired, waits
+):
+    """While they wait, nobody reads them as indexed functions."""
+    from repowise.core.persistence.crud import (
+        stored_bodies,
+        tests_for_functions,
+        write_function_facts,
+    )
+    from repowise.core.persistence.crud.analysis.evidence import _eager_defaults
+
+    _remove_stale(repo_with_kept_file, how)
     repo = await insert_repo(async_session)
     await _seed(async_session, repo.id)
     kept, gone = f"{KEPT}::main", f"{STALE}::main"
-    await write_function_facts(async_session, repo.id, [{"symbol_id": s} for s in (kept, gone)])
+    rows = [{"symbol_id": s, "eager_defaults": (("Tracker", 3),)} for s in (kept, gone)]
+    await write_function_facts(async_session, repo.id, rows, tests={kept: (), gone: ()})
 
     await prune_deleted_file_rows(
-        async_session, repo.id, repo_with_kept_file, live_hint={KEPT}, unpaired={STALE}
+        async_session,
+        repo.id,
+        repo_with_kept_file,
+        live_hint={KEPT},
+        unpaired=() if paired else {STALE},
     )
 
     stored = await stored_bodies(async_session, repo.id, None)
     current = await stored_bodies(async_session, repo.id, None, indexed=True)
-    assert {b.symbol_id for b in stored} == {kept, gone}
+    assert {b.symbol_id for b in stored} == ({kept, gone} if waits else {kept})
     assert [b.symbol_id for b in current] == [kept]
+    assert await tests_for_functions(async_session, repo.id, [kept, gone]) == {kept: ()}
+    eager = await _eager_defaults(async_session, repo.id, [kept, gone])
+    assert [fact["symbol"] for fact in eager] == [kept]
+
+
+async def test_a_file_that_left_the_index_leaves_no_function_facts(
+    async_session, repo_with_kept_file
+):
+    """An excluded file is in HEAD, and no commit will remove it."""
+    from repowise.core.persistence.crud import stored_bodies, write_function_facts
+
+    repo = await insert_repo(async_session)
+    await _seed(async_session, repo.id)
+    await write_function_facts(async_session, repo.id, [{"symbol_id": f"{KEPT}::main"}])
+
+    await prune_deleted_file_rows(
+        async_session, repo.id, repo_with_kept_file, left_index={KEPT}, unpaired={KEPT}
+    )
+
+    assert await stored_bodies(async_session, repo.id, None) == []
 
 
 class _Graph:

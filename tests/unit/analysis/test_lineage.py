@@ -51,6 +51,18 @@ def test_a_file_rename_carries_every_function_in_it() -> None:
     assert _methods(plan) == {("old.py::C::f", "new.py::C::f"): ("file_rename", None)}
 
 
+def test_an_old_row_whose_lineage_was_carried_before_gives_it_to_nobody_else() -> None:
+    # The pass that carried it to b.py did not finish, so a.py's row is still there.
+    plan = pair_lineage(
+        [_old("a.py::f", "d1", lineage="L"), _old("b.py::f", "d1", lineage="L")],
+        [_new("b.py::f", "d1"), _new("c.py::f", "d1")],
+        renames={"a.py": "b.py"},
+        commit="c1",
+    )
+    assert plan.lineage == {"b.py::f": "L", "c.py::f": mint_lineage("c.py::f", "c1")}
+    assert plan.events == []
+
+
 def test_a_file_renamed_onto_an_existing_one_takes_no_lineage_from_it() -> None:
     plan = pair_lineage(
         [_old("a.py::f", "d1"), _old("b.py::f", "d2")],
