@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any, NamedTuple
 
 import structlog
 
-from ._incremental import apply_co_change, apply_prior_defects
+from ._incremental import apply_co_change, apply_line_shares, apply_prior_defects
 from .co_change import CoChangeWalk
 from .enrich import compute_percentiles
 from .prior_defects import PriorDefects
@@ -40,14 +39,9 @@ def merge_code_signals(
     The line share is keyed by path, so it merges whichever commit-index walk
     (if any) ran.
     """
-    trace_line_shares = trace_index.line_shares() if trace_index else {}
     apply_co_change(code_results, walk)
     apply_prior_defects(code_results, prior_defects)
-    for meta in code_results:
-        share = trace_line_shares.get(meta["file_path"])
-        if share:
-            meta["agent_line_count"] = share[0]
-            meta["agent_line_model_json"] = json.dumps(share[1])
+    apply_line_shares(code_results, trace_index)
 
     compute_percentiles(code_results)
 

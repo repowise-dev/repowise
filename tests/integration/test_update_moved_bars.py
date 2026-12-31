@@ -151,10 +151,10 @@ class _Repo:
     def init(self) -> Path:
         return self.run(self.path, _INIT)
 
-    def fresh(self) -> Path:
+    def fresh(self, init: tuple[str, ...] = _INIT) -> Path:
         repo = self.root / f"fresh{self.day}" / "repo"
         shutil.copytree(self.path, repo, ignore=shutil.ignore_patterns(".repowise"))
-        return self.run(repo, _INIT)
+        return self.run(repo, init)
 
     def write(self, files: dict[str, str | None]) -> None:
         for rel, text in files.items():

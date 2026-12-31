@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import os
 import subprocess
 import threading
@@ -26,6 +25,7 @@ import structlog
 from repowise.core.analysis.changed_lines import shallow_roots
 from repowise.core.author_identity import clean_git_text
 from repowise.core.forges import detect_forge
+from repowise.core.git_row import add_measured
 from repowise.core.procutils import available_memory_bytes as _available_memory_bytes
 from repowise.core.settings.model import flag
 
@@ -47,6 +47,7 @@ from ._full_index import (
 from ._incremental import (
     IdleRefresh,
     SignalPass,
+    apply_line_shares,
     co_change_stage,
     fallback_note_agents_for,
     idle_refresh_paths,
@@ -911,6 +912,7 @@ class GitIndexer:
         )
         # The code signals below (prior defects, co-change) skip history-tier rows.
         code_results = [m for m in results if m["file_path"] not in history_changed]
+        apply_line_shares(code_results, trace_index)
 
         sp = SignalPass(
             repo=repo,
@@ -943,6 +945,7 @@ class GitIndexer:
                     prior_defects,
                     history_files,
                     people,
+                    trace_index,
                 ),
             )
 
@@ -1149,7 +1152,8 @@ class GitIndexer:
         walk: CoChangeWalk,
         prior_defects: PriorDefects,
         history_files: set[str],
-        people: IdentityResolver | None = None,
+        people: IdentityResolver | None,
+        trace_index: Any,
     ) -> dict[str, dict]:
         """Decay-only partial rows for *idle_paths* (see ``index_changed_files``).
 
@@ -1199,13 +1203,11 @@ class GitIndexer:
                 # This file keeps its stored row; the others still age.
                 logger.warning("idle_refresh_failed", path=fp, error=repr(exc))
                 continue
-            meta["change_entropy"] = walk.entropy.get(fp, 0.0)
-            meta["co_change_partners_json"] = json.dumps(walk.partners.get(fp, []))
-            meta["co_change_partner_count"] = walk.partner_count.get(fp, 0)
-            meta["co_change_mass"] = walk.partner_mass.get(fp, 0.0)
             meta["prior_defect_count"] = prior_defects.counts.get(fp, 0)
             meta["prior_defect_raw_count"] = prior_defects.raw_counts.get(fp, 0)
-            out[fp] = {"file_path": fp, **{k: meta[k] for k in DECAY_REFRESH_KEYS}}
+            row = {"file_path": fp, **{k: meta[k] for k in DECAY_REFRESH_KEYS}}
+            add_measured(row, walk.row_fields(fp) | trace_index.row_fields(fp))
+            out[fp] = row
         return out
 
     def capture_new_commit_rows(
@@ -1527,7 +1529,7 @@ class GitIndexer:
             logger.debug("agent_trace_index_failed", error=str(exc))
             from .agent_provenance import AgentTraceIndex
 
-            return AgentTraceIndex()
+            return AgentTraceIndex(read=False)
 
     def _resolve_as_of_ts(self, repo: Any) -> float | None:
         """Reference 'now' for every history window (90d/30d, age, decay, blame).
