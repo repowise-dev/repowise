@@ -49,6 +49,7 @@ from repowise.core.pipeline.index_persistence import (
     publish_index_persistence,
 )
 from repowise.core.pipeline.phase_timing import stamp_timings
+from repowise.core.pipeline.uncommitted_reads import store_index_reads
 from repowise.core.repo_config import config_dependency_fingerprints
 
 if TYPE_CHECKING:
@@ -1006,6 +1007,7 @@ def stamp_fresh_index(state: dict[str, Any], repo_path: Path, result: Any) -> No
 
     state["renderer_fingerprint"] = _current_renderer_fingerprint(repo_path)
     state.pop("wiki_refresh", None)  # every page was just written
+    store_index_reads(state, repo_path, result)
     # This run just scored every file, so the periodic re-score cadence starts
     # now. Without the stamp the gate reads "never re-scored" and the very next
     # update re-scores the whole repo that init had only just finished scoring.

@@ -21,6 +21,7 @@ from repowise.core.ingestion.change_detector import ChangeDetector
 from repowise.core.pipeline.uncommitted_reads import (
     UNCOMMITTED_READS,
     redone_paths,
+    store_index_reads,
     uncommitted_reads,
     undone_reads,
 )
@@ -65,9 +66,9 @@ def _repo(root: Path, reader: str) -> Path:
     return root
 
 
-def _index(repo: Path) -> None:
+def _index(repo: Path, *flags: str) -> None:
     options = "-y --no-prose --index-only --no-editor-setup --no-hook --no-agents --no-workspace"
-    result = CliRunner().invoke(cli, ["init", str(repo), *options.split()])
+    result = CliRunner().invoke(cli, ["init", str(repo), *options.split(), *flags])
     assert result.exit_code == 0, result.output
 
 
@@ -125,6 +126,95 @@ def test_an_undone_edit_is_judged_again(
     assert _edges(repo) == _edges(fresh)
 
     assert "Already up to date" in _update(repo)
+
+
+def _is_like_a_fresh_index(repo: Path, fresh: Path) -> bool:
+    _git(repo.parent, "clone", str(repo), str(fresh))
+    _index(fresh)
+    return all(read(repo) == read(fresh) for read in (_names, _findings, _edges))
+
+
+@pytest.mark.parametrize("new_commit", [True, False], ids=["commit", "no commit"])
+def test_an_edit_present_at_init_is_read_again_once_undone(
+    tmp_path: Path, new_commit: bool
+) -> None:
+    repo = _repo(tmp_path / "repo", _NO_LOOP)
+    (repo / "reader.py").write_text(_LOOP + "\n\ndef extra():\n    pass\n", encoding="utf-8")
+    (repo / "other.py").unlink()
+    (repo / "draft.py").write_text(_LOOP, encoding="utf-8")
+    _index(repo)
+    assert _names(repo) == {"statements", "extra"}
+    recorded = {"draft.py": True, "other.py": False, "reader.py": True}
+    assert load_state(repo)[UNCOMMITTED_READS] == recorded
+    _update(repo)
+    assert load_state(repo)[UNCOMMITTED_READS] == recorded
+
+    _git(repo, "checkout", ".")
+    (repo / "draft.py").unlink()
+    if new_commit:
+        _commit(repo, "more.py", "B = 1\n")
+    _update(repo)
+    assert UNCOMMITTED_READS not in load_state(repo)
+    assert _is_like_a_fresh_index(repo, tmp_path / "fresh")
+    assert "Already up to date" in _update(repo)
+
+
+def test_an_edit_undone_while_init_runs_is_read_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from repowise.core.pipeline._run import analysis
+
+    repo = _repo(tmp_path / "repo", _NO_LOOP)
+    (repo / "reader.py").write_text(_LOOP, encoding="utf-8")
+    (repo / "other.py").unlink()
+    run_analysis = analysis.run_analysis_phase
+
+    async def undo_first(run: Any) -> None:
+        _git(repo, "checkout", ".")
+        await run_analysis(run)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(analysis, "run_analysis_phase", undo_first)
+        _index(repo)
+    assert load_state(repo)[UNCOMMITTED_READS] == {"other.py": False, "reader.py": True}
+    _update(repo)
+    assert UNCOMMITTED_READS not in load_state(repo)
+    assert _is_like_a_fresh_index(repo, tmp_path / "fresh")
+
+
+def test_a_full_upgrade_reads_an_undone_edit_again(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "repo", _NO_LOOP)
+    (repo / "reader.py").write_text(_LOOP + "\n\ndef extra():\n    pass\n", encoding="utf-8")
+    _index(repo, "--mode", "fast")
+    assert "extra" in _names(repo)
+    _git(repo, "checkout", "reader.py")
+    args = ["update", str(repo), "--no-workspace", "--full", "--yes"]
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert _names(repo) == {"statements"}
+    assert UNCOMMITTED_READS not in load_state(repo)
+
+
+def test_an_init_forgets_what_an_earlier_run_read(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "repo", _LOOP)
+    (repo / "reader.py").write_text(_NO_LOOP, encoding="utf-8")
+    _index(repo)
+    assert load_state(repo)[UNCOMMITTED_READS] == {"reader.py": True}
+    _git(repo, "checkout", "reader.py")
+    _index(repo)
+    assert UNCOMMITTED_READS not in load_state(repo)
+
+
+def test_an_init_records_only_what_git_could_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    parsed = [SimpleNamespace(file_info=SimpleNamespace(path=p)) for p in ("a.py", "b.py")]
+    began = {"a.py": True, "gone.py": False, "photo.png": True}
+    result = SimpleNamespace(parsed_files=parsed, uncommitted_at_start=began)
+    state = {"last_sync_commit": "abc", UNCOMMITTED_READS: {"b.py": True}}
+    monkeypatch.setattr(ChangeDetector, "uncommitted_paths", lambda self: None)
+    store_index_reads(state, tmp_path, result)
+    assert state[UNCOMMITTED_READS] == {"a.py": True, "gone.py": False}
 
 
 def test_an_edit_that_stays_is_not_judged_on_each_update(tmp_path: Path) -> None:
