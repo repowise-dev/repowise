@@ -37,7 +37,8 @@ def pages_of_moved_links(
     Those of the changed files and of both files of every link the change added or
     dropped: a page lists the files its file uses and the ones that use it, never
     what they contain. Rendering is free, so nothing is left stale unless
-    ``--cascade-budget`` asks for it.
+    ``--cascade-budget`` asks for it, or only uncommitted files changed: that run
+    keeps the knowledge graph, and a page rendered without it loses its layer.
 
     ``None`` when a model writes the wiki, or when nothing tells which links moved:
     the caller then takes the importers of the changed files, within the budget.
@@ -59,15 +60,17 @@ def pages_of_moved_links(
     delta = getattr(run.graph_builder, "graph_delta", None)
     if isinstance(delta, GraphDelta):
         moved = files_with_moved_links(delta)
-    elif stored := load_stored_file_links(run.repo_path):
+    elif (stored := load_stored_file_links(run.repo_path)) is not None:
         moved = files_with_unstored_links(run.graph_builder.graph(), stored)
     else:
         return None
     changed = dict.fromkeys(persisted_paths(file_diffs, run.graph_builder))
     indexed = {pf.file_info.path for pf in run.parsed_files}
     linked = sorted(moved & indexed - changed.keys())
-    budget = len(changed) + len(linked) if opts.cascade_budget is None else opts.cascade_budget
     pages = [*changed, *linked]
+    budget = len(pages) if opts.cascade_budget is None else max(opts.cascade_budget, 0)
+    if run.working_tree_only:
+        budget = min(budget, len(changed))
     return AffectedPages(
         regenerate=pages[:budget],
         rename_patch=[],

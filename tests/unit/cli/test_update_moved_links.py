@@ -52,11 +52,13 @@ def _plan(
     docs_mode="deterministic",
     defer=False,
     reparsed=(),
+    working_tree=False,
 ):
     run = SimpleNamespace(
         index_only=True,
         state={"docs_mode": docs_mode},
         repo_path=repo,
+        working_tree_only=working_tree,
         graph_builder=SimpleNamespace(
             graph=lambda: after,
             graph_delta=delta or _delta(before, after),
@@ -112,6 +114,25 @@ def test_an_explicit_budget_leaves_the_rest_stale() -> None:
     assert (plan.decay_only, plan.stale_due_to_budget) == (["lib.py"], 1)
 
 
+def test_uncommitted_links_leave_the_other_page_stale() -> None:
+    # The run keeps the knowledge graph, so that page would lose its layer.
+    plan = _plan(_graph(), _graph(("app.py", "lib.py")), working_tree=True)
+    assert (plan.regenerate, plan.decay_only) == (["app.py"], ["lib.py"])
+
+
+def test_a_file_that_becomes_an_entry_point_is_planned() -> None:
+    # A manifest can name it without a change to the file or to a link.
+    after = _graph()
+    after.nodes["lib.py"]["is_entry_point"] = True
+    assert _plan(_graph(), after).regenerate == ["app.py", "lib.py"]
+
+
+def test_a_document_that_names_a_file_does_not_plan_it() -> None:
+    after = _graph()
+    after.add_edge("app.py", "lib.py", edge_type="documents")
+    assert _plan(_graph(), after).regenerate == ["app.py"]
+
+
 def test_a_wiki_a_model_writes_keeps_the_cascade() -> None:
     assert _plan(_graph(), _graph(("app.py", "lib.py")), docs_mode="llm") is None
 
@@ -143,6 +164,13 @@ def test_an_unknown_delta_compares_with_the_stored_links(tmp_path: Path, added: 
 
     plan = _plan(before, after, repo=tmp_path, delta=Unknown(NO_SNAPSHOT))
 
+    assert plan.regenerate == ["app.py", "lib.py"]
+
+
+def test_the_first_link_of_a_repository_is_seen_without_a_delta(tmp_path: Path) -> None:
+    before, after = nx.DiGraph(), nx.DiGraph([("app.py", "lib.py", {"edge_type": "imports"})])
+    _store_edges(tmp_path, before)
+    plan = _plan(before, after, repo=tmp_path, delta=Unknown(NO_SNAPSHOT))
     assert plan.regenerate == ["app.py", "lib.py"]
 
 

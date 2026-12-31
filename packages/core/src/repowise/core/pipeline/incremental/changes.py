@@ -11,7 +11,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from repowise.core.ingestion.models import TEMPORAL_EDGE_TYPES
+from repowise.core.ingestion.models import NON_CODE_EDGE_TYPES, TEMPORAL_EDGE_TYPES
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
 NO_SNAPSHOT = "no graph snapshot of the store"
@@ -102,10 +102,18 @@ def compare_graphs(graph: Any, previous: Mapping[str, list]) -> GraphDelta:
 def files_with_moved_links(delta: GraphDelta) -> set[str]:
     """Both files of every edge between two files that *delta* added, dropped or rewrote.
 
-    A call that only moved to another line links the same two files and is left out.
+    With the files whose own node moved: a manifest or a test setting can make a file
+    an entry point or a test without touching it. A call that only moved to another
+    line links the same two files and is left out, and so is a document's mention.
     """
-    files: set[str] = set()
+    files = {
+        node.node_id
+        for node in delta.nodes
+        if owner_file(node.node_id, node.after or node.before) == node.node_id
+    }
     for edge in delta.edges:
+        if (edge.after or edge.before or {}).get("edge_type") in NON_CODE_EDGE_TYPES:
+            continue
         between_files = (edge.source, edge.target) == (edge.source_file, edge.target_file)
         if edge.source_file != edge.target_file and (
             between_files or edge.before is None or edge.after is None
@@ -114,14 +122,18 @@ def files_with_moved_links(delta: GraphDelta) -> set[str]:
     return files
 
 
-def files_with_unstored_links(graph: Any, stored: Collection[tuple[str, str, str]]) -> set[str]:
-    """The same from the store's file-to-file edges, for a run whose delta is unknown."""
+def files_with_unstored_links(
+    graph: Any, stored: Collection[tuple[str, str, str, str | None]]
+) -> set[str]:
+    """The links between files alone, against the store's, for a run whose delta is unknown."""
     current = {
-        (u, v, edge_type)
-        for u, v, edge_type in graph.edges(data="edge_type", default="imports")
-        if edge_type not in TEMPORAL_EDGE_TYPES and "::" not in u and "::" not in v
+        (u, v, edge_type, attrs.get("hint_source"))
+        for u, v, attrs in graph.edges(data=True)
+        if (edge_type := attrs.get("edge_type", "imports")) not in NON_CODE_EDGE_TYPES
+        and "::" not in u
+        and "::" not in v
     }
-    return {path for u, v, _ in current.symmetric_difference(stored) for path in (u, v)}
+    return {path for u, v, *_ in current.symmetric_difference(stored) for path in (u, v)}
 
 
 def moved_counts(delta: GraphDelta | Unknown) -> dict[str, int | str]:

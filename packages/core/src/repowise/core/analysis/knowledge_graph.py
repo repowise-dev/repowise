@@ -474,6 +474,10 @@ def compute_kg_fingerprint(graph_builder: Any) -> str:
 
     One rebuild and not a loop: the new value is stored as the artifact's
     fingerprint, so the next run matches and skips.
+
+    The part after the dash names the links between files. An import moved from one
+    file to another keeps every count, and still changes which file is an entry
+    point into its layer. :func:`same_kg_shape` leaves that part out.
     """
     g = graph_builder.graph()
     cd = graph_builder.community_detection()
@@ -484,7 +488,26 @@ def compute_kg_fingerprint(graph_builder: Any) -> str:
         str(len(set(cd.values()))),
         ",".join(sorted(cd)[:100]),
     ]
-    return hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
+    links = sorted(
+        f"{u}|{v}|{edge_type}"
+        for u, targets in g.adjacency()
+        if "::" not in u
+        for v, attrs in targets.items()
+        if "::" not in v and (edge_type := attrs.get("edge_type", "imports")) in _EDGE_TYPE_MAP
+    )
+    shape, linked = (
+        hashlib.sha256(text.encode()).hexdigest()[:16]
+        for text in ("|".join(parts), "\n".join(links))
+    )
+    return f"{shape}-{linked}"
+
+
+def same_kg_shape(existing_fingerprint: str | None, new_fingerprint: str) -> bool:
+    """Whether the counts and the builder are the same, whatever links moved.
+
+    The layers then hold the files they held, so the names a model gave them stand.
+    """
+    return (existing_fingerprint or "").partition("-")[0] == new_fingerprint.partition("-")[0]
 
 
 def should_skip_kg_rebuild(

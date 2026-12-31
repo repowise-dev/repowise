@@ -12,6 +12,7 @@ from repowise.core.analysis.knowledge_graph import (
     _KG_SCHEMA_VERSION,
     KnowledgeGraphResult,
     compute_kg_fingerprint,
+    same_kg_shape,
     should_skip_kg_rebuild,
 )
 
@@ -180,6 +181,24 @@ class TestFingerprintDeterminism:
             ["a.py", "b.py"], [], {"a.py": 0, "b.py": 0}
         )
         assert compute_kg_fingerprint(gb1) != compute_kg_fingerprint(gb2)
+
+    def test_an_import_moved_to_another_file_keeps_only_the_shape(self):
+        # Every count stays, and the file that lost its importer is now an entry point.
+        paths = ["a.py", "b.py", "c.py"]
+        before, after = (
+            compute_kg_fingerprint(
+                self._make_graph_builder(paths, [("a.py", target)], dict.fromkeys(paths, 0))
+            )
+            for target in ("b.py", "c.py")
+        )
+        assert before != after
+        assert same_kg_shape(before, after)
+
+    def test_a_fingerprint_of_an_earlier_version_has_the_same_shape(self):
+        gb = self._make_graph_builder(["a.py"], [], {"a.py": 0})
+        new = compute_kg_fingerprint(gb)
+        assert same_kg_shape(new.partition("-")[0], new)
+        assert not same_kg_shape(None, new)
 
     def test_different_communities_different_fingerprint(self):
         gb1 = self._make_graph_builder(

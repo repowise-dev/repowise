@@ -2464,27 +2464,31 @@ def _dead_code_unchanged(run: UpdateRun) -> bool:
     return all(map(is_prose, rendered)) and not run.stale_deterministic_ids
 
 
-def _kg_shape_unchanged(run: UpdateRun, prior_fingerprint: str | None) -> bool:
-    """Whether the refresh will only patch the changed files' nodes (no rebuild)."""
+def _kg_unchanged(run: UpdateRun, prior_fingerprint: str | None) -> tuple[bool, bool]:
+    """Whether the refresh only patches the changed files' nodes, and whether the layers stand."""
     from repowise.core.analysis.knowledge_graph import (
         compute_kg_fingerprint,
+        same_kg_shape,
         should_skip_kg_rebuild,
     )
 
     try:
         fingerprint = compute_kg_fingerprint(run.graph_builder)
     except Exception:
-        return False
+        return False, False
     kg_path = run.repo_path / ".repowise" / "knowledge-graph.json"
-    return should_skip_kg_rebuild(prior_fingerprint, fingerprint, kg_path)
+    return (
+        should_skip_kg_rebuild(prior_fingerprint, fingerprint, kg_path),
+        kg_path.exists() and same_kg_shape(prior_fingerprint, fingerprint),
+    )
 
 
 def _refresh_knowledge_graph_stage(run: UpdateRun) -> None:
     """Rebuild the knowledge graph when its fingerprint moved (not before a commit)."""
     prior_fingerprint = (run.state.get("knowledge_graph") or {}).get("fingerprint")
-    shape_unchanged = _kg_shape_unchanged(run, prior_fingerprint)
+    unchanged, shape_unchanged = _kg_unchanged(run, prior_fingerprint)
     if run.working_tree_only:
-        run.knowledge_graph_outdated = not shape_unchanged
+        run.knowledge_graph_outdated = not unchanged
         return
     run.knowledge_graph_shape_unchanged = shape_unchanged
     failures: list[str] = []
