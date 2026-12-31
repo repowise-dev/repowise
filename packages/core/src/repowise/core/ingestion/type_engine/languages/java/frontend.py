@@ -83,8 +83,8 @@ class Java:
 
     # -- Names -------------------------------------------------------------
 
-    def called(self, name: str) -> str:
-        return name
+    def called(self, names: set[str]) -> Iterable[str]:
+        return names
 
     def spelled(self, info: TypeInfo) -> str:
         return info.name

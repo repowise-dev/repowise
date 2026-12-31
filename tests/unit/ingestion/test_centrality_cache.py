@@ -330,7 +330,7 @@ def _forbid_pagerank(monkeypatch):
     def _boom(*args, **kwargs):
         raise AssertionError("pagerank must not recompute on an unchanged graph")
 
-    monkeypatch.setattr(_pagerank, "_power_iteration", _boom)
+    monkeypatch.setattr(_pagerank, "pagerank", _boom)
 
 
 def test_unchanged_structure_reuses_pagerank(tmp_path, monkeypatch):

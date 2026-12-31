@@ -634,50 +634,6 @@ def stale_file_page_paths(
     return stale
 
 
-def stale_spotlight_paths(
-    stored_keys_by_path: Mapping[str, Iterable[str]],
-    parsed_files: Iterable[Any],
-    *,
-    language: str = "en",
-    style_fingerprint: str = "",
-    template_dir: Path | None = None,
-) -> list[str]:
-    """Files whose stored symbol spotlights came from an older renderer.
-
-    The same idea as :func:`stale_file_page_paths` and deliberately a separate
-    function, because the two are keyed differently. A file page is one page
-    per path, so it can be looked up by page id. A file has many spotlights,
-    one per selected symbol, and which symbols were selected on the run that
-    wrote them is not reconstructible here — so the caller groups the stored
-    keys by defining file and this compares against the set.
-
-    Returns **file paths**, not page ids, because regeneration is driven by
-    file: ``update`` re-parses a path and re-renders every page derived from
-    it. One stale spotlight therefore makes its defining file the unit of work.
-    """
-    fingerprint = structural_fingerprint(
-        SYMBOL_SPOTLIGHT_TEMPLATE,
-        language=language,
-        style_fingerprint=style_fingerprint,
-        template_dir=template_dir,
-    )
-    stale: list[str] = []
-    for parsed in parsed_files:
-        subject_hash = getattr(parsed, "content_hash", "") or ""
-        if not subject_hash:
-            # Same reasoning as the file-page sweep: no stable subject means no
-            # stable expectation, and treating it as stale re-renders forever.
-            continue
-        stored = stored_keys_by_path.get(parsed.file_info.path)
-        if not stored:
-            # No spotlight stored for this file is absent, not stale.
-            continue
-        expected = structural_content_hash(subject_hash, fingerprint)
-        if any(key != expected for key in stored):
-            stale.append(parsed.file_info.path)
-    return stale
-
-
 class StructuralRenderMixin:
     """Template-only renderers, mixed into PageGenerator.
 

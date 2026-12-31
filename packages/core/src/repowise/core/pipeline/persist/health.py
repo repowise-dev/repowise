@@ -117,39 +117,40 @@ async def snapshot_health_from_store(
     from repowise.core.persistence.models import HealthFileMetric, HealthFinding
 
     try:
-        metrics = list(
-            (
-                await session.execute(
-                    select(HealthFileMetric).where(HealthFileMetric.repository_id == repo_id)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        if not metrics:
-            return True
-        findings = list(
-            (
-                await session.execute(
-                    select(HealthFinding).where(
-                        HealthFinding.repository_id == repo_id,
-                        HealthFinding.status == "open",
+        async with session.begin_nested():
+            metrics = list(
+                (
+                    await session.execute(
+                        select(HealthFileMetric).where(HealthFileMetric.repository_id == repo_id)
                     )
                 )
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
-        )
-        kpis = compute_kpis(
-            metrics,
-            await get_hotspot_file_paths(session, repo_id),
-            deductions=deduction_by_path(findings),
-        )
-        fields = snapshot_fields(kpis, metrics, findings)
-        if fields is not None:
-            await save_health_snapshot(
-                session, repo_id, **fields, rewrite_since=rewrite_since
+            if not metrics:
+                return True
+            findings = list(
+                (
+                    await session.execute(
+                        select(HealthFinding).where(
+                            HealthFinding.repository_id == repo_id,
+                            HealthFinding.status == "open",
+                        )
+                    )
+                )
+                .scalars()
+                .all()
             )
+            kpis = compute_kpis(
+                metrics,
+                await get_hotspot_file_paths(session, repo_id),
+                deductions=deduction_by_path(findings),
+            )
+            fields = snapshot_fields(kpis, metrics, findings)
+            if fields is not None:
+                await save_health_snapshot(
+                    session, repo_id, **fields, rewrite_since=rewrite_since
+                )
     except Exception as exc:
         logger.warning("health_snapshot_skipped", error=str(exc))
         return False
@@ -228,6 +229,22 @@ def _build_skipped_generated_metrics(
     return gen_metrics
 
 
+def _set_modules(metrics: list[Any], repo_path: Any) -> None:
+    """Give each row the module ``backfill_module_attribution`` would, from the same roots."""
+    if not metrics or repo_path is None:
+        return
+    from repowise.core.ingestion.package_roots import module_for
+    from repowise.core.ingestion.traverser import FileTraverser
+
+    try:
+        roots = FileTraverser(Path(repo_path)).package_root_dirs()
+    except Exception as exc:  # the next update gives them one
+        logger.warning("generated_modules_skipped", error=str(exc))
+        return
+    for metric in metrics:
+        metric.module = module_for(metric.file_path, roots)
+
+
 def _reset_generated_metric_row(row: Any, analyzed_commit: str | None) -> None:
     row.code_origin = "generated"
     row.score = None
@@ -279,6 +296,7 @@ async def persist_skipped_generated_placeholders(
         .scalars()
         .all()
     }
+    _set_modules([m for m in gen_metrics if m.file_path not in existing], repo_path)
     for m in gen_metrics:
         if m.file_path in existing:
             _reset_generated_metric_row(existing[m.file_path], analyzed_commit)
@@ -294,6 +312,7 @@ async def persist_skipped_generated_placeholders(
                     has_test_file=False,
                     is_test=False,
                     code_origin="generated",
+                    module=m.module,
                     analyzed_commit=analyzed_commit,
                 )
             )
@@ -321,6 +340,7 @@ async def _persist_health_subsystems(
     refresh_governance: bool,
     compose_queue: bool = True,
 ) -> None:
+    from repowise.core.analysis.lineage import similar_by_source
     from repowise.core.evidence.hotness import refresh_symbol_hotness
     from repowise.core.persistence.crud import (
         PayoffContext,
@@ -330,10 +350,12 @@ async def _persist_health_subsystems(
         save_refactoring_suggestions,
         write_function_facts,
     )
+    from repowise.core.persistence.crud.analysis.health import save_model_reads
 
     findings = list(getattr(hr, "findings", None) or [])
     async with session.begin_nested():
         await save_health_findings(session, repo_id, findings)
+        await save_model_reads(session, repo_id, hr)
         await leave_out_false_positives(session, repo_id)
         await save_refactoring_suggestions(
             session,
@@ -357,7 +379,11 @@ async def _persist_health_subsystems(
                 fact_rows,
                 roles=getattr(hr, "execution_roles", None),
                 tests=getattr(hr, "function_tests", None),
+                # Set by an update that left the changed files' own pass out.
+                renames=getattr(hr, "renamed_paths", None),
+                pruned=getattr(hr, "departed_functions", ()),
                 commit=analyzed_commit,
+                similar=similar_by_source(repo_path, getattr(hr, "base_commit", None)),
             )
         await refresh_symbol_hotness(
             session, repo_id, head_commit=analyzed_commit, repo_path=repo_path
@@ -486,11 +512,12 @@ async def save_full_health_report(
         # Minimal placeholders are recorded without wholesale replacement (#6303).
         if gen_metrics:
             await _save_skipped_generated_placeholders(
-                session, repo_id, gen_metrics, analyzed_commit
+                session, repo_id, gen_metrics, analyzed_commit, repo_path=repo_path
             )
         return False
 
     if gen_metrics:
+        _set_modules(gen_metrics, repo_path)
         metrics.extend(gen_metrics)
 
     await save_health_metrics(session, repo_id, metrics, analyzed_commit=analyzed_commit)

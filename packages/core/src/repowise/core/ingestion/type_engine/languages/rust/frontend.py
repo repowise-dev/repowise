@@ -55,8 +55,8 @@ class Rust:
     def type_parameters(self, info: TypeInfo, _index: Index) -> tuple[Type, ...]:
         return info.all_params
 
-    def called(self, name: str) -> str:
-        return name
+    def called(self, names: set[str]) -> Iterable[str]:
+        return names
 
 
 def rust_engine(library: Header, files: Iterable[tuple[str, bytes]], crates: Crates) -> TypeEngine:

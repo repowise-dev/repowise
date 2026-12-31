@@ -1272,10 +1272,13 @@ async def test_cancelled_sync_job_releases_the_update_lock(session_factory, tmp_
 
 
 @pytest.mark.asyncio
-async def test_sync_job_without_a_health_report_keeps_the_stored_stamp(session_factory, tmp_path):
+async def test_sync_job_without_a_health_report_owes_a_re_score(session_factory, tmp_path):
     import json
 
-    _write_state(tmp_path, {"health_analyzer_version": 1})
+    from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
+
+    # Kept, the stamp would pass the rows of the run before off as current.
+    _write_state(tmp_path, {"health_analyzer_version": HEALTH_ANALYZER_VERSION})
     job_id = await _seed_job_with_config(session_factory, tmp_path, {"mode": "sync"})
     app_state = SimpleNamespace(session_factory=session_factory, fts=None, vector_store=None)
     with (
@@ -1287,7 +1290,7 @@ async def test_sync_job_without_a_health_report_keeps_the_stored_stamp(session_f
         await execute_job(job_id, app_state)
 
     state = json.loads((tmp_path / ".repowise" / "state.json").read_text(encoding="utf-8"))
-    assert state["health_analyzer_version"] == 1
+    assert state["health_analyzer_version"] == 0
 
 
 @pytest.mark.asyncio

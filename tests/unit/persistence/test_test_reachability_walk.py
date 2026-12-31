@@ -950,6 +950,43 @@ async def test_stored_test_masks_spare_a_new_process_the_test_file_reads(
     assert reads == [1]
 
 
+async def test_masks_are_read_from_the_files_a_run_holds(tmp_path, async_session, monkeypatch):
+    import repowise.core.analysis.test_reach.db as tr
+    from repowise.core.analysis.test_reachability import cached_test_masks, clear_test_map_cache
+    from repowise.core.persistence.crud.analysis.actions import write_read_snapshots
+    from repowise.core.pipeline.persist import persist_graph_nodes
+    from tests.unit.analysis.test_public_api_flag import build_fixture
+
+    builder = build_fixture(tmp_path, _SWAPPED)
+    repo = await insert_repo(async_session, local_path=str(tmp_path))
+    await persist_graph_nodes(async_session, repo.id, builder, ep_scores={})
+    clear_test_map_cache()
+    on_disk = await cached_test_masks(async_session, repo.id, store=False)
+    assert on_disk
+
+    held: dict[str, bytes | None] = {}
+    for test in await tr.cached_test_files(async_session, repo.id):
+        held[test] = (tmp_path / test).read_bytes()
+        (tmp_path / test).unlink()
+    clear_test_map_cache()
+    await write_read_snapshots(async_session, repo.id, held)
+
+    assert await cached_test_masks(async_session, repo.id, store=False) == on_disk
+
+
+def test_a_held_file_reads_like_the_one_on_disk(tmp_path):
+    from repowise.core.analysis.test_reach.db import _read_texts
+
+    body = b"\xef\xbb\xbfa = 1\r\nb = '\xff'\rc\n"
+    (tmp_path / "test_a.py").write_bytes(body)
+    paths = ["test_a.py", "gone.py"]
+    disk = _read_texts(str(tmp_path), paths, {})
+    assert disk == {"test_a.py": "\ufeffa = 1\nb = '\ufffd'\nc\n"}
+    assert _read_texts(str(tmp_path), paths, {"test_a.py": None}) == disk
+    (tmp_path / "test_a.py").unlink()
+    assert _read_texts(str(tmp_path), paths, {"test_a.py": body}) == disk
+
+
 async def test_the_last_test_file_leaves_the_kept_readings(tmp_path, async_session, monkeypatch):
     import repowise.core.analysis.test_reach.db as tr
     from repowise.core.analysis.test_reach.mock_facts import MockFacts

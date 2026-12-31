@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from typing import Any
 
 import structlog
 
@@ -11,7 +10,7 @@ from ..models import UNPLACED, CallSite
 from ..open_calls import Undecided
 from ..resolved_call import ResolvedCall
 from .evaluate import Answer, Receiver
-from .facts import Body, Header, SiteKey, unpack_bodies, unpack_header
+from .facts import Body, Header, SiteKey, shared_parts, unpack_bodies, unpack_header
 from .frontend import LIBRARY, FrontEnd
 from .index import Index, MemberInfo
 from .limits import make_room
@@ -40,7 +39,7 @@ class TypeEngine:
         for path, header in neighbours:
             self.index.add_file(path, header, home_of(path))
         self._packed = dict(sorted(files))
-        known: dict[Any, Any] = {}
+        known = shared_parts(len(self._packed))
         self._members: dict[str, list[MemberInfo]] = {
             path: [
                 member

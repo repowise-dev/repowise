@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from repowise.core.analysis.health.biomarkers.base import BiomarkerResult
-from repowise.core.analysis.health.gain import removal_gain, structure_freed
+from repowise.core.analysis.health.gain import FileGains, removal_gain, structure_freed
 from repowise.core.analysis.health.models import Severity
 from repowise.core.analysis.health.refactoring.models import RefactoringSuggestion
-from repowise.core.analysis.health.refactoring.opportunity import _recoverable
+from repowise.core.analysis.health.refactoring.opportunity import _evidence_of, _recoverable
+from repowise.core.analysis.health.refactoring.serving import plan_payload
 from repowise.core.analysis.health.scoring import attach_impacts, score_file
 
 
@@ -53,6 +56,17 @@ def test_floored_file_gains_nothing_from_one_fix():
     assert score == 1.0
     assert sum(f.health_impact for f in findings) > 9.0
     assert all(removal_gain(findings, [(f, 1.0)]) == 0.0 for f in findings)
+
+
+def test_many_removals_of_one_file_price_as_one_at_a_time():
+    findings, _ = _scored(
+        *(_result("complex_method", Severity.HIGH, f"f{i}", ccn=20 + i) for i in range(4)),
+        _result("change_entropy", Severity.HIGH),
+    )
+    gains = FileGains(findings)
+    for finding in findings:
+        for share in (0.0, 0.4, 1.0):
+            assert gains.of(finding, share) == removal_gain(findings, [(finding, share)])
 
 
 def test_unsaturated_markers_gain_their_impact():
@@ -116,6 +130,14 @@ def _plan(target: str, share: float | None, impact: float) -> RefactoringSuggest
         confidence="high",
         source_biomarker="complex_method",
     )
+
+
+def test_a_response_shows_the_share_with_three_digits():
+    plan = _plan("a", 32 / 33, 0.4)
+    row = {"evidence_json": json.dumps(plan.evidence)}
+    assert plan_payload(row)["evidence"] == {"recovered_share": 0.97}
+    assert _evidence_of(plan, "p0").summary == {"recovered_share": 0.97}
+    assert plan.evidence["recovered_share"] == 32 / 33
 
 
 def test_opportunity_prices_its_steps_together():

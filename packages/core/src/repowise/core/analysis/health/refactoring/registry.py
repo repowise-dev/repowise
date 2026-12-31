@@ -11,7 +11,7 @@ the health pass), mirroring the biomarker registry's ``detect_all``.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 
 import structlog
 
@@ -55,10 +55,12 @@ def detect_refactorings(
     ctx: RefactoringContext,
     *,
     disabled: Sequence[str] = (),
+    only: Collection[str] | None = None,
     min_confidence: str | None = None,
     precomputed: Mapping[str, list[RefactoringSuggestion]] | None = None,
 ) -> list[RefactoringSuggestion]:
-    """Run every registered detector on *ctx*, fault-isolated per detector.
+    """Run every registered detector on *ctx*, or those *only* names, fault-isolated
+    per detector.
 
     *precomputed* holds a detector's output already computed for this file
     (elsewhere, on the same inputs), used in its place in registry order.
@@ -72,6 +74,8 @@ def detect_refactorings(
     floor_idx = _confidence_floor_index(min_confidence)
     out: list[RefactoringSuggestion] = []
     for detector in registered_detectors(disabled=disabled):
+        if only is not None and detector.name not in only:
+            continue
         try:
             found = (precomputed or {}).get(detector.name)
             for suggestion in found if found is not None else detector.detect(ctx):

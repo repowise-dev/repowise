@@ -67,20 +67,12 @@ def build_level01_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     ]
 
     # ---- Level 1: symbol_spotlight (allow-set filtered) ----
-    parsed_by_path: dict[str, Any] = {p.file_info.path: p for p in run.parsed_files}
-    top_symbols: list[tuple[Any, Any]] = []
     chosen_ids = getattr(run.selection, "spotlight_symbol_ids", None) or {}
-    for file_path, sym_name in run.selection.symbol_spotlights:
-        pf = parsed_by_path.get(file_path)
-        if pf is None:
-            continue
-        # A file can declare the name more than once, so prefer the symbol that
-        # won the ranking over whichever comes first in the file.
-        same_name = [s for s in pf.symbols if s.name == sym_name]
-        chosen_id = chosen_ids.get((file_path, sym_name))
-        sym = next((s for s in same_name if s.id == chosen_id), None) or next(iter(same_name), None)
-        if sym is not None:
-            top_symbols.append((sym, pf))
+    top_symbols = [
+        found
+        for target in run.selection.symbol_spotlights
+        if (found := spotlight_symbol(run.repo_files, target, chosen_ids.get(target)))
+    ]
 
     level1 = [
         (
@@ -91,6 +83,22 @@ def build_level01_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
         if run._emit(compute_page_id("symbol_spotlight", f"{pf.file_info.path}::{sym.name}"))
     ]
     return level0 + level1
+
+
+def spotlight_symbol(
+    parsed_by_path: dict[str, Any], target: tuple[str, str], symbol_id: str | None
+) -> tuple[Any, Any] | None:
+    """The symbol a spotlight *target* renders, and its file.
+
+    A file can declare the name more than once, so prefer the symbol that won
+    the ranking over whichever comes first in the file.
+    """
+    path, name = target
+    if (parsed := parsed_by_path.get(path)) is None:
+        return None
+    same_name = [s for s in parsed.symbols if s.name == name]
+    symbol = next((s for s in same_name if s.id == symbol_id), None) or next(iter(same_name), None)
+    return None if symbol is None else (symbol, parsed)
 
 
 def _topo_order_code_files(run: _GenerationRun) -> None:
@@ -197,15 +205,9 @@ async def _prefetch_dependency_summaries(run: _GenerationRun) -> None:
 async def build_level2_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     """Level 2 (file_page): topo-ordered context assembly, then one renderer.
 
-    Context is assembled for ALL code files (module pages need it). Pages are
-    emitted only for files in the selection allow-set.
-
-    Known cost on a scoped run (``only_page_ids``): this still assembles every
-    code file's context even when the scope emits a handful of pages, because
-    ``run.file_page_contexts`` feeds the module/SCC/layer builders. It is pure
-    CPU, no LLM, and bounded by the reparse the caller already paid. Upgrade
-    path if it bites on a very large repo: restrict assembly to the emitted file
-    pages plus the member files of the emitted module/SCC/layer pages.
+    Context is assembled for every code file, as the module pages read their
+    members'; a scoped run (``only_page_ids``) assembles what its pages read.
+    Pages are emitted only for files in the selection allow-set.
     """
     gen = run.gen
     _topo_order_code_files(run)
@@ -217,35 +219,49 @@ async def build_level2_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
 
     symbol_index = build_symbol_index(run.graph)
 
-    items: list[tuple[Any, FilePageContext]] = []
+    members = _members_read(run)
+    items: list[tuple[str, Any, FilePageContext]] = []
     for p in run.code_files:
-        kg_file_ctx = (
-            run.kg_ctx.get_file_context(p.file_info.path) if run.kg_ctx.available else None
-        )
+        path = p.file_info.path
+        pid = compute_page_id("file_page", path)
+        emitted = path in run.sel_file_paths and run._emit(pid)
+        if not emitted and members is not None and path not in members:
+            continue
+        kg_file_ctx = run.kg_ctx.get_file_context(path) if run.kg_ctx.available else None
         ctx: FilePageContext = gen._assembler.assemble_file_page(
             p,
             run.graph,
             run.pagerank,
             run.betweenness,
             run.community,
-            run.source_map.get(p.file_info.path, b""),
-            git_meta=run.git_meta_map.get(p.file_info.path) if run.git_meta_map else None,
+            run.source_map.get(path, b""),
+            git_meta=run.git_meta_map.get(path) if run.git_meta_map else None,
             page_summaries=run.completed_page_summaries,
-            dead_code_findings=run.dead_code_by_file.get(p.file_info.path),
-            decision_records=run.decisions_by_file.get(p.file_info.path),
+            dead_code_findings=run.dead_code_by_file.get(path),
+            decision_records=run.decisions_by_file.get(path),
             kg_context=kg_file_ctx,
             symbol_index=symbol_index,
+            own_page=emitted,
         )
-        run.file_page_contexts[p.file_info.path] = ctx
-        items.append((p, ctx))
+        run.file_page_contexts[path] = ctx
+        if emitted:
+            items.append((pid, p, ctx))
+    return [(pid, gen._render_file_page(p, ctx)) for pid, p, ctx in items]
 
-    coros: list[tuple[str, Any]] = []
-    for p, ctx in items:
-        path = p.file_info.path
-        pid = compute_page_id("file_page", path)
-        if path in run.sel_file_paths and run._emit(pid):
-            coros.append((pid, gen._render_file_page(p, ctx)))
-    return coros
+
+def _members_read(run: _GenerationRun) -> set[str] | None:
+    """The files whose context the module pages of a scoped run read; ``None`` for every file."""
+    if run.only_page_ids is None:
+        return None
+    if getattr(run.config, "file_pages_only", False):
+        return set()
+    asked = run.only_page_ids - run.completed_ids
+    return {
+        path
+        for group in run.sel_module_groups
+        if compute_page_id("module_page", group.key) in asked
+        for path in _group_material(group)
+    }
 
 
 def _heads(groups: list[Any]) -> set[str]:
@@ -447,6 +463,9 @@ def build_level4_coros(
     flows = _execution_flows(run.graph_builder)
     heads = _heads(run.sel_module_groups)
     for mg in run.sel_module_groups if groups is None else groups:
+        page_id = compute_page_id("module_page", mg.key)
+        if not run._emit(page_id):
+            continue
         material = _group_material(mg)
         fcs = [run.file_page_contexts[fp] for fp in material if fp in run.file_page_contexts]
         if not fcs:
@@ -459,9 +478,6 @@ def build_level4_coros(
                 target_path=mg.key,
                 members=len(material),
             )
-            continue
-        page_id = compute_page_id("module_page", mg.key)
-        if not run._emit(page_id):
             continue
         is_rollup = bool(getattr(mg, "is_rollup", False))
         parts = _part_rows(run, mg, heads)

@@ -21,13 +21,14 @@ and the gap as inputs is the upgrade.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import itertools
 import re
 import sys
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
@@ -1607,6 +1608,32 @@ async def select_for_change(
     return result, await asyncio.to_thread(select, change, result, config, checkout, plan)
 
 
+#: ``session.info`` entry :func:`one_test_lookup` keeps its answers under.
+_LOOKUP = "test_scope_lookup"
+
+
+@dataclass
+class _Lookup:
+    """What :func:`narrow_scopes` read and answered so far."""
+
+    checkouts: dict[str, Checkout] = field(default_factory=dict)
+    narrowed: dict[tuple, list[str]] = field(default_factory=dict)
+
+
+@contextlib.contextmanager
+def one_test_lookup(session) -> Iterator[None]:
+    """Within the block, :func:`narrow_scopes` answers each target once for every asker.
+
+    For a caller that validates several sets of plans over one graph and one
+    checkout; it must write neither inside the block.
+    """
+    session.info[_LOOKUP] = _Lookup()
+    try:
+        yield
+    finally:
+        session.info.pop(_LOOKUP, None)
+
+
 async def narrow_scopes(
     session, repo_id: str, reached: Mapping[str, Sequence[str]], test_files: Collection[str]
 ) -> dict[str, list[str]]:
@@ -1620,27 +1647,67 @@ async def narrow_scopes(
     (nested ones included) come from :func:`read_checkout` of the indexed
     checkout. A target the walk gives nothing for, or a checkout that cannot
     be read, keeps every test under each scope it reached. Keys may be symbol
-    ids (``path::name``); the walk starts at their file.
+    ids (``path::name``); the walk starts at their file. Inside
+    :func:`one_test_lookup` a target asked again with the same tests, in any
+    order, gets its first answer, unless a read failed for that one.
     """
+    from .test_reachability import cached_file_paths
+    from .test_selection import scope_kind
+
+    out = {t: list(v) for t, v in reached.items()}
+    scoped = {t: v for t, v in out.items() if any(scope_kind(x) for x in v)}
+    lookup = session.info.get(_LOOKUP) or _Lookup()
+    indexed = frozenset(test_files)
+    keys = {t: (repo_id, t, frozenset(v), indexed) for t, v in scoped.items()}
+    fresh = {t: v for t, v in scoped.items() if keys[t] not in lookup.narrowed}
+    if fresh and _LOOKUP in session.info:
+        # A target outside the index can decide which plugins count as local for its
+        # whole batch, so such a batch is neither split nor kept.
+        files = {t.split("::", 1)[0] for t in scoped}
+        try:
+            known = files <= await cached_file_paths(session, repo_id)
+        except Exception as exc:  # `_narrowed` has the fallback for a failed read
+            log.debug("narrow_scopes_paths_failed", error=str(exc))
+            known = False
+        if not known:
+            fresh, lookup = scoped, _Lookup(lookup.checkouts)
+    if fresh:
+        narrowed, complete = await _narrowed(session, repo_id, fresh, test_files, lookup.checkouts)
+        out.update(narrowed)
+        if complete:
+            lookup.narrowed.update((keys[t], tests) for t, tests in narrowed.items())
+    out.update((t, list(lookup.narrowed[keys[t]])) for t in scoped.keys() - fresh.keys())
+    return out
+
+
+async def _narrowed(
+    session,
+    repo_id: str,
+    scoped: Mapping[str, list[str]],
+    test_files: Collection[str],
+    checkouts: dict[str, Checkout],
+) -> tuple[dict[str, list[str]], bool]:
+    """:func:`narrow_scopes` for targets that each reached a scope, and whether every read worked."""
     from ..persistence.models import Repository
     from ..repo_config import get_repowise_dir
     from .test_selection import expand_test_scopes, scope_kind
 
-    scoped = {t: list(v) for t, v in reached.items() if any(scope_kind(x) for x in v)}
-    out = {t: list(v) for t, v in reached.items()}
-    if not scoped:
-        return out
     local = await session.get(Repository, repo_id)
     texts: dict[str, str] = {}
     read_source = cache_dir = None
+    complete = True
     if local is not None and local.local_path and Path(local.local_path).is_dir():
         try:
-            checkout = await asyncio.to_thread(read_checkout, local.local_path)
+            checkout = checkouts.get(local.local_path)
+            if checkout is None:
+                checkout = await asyncio.to_thread(read_checkout, local.local_path)
+                checkouts[local.local_path] = checkout
             texts = dict(checkout.pytest_texts)
             read_source = checkout.read
             cache_dir = get_repowise_dir(local.local_path)
         except Exception as exc:  # unread conftests keep every test under them
             log.debug("narrow_scopes_checkout_failed", error=str(exc))
+            complete = False
     files = sorted({t.split("::", 1)[0] for t in scoped})
     try:
         candidates = (
@@ -1657,6 +1724,8 @@ async def narrow_scopes(
     except Exception as exc:  # the walk's own answer stands: every test under each scope
         log.debug("narrow_scopes_failed", error=str(exc))
         candidates = {}
+        complete = False
+    out: dict[str, list[str]] = {}
     for target, tests in scoped.items():
         scopes = [x for x in tests if scope_kind(x)]
         dirs = {str(PurePosixPath(s).parent) for s in scopes}
@@ -1664,4 +1733,4 @@ async def narrow_scopes(
         under = [t for t in picked if any(d == "." or t.startswith(f"{d}/") for d in dirs)]
         kept = [x for x in tests if not scope_kind(x)]
         out[target] = expand_test_scopes([*kept, *(under or scopes)], test_files)
-    return out
+    return out, complete

@@ -141,9 +141,11 @@ def test_sweep_removes_old_orphans_and_keeps_fresh_and_unrelated(tmp_path):
         _aged(index / "parse_cache.pkl0123456789abcdef.tmp", old=True),
         _aged(index / "mcp_cache" / "repo1.adjacency0123456789abcdef.pkltmp", old=True),
         _aged(index / "mcp_cache" / "repo1.adjacency0123456789abcdef.tmp", old=True),
+        _aged(index / "0123456789abcdef.tmp", old=True),
     ]
     kept = [
         _aged(index / "parse_cache.pklfeedfacefeedface.pkltmp", old=False),
+        _aged(index / "feedfacefeedface.tmp", old=False),
         _aged(index / "parse_cache.pkl", old=True),
         _aged(index / "notes.tmp", old=True),
         _aged(index / "state.json.tmp", old=True),

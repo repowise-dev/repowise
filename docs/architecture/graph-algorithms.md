@@ -311,7 +311,7 @@ except nx.PowerIterationFailedConvergence:
     return {node: 1.0 / n for node in filtered.nodes()}
 ```
 
-`pagerank` (in `ingestion/graph/_pagerank.py`) is networkx's own pure-Python power iteration with the same arguments and scores as `nx.pagerank`, so ranking needs no scipy.
+`pagerank` (in `ingestion/graph/_pagerank.py`) is networkx's own pure-Python power iteration with the same arguments and scores as `nx.pagerank`, so ranking needs no scipy. An unweighted graph without personalization, which every stored score comes from, takes the same steps in the same order on numpy arrays, so its scores are equal in every bit.
 
 If PageRank doesn't converge, every file gets equal score `1/N`. This is safe; no file gets unfairly prioritized.
 

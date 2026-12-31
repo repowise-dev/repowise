@@ -33,7 +33,12 @@ from .marks import is_detected
 from .models import HealthFileMetricData, HealthFindingData, Severity
 from .pool_jobs import ExtractMethodJob, extract_method_units
 from .reexport_only import is_reexport_only
-from .refactoring import RefactoringContext, RefactoringSuggestion, detect_refactorings
+from .refactoring import (
+    CLONE_PLANS,
+    RefactoringContext,
+    RefactoringSuggestion,
+    detect_refactorings,
+)
 from .scoring import attach_impacts, file_score_fields, remap_severities, score_file
 from .source_reader import SourceReader
 
@@ -253,6 +258,8 @@ class FileEvaluator:
     split_partial_types: dict[str, frozenset[str]] | None = None
     dataflow_cache: FileDataflowCache | None = None
     function_tests: FunctionTests | None = None
+    #: The nearest test of any function, by file (``function_test_map.nearest_in_files``).
+    nearest_tests: Mapping[str, MappedTest] = field(default_factory=dict)
     #: Test files by file name (``coverage_actions.paired_test_index``).
     paired_test_files: dict[str, list[str]] | None = None
     #: The files' git rows, when they are not the analyzer's own.
@@ -303,6 +310,37 @@ class FileEvaluator:
             return []
         return self._suggestions(
             pf, fcx, assessed.ctx, findings, assessed.source_lines, extract_method
+        )
+
+    def clone_plans(self, pf: Any) -> list[RefactoringSuggestion] | None:
+        """The file's Extract Helper plans, which need its clones and no walk. ``None``
+        when it cannot be read.
+
+        Their gain is the finalizer's to price: this reads none of the file's findings.
+        """
+        path = pf.file_info.path
+        clones, _ = self.clones(path)
+        # A block belongs to its smallest path, so the rest of the files hold none.
+        if not any(path == min(pair.file_a, pair.file_b) for pair in clones):
+            return []
+        source = self.analyzer.read_source(pf.file_info.abs_path)
+        if source is None:
+            return None
+        if self.analyzer._origin(pf, source) in UNMAINTAINED_ORIGINS:
+            return []
+        return detect_refactorings(
+            RefactoringContext(
+                file_path=path,
+                language=pf.file_info.language,
+                nloc=0,
+                clones=clones,
+                graph=self.analyzer.graph,
+                source_lines=_read_source_lines(pf.file_info.abs_path, lambda _path: source),
+                read_lines=self.analyzer._repo_lines,
+            ),
+            only=(CLONE_PLANS,),
+            disabled=self.run.disabled_refactorings,
+            min_confidence=self.run.refactoring_min_confidence,
         )
 
     def evaluate(
@@ -412,14 +450,18 @@ class FileEvaluator:
         nearest = self._function_tests(path, fcx)
         hops = {line: test.hops for line, test in nearest.items()}
         files = {line: file_of_symbol(test.selector) for line, test in nearest.items()}
-        closest = min(nearest.values(), key=lambda t: t.hops, default=None)
         return {
             "function_test_hops": hops,
             "function_test_files": files,
-            "file_test": nearest_test_file(
-                path, closest.selector if closest else None, self.paired_test_files
-            ),
+            "file_test": self.file_test(path),
         }
+
+    def file_test(self, path: str) -> str | None:
+        """The test file to extend for *path*, whatever the function."""
+        nearest = self.nearest_tests.get(path)
+        return nearest_test_file(
+            path, nearest.selector if nearest else None, self.paired_test_files
+        )
 
     def _function_tests(self, path: str, fcx: FileComplexity) -> dict[int, MappedTest]:
         """Each function's start line to the nearest test that reaches it."""

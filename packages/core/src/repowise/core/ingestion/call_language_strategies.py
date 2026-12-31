@@ -38,6 +38,7 @@ from .resolvers.perl import is_perl_pragma
 from .return_types import signature_parameter_range
 from .source_text import source_bytes
 from .symbol_identity import may_define, outer_scope
+from .type_engine.facts import for_patch
 from .type_engine.stored_reads import READS_KEPT
 from .type_names import bare_type_name, dotted_type_segments
 
@@ -475,7 +476,8 @@ class LanguageStrategiesMixin:
         if name is None:
             return None
         if name not in self._engines:
-            self._engines[name] = getattr(self, name)()
+            with for_patch(self._patch):
+                self._engines[name] = getattr(self, name)()
         return self._engines[name]
 
     def hold_engines_for(self, paths: Iterable[str], later: Iterable[str]) -> None:

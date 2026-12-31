@@ -71,8 +71,10 @@ def _partner_records(
     pair_last_date: dict[tuple[str, str], int],
     file_commits: dict[str, int],
 ) -> dict[str, list[dict]]:
-    """The persisted partner list per file, strongest first.
+    """The persisted partner list per file, strongest first, equal weights by path.
 
+    Ordered by the exact weight, because decay moves which weights are equal
+    once rounded, and the order of those would change with every commit.
     ``self_commits`` / ``partner_commits`` are each file's commit total over
     this same walk, so a reader can state a directional confidence without
     borrowing a denominator computed over a different window.
@@ -82,7 +84,7 @@ def _partner_records(
     out: dict[str, list[dict]] = {}
     for owner, heap in kept.items():
         records = []
-        for score, other in heap:
+        for score, other in sorted(heap, key=lambda partner: (-partner[0], partner[1])):
             pair = canonical_pair(owner, other)
             last_ts = pair_last_date.get(pair, 0)
             records.append(
@@ -100,7 +102,6 @@ def _partner_records(
                     ),
                 }
             )
-        records.sort(key=lambda x: x["co_change_count"], reverse=True)
         out[owner] = records
     return out
 

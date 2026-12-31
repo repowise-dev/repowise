@@ -133,6 +133,12 @@ CONFIDENCE_LEVELS = ("low", "medium", "high")
 RECOVERED_SHARE = "recovered_share"
 
 
+def shown_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
+    """*evidence* as a response shows it: the share is stored finer than anyone reads."""
+    share = evidence.get(RECOVERED_SHARE)
+    return {**evidence, RECOVERED_SHARE: round(share, 3)} if isinstance(share, float) else evidence
+
+
 @dataclass
 class RefactoringContext:
     """Per-file inputs a ``RefactoringDetector`` reads.

@@ -242,6 +242,14 @@ class _GenerationRun:
     # ------------------------------------------------------------------
 
     @cached_property
+    def repo_files(self) -> dict[str, Any]:
+        """``path -> ParsedFile`` of the whole repository, also when the run holds a slice."""
+        return {
+            **indexed_parsed_files(self.graph_builder, self.parsed_files),
+            **{p.file_info.path: p for p in self.parsed_files},
+        }
+
+    @cached_property
     def external_systems(self) -> list[dict]:
         """The declared dependencies: the caller's rows, else read from the checkout.
 
@@ -420,6 +428,9 @@ class _GenerationRun:
                 )
             )
 
+        if getattr(self.config, "file_pages_only", False):
+            self._select_moved_spotlights(selection)
+
         self.selection = selection
         self.gen.selection = selection
         self.sel_file_paths = set(selection.file_page_paths)
@@ -446,6 +457,27 @@ class _GenerationRun:
                 -self.pagerank.get(p.file_info.path, 0.0),
             ),
         )
+
+    def _select_moved_spotlights(self, selection: Any) -> None:
+        """The repository's spotlights whose stored page is not what this run renders.
+
+        This run holds only the changed files, and the most used symbols among
+        them are not the repository's. A change also moves pages outside them:
+        a new caller is listed on the page of the symbol it calls, and can earn
+        that symbol a page.
+        """
+        from ..selection.selector import select_spotlights
+
+        chosen = select_spotlights(self.graph_builder, self.repo_files.values(), self.config)
+        self.graph_builder.spotlight_picks = chosen
+        moved = {
+            target: symbol_id
+            for target, symbol_id in chosen.items()
+            if (found := _levels.spotlight_symbol(self.repo_files, target, symbol_id))
+            and not self.gen.spotlight_is_current(*found, self.graph)
+        }
+        selection.symbol_spotlights = list(moved)
+        selection.spotlight_symbol_ids = moved
 
     async def _name_concept_groups(self) -> None:
         """Give every concept group a title, a scope and a section, in one call.
@@ -935,8 +967,8 @@ class _GenerationRun:
             )
             all_pages.extend(pages)
 
-        # Level 4 is the last reader of the per-file contexts, and there is one
-        # per code file. Dropping them here rather than at the end of the run
+        # Level 4 is the last reader of the per-file contexts, and a full run
+        # has one per code file. Dropping them here rather than at the end of the run
         # keeps them out of levels 6-8 and out of _finalize, whose interlinking
         # and related-pages passes are themselves the memory-heaviest part of a
         # large run (issue #1394). Every later level works off pages, the graph

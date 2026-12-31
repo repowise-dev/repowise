@@ -261,6 +261,69 @@ async def load_stored_performance_callers(
         return None
 
 
+async def _stored_nearest_tests(
+    session: Any, repo_id: str
+) -> tuple[dict[str, dict[str, Any]], dict[str, set[str]]]:
+    """By file: the nearest test of each function that untested could be a finding, and
+    those never mapped. A function too small for one is in neither."""
+    from sqlalchemy import select
+
+    from repowise.core.analysis.function_test_map import MappedTest, decode_tests
+    from repowise.core.analysis.health.crap import CRAP_THRESHOLD, crap_score
+    from repowise.core.ingestion.symbol_identity import file_of_symbol
+    from repowise.core.persistence.models import FunctionFact
+
+    nearest: dict[str, dict[str, Any]] = {}
+    unmapped: dict[str, set[str]] = {}
+    rows = await session.execute(
+        select(FunctionFact.symbol_id, FunctionFact.ccn, FunctionFact.tests_json).where(
+            FunctionFact.repository_id == repo_id
+        )
+    )
+    for symbol, ccn, tests_json in rows:
+        if ccn is not None and crap_score(ccn, 0.0) < CRAP_THRESHOLD:
+            continue
+        path, tests = file_of_symbol(symbol), decode_tests(tests_json)
+        if tests_json is None:
+            unmapped.setdefault(path, set()).add(symbol)
+        elif tests is None:  # unreadable, so it equals no answer of now
+            nearest.setdefault(path, {})[symbol] = MappedTest("", -1)
+        else:
+            nearest.setdefault(path, {})[symbol] = tests[0] if tests else None
+    return nearest, unmapped
+
+
+async def load_departed_functions(
+    repo_path: Any, file_diffs: Iterable[Any], *, log: LogFn | None = None
+) -> list[Any]:
+    """The stored functions (``lineage.FunctionBody``) of the files this range deleted or
+    renamed away. The prune takes their rows, and one may live on elsewhere."""
+    log = log or _noop_log
+    paths = {
+        fd.old_path if fd.status == "renamed" else fd.path
+        for fd in file_diffs
+        if fd.status in ("renamed", "deleted")
+    } - {None}
+    if not paths or not _has_store(repo_path):
+        return []
+    try:
+        from repowise.core.persistence import create_engine, create_session_factory, get_session
+        from repowise.core.persistence.crud import get_repository_by_path
+        from repowise.core.persistence.crud.analysis.function_facts import stored_bodies
+        from repowise.core.persistence.database import resolve_db_url
+
+        engine = create_engine(resolve_db_url(repo_path))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                repo = await get_repository_by_path(session, str(repo_path))
+                return await stored_bodies(session, repo.id, sorted(paths)) if repo else []
+        finally:
+            await engine.dispose()
+    except Exception as exc:
+        log(f"[yellow]Functions of removed files unavailable: {exc}[/yellow]")
+        return []
+
+
 async def load_stored_file_signals(
     repo_path: Any, *, log: LogFn | None = None
 ) -> dict[str, Any] | None:
@@ -274,8 +337,12 @@ async def load_stored_file_signals(
         from repowise.core.analysis.health.neighbours import (
             CLONE_MARKERS,
             DRY_VIOLATION,
+            GATED_MARKERS,
+            NAMED_TEST_MARKERS,
+            ORACLE_MARKERS,
             StoredFile,
         )
+        from repowise.core.analysis.health.perf.ranking import RANKED_MARKERS
         from repowise.core.analysis.health.rows import detail_map
         from repowise.core.persistence import create_engine, create_session_factory, get_session
         from repowise.core.persistence.crud import get_repository_by_path
@@ -299,16 +366,44 @@ async def load_stored_file_signals(
                         HealthFinding.updated_at,
                     ).where(
                         HealthFinding.repository_id == repo.id,
-                        HealthFinding.biomarker_type.in_(CLONE_MARKERS),
+                        HealthFinding.biomarker_type.in_(
+                            CLONE_MARKERS
+                            | GATED_MARKERS
+                            | RANKED_MARKERS
+                            | NAMED_TEST_MARKERS
+                            | ORACLE_MARKERS
+                        ),
                         # Marked as fixed: finding it again reopens it.
                         HealthFinding.status != "resolved",
                     )
                 )
                 dry: dict[str, tuple[dict[str, Any], bool]] = {}
                 partners: dict[str, set[str]] = {}
+                gated: dict[str, dict[str, tuple[dict[str, Any], ...]]] = {}
+                ranked: set[str] = set()
+                silent: set[str] = set()
+                named: dict[str, dict[tuple[int | None, int | None], str | None]] = {}
                 # The open row last, then the latest: it says what stands now.
                 for row in sorted(rows, key=lambda row: (row.status == "open", row.updated_at)):
                     details = detail_map(row)
+                    if row.biomarker_type in ORACLE_MARKERS:
+                        silent.add(row.file_path)
+                        continue
+                    if row.biomarker_type in NAMED_TEST_MARKERS:
+                        for action in filter(None, details.get("actions") or ()):
+                            if row.status == "open" and action.get("kind") == "add-tests":
+                                lines = (row.line_start, row.line_end)
+                                named.setdefault(row.file_path, {})[lines] = action.get("target_test")
+                        continue
+                    if row.biomarker_type in RANKED_MARKERS:
+                        if row.status == "open":
+                            ranked.add(row.file_path)
+                        continue
+                    if row.biomarker_type in GATED_MARKERS:
+                        if row.status == "open":
+                            held = gated.setdefault(row.file_path, {})
+                            held[row.biomarker_type] = (*held.get(row.biomarker_type, ()), details)
+                        continue
                     if row.biomarker_type != DRY_VIOLATION.name:
                         # A triaged row outlives its clone, and would name a file long gone.
                         if row.status == "open" and (partner := details.get("partner_file")):
@@ -316,11 +411,14 @@ async def load_stored_file_signals(
                         continue
                     lines = {"line_start": row.line_start, "line_end": row.line_end}
                     dry[row.file_path] = ({**details, **lines}, row.status != "open")
+                nearest, unmapped = await _stored_nearest_tests(session, repo.id)
                 files = await session.execute(
                     select(
                         HealthFileMetric.file_path,
                         HealthFileMetric.has_test_file,
                         HealthFileMetric.duplication_pct,
+                        HealthFileMetric.line_coverage_pct,
+                        HealthFileMetric.branch_coverage_pct,
                     ).where(HealthFileMetric.repository_id == repo.id)
                 )
                 return {
@@ -329,13 +427,45 @@ async def load_stored_file_signals(
                         pct,
                         *dry.get(path, (None, False)),
                         frozenset(partners.get(path, ())),
+                        gated.get(path, {}),
+                        path in ranked,
+                        nearest.get(path, {}),
+                        frozenset(unmapped.get(path, ())),
+                        (lines, branches),
+                        named.get(path, {}),
+                        path in silent,
                     )
-                    for path, tested, pct in files
+                    for path, tested, pct, lines, branches in files
                 }
         finally:
             await engine.dispose()
     except Exception as exc:
         log(f"[yellow]Stored file signals unavailable: {exc}[/yellow]")
+        return None
+
+
+async def load_stored_model_reads(
+    repo_path: Any, *, log: LogFn | None = None
+) -> dict[str, Any] | None:
+    """What each file's loops asked of the models when its stored findings were judged
+    (:mod:`~repowise.core.analysis.health.perf.model_reads`). ``None`` when unknown."""
+    if not _has_store(repo_path):
+        return None
+    try:
+        from repowise.core.persistence import create_engine, create_session_factory, get_session
+        from repowise.core.persistence.crud import get_repository_by_path
+        from repowise.core.persistence.crud.analysis.health import load_model_reads
+        from repowise.core.persistence.database import resolve_db_url
+
+        engine = create_engine(resolve_db_url(repo_path))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                repo = await get_repository_by_path(session, str(repo_path))
+                return None if repo is None else await load_model_reads(session, repo.id)
+        finally:
+            await engine.dispose()
+    except Exception as exc:
+        (log or _noop_log)(f"[yellow]Stored model reads unavailable: {exc}[/yellow]")
         return None
 
 
@@ -380,8 +510,16 @@ async def load_stored_function_mod_p80(repo_path: Any, *, log: LogFn | None = No
         return None
 
 
-async def load_stored_coverage_map(repo_path: Any, *, log: LogFn | None = None) -> dict[str, dict]:
+async def load_stored_coverage_map(
+    repo_path: Any,
+    *,
+    indexed: Collection[str] | None = None,
+    added: bool = False,
+    log: LogFn | None = None,
+) -> tuple[dict[str, dict] | None, frozenset[str]]:
     """Load the persisted coverage map for health scoring on an incremental run.
+
+    Returns the map and the files whose rows a newer report just replaced.
 
     The incremental health pass re-scores changed files only, but if it builds
     its ``HealthAnalyzer`` without a ``coverage_map`` every re-analyzed file is
@@ -390,17 +528,20 @@ async def load_stored_coverage_map(repo_path: Any, *, log: LogFn | None = None) 
     exactly the files that just changed, eroding coverage one file per update
     (issue #1739).
 
-    Returns ``{path: coverage-dict}`` by reloading the persisted ``CoverageFile``
+    The map is ``{path: coverage-dict}``, made by reloading the persisted ``CoverageFile``
     rows, mirroring ``coverage_for_rescore`` in :mod:`.rescore`. A report
     :func:`coverage_reports_to_reread` names is read and stored first, so the
-    rows describe the newest report. Empty dict when no coverage is stored, the
-    store is unreadable, or the repository row is missing — the analyzer then
-    scores without coverage, matching the established safe default.
+    rows describe the newest report. Empty dict when no coverage is stored or the
+    repository row is missing; ``None`` when the store is unreadable, which says
+    nothing about any file.
+
+    *indexed* are this run's files, which a report is mapped onto: a file of this
+    run has no stored row yet, a deleted one still has. *added* says that some are new.
     """
     log = log or _noop_log
 
     if not _has_store(repo_path):
-        return {}
+        return {}, frozenset()
     try:
         from repowise.core.persistence import (
             create_engine,
@@ -416,28 +557,31 @@ async def load_stored_coverage_map(repo_path: Any, *, log: LogFn | None = None) 
         engine = create_engine(resolve_db_url(repo_path))
         factory = create_session_factory(engine)
         try:
-            await _refresh_from_newer_reports(factory, Path(repo_path), log)
+            moved = await _refresh_from_newer_reports(
+                factory, Path(repo_path), log, indexed=indexed, added=added
+            )
             async with get_session(factory) as session:
                 repo = await get_repository_by_path(session, str(repo_path))
                 if repo is None:
-                    return {}
+                    return {}, frozenset()
                 coverage_map = await load_coverage_map(session, repo.id)
         finally:
             await engine.dispose()
-        return coverage_map
+        return coverage_map, moved
     except Exception as exc:
         log(f"[yellow]Stored coverage unavailable: {exc}[/yellow]")
-        return {}
+        return None, frozenset()
 
 
 async def coverage_reports_to_reread(
-    session: Any, repo_id: str, repo_path: Path, cfg: Any
+    session: Any, repo_id: str, repo_path: Path, cfg: Any, *, added: bool = False
 ) -> dict[Path, str | None] | None:
     """The reports an update re-reads, each with its prefix; ``None`` keeps the stored rows.
 
     *cfg* is the repo's ``CoverageConfig``. The decision is its ``reingest``: a
     report written after the last ingest by default, every update or never
-    when ``coverage.reingest_on_update`` says so. An empty dict is a forced
+    when ``coverage.reingest_on_update`` says so. With files *added*, also a report
+    that named files the index did not have. An empty dict is a forced
     re-read that found no report. Without ``paths`` or discovery there is
     nothing to re-read. By default only ``watched_reports`` are stat-ed; the
     discovery walk runs only for a re-read that is due.
@@ -452,7 +596,8 @@ async def coverage_reports_to_reread(
             return None
         newest = await load_newest_ingest(session, repo_id)
         last_ingest = newest.ingested_at if newest is not None else None
-        if not cfg.reingest(_newest_mtime(watched), last_ingest):
+        unmapped = added and newest is not None and newest.unmatched_path_count
+        if not unmapped and not cfg.reingest(_newest_mtime(watched), last_ingest):
             return None
     return cfg.reports(repo_path)
 
@@ -468,8 +613,16 @@ def _newest_mtime(reports: Any) -> float | None:
     return max(times, default=None)
 
 
-async def _refresh_from_newer_reports(factory: Any, repo_path: Path, log: LogFn) -> None:
+async def _refresh_from_newer_reports(
+    factory: Any,
+    repo_path: Path,
+    log: LogFn,
+    *,
+    indexed: Collection[str] | None,
+    added: bool,
+) -> frozenset[str]:
     """Store the reports :func:`coverage_reports_to_reread` names as the coverage.
+    Returns the files whose coverage is another now.
 
     Its own session, so a report that fails to read rolls back only this write
     and the stored rows still load. Nothing is written before anything is
@@ -484,6 +637,7 @@ async def _refresh_from_newer_reports(factory: Any, repo_path: Path, log: LogFn)
     from repowise.core.persistence.crud import (
         get_health_metrics,
         get_repository_by_path,
+        load_coverage_map,
         save_coverage_files,
     )
     from repowise.core.repo_config import load_repo_config
@@ -494,14 +648,21 @@ async def _refresh_from_newer_reports(factory: Any, repo_path: Path, log: LogFn)
         async with get_session(factory) as session:
             repo = await get_repository_by_path(session, str(repo_path))
             if repo is None:
-                return
-            reports = await coverage_reports_to_reread(session, repo.id, repo_path, cfg)
+                return frozenset()
+            reports = await coverage_reports_to_reread(
+                session, repo.id, repo_path, cfg, added=added
+            )
             if not reports:
-                return
-            keys = {m.file_path for m in await get_health_metrics(session, repo.id)}
+                return frozenset()
+            keys = (
+                set(indexed)
+                if indexed is not None
+                else {m.file_path for m in await get_health_metrics(session, repo.id)}
+            )
             if not keys:
-                return
-            resolved, _errors = build_coverage_map(
+                return frozenset()
+            was = await load_coverage_map(session, repo.id)
+            resolved, errors = build_coverage_map(
                 repo_path,
                 list(reports),
                 keys,
@@ -511,6 +672,10 @@ async def _refresh_from_newer_reports(factory: Any, repo_path: Path, log: LogFn)
                 report_prefixes=reports,
                 ignore=cfg.ignore,
             )
+            # Not one that parsed to nothing: the next update tries this one again.
+            for path, note in errors:
+                if note.startswith("could not read"):
+                    raise OSError(f"{path.name}: {note}")
             # Live HEAD only when the report was written since the last commit;
             # otherwise the commit that was HEAD when the report ran (#3901, #5744).
             await save_coverage_files(
@@ -525,8 +690,11 @@ async def _refresh_from_newer_reports(factory: Any, repo_path: Path, log: LogFn)
                 ),
                 provenance=resolved.provenance,
             )
+            now = await load_coverage_map(session, repo.id)
         log(f"Re-read coverage from {len(reports)} report(s): {len(resolved.files)} file(s) stored")
         if stale := resolved.alignment.warning():
             log(f"[yellow]{stale}[/yellow]")
+        return frozenset(path for path in was.keys() | now.keys() if was.get(path) != now.get(path))
     except Exception as exc:
         log(f"[yellow]Coverage re-read skipped: {exc}[/yellow]")
+        return frozenset()

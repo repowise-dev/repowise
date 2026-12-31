@@ -260,6 +260,26 @@ def _tight(text: str, lang: str | None) -> str:
     )
 
 
+#: A comma after the last part of a type. ``int[,]`` and ``Map<,>`` have no such part.
+_LAST_COMMA = re.compile(r"(?<![,(<\[]),(?=[>\])])")
+
+
+def _tight_type(text: str, lang: str | None) -> str:
+    """:func:`_tight` without the comma a formatter adds after the last part of a
+    long type. One that is alone in its parentheses stays: ``(u8,)`` is a tuple."""
+    tight = _tight(text, lang)
+
+    def dropped(m: re.Match[str]) -> str:
+        if tight[m.end()] != ")":
+            return ""
+        opens = (i for i in range(m.start() - 1, -1, -1) if tight[i] == "(")
+        at = next((i for i in opens if _close_paren(tight, i, lang) == m.end()), None)
+        parts = None if at is None else _split(tight[at + 1 : m.start()], lang)
+        return "" if parts and len(parts) > 1 else ","
+
+    return _sub_outside_strings(_LAST_COMMA, dropped, tight, lang)
+
+
 def _normalize(signature: str, lang: str | None) -> str:
     text = _sub_outside_strings(_SPACES, " ", _strip_comments(signature or "", lang), lang).strip()
     if lang == "go":
@@ -881,7 +901,7 @@ def _compare_pair(
 
 def _compare_type(old: str, new: str, lang: str | None, subject: str | None, notes: _Notes) -> None:
     """A parameter's type (``subject`` names it) or, with ``subject=None``, the return."""
-    tight_old, tight_new = _tight(old, lang), _tight(new, lang)
+    tight_old, tight_new = _tight_type(old, lang), _tight_type(new, lang)
     if tight_old == tight_new:
         return
     if lang in _LENIENT_TYPE_LANGUAGES:

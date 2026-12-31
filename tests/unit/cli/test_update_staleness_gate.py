@@ -138,6 +138,7 @@ def test_planning_pages_records_the_commit_only_when_it_can_render(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, renders: bool
 ) -> None:
     from repowise.cli.commands.update_cmd import deterministic, stale_targets
+    from repowise.core.ingestion.change_detector import AffectedPages
 
     monkeypatch.setattr(command, "can_regenerate_pages", lambda run, opts: renders)
 
@@ -149,7 +150,8 @@ def test_planning_pages_records_the_commit_only_when_it_can_render(
     run = _run(tmp_path, wiki_rebuild=False)
     run.state = {}
     run.graph_builder = SimpleNamespace(graph=lambda: None, pagerank=lambda: {})
-    run.detector = SimpleNamespace(get_affected_pages=lambda *a, **k: SimpleNamespace())
+    affected = AffectedPages(regenerate=[], rename_patch=[], decay_only=[])
+    run.detector = SimpleNamespace(get_affected_pages=lambda *a, **k: affected)
     command._plan_pages(SimpleNamespace(cascade_budget=5, verbose=False, dry_run=False), run)
     # Without a model the stale pages wait for an update at this commit that has one.
     assert run.state.get(command.STALE_PAGES_PLANNED_KEY) == ("abc123" if renders else None)

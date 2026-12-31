@@ -89,6 +89,17 @@ def test_no_marker_without_a_pointer_to_diff_back_to():
     assert "pending_repair" not in new_state
 
 
+@pytest.mark.parametrize("prior", [{}, {"last_sync_commit": "a" * 40}], ids=["no-range", "a-range"])
+@pytest.mark.parametrize(
+    ("steps", "version"),
+    [(["Git persist"], 7), (["Git persist", "Health analysis"], 0), (["Health persist"], 0)],
+)
+def test_a_health_step_that_failed_owes_a_re_score_of_every_file(prior, steps, version):
+    new_state: dict = {"health_analyzer_version": 7}
+    record_repair_marker(new_state, prior, steps)
+    assert new_state["health_analyzer_version"] == version
+
+
 # --- resolve_repair_base --------------------------------------------------
 
 

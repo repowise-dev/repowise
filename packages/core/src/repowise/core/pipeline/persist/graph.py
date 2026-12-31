@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -14,6 +14,9 @@ from repowise.core.ingestion.languages.families import C_LINKAGE_LANGUAGES
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 
 from .prune import _PRUNE_CHUNK
+
+if TYPE_CHECKING:
+    from repowise.core.pipeline.incremental.changes import GraphDelta
 
 logger = structlog.get_logger("repowise.core.pipeline.persist")
 
@@ -413,6 +416,7 @@ def _changed_file_edges(
     having them wrongly wiped on a transient failure.
     """
     from repowise.core.ingestion.models import TARGET_OWNED_HINTS
+    from repowise.core.pipeline.incremental.changes import owner_file
 
     changed = set(changed_paths or [])
     parsed = {pf.file_info.path for pf in parsed_files or []}
@@ -422,7 +426,7 @@ def _changed_file_edges(
 
     graph = graph_builder.graph()
     owned = [
-        node for node, path in _edge_owners(graph.nodes(data=True)).items() if path in reconcile
+        node for node, attrs in graph.nodes(data=True) if owner_file(node, attrs) in reconcile
     ]
     owned_set = set(owned)
     # Out-edges of the owned nodes, plus target-owned edges into them from
@@ -689,6 +693,8 @@ async def persist_incremental_edges(
     graph_builder: Any,
     parsed_files: list[Any] | None,
     changed_paths: list[str],
+    *,
+    symbols_written: bool = True,
 ) -> None:
     """Make ``graph_edges`` match the rebuilt graph on an incremental update.
 
@@ -750,8 +756,9 @@ async def persist_incremental_edges(
     # caller before the commit) leaves the old stamp, so the next update retries
     # rather than stranding the files it never reached.
     # A short graph skipped the files outside the change set, so they still
-    # hold the old parser's edges.
-    if parser_changed and _graph_is_complete(graph_builder, parsed_files):
+    # hold the old parser's edges. Nor when the symbols, which read the same stamp,
+    # were not written.
+    if parser_changed and symbols_written and _graph_is_complete(graph_builder, parsed_files):
         await stamp_edges_parser_fingerprint(session, repo_id, fingerprint)
 
 
@@ -818,18 +825,20 @@ async def _reconcile_unchanged_files(
     are left to the co-change sync.
     """
     from repowise.core.persistence.crud import reconcile_edges_for_files
+    from repowise.core.pipeline.incremental.changes import GraphDelta
 
     from .co_change_edges import _CO_CHANGES
 
     if not _graph_is_complete(graph_builder, parsed_files):
         return []
     others = {pf.file_info.path for pf in parsed_files} - changed
-    # Narrowed only against a snapshot of the stored graph. Without one the
+    # Narrowed only by a comparison with the stored graph. Without one the
     # rebuilt graph alone cannot show a call that stopped resolving, so every
     # file is reconciled; the snapshot this run then saves makes the next one
     # cheap again.
-    if not widen and getattr(graph_builder, "previous_seed_edges", None) is not None:
-        others &= await _drifted_files(session, repo_id, graph_builder, changed)
+    delta = getattr(graph_builder, "graph_delta", None)
+    if not widen and isinstance(delta, GraphDelta):
+        others &= await _drifted_files(session, repo_id, graph_builder.graph(), delta, changed)
     if not others:
         return []
     paths, edges = _changed_file_edges(graph_builder, parsed_files, sorted(others))
@@ -842,17 +851,6 @@ async def _reconcile_unchanged_files(
             keep_edge_types=frozenset({_CO_CHANGES}),
         )
     return paths
-
-
-def _edge_owners(nodes: Any) -> dict[str, str | None]:
-    """``{node_id: owning file}`` over ``(node_id, attrs)`` pairs.
-
-    A file node owns itself, a symbol node its ``file_path``.
-    """
-    return {
-        node_id: node_id if attrs.get("node_type", "file") == "file" else attrs.get("file_path")
-        for node_id, attrs in nodes
-    }
 
 
 # The in-memory edge fields that reach a ``graph_edges`` row (see _edge_row).
@@ -876,68 +874,46 @@ def _edge_signature(data: dict) -> tuple:
 
 
 async def _drifted_files(
-    session: Any, repo_id: str, graph_builder: Any, changed: set[str]
+    session: Any, repo_id: str, graph: Any, delta: GraphDelta, changed: set[str]
 ) -> set[str]:
     """Files whose stored edges may no longer match the rebuilt graph.
 
     The owners of every stored row into a changed file (indexed lookups on the
-    changed files' node ids, the old ids included), and of every edge that
-    differs from the last persisted graph (``previous_seed_edges``), which also
-    catches a call that stopped resolving without gaining a target in a
-    changed file. The store is read only for the changed files and the
-    rest is a dictionary diff, so no step reads the whole edge table.
+    changed files' node ids, the old ids included), and of every edge in
+    *delta* whose row moved, which also catches a call that stopped resolving
+    without gaining a target in a changed file. The store is read only for the
+    changed files, so no step reads the whole edge table.
     """
     from repowise.core.ingestion.models import TARGET_OWNED_HINTS
-    from repowise.core.ingestion.symbol_identity import file_of_symbol
+    from repowise.core.pipeline.incremental.changes import owner_file
 
-    graph = graph_builder.graph()
-    owner = _edge_owners(graph.nodes(data=True))
     drifted: set[str] = set()
 
-    def mark(source: str, target: str, hint: Any, owners: dict) -> None:
-        drifted.add(owners.get(source) or file_of_symbol(source))
+    def mark(hint: Any, source_file: str, target_file: str) -> None:
+        drifted.add(source_file)
         if hint in TARGET_OWNED_HINTS:
-            drifted.add(owners.get(target) or file_of_symbol(target))
+            drifted.add(target_file)
 
-    previous = graph_builder.previous_seed_edges
-    targets = {node for node, path in owner.items() if path in changed} | changed
-    for source, target, hint in await _stored_edges_into(session, repo_id, targets, changed):
-        mark(source, target, hint, owner)
+    nodes = graph.nodes
+    targets = {node for node, attrs in nodes(data=True) if owner_file(node, attrs) in changed}
+    for source, target, hint in await _stored_edges_into(
+        session, repo_id, targets | changed, changed
+    ):
+        mark(
+            hint,
+            owner_file(source, nodes.get(source)),
+            owner_file(target, nodes.get(target)),
+        )
 
-    added, removed = _snapshot_diff(graph, previous)
-    for u, v, hint in added:
-        mark(u, v, hint, owner)
-    prev_owner = _edge_owners(previous["nodes"])
-    for u, v, hint in removed:
-        mark(u, v, hint, prev_owner)
-    drifted.discard(None)
-    return drifted
-
-
-def _snapshot_diff(
-    graph: Any, previous: dict[str, list]
-) -> tuple[list[tuple[str, str, Any]], list[tuple[str, str, Any]]]:
-    """``(added_or_changed, removed)`` edges of *graph* against *previous*, as
-    ``(source, target, hint_source)``. Co-change pairs are left to their sync."""
-    from .co_change_edges import _CO_CHANGES
-
-    prev_edges = {
-        (u, v, attrs.get("edge_type", "imports")): attrs for u, v, attrs in previous["edges"]
-    }
-    added: list[tuple[str, str, Any]] = []
-    for u, v, data in graph.edges(data=True):
-        if data.get("edge_type") == _CO_CHANGES:
+    for edge in delta.edges:
+        before, after = edge.before, edge.after
+        # A field no column holds leaves the row as it is.
+        if before is not None and after is not None and _edge_signature(before) == _edge_signature(after):
             continue
-        before = prev_edges.pop((u, v, data.get("edge_type", "imports")), None)
-        # Whole-dict equality first: it is the common case and runs in C.
-        if before is None or (before != data and _edge_signature(before) != _edge_signature(data)):
-            added.append((u, v, data.get("hint_source")))
-    removed = [
-        (u, v, attrs.get("hint_source"))
-        for (u, v, edge_type), attrs in prev_edges.items()
-        if edge_type != _CO_CHANGES
-    ]
-    return added, removed
+        for attrs in (before, after):
+            if attrs is not None:
+                mark(attrs.get("hint_source"), edge.source_file, edge.target_file)
+    return drifted
 
 
 async def _stored_edges_into(
@@ -987,7 +963,8 @@ def _graph_is_complete(graph_builder: Any, parsed_files: list[Any]) -> bool:
     last persisted graph (``previous_seed_edges``) shows which rows a file
     had. A file that never parsed had none, a bare file node with no edge
     carries nothing a caller can lose, and rows the update restored
-    (``restore_unparsed_graph_rows``) are not lost; without that snapshot any
+    (``restore_unparsed_graph_rows``) are not lost. Without that snapshot the
+    file's stored rows show it (``stored_unparsed_rows``); without either, any
     unparsed file counts as short.
     """
     if not getattr(graph_builder, "synthetic_edges_complete", True):
@@ -997,6 +974,8 @@ def _graph_is_complete(graph_builder: Any, parsed_files: list[Any]) -> bool:
     if not unparsed:
         return True
     previous = getattr(graph_builder, "previous_seed_edges", None)
+    if previous is None:
+        previous = getattr(graph_builder, "stored_unparsed_rows", None)
     if previous is None:
         return False
     return not _lost_unparsed_rows(graph_builder.graph(), previous, unparsed)

@@ -338,3 +338,45 @@ class TestParseSettingsInclude:
         assert "core" in index.modules
         assert "api" in index.modules
         assert api_path in index.lookup_class("com.example.api.Api")
+
+    @pytest.mark.parametrize(
+        ("line", "expected"),
+        [
+            ("project(':sched').projectDir = file('modules/scheduler')", "modules/scheduler"),
+            ("project(':sched').projectDir = file(\"modules/scheduler\")", "modules/scheduler"),
+            (
+                "project(':sched').projectDir = new File(settingsDir, 'modules/scheduler')",
+                "modules/scheduler",
+            ),
+            ("project(':sched').projectDir = file(\"it's/scheduler\")", "it's/scheduler"),
+            (
+                "maven { url 'https://repo.example' }; "
+                "project(':sched').projectDir = file('modules/scheduler')",
+                "modules/scheduler",
+            ),
+            ('// project(":sched").projectDir = file("modules/scheduler")', None),
+            ('/* project(":sched").projectDir = file("modules/scheduler") */', None),
+            ("project(':sched').projectDir = file(schedulerDir)", None),
+            ("project(':sched').projectDir = new File(baseDir, 'scheduler')", None),
+        ],
+    )
+    def test_project_dir_override_spellings(
+        self, tmp_path: Path, line: str, expected: str | None
+    ) -> None:
+        settings = tmp_path / "settings.gradle"
+        settings.write_text(f"include ':sched'\n{line}\n")
+
+        modules, overrides = parse_settings(settings)
+        assert modules == ["sched"]
+        assert overrides == ({"sched": expected} if expected else {})
+
+    @pytest.mark.parametrize("path", ["//server/share/api", "modules//api"])
+    def test_double_slash_inside_a_string_is_not_a_comment(
+        self, tmp_path: Path, path: str
+    ) -> None:
+        settings = tmp_path / "settings.gradle"
+        settings.write_text(
+            f"include ':api' // don't drop this\nproject(':api').projectDir = file(\"{path}\") // x\n"
+        )
+
+        assert parse_settings(settings) == (["api"], {"api": path})

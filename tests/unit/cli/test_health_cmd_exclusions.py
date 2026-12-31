@@ -79,4 +79,5 @@ def test_the_state_flags_still_reach_it(monkeypatch, tmp_path) -> None:
         "include_submodules": True,
         "include_nested_repos": True,
         "extra_exclude_patterns": ["x/**"],
+        "records_dir": None,  # a recompute reads the repository, and leaves nothing in it
     }

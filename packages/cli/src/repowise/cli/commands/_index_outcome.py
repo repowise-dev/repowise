@@ -18,6 +18,7 @@ from repowise.cli.helpers import console, run_async
 
 if TYPE_CHECKING:
     from repowise.core.workspace.repo_contracts import WalkedTree
+    from repowise.core.workspace.repo_index import StoredSymbols
 
 log = structlog.get_logger(__name__)
 
@@ -59,7 +60,7 @@ def record_index_outcome(
         return
 
 
-def refresh_read_snapshots(repo_path: Any) -> bool:
+def refresh_read_snapshots(repo_path: Any, walked: WalkedTree | None = None) -> bool:
     """Store the Fix first queue and the next-actions view for the next reader.
 
     A named step at every outcome of ``repowise update`` and at the end of
@@ -73,13 +74,15 @@ def refresh_read_snapshots(repo_path: Any) -> bool:
     the core log, which an update keeps at ERROR. Returns whether the views
     were written: ``False`` on a failure and when the store could not be opened
     or holds no repository row, so a caller that skips unchanged repos retries.
+    *walked* is the files the run read, for a view that needs their text.
     """
     from repowise.cli.helpers import repo_index_session
     from repowise.core.persistence.crud.analysis.actions import write_read_snapshots
 
     async def _run() -> list[tuple[str, Exception]] | None:
         async with repo_index_session(Path(repo_path)) as opened:
-            return None if opened is None else await write_read_snapshots(*opened)
+            held = walked.files if walked else None
+            return None if opened is None else await write_read_snapshots(*opened, held)
 
     try:
         failed = run_async(_run())
@@ -141,14 +144,18 @@ def refresh_stale_tables(repo_path: Any) -> None:
             log.info("stored_table_refreshed", table=table, rows=written)
 
 
-def refresh_repo_contracts(repo_path: Any, walked: WalkedTree | None = None) -> None:
+def refresh_repo_contracts(
+    repo_path: Any,
+    walked: WalkedTree | None = None,
+    symbols: StoredSymbols | None = None,
+) -> None:
     """Re-read the repo's own contracts into ``.repowise/contracts.json``.
 
     Where :func:`in_repo_contracts` says no it is silent and removes what an
     earlier run stored. A repo without a route, call or topic prints nothing
     either. Best-effort: a failure is named and the previous file is left as it
     was; it never fails the index. *walked* is the files the command already
-    walked, read in place of a second walk.
+    walked, read in place of a second walk, and *symbols* the stored ones it read.
     """
     import time
 
@@ -170,7 +177,7 @@ def refresh_repo_contracts(repo_path: Any, walked: WalkedTree | None = None) -> 
 
     start = time.monotonic()
     try:
-        result = run_async(run_repo_contract_extraction(root, walked))
+        result = run_async(run_repo_contract_extraction(root, walked, symbols))
     except Exception as exc:
         log.warning("repo_contracts_failed", error=repr(exc))
         try:

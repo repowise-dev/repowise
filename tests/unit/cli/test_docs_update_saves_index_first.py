@@ -648,6 +648,136 @@ def test_a_failed_index_step_is_marked_before_the_pages_and_stays_marked(repo, m
     assert state["last_docs_commit"] == head
 
 
+def _failed_symbols(
+    root: Path, monkeypatch, *args: str, step: str = "persist.persist_incremental_symbols"
+) -> None:
+    async def boom(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(f"repowise.core.pipeline.{step}", boom)
+        done = _update(root, "--provider", "mock", *args)
+    assert done.exit_code == 0, done.output
+    assert "pending_repair" in _state(root)
+
+
+def test_the_next_docs_update_repairs_what_an_earlier_one_did_not_store(repo, monkeypatch) -> None:
+    root, _first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch)
+    assert "gamma" not in _symbols(root)
+
+    # Does not touch the file whose symbols are owed.
+    (root / "b.py").write_text("def beta():\n    return 5\n", encoding="utf-8")
+    _commit(root, "c2")
+    done = _update(root, "--provider", "mock")
+
+    assert done.exit_code == 0, done.output
+    assert "gamma" in _symbols(root)
+    assert "pending_repair" not in _state(root)
+
+
+@pytest.mark.parametrize("empty_commit", [False, True])
+def test_an_update_without_a_changed_file_leaves_the_repair(
+    repo, monkeypatch, empty_commit
+) -> None:
+    root, _first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch)
+    marker = _state(root)["pending_repair"]
+    if empty_commit:
+        _git(root, "commit", "-q", "--allow-empty", "-m", "c2")
+    done = _update(root, "--provider", "mock")
+
+    assert done.exit_code == 0, done.output
+    assert _state(root)["pending_repair"] == marker
+
+
+def test_a_repair_re_reads_a_file_that_went_back_since_the_pages(repo, monkeypatch) -> None:
+    """The pages know the file as the failed update left it, the marker as it was before."""
+    root, _first = repo
+    before = (root / "a.py").read_text(encoding="utf-8")
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch, step="persist.persist_incremental_security_findings")
+    assert "gamma" in _symbols(root)
+    (root / "a.py").write_text(before, encoding="utf-8")
+    _commit(root, "c2")
+    _failed_symbols(root, monkeypatch, "--index-only")
+    assert "gamma" in _symbols(root)
+    (root / "b.py").write_text("def beta():\n    return 5\n", encoding="utf-8")
+    _commit(root, "c3")
+    done = _update(root, "--provider", "mock")
+
+    assert done.exit_code == 0, done.output
+    assert "gamma" not in _symbols(root)
+
+
+def test_a_step_that_keeps_failing_asks_the_model_nothing_again(repo, monkeypatch) -> None:
+    from repowise.core.providers.llm.mock import MockProvider
+
+    root, _first = repo
+    config = root / ".repowise" / "config.yaml"
+    sources = "sources: {inline_marker: {enabled: true, llm: true}}"
+    config.write_text(
+        f"{config.read_text(encoding='utf-8')}\ndecisions: {{update_mining: true, {sources}}}\n",
+        encoding="utf-8",
+    )
+    done = _update(root, "--provider", "mock")
+    assert done.exit_code == 0, done.output
+
+    prompts: list[str] = []
+    real = MockProvider.generate
+
+    async def generate(self, system_prompt: str, user_prompt: str, **kwargs: Any) -> Any:
+        prompts.append(user_prompt)
+        return await real(self, system_prompt, user_prompt, **kwargs)
+
+    monkeypatch.setattr(MockProvider, "generate", generate)
+    asked = []
+    for name, text in (
+        ("ledger.py", "# WHY: the ledger closes before noon\nCLOSED = 1\n"),
+        ("other.py", "# WHY: two is enough\nOTHER = 2\n"),
+        ("third.py", "# WHY: three is a crowd\nTHIRD = 3\n"),
+    ):
+        (root / name).write_text(text, encoding="utf-8")
+        _commit(root, name)
+        prompts.clear()
+        _failed_symbols(root, monkeypatch)
+        marked = [prompt for prompt in prompts if "Marker (WHY)" in prompt]
+        asked.append([n for n in ("ledger.py", "other.py", "third.py") if n in "".join(marked)])
+        assert name == "ledger.py" or not any("closes before noon" in p for p in prompts)
+
+    assert asked == [["ledger.py"], ["other.py"], ["third.py"]]
+
+
+def test_a_docs_update_from_an_older_commit_repairs_an_edit_that_came_and_went(
+    repo, monkeypatch
+) -> None:
+    root, first = repo
+    before = (root / "a.py").read_text(encoding="utf-8")
+    _add_function(root)
+    _commit(root, "c1")
+    done = CliRunner().invoke(cli, ["update", str(root), "--index-only", "--no-workspace"])
+    release_update_lock(root)
+    assert done.exit_code == 0, done.output
+    assert _state(root)["last_docs_commit"] == first
+    (root / "a.py").write_text(before, encoding="utf-8")
+    _commit(root, "c2")
+    _failed_symbols(root, monkeypatch, "--index-only")
+    assert "gamma" in _symbols(root)
+    (root / "b.py").write_text("def beta():\n    return 5\n", encoding="utf-8")
+    _commit(root, "c3")
+
+    done = _update(root, "--provider", "mock")
+
+    assert done.exit_code == 0, done.output
+    assert "gamma" not in _symbols(root)
+    assert "pending_repair" not in _state(root)
+
+
 def test_a_missing_provider_does_not_cost_the_index(repo, monkeypatch) -> None:
     root, first = repo
     _add_function(root)

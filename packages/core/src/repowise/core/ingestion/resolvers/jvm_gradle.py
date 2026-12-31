@@ -52,8 +52,11 @@ _INCLUDE_MODULE_RE = re.compile(r"""'([^'\n]+)'|"([^"\n]+)\"""")
 _INCLUDE_ITEM_RE = re.compile(r'"([^"]+)"')
 _INCLUDE_BUILD_RE = re.compile(r"""includeBuild\s*\(?\s*(["'])([^"']+)\1""")
 _PLUGIN_MANAGEMENT_RE = re.compile(r"^[ \t]*pluginManagement\s*\{", re.MULTILINE)
+# ``project(':x').projectDir = file('dir')`` or ``new File(settingsDir, 'dir')``,
+# in either quote style. A path held in a variable does not match.
 _PROJECT_DIR_RE = re.compile(
-    r'project\s*\(\s*"([^"]+)"\s*\)\s*\.\s*projectDir\s*=\s*file\s*\(\s*"([^"]+)"\s*\)'
+    rf"project\s*\(\s*(?P<module>{_QUOTED})\s*\)\s*\.\s*projectDir\s*=\s*"
+    rf"(?:file\s*\(|new\s+File\s*\(\s*settingsDir\s*,)\s*(?P<dir>{_QUOTED})\s*\)"
 )
 _SRCDIRS_RE = re.compile(
     r'srcDirs?\s*[=(]\s*((?:listOf|setOf)?\s*\(?\s*(?:"[^"]+"\s*,?\s*)+\)?)',
@@ -172,11 +175,11 @@ def parse_settings(settings_file: Path) -> tuple[list[str], dict[str, str]]:
         return [], {}
 
     # Drop comments first: a comment between two items would otherwise end
-    # the list, and a commented-out include would still register.
-    include_text = strip_gradle_comments(text)
+    # the list, and a commented-out include or projectDir would still register.
+    code = strip_gradle_comments(text)
 
     modules: list[str] = []
-    for match in _INCLUDE_RE.finditer(include_text):
+    for match in _INCLUDE_RE.finditer(code):
         items = match.group("paren") if match.group("paren") is not None else match.group("bare")
         for single, double in _INCLUDE_MODULE_RE.findall(items):
             modules.append((single or double).lstrip(":"))
@@ -191,9 +194,9 @@ def parse_settings(settings_file: Path) -> tuple[list[str], dict[str, str]]:
 
     # Project-dir overrides: project(":foo").projectDir = file("custom/path")
     overrides: dict[str, str] = {}
-    for match in _PROJECT_DIR_RE.finditer(text):
-        mod = match.group(1).lstrip(":")
-        overrides[mod] = match.group(2)
+    for match in _PROJECT_DIR_RE.finditer(code):
+        mod = match.group("module")[1:-1].lstrip(":")
+        overrides[mod] = match.group("dir")[1:-1]
 
     return result, overrides
 

@@ -180,6 +180,10 @@ def test_a_config_edit_builds_the_call_resolver_only_where_an_edge_needs_it(
             {"package.json": _package(dependencies={"left-pad": "^1.3.0"}), "yarn.lock": "left-pad@^1.3.0:\n"},
             id="dependency-bump-with-lockfile",
         ),
+        pytest.param(
+            {"package.json": _package(dependencies={"left-pad": "^1.0.0", "lodash": "4"})},
+            id="dependency-no-step-looks-for",
+        ),
         pytest.param({"pyproject.toml": _PYPROJECT.replace('"1.0.0"', '"1.1.0"')}, id="pyproject-version"),
         pytest.param({"pyproject.toml": _PYPROJECT.replace("100", "120")}, id="pyproject-tool-table"),
         pytest.param({"go.mod": _GO_MOD.replace("v1.0.0", "v1.2.0")}, id="go-require-bump"),
@@ -419,7 +423,141 @@ def test_digest_tracks_only_what_readers_read(tmp_path: Path) -> None:
     assert _digest(tmp_path, "missing/package.json") is None
 
 
-def test_digest_tracks_dependency_names_not_versions(tmp_path: Path) -> None:
+def test_every_dependency_name_a_build_looks_for_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader that asks for a name outside ``NPM_READ_PACKAGES`` would leave a stale edge."""
+    from repowise.core.ingestion.framework_facts import NPM_READ_PACKAGES, npm
+
+    asked: set[object] = set()
+
+    class Watched(frozenset):
+        def __contains__(self, name: object) -> bool:
+            asked.add(name)
+            return super().__contains__(name)
+
+        def __iter__(self) -> object:
+            raise AssertionError("a build step reads every dependency name")
+
+    names = npm.npm_dependency_names
+    monkeypatch.setattr(npm, "npm_dependency_names", lambda data: Watched(names(data)))
+    manifest = _package(dependencies=dict.fromkeys(sorted(NPM_READ_PACKAGES), "1"))
+    _write(tmp_path, {"package.json": manifest, "app/package.json": manifest, "app/pages/index.vue": "<p />\n"})
+    build_repo_graph(tmp_path, [], collect_sources=True)
+
+    assert asked and asked <= NPM_READ_PACKAGES
+
+
+def test_a_dependency_between_workspace_members_rebuilds(tmp_path: Path) -> None:
+    """Once ``b`` depends on ``a``, the Java code of ``a`` is not taken to see that of ``b``."""
+    tree = tmp_path / "repo"
+    member = {"name": "b", "version": "1.0.0"}
+    _write(
+        tree,
+        {
+            "package.json": json.dumps({"name": "root", "private": True, "workspaces": ["packages/*"]}),
+            "packages/a/package.json": json.dumps({"name": "a", "version": "1.0.0"}),
+            "packages/b/package.json": json.dumps(member),
+            "packages/a/src/com/x/Alpha.java": "package com.x;\npublic class Alpha { void f() { Beta.run(); } }\n",
+            "packages/b/src/com/x/Beta.java": "package com.x;\npublic class Beta { public static void run() {} }\n",
+        },
+    )
+    first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+    seen = ("packages/a/src/com/x/Alpha.java", "packages/b/src/com/x/Beta.java")
+    assert first.graph().has_edge(*seen)
+
+    edited = {"packages/b/package.json": json.dumps({**member, "dependencies": {"a": "workspace:*"}})}
+    patched = _update(tree, _snapshot(first), edited)
+
+    assert not patched.patch_plan.eligible
+    assert "workspace packages" in (patched.patch_plan.reason or "")
+    assert not patched.graph().has_edge(*seen)
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+def test_a_manifest_that_becomes_too_deep_to_read_rebuilds(tmp_path: Path) -> None:
+    """The build skips it, so the framework it declares maps no import any more."""
+    tree = tmp_path / "repo"
+    manifest = {"name": "demo", "devDependencies": {"@sveltejs/kit": "2"}}
+    _write(
+        tree,
+        {
+            "package.json": json.dumps(manifest),
+            "src/routes/a.ts": "import { x } from '$lib/x';\nx();\n",
+            "src/lib/x.ts": "export function x() {}\n",
+        },
+    )
+    first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+
+    imported = ("src/routes/a.ts", "src/lib/x.ts")
+    assert first.graph().has_edge(*imported)
+
+    deep = json.dumps(manifest)[:-1] + ', "overrides": ' + "[" * 101 + "0" + "]" * 101 + "}"
+    patched = _update(tree, _snapshot(first), {"package.json": deep})
+
+    assert not patched.graph().has_edge(*imported)
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+def test_no_step_walks_the_dependencies_of_a_package_json_unseen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A step that reads the names itself needs a place in the record: list it here with it.
+
+    One that searches the raw text is not seen here.
+    """
+    import sys
+
+    from repowise.core.ingestion.framework_facts import NPM_READ_PACKAGES
+
+    walked: set[str] = set()
+    asked: set[object] = set()
+
+    def walk(name: str) -> Any:
+        def method(self: dict, *args: Any) -> Any:
+            walked.add(sys._getframe(1).f_code.co_qualname.split(".<")[0])
+            return getattr(dict, name)(self, *args)
+
+        return method
+
+    def ask(name: str) -> Any:
+        def method(self: dict, key: object, *args: Any) -> Any:
+            asked.add(key)
+            return getattr(dict, name)(self, key, *args)
+
+        return method
+
+    whole = {name: walk(name) for name in ("__iter__", "keys", "values", "items")}
+    one = {name: ask(name) for name in ("__contains__", "__getitem__", "get")}
+    Watched = type("Watched", (dict,), whole | one)
+
+    loads = json.loads
+
+    def watched_loads(*args: Any, **kwargs: Any) -> Any:
+        data = loads(*args, **kwargs)
+        if isinstance(data, dict):
+            data.update({k: Watched(v) for k, v in data.items() if k.lower().endswith("dependencies")})
+        return data
+
+    _write(
+        tmp_path,
+        {
+            "package.json": json.dumps({"name": "root", "workspaces": ["packages/*"], "devDependencies": {"nuxt": "4"}}),
+            "packages/a/package.json": json.dumps({"name": "a", "main": "a.ts"}),
+            "packages/a/a.ts": "export const a = 1;\n",
+            "packages/b/package.json": json.dumps({"name": "b", "dependencies": {"a": "*", "@react-router/dev": "7"}}),
+            "packages/b/b.ts": "import { a } from 'a';\nexport const b = a;\n",
+        },
+    )
+    monkeypatch.setattr(json, "loads", watched_loads)
+    build_repo_graph(tmp_path, [], collect_sources=True)
+
+    # The last two: the tech stack, recorded by its result, and the loader's depth limit.
+    assert walked == {"npm_dependency_names", "parse_npm_manifest", "units", "_node_items", "_too_deep"}
+    assert asked <= NPM_READ_PACKAGES
+
+
+def test_digest_tracks_the_dependency_names_a_step_looks_for(tmp_path: Path) -> None:
     """A dependency's name says which JS framework loads files by convention."""
     (tmp_path / "package.json").write_text(_package())
     before = _digest(tmp_path, "package.json")
@@ -476,6 +614,30 @@ def test_package_json_raw_text_reader_is_part_of_the_view(tmp_path: Path) -> Non
 
     assert not patched.patch_plan.eligible
     assert "a field" in (patched.patch_plan.reason or "")
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+def test_the_order_of_exports_is_part_of_the_view(tmp_path: Path) -> None:
+    """Both patterns match ``lib/x.js`` with one prefix, and the first one answers."""
+    tree = tmp_path / "repo"
+    patterns = [("./*", "./a/*.ts"), ("./*.js", "./b/*.ts")]
+    _write(
+        tree,
+        {
+            "package.json": json.dumps({"private": True, "workspaces": ["packages/*"]}),
+            "packages/lib/package.json": json.dumps({"name": "lib", "exports": dict(patterns)}),
+            "packages/lib/a/x.js.ts": "export const x = 1;\n",
+            "packages/lib/b/x.ts": "export const x = 2;\n",
+            "app.ts": "import { x } from 'lib/x.js';\nconsole.log(x);\n",
+        },
+    )
+    first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+    assert first.graph().has_edge("app.ts", "packages/lib/a/x.js.ts")
+
+    swapped = json.dumps({"name": "lib", "exports": dict(reversed(patterns))})
+    patched = _update(tree, _snapshot(first), {"packages/lib/package.json": swapped})
+
+    assert patched.graph().has_edge("app.ts", "packages/lib/b/x.ts")
     _assert_equals_full(tree, patched, tmp_path / "full")
 
 

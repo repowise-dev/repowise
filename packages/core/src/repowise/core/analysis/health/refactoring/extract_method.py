@@ -353,7 +353,7 @@ class ExtractMethodDetector(RefactoringDetector):
             evidence={
                 "slice_nloc": best.slice_nloc,
                 "ccn_removed": best.ccn_removed,
-                RECOVERED_SHARE: round(share, 3),
+                RECOVERED_SHARE: round(share, 6),
             },
             impact_delta=impact,
             effort_bucket=effort_bucket(best.slice_nloc),
@@ -391,7 +391,7 @@ class ExtractMethodDetector(RefactoringDetector):
             evidence={
                 "slice_nloc": total.slice_nloc,
                 "ccn_removed": total.ccn_removed,
-                RECOVERED_SHARE: round(share, 3),
+                RECOVERED_SHARE: round(share, 6),
             },
             impact_delta=impact,
             effort_bucket=effort_bucket(total.slice_nloc),

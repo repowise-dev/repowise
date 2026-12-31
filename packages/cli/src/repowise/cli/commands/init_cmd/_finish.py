@@ -81,7 +81,13 @@ def persist_index(run: InitRun) -> None:
         if cache_incremental_graph and run.result.graph_builder is not None:
             from repowise.core.pipeline.incremental.graph_seed import save_seed_edge_cache
 
-            run_async(save_seed_edge_cache(run.repo_path, run.result.graph_builder))
+            run_async(
+                save_seed_edge_cache(
+                    run.repo_path,
+                    run.result.graph_builder,
+                    health_report=run.result.health_report,
+                )
+            )
         # Persistence has its own callback; fold its warnings into the run record.
         run.run_warnings.extend(persist_callback.warnings)
         # Read last: every stage writes into the one table.
@@ -452,11 +458,12 @@ def _write_editor_files(run: InitRun, steps: Any) -> list[Path]:
     """
     repo_path = run.repo_path
     editor_setup = run.opts.editor_setup
+    walked = tree_of_result(run.result)
     # Before the editor files, which quote Fix first from these views.
     with steps.step("views"):
-        refresh_read_snapshots(repo_path)
+        refresh_read_snapshots(repo_path, walked)
     # No step row of its own: a repo without contracts would show one for nothing.
-    refresh_repo_contracts(repo_path, tree_of_result(run.result))
+    refresh_repo_contracts(repo_path, walked)
     if not editor_setup:
         return write_editor_project_files(
             console, repo_path, options=run.editor_options, no_editor_setup=True
