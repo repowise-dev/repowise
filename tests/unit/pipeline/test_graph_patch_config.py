@@ -568,6 +568,28 @@ def test_a_comment_in_the_nuxt_config_that_moves_the_source_directory_rebuilds(t
     _assert_equals_full(tree, patched, tmp_path / "full")
 
 
+@pytest.mark.parametrize("line", ["// pathPrefix: false\n", "/*\ncomponents: [],\n*/\n"])
+def test_a_comment_in_the_nuxt_config_that_renames_a_component_rebuilds(tmp_path: Path, line: str) -> None:
+    config = "export default defineNuxtConfig({});\n"
+    tree = tmp_path / "repo"
+    files = {
+        "components/ui/Button.vue": "<template><b /></template>\n",
+        "components/global/Bar.vue": "<template><b /></template>\n",
+        "pages/index.vue": "<template><UiButton /><Bar /></template>\n",
+    }
+    _write(tree, {**files, "package.json": _package(devDependencies={"nuxt": "3"}), "nuxt.config.ts": config})
+    first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+    before = {t for _s, t in first.graph().out_edges("pages/index.vue") if t.startswith("components/")}
+    assert before == {"components/ui/Button.vue", "components/global/Bar.vue"}
+
+    patched = _update(tree, _snapshot(first), {"nuxt.config.ts": line + config})
+
+    assert patched.patch_plan.reason == "nuxt.config.ts: a field the graph build reads changed"
+    after = {t for _s, t in patched.graph().out_edges("pages/index.vue") if t.startswith("components/")}
+    assert after < before
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
 def test_digest_tracks_the_nuxt_version(tmp_path: Path) -> None:
     """Nuxt's major version says whether its default source directory is ``app/``."""
     (tmp_path / "package.json").write_text(_package(devDependencies={"nuxt": "^3.12.0"}))

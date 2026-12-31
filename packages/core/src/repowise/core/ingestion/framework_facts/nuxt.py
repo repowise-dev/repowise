@@ -86,9 +86,22 @@ _SERVER_DIR_RE = re.compile(r"""\bserverDir\s*:\s*["'`]([^"'`\n]+)["'`]""")
 _EXTENDS_ARRAY_RE = re.compile(r"""\bextends\s*:\s*\[([^\]]+)\]""", re.DOTALL)
 _EXTENDS_STRING_RE = re.compile(r"""\bextends\s*:\s*["'`]([^"'`\n]+)["'`]""")
 _STR_LITERAL_RE = re.compile(r"""["'`]([^"'`\n]+)["'`]""")
+# Read by ``resolvers/nuxt.py``; kept here so the list below stays complete.
+PATH_PREFIX_OFF_RE = re.compile(r"\bpathPrefix\s*:\s*false\b")
+COMPONENTS_KEY_RE = re.compile(r"(?m)^\s*components\s*:")
 
-#: Everything a reader here looks for in the text of a ``nuxt.config``.
-_CONFIG_READS = (_LANG_DIR_RE, _SRC_DIR_RE, _COMPAT_V4_RE, _DIR_BLOCK_RE, _SERVER_DIR_RE, _EXTENDS_ARRAY_RE, _EXTENDS_STRING_RE)
+#: Everything a reader looks for in the text of a ``nuxt.config``.
+_CONFIG_READS = (
+    _LANG_DIR_RE,
+    _SRC_DIR_RE,
+    _COMPAT_V4_RE,
+    _DIR_BLOCK_RE,
+    _SERVER_DIR_RE,
+    _EXTENDS_ARRAY_RE,
+    _EXTENDS_STRING_RE,
+    PATH_PREFIX_OFF_RE,
+    COMPONENTS_KEY_RE,
+)
 
 
 def nuxt_config_reads(config: str) -> list[list[str]]:
