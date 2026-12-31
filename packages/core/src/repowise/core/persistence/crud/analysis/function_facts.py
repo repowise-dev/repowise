@@ -323,7 +323,7 @@ async def _write_moved(
 async def get_function_facts(
     session: AsyncSession, repository_id: str, symbol_ids: Iterable[str]
 ) -> dict[str, FunctionFact]:
-    """The stored rows for *symbol_ids*, by symbol id."""
+    """The stored rows for *symbol_ids*, by symbol id, of those the graph holds."""
     ids = sorted(set(symbol_ids))
     out: dict[str, FunctionFact] = {}
     for i in range(0, len(ids), _CHUNK):
@@ -331,6 +331,7 @@ async def get_function_facts(
             select(FunctionFact).where(
                 FunctionFact.repository_id == repository_id,
                 FunctionFact.symbol_id.in_(ids[i : i + _CHUNK]),
+                in_index(),
             )
         )
         out.update((row.symbol_id, row) for row in result.scalars())

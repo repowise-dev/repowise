@@ -71,6 +71,27 @@ def test_two_waiting_rows_of_one_lineage_give_it_to_one_function() -> None:
     assert plan.lineage == {"c.py::f": "L", "d.py::f": mint_lineage("d.py::f", "c1")}
 
 
+def test_a_lineage_carried_before_is_not_given_away_by_a_rename() -> None:
+    # The unfinished pass read a.py as moved to b.py; git now says it became c.py.
+    plan = pair_lineage(
+        [_old("a.py::f", "d1", lineage="L"), _old("b.py::f", "d1", lineage="L")],
+        [_new("b.py::f", "d1"), _new("c.py::f", "d1")],
+        renames={"a.py": "c.py"},
+        commit="c1",
+    )
+    assert plan.lineage == {"b.py::f": "L", "c.py::f": mint_lineage("c.py::f", "c1")}
+
+
+def test_a_recreated_file_does_not_take_the_lineage_its_function_left_with() -> None:
+    plan = pair_lineage(
+        [_old("a.py::f", "d1")],
+        [_new("a.py::f", "d2"), _new("b.py::f", "d1")],
+        renames={"a.py": "b.py"},
+        commit="c1",
+    )
+    assert plan.lineage == {"b.py::f": "L-a.py::f", "a.py::f": mint_lineage("a.py::f", "c1")}
+
+
 def test_a_file_renamed_onto_an_existing_one_takes_no_lineage_from_it() -> None:
     plan = pair_lineage(
         [_old("a.py::f", "d1"), _old("b.py::f", "d2")],

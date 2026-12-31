@@ -101,7 +101,7 @@ def pair_lineage(
 
     # A kept id first, so a file renamed onto an existing one cannot take
     # the lineage of a function that never left.
-    _carry_kept(old_by_id, new_by_id, lineage)
+    _carry_kept(old_by_id, new_by_id, renames, lineage)
     removed = _carry_file_renames(old_by_id, new_by_id, renames, lineage, events)
     added = [body for sid, body in new_by_id.items() if sid not in lineage]
 
@@ -123,11 +123,14 @@ def _lineage_of(body: FunctionBody) -> str:
 def _carry_kept(
     old_by_id: Mapping[str, FunctionBody],
     new_by_id: Mapping[str, FunctionBody],
+    renames: Mapping[str, str],
     lineage: dict[str, str],
 ) -> None:
-    """An id present on both sides keeps its lineage."""
+    """An id present on both sides keeps its lineage, unless its file was renamed and the
+    function is there: the id then names a new function in a recreated file."""
     for sid, body in old_by_id.items():
-        if sid in new_by_id:
+        target = _renamed(sid, renames)
+        if sid in new_by_id and (target == sid or target not in new_by_id):
             lineage[sid] = _lineage_of(body)
 
 
@@ -140,18 +143,20 @@ def _carry_file_renames(
 ) -> list[FunctionBody]:
     """Carry an id whose file was renamed; return the old functions left unpaired."""
     removed: dict[str, FunctionBody] = {}
-    for sid, body in old_by_id.items():
-        if sid in lineage:
-            continue
-        target = _renamed(sid, renames)
-        if target != sid and target in new_by_id and target not in lineage:
-            lineage[target] = _lineage_of(body)
-            events.append(LineageEvent(lineage[target], sid, target, "file_rename"))
-        else:
-            removed.setdefault(_lineage_of(body), body)
     # A row left waiting after an unfinished pass may have been continued by that pass:
     # a lineage names one function.
     carried = set(lineage.values())
+    for sid, body in old_by_id.items():
+        if sid in lineage:
+            continue
+        held, target = _lineage_of(body), _renamed(sid, renames)
+        free = target not in lineage and held not in carried
+        if target != sid and target in new_by_id and free:
+            lineage[target] = held
+            carried.add(held)
+            events.append(LineageEvent(held, sid, target, "file_rename"))
+        else:
+            removed.setdefault(held, body)
     return [body for held, body in removed.items() if held not in carried]
 
 
