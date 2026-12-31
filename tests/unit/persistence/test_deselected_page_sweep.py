@@ -151,9 +151,14 @@ class TestDeselectedFilePages:
 
 @pytest.mark.asyncio
 class TestDeselectedSpotlights:
+    async def _picks(self, async_session, repo_id: str, *numbers: int) -> set[str]:
+        return {
+            await _add(async_session, repo_id, "symbol_spotlight", f"src/f{i:02d}.py::fn{i}")
+            for i in numbers
+        }
+
     async def test_outside_the_cut_is_retired(self, async_session, repo_id) -> None:
-        top = await _add(async_session, repo_id, "symbol_spotlight", "src/f00.py::fn0")
-        last = await _add(async_session, repo_id, "symbol_spotlight", "src/f09.py::fn9")
+        picks = await self._picks(async_session, repo_id, *range(10))
         out = await _add(async_session, repo_id, "symbol_spotlight", "src/f10.py::fn10")
         test_sym = await _add(
             async_session, repo_id, "symbol_spotlight", "tests/test_a.py::test_a"
@@ -162,7 +167,19 @@ class TestDeselectedSpotlights:
         swept = await _sweep(async_session, repo_id)
 
         assert sorted(swept) == sorted([out, test_sym])
-        assert await _ids(async_session) == {top, last}
+        assert await _ids(async_session) == picks
+
+    async def test_the_old_page_stays_until_its_replacement_is_written(
+        self, async_session, repo_id
+    ) -> None:
+        # An update without a model writes no page of a wiki a model wrote.
+        stored = await self._picks(async_session, repo_id, *range(9), 10)
+        assert await _sweep(async_session, repo_id) == []
+        assert await _ids(async_session) == stored
+
+        new = await self._picks(async_session, repo_id, 9)
+        assert await _sweep(async_session, repo_id) == ["symbol_spotlight:src/f10.py::fn10"]
+        assert len(stored | new) - 1 == len(await _ids(async_session))
 
     async def test_near_clone_loser_is_retired(self, async_session, repo_id) -> None:
         # Three same-shaped files in one directory: generation keeps the top one.

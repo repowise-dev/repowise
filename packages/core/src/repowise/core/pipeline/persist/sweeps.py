@@ -271,6 +271,7 @@ async def sweep_deselected_pages(
 
     An update renders only changed files, so nothing else revisits these. Only
     files in this run's parse are judged; model-written pages are left alone.
+    Spotlights go only once every pick that replaces them is written.
     *git_meta_map* (this run's rows) overrides the stored hotspot flags.
     """
     from sqlalchemy import select
@@ -288,16 +289,16 @@ async def sweep_deselected_pages(
 
     rows = (
         await session.execute(
-            select(Page.id, Page.page_type, Page.target_path).where(
+            select(Page.id, Page.page_type, Page.target_path, Page.provider_name).where(
                 Page.repository_id == repo_id,
                 Page.page_type.in_(("file_page", "symbol_spotlight")),
                 Page.freshness_status != "tombstone",
-                Page.provider_name == "template",
             )
         )
     ).all()
-    file_rows = [(pid, t) for pid, kind, t in rows if kind == "file_page" and t in parsed_by_path]
-    spot_rows = [(pid, t) for pid, kind, t in rows if kind == "symbol_spotlight"]
+    built = [(pid, kind, t) for pid, kind, t, provider in rows if provider == "template"]
+    file_rows = [(pid, t) for pid, kind, t in built if kind == "file_page" and t in parsed_by_path]
+    spot_rows = [(pid, t) for pid, kind, t in built if kind == "symbol_spotlight"]
 
     retired: list[str] = []
     if file_rows:
@@ -326,7 +327,10 @@ async def sweep_deselected_pages(
 
     if spot_rows:
         kept = select_spotlights(graph_builder, parsed_by_path.values(), config)
-        for pid, target in spot_rows:
+        # A run that writes no page leaves the new picks unwritten: retiring the
+        # old ones then would only shrink the wiki.
+        written = {tuple((t or "").partition("::")[::2]) for _, kind, t, _ in rows if kind == "symbol_spotlight"}
+        for pid, target in spot_rows if kept.keys() <= written else ():
             path, sep, name = (target or "").partition("::")
             if sep and path in parsed_by_path and (path, name) not in kept:
                 retired.append(pid)

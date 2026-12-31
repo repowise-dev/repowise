@@ -2266,11 +2266,13 @@ def _analyze_changes(run: UpdateRun) -> None:
         with_stored_git_meta,
     )
 
-    # Every unchanged file: spotlights are ranked over the whole repository.
+    # Spotlights are ranked over the whole repository, so every file health does not
+    # measure below. It measures none of the uncommitted ones.
+    measured = set() if run.working_tree_only else {fd.path for fd in run.file_diffs}
     hydrate_symbol_complexity(
         run.repo_path,
         run.parsed_files,
-        {pf.file_info.path for pf in run.parsed_files} - {fd.path for fd in run.file_diffs},
+        {pf.file_info.path for pf in run.parsed_files} - measured,
     )
 
     # Stored git rows and p80 keep the dead-code and hotspot gates repo-wide.
