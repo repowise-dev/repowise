@@ -22,6 +22,7 @@ from repowise.core.analysis.health.queue_rules import Facet, FilterRule, SortKey
 from repowise.core.analysis.health.rows import detail_map, field
 
 from .commands import stored_runs
+from .models import shown_evidence
 from .recommendations import _loads_dict
 
 # ``refactoring_view`` predates the opportunity. Both old values keep working
@@ -556,7 +557,7 @@ def plan_payload(row: Any) -> dict[str, Any]:
         "line_start": field(row, "line_start"),
         "line_end": field(row, "line_end"),
         "plan": _loads_dict(field(row, "plan_json")),
-        "evidence": _loads_dict(field(row, "evidence_json")),
+        "evidence": shown_evidence(_loads_dict(field(row, "evidence_json"))),
         "blast_radius": _loads_dict(field(row, "blast_radius_json")),
         "impact_delta": field(row, "impact_delta"),
         "effort_bucket": field(row, "effort_bucket"),

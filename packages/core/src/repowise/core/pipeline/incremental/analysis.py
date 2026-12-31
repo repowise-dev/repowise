@@ -388,6 +388,9 @@ def run_partial_analysis(
                     | _gone,
                     stored=_stored,
                 )
+                # The users of a file it is short of are not counted.
+                if isinstance(_delta, Unknown) and _delta.reason == SHORT_GRAPH:
+                    partial_health_report.usage = None
                 # The rows are written all the same, so no later run would see what moved.
                 if _stored is None:
                     partial_health_report.incomplete |= {"the unchanged files"}
