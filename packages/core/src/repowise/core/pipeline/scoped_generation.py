@@ -185,6 +185,36 @@ async def rehydrate_repo(
     )
 
 
+async def _generate_with_checkpoints(
+    session_factory: Any, repo_id: str, repo_path: Path, repo_name: str, **inputs: Any
+) -> list[Any]:
+    from repowise.core.persistence import get_session, load_prior_pages
+    from repowise.core.pipeline import run_generation
+    from repowise.core.pipeline.page_checkpoint import PageCheckpointer
+
+    try:
+        async with get_session(session_factory) as session:
+            prior_pages = await load_prior_pages(session, repo_id)
+    except (SQLAlchemyError, OSError):
+        # Without prior pages the subject-hash skip is off and every requested
+        # page re-bills; generation itself must not fail over the cache.
+        prior_pages = {}
+
+    checkpointer = PageCheckpointer(
+        repo_path, repo_name, session_factory=session_factory, repo_id=repo_id
+    )
+    await checkpointer.start()
+    try:
+        return await run_generation(
+            repo_path=repo_path,
+            prior_pages=prior_pages,
+            on_page_ready=checkpointer.on_page_ready,
+            **inputs,
+        )
+    finally:
+        await checkpointer.close()
+
+
 async def execute_scoped_generation(
     *,
     session_factory: Any,
@@ -217,11 +247,9 @@ async def execute_scoped_generation(
     """
     from repowise.core.persistence import (
         get_session,
-        load_prior_pages,
         upsert_pages_from_generated,
     )
     from repowise.core.persistence.crud import backfill_related_pages
-    from repowise.core.pipeline import run_generation
     from repowise.core.pipeline.persist import (
         mark_page_ids_stale,
         sweep_retired_pages,
@@ -234,16 +262,11 @@ async def execute_scoped_generation(
     if cost_tracker is not None:
         provider._cost_tracker = cost_tracker
 
-    try:
-        async with get_session(session_factory) as session:
-            prior_pages = await load_prior_pages(session, repo_id)
-    except (SQLAlchemyError, OSError):
-        # Without prior pages the subject-hash skip is off and every requested
-        # page re-bills; generation itself must not fail over the cache.
-        prior_pages = {}
-
-    generated_pages = await run_generation(
-        repo_path=repo_path,
+    generated_pages = await _generate_with_checkpoints(
+        session_factory,
+        repo_id,
+        repo_path,
+        rehydrated.repo_name,
         parsed_files=rehydrated.parsed_files,
         source_map=rehydrated.source_map,
         graph_builder=rehydrated.graph_builder,
@@ -257,7 +280,6 @@ async def execute_scoped_generation(
         cost_tracker=cost_tracker,
         generation_config=generation_config,
         only_page_ids=plan.generate_ids,
-        prior_pages=prior_pages,
     )
     if cost_tracker is not None:
         await cost_tracker.flush()
