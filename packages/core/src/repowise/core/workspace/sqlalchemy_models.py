@@ -821,6 +821,9 @@ def _binds(stmt: ast.AST, name: str) -> bool:
     return any(isinstance(t, ast.Name) and t.id == name for t in stmt.targets)
 
 
+#: One of these words is in every match of :data:`DECLARES_RE`, and looking for a
+#: word is far cheaper.
+DECLARES_WORDS = ("__tablename__", "Table")
 #: A Python source that may declare a model: only such files are parsed up front.
 DECLARES_RE = re.compile(r"__tablename__|\bTable\s*\(")
 
@@ -835,8 +838,7 @@ def read_models(texts: Mapping[str, str]) -> Models | None:
     repo = _Repo(texts)
     for path in texts:
         text = texts.get(path) if path.endswith(".py") else None
-        # One of these words is in every match, and looking for a word is far cheaper.
-        if text and ("__tablename__" in text or "Table" in text) and DECLARES_RE.search(text):
+        if text and any(w in text for w in DECLARES_WORDS) and DECLARES_RE.search(text):
             repo.module(path)
     models = Models(repo)
     return models if models.by_key else None

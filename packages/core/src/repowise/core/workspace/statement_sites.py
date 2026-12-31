@@ -98,7 +98,7 @@ from .prisma_queries import PREFILTER_RE as _PRISMA_PREFILTER_RE
 from .prisma_queries import SUFFIXES as _PRISMA_SUFFIXES
 from .prisma_queries import read_prisma_sites
 from .sql_text import reads_as_sql
-from .sqlalchemy_models import DECLARES_RE, declared_tables
+from .sqlalchemy_models import DECLARES_RE, DECLARES_WORDS, declared_tables
 from .typeorm_queries import ENTITY_RE as _TYPEORM_ENTITY_RE
 from .typeorm_queries import PREFILTER_RE as _TYPEORM_PREFILTER_RE
 from .typeorm_queries import read_typeorm_sites
@@ -120,7 +120,7 @@ _PREFILTER_RE = re.compile(
 )
 #: What :data:`_PREFILTER_RE` cannot match without, as written and in lower case: far
 #: quicker to look for.
-_PREFILTER_PARTS = (".rpc", ".table", ".from_", ".query", "__tablename__", "Table", "cron.schedule")
+_PREFILTER_PARTS = (".rpc", ".table", ".from_", ".query", *DECLARES_WORDS, "cron.schedule")
 _PREFILTER_WORDS = ("sqlalchemy", "sqlmodel", "select", "insert", "update", "delete")
 #: The files a site can be read in; elsewhere no query is seen.
 STATEMENT_SUFFIXES = frozenset({*_SUFFIXES, *_PRISMA_SUFFIXES, _GO_SUFFIX, _JAVA_SUFFIX})
