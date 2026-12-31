@@ -15,10 +15,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
-import sys
-import time
-from contextlib import closing, suppress
-from itertools import pairwise
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -26,12 +23,15 @@ from click.testing import CliRunner
 
 from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
-from repowise.core.workspace.config import WORKSPACE_CEILING_ENV_VAR
+from repowise.core.ingestion.change_detector import FileDiff
+from repowise.core.pipeline.incremental import rebuild_graph_and_git
+from repowise.core.pipeline.incremental.changes import NO_SNAPSHOT, GraphDelta, Unknown
 from repowise.core.workspace.update import update_single_repo_index
 
-from .update_parity.fixture_repo import STEPS, build, changed_files
-from .update_parity.known_differences import KNOWN, matches
-from .update_parity.store_compare import Difference, compare, unknown_files
+from .update_parity.fixture_repo import BEFORE, STEPS, build
+from .update_parity.known_differences import KNOWN, names
+from .update_parity.replays import PYTEST_TIMEOUT, Replayed, replay, shown
+from .update_parity.store_compare import unknown_files
 
 _INIT = (
     "init",
@@ -137,10 +137,10 @@ def _advance(repo: Path) -> None:
     _commit(repo, "chore: drop legacy parser, rename names")
 
 
-def _invoke(runner: CliRunner, repo: Path, *args: str) -> None:
+def _invoke(runner: CliRunner, repo: Path, *args: str, exit_code: int = 0) -> None:
     try:
         result = runner.invoke(cli, [*args, str(repo)], catch_exceptions=False)
-        assert result.exit_code == 0, result.output
+        assert result.exit_code == exit_code, result.output
     finally:
         release_update_lock(repo)
 
@@ -200,10 +200,19 @@ def _store(repo: Path) -> dict[str, list[tuple]]:
         }
 
 
-@pytest.mark.parametrize("update_args", [("--index-only",), ()], ids=["index-only", "docs"])
+@pytest.mark.parametrize(
+    ("update_args", "graph_delta_known"),
+    [(("--index-only",), True), ((), True), (("--index-only",), False)],
+    ids=["index-only", "docs", "graph-delta-unknown"],
+)
 def test_update_store_matches_init_at_the_same_commit(
-    tmp_path: Path, monkeypatch, update_args: tuple[str, ...]
+    tmp_path: Path, monkeypatch, update_args: tuple[str, ...], graph_delta_known: bool
 ) -> None:
+    if not graph_delta_known:
+        monkeypatch.setattr(
+            "repowise.core.pipeline.incremental.graph._graph_delta",
+            lambda *_args, **_kwargs: Unknown(NO_SNAPSHOT),
+        )
     incremental = tmp_path / "incremental" / "repo"
     _seed(incremental)
     runner = CliRunner()
@@ -907,14 +916,16 @@ def _node_rows(repo: Path) -> dict[str, list[tuple]]:
         }
 
 
-def _assert_store_matches_init(tmp_path: Path, monkeypatch, incremental: Path, name: str) -> None:
+def _assert_store_matches_init(
+    tmp_path: Path, monkeypatch, incremental: Path, name: str, *, exit_code: int = 0
+) -> None:
     runner = CliRunner()
     control = tmp_path / name / "repo"
     shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
     monkeypatch.setenv(
         "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{control / '.repowise' / 'wiki.db'}"
     )
-    _invoke(runner, control, *_INIT)
+    _invoke(runner, control, *_INIT, exit_code=exit_code)
     expected, actual = _store(control), _store(incremental)
     bad = [table for table, rows in expected.items() if actual[table] != rows]
     assert not bad, bad
@@ -962,6 +973,7 @@ def test_an_update_that_leaves_the_graph_unchanged_keeps_its_snapshot(
     assert _graph_update(incremental)["mode"] == "patch", _graph_update(incremental)
     record = _graph_update(incremental)
     assert record["metrics"] == "reused"
+    assert record["moved"] == {"nodes": 0, "edges": 0}
     assert record["edited_files"] == 1 < record["indexed_files"]
     timings = _timings(incremental)
     assert "rebuild.metrics" not in timings
@@ -983,6 +995,200 @@ def test_an_update_that_leaves_the_graph_unchanged_keeps_its_snapshot(
     assert "rebuild.metrics" in _timings(incremental)
     assert snapshot.read_bytes() != before[0]
     _assert_store_matches_init(tmp_path, monkeypatch, incremental, "control-changed")
+
+
+# Renaming ``old`` to ``later`` takes one unchanged file's call edge away and gives
+# another one: the edge count stays, so only the rows show a store left behind.
+# Both reach it through a package that re-exports it, so nothing else ties them to it.
+_RENAMED_CALLEE = {
+    "src/app/__init__.py": "",
+    "src/app/util.py": "def old(value):\n    return value + 1\n",
+    "src/app/api.py": "from app.util import *\n",
+    "src/app/loses.py": "from app.api import old\n\n\ndef loses(value):\n    return old(value)\n",
+    "src/app/gains.py": (
+        "from app.api import later\n\n\ndef gains(value):\n    return later(value)\n"
+    ),
+    "src/app/other.py": "def other(value):\n    return value\n",
+    "pyproject.toml": "[project]\nname = 'renamed'\n",
+    ".gitignore": ".repowise/\n",
+}
+
+
+async def _raises_async(*_args: object, **_kwargs: object) -> None:
+    raise RuntimeError("the write failed")
+
+
+def _fail_edges(patch: pytest.MonkeyPatch) -> None:
+    patch.setattr("repowise.core.pipeline.persist.persist_incremental_edges", _raises_async)
+
+
+def _fail_edges_in_an_earlier_release(patch: pytest.MonkeyPatch) -> None:
+    """It saved the snapshot all the same, in the format before this one."""
+    _fail_edges(patch)
+    patch.setattr("repowise.core.pipeline.incremental.persist_index.GRAPH_ROW_STEPS", frozenset())
+    patch.setattr("repowise.core.pipeline.incremental.graph_seed._CACHE_VERSION", 2)
+
+
+def _fail_nodes(patch: pytest.MonkeyPatch) -> None:
+    patch.setattr("repowise.core.pipeline.persist.persist_graph_nodes", _raises_async)
+
+
+def _turn_the_incremental_graph_off(patch: pytest.MonkeyPatch) -> None:
+    patch.setenv("REPOWISE_INCREMENTAL_GRAPH", "0")
+
+
+def _hold_the_snapshot_open(patch: pytest.MonkeyPatch) -> None:
+    """The snapshot can be read, not moved, replaced or removed: another program has it open."""
+    name = "graph_seed_edges.pkl"
+    replace, unlink = os.replace, Path.unlink
+
+    def held(path: object) -> bool:
+        return Path(str(path)).name == name
+
+    def replace_(src, dst, *args, **kwargs):
+        if held(src) or held(dst):
+            raise PermissionError("file is in use")
+        return replace(src, dst, *args, **kwargs)
+
+    def unlink_(self, *args, **kwargs):
+        if held(self):
+            raise PermissionError("file is in use")
+        return unlink(self, *args, **kwargs)
+
+    patch.setattr(os, "replace", replace_)
+    patch.setattr(Path, "unlink", unlink_)
+
+
+@pytest.mark.parametrize(
+    ("fault", "reverted"),
+    [
+        (_fail_edges, False),
+        (_fail_nodes, False),
+        (_fail_edges_in_an_earlier_release, False),
+        (_turn_the_incremental_graph_off, True),
+        # The snapshot left in place is of the graph the revert brings back.
+        (_hold_the_snapshot_open, True),
+    ],
+)
+def test_an_update_after_one_that_lost_the_graph_matches_init(
+    tmp_path: Path, monkeypatch, fault, reverted: bool
+) -> None:
+    """After an update that could not write its graph rows, or not replace the graph
+    snapshot, the next one starts without a snapshot and ends as init's."""
+    repo = tmp_path / "incremental" / "repo"
+    repo.mkdir(parents=True)
+    _write(repo, _RENAMED_CALLEE)
+    _git(repo, "init", "-q")
+    _commit(repo, "seed")
+    runner = CliRunner()
+    monkeypatch.setenv("REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
+    _invoke(runner, repo, *_INIT)
+    update = ("update", "--index-only", "--no-workspace", "--no-agents")
+
+    before = _RENAMED_CALLEE["src/app/util.py"]
+    _write(repo, {"src/app/util.py": before.replace("old", "later")})
+    _commit(repo, "refactor: rename old")
+    with monkeypatch.context() as patch:
+        fault(patch)
+        _invoke(runner, repo, *update)
+
+    if reverted:
+        _write(repo, {"src/app/util.py": before})
+    _write(repo, {"src/app/other.py": _RENAMED_CALLEE["src/app/other.py"] + "\n\nOTHER = 1\n"})
+    _commit(repo, "feat: a constant")
+    _invoke(runner, repo, *update)
+
+    _assert_store_matches_init(tmp_path, monkeypatch, repo, "control")
+    calls = {edge[:2] for edge in _store(repo)["graph_edges"] if edge[2] == "calls"}
+    caller, callee = ("loses", "old") if reverted else ("gains", "later")
+    assert calls == {(f"src/app/{caller}.py::{caller}", f"src/app/util.py::{callee}")}
+    assert _graph_update(repo)["reason"] == "no valid persisted graph snapshot"
+
+    # The run above stored the graph and may save it again.
+    _write(repo, {"src/app/other.py": _RENAMED_CALLEE["src/app/other.py"] + "\n\nOTHER = 2\n"})
+    _commit(repo, "feat: another constant")
+    _invoke(runner, repo, *update)
+    assert _graph_update(repo)["mode"] == "patch", _graph_update(repo)
+
+
+def _never_parse(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    from repowise.core.ingestion import ASTParser
+    from repowise.core.pipeline.phases import ingestion
+
+    parse = ASTParser.parse_file
+
+    def parse_(self, file_info, *args):
+        if file_info.path.endswith(name):
+            raise ValueError("no parse")
+        return parse(self, file_info, *args)
+
+    def no_pool(*_args, **_kwargs):
+        raise OSError("a worker process would not see the patch")
+
+    monkeypatch.setattr(ASTParser, "parse_file", parse_)
+    monkeypatch.setattr(ingestion, "run_with_deadline", no_pool)
+
+
+def test_a_file_that_never_parses_does_not_keep_a_lost_graph_lost(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """It has no rows a caller could lose, so the other files still get theirs back."""
+    _never_parse(monkeypatch, "broken.py")
+    repo = tmp_path / "incremental" / "repo"
+    repo.mkdir(parents=True)
+    _write(repo, {**_RENAMED_CALLEE, "src/app/broken.py": "def broken():\n    return 1\n"})
+    _git(repo, "init", "-q")
+    _commit(repo, "seed")
+    runner = CliRunner()
+    monkeypatch.setenv("REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
+    _invoke(runner, repo, *_INIT, exit_code=2)  # a skipped file is a warning
+    update = ("update", "--index-only", "--no-workspace", "--no-agents")
+
+    _write(repo, {"src/app/util.py": _RENAMED_CALLEE["src/app/util.py"].replace("old", "later")})
+    _commit(repo, "refactor: rename old")
+    with monkeypatch.context() as patch:
+        _fail_edges(patch)
+        _invoke(runner, repo, *update)
+
+    for value, mode in ((1, "full"), (2, "patch")):
+        _write(
+            repo,
+            {"src/app/other.py": _RENAMED_CALLEE["src/app/other.py"] + f"\n\nOTHER = {value}\n"},
+        )
+        _commit(repo, f"feat: constant {value}")
+        _invoke(runner, repo, *update)
+        assert _graph_update(repo)["mode"] == mode, _graph_update(repo)
+    _assert_store_matches_init(tmp_path, monkeypatch, repo, "control", exit_code=2)
+
+
+def test_a_rebuild_says_what_it_moved_in_the_graph(tmp_path: Path, monkeypatch) -> None:
+    """An awaited call that becomes a scheduled one on the same line keeps its stored
+    row, and is the one edge that moved."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    job = (
+        "import asyncio\n\n\nasync def work():\n    return 1\n\n\n"
+        "async def run():\n    await work()\n"
+    )
+    _write(repo, {"src/job.py": job, "src/other.py": "def other():\n    return 1\n"})
+    _git(repo, "init", "-q")
+    _commit(repo, "seed")
+    monkeypatch.setenv("REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
+    _invoke(CliRunner(), repo, *_INIT)
+    _write(repo, {"src/job.py": job.replace("await work()", "asyncio.create_task(work())")})
+    _commit(repo, "perf: schedule the work")
+
+    change = FileDiff("src/job.py", "modified", None, None, None, None)
+    _, _, builder, *_ = asyncio.run(
+        rebuild_graph_and_git(repo, [change], {}, [], patch_graph=True)
+    )
+
+    assert isinstance(builder.graph_delta, GraphDelta), builder.graph_delta
+    moved = [e for e in builder.graph_delta.edges if (e.after or {}).get("edge_type") == "calls"]
+    assert [(e.source, e.target) for e in moved] == [("src/job.py::run", "src/job.py::work")]
+    (edge,) = moved
+    assert edge.before["call_lines"] == edge.after["call_lines"] == [9]
+    assert "spawn_lines" not in edge.before and edge.after["spawn_lines"] == [9]
 
 
 def test_governance_findings_follow_the_hotspots_on_an_index_update(
@@ -1035,81 +1241,24 @@ def test_governance_findings_follow_the_hotspots_on_an_index_update(
 # After each commit of a small repository, every table, page and artifact against a fresh
 # index of that commit. ``update_parity/known_differences.py`` lists what may differ.
 
-_REPO_ROOT = Path(__file__).parents[2]
 _STEPS = [step.name for step in STEPS]
 # Both replays run inside the first test that asks for them.
-_replayed = pytest.mark.timeout(900)
-
-
-class Replays:
-    """The stores of both sides at each commit, by step name (``first`` before any)."""
-
-    def __init__(self, out: Path, commits: list[str]) -> None:
-        self._stores = {
-            name: (out / "update" / commit, out / "fresh" / commit)
-            for name, commit in zip(("first", *_STEPS), commits, strict=True)
-        }
-        self._changed = {
-            step: changed_files(out / "source", *pair)
-            for step, pair in zip(_STEPS, pairwise(commits), strict=True)
-        }
-        self._found: dict[str, tuple[list[Difference], set[str]]] = {}
-
-    def stores(self, step: str) -> tuple[Path, Path]:
-        return self._stores[step]
-
-    def compared(self, step: str) -> tuple[list[Difference], set[str]]:
-        if step not in self._found:
-            self._found[step] = compare(*self._stores[step], self._changed.get(step, frozenset()))
-        return self._found[step]
+_replayed = pytest.mark.timeout(PYTEST_TIMEOUT)
 
 
 @pytest.fixture(scope="module")
-def replays(tmp_path_factory: pytest.TempPathFactory) -> Replays:
+def replays(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Replayed]:
+    """The stores of both sides at each commit, by step name (``first`` before any)."""
     out = tmp_path_factory.mktemp("update_parity")
-    commits = build(out / "source")
-    env = {**os.environ, "DO_NOT_TRACK": "1", WORKSPACE_CEILING_ENV_VAR: str(out)}
-    sides = {}
-    # Two fixed hash seeds: a result that hangs on the order of a set fails on every run.
-    for seed, side in enumerate(("update", "fresh")):
-        log = out / f"{side}.log"
-        with log.open("w", encoding="utf-8") as sink:
-            sides[side] = subprocess.Popen(
-                [sys.executable, "-m", "tests.integration.update_parity.replay", side,
-                 str(out / "source"), str(out / side), *commits],
-                cwd=_REPO_ROOT,
-                env={**env, "PYTHONHASHSEED": str(seed), "PYTHONIOENCODING": "utf-8"},
-                stdout=sink,
-                stderr=subprocess.STDOUT,
-            )  # fmt: skip
-    # Both run at once, so one deadline does; it ends before pytest's, which would leave them.
-    deadline = time.monotonic() + 800
-    try:
-        for side, process in sides.items():
-            code = None  # out of time: the log below says how far it came
-            with suppress(subprocess.TimeoutExpired):
-                code = process.wait(timeout=max(1, deadline - time.monotonic()))
-            log = (out / f"{side}.log").read_text(encoding="utf-8", errors="replace")
-            assert code == 0, f"{side}:\n{log[-4000:]}"
-    finally:
-        for process in sides.values():
-            if process.poll() is None:
-                process.kill()
-                process.wait()
-    return Replays(out, commits)
-
-
-def _shown(differences: list[Difference]) -> str:
-    return "\n".join(
-        f"{d.label}  {d.row}\n    update: {str(d.left)[:300]}\n    fresh:  {str(d.right)[:300]}"
-        for d in differences[:20]
-    )
+    first, *commits = build(out / "source", (*BEFORE, *STEPS))[len(BEFORE) - 1 :]
+    steps = [(name, commit, None) for name, commit in zip(_STEPS, commits, strict=True)]
+    return replay(out, [(first, steps)])
 
 
 @_replayed
-def test_two_first_indexes_are_equal(replays: Replays) -> None:
-    differences, filled = replays.compared("first")
-    assert not differences, _shown(differences)
+def test_two_first_indexes_are_equal(replays: dict[str, Replayed]) -> None:
+    differences, filled = replays["first"].compared
+    assert not differences, shown(differences)
     assert {
         "dead_code_findings",
         "function_facts",
@@ -1123,19 +1272,22 @@ def test_two_first_indexes_are_equal(replays: Replays) -> None:
 
 @_replayed
 @pytest.mark.parametrize("step", _STEPS)
-def test_an_update_stores_what_a_fresh_index_stores(replays: Replays, step: str) -> None:
-    differences, _ = replays.compared(step)
-    new = [d for d in differences if not any(k.covers(d.label, step) for k in KNOWN)]
-    assert not new, f"{len(new)} new differences after {step}:\n{_shown(new)}"
+def test_an_update_stores_what_a_fresh_index_stores(replays: dict[str, Replayed], step: str) -> None:
+    new = replays[step].unlisted(KNOWN)
+    assert not new, f"{len(new)} new differences after {step}:\n{shown(new)}"
 
 
 @_replayed
-def test_every_known_difference_still_occurs(replays: Replays) -> None:
-    found = {step: {d.label for d in replays.compared(step)[0]} for step in _STEPS}
+def test_every_known_difference_still_occurs(replays: dict[str, Replayed]) -> None:
     gone = []
     for known in KNOWN:
         for pattern in known.labels:
-            steps = [s for s in _STEPS if any(matches(pattern, label) for label in found[s])]
+            steps = {
+                step
+                for step in _STEPS
+                for found in replays[step].compared[0]
+                if names(pattern, found) and known.covers(found, step, replays[step].stores)
+            }
             if known.steps is None and not steps:
                 gone.append(pattern)
             gone += [f"{pattern} after {s}" for s in known.steps or () if s not in steps]
@@ -1143,18 +1295,18 @@ def test_every_known_difference_still_occurs(replays: Replays) -> None:
 
 
 @_replayed
-def test_every_stored_file_is_compared_or_a_known_cache(replays: Replays) -> None:
+def test_every_stored_file_is_compared_or_a_known_cache(replays: dict[str, Replayed]) -> None:
     for step in ("first", *_STEPS):
-        for store in replays.stores(step):
+        for store in replays[step].stores[:2]:
             assert unknown_files(store) == [], (step, store)
 
 
 @_replayed
-def test_the_commits_move_what_they_are_there_for(replays: Replays) -> None:
+def test_the_commits_move_what_they_are_there_for(replays: dict[str, Replayed]) -> None:
     """Read from the fresh stores, so that a step cannot go quiet unnoticed."""
 
     def rows(step: str, sql: str) -> set:
-        with closing(sqlite3.connect(replays.stores(step)[1] / "wiki.db")) as db:
+        with closing(sqlite3.connect(replays[step].stores.fresh / "wiki.db")) as db:
             return {row[0] for row in db.execute(sql)}
 
     hotspots = "SELECT file_path FROM git_metadata WHERE is_hotspot"

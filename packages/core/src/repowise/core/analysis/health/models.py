@@ -11,7 +11,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, NamedTuple
 
 
 class Severity(StrEnum):
@@ -19,6 +19,15 @@ class Severity(StrEnum):
     MEDIUM = "medium"
     HIGH = "high"
     CRITICAL = "critical"
+
+
+class Usage(NamedTuple):
+    """How much the repository used each file and function when a pass judged them: what
+    the most-used gates read. The next update compares its own with it."""
+
+    #: Files that use each analysed file, and distinct reliable callers of each function.
+    dependents: dict[str, int]
+    callers: dict[str, int]
 
 
 @dataclass
@@ -246,6 +255,8 @@ class HealthReport:
     # Per-function blame rollup rows (``git_function_blame``), derived from the
     # FULL-tier blame index. Empty on ESSENTIAL tier / when blame is absent.
     function_blame_rows: list[dict] = field(default_factory=list)
+    # The files whose rows those are in full, also the ones with none.
+    function_blame_files: set[str] = field(default_factory=set)
     # The repo-wide function-mod p80 this run computed over every walked
     # function. Set only when the run actually saw the whole repo, so an
     # incremental run never offers its changed-files subset for storage.
@@ -282,6 +293,9 @@ class HealthReport:
     base_commit: str | None = None
     renamed_paths: dict[str, str] = field(default_factory=dict)
     deleted_paths: set[str] = field(default_factory=set)
+    # Stored functions (``lineage.FunctionBody``) whose rows the prune took before this
+    # report's writer could read where a function came from.
+    departed_functions: Sequence[Any] = ()
     # Plan policy for the writer that persists these findings. The performance
     # plans in ``refactoring_suggestions`` above are a report-level convenience
     # built from one run's findings; the authoritative ones are generated once,
@@ -300,3 +314,20 @@ class HealthReport:
     # (``function_test_map.function_test_map``), restamped onto every stored
     # row. None without a graph, like ``function_facts``.
     function_tests: dict[str, tuple] | None = None
+    # What this pass judged every file by. None when it could not read some file, so the
+    # next update does not take the stored rows for its answer.
+    usage: Usage | None = None
+    # What the loops of the files it judged asked of the models (``perf.model_reads``); a
+    # partial pass gives every file's. None drops the stored ones.
+    model_reads: dict[str, Any] | None = None
+    # Files it could not read, and "clone detection", when another pass may do better: a
+    # partial one then owes a re-score of every file.
+    incomplete: frozenset[str] = frozenset()
+
+    def follow_change(self, file_diffs: Iterable[Any], base_commit: str | None) -> None:
+        """Record what the update diffed, for the writer that carries each function's lineage."""
+        self.base_commit = base_commit
+        self.renamed_paths = {
+            fd.old_path: fd.path for fd in file_diffs if fd.status == "renamed" and fd.old_path
+        }
+        self.deleted_paths = {fd.path for fd in file_diffs if fd.status == "deleted"}

@@ -549,7 +549,9 @@ async def test_a_locked_store_skips_the_store_without_waiting(file_factory, tmp_
         holder.execute("BEGIN IMMEDIATE")
         started = time.perf_counter()
         view = await _read_view(file_factory, rid)
-        assert time.perf_counter() - started < 10  # the store's busy timeout is 30 s
+        # Only tells "did not wait" from the store's busy timeout of 30 s: the read
+        # takes well under a second, and a busy runner has needed 11.
+        assert time.perf_counter() - started < 25
     finally:
         holder.rollback()
         holder.close()

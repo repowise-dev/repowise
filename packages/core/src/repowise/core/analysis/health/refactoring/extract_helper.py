@@ -599,7 +599,7 @@ class ExtractHelperDetector(RefactoringDetector):
             "token_count": block.token_count,
             "co_change_count": block.co_change,
             "is_intra_file": is_intra,
-            RECOVERED_SHARE: round(share, 3),
+            RECOVERED_SHARE: round(share, 6),
         }
         other_files = [f for f in occ_files if f != ctx.file_path]
         blast_radius = {

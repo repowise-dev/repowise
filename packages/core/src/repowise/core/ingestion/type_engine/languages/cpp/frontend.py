@@ -68,8 +68,8 @@ class Cpp:
     def ancestors(self, t: Type, index: Index) -> Ancestors:
         return self._program(index).names.ancestors(t)
 
-    def called(self, name: str) -> str:
-        return name
+    def called(self, names: set[str]) -> Iterable[str]:
+        return names
 
 
 def cpp_engine(

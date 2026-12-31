@@ -253,6 +253,8 @@ class FileEvaluator:
     split_partial_types: dict[str, frozenset[str]] | None = None
     dataflow_cache: FileDataflowCache | None = None
     function_tests: FunctionTests | None = None
+    #: The nearest test of any function, by file (``function_test_map.nearest_in_files``).
+    nearest_tests: Mapping[str, MappedTest] = field(default_factory=dict)
     #: Test files by file name (``coverage_actions.paired_test_index``).
     paired_test_files: dict[str, list[str]] | None = None
     #: The files' git rows, when they are not the analyzer's own.
@@ -412,14 +414,18 @@ class FileEvaluator:
         nearest = self._function_tests(path, fcx)
         hops = {line: test.hops for line, test in nearest.items()}
         files = {line: file_of_symbol(test.selector) for line, test in nearest.items()}
-        closest = min(nearest.values(), key=lambda t: t.hops, default=None)
         return {
             "function_test_hops": hops,
             "function_test_files": files,
-            "file_test": nearest_test_file(
-                path, closest.selector if closest else None, self.paired_test_files
-            ),
+            "file_test": self.file_test(path),
         }
+
+    def file_test(self, path: str) -> str | None:
+        """The test file to extend for *path*, whatever the function."""
+        nearest = self.nearest_tests.get(path)
+        return nearest_test_file(
+            path, nearest.selector if nearest else None, self.paired_test_files
+        )
 
     def _function_tests(self, path: str, fcx: FileComplexity) -> dict[int, MappedTest]:
         """Each function's start line to the nearest test that reaches it."""

@@ -6,11 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from repowise.core.analysis.function_test_map import MappedTest
 from repowise.core.analysis.health.duplication.detector import ClonePair
 from repowise.core.analysis.health.neighbours import (
     StoredFile,
     StoredSignals,
     _moved_markers,
+    _named_test_moved,
 )
 
 _PATH = "src/a.py"
@@ -66,3 +68,35 @@ def test_assertion_blocks_follow_an_edited_partner_past_or_present(
 ) -> None:
     was = StoredFile(True, 5.0, assertion_partners=frozenset({before}))
     assert _moved(was, pairs=[_pair(now)], is_test=True) - {"dry_violation"} == moved
+
+
+_OF_FUNCTION, _OF_FILE = "tests/test_run.py", "tests/test_a.py"
+
+
+@pytest.mark.parametrize(
+    ("named", "lines", "reached", "graph", "moved"),
+    [
+        pytest.param(_OF_FUNCTION, (3, 9), True, True, False, id="the test of its function"),
+        pytest.param("tests/gone.py", (3, 9), True, True, True, id="that test moved"),
+        pytest.param(_OF_FILE, (3, 9), False, True, False, id="no test reaches the function"),
+        pytest.param(_OF_FUNCTION, (3, 9), False, True, True, id="none reaches it any more"),
+        pytest.param(_OF_FILE, (None, None), True, True, False, id="a finding of the whole file"),
+        pytest.param(_OF_FILE, (3, 9), True, False, False, id="without a graph"),
+        pytest.param(None, (3, 9), False, False, True, id="a first test for the file"),
+    ],
+)
+def test_a_finding_that_would_name_another_test_file(named, lines, reached, graph, moved) -> None:
+    index = SimpleNamespace(resolve_function=lambda path, start, func_end: f"{path}::run")
+    evaluator = SimpleNamespace(
+        analyzer=SimpleNamespace(_execution_graph=lambda: index if graph else None),
+        file_test=lambda _path: _OF_FILE,
+    )
+    nearest = {f"{_PATH}::run": MappedTest(f"{_OF_FUNCTION}::test_run", 1) if reached else None}
+    was = StoredFile(True, named_tests={lines: named})
+
+    def judged(is_test: bool) -> bool:
+        file = SimpleNamespace(file_info=SimpleNamespace(path=_PATH, is_test=is_test))
+        return _named_test_moved(evaluator, file, was, nearest)
+
+    assert judged(is_test=False) is moved
+    assert not judged(is_test=True)

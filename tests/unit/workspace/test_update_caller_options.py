@@ -209,7 +209,7 @@ def test_update_drops_the_graph_seed_before_rewriting_the_graph(
 ):
     import repowise.core.pipeline.incremental.graph_seed as graph_seed
 
-    async def _skipped_save(_repo_path, _builder):
+    async def _skipped_save(_repo_path, _builder, **_health):
         return None
 
     # A save that writes nothing must not leave the old snapshot behind.

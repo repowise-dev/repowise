@@ -60,7 +60,13 @@ async def test_only_a_pass_that_scored_replaces_the_stored_rows(
         (await session.execute(query)).scalar_one().status = "acknowledged"
 
     async def write(metrics: list[dict]) -> None:
-        report = SimpleNamespace(metrics=metrics, findings=[], kpis={})
+        report = SimpleNamespace(
+            metrics=metrics,
+            findings=[],
+            kpis={},
+            function_blame_rows=[],
+            function_blame_files=set(),
+        )
         if writer == "health":
             await asyncio.to_thread(_persist_health, tmp_path, report=report)
             return

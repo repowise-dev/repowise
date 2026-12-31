@@ -81,6 +81,12 @@ class FileFacts(Generic[T]):
         self._fresh[key] = value
         return value
 
+    def kept(self, key: Hashable) -> T | None:
+        """The fact stored or computed under *key*, or None. A hit is shared: do not mutate it."""
+        if key not in self._fresh and key in self._stored:
+            self._fresh[key] = self._stored[key]
+        return self._fresh.get(key)
+
     def save(self, *, spare: int = 0) -> None:
         """Write the facts used this run, unless they are the ones already stored.
 

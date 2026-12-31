@@ -309,31 +309,20 @@ async def test_a_spotlight_render_key_moves_when_its_template_does(
     """The key is only worth storing if a template edit actually moves it."""
     from repowise.core.generation.page_generator.structural import (
         SYMBOL_SPOTLIGHT_TEMPLATE,
-        structural_content_hash,
         structural_fingerprint,
     )
 
     _, gen = _make_gen(GenerationConfig(), sample_source_bytes)
-    page = await gen.generate_symbol_spotlight(
-        sample_parsed_file.symbols[0],
-        sample_parsed_file,
-        sample_graph,
+    shown = (sample_parsed_file.symbols[0], sample_parsed_file, sample_graph)
+    page = await gen.generate_symbol_spotlight(*shown)
+    again = await gen.generate_symbol_spotlight(*shown)
+    gen._structural_fingerprints[SYMBOL_SPOTLIGHT_TEMPLATE] = structural_fingerprint(
+        SYMBOL_SPOTLIGHT_TEMPLATE, source="# an older template"
     )
+    older = await gen.generate_symbol_spotlight(*shown)
 
-    subject = sample_parsed_file.content_hash
-    style_fp = resolve_style(DEFAULT_STYLE).fingerprint
-    current = structural_content_hash(
-        subject, structural_fingerprint(SYMBOL_SPOTLIGHT_TEMPLATE, style_fingerprint=style_fp)
-    )
-    older = structural_content_hash(
-        subject,
-        structural_fingerprint(
-            SYMBOL_SPOTLIGHT_TEMPLATE, style_fingerprint=style_fp, source="# an older template"
-        ),
-    )
-
-    assert page.metadata["render_key"] == current
-    assert page.metadata["render_key"] != older
+    assert page.metadata["render_key"] == again.metadata["render_key"]
+    assert page.metadata["render_key"] != older.metadata["render_key"]
 
 
 async def test_onboarding_page_type_constant_matches_system_prompts():

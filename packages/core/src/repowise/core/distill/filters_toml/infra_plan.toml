@@ -39,6 +39,14 @@ keep_lines_matching = [
   "has changed|has been (?:added|removed|changed)",  # helm-diff resource headers
 ]
 
+# With -no-color an error has no box. Terraform prints errors last, so all that
+# follows the first one explains it, except progress that is still coming in.
+keep_after_matching = ["^Error: "]
+strip_lines_matching = [
+  ": (?:Refreshing state|Reading|Creating|Modifying|Destroying|Still \\w+)\\.\\.\\.",
+  ": \\w+ complete after ",
+]
+
 # ---- inline tests ------------------------------------------------------------
 
 [[tests.infra_plan]]
@@ -172,3 +180,83 @@ expected = """╷
 │
 │ An argument named "amii" is not expected here. Did you mean "ami"?
 ╵"""
+
+[[tests.infra_plan]]
+name = "an unboxed error keeps its source line and explanation"
+input = """
+aws_subnet.s0: Refreshing state... [id=subnet-0]
+aws_subnet.s1: Refreshing state... [id=subnet-1]
+aws_subnet.s2: Refreshing state... [id=subnet-2]
+aws_subnet.s3: Refreshing state... [id=subnet-3]
+aws_subnet.s4: Refreshing state... [id=subnet-4]
+aws_subnet.s5: Refreshing state... [id=subnet-5]
+aws_subnet.s6: Refreshing state... [id=subnet-6]
+aws_subnet.s7: Refreshing state... [id=subnet-7]
+aws_subnet.s8: Refreshing state... [id=subnet-8]
+aws_subnet.s9: Refreshing state... [id=subnet-9]
+aws_subnet.s10: Refreshing state... [id=subnet-10]
+aws_subnet.s11: Refreshing state... [id=subnet-11]
+
+Error: Unsupported argument
+
+  on main.tf line 12, in resource "aws_instance" "web":
+  12:   amii = "ami-123"
+
+An argument named "amii" is not expected here. Did you mean "ami"?
+"""
+expected = """Error: Unsupported argument
+
+  on main.tf line 12, in resource "aws_instance" "web":
+  12:   amii = "ami-123"
+
+An argument named "amii" is not expected here. Did you mean "ami"?"""
+
+[[tests.infra_plan]]
+name = "several unboxed errors keep their explanations, without late progress lines"
+input = """
+aws_subnet.s0: Refreshing state... [id=subnet-0]
+aws_subnet.s1: Refreshing state... [id=subnet-1]
+aws_subnet.s2: Refreshing state... [id=subnet-2]
+aws_subnet.s3: Refreshing state... [id=subnet-3]
+aws_subnet.s4: Refreshing state... [id=subnet-4]
+aws_subnet.s5: Refreshing state... [id=subnet-5]
+aws_subnet.s6: Refreshing state... [id=subnet-6]
+aws_subnet.s7: Refreshing state... [id=subnet-7]
+aws_subnet.s8: Refreshing state... [id=subnet-8]
+aws_subnet.s9: Refreshing state... [id=subnet-9]
+aws_subnet.s10: Refreshing state... [id=subnet-10]
+aws_subnet.s11: Refreshing state... [id=subnet-11]
+aws_instance.web: Creating...
+aws_instance.web: Still creating... [10s elapsed]
+
+Error: creating EC2 Instance: InvalidAMIID.NotFound
+
+  with aws_instance.web,
+  on main.tf line 10, in resource "aws_instance" "web":
+  10: resource "aws_instance" "web" {
+
+The image id '[ami-123]' does not exist
+aws_subnet.late: Refreshing state... [id=subnet-late]
+aws_s3_bucket.logs: Creation complete after 2s [id=logs]
+
+Error: Missing required argument
+
+  on db.tf line 3, in resource "aws_db_instance" "main":
+   3: resource "aws_db_instance" "main" {
+
+The argument "instance_class" is required, but no definition was found.
+"""
+expected = """Error: creating EC2 Instance: InvalidAMIID.NotFound
+
+  with aws_instance.web,
+  on main.tf line 10, in resource "aws_instance" "web":
+  10: resource "aws_instance" "web" {
+
+The image id '[ami-123]' does not exist
+
+Error: Missing required argument
+
+  on db.tf line 3, in resource "aws_db_instance" "main":
+   3: resource "aws_db_instance" "main" {
+
+The argument "instance_class" is required, but no definition was found."""

@@ -12,7 +12,7 @@ import contextlib
 import math
 import os
 import time
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,12 +29,11 @@ from repowise.cli.helpers import (
     run_async,
     save_state,
 )
-from repowise.core.analysis.health import health_analyzer_changed
+from repowise.core.analysis.health import rescore_due
 from repowise.core.analysis.security.patterns import security_scanner_changed
 from repowise.core.ingestion.git_indexer import (
     GIT_HISTORY_VERSION,
     GIT_HISTORY_VERSION_KEY,
-    git_history_stale,
 )
 from repowise.core.pipeline import PhaseTimings, timed
 from repowise.core.pipeline.incremental.prune import (
@@ -44,7 +43,7 @@ from repowise.core.pipeline.incremental.prune import (
     record_prune_refusal,
     save_hold_evidence,
 )
-from repowise.core.pipeline.incremental.repair import record_repair_marker
+from repowise.core.pipeline.incremental.repair import record_repair_marker, settle_health
 from repowise.core.pipeline.incremental.rescore import (  # noqa: F401 (re-export)
     RescoreCoverage,
     rescore_health_from_store,
@@ -399,7 +398,7 @@ def _rescore_stale_findings(
     source_map: dict | None,
     exclude_patterns: list[str] | None,
     force_full_rescore: bool,
-    git_persisted: bool,
+    failed_steps: list[str],
     timings: PhaseTimings | None,
     write_began: datetime,
 ) -> tuple[Any, Any, Any]:
@@ -429,7 +428,7 @@ def _rescore_stale_findings(
             )
     # The re-score reads git rows from the store: scored over rows that did not
     # land, it is not stamped, so the next update re-scores after the repair.
-    if rescored and git_persisted:
+    if rescored and "Git persist" not in failed_steps:
         # Only the time gate reads this, and it treats a non-numeric value as
         # "never re-scored", so leave a real stamp alone rather than writing
         # None over it when git gave us no timestamp.
@@ -438,6 +437,7 @@ def _rescore_stale_findings(
         from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
 
         health_analyzer_version = HEALTH_ANALYZER_VERSION
+        settle_health(failed_steps)
     if force_full_rescore and not rescored:
         raise RuntimeError(
             "Configuration-triggered health re-score failed; the previous "
@@ -842,9 +842,11 @@ def _persist_index_only_update(
     retain_config_fingerprint: bool = False,
     timings: PhaseTimings | None = None,
     unchecked_repair: dict | None = None,
+    record_reads: Callable[[list[str]], None] = lambda _failed: None,
     content_snapshot: dict[str, str] | None = None,
     content_docs_pending: bool = False,
     dead_code_failed: bool = False,
+    health_failed: bool = False,
 ) -> None:
     """Persist the index-only update (graph + symbols + git + dead-code + health + KG),
     save state, and print the completion line. No LLM regeneration.
@@ -905,6 +907,7 @@ def _persist_index_only_update(
             partial_health_report,
             changed_paths,
             dead_code_failed=dead_code_failed,
+            health_failed=health_failed,
             doc_drift_report=doc_drift_report,
             file_diffs=file_diffs,
             knowledge_graph_result=knowledge_graph_result,
@@ -947,11 +950,12 @@ def _persist_index_only_update(
             source_map=source_map,
             exclude_patterns=exclude_patterns,
             force_full_rescore=force_full_rescore,
-            git_persisted="Git persist" not in failed_steps,
+            failed_steps=failed_steps,
             timings=timings,
             write_began=write_began,
         )
     )
+    record_reads([*failed_steps, *prune_refusals])  # on *state*, by what was stored
     stored_dependency_fps = state.get("config_dependency_fingerprints")
     stamped_dependency_fps = retain_stale_buckets(
         stored_dependency_fps,
@@ -1177,6 +1181,7 @@ _INDEX_STAMPS = (
     "health_analyzer_version",
     "security_scanner_version",
     "working_tree_paths",
+    "uncommitted_reads",
 )
 
 
@@ -1190,6 +1195,8 @@ def save_index_state(run: Any, failed_steps: list[str]) -> None:
     """
     stored = load_state(run.repo_path)
     state = {**stored, **{key: run.state[key] for key in _INDEX_STAMPS if key in run.state}}
+    if "uncommitted_reads" not in run.state:  # the run settled them all
+        state.pop("uncommitted_reads", None)
     backfill_docs_pointer(state, stored)
     # An index synced by file content has no range to come back to: a commit
     # here beside a null docs pointer would read as documented.
@@ -1365,6 +1372,22 @@ def parser_changed(repo_path: Path) -> bool:
     return graph_outdated(repo_path)
 
 
+def coverage_unread(repo_path: Path) -> bool:
+    """Whether ``coverage add`` stored percentages the health rows do not have yet."""
+    from repowise.core.persistence.crud import files_scored_with_other_coverage
+    from repowise.core.persistence.crud.repository import read_repo_store
+
+    try:
+        return bool(
+            read_repo_store(
+                repo_path, lambda db, repo: files_scored_with_other_coverage(db, repo.id)
+            )
+        )
+    except Exception as exc:
+        log.debug("coverage_unread_check_failed", error=str(exc))
+        return False
+
+
 def renderer_changed(
     stored_fp: str | None, current_fp: str, docs_mode: str, *, index_only: bool
 ) -> bool:
@@ -1409,35 +1432,10 @@ def rescan_security_if_changed(
 
 
 def full_rescore_due(state: dict, head_ts: float | None) -> bool:
-    """Whether a full health re-score is due this update.
-
-    Three independent triggers:
-
-    * the analyzer changed since these rows were written — re-score now, so a
-      correction lands on the next update rather than waiting out the timer;
-    * this update re-reads the whole git history over rows a stamped walk
-      wrote (rules changed, or a linked bug issue came or went): every file's
-      git rows move, prior-defect counts among them, and a finding scored over
-      the old rows would outlive them;
-    * the periodic idle-file cadence (#728).
-
-    The version check is deliberately ahead of the ``head_ts`` guard: an
-    analyzer change invalidates the rows whether or not git is readable.
-
-    Absent ``head_ts`` (git unavailable) → the time gate cannot fire. Absent
-    time stamp (never re-scored, or legacy state) → due, to establish the
-    recovered baseline.
-    """
-    if health_analyzer_changed(state):
-        return True
-    if GIT_HISTORY_VERSION_KEY in state and git_history_stale(state):
-        return True
-    if head_ts is None:
-        return False
-    last = state.get("last_full_rescore_at")
-    if not isinstance(last, int | float):
-        return True
-    return (head_ts - float(last)) >= _full_rescore_interval_days() * 86400.0
+    """The shared rule, with the interval read here so a malformed one is warned about."""
+    return rescore_due.full_rescore_due(
+        state, head_ts, interval_days=_full_rescore_interval_days()
+    )
 
 
 def run_decay_health_rescore(

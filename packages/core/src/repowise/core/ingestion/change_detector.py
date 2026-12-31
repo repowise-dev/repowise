@@ -72,8 +72,9 @@ class FileDiff:
     trigger_commit_message: str | None = None
     trigger_commit_author: str | None = None
     diff_text: str | None = None  # unified diff, capped at 4K chars
-    # A claimed document still on disk that can no longer be indexed, so its
-    # "deleted" status must outweigh the file's presence when rows are pruned.
+    # A claimed document still on disk that can no longer be indexed, or a tracked file
+    # deleted with an uncommitted edit in its rows: "deleted" must outweigh disk and git
+    # when rows are pruned.
     unindexable: bool = False
 
 
@@ -303,6 +304,26 @@ class ChangeDetector:
                 )
         return stale
 
+    def with_undone_commits(
+        self, file_diffs: list[FileDiff], base_ref: str, synced: str | None, head: str
+    ) -> list[FileDiff]:
+        """*file_diffs* plus the files the index holds as of *synced* that went back since.
+
+        A run may diff from an older commit than the one the index was written at, to repair
+        a failed update or to catch the pages up. A file changed between the two and reverted
+        after is in no such diff, yet the index holds its rows.
+        """
+        if not synced or synced in (base_ref, head):
+            return file_diffs
+        known = {path for diff in file_diffs for path in (diff.path, diff.old_path) if path}
+        moved = {
+            path
+            for diff in self.get_changed_files(synced, head)
+            for path in (diff.path, diff.old_path)
+            if path
+        }
+        return file_diffs + self.stale_working_tree_diffs(sorted(moved), known)
+
     def unsettled_working_tree_paths(
         self, previous_paths: Iterable[str], file_diffs: list[FileDiff]
     ) -> list[str]:
@@ -318,17 +339,25 @@ class ChangeDetector:
         reread = {path for diff in file_diffs for path in (diff.path, diff.old_path) if path}
         if reread.isdisjoint(previous):
             return previous
+        uncommitted = self.uncommitted_paths()
+        if uncommitted is None:
+            return previous
+        return [path for path in previous if path not in reread or path in uncommitted]
+
+    def uncommitted_paths(self) -> set[str] | None:
+        """Every path whose file on disk is not ``HEAD``'s, None when git cannot say."""
         repo = self._get_repo()
         if repo is None:
-            return previous
+            return None
         try:
-            status = repo.git.status("--porcelain", "-z", "--no-renames", "--untracked-files=all")
+            # Not ``git status``: it names a staged edit whose file on disk is ``HEAD``'s again.
+            differ = repo.git.diff("HEAD", "--name-only", "--no-renames", "-z").split("\0")
+            untracked = self._untracked_files(repo)
         except Exception as exc:
             log.warning("working tree status failed", error=str(exc))
-            return previous
-        # Each entry is two status letters, a space and a path from the git root.
-        uncommitted = {self._within(entry[3:]) for entry in status.split("\0") if entry}
-        return [path for path in previous if path not in reread or path in uncommitted]
+            return None
+        # git names each path from its root.
+        return {path for path in map(self._within, differ) if path}.union(untracked)
 
     def with_claim_changes(
         self, file_diffs: list[FileDiff], changes: ClaimChanges | None

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -87,12 +88,16 @@ async def refresh_unchanged_history(
         for r in refreshed
         if _numbers_moved(r, stored[r.file_path])
     ]
-    finding_writes = [
-        r
-        for r in refreshed
-        if _history_findings_moved(r, findings_by_path.get(r.file_path, []), markers)
-    ]
-    if not metric_writes and not finding_writes:
+    finding_writes = []
+    says: list[tuple[Any, Any]] = []
+    for r in refreshed:
+        held = findings_by_path.get(r.file_path, [])
+        moved = None if _history_findings_moved(r, held, markers) else _moved_says(r, held, markers)
+        if moved is None:
+            finding_writes.append(r)
+        else:
+            says += moved
+    if not metric_writes and not finding_writes and not says:
         return 0
 
     # One savepoint over both: a file whose findings were rewritten but whose
@@ -111,11 +116,14 @@ async def refresh_unchanged_history(
             )
         if metric_writes:
             await upsert_health_metrics(session, repo_id, metric_writes)
+        for row, now in says:
+            row.reason, row.details_json = now.reason, json.dumps(now.details)
     logger.debug(
         "health_history_refreshed",
         repo_id=repo_id,
         metric_rows=len(metric_writes),
         finding_rows=len(finding_writes),
+        text_rows=len(says),
         markers=len(markers),
     )
     return len(finding_writes)
@@ -165,11 +173,15 @@ async def _put_in_function_churn(
 def _numbers_moved(refreshed: Any, stored: Any) -> bool:
     """Whether the stored row's numbers differ from the re-scored ones.
 
-    Includes a row whose split was never recorded, so the first update after
+    Each score on its own: a performance finding of a file this run did not change moves
+    only that one. Includes a row whose split was never recorded, so the first update after
     the split ships backfills it without touching any finding.
     """
     return (
-        _differs(refreshed.score, stored.score, 2)
+        any(
+            _differs(getattr(refreshed, column), getattr(stored, column), 2)
+            for column in ("score", "defect_score", "maintainability_score", "performance_score")
+        )
         or _differs(refreshed.structure_deduction, stored.structure_deduction, 3)
         or _differs(refreshed.history_deduction, stored.history_deduction, 3)
     )
@@ -223,6 +235,45 @@ def _history_findings_moved(
         }
 
     return key(refreshed.findings) != key(stored_findings)
+
+
+def _moved_says(
+    refreshed: Any, stored_findings: list[Any], markers: frozenset[str]
+) -> list[tuple[Any, Any]] | None:
+    """The stored findings that stand but quote an old rank, each with the finding of now.
+
+    Another file's commit moves the ranks, and a rewrite would give a new id to a finding
+    nobody touched. ``None`` when one came, went or weighs another amount: that is a rewrite.
+    """
+    from repowise.core.analysis.health.finding_identity import finding_public_id
+    from repowise.core.analysis.health.rows import detail_map
+
+    def weighs(finding: Any) -> tuple[str, float]:
+        return str(finding.severity), round(float(finding.health_impact or 0.0), 3)
+
+    def says(finding: Any) -> tuple:
+        kind = finding.biomarker_type, finding.function_name
+        return *kind, *weighs(finding), finding.reason, detail_map(finding)
+
+    # One for one, so two equal findings do not stand for a single one.
+    new = [(says(f), f) for f in refreshed.findings if f.biomarker_type in markers]
+    old = []
+    for held in (f for f in stored_findings if f.biomarker_type in markers):
+        said = says(held)
+        same = next((i for i, (now, _) in enumerate(new) if now == said), None)
+        if same is None:
+            old.append(held)
+        else:
+            del new[same]
+
+    def by_identity(findings: list[Any]) -> list[tuple]:
+        keyed = [((finding_public_id(f), *weighs(f)), f) for f in findings]
+        return sorted(keyed, key=lambda pair: pair[0])
+
+    was, now = by_identity(old), by_identity([f for _, f in new])
+    if [key for key, _ in was] != [key for key, _ in now]:
+        return None
+    return [(held, f) for (_, held), (_, f) in zip(was, now, strict=True)]
 
 
 def _any_resolved(findings: list[Any], markers: frozenset[str]) -> bool:
@@ -281,6 +332,13 @@ async def _persist_neighbours(
         )
 
 
+def _dependents(report: Any) -> Any:
+    """How many use each file. ``None`` when the pass that counts them is incomplete: the
+    stored counts then stay."""
+    usage = None if getattr(report, "incomplete", None) else getattr(report, "usage", None)
+    return None if usage is None else usage.dependents
+
+
 def _refreshed_metric(refreshed: Any, stored: Any, commit: str | None) -> dict:
     """The stored metric row with the rescored numbers written over it.
 
@@ -319,178 +377,27 @@ def _refreshed_metric(refreshed: Any, stored: Any, commit: str | None) -> dict:
     }
 
 
-async def persist_partial_health(
+async def _settle_history(
     session: Any,
     repo_id: str,
     report: Any,
-    repo_path: Any = None,
-    *,
-    timings: PhaseTimings | None = None,
+    changed_paths: list[str],
+    repo_path: Any,
+    timings: PhaseTimings | None,
 ) -> None:
-    """Upsert health findings + metrics for the changed-files subset.
+    """Bring every file's history findings and score to the metadata of this run."""
+    from repowise.core.pipeline.persist import leave_out_false_positives
 
-    Unlike ``persist_pipeline_result`` (which delete-then-inserts the
-    whole repo), this writer only touches rows whose ``file_path`` is in
-    the partial report — so unchanged files keep their existing findings
-    and metrics across an incremental ``repowise update``.
-
-    ``timings`` records each step under ``persist.health.*``. The steps after
-    the scoped writes are repository-wide, so ``persist.health`` alone cannot
-    say which of them an update pays for.
-    """
-    from repowise.core.analysis.lineage import similar_by_source
-    from repowise.core.evidence.hotness import refresh_symbol_hotness
-    from repowise.core.persistence.crud import (
-        PayoffContext,
-        finalize_performance_opportunities,
-        finalize_refactoring_opportunities,
-        refresh_health_classifications,
-        upsert_health_findings,
-        upsert_health_metrics,
-        upsert_refactoring_suggestions,
-        write_function_facts,
-    )
-    from repowise.core.pipeline.persist import (
-        _analyzed_commit,
-        leave_out_false_positives,
-        path_liveness,
-        persist_skipped_generated_placeholders,
-    )
-
-    await persist_skipped_generated_placeholders(
-        session,
-        repo_id,
-        repo_path=repo_path,
-        analyzed_commit=await _analyzed_commit(session, repo_id),
-    )
-
-    # Graph classification can change even when no source file was analysed.
-    await refresh_health_classifications(session, repo_id, repo_root=repo_path)
-
-    changed_paths = sorted(
-        set(getattr(report, "authoritative_paths", None) or ())
-        or {m.file_path for m in report.metrics or []}
-    )
-    performance_paths = sorted(
-        set(getattr(report, "performance_authoritative_paths", None) or ()) - set(changed_paths)
-    )
-    # Nothing analysed: a deletion-only update runs no health analysis, so it
-    # has no role map to restamp stored roles with. Roles, like performance
-    # findings, refresh on the next run that analyses any file.
-    if not changed_paths and not performance_paths:
-        # Measured functions still follow the new commit and any deleted ones.
-        with timed(timings, "persist.health.hotness"):
-            await refresh_symbol_hotness(
-                session,
-                repo_id,
-                head_commit=await _analyzed_commit(session, repo_id),
-                repo_path=repo_path,
-            )
-        return
-    analyzed_commit = await _analyzed_commit(session, repo_id)
-    # One savepoint over the findings and everything derived from them. This
-    # writer's caller logs a failed step and carries on to commit the rest of
-    # the run, so without the savepoint a rebuild that failed halfway would
-    # leave the queue describing findings that were never stored.
-    async with session.begin_nested():
-        if changed_paths:
-            await upsert_health_metrics(
-                session,
-                repo_id,
-                report.metrics or [],
-                analyzed_commit=analyzed_commit,
-            )
-            await upsert_health_findings(
-                session, repo_id, list(report.findings or []), file_paths=changed_paths
-            )
-        if performance_paths:
-            await upsert_health_findings(
-                session,
-                repo_id,
-                list(report.findings or []),
-                file_paths=performance_paths,
-                dimension="performance",
-            )
-        await _persist_neighbours(
-            session, repo_id, getattr(report, "neighbours", None) or [], analyzed_commit
-        )
-        # Refactoring suggestions for the changed files only (unchanged files
-        # keep theirs). Scoped reconciliation across the full changed-file set,
-        # so a file that became clean has its plans resolved rather than left
-        # standing, and a plan that survived the edit keeps its id.
-        if changed_paths:
-            await upsert_refactoring_suggestions(
-                session,
-                repo_id,
-                [
-                    suggestion
-                    for suggestion in (getattr(report, "refactoring_suggestions", None) or [])
-                    if suggestion.refactoring_type != "performance_fix"
-                ],
-                file_paths=changed_paths,
-                # Before the facts below replace the stored ones: those are the
-                # measures a resolved plan was detected against.
-                payoff=PayoffContext(
-                    fact_rows=getattr(report, "function_facts", None),
-                    is_live=path_liveness(repo_path),
-                    commit=analyzed_commit,
-                ),
-            )
-        # Facts for the files this run walked; roles and nearest tests for every
-        # stored row, written only where they moved. No rows means no graph to
-        # key them on: the stored ones stay. Before the finalizers, which read
-        # each plan's nearest tests off these rows.
-        fact_rows = getattr(report, "function_facts", None)
-        if fact_rows is not None:
-            renames = getattr(report, "renamed_paths", None) or {}
-            with timed(timings, "persist.health.facts"):
-                await write_function_facts(
-                    session,
-                    repo_id,
-                    fact_rows,
-                    file_paths={*changed_paths, *performance_paths},
-                    roles=getattr(report, "execution_roles", None),
-                    tests=getattr(report, "function_tests", None),
-                    # Where a moved function came from: its file was deleted or renamed away.
-                    departed={*renames, *(getattr(report, "deleted_paths", None) or ())},
-                    renames=renames,
-                    commit=analyzed_commit,
-                    similar=similar_by_source(repo_path, getattr(report, "base_commit", None)),
-                )
-        # The measured functions follow the facts just written: ids, lineage
-        # and bodies. Nothing is read past one lookup without stored evidence.
-        with timed(timings, "persist.health.hotness"):
-            await refresh_symbol_hotness(
-                session, repo_id, head_commit=analyzed_commit, repo_path=repo_path
-            )
-        # A partial run sees a subset of the findings, so the plans and the
-        # queue it would derive are a subset too. Both are rebuilt here instead,
-        # from the merged stored rows, by the same writer the full path uses.
-        # That is what makes the two paths agree, and it retires the file-scoped
-        # plan bookkeeping that used to try to reach a shared intervention from
-        # its callers.
-        with timed(timings, "persist.health.finalize_performance"):
-            await finalize_performance_opportunities(
-                session,
-                repo_id,
-                analyzed_commit=analyzed_commit,
-                plan_policy=getattr(report, "performance_plan_policy", None),
-                execution_roles=getattr(report, "execution_roles", None),
-            )
-        # Repository-wide, like the queue above and for the same reason: an
-        # opportunity folds a file's plans, and a file this run did not touch
-        # can still lose one when a cross-file plan elsewhere resolves.
-        with timed(timings, "persist.health.finalize_refactoring"):
-            await finalize_refactoring_opportunities(
-                session, repo_id, analyzed_commit=analyzed_commit
-            )
     # Per-function blame rollup for the changed files (keeps git_function_blame
     # current between full indexes; FULL git tier only — empty otherwise).
     fn_blame_rows = getattr(report, "function_blame_rows", None)
-    if fn_blame_rows:
+    blamed = getattr(report, "function_blame_files", None) or set()
+    if fn_blame_rows or blamed:
         from repowise.core.persistence.crud import replace_git_function_blame_for_files
 
-        await replace_git_function_blame_for_files(session, repo_id, fn_blame_rows)
+        await replace_git_function_blame_for_files(
+            session, repo_id, fn_blame_rows or [], file_paths=blamed
+        )
     # The refresh below judges every file by the bar these counts give.
     await _put_in_function_churn(session, repo_id, report, changed_paths)
     # Only a full index rewrites the whole population, so rows an older version
@@ -524,9 +431,197 @@ async def persist_partial_health(
                 logger.debug("health_history_refresh_skipped", repo_id=repo_id, error=str(exc))
     # For the files the refresh passes over, such as generated ones.
     await leave_out_false_positives(session, repo_id)
-    # The store now holds the merged repository, so the snapshot describes the
-    # whole of it, not this run's changed files.
-    from repowise.core.pipeline.persist import snapshot_health_from_store
 
-    with timed(timings, "persist.health.snapshot"):
-        await snapshot_health_from_store(session, repo_id)
+
+async def persist_partial_health(
+    session: Any,
+    repo_id: str,
+    report: Any,
+    repo_path: Any = None,
+    *,
+    timings: PhaseTimings | None = None,
+) -> None:
+    """Upsert health findings + metrics for the changed-files subset.
+
+    Unlike ``persist_pipeline_result`` (which delete-then-inserts the
+    whole repo), this writer only touches rows whose ``file_path`` is in
+    the partial report — so unchanged files keep their existing findings
+    and metrics across an incremental ``repowise update``.
+
+    ``timings`` records each step under ``persist.health.*``. The steps after
+    the scoped writes are repository-wide, so ``persist.health`` alone cannot
+    say which of them an update pays for.
+    """
+    from repowise.core.analysis.lineage import similar_by_source
+    from repowise.core.analysis.test_collection import one_test_lookup
+    from repowise.core.evidence.hotness import refresh_symbol_hotness
+    from repowise.core.persistence.crud import (
+        PayoffContext,
+        finalize_performance_opportunities,
+        finalize_refactoring_opportunities,
+        recount_plan_callers,
+        refresh_health_classifications,
+        upsert_health_findings,
+        upsert_health_metrics,
+        upsert_refactoring_suggestions,
+        write_function_facts,
+    )
+    from repowise.core.persistence.crud.analysis.health import save_model_reads
+    from repowise.core.pipeline.persist import (
+        _analyzed_commit,
+        path_liveness,
+        persist_skipped_generated_placeholders,
+    )
+
+    await persist_skipped_generated_placeholders(
+        session,
+        repo_id,
+        repo_path=repo_path,
+        analyzed_commit=await _analyzed_commit(session, repo_id),
+    )
+
+    # Graph classification can change even when no source file was analysed.
+    await refresh_health_classifications(session, repo_id, repo_root=repo_path)
+
+    changed_paths = sorted(
+        set(getattr(report, "authoritative_paths", None) or ())
+        or {m.file_path for m in report.metrics or []}
+    )
+    performance_paths = sorted(
+        set(getattr(report, "performance_authoritative_paths", None) or ()) - set(changed_paths)
+    )
+    dependents = _dependents(report)
+    # Nothing scored and no finding moved in another file.
+    if not changed_paths and not performance_paths and not getattr(report, "neighbours", None):
+        # A deleted test or caller still leaves the rows of the functions it reached.
+        if getattr(report, "function_facts", None) is not None:
+            with timed(timings, "persist.health.facts"):
+                await write_function_facts(
+                    session,
+                    repo_id,
+                    (),
+                    file_paths=(),
+                    roles=getattr(report, "execution_roles", None),
+                    tests=getattr(report, "function_tests", None),
+                )
+        # Measured functions still follow the new commit and any deleted ones.
+        with timed(timings, "persist.health.hotness"):
+            await refresh_symbol_hotness(
+                session,
+                repo_id,
+                head_commit=await _analyzed_commit(session, repo_id),
+                repo_path=repo_path,
+            )
+        # A deleted importer still moves the counts of the plans it used.
+        async with session.begin_nested():
+            if dependents is not None and await recount_plan_callers(session, repo_id, dependents):
+                await finalize_refactoring_opportunities(
+                    session, repo_id, analyzed_commit=await _analyzed_commit(session, repo_id)
+                )
+        return
+    analyzed_commit = await _analyzed_commit(session, repo_id)
+    # One savepoint over the findings and everything derived from them. This
+    # writer's caller logs a failed step and carries on to commit the rest of
+    # the run, so without the savepoint a rebuild that failed halfway would
+    # leave the queue describing findings that were never stored.
+    async with session.begin_nested():
+        if changed_paths:
+            await upsert_health_metrics(
+                session,
+                repo_id,
+                report.metrics or [],
+                analyzed_commit=analyzed_commit,
+            )
+            await upsert_health_findings(
+                session, repo_id, list(report.findings or []), file_paths=changed_paths
+            )
+        if performance_paths:
+            await upsert_health_findings(
+                session,
+                repo_id,
+                list(report.findings or []),
+                file_paths=performance_paths,
+                dimension="performance",
+            )
+        await save_model_reads(session, repo_id, report)
+        await _persist_neighbours(
+            session, repo_id, getattr(report, "neighbours", None) or [], analyzed_commit
+        )
+        # Refactoring suggestions for the changed files only (unchanged files
+        # keep theirs). Scoped reconciliation across the full changed-file set,
+        # so a file that became clean has its plans resolved rather than left
+        # standing, and a plan that survived the edit keeps its id.
+        if changed_paths:
+            await upsert_refactoring_suggestions(
+                session,
+                repo_id,
+                [
+                    suggestion
+                    for suggestion in (getattr(report, "refactoring_suggestions", None) or [])
+                    if suggestion.refactoring_type != "performance_fix"
+                ],
+                file_paths=changed_paths,
+                users_known=dependents is not None,
+                # Before the facts below replace the stored ones: those are the
+                # measures a resolved plan was detected against.
+                payoff=PayoffContext(
+                    fact_rows=getattr(report, "function_facts", None),
+                    is_live=path_liveness(repo_path),
+                    commit=analyzed_commit,
+                ),
+            )
+        # Facts for the files this run walked; roles and nearest tests for every
+        # stored row, written only where they moved. No rows means no graph to
+        # key them on: the stored ones stay. Before the finalizers, which read
+        # each plan's nearest tests off these rows.
+        fact_rows = getattr(report, "function_facts", None)
+        if fact_rows is not None:
+            renames = getattr(report, "renamed_paths", None) or {}
+            with timed(timings, "persist.health.facts"):
+                await write_function_facts(
+                    session,
+                    repo_id,
+                    fact_rows,
+                    file_paths={*changed_paths, *performance_paths},
+                    roles=getattr(report, "execution_roles", None),
+                    tests=getattr(report, "function_tests", None),
+                    # Where a moved function came from: its file was deleted or renamed away.
+                    departed={*renames, *(getattr(report, "deleted_paths", None) or ())},
+                    renames=renames,
+                    pruned=getattr(report, "departed_functions", ()),
+                    commit=analyzed_commit,
+                    similar=similar_by_source(repo_path, getattr(report, "base_commit", None)),
+                )
+        # The measured functions follow the facts just written: ids, lineage
+        # and bodies. Nothing is read past one lookup without stored evidence.
+        with timed(timings, "persist.health.hotness"):
+            await refresh_symbol_hotness(
+                session, repo_id, head_commit=analyzed_commit, repo_path=repo_path
+            )
+        # Before the finalizers: both read the findings and scores this settles, and a
+        # finding it rewrites gets a new id, which the plans name.
+        await _settle_history(session, repo_id, report, changed_paths, repo_path, timings)
+        # A partial run sees a subset of the findings, so the plans and the
+        # queue it would derive are a subset too. Both are rebuilt here instead,
+        # from the merged stored rows, by the same writer the full path uses.
+        # That is what makes the two paths agree, and it retires the file-scoped
+        # plan bookkeeping that used to try to reach a shared intervention from
+        # its callers.
+        with one_test_lookup(session):
+            with timed(timings, "persist.health.finalize_performance"):
+                await finalize_performance_opportunities(
+                    session,
+                    repo_id,
+                    analyzed_commit=analyzed_commit,
+                    plan_policy=getattr(report, "performance_plan_policy", None),
+                    execution_roles=getattr(report, "execution_roles", None),
+                )
+            if dependents is not None:
+                await recount_plan_callers(session, repo_id, dependents)
+            # Repository-wide, like the queue above and for the same reason: an
+            # opportunity folds a file's plans, and a file this run did not touch
+            # can still lose one when a cross-file plan elsewhere resolves.
+            with timed(timings, "persist.health.finalize_refactoring"):
+                await finalize_refactoring_opportunities(
+                    session, repo_id, analyzed_commit=analyzed_commit
+                )

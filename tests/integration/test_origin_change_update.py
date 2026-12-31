@@ -432,13 +432,13 @@ def test_a_marked_member_without_a_head_is_not_stale(tmp_path: Path) -> None:
 def test_a_workspace_scores_a_marked_member_once(
     repo: Path, monkeypatch: pytest.MonkeyPatch, member: str
 ) -> None:
-    """Whatever comes of the score, the next pass has nothing to do."""
+    """One good score, and the next pass has nothing to do. One that fails is owed."""
     tries: list[str] = []
     real = rescore.rescore_health_from_store
 
     async def tried(*args: Any, **kwargs: Any) -> Any:
         tries.append(member)
-        if member == "scoring fails":
+        if member == "scoring fails" and len(tries) == 1:
             raise RuntimeError("no score")
         return await real(*args, **kwargs)
 
@@ -452,5 +452,8 @@ def test_a_workspace_scores_a_marked_member_once(
     (repo / ".gitattributes").write_text("web/** linguist-generated\n", encoding="utf-8")
 
     assert _update_workspace_of(repo).updated
+    if member == "scoring fails":
+        assert _update_workspace_of(repo).health_rescored
+        assert _stored(repo)["origins"]["web/app.py"] == "generated"
     assert _update_workspace_of(repo).skipped_reason == "up_to_date"
-    assert tries == [member]
+    assert len(tries) == (2 if member == "scoring fails" else 1)

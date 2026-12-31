@@ -851,6 +851,45 @@ drops those of deleted files, takes the percentile again and judges every file b
 the stored counts (`refresh_unchanged_history`). An index without the counts keeps its bar
 until the next full index.
 
+Some markers need a much-used file or function: `brain_method`, `untested_hotspot`,
+`nested_loop_quadratic`, `hot_path_sync_io`. An import, a call or a commit anywhere can move
+an untouched file across that bar, or move the bar. The graph snapshot keeps the counts the
+last health pass judged by. The update compares them with the new ones and judges the files on either side of a crossing again
+(`neighbours.py` for the first two, the performance closure for the others). Without stored
+counts, as after a pass that failed or could not read a file, it judges every file that is over the bar or has such a finding.
+
+A report re-read by the update, or stored by `coverage add`, changes coverage of files nobody
+edited. The update compares each file's coverage with what it was scored with and judges the
+four markers that read it again where they differ. At the same commit, `coverage add` makes the
+next update score every file once.
+
+`lazy_load_in_loop` and the size of the tables a loop reads (`small_tables`) depend on models
+in other files, and no graph edge from the loop shows which. The index keeps what each file's
+loops asked of the models and the answers: a name, where the file takes it from, and what each
+attribute they read is on the model it ends at, or that it ends nowhere (`perf/model_reads.py`; the
+`model_reads` row of `read_snapshots`, written with the findings or not at all). The update asks
+the same questions of the models as they are now, whatever the commit changed, and judges a file
+with another answer again. Without that row it judges the loops of every Python file once.
+
+An update whose pass failed, could not read or parse a file or could not look for clones leaves
+`health_analyzer_version` 0 in `state.json`, and the next update scores every file again. A
+range of commits would not do: a revert takes a file out of it whose rows the incomplete pass
+wrote. A pass over every file is owed again only when it raised. What it could not read waits
+for an edit or the weekly re-score, so one bad file does not cost every update a full pass.
+
+`untested_complexity` reads each function's nearest test. A test or a call anywhere can move it,
+so the update compares the stored one (`function_facts.tests_json`) with the new one and judges
+the file again where they differ.
+It and `coverage_gap` also name a test file to extend, which can be the test of another function
+or one paired by name. The update works that file out again for each stored finding.
+
+`assertion_free_test` follows a test's calls into the helpers that assert for it. The update reads
+`graph_delta`, what moved in the graph, and judges the tests again whose way to such a helper
+moved (`asserts/oracle_reach.py`). When the graphs could not be compared it judges every test.
+
+Every run, full or update, counts the users a refactoring plan states and prices its gain from
+the findings its file has now: both move under a file nobody edited.
+
 ---
 
 ## 10. Persistence schema
@@ -916,7 +955,8 @@ repowise coverage add coverage.xml --format cobertura
 repowise status                            # Health: 7.4 (avg) · 6.2 (hotspots) · 2.1 (worst: ...)
 ```
 
-`repowise update` silently re-scores changed files only.
+`repowise update` silently re-scores the changed files, and the markers of others that a
+change moved (§9).
 
 ---
 

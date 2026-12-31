@@ -148,6 +148,7 @@ async def write_function_facts(
     roles: ExecutionRoles | None = None,
     tests: FunctionTests | None = None,
     departed: Iterable[str] = (),
+    pruned: Iterable[FunctionBody] = (),
     renames: Mapping[str, str] | None = None,
     commit: str | None = None,
     similar: SimilarFn | None = None,
@@ -159,15 +160,17 @@ async def write_function_facts(
     Each new row inherits the lineage of the replaced row it continues
     (``analysis.lineage.pair_lineage``). *departed* names deleted or renamed-away
     files whose stored rows may be where a function came from; they are read,
-    not deleted. *renames* maps old paths to new, *commit* is the commit
-    analysed, and *similar* compares a moved function's old and new bodies.
+    not deleted; *pruned* are such rows, read before a prune took them. *renames*
+    maps old paths to new, *commit* is the commit analysed, and *similar*
+    compares a moved function's old and new bodies.
     """
     # Here, not at module level: the move passes import the health analyzer,
     # which imports this package.
     from ....analysis.lineage import FunctionBody, pair_lineage
 
     paths = None if file_paths is None else [*file_paths, *departed]
-    old = await stored_bodies(session, repository_id, paths)
+    # A stored row wins over one read earlier under the same id.
+    old = [*pruned, *await stored_bodies(session, repository_id, paths)]
     if file_paths is None:
         await session.execute(delete(FunctionFact).where(FunctionFact.repository_id == repository_id))
     else:

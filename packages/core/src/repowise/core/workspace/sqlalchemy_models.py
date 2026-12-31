@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
@@ -220,13 +220,32 @@ class Models:
             return own
         source = _import_of(mod, at, name) if at is not None else mod.imports.get(name)
         if source is not None:
-            other = self.repo.module_named(source[0], mod.path, source[1])
-            if other is None or other is mod or depth > 3:
-                return None
-            return self.named(other, source[1], depth + 1)
+            return self._imported(mod.path, source, depth)
         if any(c.name == name for c in mod.classes):
             return None  # a class of its own that maps no table
         return self.by_name.get(name)
+
+    def _imported(self, importer: str, source: Sequence[str], depth: int) -> Model | None:
+        other = self.repo.module_named(source[0], importer, source[1])
+        if other is None or other.path == importer or depth > 3:
+            return None
+        return self.named(other, source[1], depth + 1)
+
+    def leads(self, path: str, name: str) -> list[str] | str:
+        """The first step of :meth:`named` from the file at *path*, for :meth:`led_to`: the
+        import *name* comes from, ``own`` (also when the file does not parse) or ``any``."""
+        mod = self.repo.module(path)
+        if mod is None or f"{path}::{name}" in self.by_key:
+            return "own"
+        if (source := mod.imports.get(name)) is not None:
+            return list(source)
+        return "own" if any(c.name == name for c in mod.classes) else "any"
+
+    def led_to(self, path: str, name: str, leads: Sequence[str]) -> Model | None:
+        """What :meth:`named` gives for the *leads* of an unchanged file, which is not parsed."""
+        if leads == "own":
+            return self.by_key.get(f"{path}::{name}")
+        return self.by_name.get(name) if leads == "any" else self._imported(path, leads, 0)
 
     def resolved(self, path: str, name: str | None) -> Model | None:
         """The one model *name* is in the module at *path* (see :meth:`named`)."""
@@ -814,7 +833,8 @@ def read_models(texts: Mapping[str, str]) -> Models | None:
     repo = _Repo(texts)
     for path in texts:
         text = texts.get(path) if path.endswith(".py") else None
-        if text is not None and DECLARES_RE.search(text):
+        # One of these words is in every match, and looking for a word is far cheaper.
+        if text and ("__tablename__" in text or "Table" in text) and DECLARES_RE.search(text):
             repo.module(path)
     models = Models(repo)
     return models if models.by_key else None

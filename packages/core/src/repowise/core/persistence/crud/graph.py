@@ -596,6 +596,16 @@ async def get_graph_metrics(
     return metrics
 
 
+async def get_in_degrees(session: AsyncSession, repository_id: str) -> dict[str, float]:
+    """Each node's stored in-degree: the one column of :func:`get_graph_metrics` plans rank by."""
+    rows = await session.execute(
+        select(GraphMetric.node_id, GraphMetric.in_degree).where(
+            GraphMetric.repository_id == repository_id
+        )
+    )
+    return {node_id: float(in_degree or 0.0) for node_id, in_degree in rows}
+
+
 async def get_all_graph_nodes(
     session: AsyncSession,
     repository_id: str,

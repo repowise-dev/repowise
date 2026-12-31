@@ -77,6 +77,11 @@ class UpdateRun:
     # The repair marker this run could not check, so it keeps it (see
     # ``unchecked_repair_marker``).
     unchecked_repair: dict | None = None
+    # A docs update keeps its base and also reads the files changed since this, the
+    # marker's commit.
+    repair_from: str | None = None
+    # The files only that repair brings: for the steps that ask no model.
+    repair_only: frozenset[str] = frozenset()
     config: ConfigChanges = field(init=False, repr=False)
     prev_renderer_fp: str | None = None
     curr_renderer_fp: str = ""
@@ -87,11 +92,17 @@ class UpdateRun:
     # Change detection.
     detector: Any = None
     working_tree_diffs: list = field(default_factory=list)
+    # Files an earlier update read with an edit that has been undone since.
+    undone_reads: list = field(default_factory=list)
+    # The files this run reads from disk to redo them, None when it analyses none.
+    redone_paths: set[str] | None = None
     analyzer_changed: bool = False
     history_stale: bool = False
     refresh_git: bool = False
     git_is_current: bool = False
     extraction_changed: bool = False
+    # Health has not read the stored coverage of some file, and no commit brings it to.
+    coverage_unread: bool = False
     # Extensions whose document extractor moved since the last index.
     claim_changes: ClaimChanges = field(default_factory=ClaimChanges)
     scanner_changed: bool = False
@@ -127,6 +138,8 @@ class UpdateRun:
     dead_code_report: Any = None
     # The dead-code pass was asked for and raised.
     dead_code_failed: bool = False
+    # The health pass raised.
+    health_failed: bool = False
     doc_drift_report: Any = None
     persisted_git_meta: Any = None
     knowledge_graph_result: Any = None
@@ -157,6 +170,11 @@ class UpdateRun:
         return bool(config and config.generation_changed) or self.wiki_rebuild
 
 
+def own_diffs(run: UpdateRun) -> list:
+    """``file_diffs`` without a repair's: all that pages and decisions may ask a model about."""
+    return [fd for fd in run.file_diffs if fd.path not in run.repair_only]
+
+
 def rework_pending(run: UpdateRun, *, defer_renderer: bool = False) -> bool:
     """Whether a moved version stamp or a forced re-read owes work no commit explains.
 
@@ -167,6 +185,7 @@ def rework_pending(run: UpdateRun, *, defer_renderer: bool = False) -> bool:
     return bool(
         run.analyzer_changed
         or run.extraction_changed
+        or run.coverage_unread
         or (run.renderer_changed and not defer_renderer)
         or run.wiki_rebuild
         or run.docs_base_lost

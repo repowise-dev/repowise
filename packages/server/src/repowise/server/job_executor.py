@@ -939,7 +939,7 @@ async def _write_index_state(
     *,
     head: str | None,
     total_pages: int,
-    health_rescored: bool = False,
+    health_rescored: bool | None = None,
     wiki_rewritten: bool = False,
 ) -> None:
     """Update state.json so CLI incremental updates know the new baseline.

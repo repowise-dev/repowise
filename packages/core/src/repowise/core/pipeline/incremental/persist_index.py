@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from repowise.core.pipeline.held_files import held_by_build
 from repowise.core.pipeline.index_persistence import (
@@ -28,8 +28,26 @@ from .commits import persist_incremental_commits
 from .external_systems import refresh_external_systems
 from .health import persist_partial_health
 from .loaders import gone_git_paths
-from .prune import REQUIRED_PRUNE_RETRY_STEPS, PruneHoldError, prune_deleted_files
+from .prune import (
+    PRUNE_FAILURE_STEP,
+    REQUIRED_PRUNE_RETRY_STEPS,
+    SYNTHETIC_PRUNE_STEP,
+    PruneHoldError,
+    prune_deleted_files,
+)
 from .routes import refresh_routes, refresh_sites
+
+if TYPE_CHECKING:
+    from .rescore import LeftOutPass
+
+#: The steps that write or delete ``graph_nodes`` and ``graph_edges`` rows.
+GRAPH_ROW_STEPS = frozenset({
+    "Config scope reconciliation",
+    "Graph nodes persist",
+    "Graph edges persist",
+    PRUNE_FAILURE_STEP,
+    SYNTHETIC_PRUNE_STEP,
+})
 
 
 @dataclass(kw_only=True)
@@ -43,6 +61,10 @@ class IncrementalPersist(PersistRun):
     # The pass was asked for and raised (``dead_code_report`` is then None).
     dead_code_failed: bool = False
     partial_health_report: Any = None
+    # The same for health.
+    health_failed: bool = False
+    # Set when it was left out for the re-score of every file that follows.
+    left_out: LeftOutPass | None = None
     changed_paths: list[str] = field(default_factory=list)
     doc_drift_report: Any | None = None
     current_graph_file_paths: set[str] | None = None
@@ -77,14 +99,18 @@ class IncrementalPersist(PersistRun):
     vector_cleanup_ids: set[str] = field(default_factory=set)
     new_doc_pages: list[Any] = field(default_factory=list)
     health_written: bool = False
+    symbols_written: bool = False
     # Set when the cleanup steps opened the store for deletes alone.
     vector_store_delete_only: bool = False
     # Refusals from the deleted-file prune: the prune ran and stopped rather
     # than failing. The caller uses them to hold the sync pointer (#5410).
     prune_refusals: list[str] = field(default_factory=list)
     retry_prune: bool = False
+    # A step that writes graph rows failed: the store may not hold this run's graph.
+    graph_rows_skipped: bool = False
 
     def skip(self, step: str, exc: Exception, *, range_scoped: bool = False) -> None:
+        self.graph_rows_skipped |= step in GRAPH_ROW_STEPS
         super().skip(step, exc, range_scoped=range_scoped)
         self.check_prune_retry_step(step, exc)
 
@@ -135,7 +161,10 @@ async def restore_complexity(ctx: IncrementalPersist) -> None:
     # wider (a traversal change persists every file).
     from repowise.core.pipeline.persist import restore_stored_complexity
 
-    measured = [fd.path for fd in ctx.file_diffs or []]
+    # Neither: nothing was measured, as in a run over uncommitted files.
+    measured = ctx.left_out.measured if ctx.left_out else []
+    if ctx.partial_health_report:
+        measured = [fd.path for fd in ctx.file_diffs or []]
     await restore_stored_complexity(ctx.session, ctx.repo_id, ctx.parsed_files, measured)
 
 
@@ -336,6 +365,12 @@ async def persist_health(ctx: IncrementalPersist) -> None:
     ctx.health_written = True
 
 
+async def owe_health(ctx: IncrementalPersist) -> None:
+    parts = sorted(getattr(ctx.partial_health_report, "incomplete", None) or ())
+    reason = f"could not finish {len(parts)} part(s), {parts[0]} first" if parts else "it failed"
+    ctx.skip("Health analysis", RuntimeError(reason), range_scoped=True)
+
+
 async def check_run_evidence(ctx: IncrementalPersist) -> None:
     # The health step does this against the evidence it refreshes. Without it the
     # stored evidence decides: code seen running must not read as safe to delete.
@@ -355,6 +390,7 @@ async def persist_symbols(ctx: IncrementalPersist) -> None:
         await persist_incremental_symbols(
             ctx.session, ctx.repo_id, ctx.parsed_files, ctx.changed_paths
         )
+    ctx.symbols_written = True
 
 
 async def persist_security(ctx: IncrementalPersist) -> None:
@@ -378,7 +414,12 @@ async def persist_edges(ctx: IncrementalPersist) -> None:
 
     with timed(ctx.timings, "persist.edges"):
         await persist_incremental_edges(
-            ctx.session, ctx.repo_id, ctx.graph_builder, ctx.parsed_files, ctx.changed_paths
+            ctx.session,
+            ctx.repo_id,
+            ctx.graph_builder,
+            ctx.parsed_files,
+            ctx.changed_paths,
+            symbols_written=ctx.symbols_written,
         )
 
 
@@ -580,30 +621,30 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         raise PruneHoldError(ctx.failed_steps or (), held=held)
 
 
+def _health_rows_moved(ctx: IncrementalPersist) -> bool:
+    """Whether the stored scores changed as this run meant them to.
+
+    A range that only deletes files has no report, and the prune still takes their
+    scores out. A report that could not be written leaves the rows half settled.
+    """
+    return ctx.health_written or (ctx.partial_health_report is None and bool(ctx.pruned_paths))
+
+
+async def snapshot_health(ctx: IncrementalPersist) -> None:
+    from repowise.core.pipeline.persist import snapshot_health_from_store
+
+    with timed(ctx.timings, "persist.health.snapshot"):
+        await snapshot_health_from_store(ctx.session, ctx.repo_id)
+
+
 async def refresh_git_rollups(ctx: IncrementalPersist) -> None:
     # Repo-wide aggregates over rows this run rewrites, so they go after both
     # writers. Fix attribution maps each fix's old line ranges onto
-    # wiki_symbols, which still held the last index's spans until the symbol
-    # step. The git step ranks the table without the files this range deleted;
-    # a row the prune removed on other evidence moves the ranks again, and the
-    # percentile-gated history markers with them.
-    from repowise.core.persistence.crud import recompute_git_percentiles
+    # wiki_symbols, which still held the last index's spans until the symbol step.
     from repowise.core.pipeline.fix_rollups import apply_fix_rollups
 
     with timed(ctx.timings, "persist.git_rollups"):
-        if ctx.pruned_paths:
-            await recompute_git_percentiles(ctx.session, ctx.repo_id)
         await apply_fix_rollups(ctx.session, ctx.repo_id)
-        if ctx.pruned_paths:
-            from .health import refresh_unchanged_history
-
-            try:
-                await refresh_unchanged_history(
-                    ctx.session, ctx.repo_id, ctx.repo_path, skip_paths=set()
-                )
-            except Exception as exc:
-                # Best-effort, as in the health step: the next update re-derives it.
-                ctx.log(f"[yellow]History refresh after the prune skipped: {exc}[/yellow]")
 
 
 async def persist_plugin_records(ctx: IncrementalPersist) -> None:
@@ -648,6 +689,8 @@ BUILD_UNITS_STEP = Step(
     "Build units persist",
     persist_units,
     when=lambda ctx: getattr(ctx.graph_builder, "build_units", None) is not None,
+    # Written whole each time, but the plans of this range were made from the old ones.
+    range_scoped=True,
 )
 
 #: The rows a raised pass left are the last
@@ -658,6 +701,15 @@ DEAD_CODE_FAILED_STEP = Step(
     when=lambda ctx: ctx.dead_code_failed,
     # A lost record would let the range move on with the last success shown.
     range_scoped=True,
+)
+
+#: A pass that raised, or was incomplete, leaves rows a fresh index has not:
+#: the next update scores every file (``record_repair_marker``).
+HEALTH_OWED_STEP = Step(
+    "Health analysis record",
+    owe_health,
+    when=lambda ctx: ctx.health_failed or bool(getattr(ctx.partial_health_report, "incomplete", None)),
+    guarded=False,
 )
 
 #: Skipped when no graph build ran here.
@@ -715,21 +767,28 @@ INDEX_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.doc_drift_report is not None,
     ),
     Step("Graph nodes persist", persist_nodes),
+    # Before health, whose plans name tests, callers and benchmarks from these rows. The
+    # symbols first: the edge step writes the stamp by which both see a new parser.
+    Step("Symbol persist", persist_symbols, range_scoped=True),
+    Step("Graph edges persist", persist_edges, range_scoped=True),
+    BUILD_UNITS_STEP,
     Step(
         "Health persist",
         persist_health,
         when=lambda ctx: ctx.partial_health_report is not None,
         range_scoped=True,
     ),
+    HEALTH_OWED_STEP,
     Step(
         "Dead-code run evidence",
         check_run_evidence,
-        when=lambda ctx: ctx.dead_code_report is not None and not ctx.health_written,
+        # With the pass left out the facts are still the last index's, and what they
+        # withhold stays withheld: the health write that follows checks its own.
+        when=lambda ctx: (
+            ctx.dead_code_report is not None and not ctx.health_written and ctx.left_out is None
+        ),
     ),
-    Step("Symbol persist", persist_symbols, range_scoped=True),
     Step("Security persist", persist_security, range_scoped=True),
-    Step("Graph edges persist", persist_edges, range_scoped=True),
-    BUILD_UNITS_STEP,
     EXTERNAL_CALLS_STEP,
     OPEN_CALLS_STEP,
     Step(
@@ -740,6 +799,8 @@ INDEX_STEPS: tuple[Step, ...] = (
     ),
     # Reports its own failures, one sub-step at a time.
     Step("Deleted-file prune", prune_deleted, guarded=False),
+    # After the prune, or the trend would count files that are gone.
+    Step("Health snapshot", snapshot_health, when=_health_rows_moved),
     # After the prune, so a handler never binds to a deleted file's symbol.
     Step("Route table refresh", refresh_route_table),
     Step("Entry list", refresh_entry_list),
@@ -943,6 +1004,8 @@ async def persist_incremental_index(
     changed_paths: list[str],
     *,
     dead_code_failed: bool = False,
+    health_failed: bool = False,
+    left_out: LeftOutPass | None = None,
     doc_drift_report: Any | None = None,
     current_graph_file_paths: set[str] | None = None,
     file_diffs: list[Any] | None = None,
@@ -1001,6 +1064,8 @@ async def persist_incremental_index(
         git_meta_map=git_meta_map,
         dead_code_report=dead_code_report,
         dead_code_failed=dead_code_failed,
+        health_failed=health_failed,
+        left_out=left_out,
         partial_health_report=partial_health_report,
         changed_paths=changed_paths,
         doc_drift_report=doc_drift_report,
@@ -1035,9 +1100,10 @@ async def save_graph_snapshot(ctx: IncrementalPersist) -> None:
     """Save the graph the store now holds, for the next update to diff and seed from.
 
     After the transaction commits and its engine is disposed. A failed save
-    only costs the next update a full reconcile. Skipped when the graph was
-    short: the files outside the change set kept their rows, so the graph no
-    longer describes the store, and a snapshot of it would hide that.
+    only costs the next update a full reconcile. Skipped when a snapshot would
+    hide that the store holds another graph: a step that writes graph rows
+    failed, or the graph was short and the files outside the change set kept
+    their rows.
     """
     from repowise.core.pipeline.persist.graph import _graph_is_complete
 
@@ -1047,12 +1113,17 @@ async def save_graph_snapshot(ctx: IncrementalPersist) -> None:
     if (
         not incremental_graph_enabled()
         or ctx.graph_builder is None
+        or ctx.graph_rows_skipped
         or not _graph_is_complete(ctx.graph_builder, ctx.parsed_files or [])
     ):
         discard_set_aside_seed(ctx.repo_path)
         return
     with timed(ctx.timings, "persist.graph_seed_cache"):
-        await save_seed_edge_cache(ctx.repo_path, ctx.graph_builder)
+        await save_seed_edge_cache(
+            ctx.repo_path,
+            ctx.graph_builder,
+            health_report=ctx.partial_health_report if ctx.health_written else None,
+        )
 
 
 def retry_update_head(ctx: IncrementalPersist) -> str | None:

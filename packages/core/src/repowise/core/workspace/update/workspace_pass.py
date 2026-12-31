@@ -31,10 +31,10 @@ from repowise.core.update_lock import (
     update_workspace_lock as _try_acquire_workspace_lock,
 )
 
-from ...analysis.health import health_analyzer_changed
+from ...analysis.health.rescore_due import full_rescore_due
 from ...analysis.security.patterns import security_scanner_changed
 from ...docs_mode import docs_mode_state_fields
-from ...ingestion.change_detector import has_working_tree_changes
+from ...ingestion.change_detector import ChangeDetector, has_working_tree_changes
 from ...ingestion.git_indexer import (
     GIT_HISTORY_VERSION,
     GIT_HISTORY_VERSION_KEY,
@@ -47,12 +47,14 @@ from ...pipeline.incremental.prune import (
     save_hold_evidence,
 )
 from ...pipeline.persist import HeldPrune, graph_outdated
+from ...pipeline.uncommitted_reads import store_reads, uncommitted_reads, undone_reads
 from ..config import RepoEntry, WorkspaceConfig
 from .phases import analysis_config_changed, run_cross_repo_hooks
 from .repo import RepoUpdateResult, _has_persisted_repo_index, update_single_repo_index
 from .state import (
     check_repo_staleness,
     clear_stale_update_pending,
+    commit_ts,
     member_error,
     owe_rescore,
     read_repo_state,
@@ -285,6 +287,8 @@ async def _repo_is_stale(abs_path: Path, include_working_tree: bool) -> tuple[bo
     # the work the watcher woke up for.
     if not is_stale and include_working_tree and has_working_tree_changes(abs_path):
         is_stale = True
+    if not is_stale and await asyncio.to_thread(undone_reads, state, ChangeDetector(abs_path)):
+        is_stale = True
     # A held prune re-tries every pass until a clean prune or a fresh init clears it.
     return is_stale or PRUNE_REFUSED_AT in state, current_head
 
@@ -348,7 +352,7 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
                 rebuild = graph_outdated(path)
                 if rebuild:
                     owe_rescore(path)
-                rescore = rebuild or health_analyzer_changed(repo_state)
+                rescore = rebuild or _full_rescore_due(update_pass, path, repo_state, new_head)
                 # Rebuilt before, short of a file that did not parse: scored
                 # again once it is whole, not on every commit until then.
                 short = not rescore and graph_outdated(path, tried_counts=False)
@@ -372,6 +376,14 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
             result.first_time_indexed = first_time and result.updated
 
             if result.updated and new_head:
+                if result.redone_paths is not None:
+                    result.uncommitted_reads = await asyncio.to_thread(
+                        uncommitted_reads,
+                        read_repo_state(path),
+                        ChangeDetector(path),
+                        result.redone_paths,
+                        failed=result.pending_repair is not None,
+                    )
                 _write_repo_state(path, alias, new_head, first_time, result)
                 if short and not graph_outdated(path, tried_counts=False):
                     owe_rescore(path)
@@ -412,6 +424,14 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
                     result = RepoUpdateResult(alias=alias, updated=False, error=str(exc))
 
         return result
+
+
+def _full_rescore_due(
+    update_pass: _RepoUpdatePass, path: Path, state: dict[str, Any], new_head: str
+) -> bool:
+    # An uncommitted edit does not start the weekly pass, as in a single-repo update.
+    saved_file = update_pass.include_working_tree and new_head == state.get("last_sync_commit")
+    return full_rescore_due(state, None if saved_file else commit_ts(path, new_head))
 
 
 def _defer_in_flight_repo(
@@ -480,6 +500,8 @@ def _write_repo_state(
         state["knowledge_graph"] = result.kg_state
     if result.working_tree_paths is not None:
         state["working_tree_paths"] = result.working_tree_paths
+    if result.uncommitted_reads is not None:
+        store_reads(state, result.uncommitted_reads)
     if result.phase_timings is not None:
         state["phase_timings"] = result.phase_timings
     if result.git_history_refreshed:
@@ -488,6 +510,11 @@ def _write_repo_state(
         from ...analysis.health import HEALTH_ANALYZER_VERSION
 
         state["health_analyzer_version"] = HEALTH_ANALYZER_VERSION
+        rescored_at = commit_ts(path, new_head)
+        if rescored_at is not None:
+            state["last_full_rescore_at"] = rescored_at
+    if result.health_owed:
+        state["health_analyzer_version"] = 0
     if result.security_rescanned:
         from ...analysis.security.patterns import SECURITY_SCANNER_VERSION
 

@@ -38,6 +38,31 @@ def test_a_repo_alone_in_its_folder_gets_no_hint(tmp_path: Path, out: io.StringI
     assert out.getvalue() == ""
 
 
+def test_a_folder_without_git_beside_repos_gets_no_hint(
+    tmp_path: Path, out: io.StringIO
+) -> None:
+    """A workspace is built from git repos, so it would leave this folder out."""
+    _repo(tmp_path / "app")
+    _repo(tmp_path / "other")
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    _sibling_hint.suggest_workspace(plain)
+    assert out.getvalue() == ""
+
+
+def test_a_linked_worktree_beside_repos_keeps_the_hint(tmp_path: Path, out: io.StringIO) -> None:
+    """Its ``.git`` is a file, not a directory."""
+    app = _repo(tmp_path / "app")
+    _repo(tmp_path / "other")
+    worktree = tmp_path / "app-fix"
+    worktree.mkdir()
+    (worktree / ".git").write_text(
+        f"gitdir: {(app / '.git' / 'worktrees' / 'app-fix').as_posix()}\n", encoding="utf-8"
+    )
+    _sibling_hint.suggest_workspace(worktree)
+    assert "holds 2 git repos" in out.getvalue()
+
+
 def test_a_workspace_member_gets_no_hint(tmp_path: Path) -> None:
     backend = _repo(tmp_path / "backend")
     _repo(tmp_path / "frontend")

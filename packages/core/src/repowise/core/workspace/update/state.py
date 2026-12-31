@@ -54,6 +54,16 @@ def get_head_commit(repo_path: Path) -> str | None:
     return None
 
 
+def commit_ts(repo_path: Path, sha: str) -> float | None:
+    """Committer time of *sha*, or None when git cannot say."""
+    try:
+        # ``log.showSignature`` would print the signature check before the time.
+        args = ["log", "-1", "--no-show-signature", "--format=%ct", sha]
+        return float(run_git(args, repo_path, timeout=10).stdout)
+    except Exception:
+        return None
+
+
 def count_commits_between(repo_path: Path, base: str, head: str) -> int:
     """Return the number of commits between *base* and *head*, or 0 on error."""
     try:

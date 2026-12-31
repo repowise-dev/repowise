@@ -25,7 +25,7 @@ def test_init_graph_caches_follow_the_switch(monkeypatch, tmp_path: Path, enable
         "invalidate_seed_edge_cache",
         lambda _path: cache_calls.append("invalidate"),
     )
-    async def save(_path, _builder):
+    async def save(_path, _builder, **_health):
         cache_calls.append("save")
 
     monkeypatch.setattr(graph_seed, "save_seed_edge_cache", save)
@@ -75,7 +75,7 @@ def test_init_graph_caches_follow_the_switch(monkeypatch, tmp_path: Path, enable
         total_phases=1,
         recorder=Recorder(),
         repo_path=tmp_path,
-        result=SimpleNamespace(graph_builder=object()),
+        result=SimpleNamespace(graph_builder=object(), health_report=None),
         run_warnings=[],
         phase_timings={},
     )
