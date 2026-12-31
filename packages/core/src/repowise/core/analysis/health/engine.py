@@ -65,6 +65,8 @@ from .perf import (
     build_performance_opportunities,
     link_performance_findings,
 )
+from .perf.model_reads import model_reads
+from .perf.orm_models import ModelIndex
 from .pool_jobs import WalkJob, run_extract_method_job, run_walk_job
 from .ranking import deduction_by_path
 from .refactoring import (
@@ -270,6 +272,7 @@ class HealthAnalyzer:
         package_roots: set[str] | None = None,
         clone_index_dir: Any | None = None,
         clone_scan: CloneScanAhead | None = None,
+        model_index: ModelIndex | None = None,
     ) -> None:
         self.graph = graph
         self.git_meta_map = git_meta_map or {}
@@ -350,7 +353,12 @@ class HealthAnalyzer:
         self.incomplete: set[str] = set()
         self.test_index = RepoTestIndex(self.graph, self.parsed_files, self._execution_graph)
         self.perf_stage = CrossFunctionPerfStage(
-            self.graph, self._execution_graph, self._origins, self.parsed_files, self.read_source
+            self.graph,
+            self._execution_graph,
+            self._origins,
+            self.parsed_files,
+            self.read_source,
+            model_index,
         )
 
     def file_dependents(self) -> dict[str, int]:
@@ -860,6 +868,7 @@ class HealthAnalyzer:
             incomplete=frozenset(self.incomplete),
             repo_function_mod_p80=full_repo_fn_mod_p80,
             function_churn=function_churn,
+            model_reads=model_reads(self.perf_stage.model_index),
             refactoring_suggestions=suggestions,
             performance_plan_policy=PerformancePlanPolicy(
                 enabled=run.performance_fix,

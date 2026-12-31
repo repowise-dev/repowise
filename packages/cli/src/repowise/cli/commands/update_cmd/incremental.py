@@ -333,6 +333,7 @@ def _run_partial_analysis(
     """
     from repowise.core.pipeline.incremental import (
         load_stored_coverage_map,
+        load_stored_model_reads,
         run_partial_analysis,
     )
 
@@ -346,6 +347,7 @@ def _run_partial_analysis(
                 log=console.print,
             )
         )
+        stored_model_reads = run_async(load_stored_model_reads(repo_path, log=console.print))
     return run_partial_analysis(
         repo_path,
         graph_builder,
@@ -358,6 +360,7 @@ def _run_partial_analysis(
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=repo_function_mod_p80,
         stored_file_signals=stored_file_signals,
+        stored_model_reads=stored_model_reads,
         coverage_map=coverage_map,
         coverage_moved=coverage_moved,
         log=console.print,
