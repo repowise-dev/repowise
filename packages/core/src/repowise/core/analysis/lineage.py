@@ -139,19 +139,20 @@ def _carry_file_renames(
     events: list[LineageEvent],
 ) -> list[FunctionBody]:
     """Carry an id whose file was renamed; return the old functions left unpaired."""
-    removed: list[FunctionBody] = []
-    # A row left waiting after an unfinished pass may have been continued by that pass.
-    carried = set(lineage.values())
+    removed: dict[str, FunctionBody] = {}
     for sid, body in old_by_id.items():
-        if sid in lineage or _lineage_of(body) in carried:
+        if sid in lineage:
             continue
         target = _renamed(sid, renames)
         if target != sid and target in new_by_id and target not in lineage:
             lineage[target] = _lineage_of(body)
             events.append(LineageEvent(lineage[target], sid, target, "file_rename"))
         else:
-            removed.append(body)
-    return removed
+            removed.setdefault(_lineage_of(body), body)
+    # A row left waiting after an unfinished pass may have been continued by that pass:
+    # a lineage names one function.
+    carried = set(lineage.values())
+    return [body for held, body in removed.items() if held not in carried]
 
 
 def _carry_moves(

@@ -296,15 +296,20 @@ class _FileLiveness:
     def named_again(self, removed: Collection[str]) -> frozenset[str]:
         """Those of the *removed* files whose removal a later update will read.
 
-        ``HEAD`` still has the file, so the commit comes later, or a commit removed it
-        and that range is owed. A file that was never committed is not named again.
+        ``HEAD`` still has the file, so the commit comes later, or the last synced commit
+        had it and that range is owed. A file that was never committed is not named again,
+        nor is one that is on disk and only left the index.
         """
         from repowise.core.git_refs import held_by_commit
+        from repowise.core.workspace.state import read_state_commit
 
-        if not removed:
+        away = {path for path in removed if not (self.base / path).exists()}
+        if not away:
             return frozenset()
-        held = held_by_commit(str(self.base), "HEAD", removed) or frozenset()
-        return held | self.deleted_by_commit(removed)
+        named: set[str] = set()
+        for commit in filter(None, ("HEAD", read_state_commit(self._root))):
+            named |= held_by_commit(str(self.base), commit, away) or frozenset()
+        return frozenset(named)
 
     def key(self, path: str) -> str | None:
         """An index-relative *path* as this instance's rows spell it; None when they cannot."""
@@ -555,7 +560,7 @@ async def prune_deleted_file_rows(
     # the target's measures the payoff keeps.
     await _resolve_plans_of_deleted_files(session, repo_id, _dead, liveness)
     # Keyed on the symbol: a deleted file's rows are one key range of the id.
-    waiting = liveness.named_again((dead_paths - gone).intersection(unpaired))
+    waiting = liveness.named_again(dead_paths.intersection(unpaired))
     await delete_file_rows(session, repo_id, dead_paths - waiting)
     # Keyed on the DOCUMENT. The incremental drift pass scopes its write to the
     # documents it read, so a deleted one is never in scope and its rows would

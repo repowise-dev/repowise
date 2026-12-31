@@ -352,6 +352,11 @@ def _remove_stale(repo: Path, how: str) -> None:
         _git(repo, "rm", "-q", "--cached", STALE)
     (repo / STALE).unlink()
     if how == "committed":
+        base = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True
+        ).stdout.strip()
+        (repo / ".repowise").mkdir()
+        (repo / ".repowise/state.json").write_text(f'{{"last_sync_commit": "{base}"}}')
         _git(repo, "commit", "-q", "-m", "drop stale")
 
 
@@ -390,6 +395,8 @@ async def test_function_facts_wait_for_the_write_that_pairs_them(
         repo.id,
         repo_with_kept_file,
         live_hint={KEPT},
+        # A file read uncommitted before and gone now reaches the prune like an excluded one.
+        left_index={STALE},
         unpaired=() if paired else {STALE},
     )
 

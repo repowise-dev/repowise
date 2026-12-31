@@ -63,6 +63,14 @@ def test_an_old_row_whose_lineage_was_carried_before_gives_it_to_nobody_else() -
     assert plan.events == []
 
 
+def test_two_waiting_rows_of_one_lineage_give_it_to_one_function() -> None:
+    old = [_old("a.py::f", "d1", lineage="L"), _old("b.py::f", "d1", lineage="L")]
+    new = [_new("c.py::f", "d1")]
+    assert pair_lineage(old, new).lineage == {"c.py::f": "L"}
+    plan = pair_lineage(old, [*new, _new("d.py::f", "d1")], renames={"a.py": "c.py"}, commit="c1")
+    assert plan.lineage == {"c.py::f": "L", "d.py::f": mint_lineage("d.py::f", "c1")}
+
+
 def test_a_file_renamed_onto_an_existing_one_takes_no_lineage_from_it() -> None:
     plan = pair_lineage(
         [_old("a.py::f", "d1"), _old("b.py::f", "d2")],
