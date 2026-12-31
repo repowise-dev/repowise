@@ -17,7 +17,6 @@ from contextlib import closing
 from pathlib import Path
 from typing import NamedTuple
 
-from .scenarios import BUSIER_FILES
 from .store_compare import Difference
 
 
@@ -189,10 +188,6 @@ def _was_never_written(found: Difference, stores: Stores) -> bool:
     )
 
 
-def _only_the_update_has_it(found: Difference, _stores: Stores) -> bool:
-    return found.left is not None and found.right is None
-
-
 def _only_the_order_differs(found: Difference, _stores: Stores) -> bool:
     return Counter(json.loads(found.left)) == Counter(json.loads(found.right))
 
@@ -224,18 +219,6 @@ TO_FIX = (
         ("read_snapshots.payload_json/basis",),
         ("delete_a_file", "edit_docs_only"),
     ),
-    Known(
-        "the snapshot of the commit that removes a path still counts it",
-        ("health_snapshots.average_health",),
-        _MOVED,
-    ),
-    Known(
-        "the same, for the score of the path",
-        ("health_snapshots.per_file_scores_json/*",),
-        _MOVED,
-        when=_only_the_update_has_it,
-    ),
-    Known("the same", ("health_snapshots.production_average",), ("delete_a_file",)),
     Known(
         "a finding of an untouched file keeps the share of files below it",
         (
@@ -420,33 +403,6 @@ FINDINGS = (
             f"refactoring_suggestions.evidence_json/{_REACHED}",
         ),
         ("raise_the_bar_for_much_used_code",),
-    ),
-    Known(
-        "removed-path-snapshot: the snapshot of the commit that removes a path still counts it",
-        _of("health_snapshots.", "production_average", "structure_average"),
-        ("drop_the_busier_files", "delete_and_rename"),
-    ),
-    Known(
-        "removed-path-snapshot: the same, where many paths go",
-        _of("health_snapshots.", "average_health", "maintainability_average"),
-        ("drop_the_busier_files",),
-    ),
-    Known(
-        "removed-path-snapshot: the scores of the removed paths",
-        _of("health_snapshots.per_file_scores_json/", *BUSIER_FILES),
-        ("drop_the_busier_files",),
-        when=_only_the_update_has_it,
-    ),
-    Known(
-        "removed-path-snapshot: the scores of the removed paths",
-        _of("health_snapshots.per_file_scores_json/shop/", "accounts.py", "legacy.py"),
-        ("delete_and_rename",),
-        when=_only_the_update_has_it,
-    ),
-    Known(
-        "removed-path-snapshot: the share of history in the scores",
-        ("health_snapshots.history_average",),
-        ("drop_the_busier_files",),
     ),
     Known(
         "tour-hotspot: the tour misses a file that is a hotspot again",

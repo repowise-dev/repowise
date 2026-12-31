@@ -247,11 +247,26 @@ async def prune_deleted_files(
     except Exception as exc:
         skip(SYNTHETIC_PRUNE_STEP, exc)
 
+    if not pruned_count:
+        return
+    # The git step ranks the table without the files this range deleted; a row the
+    # prune removed on other evidence moves the ranks again, and the
+    # percentile-gated history markers with them. Both or neither, so the findings match
+    # the ranks; in a savepoint, or on Postgres a failed statement would take the prune down.
+    try:
+        from repowise.core.persistence.crud import recompute_git_percentiles
+
+        from .health import refresh_unchanged_history
+
+        with timed(timings, "persist.health.history"):
+            async with session.begin_nested():
+                await recompute_git_percentiles(session, repo_id)
+                await refresh_unchanged_history(session, repo_id, repo_path, skip_paths=set())
+    except Exception as exc:
+        skip("Git ranks after prune", exc)
     # The performance and refactoring queues are materialized from the health
     # findings the prune just deleted; without this they keep serving a cause
     # whose evidence is gone, on a file the store no longer claims exists.
-    if not pruned_count:
-        return
     try:
         from repowise.core.persistence.crud import (
             finalize_performance_opportunities,
@@ -259,14 +274,17 @@ async def prune_deleted_files(
         )
         from repowise.core.pipeline.persist import _analyzed_commit
 
-        analyzed_commit = await _analyzed_commit(session, repo_id)
-        await finalize_performance_opportunities(
-            session,
-            repo_id,
-            analyzed_commit=analyzed_commit,
-            plan_policy=getattr(health_report, "performance_plan_policy", None),
-            execution_roles=getattr(health_report, "execution_roles", None),
-        )
-        await finalize_refactoring_opportunities(session, repo_id, analyzed_commit=analyzed_commit)
+        async with session.begin_nested():
+            analyzed_commit = await _analyzed_commit(session, repo_id)
+            await finalize_performance_opportunities(
+                session,
+                repo_id,
+                analyzed_commit=analyzed_commit,
+                plan_policy=getattr(health_report, "performance_plan_policy", None),
+                execution_roles=getattr(health_report, "execution_roles", None),
+            )
+            await finalize_refactoring_opportunities(
+                session, repo_id, analyzed_commit=analyzed_commit
+            )
     except Exception as exc:
         skip("Queue rebuild after prune", exc)

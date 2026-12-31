@@ -598,30 +598,30 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         raise PruneHoldError(ctx.failed_steps or (), held=held)
 
 
+def _health_rows_moved(ctx: IncrementalPersist) -> bool:
+    """Whether the stored scores changed as this run meant them to.
+
+    A range that only deletes files has no report, and the prune still takes their
+    scores out. A report that could not be written leaves the rows half settled.
+    """
+    return ctx.health_written or (ctx.partial_health_report is None and bool(ctx.pruned_paths))
+
+
+async def snapshot_health(ctx: IncrementalPersist) -> None:
+    from repowise.core.pipeline.persist import snapshot_health_from_store
+
+    with timed(ctx.timings, "persist.health.snapshot"):
+        await snapshot_health_from_store(ctx.session, ctx.repo_id)
+
+
 async def refresh_git_rollups(ctx: IncrementalPersist) -> None:
     # Repo-wide aggregates over rows this run rewrites, so they go after both
     # writers. Fix attribution maps each fix's old line ranges onto
-    # wiki_symbols, which still held the last index's spans until the symbol
-    # step. The git step ranks the table without the files this range deleted;
-    # a row the prune removed on other evidence moves the ranks again, and the
-    # percentile-gated history markers with them.
-    from repowise.core.persistence.crud import recompute_git_percentiles
+    # wiki_symbols, which still held the last index's spans until the symbol step.
     from repowise.core.pipeline.fix_rollups import apply_fix_rollups
 
     with timed(ctx.timings, "persist.git_rollups"):
-        if ctx.pruned_paths:
-            await recompute_git_percentiles(ctx.session, ctx.repo_id)
         await apply_fix_rollups(ctx.session, ctx.repo_id)
-        if ctx.pruned_paths:
-            from .health import refresh_unchanged_history
-
-            try:
-                await refresh_unchanged_history(
-                    ctx.session, ctx.repo_id, ctx.repo_path, skip_paths=set()
-                )
-            except Exception as exc:
-                # Best-effort, as in the health step: the next update re-derives it.
-                ctx.log(f"[yellow]History refresh after the prune skipped: {exc}[/yellow]")
 
 
 async def persist_plugin_records(ctx: IncrementalPersist) -> None:
@@ -758,6 +758,8 @@ INDEX_STEPS: tuple[Step, ...] = (
     ),
     # Reports its own failures, one sub-step at a time.
     Step("Deleted-file prune", prune_deleted, guarded=False),
+    # After the prune, or the trend would count files that are gone.
+    Step("Health snapshot", snapshot_health, when=_health_rows_moved),
     # After the prune, so a handler never binds to a deleted file's symbol.
     Step("Route table refresh", refresh_route_table),
     Step("Entry list", refresh_entry_list),
