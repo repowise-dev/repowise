@@ -62,6 +62,7 @@ from repowise.cli.ui.mode_names import scope_line
 from repowise.core.cache_seal import sweep_orphan_temps
 from repowise.core.damaged_index import damaged_index
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
+from repowise.core.gc_pause import full_gc_spaced
 from repowise.core.ingestion.content_baseline import syncs_by_content
 from repowise.core.ingestion.extractor_claims import (
     EXTRACTOR_CLAIMS_KEY,
@@ -3511,6 +3512,7 @@ def _update_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         return _emit_done(run, UpdateOutcome.PRUNE_REFUSED, degraded=run.degraded)
 
 
+@full_gc_spaced()
 def _apply_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     render_changed_files(run.file_diffs, verbose=opts.verbose)
     _rebuild_index(run)

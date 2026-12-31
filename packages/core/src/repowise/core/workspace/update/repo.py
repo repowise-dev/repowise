@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from ...gc_pause import full_gc_spaced
 from ...ingestion.git_indexer import GIT_HISTORY_VERSION_KEY, git_history_stale
 from ...ingestion.git_indexer._constants import _DEFAULT_COMMIT_LIMIT
 from ...pipeline.incremental.prune import (
@@ -872,20 +873,21 @@ async def _try_incremental_update(
     from ...ingestion.document_extractors import DocumentExtractionError
 
     try:
-        result = await _incremental_repo_update(
-            repo_path,
-            state=state,
-            base_ref=base_ref,
-            exclude_patterns=exclude_patterns,
-            include_working_tree=include_working_tree,
-            force_full_git=git_history_stale(state),
-            products_sink=products_sink,
-            # A history re-walk moves every file's git rows; re-score them all,
-            # as ``update_cmd.persistence.full_rescore_due`` does.
-            rescore_health=rescore_health
-            or (GIT_HISTORY_VERSION_KEY in state and git_history_stale(state)),
-            rescan_security=rescan_security,
-        )
+        with full_gc_spaced():
+            result = await _incremental_repo_update(
+                repo_path,
+                state=state,
+                base_ref=base_ref,
+                exclude_patterns=exclude_patterns,
+                include_working_tree=include_working_tree,
+                force_full_git=git_history_stale(state),
+                products_sink=products_sink,
+                # A history re-walk moves every file's git rows; re-score them all,
+                # as ``update_cmd.persistence.full_rescore_due`` does.
+                rescore_health=rescore_health
+                or (GIT_HISTORY_VERSION_KEY in state and git_history_stale(state)),
+                rescan_security=rescan_security,
+            )
     except PruneHoldError as exc:
         return RepoUpdateResult(
             alias=repo_path.name, updated=False, error=str(exc),
