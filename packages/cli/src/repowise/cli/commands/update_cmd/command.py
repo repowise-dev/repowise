@@ -2336,6 +2336,8 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         base_ref=run.base_ref,
     )
     run.dead_code_failed = dead_code and run.dead_code_report is None
+    # Without a changed file the pass has nothing to say.
+    run.health_failed = bool(run.file_diffs) and run.partial_health_report is None
     run.doc_drift_report = _run_doc_drift_partial(
         run.graph_builder,
         run.source_map,
@@ -2667,6 +2669,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
         content_snapshot=run.content_snapshot,
         content_docs_pending=pages.docs_mode == "llm" and not pages.docs_deferred,
         dead_code_failed=run.dead_code_failed,
+        health_failed=run.health_failed,
         # Only a history-window change invalidates mined decisions.
         history_window_changed=config.git_changed,
         reconcile_full_scope=config.traversal_changed,
@@ -2883,6 +2886,7 @@ def _save_index(run: UpdateRun) -> IndexSave:
         git_meta_map=run.persisted_git_meta,
         dead_code_report=run.dead_code_report,
         dead_code_failed=run.dead_code_failed,
+        health_failed=run.health_failed,
         partial_health_report=run.partial_health_report,
         doc_drift_report=run.doc_drift_report,
         file_diffs=run.file_diffs,
@@ -3083,6 +3087,7 @@ def _rescore_after_persist(
 ) -> None:
     """Re-score every file off this run's graph: weekly, or forced by a config or parser change."""
     from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
+    from repowise.core.pipeline.incremental.repair import settle_health
 
     from .persistence import run_decay_health_rescore
 
@@ -3105,6 +3110,7 @@ def _rescore_after_persist(
         if run.head_ts is not None:
             run.state["last_full_rescore_at"] = run.head_ts
         run.state["health_analyzer_version"] = HEALTH_ANALYZER_VERSION
+        settle_health(failed_steps)
     if health_changed and not rescored:
         raise RuntimeError(
             "Configuration-triggered health re-score failed; the previous "

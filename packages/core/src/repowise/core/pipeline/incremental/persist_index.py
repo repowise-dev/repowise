@@ -58,6 +58,8 @@ class IncrementalPersist(PersistRun):
     # The pass was asked for and raised (``dead_code_report`` is then None).
     dead_code_failed: bool = False
     partial_health_report: Any = None
+    # The same for health.
+    health_failed: bool = False
     changed_paths: list[str] = field(default_factory=list)
     doc_drift_report: Any | None = None
     current_graph_file_paths: set[str] | None = None
@@ -352,6 +354,12 @@ async def persist_health(ctx: IncrementalPersist) -> None:
             timings=ctx.timings,
         )
     ctx.health_written = True
+
+
+async def owe_health(ctx: IncrementalPersist) -> None:
+    parts = sorted(getattr(ctx.partial_health_report, "incomplete", None) or ())
+    reason = f"could not finish {len(parts)} part(s), {parts[0]} first" if parts else "it failed"
+    ctx.skip("Health analysis", RuntimeError(reason), range_scoped=True)
 
 
 async def check_run_evidence(ctx: IncrementalPersist) -> None:
@@ -678,6 +686,15 @@ DEAD_CODE_FAILED_STEP = Step(
     range_scoped=True,
 )
 
+#: A pass that raised, or was incomplete, leaves rows a fresh index has not:
+#: the next update scores every file (``record_repair_marker``).
+HEALTH_OWED_STEP = Step(
+    "Health analysis record",
+    owe_health,
+    when=lambda ctx: ctx.health_failed or bool(getattr(ctx.partial_health_report, "incomplete", None)),
+    guarded=False,
+)
+
 #: Skipped when no graph build ran here.
 EXTERNAL_CALLS_STEP = Step(
     "External call sites persist",
@@ -739,6 +756,7 @@ INDEX_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.partial_health_report is not None,
         range_scoped=True,
     ),
+    HEALTH_OWED_STEP,
     Step(
         "Dead-code run evidence",
         check_run_evidence,
@@ -963,6 +981,7 @@ async def persist_incremental_index(
     changed_paths: list[str],
     *,
     dead_code_failed: bool = False,
+    health_failed: bool = False,
     doc_drift_report: Any | None = None,
     current_graph_file_paths: set[str] | None = None,
     file_diffs: list[Any] | None = None,
@@ -1021,6 +1040,7 @@ async def persist_incremental_index(
         git_meta_map=git_meta_map,
         dead_code_report=dead_code_report,
         dead_code_failed=dead_code_failed,
+        health_failed=health_failed,
         partial_health_report=partial_health_report,
         changed_paths=changed_paths,
         doc_drift_report=doc_drift_report,

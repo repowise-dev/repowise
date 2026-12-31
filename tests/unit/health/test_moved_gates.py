@@ -19,6 +19,9 @@ from repowise.core.analysis.health.neighbours import (
 )
 from repowise.core.analysis.health.perf.ranking import UNREACHABLE_BAR, hot_bar, moved_hot_functions
 from repowise.core.pipeline.incremental.analysis import _files_of_moved_hot_functions
+from repowise.core.pipeline.incremental.persist_index import HEALTH_OWED_STEP, IncrementalPersist
+from repowise.core.pipeline.parse_pool import ParseWorkerCrashError
+from repowise.core.pipeline.step_runner import run_steps
 
 _PATH = "src/a.py"
 _BRAIN = {"dependents_count": 5, "centrality_floor": 4, "ccn": 20}
@@ -109,11 +112,56 @@ def _one_file(tmp_path: Path) -> HealthAnalyzer:
     return HealthAnalyzer(graph, parsed_files=[parsed])
 
 
-def test_a_pass_says_what_it_judged_by_only_when_it_read_every_file(tmp_path, monkeypatch) -> None:
-    assert _one_file(tmp_path).analyze().usage == Usage({"a.py": 1}, {"a.py::f": 1})
+@pytest.mark.parametrize(
+    ("error", "read"),
+    [
+        (None, True),
+        (OSError("in use"), False),
+        (ParseWorkerCrashError("killed"), False),
+        (RecursionError("too deep"), True),
+    ],
+    ids=["read", "in-use", "worker-killed", "fails-every-time"],
+)
+def test_a_pass_owes_the_files_another_run_can_read(tmp_path, monkeypatch, error, read) -> None:
+    if error is not None:
 
-    def fails(*_args):
-        raise OSError("in use")
+        def fails(*_args):
+            raise error
 
-    monkeypatch.setattr(engine, "_walk_request", fails)
-    assert _one_file(tmp_path).analyze().usage is None
+        monkeypatch.setattr(engine, "_walk_request", fails)
+    report = _one_file(tmp_path).analyze()
+    assert report.incomplete == (frozenset() if read else {"a.py"})
+    assert report.usage == (Usage({"a.py": 1}, {"a.py::f": 1}) if read else None)
+
+
+def test_a_pass_that_could_not_look_for_clones_is_incomplete(tmp_path, monkeypatch) -> None:
+    def fails(*_args, **_kwargs):
+        raise MemoryError
+
+    monkeypatch.setattr(engine, "detect_clones", fails)
+    assert _one_file(tmp_path).analyze().incomplete == {"clone detection"}
+
+
+def test_a_file_that_is_gone_when_the_pass_reads_it_is_owed(tmp_path) -> None:
+    analyzer = _one_file(tmp_path)
+    (tmp_path / "a.py").unlink()
+    assert analyzer.analyze().incomplete == {"a.py"}
+
+
+@pytest.mark.parametrize(
+    ("ctx", "owed"),
+    [
+        ({"partial_health_report": SimpleNamespace(incomplete=frozenset())}, []),
+        ({"partial_health_report": None}, []),
+        ({"partial_health_report": None, "health_failed": True}, ["Health analysis"]),
+        ({"partial_health_report": SimpleNamespace(incomplete={"a.py"})}, ["Health analysis"]),
+    ],
+    ids=["complete", "not-asked-for", "raised", "a-file-unread"],
+)
+async def test_an_incomplete_pass_leaves_its_range_to_the_next_update(ctx, owed) -> None:
+    run = IncrementalPersist(
+        repo_path=".", graph_builder=None, git_meta_map={}, failed_steps=[], degraded=[], **ctx
+    )
+    await run_steps(run, [HEALTH_OWED_STEP])
+    assert run.failed_steps == owed
+    assert len(run.degraded) == len(owed)

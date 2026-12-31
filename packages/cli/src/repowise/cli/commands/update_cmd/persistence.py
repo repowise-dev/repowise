@@ -44,7 +44,7 @@ from repowise.core.pipeline.incremental.prune import (
     record_prune_refusal,
     save_hold_evidence,
 )
-from repowise.core.pipeline.incremental.repair import record_repair_marker
+from repowise.core.pipeline.incremental.repair import record_repair_marker, settle_health
 from repowise.core.pipeline.incremental.rescore import (  # noqa: F401 (re-export)
     RescoreCoverage,
     rescore_health_from_store,
@@ -399,7 +399,7 @@ def _rescore_stale_findings(
     source_map: dict | None,
     exclude_patterns: list[str] | None,
     force_full_rescore: bool,
-    git_persisted: bool,
+    failed_steps: list[str],
     timings: PhaseTimings | None,
     write_began: datetime,
 ) -> tuple[Any, Any, Any]:
@@ -429,7 +429,7 @@ def _rescore_stale_findings(
             )
     # The re-score reads git rows from the store: scored over rows that did not
     # land, it is not stamped, so the next update re-scores after the repair.
-    if rescored and git_persisted:
+    if rescored and "Git persist" not in failed_steps:
         # Only the time gate reads this, and it treats a non-numeric value as
         # "never re-scored", so leave a real stamp alone rather than writing
         # None over it when git gave us no timestamp.
@@ -438,6 +438,7 @@ def _rescore_stale_findings(
         from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
 
         health_analyzer_version = HEALTH_ANALYZER_VERSION
+        settle_health(failed_steps)
     if force_full_rescore and not rescored:
         raise RuntimeError(
             "Configuration-triggered health re-score failed; the previous "
@@ -845,6 +846,7 @@ def _persist_index_only_update(
     content_snapshot: dict[str, str] | None = None,
     content_docs_pending: bool = False,
     dead_code_failed: bool = False,
+    health_failed: bool = False,
 ) -> None:
     """Persist the index-only update (graph + symbols + git + dead-code + health + KG),
     save state, and print the completion line. No LLM regeneration.
@@ -905,6 +907,7 @@ def _persist_index_only_update(
             partial_health_report,
             changed_paths,
             dead_code_failed=dead_code_failed,
+            health_failed=health_failed,
             doc_drift_report=doc_drift_report,
             file_diffs=file_diffs,
             knowledge_graph_result=knowledge_graph_result,
@@ -947,7 +950,7 @@ def _persist_index_only_update(
             source_map=source_map,
             exclude_patterns=exclude_patterns,
             force_full_rescore=force_full_rescore,
-            git_persisted="Git persist" not in failed_steps,
+            failed_steps=failed_steps,
             timings=timings,
             write_began=write_began,
         )

@@ -73,6 +73,19 @@ def _files_of_moved_hot_functions(
     return moved
 
 
+def _lost_files(
+    file_diffs: list,
+    unparsed: set[str],
+    graph_builder: Any,
+    stored_file_signals: Mapping[str, Any] | None,
+) -> set[str]:
+    """The changed files scored before that ingestion could not parse now. A re-score of
+    every file drops their rows, so each is owed once."""
+    unparsed &= set(getattr(graph_builder, "traversed_file_paths", None) or ())
+    scored = (stored_file_signals or {}).keys()
+    return {fd.path for fd in file_diffs if fd.path in unparsed and scored & {fd.path, fd.old_path}}
+
+
 def run_partial_analysis(
     repo_path: Any,
     graph_builder: Any,
@@ -263,6 +276,10 @@ def run_partial_analysis(
                     | _gone,
                     stored=_stored,
                 )
+                if lost := _lost_files(
+                    file_diffs, _health_changed - parsed_paths, graph_builder, stored_file_signals
+                ):
+                    partial_health_report.incomplete |= lost
                 # The closure exists only to refresh interprocedural performance.
                 # Preserve the historical changed-file scope for every other
                 # dimension, metric, blame row, and refactoring detector.
@@ -318,6 +335,7 @@ def run_partial_analysis(
                 )
         except Exception as exc:
             log(f"[yellow]Health analysis skipped: {exc}[/yellow]")
+            partial_health_report = None  # half prepared, it must not pass for a whole one
         finally:
             if timings is not None:
                 timings.stop("analysis.health")

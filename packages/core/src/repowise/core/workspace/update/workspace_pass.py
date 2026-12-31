@@ -488,6 +488,8 @@ def _write_repo_state(
         from ...analysis.health import HEALTH_ANALYZER_VERSION
 
         state["health_analyzer_version"] = HEALTH_ANALYZER_VERSION
+    if result.health_owed:
+        state["health_analyzer_version"] = 0
     if result.security_rescanned:
         from ...analysis.security.patterns import SECURITY_SCANNER_VERSION
 

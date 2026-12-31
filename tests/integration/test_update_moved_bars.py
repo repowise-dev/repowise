@@ -7,6 +7,7 @@ commit here the health rows of the update equal those of a fresh index.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sqlite3
@@ -18,11 +19,12 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from repowise.cli.commands.update_cmd import command
+from repowise.cli.commands.update_cmd import command, persistence
 from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
 from repowise.core.analysis.health import engine
 from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
+from repowise.core.pipeline.incremental import graph, persist_index
 from repowise.core.pipeline.incremental.graph_seed import _CACHE_NAME
 
 from .update_parity.store_compare import Difference, compare
@@ -307,6 +309,152 @@ def test_a_file_that_could_not_be_read_is_judged_by_the_next_update(tmp_path, mo
 
     different, findings = repo.follow({"rules/bootstrap.py": "READY = False\n"})
     assert findings >= _CROSSED
+    assert not different, _shown(different)
+
+
+@pytest.mark.parametrize("fails", ["the-pass", "one-file"])
+def test_a_changed_file_whose_pass_failed_is_judged_by_the_next_update(
+    tmp_path, monkeypatch, fails
+) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+
+    def broken(*_args, **_kwargs):
+        raise OSError("in use")
+
+    edited = "rules/pricing.py"
+    walk = engine._walk_request
+    with monkeypatch.context() as patched:
+        if fails == "the-pass":
+            patched.setattr(engine.HealthAnalyzer, "analyze", broken)
+        else:
+            patched.setattr(
+                engine,
+                "_walk_request",
+                lambda analyzer, pf, vocab: (
+                    broken() if pf.file_info.path == edited else walk(analyzer, pf, vocab)
+                ),
+            )
+        repo.commit({edited: "def price(row):\n    return row\n"})
+        repo.run(repo.path, _UPDATE)
+
+    different, findings = repo.follow({"rules/bootstrap.py": "READY = False\n"})
+    assert (_BRAIN, edited) not in findings
+    assert not different, _shown(different)
+
+
+def _cannot_read(monkeypatch, *paths: str) -> None:
+    walk = engine._walk_request
+
+    def request(analyzer, pf, vocab):
+        if pf.file_info.path in paths:
+            raise OSError("in use")
+        return walk(analyzer, pf, vocab)
+
+    monkeypatch.setattr(engine, "_walk_request", request)
+
+
+@pytest.mark.parametrize(
+    ("edited", "also"),
+    [
+        (("billing",), {}),
+        (("billing",), {"rules/bootstrap.py": "READY = False\n"}),
+        (("billing", "pricing"), {}),
+    ],
+    ids=["alone", "with-an-edit", "two-files"],
+)
+def test_a_revert_after_a_failed_read_brings_the_findings_back(
+    tmp_path, monkeypatch, edited, also
+) -> None:
+    """The range the next update covers again no longer names the file."""
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+    files = [f"rules/{name}.py" for name in edited]
+    with monkeypatch.context() as patched:
+        _cannot_read(patched, "rules/billing.py")
+        repo.commit({path: _BASE[path] + "\nDONE = True\n" for path in files})
+        repo.run(repo.path, _UPDATE)
+
+    different, findings = repo.follow({**{path: _BASE[path] for path in files}, **also})
+    assert findings >= _AT_THE_BAR
+    assert not different, _shown(different)
+
+
+def _does_not_parse(monkeypatch, path: str) -> None:
+    add = graph._add_parsed_files
+
+    def without(builder, files, parsed, *args):
+        kept = {i: p for i, p in parsed.items() if files[i][0].path != path}
+        return add(builder, files, kept, *args)
+
+    monkeypatch.setattr(graph, "_add_parsed_files", without)
+
+
+def test_a_file_that_did_not_parse_is_judged_by_the_next_update(tmp_path, monkeypatch) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+    path = "rules/billing.py"
+    with monkeypatch.context() as patched:
+        _does_not_parse(patched, path)
+        repo.commit({path: "def bill(row):\n    return row\n"})
+        repo.run(repo.path, _UPDATE)
+
+    different, findings = repo.follow({"rules/bootstrap.py": "READY = False\n"})
+    assert (_BRAIN, path) not in findings
+    assert not different, _shown(different)
+
+
+def _re_scores(monkeypatch) -> list[int]:
+    scored: list[int] = []
+    rescore = persistence._rescore_health_from_db
+
+    async def counted(*args, **kwargs):
+        scored.append(1)
+        await rescore(*args, **kwargs)
+
+    monkeypatch.setattr(persistence, "_rescore_health_from_db", counted)
+    return scored
+
+
+@pytest.mark.parametrize("fails", [_cannot_read, _does_not_parse], ids=["read", "parse"])
+def test_a_file_that_never_reads_costs_one_re_score(tmp_path, monkeypatch, fails) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+    scored = _re_scores(monkeypatch)
+    fails(monkeypatch, "rules/billing.py")
+    counts = []
+    for n, path in enumerate(["billing", "bootstrap", "bootstrap"]):
+        repo.commit({f"rules/{path}.py": _BASE[f"rules/{path}.py"] + f"\nDONE = {n}\n"})
+        repo.run(repo.path, _UPDATE)
+        counts.append(len(scored))
+    assert counts == [0, 1, 1]
+
+
+def test_a_re_score_makes_up_for_a_failed_health_write(tmp_path, monkeypatch) -> None:
+    """Of the same run, so the next one owes nothing."""
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+    state = repo.path / ".repowise" / "state.json"
+    state.write_text(
+        json.dumps({**json.loads(state.read_text("utf-8")), "health_analyzer_version": 1}), "utf-8"
+    )
+    scored = _re_scores(monkeypatch)
+
+    async def fails(*_args, **_kwargs):
+        raise OSError("locked")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(persist_index, "persist_partial_health", fails)
+        repo.commit({"rules/bootstrap.py": "READY = False\n"})
+        repo.run(repo.path, _UPDATE)
+    assert scored == [1]
+    different, _ = repo.follow({"rules/bootstrap.py": "READY = None\n"})
+    assert scored == [1]
     assert not different, _shown(different)
 
 
