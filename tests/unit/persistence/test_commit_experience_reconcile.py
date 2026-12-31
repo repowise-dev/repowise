@@ -169,10 +169,12 @@ def test_rows_without_a_timestamp_sort_oldest() -> None:
 class _FakeIndexer:
     """Stands in for ``GitIndexer``, whose only role here is reachability."""
 
-    def __init__(self, reachable: set[str] | None) -> None:
+    commit_limit = 5000
+
+    def __init__(self, reachable: list[str] | None) -> None:
         self._reachable = reachable
 
-    def list_reachable_shas(self) -> set[str] | None:
+    def list_reachable_shas(self) -> list[str] | None:
         return self._reachable
 
 
@@ -186,7 +188,7 @@ async def test_reconcile_repairs_persisted_rows(async_session) -> None:
     ]
     await upsert_git_commits_bulk(async_session, repo.id, rows)
 
-    await reconcile_commit_experience(async_session, repo.id, _FakeIndexer({"a1", "a2", "a3"}))
+    await reconcile_commit_experience(async_session, repo.id, _FakeIndexer(["a3", "a2", "a1"]))
 
     stored = {r.sha: r for r in await get_git_commits(async_session, repo.id, sort="date")}
     assert stored["a1"].author_experience == 0
@@ -204,7 +206,7 @@ async def test_reconcile_prunes_commits_unreachable_from_head(async_session) -> 
         [_stored("keep1", ts=100), _stored("orphan", ts=200), _stored("keep2", ts=300)],
     )
 
-    await reconcile_commit_experience(async_session, repo.id, _FakeIndexer({"keep1", "keep2"}))
+    await reconcile_commit_experience(async_session, repo.id, _FakeIndexer(["keep2", "keep1"]))
 
     stored = {r.sha: r for r in await get_git_commits(async_session, repo.id, sort="date")}
     assert set(stored) == {"keep1", "keep2"}

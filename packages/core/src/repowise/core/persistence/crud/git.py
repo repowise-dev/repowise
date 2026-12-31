@@ -993,27 +993,10 @@ async def count_git_commits(
     return int(result.scalar_one() or 0)
 
 
-async def get_latest_commit_committed_at(session: AsyncSession, repository_id: str):
-    """Return the newest persisted ``committed_at`` for a repo, or None.
-
-    Bounds the incremental commit-row walk: only commits newer than this need
-    capturing on a ``repowise update``.
-    """
+async def get_git_commit_shas(session: AsyncSession, repository_id: str) -> set[str]:
+    """Every persisted commit sha of a repository."""
     result = await session.execute(
-        select(func.max(GitCommit.committed_at)).where(GitCommit.repository_id == repository_id)
-    )
-    return result.scalar_one_or_none()
-
-
-async def get_latest_commit_shas_at_timestamp(
-    session: AsyncSession, repository_id: str, committed_at: datetime
-) -> set[str]:
-    """Return all commit SHAs persisted at or after *committed_at* for a repository."""
-    result = await session.execute(
-        select(GitCommit.sha).where(
-            GitCommit.repository_id == repository_id,
-            GitCommit.committed_at >= committed_at,
-        )
+        select(GitCommit.sha).where(GitCommit.repository_id == repository_id)
     )
     return set(result.scalars().all())
 
