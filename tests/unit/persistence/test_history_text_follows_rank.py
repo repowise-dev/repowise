@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from sqlalchemy import select, update
 
 from repowise.core.persistence import crud
@@ -35,7 +37,15 @@ async def test_the_text_follows_the_rank_and_the_id_stays(async_session, tmp_pat
     await async_session.execute(
         update(GitMetadata).where(GitMetadata.file_path == "src/f8.py").values(prior_defect_count=30)
     )
+    row = HealthFinding.id == first[0]
+    stale = {**json.loads(first[2]), "gone": 1, "symbol_line": 7}
+    await async_session.execute(
+        update(HealthFinding).where(row).values(details_json=json.dumps(stale))
+    )
     second = await finding()
     assert second[0] == first[0]
     assert second[1] != first[1]
-    assert second[2] != first[2]
+    details = json.loads(second[2])
+    assert details.pop("symbol_line") == 7, "no refresh reads the lines, so the anchor stays"
+    assert details.keys() == json.loads(first[2]).keys()
+    assert details != json.loads(first[2])

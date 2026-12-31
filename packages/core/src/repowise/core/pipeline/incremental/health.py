@@ -247,8 +247,16 @@ def _moved_says(
     Another file's commit moves the ranks, so a rewrite here would give a new id to a finding
     nobody touched. One of several of a marker is left out: nothing says which is which.
     """
-
+    from repowise.core.analysis.health.file_evaluator import _FUNCTION_FACTS
+    from repowise.core.analysis.health.finding_identity import (
+        SYMBOL_INDEX_KEY,
+        SYMBOL_KEY,
+        SYMBOL_LINE_KEY,
+    )
     from repowise.core.analysis.health.history_refresh import detail_map
+
+    # A refresh does not walk the file, so what the walk stamped stays.
+    from_walk = {SYMBOL_LINE_KEY, SYMBOL_KEY, SYMBOL_INDEX_KEY, *_FUNCTION_FACTS}
 
     def single(findings: Any) -> dict[tuple, Any]:
         by_key: dict[tuple, list[Any]] = {}
@@ -264,8 +272,8 @@ def _moved_says(
         if key not in now:
             continue
         was = detail_map(held)
-        # The stored details also carry the finding's anchor.
-        details = was | (now[key].details or {})
+        kept = {k: v for k, v in was.items() if k in from_walk}
+        details = kept | (now[key].details or {})
         if held.reason != now[key].reason or details != was:
             out.append((held, (now[key].reason, json.dumps(details))))
     return out
