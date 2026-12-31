@@ -156,7 +156,8 @@ async def restore_complexity(ctx: IncrementalPersist) -> None:
     # wider (a traversal change persists every file).
     from repowise.core.pipeline.persist import restore_stored_complexity
 
-    measured = [fd.path for fd in ctx.file_diffs or []]
+    # Without a health report nothing was measured: a run over uncommitted files.
+    measured = [fd.path for fd in ctx.file_diffs or []] if ctx.partial_health_report else []
     await restore_stored_complexity(ctx.session, ctx.repo_id, ctx.parsed_files, measured)
 
 
