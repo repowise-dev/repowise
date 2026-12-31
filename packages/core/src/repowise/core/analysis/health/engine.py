@@ -345,7 +345,7 @@ class HealthAnalyzer:
         self._tested_files = frozenset(tested_files or ())
         # Supplied by a caller that already knows the roots its files sit under.
         self._package_roots_cache: set[str] | None = package_roots
-        # Supplied by a caller that already built it from this same *graph*.
+        # *graph* must not change between that build and the end of the analysis.
         self._execution_graph_cache: CallGraphIndex | None = execution_graph
         #: What failed in this pass, though it may not in another: files (:meth:`note_failed`)
         #: and the clone detection.

@@ -906,7 +906,7 @@ async def test_narrow_scopes_resolves_a_reached_conftest_as_the_selection_does(
 
     # Two askers in one lookup: the second gets the first one's answers, and only
     # a target it alone asks for is looked up, over the checkout already read.
-    checkout, reads, walked = test_collection.read_checkout, [], []
+    checkout, reads, walked, broken = test_collection.read_checkout, [], [], [True]
     candidates = test_collection._graph_candidates
 
     def _read(path, head=None):
@@ -915,19 +915,30 @@ async def test_narrow_scopes_resolves_a_reached_conftest_as_the_selection_does(
 
     async def _walk(session, repo_id, targets, **kwargs):
         walked.append(targets)
+        if broken and broken.pop():
+            raise OSError("database is locked")
         return await candidates(session, repo_id, targets, **kwargs)
 
     monkeypatch.setattr(test_collection, "read_checkout", _read)
     monkeypatch.setattr(test_collection, "_graph_candidates", _walk)
-    more = {**reached, "src/unindexed.py": ["tests/conftest.py"]}
+    util, store = "src/app/util.py", "src/app/store.py"
+    more = {**reached, store: ["tests/conftest.py"]}
     with one_test_lookup(async_session):
+        # A walk that failed answers with every test under the scope, for that asker only.
+        failed = await narrow_scopes(async_session, repo.id, reached, test_files)
+        assert len(failed[util]) == 3
         first = await narrow_scopes(async_session, repo.id, reached, test_files)
         second = await narrow_scopes(async_session, repo.id, more, test_files)
-    assert (len(reads), walked) == (1, [["src/app/util.py"], ["src/unindexed.py"]])
+        # A target the index does not hold can move the others' answers: all are walked.
+        unindexed = {**more, "src/new.py": ["tests/conftest.py"]}
+        third = await narrow_scopes(async_session, repo.id, unindexed, test_files)
+    assert walked == [[util], [util], [store], [store, util, "src/new.py"]]
+    assert len(reads) == 1
     assert first == out
     # Nothing is kept once the block ends, so this one reads and walks again.
     assert second == await narrow_scopes(async_session, repo.id, more, test_files)
-    assert len(reads) == 2
+    assert third == await narrow_scopes(async_session, repo.id, unindexed, test_files)
+    assert len(reads) == 3
 
 
 async def test_narrow_scopes_keeps_every_test_under_a_conftest_it_cannot_read(
