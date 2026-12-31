@@ -219,14 +219,14 @@ async def build_level2_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
 
     symbol_index = build_symbol_index(run.graph)
 
-    read = _files_read(run)
+    members = _members_read(run)
     items: list[tuple[str, Any, FilePageContext]] = []
     for p in run.code_files:
         path = p.file_info.path
-        if read is not None and path not in read:
-            continue
         pid = compute_page_id("file_page", path)
         emitted = path in run.sel_file_paths and run._emit(pid)
+        if not emitted and members is not None and path not in members:
+            continue
         kg_file_ctx = run.kg_ctx.get_file_context(path) if run.kg_ctx.available else None
         ctx: FilePageContext = gen._assembler.assemble_file_page(
             p,
@@ -241,7 +241,7 @@ async def build_level2_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
             decision_records=run.decisions_by_file.get(path),
             kg_context=kg_file_ctx,
             symbol_index=symbol_index,
-            vocabulary=emitted,
+            own_page=emitted,
         )
         run.file_page_contexts[path] = ctx
         if emitted:
@@ -249,16 +249,19 @@ async def build_level2_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     return [(pid, gen._render_file_page(p, ctx)) for pid, p, ctx in items]
 
 
-def _files_read(run: _GenerationRun) -> set[str] | None:
-    """The files whose context the pages of a scoped run read; ``None`` for every file."""
-    asked = run.only_page_ids
-    if asked is None:
+def _members_read(run: _GenerationRun) -> set[str] | None:
+    """The files whose context the module pages of a scoped run read; ``None`` for every file."""
+    if run.only_page_ids is None:
         return None
-    read = {path for path in run.sel_file_paths if compute_page_id("file_page", path) in asked}
-    for group in run.sel_module_groups:
-        if compute_page_id("module_page", group.key) in asked:
-            read.update(_group_material(group))
-    return read
+    if getattr(run.config, "file_pages_only", False):
+        return set()
+    asked = run.only_page_ids - run.completed_ids
+    return {
+        path
+        for group in run.sel_module_groups
+        if compute_page_id("module_page", group.key) in asked
+        for path in _group_material(group)
+    }
 
 
 def _heads(groups: list[Any]) -> set[str]:
