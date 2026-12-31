@@ -11,9 +11,11 @@ import importlib
 import json
 import subprocess
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
+from repowise.core.generation.cost_tracker import CostTracker
 from repowise.core.providers.llm.base import GeneratedResponse, ProviderError
 from repowise.core.providers.llm.codex_cli import (
     CodexCliProvider,
@@ -395,6 +397,76 @@ async def test_generate_marks_missing_usage_as_estimated(monkeypatch, tmp_path):
     assert result.input_tokens == 0
     assert result.output_tokens == 0
     assert result.usage["estimated"] is True
+
+
+def _tracked_provider(monkeypatch, tmp_path, stdout: str) -> tuple[CodexCliProvider, CostTracker]:
+    """A provider whose CLI prints *stdout*, and the buffered ledger it books to."""
+    monkeypatch.setattr("shutil.which", lambda cmd: "codex" if cmd == "codex" else None)
+
+    async def fake_exec(*_args: str, **_kwargs: Any) -> FakeProcess:
+        return FakeProcess(stdout=stdout)
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+    provider = CodexCliProvider(model="gpt-5.5", repo_path=tmp_path)
+    # Buffered, so rows stay in memory and the session factory is never called.
+    tracker = CostTracker(session_factory=object(), repo_id="r1", buffered=True)
+    provider._cost_tracker = tracker
+    return provider, tracker
+
+
+async def test_each_call_books_one_zero_priced_row(monkeypatch, tmp_path):
+    provider, tracker = _tracked_provider(monkeypatch, tmp_path, _success_jsonl())
+    row = {
+        # The prefixed label is what prices a subscription seat at zero.
+        "model": "codex_cli/gpt-5.5",
+        "operation": "doc_generation",
+        "input_tokens": 120,  # the prompt total: Codex counts the 30 cached in it
+        "output_tokens": 40,
+        "cost_usd": 0.0,
+        "file_path": None,
+    }
+
+    await provider.generate("sys", "user 1")
+    assert tracker._pending == [row]
+
+    await provider.generate("sys", "user 2")
+    assert tracker._pending == [row, row]
+
+
+@pytest.mark.parametrize(
+    ("usage", "booked"),
+    [
+        (None, []),
+        ({}, []),
+        ({"metadata": 1}, []),
+        ({"input_tokens": 7}, []),
+        ({"output_tokens": 7}, []),
+        ({"input_tokens": None, "output_tokens": 7}, []),
+        ({"input_tokens": 7, "output_tokens": None}, []),
+        ({"input_tokens": 7, "output_tokens": 7, "estimated": True}, []),
+        ({"input_tokens": 0, "output_tokens": 0}, [(0, 0)]),
+    ],
+)
+async def test_only_fully_reported_usage_books_a_row(monkeypatch, tmp_path, usage, booked):
+    message = {"type": "item.completed", "item": {"type": "agent_message", "text": "OK"}}
+    turn = [] if usage is None else [{"type": "turn.completed", "usage": usage}]
+    provider, tracker = _tracked_provider(monkeypatch, tmp_path, _jsonl(message, *turn))
+
+    result = await provider.generate("sys", "user")
+
+    assert result.content == "OK"
+    assert [(r["input_tokens"], r["output_tokens"]) for r in tracker._pending] == booked
+
+
+async def test_a_failing_cost_tracker_does_not_lose_the_page(monkeypatch, tmp_path):
+    provider, tracker = _tracked_provider(monkeypatch, tmp_path, _success_jsonl("still produced"))
+    record = AsyncMock(side_effect=RuntimeError("ledger unavailable"))
+    monkeypatch.setattr(tracker, "record", record)
+
+    result = await provider.generate("sys", "user")
+
+    assert result.content == "still produced"
+    record.assert_awaited_once()
 
 
 async def test_generate_raises_on_nonzero_exit(monkeypatch, tmp_path):

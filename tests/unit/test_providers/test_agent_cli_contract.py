@@ -32,7 +32,7 @@ class Backend:
     # CLI output whose answer is the argument, with usage that parses to ``tokens``.
     success_stdout: Callable[[str], str]
     tokens: tuple[int, int, int]  # parsed (input, output, cached)
-    books_cost: bool
+    books_cost: bool  # a run that reports usage books one llm_costs row
     # Flag that points the CLI at the repo; None means no flag is passed.
     repo_flag: str | None
     env: dict[str, str] | None  # entries the subprocess env must carry
@@ -112,7 +112,7 @@ BACKENDS = [
         "gpt-5.5",
         _codex_stdout,
         tokens=(120, 40, 30),
-        books_cost=False,
+        books_cost=True,
         repo_flag="--cd",
         env=None,
     ),

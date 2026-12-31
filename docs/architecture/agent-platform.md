@@ -136,8 +136,10 @@ Optional hooks on `AgentCliProvider`, override only what the CLI needs:
 
 Class attributes with defaults: `default_model` (`None` lets the CLI's own
 config choose), `validates_model_name` (`True`; codex turns it off and lets its
-model catalog decide), `records_cost` (`False`; only claude_cli
-books `llm_costs` rows), `error_tail_chars`.
+model catalog decide), `records_cost` (`False`, so a CLI books no `llm_costs`
+rows unless it opts in; claude_cli and codex_cli do, and codex_cli overrides
+`should_record_cost(response)` to book only when Codex reports both input and
+output token counts), `error_tail_chars`.
 
 From `BaseProvider`, override `available_model_options()` when the CLI can list
 its models (opencode runs `opencode models`, cached with `lru_cache`, with

@@ -179,7 +179,8 @@ class AgentCliProvider(BaseProvider):
     # None: the CLI's own config picks the model.
     default_model: ClassVar[str | None] = None
     validates_model_name: ClassVar[bool] = True
-    # Only claude_cli books llm_costs rows today; the others never have.
+    # Whether generations book llm_costs rows; ``should_record_cost`` can narrow
+    # it per response.
     records_cost: ClassVar[bool] = False
     error_tail_chars: ClassVar[int] = 2_000
 
@@ -265,6 +266,10 @@ class AgentCliProvider(BaseProvider):
         """An error message the CLI reports in structured stdout, if any."""
         return None
 
+    def should_record_cost(self, response: GeneratedResponse) -> bool:
+        """Whether to book *response* as an llm_costs row."""
+        return self.records_cost
+
     # -- shared machinery -----------------------------------------------------
 
     def error_message(self, stderr: str, stdout: str, returncode: int | None) -> str:
@@ -323,7 +328,7 @@ class AgentCliProvider(BaseProvider):
             cached_tokens=response.cached_tokens,
             request_id=request_id,
         )
-        if self.records_cost:
+        if self.should_record_cost(response):
             await record_generation_cost(
                 getattr(self, "_cost_tracker", None), model=self.model_name, result=response
             )
