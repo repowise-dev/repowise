@@ -53,6 +53,7 @@ from repowise.core.pipeline.incremental.rescore import (
 )
 
 from .incremental import _build_repo_graph
+from .wiki_refresh import owe_wiki_refresh, settle_wiki_refresh
 
 log = structlog.get_logger(__name__)
 
@@ -438,6 +439,7 @@ def _rescore_stale_findings(
 
         health_analyzer_version = HEALTH_ANALYZER_VERSION
         settle_health(failed_steps)
+        settle_wiki_refresh(state)
     if force_full_rescore and not rescored:
         raise RuntimeError(
             "Configuration-triggered health re-score failed; the previous "
@@ -1317,6 +1319,7 @@ def _run_full_health_rescore(
     rescored_at = head_commit_ts(repo_path)
     if rescored_at is not None:
         new_state["last_full_rescore_at"] = rescored_at
+    owe_wiki_refresh(new_state)
     if timings is not None:
         timings.stop("run")
         new_state["phase_timings"] = timings.totals

@@ -16,6 +16,7 @@ enrichment. All three are prompting, and this path has no model.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -68,7 +69,11 @@ def load_prior_page_ids(
     The full ``load_prior_pages`` would pull every page's content.
     """
     paths = None if content_paths is None else set(content_paths)
-    return run_async(_load_prior_page_ids(repo_path, page_types, paths))
+    prior = run_async(_load_prior_page_ids(repo_path, page_types, paths))
+    if paths is None:
+        # Its pages link to each other only: a stored page it does not write retires.
+        return {pid: replace(page, freshness_status="tombstone") for pid, page in prior.items()}
+    return prior
 
 
 async def _load_prior_page_ids(
@@ -118,8 +123,8 @@ async def _load_prior_page_ids(
         await engine.dispose()
 
 
-async def model_wrote_pages(repo_path: Path) -> bool:
-    """Whether a model wrote any stored page. True when the store cannot say."""
+async def model_wrote_pages(repo_path: Path) -> bool | None:
+    """Whether a model wrote any stored page, ``None`` when the store cannot say."""
     from sqlalchemy import select as sa_select
 
     from repowise.cli.helpers import get_db_url_for_repo
@@ -141,7 +146,7 @@ async def model_wrote_pages(repo_path: Path) -> bool:
             )
             return (await session.execute(query.limit(1))).first() is not None
     except Exception:
-        return True
+        return None
     finally:
         await engine.dispose()
 

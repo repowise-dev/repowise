@@ -253,6 +253,7 @@ def test_neighbours_keep_their_pages_when_git_rows_are_unreadable() -> None:
     from repowise.cli.commands.update_cmd import command
 
     run = SimpleNamespace(
+        wiki_refresh=False,
         repo_path=Path("."),
         git_meta_map={"changed.py": {"commit_count_total": 1}},
         file_diffs=[SimpleNamespace(path="changed.py"), SimpleNamespace(path="new.py")],
@@ -290,6 +291,7 @@ def test_a_full_render_ranks_hotspots_over_every_stored_row(tmp_path, monkeypatc
         exclude_patterns=[],
         full_generation=scope == "full_generation",
         renderer_changed=scope == "renderer_changed",
+        whole_wiki=bool(scope),
         index_only=True,
     )
 
@@ -337,6 +339,7 @@ def test_a_page_built_from_code_reads_the_rows_its_update_stores(
         exclude_patterns=[],
         full_generation=False,
         renderer_changed=False,
+        whole_wiki=False,
     )
 
     command._analyze_changes(run)

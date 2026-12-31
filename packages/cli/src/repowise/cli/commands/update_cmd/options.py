@@ -92,6 +92,8 @@ class UpdateRun:
     # (see wiki_refresh.py).
     wiki_refresh_due: bool = False
     wiki_refresh: bool = False
+    # The page plan before the refresh widened it, for a run that has to give the refresh up.
+    ordinary_plan: Any = None
 
     # Change detection.
     detector: Any = None

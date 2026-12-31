@@ -12,9 +12,10 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from repowise.cli.commands.update_cmd import deterministic, persistence
+from repowise.cli.commands.update_cmd import command, deterministic, persistence
 from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
+from repowise.core.generation import PageGenerator
 from repowise.core.providers.embedding.base import MockEmbedder
 
 from .update_parity.fixture_repo import BEFORE, STEPS, build
@@ -22,6 +23,7 @@ from .update_parity.replays import shown
 from .update_parity.store_compare import Difference, compare
 
 _WIKI = ("wiki_pages", "page_fts")
+_REFRESHED = "Whole wiki refresh"
 
 
 def _run(repo: Path, monkeypatch: pytest.MonkeyPatch, *args: str) -> str:
@@ -110,7 +112,6 @@ def test_after_ten_commits_the_wiki_equals_a_fresh_one(indexed, repo, tmp_path, 
     assert len(ten) == 10
     for commit in ten:
         _update(repo, monkeypatch, commit)
-    assert "wiki_refresh" not in _state(repo)
 
     fresh = tmp_path / "fresh" / "shop"
     shutil.copytree(repo, fresh, ignore=shutil.ignore_patterns(".repowise"))
@@ -137,47 +138,110 @@ def test_after_ten_commits_the_wiki_equals_a_fresh_one(indexed, repo, tmp_path, 
             assert before[page][2:] == after[page][2:], page
 
 
-def test_an_unchanged_page_keeps_its_vector(repo, monkeypatch) -> None:
-    embedded: list[str] = []
+def test_only_changed_pages_are_embedded_again(repo, monkeypatch) -> None:
+    calls: list[list[str]] = []
 
     class _Embedder(MockEmbedder):
         async def embed(self, texts, *args, **kwargs):
-            embedded.extend(texts)
+            calls.append(list(texts))
             return await super().embed(texts, *args, **kwargs)
 
     monkeypatch.setattr(deterministic, "deterministic_embedder_name", lambda *_a, **_k: "test")
     monkeypatch.setattr("repowise.cli.providers.build_embedder", lambda *_: _Embedder())
     _update(repo, monkeypatch, due=True, money="def round_cents(value):\n    return value\n")
-    every = len(embedded)
-    before = _pages(repo)
-    assert every >= len(before) - 3  # a page with next to no text has no vector
+    assert sum(map(len, calls)) > 20
 
-    embedded.clear()
+    # The whole wiki again at the same commit: no call at all.
+    calls.clear()
+    with monkeypatch.context() as forced:
+        forced.setattr(command, "coverage_unread", lambda _path: True)
+        assert _REFRESHED in _run(repo, forced, "update", "--index-only", "--no-agents")
+    assert calls == []
+
+    before = _pages(repo)
     _update(repo, monkeypatch, due=True, money="def round_cents(value):\n    return value or 0\n")
     after = _pages(repo)
-    changed = {p for p in after if p not in before or before[p][:2] != after[p][:2]}
-    assert 0 < len(embedded) <= len(changed) < every / 2
+    changed = {p for p in after if before.get(p, ())[:2] != after[p][:2]}
+    embedded = [text for texts in calls for text in texts]
+    assert "file_page:shop/money.py" in changed
+    assert len(changed) < len(after) / 2
+    assert len(embedded) == len(changed)
+    for page in changed:
+        assert any(after[page][0] in text for text in embedded), page
 
 
-def _fail(*_args, degraded: list[str], **_kwargs) -> list:
-    degraded.append("Template page refresh: broken")
-    return []
+def test_a_re_score_at_the_same_commit_does_not_skip_the_next_week(repo, monkeypatch) -> None:
+    with monkeypatch.context() as forced:
+        forced.setattr(command, "coverage_unread", lambda _path: True)
+        assert _REFRESHED in _run(repo, forced, "update", "--index-only", "--no-agents")
+    assert "wiki_refresh" not in _state(repo)
+    assert _REFRESHED in _update(repo, monkeypatch, due=True, money="A = 1\n")
 
 
-def test_a_refresh_that_failed_twice_is_still_owed(repo, monkeypatch) -> None:
+def _no_whole_render(monkeypatch: pytest.MonkeyPatch) -> None:
     render = deterministic.regenerate_deterministic_pages
-    monkeypatch.setattr(deterministic, "regenerate_deterministic_pages", _fail)
-    _update(repo, monkeypatch, due=True, money="A = 1\n")
-    stamp = _state(repo)["last_full_rescore_at"]
-    assert _state(repo)["wiki_refresh"] == "owed"
-    _update(repo, monkeypatch, money="A = 2\n")
-    assert _state(repo)["wiki_refresh"] == "owed"
 
-    monkeypatch.setattr(deterministic, "regenerate_deterministic_pages", render)
-    assert "Weekly refresh" in _update(repo, monkeypatch, money="A = 3\n")
+    def broken(*, degraded: list[str], full_scope: bool, **kwargs) -> list:
+        if full_scope:
+            degraded.append("Template page refresh: broken")
+            return []
+        return render(degraded=degraded, full_scope=False, **kwargs)
+
+    monkeypatch.setattr(deterministic, "regenerate_deterministic_pages", broken)
+
+
+def _no_knowledge_graph(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(command, "_refresh_knowledge_graph", lambda *a: a[-1].append("broken"))
+
+
+def _no_store_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def unknown(_repo_path: Path) -> None:
+        return None
+
+    monkeypatch.setattr(deterministic, "model_wrote_pages", unknown)
+
+
+@pytest.mark.parametrize("fail", [_no_whole_render, _no_knowledge_graph, _no_store_read])
+def test_a_refresh_that_failed_twice_is_still_owed(repo, monkeypatch, fail) -> None:
+    before = _pages(repo)
+    with monkeypatch.context() as broken:
+        fail(broken)
+        _update(repo, broken, due=True, money="def first():\n    return 1\n")
+        stamp = _state(repo)["last_full_rescore_at"]
+        assert _state(repo)["wiki_refresh"] == "owed"
+        _update(repo, broken, money="def second():\n    return 1\n")
+        assert _state(repo)["wiki_refresh"] == "owed"
+    # The changed file's page did not wait, and no other file's page was touched for nothing.
+    after = _pages(repo)
+    assert "second" in after["file_page:shop/money.py"][0]
+    assert after["file_page:shop/size.py"] == before["file_page:shop/size.py"]
+
+    assert _REFRESHED in _update(repo, monkeypatch, money="A = 3\n")
     assert "wiki_refresh" not in _state(repo)
     assert _state(repo)["last_full_rescore_at"] == stamp  # health was not due
-    assert "Weekly refresh" not in _update(repo, monkeypatch, money="A = 4\n")
+    assert _REFRESHED not in _update(repo, monkeypatch, money="A = 4\n")
+
+
+def test_a_page_that_always_fails_is_tried_once_more(repo, monkeypatch) -> None:
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("broken")
+
+    before = _pages(repo)
+    monkeypatch.setattr(PageGenerator, "generate_module_page", broken)
+    _update(repo, monkeypatch, due=True, money="A = 1\n")
+    assert _state(repo)["wiki_refresh"] == "owed"
+    assert _REFRESHED in _update(repo, monkeypatch, money="A = 2\n")
+    assert "wiki_refresh" not in _state(repo)
+    assert _REFRESHED not in _update(repo, monkeypatch, money="A = 3\n")
+    modules = {page for page in before if page.startswith("module_page:")}
+    assert modules and modules <= _pages(repo).keys()  # none was retired
+
+
+def test_a_forced_re_score_renders_the_wiki_too(repo, monkeypatch) -> None:
+    """Or it would start the week again and leave the pages behind."""
+    monkeypatch.setenv("REPOWISE_FULL_RESCORE_INTERVAL_DAYS", "10000")
+    monkeypatch.setattr(command, "coverage_unread", lambda _path: True)
+    assert _REFRESHED in _run(repo, monkeypatch, "update", "--index-only", "--no-agents")
 
 
 def test_deferred_docs_leave_the_refresh_owed(repo, monkeypatch) -> None:
@@ -186,18 +250,18 @@ def test_deferred_docs_leave_the_refresh_owed(repo, monkeypatch) -> None:
     _git(repo, "commit", "-qam", "change")
     _run(repo, monkeypatch, "update", "--index-only", "--defer-docs", "--no-agents")
     assert _state(repo)["wiki_refresh"] == "owed"
-    assert "Weekly refresh" in _update(repo, monkeypatch, money="A = 2\n")
+    assert _REFRESHED in _update(repo, monkeypatch, money="A = 2\n")
 
 
 def test_health_that_keeps_failing_does_not_render_the_wiki_each_time(repo, monkeypatch) -> None:
     score = persistence.run_decay_health_rescore
     monkeypatch.setattr(persistence, "run_decay_health_rescore", lambda *_a, **_k: False)
-    assert "Weekly refresh" in _update(repo, monkeypatch, due=True, money="A = 1\n")
-    assert "Weekly refresh" not in _update(repo, monkeypatch, due=True, money="A = 2\n")
+    assert _REFRESHED in _update(repo, monkeypatch, due=True, money="A = 1\n")
+    assert _REFRESHED not in _update(repo, monkeypatch, due=True, money="A = 2\n")
 
     monkeypatch.setattr(persistence, "run_decay_health_rescore", score)
-    assert "Weekly refresh" not in _update(repo, monkeypatch, due=True, money="A = 3\n")
-    assert "Weekly refresh" in _update(repo, monkeypatch, due=True, money="A = 4\n")
+    assert _REFRESHED not in _update(repo, monkeypatch, due=True, money="A = 3\n")
+    assert _REFRESHED in _update(repo, monkeypatch, due=True, money="A = 4\n")
 
 
 def test_pages_a_model_wrote_are_not_replaced(repo, monkeypatch) -> None:
@@ -206,6 +270,6 @@ def test_pages_a_model_wrote_are_not_replaced(repo, monkeypatch) -> None:
             "UPDATE wiki_pages SET provider_name = 'some-model', content = 'Prose.'"
             " WHERE page_type = 'repo_overview'"
         )
-    assert "Weekly refresh" not in _update(repo, monkeypatch, due=True, money="A = 1\n")
+    assert _REFRESHED not in _update(repo, monkeypatch, due=True, money="A = 1\n")
     assert "wiki_refresh" not in _state(repo)
     assert "Prose." in {text for text, *_ in _pages(repo).values()}

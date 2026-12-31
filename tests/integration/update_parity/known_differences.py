@@ -78,6 +78,7 @@ BY_DESIGN = (
             "wiki_pages[api_contract].version",
             "wiki_pages[changed file_page].version",
             "wiki_pages[file_page].version",
+            *(f"wiki_pages[{kind}].version" for kind in ("module_page", "onboarding", "repo_overview")),
         ),
     ),
     Known(
@@ -315,10 +316,5 @@ FINDINGS = (
         "module-page: stale until the weekly re-score when it names a file that is gone",
         ("wiki_pages[module_page].freshness_status",),
         ("delete_and_rename",),
-    ),
-    Known(
-        "page-version: how often the onboarding page was written",
-        ("wiki_pages[onboarding].version",),
-        ("raise_the_bar_for_much_used_code",),
     ),
 )
