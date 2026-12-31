@@ -14,7 +14,9 @@ from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
-from repowise.core.analysis.health.duplication import detect_clones
+import pytest
+
+from repowise.core.analysis.health.duplication import detect_clones, pair_index
 from repowise.core.analysis.health.duplication.limits import DuplicationLimits
 from repowise.core.analysis.health.duplication.pair_index import (
     _INDEX_FILENAME,
@@ -706,3 +708,37 @@ def test_whole_run_through_another_revisions_reader_recomputes(tmp_path: Path):
         source_reader=MappingSourceReader(revision),
     )
     assert _key(report) == _key(oracle)
+
+
+@pytest.mark.parametrize("delete_refused", [False, True], ids=["removed", "locked"])
+def test_an_index_that_could_not_be_written_is_not_spliced_from(
+    tmp_path: Path, monkeypatch, delete_refused: bool
+):
+    """The old index predates the copy in ``b.py``; trusting it loses the pair."""
+    cache_dir = _seed(tmp_path, {"a.py": _BODY, "b.py": "x = 1\n", "c.py": "y = 2\n"})
+
+    def refused(*_args, **_kwargs):
+        raise PermissionError("locked")
+
+    real_unlink = Path.unlink
+
+    def locked(self, *args, **kwargs):
+        if delete_refused and self.name == _INDEX_FILENAME:
+            refused()
+        return real_unlink(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pair_index, "dump_sealed_pickle", refused)
+        patch.setattr(Path, "unlink", locked)
+        (tmp_path / "b.py").write_text(_BODY.replace("doit", "copied"))
+        _incremental(_parsed(tmp_path), cache_dir, {"b.py"})
+    assert (cache_dir / _INDEX_FILENAME).exists() is delete_refused
+
+    (tmp_path / "c.py").write_text("y = 3\n")
+    report = _incremental(_parsed(tmp_path), cache_dir, {"c.py"})
+    assert report.pairs
+    assert _key(report) == _key(_full(_parsed(tmp_path)))
+    # The write that succeeds clears the marker.
+    (tmp_path / "c.py").write_text("y = 4\n")
+    report = _incremental(_parsed(tmp_path), cache_dir, {"c.py"})
+    assert report.diagnostics.get("incremental") is True

@@ -20,6 +20,10 @@ import structlog
 
 from ...ingestion.symbol_identity import file_of_symbol
 from ..function_test_map import MappedTest
+from .asserts.oracle_reach import OracleCalls
+from .asserts.predicate import checks_something
+from .biomarkers.assertion_free_test import BIOMARKER as ASSERTION_FREE
+from .biomarkers.assertion_free_test import SHIPPING_LANGUAGES
 from .biomarkers.base import FileContext
 from .biomarkers.brain_method import BIOMARKER as BRAIN_METHOD
 from .biomarkers.dry_violation import BIOMARKER as DRY_VIOLATION
@@ -31,6 +35,8 @@ from .file_evaluator import FileEvaluator, _RunConfig
 from .models import HealthFindingData
 
 if TYPE_CHECKING:
+    from ..execution_graph import ExecutionGraphIndex
+    from .complexity import FileComplexity
     from .engine import HealthAnalyzer
 
 #: Markers whose verdict turns on ``has_test_file``.
@@ -41,6 +47,10 @@ NEAREST_TEST_MARKERS: frozenset[str] = frozenset({"untested_complexity"})
 COVERAGE_MARKERS: frozenset[str] = frozenset(
     {"coverage_gap", "coverage_gradient", "untested_complexity", "untested_hotspot"}
 )
+#: Markers whose findings name a test file to extend.
+NAMED_TEST_MARKERS: frozenset[str] = frozenset({"coverage_gap", "untested_complexity"})
+#: Markers that follow a test's calls into the helpers that assert for it.
+ORACLE_MARKERS: frozenset[str] = frozenset({ASSERTION_FREE.name})
 #: Markers read off the file's clone pairs.
 CLONE_MARKERS: frozenset[str] = frozenset({DRY_VIOLATION.name, ASSERTION_BLOCK.name})
 #: Detectors with a ``gate``: the file's place in the repository, which its own text does
@@ -74,6 +84,10 @@ class StoredFile:
     unmapped: frozenset[str] = frozenset()
     #: The line and branch percentages it was scored with.
     coverage: tuple[float | None, float | None] = (None, None)
+    #: The test file its open ``NAMED_TEST_MARKERS`` findings say to extend, by their lines.
+    named_tests: Mapping[tuple[int | None, int | None], str | None] = field(default_factory=dict)
+    #: Whether it has a test that was found to assert nothing, whatever became of the finding.
+    silent_test: bool = False
 
 
 @dataclass(frozen=True)
@@ -101,6 +115,20 @@ class Standing:
 
 
 @dataclass(frozen=True)
+class OracleMoves:
+    """What of the way from a test to an asserting helper the update can have moved."""
+
+    #: Each edge that moved: its ends, and its attributes before and after.
+    edges: tuple[tuple[str, str, Any, Any], ...] = ()
+    #: The files that were test code before or are now. No other holds an oracle.
+    tests: frozenset[str] = frozenset()
+    #: Those that are test code on one side only.
+    turned: frozenset[str] = frozenset()
+    #: Those that are test code now and were edited.
+    edited: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
 class StoredSignals:
     """The index's side of the files this run did not change, and only of those."""
 
@@ -118,6 +146,8 @@ class StoredSignals:
     standing: Standing | None = None
     #: Files whose stored coverage this run replaced: other lines can cover the same share.
     coverage_moved: frozenset[str] = frozenset()
+    #: ``None`` when it is not known: every test file is then read.
+    oracle_moves: OracleMoves | None = None
 
 
 @dataclass(frozen=True)
@@ -141,7 +171,7 @@ def evaluate_neighbours(
     # look, failed or ran out of time has no answer to compare.
     diagnostics = evaluator.dup_report.diagnostics
     compared = bool(diagnostics) and not diagnostics.get("timed_out")
-    readable = TEST_MARKERS | CLONE_MARKERS | GATED_MARKERS | COVERAGE_MARKERS
+    readable = TEST_MARKERS | CLONE_MARKERS | GATED_MARKERS | COVERAGE_MARKERS | ORACLE_MARKERS
     others = [b.name for b in registered_biomarkers() if b.name not in readable]
     evaluator = dataclasses.replace(
         evaluator,
@@ -150,6 +180,7 @@ def evaluate_neighbours(
     )
     standing = Standing(analyzer.file_dependents(), evaluator.dependents_p80, stored.git_meta)
     nearest = _nearest_by_file(evaluator)
+    delegating = _walk_with_oracles(analyzer, run, stored)
     out = []
     for pf in analyzer._target_files(None):
         was = stored.files.get(pf.file_info.path)
@@ -160,11 +191,17 @@ def evaluate_neighbours(
             markers |= _moved_gates(standing, stored, pf, was)
             if nearest is not None and _nearest_moved(nearest.get(pf.file_info.path, {}), was):
                 markers |= NEAREST_TEST_MARKERS
+            if _named_test_moved(evaluator, pf, was, (nearest or {}).get(pf.file_info.path, {})):
+                markers |= NAMED_TEST_MARKERS
             if _coverage_moved(analyzer.coverage_map, stored, pf.file_info.path, was):
                 markers |= COVERAGE_MARKERS
+            walk = delegating.get(pf.file_info.path)
+            # A file that is no test any more has no such finding.
+            if walk is not None or (was.silent_test and not pf.file_info.is_test):
+                markers |= ORACLE_MARKERS
             if not markers:
                 continue
-            walk = analyzer._walk_file(pf, run.vocab)
+            walk = walk or analyzer._walk_file(pf, run.vocab)
             if pf.file_info.path in analyzer.incomplete:  # an empty walk answers nothing
                 continue
             metric, findings, _ = evaluator.assess(pf, walk)
@@ -189,6 +226,73 @@ def evaluate_neighbours(
             )
         )
     return out
+
+
+def _walk_with_oracles(
+    analyzer: HealthAnalyzer, run: _RunConfig, stored: StoredSignals
+) -> dict[str, FileComplexity]:
+    """The walks of the test files whose way to an asserting helper moved, with the oracles
+    they reach now. The helpers are walked for that, edited or not."""
+    index = analyzer._execution_graph()
+    if index is None:
+        return {}
+    tests = {pf.file_info.path: pf for pf in analyzer._target_files(None) if pf.file_info.is_test}
+    asked = {
+        path
+        for path in tests.keys() & stored.files.keys()
+        if tests[path].file_info.language in SHIPPING_LANGUAGES
+    }
+    if stored.oracle_moves is not None and asked:
+        silent = {path for path in asked if stored.files[path].silent_test}
+        asked &= _files_of_moved_oracles(analyzer, run, index, tests, stored.oracle_moves, silent)
+    if not asked:
+        return {}
+    calls = OracleCalls(analyzer.graph)
+    helpers = {
+        path: calls.files_reached(index.declares.get(path, ())) & tests.keys() for path in asked
+    }
+    walked = {
+        path: analyzer._walk_file(tests[path], run.vocab)
+        for path in sorted(asked.union(*helpers.values()))
+    }
+    analyzer._apply_cross_file_oracles([(tests[path], walk) for path, walk in walked.items()])
+    # A helper that could not be read may assert: the test keeps its rows.
+    return {
+        path: walked[path] for path in asked if analyzer.incomplete.isdisjoint({path, *helpers[path]})
+    }
+
+
+def _files_of_moved_oracles(
+    analyzer: HealthAnalyzer,
+    run: _RunConfig,
+    index: ExecutionGraphIndex,
+    tests: Mapping[str, Any],
+    moves: OracleMoves,
+    silent: set[str],
+) -> set[str]:
+    """The files with a test whose way to an asserting helper can have moved.
+
+    What an edited helper was is not stored. One that asserts now can only end a finding,
+    so of its callers those with one, *silent*, are read; any other can only start one.
+    """
+    asserts: set[str] = set()
+    not_now: set[str] = set()
+    for path in moves.edited | moves.turned:
+        declared = set(index.declares.get(path, ()))
+        if path in tests:
+            for fn in analyzer._walk_file(tests[path], run.vocab).functions:
+                if checks_something(fn):
+                    symbol = index.resolve_function(path, fn.start_line, func_end=fn.end_line)
+                    asserts |= {symbol} & declared
+        not_now |= declared
+    not_now -= asserts
+    calls = OracleCalls(analyzer.graph, moves.edges)
+    holds = moves.tests.__contains__
+    return (
+        calls.files_of_moved_reach(not_now, holds)
+        | (calls.files_of_moved_reach(asserts, holds) & silent)
+        | moves.turned
+    )
 
 
 def _moved_markers(
@@ -263,6 +367,25 @@ def _nearest_moved(now: Mapping[str, MappedTest | None], was: StoredFile) -> boo
     return not was.unmapped.isdisjoint(now) or any(
         judged(now.get(symbol)) != judged(test) for symbol, test in was.nearest_tests.items()
     )
+
+
+def _named_test_moved(
+    evaluator: FileEvaluator, pf: Any, was: StoredFile, nearest: Mapping[str, MappedTest | None]
+) -> bool:
+    """Whether a finding would name another test file: the one of its function, or else the
+    file's own (``FileEvaluator._nearest_tests``)."""
+    if not was.named_tests or pf.file_info.is_test:
+        return False
+    path, index = pf.file_info.path, evaluator.analyzer._execution_graph()
+    of_file = evaluator.file_test(path)
+    for (start, end), named in was.named_tests.items():
+        symbol = None
+        if index is not None and start is not None:
+            symbol = index.resolve_function(path, start, func_end=end)
+        test = nearest.get(symbol) if symbol is not None else None
+        if named != (file_of_symbol(test.selector) if test is not None else of_file):
+            return True
+    return False
 
 
 def _coverage_moved(

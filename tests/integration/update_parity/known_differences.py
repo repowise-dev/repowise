@@ -176,40 +176,11 @@ def _values(store: Path, query: str, key: str) -> list:
         return [row[0] for row in db.execute(query, (key,))]
 
 
-def _was_never_written(found: Difference, stores: Stores) -> bool:
-    path = found.row.partition(":")[2].partition("::")[0]
-    page = "SELECT id FROM wiki_pages WHERE id = ?"
-    return path not in stores.changed and not any(
-        _values(store, page, found.row) for store in stores.earlier
-    )
-
-
 def _only_the_order_differs(found: Difference, _stores: Stores) -> bool:
     return Counter(json.loads(found.left)) == Counter(json.loads(found.right))
 
 
 TO_FIX = (
-    Known(
-        "a function that becomes important gets no page of its own while its file is untouched",
-        _at(
-            "symbol_spotlight:shop/tables.py::code",
-            "page_fts[symbol_spotlight].+row",
-            "wiki_pages[symbol_spotlight].+row",
-        ),
-        (
-            "add_files",
-            "delete_a_file",
-            "rename_a_file",
-            "test_an_untouched_file",
-            "edit_a_conftest",
-            "add_a_conftest_above_untouched_tests",
-            "mark_a_file_generated",
-            "edit_docs_only",
-            "edit_one_side_of_a_clone",
-            "break_a_clone",
-        ),
-        when=_was_never_written,
-    ),
     Known(
         "the stored answer names the commit of the run before",
         ("read_snapshots.payload_json/basis",),
@@ -235,11 +206,6 @@ TO_FIX = (
         ("knowledge_graph_layers.node_ids_json",),
         ("edit_docs_only", "edit_one_side_of_a_clone", "break_a_clone"),
         when=_only_the_order_differs,
-    ),
-    Known(
-        "a function keeps its recent commits after they leave the window",
-        ("git_function_blame.recent_mod_count",),
-        ("cool_untouched_hotspots",),
     ),
     Known(
         "the age of dead code stands still on a commit without code",

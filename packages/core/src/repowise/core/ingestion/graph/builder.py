@@ -242,6 +242,9 @@ class GraphBuilder(
         self.engine_reads: dict[str, tuple[tuple[Any, ...], ...]] = {}
         # Multi-arm macro files an update re-parsed for new macro facts, not new bytes.
         self.macro_reparsed_paths: frozenset[str] = frozenset()
+        # The spotlights an update picked over this graph (``select_spotlights``), so its
+        # clean-up of the old ones does not rank the whole repository again.
+        self.spotlight_picks: dict[tuple[str, str], str] | None = None
         # Files a resolution pass skipped this build (``resolution_containment``).
         self.resolve_failures: list[Failure] = []
         # ``co_changes`` edges a refreshing patch set aside; see

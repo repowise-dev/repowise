@@ -312,7 +312,7 @@ def _index_edits_from_the_working_tree(repo: Path, *flags: str) -> None:
     update_command_mod.release_update_lock(repo)
 
 
-def test_plain_update_settles_only_the_committed_working_tree_paths(tmp_path: Path) -> None:
+def test_plain_update_settles_the_committed_and_the_undone_working_tree_paths(tmp_path: Path) -> None:
     from repowise.cli.helpers import load_state, save_state
 
     repo = _make_git_repo(tmp_path)
@@ -321,12 +321,18 @@ def test_plain_update_settles_only_the_committed_working_tree_paths(tmp_path: Pa
     save_state(repo, {"last_sync_commit": head, "docs_enabled": False, **CURRENT_GIT_HISTORY})
     _index_edits_from_the_working_tree(repo, str(repo), "--no-workspace")
 
-    # b.py goes back to HEAD without a commit, so the index still holds its edit.
+    # b.py goes back to HEAD without a commit, so no commit range names it.
     _git(repo, "checkout", "--", "b.py")
     _git(repo, "commit", "-am", "add gamma")
     result = CliRunner().invoke(cli, ["update", str(repo), "--no-workspace"])
     assert result.exit_code == 0, result.output
-    assert load_state(repo)["working_tree_paths"] == ["b.py"]
+    assert load_state(repo)["working_tree_paths"] == []
+    fresh = tmp_path / "fresh"
+    _git(tmp_path, "clone", "-q", str(repo), str(fresh))
+    _index_full(fresh)
+    updated, expected = asyncio.run(_store_view(repo)), asyncio.run(_store_view(fresh))
+    assert ("b.py::beta", "a.py::gamma") not in updated["calls"]
+    assert updated == expected
 
 
 def test_workspace_update_settles_the_committed_working_tree_paths(

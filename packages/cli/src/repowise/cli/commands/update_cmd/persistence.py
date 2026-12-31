@@ -12,7 +12,7 @@ import contextlib
 import math
 import os
 import time
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -843,6 +843,7 @@ def _persist_index_only_update(
     retain_config_fingerprint: bool = False,
     timings: PhaseTimings | None = None,
     unchecked_repair: dict | None = None,
+    record_reads: Callable[[list[str]], None] = lambda _failed: None,
     content_snapshot: dict[str, str] | None = None,
     content_docs_pending: bool = False,
     dead_code_failed: bool = False,
@@ -955,6 +956,7 @@ def _persist_index_only_update(
             write_began=write_began,
         )
     )
+    record_reads([*failed_steps, *prune_refusals])  # on *state*, by what was stored
     stored_dependency_fps = state.get("config_dependency_fingerprints")
     stamped_dependency_fps = retain_stale_buckets(
         stored_dependency_fps,
@@ -1180,6 +1182,7 @@ _INDEX_STAMPS = (
     "health_analyzer_version",
     "security_scanner_version",
     "working_tree_paths",
+    "uncommitted_reads",
 )
 
 
@@ -1193,6 +1196,8 @@ def save_index_state(run: Any, failed_steps: list[str]) -> None:
     """
     stored = load_state(run.repo_path)
     state = {**stored, **{key: run.state[key] for key in _INDEX_STAMPS if key in run.state}}
+    if "uncommitted_reads" not in run.state:  # the run settled them all
+        state.pop("uncommitted_reads", None)
     backfill_docs_pointer(state, stored)
     # An index synced by file content has no range to come back to: a commit
     # here beside a null docs pointer would read as documented.
