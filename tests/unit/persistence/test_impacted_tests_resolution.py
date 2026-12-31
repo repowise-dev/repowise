@@ -877,7 +877,7 @@ async def test_narrow_scopes_resolves_a_reached_conftest_as_the_selection_does(
     import subprocess
 
     from repowise.core.analysis import conftest_routes, test_collection
-    from repowise.core.analysis.test_collection import narrow_scopes
+    from repowise.core.analysis.test_collection import narrow_scopes, one_test_lookup
 
     def _scanned(*_args, **_kwargs):
         raise AssertionError("narrow_scopes scanned for helper readers")
@@ -903,6 +903,31 @@ async def test_narrow_scopes_resolves_a_reached_conftest_as_the_selection_does(
     assert (tmp_path / ".repowise" / conftest_routes._NAMES_FILENAME).is_file()
     monkeypatch.setattr(conftest_routes, "_read_local_names", _scanned)
     assert await narrow_scopes(async_session, repo.id, reached, test_files) == out
+
+    # Two askers in one lookup: the second gets the first one's answers, and only
+    # a target it alone asks for is looked up, over the checkout already read.
+    checkout, reads, walked = test_collection.read_checkout, [], []
+    candidates = test_collection._graph_candidates
+
+    def _read(path, head=None):
+        reads.append(path)
+        return checkout(path, head)
+
+    async def _walk(session, repo_id, targets, **kwargs):
+        walked.append(targets)
+        return await candidates(session, repo_id, targets, **kwargs)
+
+    monkeypatch.setattr(test_collection, "read_checkout", _read)
+    monkeypatch.setattr(test_collection, "_graph_candidates", _walk)
+    more = {**reached, "src/unindexed.py": ["tests/conftest.py"]}
+    with one_test_lookup(async_session):
+        first = await narrow_scopes(async_session, repo.id, reached, test_files)
+        second = await narrow_scopes(async_session, repo.id, more, test_files)
+    assert (len(reads), walked) == (1, [["src/app/util.py"], ["src/unindexed.py"]])
+    assert first == out
+    # Nothing is kept once the block ends, so this one reads and walks again.
+    assert second == await narrow_scopes(async_session, repo.id, more, test_files)
+    assert len(reads) == 2
 
 
 async def test_narrow_scopes_keeps_every_test_under_a_conftest_it_cannot_read(

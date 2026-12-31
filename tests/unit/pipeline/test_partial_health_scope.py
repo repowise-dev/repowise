@@ -191,8 +191,8 @@ def test_the_walk_reaches_the_sinks_of_every_rescored_loop_owner(monkeypatch) ->
     seen: dict = {}
 
     class FakeAnalyzer:
-        def __init__(self, *_args, **_kwargs) -> None:
-            pass
+        def __init__(self, *_args, execution_graph, **_kwargs) -> None:
+            seen["index"] = execution_graph
 
         def analyze(self, config=None, **kwargs):
             seen["walked"] = set(kwargs["changed_files"])
@@ -220,6 +220,8 @@ def test_the_walk_reaches_the_sinks_of_every_rescored_loop_owner(monkeypatch) ->
     )
 
     assert seen["walked"] == set(paths)
+    # The analyzer gets the index the closure was walked over instead of building its own.
+    assert seen["index"].forward["owner.py::loop"] == ("changed.py::helper", "mid.py::fetch")
     # Owner and sink files run only the performance detectors.
     assert {"owner.py", "mid.py", "sink.py"} <= set(seen["config"]["per_file_disabled"])
     # Only the closure is re-scored: the sink file is read, its rows are kept.

@@ -229,6 +229,7 @@ def run_partial_analysis(
                 duplication_cache_dir=Path(repo_path) / ".repowise",
                 repo_root=repo_path,
                 coverage_map=coverage_map,
+                execution_graph=execution_index,
             )
             # Any change can move the graph: a deleted manifest takes the imports it resolved.
             if file_diffs:

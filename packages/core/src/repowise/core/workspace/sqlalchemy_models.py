@@ -814,7 +814,8 @@ def read_models(texts: Mapping[str, str]) -> Models | None:
     repo = _Repo(texts)
     for path in texts:
         text = texts.get(path) if path.endswith(".py") else None
-        if text is not None and DECLARES_RE.search(text):
+        # One of these words is in every match, and looking for a word is far cheaper.
+        if text and ("__tablename__" in text or "Table" in text) and DECLARES_RE.search(text):
             repo.module(path)
     models = Models(repo)
     return models if models.by_key else None
