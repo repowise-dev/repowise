@@ -59,13 +59,6 @@ class Cut:
 
 _CUTS = [
     Cut(
-        "extract_call_graph",
-        "core/src/repowise/core/generation/context/graph_intelligence.py",
-        'entries.sort(key=lambda e: (-float(e.get("confidence") or 0.0), e["caller"], e["callee"]))',
-        "confidence, before MAX_CALL_ENTRIES",
-        forbids="unique[:15]",
-    ),
-    Cut(
         "extract_heritage",
         "core/src/repowise/core/generation/context/graph_intelligence.py",
         "zip(scores, entries, strict=True)",
@@ -163,7 +156,6 @@ def test_the_graph_extractors_cut_at_a_named_constant() -> None:
     would fail on any unrelated future slice.
     """
     text = _text("core/src/repowise/core/generation/context/graph_intelligence.py")
-    assert "MAX_CALL_ENTRIES = 15" in text
     assert "MAX_HERITAGE_ENTRIES = 10" in text
     assert "return unique[:MAX_CALL_ENTRIES]" in text
     assert "ranked[:MAX_HERITAGE_ENTRIES]" in text

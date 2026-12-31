@@ -813,6 +813,77 @@ async def test_partial_runs_do_not_select_flows_in_setup(run):
     assert "generation.setup.flow_plans" not in totals
 
 
+async def test_a_scoped_run_builds_only_the_contexts_its_pages_read(monkeypatch):
+    config = GenerationConfig(
+        max_tokens=256, token_budget=500, max_concurrency=2, deterministic=True
+    )
+    # Two folders, each too large to share a module page with the other.
+    parsed = [
+        ParsedFile(
+            file_info=_make_file_info(path, language="python"),
+            symbols=[_make_symbol(name=f"fn_{folder}_{i}", file_path=path)],
+            imports=[],
+            exports=[],
+            docstring=None,
+            parse_errors=[],
+        )
+        for folder in ("one", "two")
+        for i in range(12)
+        for path in [f"{folder}/f{i:02}.py"]
+    ]
+    repo = RepoStructure(
+        is_monorepo=False,
+        packages=[],
+        root_language_distribution={"python": 1.0},
+        total_files=len(parsed),
+        total_loc=10,
+        entry_points=[],
+    )
+    built: list[tuple[str, bool]] = []
+    assemble = ContextAssembler.assemble_file_page
+
+    def recorded(self, p, *args, **kwargs):
+        built.append((p.file_info.path, kwargs["vocabulary"]))
+        return assemble(self, p, *args, **kwargs)
+
+    monkeypatch.setattr(ContextAssembler, "assemble_file_page", recorded)
+
+    async def generate(only_page_ids=None):
+        built.clear()
+        pages = await PageGenerator(
+            MockProvider(), ContextAssembler(config), config
+        ).generate_all(
+            parsed,
+            {p.file_info.path: b"def main(): return 'some words'" for p in parsed},
+            _make_builder_with(parsed),
+            repo,
+            "test-repo",
+            only_page_ids=only_page_ids,
+        )
+        return {page.page_id: page for page in pages}
+
+    every = await generate()
+    assert len(built) == len(parsed)
+
+    one = {f"one/f{i:02}.py" for i in range(12)}
+    module = compute_page_id("module_page", "one")
+    asked = {module} | {compute_page_id("file_page", path) for path in one}
+    scoped = await generate(asked)
+    assert set(scoped) == asked
+    assert {path for path, _ in built} == one
+    for page_id, page in scoped.items():
+        assert page.content == every[page_id].content
+        assert page.source_hash == every[page_id].source_hash
+    assert scoped[module].metadata["file_paths"] == sorted(one)
+
+    # A module page alone reads its members, without the words of their own pages.
+    await generate({module})
+    assert set(built) == {(path, False) for path in one}
+
+    await generate({compute_page_id("repo_overview", "test-repo")})
+    assert built == []
+
+
 # ---------------------------------------------------------------------------
 # Output-language support
 # ---------------------------------------------------------------------------

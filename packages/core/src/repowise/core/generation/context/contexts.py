@@ -46,7 +46,6 @@ class FilePageContext:
     depth: str = "standard"
     dependency_summaries: dict[str, str] = field(default_factory=dict)
     # Graph intelligence (Phase 5 enrichment)
-    call_graph: list[dict] = field(default_factory=list)
     heritage: list[dict] = field(default_factory=list)
     community_label: str = ""
     community_cohesion: float = 0.0
