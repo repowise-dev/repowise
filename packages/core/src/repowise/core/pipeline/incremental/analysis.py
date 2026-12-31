@@ -197,11 +197,17 @@ def run_partial_analysis(
             from repowise.core.analysis.health.config import HealthConfig
             from repowise.core.analysis.health.engine import repo_dependents_p80
             from repowise.core.analysis.health.models import Usage
-            from repowise.core.analysis.health.neighbours import Standing, StoredSignals
+            from repowise.core.analysis.health.neighbours import (
+                OracleMoves,
+                Standing,
+                StoredSignals,
+            )
             from repowise.core.analysis.health.perf.model_reads import UNKNOWN_READS, model_reads
             from repowise.core.analysis.health.perf.orm_models import build_model_index
             from repowise.core.analysis.health.scope import scores_language
             from repowise.core.analysis.health.source_reader import disk_source_reader
+
+            from .changes import SHORT_GRAPH, GraphDelta, Unknown
 
             _health_changed = {
                 fd.path for fd in file_diffs if fd.status in ("added", "modified", "renamed")
@@ -254,6 +260,28 @@ def run_partial_analysis(
                 for fd in file_diffs
                 if fd.status in ("deleted", "renamed")
             }
+            _delta = getattr(graph_builder, "graph_delta", None)
+            _oracle_moves = None
+            if isinstance(_delta, Unknown) and _delta.reason == SHORT_GRAPH:
+                # A helper may be what is missing. The next update judges every test.
+                _oracle_moves = OracleMoves()
+            # Without the usage no health pass followed the last graph (``--working-tree``),
+            # so what moved since is not what moved since the findings.
+            elif _usage is not None and isinstance(_delta, GraphDelta):
+                _tests = {pf.file_info.path for pf in parsed_files if pf.file_info.is_test}
+                _before = {
+                    node.node_id: bool(node.before.get("is_test"))
+                    for node in _delta.nodes
+                    if node.before is not None and node.before.get("node_type", "file") == "file"
+                }
+                _oracle_moves = OracleMoves(
+                    edges=tuple((e.source, e.target, e.before, e.after) for e in _delta.edges),
+                    tests=frozenset(_tests | {path for path, was in _before.items() if was}),
+                    turned=frozenset(
+                        path for path, was in _before.items() if was != (path in _tests)
+                    ),
+                    edited=frozenset(_health_changed & _tests),
+                )
             _health_analyzer = HealthAnalyzer(
                 graph_builder.graph(),
                 git_meta_map=git_meta_map,
@@ -292,6 +320,7 @@ def run_partial_analysis(
                             repo_dependents_p80(_usage.dependents),
                             stored_git_meta,
                         ),
+                        oracle_moves=_oracle_moves,
                     )
                 _analyzer_config = _performance_only_config(
                     _analyzer_config, (_performance_changed | _sink_files) - _health_changed
