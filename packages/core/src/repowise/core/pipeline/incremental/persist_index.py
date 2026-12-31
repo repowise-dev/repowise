@@ -27,7 +27,7 @@ from repowise.core.pipeline.step_runner import PersistRun, Step, run_steps
 from ._common import LogFn, _noop_log
 from .commits import persist_incremental_commits
 from .external_systems import refresh_external_systems
-from .health import persist_partial_health
+from .health import compose_refactoring_queue, persist_partial_health
 from .loaders import gone_files, gone_git_paths
 from .prune import (
     PRUNE_FAILURE_STEP,
@@ -103,6 +103,9 @@ class IncrementalPersist(PersistRun):
     vector_cleanup_ids: set[str] = field(default_factory=set)
     new_doc_pages: list[Any] = field(default_factory=list)
     health_written: bool = False
+    #: The refactoring queue describes the plans from before this run:
+    #: :data:`REFACTORING_QUEUE_STEP` composes it once, after the last step it reads.
+    queue_owed: bool = False
     symbols_written: bool = False
     # Set when the cleanup steps opened the store for deletes alone.
     vector_store_delete_only: bool = False
@@ -361,13 +364,15 @@ async def persist_nodes(ctx: IncrementalPersist) -> None:
 
 async def persist_health(ctx: IncrementalPersist) -> None:
     with timed(ctx.timings, "persist.health"):
-        await persist_partial_health(
+        owed = await persist_partial_health(
             ctx.session,
             ctx.repo_id,
             ctx.partial_health_report,
             ctx.repo_path,
             timings=ctx.timings,
+            compose_queue=False,
         )
+    ctx.queue_owed |= bool(owed)
     ctx.health_written = True
 
 
@@ -567,7 +572,14 @@ async def refresh_governance(ctx: IncrementalPersist) -> None:
     from repowise.core.pipeline.persist import refresh_governance_findings
 
     with timed(ctx.timings, "persist.governance"):
-        await refresh_governance_findings(ctx.session, ctx.repo_id)
+        await refresh_governance_findings(
+            ctx.session, ctx.repo_id, recompose_queue=not ctx.queue_owed
+        )
+
+
+async def compose_queue(ctx: IncrementalPersist) -> None:
+    with timed(ctx.timings, "persist.health.finalize_refactoring"):
+        await compose_refactoring_queue(ctx.session, ctx.repo_id)
 
 
 def _files_came_or_went(ctx: IncrementalPersist) -> bool:
@@ -630,7 +642,9 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         degraded=ctx.degraded,
         prune_refusals=ctx.prune_refusals,
         timings=ctx.timings,
+        compose_queue=False,
     )
+    ctx.queue_owed |= bool(ctx.pruned_paths)
     if paired:
         # Also those an earlier run left waiting: their graph nodes went then, so the
         # prune does not see them.
@@ -847,6 +861,12 @@ INDEX_STEPS: tuple[Step, ...] = (
     Step("Git rollups", refresh_git_rollups, when=_has_git_input),
 )
 
+#: Last of what the queue reads: plans, findings, decisions. Range-scoped as the health
+#: step is: a failure leaves the old queue, and the next update owes this range again.
+REFACTORING_QUEUE_STEP = Step(
+    "Refactoring queue", compose_queue, when=lambda ctx: ctx.queue_owed, range_scoped=True
+)
+
 #: What an update that writes no page still owes the stored ones.
 PAGE_UPKEEP_STEPS: tuple[Step, ...] = (
     Step(
@@ -868,6 +888,7 @@ PAGE_UPKEEP_STEPS: tuple[Step, ...] = (
     # Range-scoped: a failure leaves repair debt, so the range and its deletion are re-covered.
     Step("ADR file check", follow_adr_files, when=_files_came_or_went, range_scoped=True),
     Step("Governance findings", refresh_governance),
+    REFACTORING_QUEUE_STEP,
     Step(
         "Deferred page staleness",
         defer_pages,

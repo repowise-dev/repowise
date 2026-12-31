@@ -319,7 +319,7 @@ async def _store_left_out(
     )
 
     from .graph_seed import save_health_usage
-    from .health import persist_partial_health
+    from .health import compose_refactoring_queue, persist_partial_health
     from .loaders import gone_files
 
     changed = {fd.path for fd in left_out.file_diffs}
@@ -333,7 +333,9 @@ async def _store_left_out(
             await persist_symbol_analysis(
                 session, repo_id, [pf for pf in parsed_files if pf.file_info.path in unmeasured]
             )
-            await persist_partial_health(session, repo_id, report, repo_path)
+            owed = await persist_partial_health(
+                session, repo_id, report, repo_path, compose_queue=False
+            )
             if not report.incomplete:
                 # The prune kept them for the write above to read. One not committed waits on.
                 gone = gone_files(left_out.file_diffs, parsed_files)
@@ -341,7 +343,9 @@ async def _store_left_out(
                 await settle_gone_rows(session, repo_id, gone, waiting)
             await snapshot_health_from_store(session, repo_id, rewrite_since=rewrite_since)
             # Both read the health rows, and ran before these were there.
-            await refresh_governance_findings(session, repo_id)
+            await refresh_governance_findings(session, repo_id, recompose_queue=not owed)
+            if owed:
+                await compose_refactoring_queue(session, repo_id)
             await apply_index_persistence(
                 session,
                 repo_id,

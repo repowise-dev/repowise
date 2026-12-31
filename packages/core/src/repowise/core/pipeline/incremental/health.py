@@ -470,6 +470,22 @@ async def _settle_history(
     await leave_out_false_positives(session, repo_id)
 
 
+async def compose_refactoring_queue(session: Any, repo_id: str) -> None:
+    """Fold the stored plans into the refactoring queue, whole or not at all.
+
+    For a caller of :func:`persist_partial_health` that told it to leave the queue: the
+    queue reads the decisions and governance findings an update settles last.
+    """
+    from repowise.core.analysis.test_collection import one_test_lookup
+    from repowise.core.persistence.crud import finalize_refactoring_opportunities
+    from repowise.core.pipeline.persist import _analyzed_commit
+
+    async with session.begin_nested():
+        commit = await _analyzed_commit(session, repo_id)
+        with one_test_lookup(session):
+            await finalize_refactoring_opportunities(session, repo_id, analyzed_commit=commit)
+
+
 async def persist_partial_health(
     session: Any,
     repo_id: str,
@@ -477,7 +493,8 @@ async def persist_partial_health(
     repo_path: Any = None,
     *,
     timings: PhaseTimings | None = None,
-) -> None:
+    compose_queue: bool = True,
+) -> bool:
     """Upsert health findings + metrics for the changed-files subset.
 
     Unlike ``persist_pipeline_result`` (which delete-then-inserts the
@@ -488,6 +505,10 @@ async def persist_partial_health(
     ``timings`` records each step under ``persist.health.*``. The steps after
     the scoped writes are repository-wide, so ``persist.health`` alone cannot
     say which of them an update pays for.
+
+    Without *compose_queue* the refactoring queue still describes the plans from before.
+    Returns whether it does: the caller owes :func:`compose_refactoring_queue` in the
+    same transaction.
     """
     from repowise.core.analysis.lineage import similar_by_source
     from repowise.core.analysis.test_collection import one_test_lookup
@@ -552,9 +573,10 @@ async def persist_partial_health(
         # A deleted file still moves the plans that named it or that it used.
         async with session.begin_nested():
             commit = await _analyzed_commit(session, repo_id)
-            if await _persist_neighbour_plans(session, repo_id, report, commit, repo_path):
+            moved = await _persist_neighbour_plans(session, repo_id, report, commit, repo_path)
+            if moved and compose_queue:
                 await finalize_refactoring_opportunities(session, repo_id, analyzed_commit=commit)
-        return
+        return bool(moved) and not compose_queue
     analyzed_commit = await _analyzed_commit(session, repo_id)
     # One savepoint over the findings and everything derived from them. This
     # writer's caller logs a failed step and carries on to commit the rest of
@@ -650,7 +672,9 @@ async def persist_partial_health(
             # Repository-wide, like the queue above and for the same reason: an
             # opportunity folds a file's plans, and a file this run did not touch
             # can still lose one when a cross-file plan elsewhere resolves.
-            with timed(timings, "persist.health.finalize_refactoring"):
-                await finalize_refactoring_opportunities(
-                    session, repo_id, analyzed_commit=analyzed_commit
-                )
+            if compose_queue:
+                with timed(timings, "persist.health.finalize_refactoring"):
+                    await finalize_refactoring_opportunities(
+                        session, repo_id, analyzed_commit=analyzed_commit
+                    )
+    return not compose_queue

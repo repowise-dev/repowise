@@ -1329,7 +1329,20 @@ def test_a_rebuild_says_what_it_moved_in_the_graph(tmp_path: Path, monkeypatch) 
 def test_governance_findings_follow_the_hotspots_on_an_index_update(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """The update runs no page step, and the hotspot flag it acts on is ranked last."""
+    """The update runs no page step, and the hotspot flag it acts on is ranked last.
+
+    The refactoring queue reads these findings, and is composed once although they moved
+    and, in the last commit, a file went."""
+    from repowise.core.persistence import crud
+
+    composed: list[str] = []
+    compose = crud.finalize_refactoring_opportunities
+
+    async def _compose(session, repo_id, **kwargs):
+        composed.append(repo_id)
+        return await compose(session, repo_id, **kwargs)
+
+    monkeypatch.setattr(crud, "finalize_refactoring_opportunities", _compose)
     incremental = tmp_path / "incremental" / "repo"
     _seed(incremental)
     runner = CliRunner()
@@ -1348,7 +1361,9 @@ def test_governance_findings_follow_the_hotspots_on_an_index_update(
             )
 
     def update(name: str) -> list[str]:
+        composed.clear()
         _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+        times.append(len(composed))
         control = tmp_path / name / "repo"
         shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
         use(control)
@@ -1358,6 +1373,7 @@ def test_governance_findings_follow_the_hotspots_on_an_index_update(
         assert found == governance(control)
         return [row[0] for row in found]
 
+    times: list[int] = []
     use(incremental)
     _invoke(runner, incremental, *_INIT)
     assert governance(incremental) == []
@@ -1371,6 +1387,7 @@ def test_governance_findings_follow_the_hotspots_on_an_index_update(
     _git(incremental, "rm", "-q", "src/app/names.py")
     _commit(incremental, "refactor: drop labels")
     assert update("control-gone") == []
+    assert times == [1, 1]
 
 
 # After each commit of a small repository, every table, page and artifact against a fresh

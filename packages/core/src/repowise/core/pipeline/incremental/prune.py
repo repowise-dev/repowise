@@ -187,8 +187,12 @@ async def prune_deleted_files(
     outside_links: set[str] | None = None,
     held: HeldPrune | None = None,
     unpaired: Collection[str] = (),
+    compose_queue: bool = True,
 ) -> None:
     """Drop file-scoped rows for deleted files, then rebuild the queues built from them.
+
+    Without *compose_queue* the caller composes the refactoring queue after this, when
+    *pruned* holds a file.
 
     Shared by every update writer. Liveness is asked of disk and git, never of
     this run's parse (see prune_deleted_file_rows).
@@ -287,8 +291,9 @@ async def prune_deleted_files(
                     plan_policy=getattr(health_report, "performance_plan_policy", None),
                     execution_roles=getattr(health_report, "execution_roles", None),
                 )
-                await finalize_refactoring_opportunities(
-                    session, repo_id, analyzed_commit=analyzed_commit
-                )
+                if compose_queue:
+                    await finalize_refactoring_opportunities(
+                        session, repo_id, analyzed_commit=analyzed_commit
+                    )
     except Exception as exc:
         skip("Queue rebuild after prune", exc)
