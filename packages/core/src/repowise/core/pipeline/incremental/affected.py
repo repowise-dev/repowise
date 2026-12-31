@@ -794,8 +794,30 @@ def _widest_word(
     return min(counts, key=lambda word: (-counts[word], word)).decode()
 
 
-def _scope_refusal(scope: set[str], parsed_files: dict[str, Any]) -> str | None:
-    """Why re-resolving *scope* cannot stand in for the full build, or ``None``."""
+def _widest_kind(
+    reached: dict[str, Collection[str]],
+    packed: bytes | None,
+    changed: Collection[tuple],
+    scope: Collection[str],
+) -> str:
+    """What brought in most of *scope*, by its kind and count: the reason names nothing from the code."""
+    from repowise.core.ingestion.type_engine.stored_reads import unpack_rows
+
+    rows = unpack_rows(packed) if packed and changed else {}
+    keys = Counter(key for path in scope for key in set(changed).intersection(rows.get(path, ())))
+    counts = {kind: len(set(files).intersection(scope)) for kind, files in reached.items()}
+    counts |= {f"typed read of one {key[0]}": n for key, n in keys.most_common(1)}
+    kind = max(counts, key=counts.__getitem__)
+    return f", widest: {kind}, {counts[kind]}"
+
+
+def _scope_refusal(
+    scope: set[str], parsed_files: dict[str, Any], widest: Callable[[], str] = str
+) -> str | None:
+    """Why re-resolving *scope* cannot stand in for the full build, or ``None``.
+
+    *widest* is asked only for a refusal by size.
+    """
     from .surface import PATCHABLE_LANGUAGES, is_inert
 
     for path in sorted(scope):
@@ -813,7 +835,7 @@ def _scope_refusal(scope: set[str], parsed_files: dict[str, Any]) -> str | None:
     }
     share = _MAX_MEASURED_SCOPE_SHARE if languages <= _MEASURED_LANGUAGES else MAX_SCOPE_SHARE
     if len(scope) > max(SCOPE_FLOOR, share * resolvable):
-        return f"the edit reaches {len(scope)} of {resolvable} files"
+        return f"the edit reaches {len(scope)} of {resolvable} files{widest()}"
     return None
 
 
@@ -925,7 +947,8 @@ def expand_scope(
         seed, owners, graph_builder._graph, plan.removed, plan.scope
     )
     importers_of = _importer_lookup(seed, owners)
-    scope |= importers_of(plan.importers_of)
+    importers = importers_of(plan.importers_of)
+    scope |= importers
     targets_of = _import_lookup(graph_builder, resolutions)
     rerouted, carried = _rerouted_files(
         parsed_files, targets_of, set(plan.scope), resolutions, plan.unindexed_moved
@@ -991,7 +1014,10 @@ def expand_scope(
     scope |= resting
     # An unedited file that resolves nothing has no edges to redo.
     scope = {path for path in scope if path in plan.scope or _resolvable(parsed_files[path])}
-    reason = _scope_refusal(scope, parsed_files)
+    reached = {"edited": plan.scope, "importers": importers, "import led elsewhere": rerouted, "spelled names": spelling}
+    reason = _scope_refusal(
+        scope, parsed_files, lambda: _widest_kind(reached, engine_reads, changed, scope)
+    )
     logger.info(
         "graph_patch_scope",
         edited=len(plan.scope),
@@ -1104,7 +1130,7 @@ def with_root_changes(
     if not widen:
         return plan
     scope = set(plan.scope) | widen
-    reason = _scope_refusal(scope, parsed_files)
+    reason = _scope_refusal(scope, parsed_files, lambda: f", widest: package roots, {len(widen)}")
     logger.info("graph_patch_roots_changed", roots=len(plan.roots_changed), widened=len(widen), refused=reason)
     if reason is not None:
         return PatchPlan(False, reason=reason)
