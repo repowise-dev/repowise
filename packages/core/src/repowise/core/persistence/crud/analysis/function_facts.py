@@ -137,11 +137,17 @@ async def settle_gone_rows(
     await delete_file_rows(session, repository_id, gone.difference(waiting))
     if not waiting:
         return
-    held = {b.symbol_id: b.lineage_id for b in await stored_bodies(session, repository_id, waiting)}
+    from ....analysis.lineage import mint_lineage
+
+    held = {
+        # Stored before lineage was: the id the pairing gave it.
+        body.symbol_id: body.lineage_id or mint_lineage(body.symbol_id, None)
+        for body in await stored_bodies(session, repository_id, waiting)
+    }
     carried = {
         body.lineage_id
         for body in await stored_bodies(session, repository_id, None)
-        if body.lineage_id and body.symbol_id not in held
+        if body.symbol_id not in held
     }
     done = [symbol_id for symbol_id, lineage in held.items() if lineage in carried]
     for i in range(0, len(done), _CHUNK):

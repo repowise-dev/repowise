@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from repowise.core.analysis.health import HealthAnalyzer
+from repowise.core.analysis.lineage import mint_lineage
 from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
 from repowise.core.persistence import (
     create_engine,
@@ -133,6 +134,15 @@ def _facts_of(repo: Path, path: str) -> list[tuple]:
     return _read(repo, f"SELECT symbol_id FROM function_facts WHERE symbol_id LIKE '{path}::%'")
 
 
+def _waiting(repo: Path) -> list[tuple]:
+    """The function rows of code that is not in the index."""
+    return _read(
+        repo,
+        "SELECT symbol_id FROM function_facts WHERE symbol_id NOT IN "
+        "(SELECT node_id FROM graph_nodes)",
+    )
+
+
 def _update_without_health(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def _broken(*_args, **_kwargs):
         raise RuntimeError("no walker")
@@ -155,7 +165,7 @@ def test_the_health_write_after_a_failed_one_still_pairs_the_rename(
     assert asyncio.run(update_single_repo_index(repo, rescore_health=rescored)).error is None
 
     assert _lineage(repo, "busy") == lineage
-    assert _facts_of(repo, "busy.py") == []
+    assert _facts_of(repo, "busy.py") == _waiting(repo) == []
 
 
 @pytest.mark.parametrize("due", [False, True], ids=["the change alone", "for a failed re-score"])
@@ -183,7 +193,7 @@ def test_a_pass_that_could_not_read_the_new_file_leaves_the_old_rows_for_the_nex
     assert asyncio.run(update_single_repo_index(repo)).error is None
 
     assert _lineage(repo, "busy") == lineage
-    assert _facts_of(repo, "busy.py") == []
+    assert _facts_of(repo, "busy.py") == _waiting(repo) == []
 
 
 @pytest.mark.parametrize("rescored", [False, True], ids=["the change alone", "every file"])
@@ -198,7 +208,7 @@ def test_the_rows_of_a_deleted_file_go_with_the_health_write(
 
     assert asyncio.run(update_single_repo_index(repo, rescore_health=rescored)).error is None
 
-    assert _facts_of(repo, "busy.py") == []
+    assert _facts_of(repo, "busy.py") == _waiting(repo) == []
 
 
 @pytest.mark.parametrize("rescored", [False, True], ids=["the change alone", "every file"])
@@ -222,15 +232,20 @@ def test_an_uncommitted_deletion_waits_for_the_commit_that_says_what_became_of_i
     _git(repo, "commit", "-m", "settle")
     assert asyncio.run(update_single_repo_index(repo, rescore_health=rescored)).error is None
 
-    assert _facts_of(repo, "hectic.py") == []
+    assert _facts_of(repo, "hectic.py") == _waiting(repo) == []
     if moved:
         assert _lineage(repo, "busy") == lineage
 
 
-def test_a_function_that_moved_on_leaves_no_row_waiting(tmp_path: Path) -> None:
+@pytest.mark.parametrize("known", [True, False], ids=["", "stored before lineage"])
+def test_a_function_that_moved_on_leaves_no_row_waiting(tmp_path: Path, known: bool) -> None:
     repo, lineage = _repo_with_a_rename(tmp_path, "repo")
     asyncio.run(update_single_repo_index(repo))
     _mark_indexed(repo, get_head_commit(repo))
+    if not known:
+        with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn, conn:
+            conn.execute("UPDATE function_facts SET lineage_id = NULL")
+        lineage = mint_lineage("hectic.py::busy", None)
     (repo / "hectic.py").rename(repo / "frantic.py")
 
     result = asyncio.run(update_single_repo_index(repo, include_working_tree=True))
@@ -258,7 +273,7 @@ def test_an_update_stopped_before_its_rescore_keeps_the_lineage(
     assert asyncio.run(update_single_repo_index(repo)).error is None
 
     assert _lineage(repo, "busy") == lineage
-    assert _facts_of(repo, "busy.py") == []
+    assert _facts_of(repo, "busy.py") == _waiting(repo) == []
 
 
 def test_what_no_pass_could_score_is_owed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
