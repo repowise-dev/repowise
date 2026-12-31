@@ -26,7 +26,7 @@ from .drf import DrfDialect
 from .express import ExpressDialect
 from .fastapi import FastApiDialect
 from .fastify import FastifyDialect
-from .file_reads import CallReads, FileReads, MountsOnly, RouteReads, World
+from .file_reads import CallReads, FileReads, RouteReads, World
 from .flask import FlaskDialect
 from .go import GoDialect
 from .go_clients import GoClientsDialect
@@ -166,7 +166,7 @@ def _mounts_in(
     ctx: ScanContext,
     world: World,
     dialects: tuple[ContractDialect, ...],
-    reads: FileReads | MountsOnly | None,
+    reads: FileReads | None,
 ) -> list[dict[str, str]]:
     """*ctx*'s entries from *dialects*, out of *reads* while they stand."""
     collect = partial(_file_mounts, dialects)
@@ -201,8 +201,8 @@ class HttpExtractor:
         files: Sequence[SourceFile] | None = None,
         repo_index: RepoIndex | None = None,
         stats: dict[str, int] | None = None,
-        route_reads: RouteReads | MountsOnly | None = None,
-        call_reads: CallReads | MountsOnly | None = None,
+        route_reads: RouteReads | None = None,
+        call_reads: CallReads | None = None,
     ) -> list[Contract]:
         """Scan all source files in *repo_path* and return Contract instances.
 

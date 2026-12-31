@@ -29,7 +29,12 @@ from pathlib import Path
 import jinja2
 import pytest
 
-from repowise.core.generation.context.file_vocabulary import file_vocabulary
+from repowise.core.generation.context import file_vocabulary as module
+from repowise.core.generation.context.file_vocabulary import (
+    VOCABULARY_FILENAME,
+    KeptVocabulary,
+    file_vocabulary,
+)
 from repowise.core.generation.context_assembler import FilePageContext
 from repowise.core.generation.page_generator.structural import register_filters
 from repowise.core.generation.structural_labels import resolve_structural_labels
@@ -254,3 +259,34 @@ def test_the_words_reach_the_embedded_text(jinja_env):
         page_metadata={FILE_VOCABULARY_KEY: ctx.file_vocabulary},
     )
     assert "Order of releases returned" in text
+
+
+def test_a_text_is_read_once_and_kept_for_the_next_render(tmp_path, monkeypatch):
+    words = file_vocabulary(GO_SOURCE)
+    kept = KeptVocabulary(tmp_path)
+    assert kept.of(GO_SOURCE) == words
+    kept.save()
+
+    read: list[str] = []
+    monkeypatch.setattr(module, "file_vocabulary", lambda text: read.append(text) or "")
+    again = KeptVocabulary(tmp_path)
+    assert again.of(GO_SOURCE) == words
+    assert read == []
+    again.of(GO_SOURCE + "\n")
+    assert read == [GO_SOURCE + "\n"]
+
+
+@pytest.mark.parametrize("damage", ["empty", "cut", "changed", "other code"])
+def test_a_kept_file_that_cannot_be_trusted_is_read_afresh(tmp_path, monkeypatch, damage):
+    kept = KeptVocabulary(tmp_path)
+    kept.of(GO_SOURCE)
+    kept.save()
+    path = tmp_path / VOCABULARY_FILENAME
+    raw = path.read_bytes()
+    if damage == "other code":
+        monkeypatch.setattr(module, "_fingerprint", lambda: "another engine")
+    else:
+        path.write_bytes({"empty": b"", "cut": raw[:-9], "changed": raw[:-1] + b"?"}[damage])
+    after = KeptVocabulary(tmp_path)
+    assert not after._stored
+    assert after.of(GO_SOURCE) == file_vocabulary(GO_SOURCE)

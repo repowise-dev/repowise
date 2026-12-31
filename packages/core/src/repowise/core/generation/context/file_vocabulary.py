@@ -36,6 +36,12 @@ and the index to embed. Three properties are deliberate:
 from __future__ import annotations
 
 import re
+from functools import lru_cache
+from pathlib import Path
+
+from repowise.core.file_facts import FileFacts, fact_fingerprint, text_digest
+
+VOCABULARY_FILENAME = "file_vocabulary.pkl"
 
 # A cap, not a budget. Roughly the size of the rest of a file page, so this
 # section can matter without dominating what a reader sees.
@@ -131,3 +137,20 @@ def file_vocabulary(source: str, *, max_chars: int = _MAX_CHARS) -> str:
                 return " ".join(bag)
 
     return " ".join(bag)
+
+
+@lru_cache(maxsize=1)
+def _fingerprint() -> str | None:
+    return fact_fingerprint("generation/context/file_vocabulary.py", "file_facts.py")
+
+
+class KeptVocabulary(FileFacts[str]):
+    """``digest of the text -> file_vocabulary``, kept between two renders of a whole wiki."""
+
+    def __init__(self, cache_dir: Path) -> None:
+        super().__init__(
+            cache_dir if cache_dir.is_dir() else None, VOCABULARY_FILENAME, _fingerprint()
+        )
+
+    def of(self, source: str) -> str:
+        return self.fact(text_digest(source), lambda: file_vocabulary(source))

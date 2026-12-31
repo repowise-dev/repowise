@@ -26,6 +26,7 @@ from repowise.core.analysis.health.duplication.token_cache import (
 from repowise.core.analysis.health.walk_cache import _CACHE_FILENAME as _HEALTH_WALK
 from repowise.core.analysis.knowledge_graph import KNOWLEDGE_GRAPH_FILENAME
 from repowise.core.analysis.test_reach.mock_facts import _CACHE_FILENAME as _TEST_MOCKS
+from repowise.core.generation.context.file_vocabulary import VOCABULARY_FILENAME
 from repowise.core.ingestion.dynamic_hints.scan_cache import _CACHE_NAME as _DYNAMIC_HINT_SCANS
 from repowise.core.ingestion.file_records import _CACHE_FILENAME as _FILE_RECORDS
 from repowise.core.ingestion.framework_edges.scan_cache import _CACHE_FILENAME as _FRAMEWORK_SCAN
@@ -50,6 +51,8 @@ from repowise.core.pipeline.incremental.resolution_cache import _FILENAME as _RE
 from repowise.core.precedent.store import EPISODES_DIRNAME
 from repowise.core.workspace.extractors.http.file_reads import (
     CALL_READS_FILENAME,
+    MAP_CALL_READS_FILENAME,
+    MAP_ROUTE_READS_FILENAME,
     ROUTE_READS_FILENAME,
 )
 from repowise.core.workspace.kept_sites import SITE_READS_FILENAME
@@ -78,8 +81,11 @@ SEALED_FILES: tuple[str, ...] = (
     _CONFTEST_NAMES,
     ROUTE_READS_FILENAME,
     CALL_READS_FILENAME,
+    MAP_ROUTE_READS_FILENAME,
+    MAP_CALL_READS_FILENAME,
     PROBE_HITS_FILENAME,
     SITE_READS_FILENAME,
+    VOCABULARY_FILENAME,
 )
 
 #: Single files directly under ``.repowise/``. ``wiki.db`` is a live SQLite

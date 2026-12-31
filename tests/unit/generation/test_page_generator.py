@@ -7,6 +7,7 @@ from datetime import datetime
 import pytest
 from structlog.testing import capture_logs
 
+from repowise.core.generation.context.file_vocabulary import VOCABULARY_FILENAME
 from repowise.core.generation.context_assembler import ContextAssembler
 from repowise.core.generation.models import (
     GeneratedPage,
@@ -890,6 +891,60 @@ async def test_a_scoped_run_builds_only_the_contexts_its_pages_read(monkeypatch)
 
     await generate({compute_page_id("repo_overview", "test-repo")})
     assert built == []
+
+
+async def test_only_a_render_of_the_whole_wiki_keeps_the_vocabulary(tmp_path):
+    config = GenerationConfig(
+        max_tokens=256, token_budget=500, max_concurrency=2, deterministic=True
+    )
+    parsed = [
+        ParsedFile(
+            file_info=_make_file_info(path, language="python"),
+            symbols=[_make_symbol(name="main", file_path=path)],
+            imports=[],
+            exports=[],
+            docstring=None,
+            parse_errors=[],
+        )
+        for path in ("pkg/a.py", "pkg/b.py")
+    ]
+    repo = RepoStructure(
+        is_monorepo=False,
+        packages=[],
+        root_language_distribution={"python": 1.0},
+        total_files=len(parsed),
+        total_loc=10,
+        entry_points=[],
+    )
+    # Not UTF-8: the words are those of the text as it is decoded.
+    sources = {"pkg/a.py": b"def main():\n    # caf\xe9 orders\n", "pkg/b.py": b"def other(): ...\n"}
+    (tmp_path / ".repowise").mkdir()
+    store = tmp_path / ".repowise" / VOCABULARY_FILENAME
+
+    async def generate(repo_path, only_page_ids=None):
+        pages = await PageGenerator(MockProvider(), ContextAssembler(config), config).generate_all(
+            parsed,
+            sources,
+            _make_builder_with(parsed),
+            repo,
+            "test-repo",
+            repo_path=repo_path,
+            only_page_ids=only_page_ids,
+        )
+        return {p.page_id: (p.content, p.source_hash, p.metadata) for p in pages}
+
+    plain = await generate(None)
+    asked = {compute_page_id("file_page", "pkg/a.py")}
+    await generate(tmp_path, asked)
+    assert not store.exists()
+    filled = await generate(tmp_path)
+    assert store.exists()
+    written = store.read_bytes()
+    again = await generate(tmp_path)
+    assert again == filled
+    assert store.read_bytes() == written
+    for page_id in (compute_page_id("file_page", path) for path in sources):
+        assert filled[page_id][2]["file_vocabulary"] == plain[page_id][2]["file_vocabulary"]
 
 
 # ---------------------------------------------------------------------------

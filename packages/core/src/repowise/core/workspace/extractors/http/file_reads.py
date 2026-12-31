@@ -45,6 +45,8 @@ Listing = Literal["routes", "all"]
 
 ROUTE_READS_FILENAME = "route_reads.pkl"
 CALL_READS_FILENAME = "call_reads.pkl"
+MAP_ROUTE_READS_FILENAME = "map_route_reads.pkl"
+MAP_CALL_READS_FILENAME = "map_call_reads.pkl"
 #: The code a dialect's answer runs through (``test_file_reads`` checks it against
 #: the imports). What the index stores is compared as an answer, so the parser is not here.
 ROUTE_SOURCES = (
@@ -332,8 +334,12 @@ class FileReads(FileFacts[FileRead]):
     #: Which mounts a listing is compared over (:attr:`World.route_mounts`).
     listed: Listing
 
-    def __init__(self, cache_dir: Path, *, reuse: bool = True) -> None:
+    def __init__(
+        self, cache_dir: Path, *, reuse: bool = True, lender: FileReads | None = None
+    ) -> None:
         self._reuse = reuse
+        #: Another reader of the same files, asked for a file's mounts before they are collected.
+        self._lender = lender
         #: Files answered from the store, and files read.
         self.reused = self.read = 0
         super().__init__(cache_dir if cache_dir.is_dir() else None, self.filename, _fingerprint())
@@ -355,6 +361,11 @@ class FileReads(FileFacts[FileRead]):
         kept = self._stored.get(key)
         if kept is not None and world.still_says(kept.asked_for_mounts, self.listed):
             return kept.mounts
+        lent = self._borrowed(ctx, world, collect)
+        if lent is not None:
+            self._stored.pop(key, None)
+            self._fresh[key] = FileRead(lent.mounts, asked_for_mounts=lent.asked_for_mounts)
+            return lent.mounts
         asked = _Asked(None)
         found = collect(world.listening(ctx, asked, self.listed))
         if asked.lost:
@@ -363,6 +374,21 @@ class FileReads(FileFacts[FileRead]):
         self._stored.pop(key, None)
         self._fresh[key] = FileRead(found, asked_for_mounts=asked)
         return found
+
+    def _borrowed(
+        self, ctx: ScanContext, world: World, collect: Callable[[ScanContext], list[dict[str, str]]]
+    ) -> FileRead | None:
+        """The lender's read of *ctx*'s file, its mounts good for *world*.
+
+        A file the lender has not seen is added to it, without rows; nothing there is replaced.
+        """
+        if self._lender is None:
+            return None
+        held = self._lender.held(ctx)
+        if held is None:
+            self._lender.mounts(ctx, world, collect)
+            return self._lender.held(ctx)
+        return held if world.still_says(held.asked_for_mounts, self.listed) else None
 
     def rows(self, ctx: ScanContext, world: World, extract: Callable[[ScanContext], T]) -> T:
         """*ctx*'s rows, kept or read by *extract*; the caller may change them."""
@@ -398,28 +424,16 @@ class CallReads(FileReads):
     listed = "all"
 
 
-class MountsOnly:
-    """*reads* for a second reader of the same run, over fewer files and with no index.
+class MapRouteReads(RouteReads):
+    """The routes as the overview's system map reads them: over fewer files, with no index."""
 
-    It shares what each file mounts, and extracts its rows itself. A file *reads*
-    has not seen is added to it, without rows; nothing there is replaced.
-    """
+    filename = MAP_ROUTE_READS_FILENAME
 
-    def __init__(self, reads: FileReads) -> None:
-        self._reads = reads
 
-    def mounts(
-        self, ctx: ScanContext, world: World, collect: Callable[[ScanContext], list[dict[str, str]]]
-    ) -> list[dict[str, str]]:
-        kept = self._reads.held(ctx)
-        if kept is None:
-            return self._reads.mounts(ctx, world, collect)
-        if world.still_says(kept.asked_for_mounts, self._reads.listed):
-            return kept.mounts
-        return collect(ctx)
+class MapCallReads(CallReads):
+    """The client calls of the same read."""
 
-    def rows(self, ctx: ScanContext, world: World, extract: Callable[[ScanContext], T]) -> T:
-        return extract(ctx)
+    filename = MAP_CALL_READS_FILENAME
 
 
 def _key(ctx: ScanContext) -> tuple[str, str, str, bytes]:
@@ -430,12 +444,15 @@ def _key(ctx: ScanContext) -> tuple[str, str, str, bytes]:
 
 __all__ = [
     "CALL_READS_FILENAME",
+    "MAP_CALL_READS_FILENAME",
+    "MAP_ROUTE_READS_FILENAME",
     "ROUTE_READS_FILENAME",
     "ROUTE_SOURCES",
     "CallReads",
     "FileRead",
     "FileReads",
-    "MountsOnly",
+    "MapCallReads",
+    "MapRouteReads",
     "RouteReads",
     "World",
 ]

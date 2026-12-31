@@ -24,6 +24,7 @@ from .. import onboarding as _onboarding
 from ..api_routes import served_routes
 from ..concept_tree.grouping import package_file_counts
 from ..concept_tree.naming import sibling_dirs
+from ..context.file_vocabulary import KeptVocabulary, file_vocabulary
 from ..context_assembler import FilePageContext
 from ..models import compute_page_id
 from ..page_tree import is_module_head, nearest_head
@@ -220,6 +221,9 @@ async def build_level2_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     symbol_index = build_symbol_index(run.graph)
 
     members = _members_read(run)
+    # Loading every file's words costs more than reading those of a few pages.
+    whole_wiki = run.only_page_ids is None and bool(run.repo_path)
+    kept = KeptVocabulary(Path(run.repo_path) / ".repowise") if whole_wiki else None
     items: list[tuple[str, Any, FilePageContext]] = []
     for p in run.code_files:
         path = p.file_info.path
@@ -242,10 +246,13 @@ async def build_level2_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
             kg_context=kg_file_ctx,
             symbol_index=symbol_index,
             own_page=emitted,
+            vocabulary=file_vocabulary if kept is None else kept.of,
         )
         run.file_page_contexts[path] = ctx
         if emitted:
             items.append((pid, p, ctx))
+    if kept is not None:
+        kept.save()
     return [(pid, gen._render_file_page(p, ctx)) for pid, p, ctx in items]
 
 

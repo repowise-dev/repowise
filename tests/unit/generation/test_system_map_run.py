@@ -9,6 +9,7 @@ import networkx as nx
 from repowise.core.build_units.model import BuildUnitIndex
 from repowise.core.generation.page_generator.system_map import build_run_system_map
 from repowise.core.run_origins import origins_of_run
+from repowise.core.workspace.extractors import HttpExtractor
 from repowise.core.workspace.extractors.http.file_reads import CallReads
 from repowise.core.workspace.repo_routes import HeldRoutes
 from tests.unit._build_units import units_at
@@ -97,6 +98,32 @@ def test_the_map_shares_what_each_file_mounts_with_the_contracts(tmp_path):
     build_run_system_map(run)
     assert {key[1] for key in calls._fresh} == set(files)
     assert not any(read.rows for read in calls._fresh.values())
+
+
+def test_the_map_keeps_what_each_file_held_for_the_next_one(tmp_path, monkeypatch):
+    (tmp_path / ".repowise").mkdir()
+    files = {
+        "api/app.py": 'from fastapi import FastAPI\napp = FastAPI()\n@app.get("/users")\ndef f(): ...\n',
+        "cli/client.ts": "fetch('/users');\n",
+    }
+
+    def draw(text=files):
+        run = _run(text, [], ["cli/client.ts"])
+        run.repo_path = str(tmp_path)
+        return build_run_system_map(run)
+
+    first = draw()
+    assert [(e.source, e.target) for e in first.edges]
+    read: list[str] = []
+    real = HttpExtractor._file_routes
+    monkeypatch.setattr(
+        HttpExtractor, "_file_routes", lambda self, ctx: read.append(ctx.rel_path) or real(self, ctx)
+    )
+    assert draw() == first
+    assert read == []
+    moved = {**files, "api/app.py": files["api/app.py"].replace("/users", "/people")}
+    assert draw(moved).edges != first.edges
+    assert read == ["api/app.py"]
 
 
 def test_a_file_the_run_holds_no_text_of_is_judged_by_its_head_on_disk(tmp_path):

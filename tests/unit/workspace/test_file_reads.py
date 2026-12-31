@@ -19,10 +19,13 @@ from repowise.core.workspace.extractors.http import HttpExtractor, HttpRouteExtr
 from repowise.core.workspace.extractors.http.express import ExpressDialect
 from repowise.core.workspace.extractors.http.file_reads import (
     CALL_READS_FILENAME,
+    MAP_CALL_READS_FILENAME,
+    MAP_ROUTE_READS_FILENAME,
     ROUTE_READS_FILENAME,
     ROUTE_SOURCES,
     CallReads,
-    MountsOnly,
+    MapCallReads,
+    MapRouteReads,
     RouteReads,
     World,
     _Asked,
@@ -435,7 +438,11 @@ def test_a_second_reader_shares_the_mounts_and_changes_nothing(
 
     of_routes, of_calls = spy_on(ExpressDialect), spy_on(JsClientsDialect)
     shared = HttpExtractor().extract(
-        repo, "r", files=files, route_reads=MountsOnly(routes), call_reads=MountsOnly(calls)
+        repo,
+        "r",
+        files=files,
+        route_reads=MapRouteReads(repo / ".repowise", lender=routes),
+        call_reads=MapCallReads(repo / ".repowise", lender=calls),
     )
 
     assert [c.to_dict() for c in shared] == alone
@@ -451,19 +458,91 @@ def test_a_second_reader_shares_the_mounts_and_changes_nothing(
     assert set(of_calls) <= {left_out}
 
 
+_MAP_EDITS = [
+    _swap("backend/main.py", '"/api"', '"/v2"'),
+    _swap("svc/go.mod", "example.com/svc", "example.com/other"),
+    _swap("web/env.ts", "/base/v1", "/base/v2"),
+    _swap("tsconfig.json", "./web/*", "./other/*"),
+    _swap("web/send.ts", "'PUT'", "'PATCH'"),
+    _drop("web/http.ts"),
+    _drop("web/app.js"),
+    _move("web/shop.js", "web/store.js"),
+]
+
+
+def _map_read(root: Path, *, kept: bool, left_out: str = "") -> tuple[list[dict], list[int]]:
+    """The system map's read: files handed over, no index, mounts lent by the contracts'."""
+    files = [
+        f
+        for f in select_files(root, HttpExtractor.source_extensions(), None, None)
+        if f[0] != left_out
+    ]
+    if not kept:
+        return [c.to_dict() for c in HttpExtractor().extract(root, "r", files=files)], []
+    routes, calls = _kept(root)
+    reads = (
+        MapRouteReads(root / ".repowise", lender=routes),
+        MapCallReads(root / ".repowise", lender=calls),
+    )
+    found = HttpExtractor().extract(
+        root, "r", files=files, route_reads=reads[0], call_reads=reads[1]
+    )
+    rows = [c.to_dict() for c in found]
+    for one in reads:
+        one.save()
+    return rows, [one.read for one in reads]
+
+
+@pytest.mark.parametrize("edit", _MAP_EDITS)
+def test_the_second_readers_kept_rows_follow_an_edit(
+    repo: Path, edit: Callable[[Path], object]
+) -> None:
+    _keep(repo)
+    before, _ = _map_read(repo, kept=True)
+    assert _map_read(repo, kept=True) == (before, [0, 0])
+    edit(repo)
+    after, _ = _map_read(repo, kept=False)
+    assert after != before
+    assert _map_read(repo, kept=True)[0] == after
+    assert _map_read(repo, kept=True) == (after, [0, 0])
+
+
+def test_a_file_that_leaves_the_second_readers_set_moves_what_asked_about_it(repo: Path) -> None:
+    """A file can stop being production code with no change to its own text."""
+    before, _ = _map_read(repo, kept=True)
+    after, _ = _map_read(repo, kept=False, left_out="backend/main.py")
+    assert after != before
+    assert _map_read(repo, kept=True, left_out="backend/main.py")[0] == after
+
+
+@pytest.mark.parametrize("damage", [b"", b"not a pickle", None])
+def test_damaged_kept_rows_are_read_again(repo: Path, damage: bytes | None) -> None:
+    fresh, _ = _map_read(repo, kept=True)
+    for name in (MAP_ROUTE_READS_FILENAME, MAP_CALL_READS_FILENAME):
+        path = repo / ".repowise" / name
+        path.write_bytes(path.read_bytes()[:-1] + b"?" if damage is None else damage)
+    rows, read = _map_read(repo, kept=True)
+    assert rows == fresh
+    assert all(read)
+    assert _map_read(repo, kept=True) == (fresh, [0, 0])
+
+
 def test_mounts_that_rest_on_another_answer_are_collected_again(tmp_path: Path) -> None:
     """The second reader's world: another file, or none, behind the same import."""
     reads = RouteReads(tmp_path)
 
-    def ask(reader: RouteReads | MountsOnly, *targets: str, collect=None) -> list[dict[str, str]]:
+    def ask(reader: RouteReads, *targets: str, collect=None) -> list[dict[str, str]]:
         world = World(tmp_path, None, lambda: lambda *_import: targets)
         ctx = ScanContext("r", "a.ts", ".ts", "x", imports=world.imported_file)
         return reader.mounts(ctx, world, collect or _mounts_an_import)
 
+    def second() -> MapRouteReads:
+        return MapRouteReads(tmp_path, lender=reads)
+
     assert ask(reads, "b.ts") == [{"a": "b.ts"}]
-    assert ask(MountsOnly(reads), "b.ts", collect=_unasked) == [{"a": "b.ts"}]
-    assert ask(MountsOnly(reads)) == [{"a": "None"}]
-    assert ask(MountsOnly(reads), "b.ts", collect=_unasked) == [{"a": "b.ts"}]  # not replaced
+    assert ask(second(), "b.ts", collect=_unasked) == [{"a": "b.ts"}]
+    assert ask(second()) == [{"a": "None"}]
+    assert ask(second(), "b.ts", collect=_unasked) == [{"a": "b.ts"}]  # not replaced
 
 
 def test_a_component_read_as_a_script_and_as_itself_is_kept_twice(tmp_path: Path) -> None:

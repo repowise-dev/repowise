@@ -35,7 +35,12 @@ from repowise.core.build_units.services import NO_SERVICES, RepoServices, load_r
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
-    from repowise.core.workspace.extractors.http.file_reads import CallReads, MountsOnly, RouteReads
+    from repowise.core.workspace.extractors.http.file_reads import (
+        CallReads,
+        MapCallReads,
+        MapRouteReads,
+        RouteReads,
+    )
     from repowise.core.workspace.repo_index import RepoIndex, StoredSymbols
 
 _log = logging.getLogger("repowise.workspace.repo_routes")
@@ -242,21 +247,21 @@ def _calls_for_contracts(repo_path: Path) -> CallReads | None:
     return CallReads(cache_dir)
 
 
-def shared_mounts(
-    repo_path: Path, held: HeldRoutes | None
-) -> tuple[MountsOnly, MountsOnly] | tuple[None, None]:
-    """The route and call mounts of each file as this run read them, or else the last one,
-    for another read of the same files; nothing for a repo that keeps no contracts."""
-    from .config import in_repo_contracts_on
-    from .extractors.http.file_reads import CallReads, MountsOnly, RouteReads
+def map_reads(repo_path: Path, held: HeldRoutes | None) -> tuple[MapRouteReads, MapCallReads]:
+    """Each file's routes and calls as the system map last read them.
 
-    if not in_repo_contracts_on(repo_path):
-        return None, None
+    What a file mounts is taken from this run's read of it, or else the last one's, in a
+    repo that keeps contracts."""
+    from .config import in_repo_contracts_on
+    from .extractors.http.file_reads import CallReads, MapCallReads, MapRouteReads, RouteReads
+
     cache_dir = repo_path / ".repowise"
-    return (
-        MountsOnly((held and held.reads) or RouteReads(cache_dir)),
-        MountsOnly((held and held.calls) or CallReads(cache_dir)),
-    )
+    routes: RouteReads | None = None
+    calls: CallReads | None = None
+    if in_repo_contracts_on(repo_path):
+        routes = (held and held.reads) or RouteReads(cache_dir)
+        calls = (held and held.calls) or CallReads(cache_dir)
+    return MapRouteReads(cache_dir, lender=routes), MapCallReads(cache_dir, lender=calls)
 
 
 async def update_skips(
@@ -404,11 +409,11 @@ __all__ = [
     "ROUTE_TABLE_VERSION",
     "HeldRoutes",
     "Route",
+    "map_reads",
     "read_routes",
     "refresh_route_table",
     "routes_fingerprint",
     "routes_from_contracts",
     "routes_relevant",
-    "shared_mounts",
     "update_skips",
 ]

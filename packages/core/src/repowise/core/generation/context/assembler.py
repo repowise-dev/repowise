@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import Any
@@ -320,6 +320,7 @@ class ContextAssembler:
         kg_context: Any | None = None,
         symbol_index: dict[str, list[tuple[Any, dict]]] | None = None,
         own_page: bool = True,
+        vocabulary: Callable[[str], str] = file_vocabulary,
     ) -> FilePageContext:
         """Assemble context for the file_page template.
 
@@ -328,6 +329,7 @@ class ContextAssembler:
         pass it when assembling context for many files against one graph.
         *own_page* False leaves out the search vocabulary and the call graph,
         most of the cost: a module page reads neither of its members.
+        *vocabulary* gives the search vocabulary of a text.
         """
         path = parsed.file_info.path
         budget = self._config.token_budget
@@ -472,7 +474,7 @@ class ContextAssembler:
             # vocabulary. This section carries its own cap and is not charged
             # against the prompt budget because it is page content rather than
             # model input.
-            file_vocabulary=file_vocabulary(source_text) if own_page else "",
+            file_vocabulary=vocabulary(source_text) if own_page else "",
         )
 
     # ------------------------------------------------------------------
