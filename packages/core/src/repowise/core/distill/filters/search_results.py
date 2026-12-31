@@ -28,8 +28,10 @@ _COMMAND_RE = re.compile(
 
 # path:line:content — tolerates a Windows drive prefix in the path. A log line
 # that starts with a time, or a headed `12:34: text`, is not in a file named "12".
+# The dates are ISO, Go's, syslog's, and the bracketed one of an access log.
 _MATCH_LINE_RE = re.compile(
-    r"^(?!\d+:|\[?(?:\d{4}-\d\d-\d\d[T ])?\d\d:\d\d:\d\d)"
+    r"^(?!\d+:|\[?(?:\d{4}([-/])\d\d\1\d\d[T ]|[A-Z][a-z]{2} [ \d]\d )?\d\d:\d\d:\d\d"
+    r"|[^:\n]*\[\d\d/[A-Z][a-z]{2}/\d{4}:)"
     r"(?P<path>(?:[A-Za-z]:)?[^:\n]+?):(?P<line>\d+)[:-](?P<text>.*)$"
 )
 

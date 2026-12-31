@@ -15,9 +15,10 @@ from typing import ClassVar
 from repowise.core.distill.filters.base import OutputFilter, is_failure_line
 from repowise.core.distill.registry import filter_registry
 
+# `tail` reads any file: without a log's name, its lines have to look like a log.
 _COMMAND_RE = re.compile(
-    r"^(tail\b|journalctl\b|docker(?:\.exe)? logs\b|kubectl(?:\.exe)? logs\b|"
-    r"(?:cat|type|gc|get-content)\b.*\.log\b)"
+    r"^(journalctl\b|docker(?:\.exe)? logs\b|kubectl(?:\.exe)? logs\b|"
+    r"(?:tail|cat|type|gc|get-content)\b.*\.log\b)"
 )
 
 _LEVEL_RE = re.compile(r"\b(CRITICAL|FATAL|ERROR|ERR|WARNING|WARN|INFO|DEBUG|TRACE)\b")
@@ -49,7 +50,11 @@ class LogsFilter(OutputFilter):
         lines = [ln for ln in output.splitlines() if ln.strip()]
         if len(lines) < self.min_lines:
             return False
-        loggy = sum(1 for ln in lines if _LEVEL_RE.search(ln) or _TS_RE.search(ln))
+        loggy = sum(
+            1
+            for ln in lines
+            if _LEVEL_RE.search(ln) or _TS_RE.search(ln) or _LEVEL_FIELD_RE.search(ln)
+        )
         return loggy / len(lines) > 0.6
 
     def distill(self, output: str, *, command: str = "", exit_code: int = 0) -> str:
