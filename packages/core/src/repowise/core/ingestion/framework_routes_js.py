@@ -14,6 +14,7 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
+from .framework_route_args import call_arg_spans as call_arg_spans
 from .framework_routes import match_paren, scan_code
 
 #: Extensions a relative import may omit, longest first so `.d.ts` style
@@ -134,28 +135,6 @@ def js_object_named(content: str, name: str) -> JsObject | None:
     """The object literal ``const <name> = {...}`` binds in *content*."""
     m = re.search(rf"\b(?:const|let|var)\s+{re.escape(name)}\s*(?::[^=;\n]+)?=\s*\{{", content)
     return js_object_at(content, m.end() - 1) if m else None
-
-
-def call_arg_spans(content: str, paren: int) -> list[tuple[int, int]] | None:
-    """``(start, end)`` of each top-level argument of the call opened at *paren*."""
-    close = match_paren(content, paren)
-    if close < 0:
-        return None
-    spans: list[tuple[int, int]] = []
-    nest, at = 0, paren + 1
-    for i, c, _depth in scan_code(content, paren + 1):
-        if i >= close:
-            break
-        if c in "([{":
-            nest += 1
-        elif c in ")]}":
-            nest -= 1
-        elif c == "," and nest == 0:
-            spans.append((at, i))
-            at = i + 1
-    if content[at:close].strip():
-        spans.append((at, close))
-    return spans
 
 
 def chain_receiver(content: str, dot: int) -> str | None:
