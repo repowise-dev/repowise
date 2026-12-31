@@ -48,6 +48,7 @@ from ..return_types import (
     signature_parameter_count,
     signature_parameter_range,
 )
+from ..source_text import source_text
 from ..symbol_identity import (
     base_symbol_id,
     id_segment_name,
@@ -1656,10 +1657,8 @@ class ReceiverTypingMixin(
         parsed = self._parsed_files.get(file_path)
         text = ""
         if parsed is not None:
-            try:
-                text = Path(parsed.file_info.abs_path).read_text(encoding="utf-8", errors="ignore")
-            except OSError:
-                text = ""
+            sources = getattr(self, "_source_map", None)
+            text = source_text(file_path, parsed.file_info.abs_path, sources) or ""
 
         _store_capped(self._source_text, file_path, text, _SOURCE_CACHE_FILES)
         return text

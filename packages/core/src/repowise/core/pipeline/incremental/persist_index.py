@@ -1125,6 +1125,10 @@ async def save_graph_snapshot(ctx: IncrementalPersist) -> None:
             ctx.repo_path,
             ctx.graph_builder,
             health_report=ctx.partial_health_report if ctx.health_written else None,
+            # With the pass left out, the re-score that follows says what it judged by.
+            health_kept=ctx.partial_health_report is None
+            and not ctx.health_failed
+            and ctx.left_out is None,
         )
 
 

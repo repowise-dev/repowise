@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from repowise.core.pipeline.phase_timing import PhaseTimings, timed
 
 from ._common import LogFn, _noop_log
+from .loaders import load_function_commits
 
 if TYPE_CHECKING:
     from repowise.core.analysis.health.models import Usage
@@ -294,8 +295,9 @@ def run_partial_analysis(
             from repowise.core.analysis.health.perf.orm_models import build_model_index
             from repowise.core.analysis.health.scope import scores_language
             from repowise.core.analysis.health.source_reader import disk_source_reader
+            from repowise.core.persistence.crud._shared import run_sync
 
-            from .changes import SHORT_GRAPH, GraphDelta, Unknown
+            from .changes import SHORT_GRAPH, GraphDelta, Unknown, only_places_moved
 
             _health_changed = {
                 fd.path for fd in file_diffs if fd.status in ("added", "modified", "renamed")
@@ -310,9 +312,8 @@ def run_partial_analysis(
                 )
             # A caller elsewhere, or the bar all callers set, makes a function hot or not
             # without an edge between its file and a changed one.
-            _judged_by = (getattr(graph_builder, "previous_seed_edges", None) or {}).get(
-                "health_usage"
-            )
+            _snapshot = getattr(graph_builder, "previous_seed_edges", None) or {}
+            _judged_by = _snapshot.get("health_usage")
             _usage = Usage(**_judged_by) if _judged_by else None
             _moved_callers = _callers_of_moved_calls(
                 graph_builder,
@@ -360,12 +361,17 @@ def run_partial_analysis(
             }
             _delta = getattr(graph_builder, "graph_delta", None)
             _oracle_moves = None
-            if isinstance(_delta, Unknown) and _delta.reason == SHORT_GRAPH:
+            _short = isinstance(_delta, Unknown) and _delta.reason == SHORT_GRAPH
+            if _short:
                 # A helper may be what is missing. The next update judges every test.
                 _oracle_moves = OracleMoves()
-            # Without the usage no health pass followed the last graph (``--working-tree``),
-            # so what moved since is not what moved since the findings.
-            elif _usage is not None and isinstance(_delta, GraphDelta):
+            # When no health pass followed the last graph (``--working-tree``), what moved
+            # since is not what moved since the findings.
+            elif (
+                _usage is not None
+                and not _snapshot.get("health_behind")
+                and isinstance(_delta, GraphDelta)
+            ):
                 _tests = {pf.file_info.path for pf in parsed_files if pf.file_info.is_test}
                 _before = {
                     node.node_id: bool(node.before.get("is_test"))
@@ -414,6 +420,14 @@ def run_partial_analysis(
                         ),
                         config=_analyzer_config,
                         coverage_moved=coverage_moved,
+                        graph_reads=_usage.graph_reads if _usage else None,
+                        graph_held=not _snapshot.get("health_behind")
+                        and isinstance(_delta, GraphDelta)
+                        and only_places_moved(_delta),
+                        beside_graph=_usage.beside_graph if _usage else None,
+                        function_commits=lambda paths: run_sync(
+                            lambda: load_function_commits(repo_path, paths)
+                        ),
                         standing=None
                         if _usage is None
                         else Standing(
@@ -422,6 +436,7 @@ def run_partial_analysis(
                             stored_git_meta,
                         ),
                         oracle_moves=_oracle_moves,
+                        graph_short=_short,
                     )
                 _analyzer_config = _performance_only_config(
                     _analyzer_config, (_performance_changed | _sink_files) - _health_changed
@@ -442,7 +457,7 @@ def run_partial_analysis(
                     stored=_stored,
                 )
                 # The users of a file it is short of are not counted.
-                if isinstance(_delta, Unknown) and _delta.reason == SHORT_GRAPH:
+                if _short:
                     partial_health_report.usage = None
                 # The rows are written all the same, so no later run would see what moved.
                 if _stored is None:

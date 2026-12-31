@@ -18,6 +18,7 @@ from repowise.core.analysis.health.neighbours import (
     _moved_gates,
 )
 from repowise.core.analysis.health.perf.ranking import UNREACHABLE_BAR, hot_bar, moved_hot_functions
+from repowise.core.analysis.health.refactoring.graph_reads import beside_graph
 from repowise.core.pipeline.incremental.analysis import _files_of_moved_hot_functions
 from repowise.core.pipeline.incremental.persist_index import HEALTH_OWED_STEP, IncrementalPersist
 from repowise.core.pipeline.parse_pool import ParseWorkerCrashError
@@ -131,7 +132,8 @@ def test_a_pass_owes_the_files_another_run_can_read(tmp_path, monkeypatch, error
         monkeypatch.setattr(engine, "_walk_request", fails)
     report = _one_file(tmp_path).analyze()
     assert report.incomplete == (frozenset() if read else {"a.py"})
-    assert report.usage == (Usage({"a.py": 1}, {"a.py::f": 1}) if read else None)
+    usage = Usage({"a.py": 1}, {"a.py::f": 1}, {}, beside_graph({}, None))
+    assert report.usage == (usage if read else None)
 
 
 def test_a_pass_that_could_not_look_for_clones_is_incomplete(tmp_path, monkeypatch) -> None:
