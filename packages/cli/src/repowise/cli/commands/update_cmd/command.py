@@ -63,6 +63,7 @@ from repowise.cli.helpers import (
 )
 from repowise.cli.ui.mode_names import scope_line
 from repowise.core.analysis.health import health_analyzer_changed
+from repowise.core.analysis.health.rescore_due import coverage_unread
 from repowise.core.cache_seal import sweep_orphan_temps
 from repowise.core.damaged_index import damaged_index
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
@@ -135,7 +136,6 @@ from .persistence import (
     _stamp_git_history,
     _stamp_scope,
     accept_landed_decisions,
-    coverage_unread,
     heal_commit_offsets,
     keep_decisions_current,
     parser_changed,

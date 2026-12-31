@@ -10,10 +10,23 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
 
+from repowise.cli.main import cli
 from repowise.core.persistence import crud
+from repowise.core.pipeline import full_index
+from repowise.core.workspace.config import RepoEntry, WorkspaceConfig
 
-from .test_update_moved_bars import _BASE, _UPDATE, _long, _of_health, _re_scores, _Repo, _shown
+from .test_update_moved_bars import (
+    _BASE,
+    _INIT,
+    _UPDATE,
+    _long,
+    _of_health,
+    _re_scores,
+    _Repo,
+    _shown,
+)
 from .update_parity.store_compare import compare
 
 _FEES, _TOLLS = "rules/fees.py", "rules/tolls.py"
@@ -142,6 +155,45 @@ def test_coverage_added_without_a_commit_is_read_by_the_next_update(tmp_path, mo
     updated = _health(store)
     repo.run(repo.path, _UPDATE)
     assert scored == [1]
+    repo.run(repo.path, ("health", "--recompute"))
+    assert _health(store) == updated
+
+
+@pytest.mark.parametrize("flags", [(), ("--index-only",)], ids=["docs", "index-only"])
+@pytest.mark.parametrize("init", [_INIT, ("init", "--index-only", *_INIT[1:])], ids=["wiki", "bare"])
+def test_a_workspace_update_reads_coverage_added_without_a_commit(
+    tmp_path, monkeypatch, init, flags
+) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.exits = (0, 2)
+    repo.commit({**_BASE, **_CODE})
+    store = repo.run(repo.path, init)
+    root = repo.path.parent
+    WorkspaceConfig(repos=[RepoEntry(path="repo", alias="repo", is_primary=True)]).save(root)
+    monkeypatch.delenv("REPOWISE_DB_URL")
+
+    async def full(*_args, **_kwargs):
+        raise AssertionError("coverage alone needs no full index")
+
+    monkeypatch.setattr(full_index, "index_repo_full", full)
+
+    def update() -> str:
+        args = ["update", str(root), "--workspace", "--no-agents", *flags]
+        result = CliRunner().invoke(cli, args, catch_exceptions=False)
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    update()
+    assert "up to date" in update()
+    report = tmp_path / "ci.info"
+    report.write_text(_report(fees=range(3), tolls=_ALL)["lcov.info"], encoding="utf-8")
+    repo.run(repo.path, ("coverage", "add", str(report), "--path"))
+    monkeypatch.delenv("REPOWISE_DB_URL")
+
+    update()
+    assert _measured(repo)[_TOLLS] == 100
+    updated = _health(store)
+    assert "up to date" in update()
     repo.run(repo.path, ("health", "--recompute"))
     assert _health(store) == updated
 

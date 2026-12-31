@@ -974,6 +974,8 @@ def _member_mapping(repo_path: Path) -> tuple[bool, dict | None]:
 
 def _workspace_status(target: CommandTarget, fmt: str = "table") -> None:
     """Show status for all repos in a workspace."""
+    from repowise.core.analysis.health.rescore_due import coverage_unread
+
     ws_root = target.ws_root
     ws_config = target.ws_config
     if ws_root is None or ws_config is None:
@@ -1065,6 +1067,8 @@ def _workspace_status(target: CommandTarget, fmt: str = "table") -> None:
                 status, colour = "up to date", "green"
                 if stale_pages is None:
                     status += " · unknown stale pages"
+                if coverage_unread(Path(row["path"])):
+                    status += " · coverage waits for an update"
             if stale_pages is not None and stale_pages > 0:
                 status += f" · {stale_pages} stale pages"
             status = f"[{colour}]{status}[/{colour}]"

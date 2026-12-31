@@ -700,6 +700,46 @@ class TestUpdateWorkspace:
         member.commit("f.py", "F = 1\n")
         assert member.update().health_rescored is False
 
+    def test_coverage_added_without_a_commit_scores_the_member_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from click.testing import CliRunner
+
+        from repowise.cli.main import cli
+        from repowise.core.pipeline import full_index
+
+        member = _QuietMember(tmp_path)
+        report = tmp_path / "ci.info"
+        report.write_text(
+            "TN:\n"
+            + "".join(f"SF:{n}.py\nDA:1,1\nDA:2,0\nend_of_record\n" for n in ("a", "b", "c")),
+            encoding="utf-8",
+        )
+        added = CliRunner().invoke(
+            cli, ["coverage", "add", str(report), "--path", str(member.repo)]
+        )
+        assert added.exit_code == 0, added.output
+        # The code index is current, and no reader of it may be told otherwise.
+        assert check_repo_staleness(member.repo, member.head)[0] is False
+        for command in ("status", "workspace list"):
+            shown = CliRunner().invoke(
+                cli, [*command.split(), str(tmp_path)], env={"COLUMNS": "220"}
+            )
+            assert "up to date · coverage waits for an update" in shown.output
+
+        async def _boom(*_a, **_k):
+            raise AssertionError("coverage alone needs no full index")
+
+        monkeypatch.setattr(full_index, "index_repo_full", _boom)
+        result = member.update()
+        assert (result.error, result.health_rescored) == (None, True)
+        with closing(sqlite3.connect(member.repo / ".repowise" / "wiki.db")) as db:
+            rows = db.execute("SELECT file_path, line_coverage_pct FROM health_file_metrics")
+            assert {path: pct for path, pct in rows if path == "a.py"} == {"a.py": 50.0}
+        assert member.update().skipped_reason == "up_to_date"
+        shown = CliRunner().invoke(cli, ["status", str(tmp_path)], env={"COLUMNS": "220"})
+        assert "coverage waits" not in shown.output
+
     def test_a_saved_file_does_not_start_the_weekly_pass(self, tmp_path: Path) -> None:
         import asyncio
 
