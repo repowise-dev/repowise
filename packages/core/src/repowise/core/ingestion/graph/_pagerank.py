@@ -117,7 +117,7 @@ def _compute(g: nx.DiGraph, alpha: float, kind: str) -> dict[str, float]:
 def _is_unweighted(g: nx.DiGraph) -> bool:
     # The signature hashes structure only, but PageRank reads edge weights.
     # Every metric edge weighs 1 today; a graph that breaks that is not cached.
-    return all(d.get("weight", 1) == 1 for _, _, d in g.edges(data=True))
+    return all(d.get("weight", 1) == 1 for _, out in g.adjacency() for d in out.values())
 
 
 def cached_pagerank(

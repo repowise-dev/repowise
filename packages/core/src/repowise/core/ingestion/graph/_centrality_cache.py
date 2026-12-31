@@ -43,6 +43,7 @@ import hashlib
 import threading
 import weakref
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -78,16 +79,23 @@ def subgraph_signature(graph) -> str:
     unweighted, and the subgraph constructors already filtered edges by type.
     """
     h = hashlib.sha256()
-    for node in sorted(graph.nodes()):
-        h.update(node.encode("utf-8", "replace"))
-        h.update(b"\x00")
+    nodes = sorted(graph.nodes())
+    _hash_terminated(h, nodes)
     h.update(b"\x01")
-    for u, v in sorted(graph.edges()):
-        h.update(u.encode("utf-8", "replace"))
-        h.update(b"\x00")
-        h.update(v.encode("utf-8", "replace"))
-        h.update(b"\x00")
+    if graph.is_directed():
+        # ``sorted(graph.edges())``'s order, without a tuple per edge.
+        _hash_terminated(h, (f"{u}\x00{v}" for u in nodes for v in sorted(graph.adj[u])))
+    else:
+        _hash_terminated(h, (f"{u}\x00{v}" for u, v in sorted(graph.edges())))
     return h.hexdigest()
+
+
+def _hash_terminated(h, items) -> None:
+    """Feed *h* each of *items* followed by a NUL, encoded a block at a time."""
+    items = iter(items)
+    while block := list(islice(items, 4096)):
+        block.append("")
+        h.update("\x00".join(block).encode("utf-8", "replace"))
 
 
 def fingerprints(items) -> frozenset[int]:
@@ -175,6 +183,9 @@ class CentralityCache:
         self._loaded = False
         self._signatures: dict[str, tuple[weakref.ref, str]] = {}
         self._signature_lock = threading.Lock()
+        # Between :meth:`hold` and :meth:`release`: whether a put waits for the write there.
+        self._holding = False
+        self._unsaved = False
 
     def __getstate__(self) -> dict:
         # A ``threading.Lock`` is not picklable, and the GraphBuilder that owns
@@ -186,6 +197,7 @@ class CentralityCache:
         state["_lock"] = None
         state["_signature_lock"] = None
         state["_signatures"] = {}  # weak references do not pickle
+        state["_holding"] = state["_unsaved"] = False
         return state
 
     def __setstate__(self, state: dict) -> None:
@@ -196,6 +208,32 @@ class CentralityCache:
         self.__dict__.setdefault("_pagerank", {})
         self.__dict__.setdefault("_communities", {})
         self.__dict__.setdefault("_flows", None)
+        self.__dict__.setdefault("_holding", False)
+        self.__dict__.setdefault("_unsaved", False)
+
+    def hold(self) -> None:
+        """Write the file once for the cheap results put from here on, at :meth:`release`.
+
+        The file holds every kind, so each write costs as much as all of them.
+        Betweenness takes minutes to score on a large repository and is still
+        written at once, for a run that is stopped.
+        """
+        with self._lock:
+            self._holding = True
+
+    def release(self) -> None:
+        """End :meth:`hold` and write what waited."""
+        with self._lock:
+            self._holding = False
+            if self._unsaved:
+                self._save_locked()
+
+    def _save_or_hold(self) -> None:
+        """Persist now, or at :meth:`release`; caller holds ``_lock``."""
+        if self._holding:
+            self._unsaved = True
+        else:
+            self._save_locked()
 
     def signature(self, kind: str, graph) -> str:
         """:func:`subgraph_signature` of *graph*, hashed once per subgraph object.
@@ -242,6 +280,7 @@ class CentralityCache:
                 "flows": self._flows,
             }
             dump_sealed_pickle(self._path, payload, domain=_CACHE_FILENAME)
+            self._unsaved = False
         except Exception as exc:
             log.debug("centrality_cache_save_failed", error=str(exc))
 
@@ -263,7 +302,7 @@ class CentralityCache:
         with self._lock:
             self._ensure_loaded()
             self._pagerank[kind] = (signature, alpha, dict(values))
-            self._save_locked()
+            self._save_or_hold()
 
     def lookup_flows(self, *, signature: str) -> Any | None:
         """The stored flow report if it was traced on this exact signature, else ``None``."""
@@ -279,7 +318,7 @@ class CentralityCache:
         with self._lock:
             self._ensure_loaded()
             self._flows = (signature, report)
-            self._save_locked()
+            self._save_or_hold()
 
     def lookup(
         self, kind: str, graph, *, signature: str, max_churn: int
@@ -376,4 +415,4 @@ class CentralityCache:
                 code, signature, dict(assignment), nodes, edges, scored_commit, extra
             )
             if persist:
-                self._save_locked()
+                self._save_or_hold()

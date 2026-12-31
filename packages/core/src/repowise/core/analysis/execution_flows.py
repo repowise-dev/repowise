@@ -193,7 +193,11 @@ def execution_flow_signature(graph: nx.DiGraph, community_map: dict[str, int]) -
     scoring and successor order fall to insertion order.
     """
     h = hashlib.sha256(_tracer_code_fingerprint())
-    for node_id, d in graph.nodes(data=True):
+    # ``is_excluded_node`` over the plain dicts: this runs for every node.
+    nodes = dict(graph.nodes(data=True))
+    for node_id, d in nodes.items():
+        file_path = d.get("file_path") or file_path_of(node_id) or ""
+        is_test = nodes[file_path].get("is_test") if file_path in nodes else None
         row = (
             node_id,
             d.get("node_type"),
@@ -202,19 +206,20 @@ def execution_flow_signature(graph: nx.DiGraph, community_map: dict[str, int]) -
             d.get("visibility"),
             d.get("name"),
             bool(d.get("is_entry_point")),
-            is_excluded_node(graph, node_id),
+            is_excluded_execution_path(file_path, is_test=is_test),
             community_map.get(node_id),
         )
         h.update(repr(row).encode("utf-8", "replace"))
     h.update(b"\x01")
-    for u, v, d in graph.edges(data=True):
-        edge_type = d.get("edge_type")
-        if edge_type not in EXECUTION_EDGE_TYPES:
-            continue
-        origin = d.get("resolution_origin")
-        walkable = is_walkable_execution_edge(edge_type, origin, d.get("confidence"))
-        row = (u, v, edge_type, walkable, None if walkable else origin or "unlabelled")
-        h.update(repr(row).encode("utf-8", "replace"))
+    for u, out in graph.adjacency():
+        for v, d in out.items():
+            edge_type = d.get("edge_type")
+            if edge_type not in EXECUTION_EDGE_TYPES:
+                continue
+            origin = d.get("resolution_origin")
+            walkable = is_walkable_execution_edge(edge_type, origin, d.get("confidence"))
+            row = (u, v, edge_type, walkable, None if walkable else origin or "unlabelled")
+            h.update(repr(row).encode("utf-8", "replace"))
     return h.hexdigest()
 
 
