@@ -10,6 +10,7 @@ import pytest
 from click.testing import CliRunner
 
 from repowise.cli.main import cli
+from tests.unit._cli_runner import split_runner
 from tests.unit.core.inventory_fixture import rows, write_repo
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "advisories"
@@ -109,11 +110,25 @@ def test_vulns_lists_tiers_and_gates(repo):
     )
     assert hidden.exit_code == 1
 
-    sarif = _invoke(["packages", "vulns", "--path", str(repo), "--format", "sarif"])
-    log = json.loads(sarif.output)
+    sarif = split_runner().invoke(cli, ["packages", "vulns", "--path", str(repo), "--format", "sarif"])
+    log = json.loads(sarif.stdout)
     assert log["version"] == "2.1.0"
     assert [r["ruleId"] for r in log["runs"][0]["results"]] == ["advisory/imported"]
     assert log["runs"][0]["results"][0]["level"] == "note"
+    # jinja2 has no import site: left out of the results, but counted.
+    assert log["runs"][0]["properties"] == {"advisoriesSkipped": 1}
+    assert sarif.stderr.splitlines() == [
+        "1 advisory(ies) with no import site left out of the SARIF output; `--format json` lists them."
+    ]
+
+
+def test_vulns_sarif_says_nothing_when_every_advisory_has_a_site(repo):
+    _invoke(["packages", "import", str(FIXTURES / "osv.json"), "--path", str(repo)])
+    result = split_runner().invoke(cli, ["packages", "vulns", "--path", str(repo), "--format", "sarif"])
+    (run,) = json.loads(result.stdout)["runs"]
+    assert len(run["results"]) == 1
+    assert "properties" not in run
+    assert result.stderr == ""
 
 
 def test_check_answers_from_the_stored_document(repo):
