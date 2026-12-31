@@ -108,6 +108,27 @@ def test_prompt_abort_with_json_progress_reports_interrupted(repo, monkeypatch):
     assert summary["status"] == "interrupted"
 
 
+def test_prompt_eof_does_not_exit_130(repo, monkeypatch, capsys):
+    """EOF inside a Click prompt stays a plain abort, not exit 130."""
+
+    def _eof(_prompt):
+        raise EOFError
+
+    def _confirm(_run):
+        click.confirm("Continue?", default=False)
+
+    monkeypatch.setattr(click.termui, "visible_prompt_func", _eof)
+    monkeypatch.setattr(command, "_generate", _confirm)
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["init", str(repo), "--no-workspace", "--no-prose", "--yes"])
+
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert "Aborted!" in captured.err
+    assert "Interrupted." not in captured.out + captured.err
+
+
 def test_a_run_with_warnings_exits_degraded(repo, monkeypatch):
     """A degraded result: the index is saved and the last line says why."""
     real = _ingest.index_repository

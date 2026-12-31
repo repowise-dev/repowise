@@ -557,11 +557,15 @@ def init_command(**params: Any) -> None:
     Only the subsystem pages differ; every other page is built from code.
     --mode fast: index only (graph + essential git), for a very large repo.
     """
+    from repowise.cli.ui.plan_screen.keys import end_of_input_is_eof
     from repowise.core.cancellation import PipelineCancelled
 
     with init_output(params.get("progress", "rich"), resolve_repo_path(params.get("path"))):
         try:
-            _run_init(resolve_structural_flags(InitOptions(**params)))
+            with end_of_input_is_eof():
+                _run_init(resolve_structural_flags(InitOptions(**params)))
+        except EOFError:
+            raise click.Abort from None
         except (PipelineCancelled, KeyboardInterrupt, click.Abort):
             exit_interrupted()
 
