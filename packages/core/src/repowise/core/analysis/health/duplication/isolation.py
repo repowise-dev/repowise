@@ -31,7 +31,7 @@ from .detector import (
     splice_may_apply,
 )
 from .limits import DuplicationLimits
-from .token_cache import persisted_bytes
+from .token_cache import _CACHE_FILENAME
 
 log = structlog.get_logger(__name__)
 
@@ -40,9 +40,10 @@ log = structlog.get_logger(__name__)
 # detector's transient arenas become material compared with the base process.
 _ISOLATION_FILE_THRESHOLD = 1_000
 
-# The largest token cache an update splices in this process: the limit bounds
-# the memory that stays committed here for the rest of the update.
-_IN_PROCESS_SPLICE_MAX_CACHE_BYTES = 128 * 1024 * 1024
+# The most changed files an update splices in this process. A splice reads only
+# the cache entries its changed windows can pair with; more changes tokenize and
+# read enough that the pages they leave committed outweigh a spawn.
+_IN_PROCESS_SPLICE_MAX_CHANGED = 256
 
 
 def runs_apart(file_count: int, threshold: int = _ISOLATION_FILE_THRESHOLD) -> bool:
@@ -129,13 +130,11 @@ def _splices_in_process(
     if changed_files is None:
         return False
     paths = {pf.file_info.path for pf in parsed_files}
-    if not splice_may_apply(len(changed_files & paths), len(paths)):
+    changed = len(changed_files & paths)
+    if changed > _IN_PROCESS_SPLICE_MAX_CHANGED or not splice_may_apply(changed, len(paths)):
         return False
-    try:
-        size = persisted_bytes(cache_dir)
-    except OSError:
-        return False  # no cache to splice against: a full scan follows
-    return size <= _IN_PROCESS_SPLICE_MAX_CACHE_BYTES
+    # Without a cache to splice against, a full scan follows.
+    return (Path(cache_dir) / _CACHE_FILENAME).exists()
 
 
 def detect_clones_with_isolation(

@@ -26,6 +26,7 @@ import posixpath
 import time
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from operator import itemgetter
 from pathlib import Path
@@ -464,19 +465,21 @@ def _splice_from_index(
         return None
     if moved is None:
         return None
-    return _detect_clones_incremental(
-        parsed_list,
-        meta_map,
-        moved,
-        window_tokens,
-        min_lines,
-        lim,
-        DuplicationDiagnostics(),
-        cache if cache is not None else _load_token_cache(cache_dir, window_tokens),
-        index,
-        cache_dir,
-        source_reader,
-    )
+    cache = cache if cache is not None else _load_token_cache(cache_dir, window_tokens)
+    with closing(cache):
+        return _detect_clones_incremental(
+            parsed_list,
+            meta_map,
+            moved,
+            window_tokens,
+            min_lines,
+            lim,
+            DuplicationDiagnostics(),
+            cache,
+            index,
+            cache_dir,
+            source_reader,
+        )
 
 
 def clones_against_index(
@@ -509,20 +512,21 @@ def clones_against_index(
         return None  # checked before the token cache, the expensive load
     cache = _load_token_cache(cache_dir, window_tokens)
     parsed_list = list(parsed_files)
-    return _detect_clones_incremental(
-        parsed_list,
-        git_meta_map or {},
-        {pf.file_info.path for pf in parsed_list},
-        window_tokens,
-        min_lines,
-        lim,
-        DuplicationDiagnostics(),
-        cache,
-        index,
-        cache_dir,
-        source_reader,
-        persist=False,
-    )
+    with closing(cache):
+        return _detect_clones_incremental(
+            parsed_list,
+            git_meta_map or {},
+            {pf.file_info.path for pf in parsed_list},
+            window_tokens,
+            min_lines,
+            lim,
+            DuplicationDiagnostics(),
+            cache,
+            index,
+            cache_dir,
+            source_reader,
+            persist=False,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -881,26 +885,31 @@ def _detect_clones_incremental(
     old_streams_map: dict[str, _Stream] = {}
     new_streams_map: dict[str, _Stream] = dict(new_streams)
     per_file_nloc: dict[str, int] = dict(new_nloc)
-    for p in unchanged:
+    # Only a file sharing a touched hash is read; the rest give their line
+    # count and stay cached.
+    others = list(unchanged)
+    surveyed = cache.survey([old_files[p] for p in others], {h for _g, h in touched})
+    for p, found in zip(others, surveyed, strict=True):
         check_cancelled()
         h = old_files[p]
+        if found is None:
+            return None
+        per_file_nloc[p], shares = found
+        cache.retain(h)
+        if not shares:
+            continue
         entry = cache.entry(h)
         if entry is None:
             return None
-        kinds, names, nloc, window_tuples = entry
-        per_file_nloc[p] = nloc
-        hit = False
+        kinds, names, _nloc, window_tuples = entry
         g = path_grammar[p]
         for row in window_tuples:
             key = (g, row[0])
             if key in touched:
                 old_rows[key].append((p, row))
                 new_rows[key].append((p, row))
-                hit = True
-        if hit:
-            old_streams_map[p] = (kinds, names)
-            new_streams_map[p] = (kinds, names)
-        cache.retain(h)
+                # Streams of another grammar's hit are never looked at.
+                old_streams_map[p] = new_streams_map[p] = (kinds, names)
     # A full run reads gated files too and keeps their entries (a file too
     # short to window still tokenizes); keep them here so a splice saves the
     # entries a full run would, and the token cache's delta stays small.

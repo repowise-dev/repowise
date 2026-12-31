@@ -98,6 +98,12 @@ def test_second_run_hits_cache_and_edit_misses(tmp_path: Path):
     assert any({p.file_a, p.file_b} == {"a.py", "b.py"} for p in report.pairs)
 
 
+def _digest(tmp_path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256((tmp_path / "a.py").read_bytes()).hexdigest()
+
+
 def test_window_size_mismatch_invalidates(tmp_path: Path):
     parsed = _setup(tmp_path)
     cache_dir = tmp_path / ".repowise"
@@ -105,7 +111,7 @@ def test_window_size_mismatch_invalidates(tmp_path: Path):
 
     other = DuplicationTokenCache(cache_dir, 10)
     other.load()
-    assert other._entries == {}
+    assert other.entry(_digest(tmp_path)) is None
 
 
 def test_corrupt_cache_degrades_to_full_run(tmp_path: Path):
@@ -154,7 +160,7 @@ def test_changed_tokenizer_code_invalidates(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(token_cache_mod, "tokenizer_fingerprint", lambda: "edited tokenizer")
     other = DuplicationTokenCache(cache_dir, 20)
     other.load()
-    assert other._entries == {}
+    assert other.entry(_digest(tmp_path)) is None
 
 
 def test_an_analyzer_bump_keeps_tokens_and_re_derives_pairs(tmp_path: Path, monkeypatch):

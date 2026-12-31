@@ -24,6 +24,9 @@ beside it; one whose difference outgrows :data:`_COMPACT_SHARE` of the base
 rewrites the base and removes the delta. An update that touched a few files
 of a large repository then writes kilobytes, not the whole cache.
 
+Loading reads the base's header and window hashes only (:mod:`.token_store`);
+an entry is read when it is asked for.
+
 Entries key on the tokenizing code (:data:`TOKEN_INPUTS`) by fingerprint, so a
 scoring change or an analyzer-stamp bump keeps them.
 """
@@ -33,6 +36,8 @@ from __future__ import annotations
 import contextlib
 import secrets
 import sys
+from collections.abc import Iterator
+from operator import itemgetter
 from pathlib import Path
 
 import structlog
@@ -40,11 +45,13 @@ import structlog
 from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
 
 from ..source_fingerprint import PARSE_INPUTS, grammar_choices, source_fingerprint
+from .token_entry import TokenEntry
+from .token_store import Packed, TokenBase, pack, write_base
 
 log = structlog.get_logger(__name__)
 
 #: Bump when the payload's shape changes; tokenizer changes key on the fingerprint.
-_CACHE_VERSION = 2
+_CACHE_VERSION = 3
 _CACHE_FILENAME = "duplication_cache.pkl"
 #: Entries added and hashes dropped since the base file was written.
 _DELTA_FILENAME = "duplication_cache_delta.pkl"
@@ -75,33 +82,23 @@ def tokenizer_fingerprint() -> str:
     return source_fingerprint(TOKEN_INPUTS, f"{grammar_choices()}{import_kinds_signature()}")
 
 
-def persisted_bytes(cache_dir: Path) -> int:
-    """Bytes the cache holds on disk; raises ``OSError`` when there is no base."""
-    size = (Path(cache_dir) / _CACHE_FILENAME).stat().st_size
-    with contextlib.suppress(OSError):
-        size += (Path(cache_dir) / _DELTA_FILENAME).stat().st_size
-    return size
-
-
-# (kinds, identifier names, nloc, window tuples)
-_Entry = tuple[list[str], list[str], int, list[tuple[int, int, int, int]]]
-
-
 class DuplicationTokenCache:
-    """Pickle-backed ``content_hash -> (kinds, names, nloc, windows)`` store."""
+    """On-disk ``content_hash -> (kinds, names, nloc, windows)`` store."""
 
     def __init__(self, cache_dir: Path, window_tokens: int) -> None:
         self._path = Path(cache_dir) / _CACHE_FILENAME
         self._delta_path = Path(cache_dir) / _DELTA_FILENAME
-        # The base file this cache loaded or last wrote: its id, which a delta
-        # must name to apply, and its keys, which a delta is taken against.
+        # The base file this cache loaded or last wrote, and its id, which a
+        # delta must name to apply.
+        self._base: TokenBase | None = None
         self._base_id: str | None = None
-        self._base_keys: frozenset[str] = frozenset()
         # (added keys, removed keys) of the delta on disk.
         self._delta_shape: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
         self._window_tokens = window_tokens
-        self._entries: dict[str, _Entry] = {}
-        self._fresh: dict[str, _Entry] = {}
+        # Entries held in memory: the delta's, new ones, and base ones read.
+        self._entries: dict[str, TokenEntry] = {}
+        # Keys used or created this run, in that order.
+        self._fresh: dict[str, None] = {}
         self.hits = 0
         self.misses = 0
 
@@ -109,15 +106,14 @@ class DuplicationTokenCache:
 
     def load(self) -> None:
         try:
-            payload = load_sealed_pickle(self._path, domain=_CACHE_FILENAME)
+            header, base = TokenBase.open(self._path, domain=_CACHE_FILENAME)
             if (
-                payload.get("version") != _CACHE_VERSION
-                or payload.get("window_tokens") != self._window_tokens
-                or payload.get("tokenizer") != tokenizer_fingerprint()
+                header.get("version") != _CACHE_VERSION
+                or header.get("window_tokens") != self._window_tokens
+                or header.get("tokenizer") != tokenizer_fingerprint()
             ):
                 return
-            entries = payload.get("files", {})
-            base_id = payload.get("base_id")  # absent in files written before deltas
+            base_id = header["base_id"]
         except FileNotFoundError:
             return
         except Exception as exc:  # corrupt / unsigned / unreadable -> full tokenize
@@ -125,13 +121,9 @@ class DuplicationTokenCache:
             return
         try:
             delta = load_sealed_pickle(self._delta_path, domain=_DELTA_FILENAME)
-            if (
-                base_id is None
-                or delta.get("version") != _DELTA_VERSION
-                or delta.get("base_id") != base_id
-            ):
+            if delta.get("version") != _DELTA_VERSION or delta.get("base_id") != base_id:
                 raise ValueError("token cache delta extends another base")
-            added: dict[str, _Entry] = delta["added"]
+            added: dict[str, TokenEntry] = delta["added"]
             removed: set[str] = delta["removed"]
         except FileNotFoundError:
             added, removed = {}, set()
@@ -140,13 +132,10 @@ class DuplicationTokenCache:
             # whose delta was lost. The next save rewrites the base.
             log.debug("duplication_cache_delta_load_failed", error=str(exc))
             return
+        self._base = base
         self._base_id = base_id
-        self._base_keys = frozenset(entries)
         self._delta_shape = (frozenset(added), frozenset(removed))
-        for content_hash in removed:
-            entries.pop(content_hash, None)
-        entries.update(added)
-        self._entries = entries
+        self._entries = dict(added)
 
     def save(self) -> None:
         """Atomically persist the entries used or created this run.
@@ -155,42 +144,64 @@ class DuplicationTokenCache:
         otherwise rewrites the base and drops the delta.
         """
         try:
-            if self._base_id is not None:
-                fresh = self._fresh
-                base_keys = self._base_keys
-                added = {k: v for k, v in fresh.items() if k not in base_keys}
-                removed = {k for k in base_keys if k not in fresh}
-                if len(added) + len(removed) <= _COMPACT_SHARE * len(base_keys):
-                    if self._delta_shape != (frozenset(added), frozenset(removed)):
-                        # Entries are pure functions of their key, so equal
-                        # key sets mean the delta on disk already holds this.
+            if self._base is not None:
+                records = self._base.records
+                added = frozenset(k for k in self._fresh if k not in records)
+                removed = frozenset(k for k in records if k not in self._fresh)
+                if len(added) + len(removed) <= _COMPACT_SHARE * len(records):
+                    # Entries are pure functions of their key, so equal
+                    # key sets mean the delta on disk already holds this.
+                    if self._delta_shape != (added, removed):
                         dump_sealed_pickle(
                             self._delta_path,
                             {
                                 "version": _DELTA_VERSION,
                                 "base_id": self._base_id,
-                                "added": added,
-                                "removed": removed,
+                                "added": {k: self._entries[k] for k in self._fresh if k in added},
+                                "removed": set(removed),
                             },
                             domain=_DELTA_FILENAME,
                         )
-                        self._delta_shape = (frozenset(added), frozenset(removed))
+                        self._delta_shape = (added, removed)
                     return
             base_id = secrets.token_hex(8)
-            payload = {
-                "version": _CACHE_VERSION,
-                "window_tokens": self._window_tokens,
-                "tokenizer": tokenizer_fingerprint(),
-                "base_id": base_id,
-                "files": self._fresh,
-            }
-            dump_sealed_pickle(self._path, payload, domain=_CACHE_FILENAME)
+            written = write_base(
+                self._path,
+                {
+                    "version": _CACHE_VERSION,
+                    "window_tokens": self._window_tokens,
+                    "tokenizer": tokenizer_fingerprint(),
+                    "base_id": base_id,
+                },
+                self._packed_live(),
+                domain=_CACHE_FILENAME,
+                before_replace=self.close,
+            )
             self._drop_delta(base_id)
+            self._base = written
             self._base_id = base_id
-            self._base_keys = frozenset(self._fresh)
             self._delta_shape = (frozenset(), frozenset())
         except Exception as exc:
             log.debug("duplication_cache_save_failed", error=str(exc))
+        finally:
+            self.close()
+
+    def _packed_live(self) -> Iterator[tuple[str, int, Packed]]:
+        """This run's entries as the base stores them.
+
+        One held only by the old base is copied as bytes, never decoded.
+        """
+        for key in self._fresh:
+            entry = self._entries.get(key)
+            if entry is not None:
+                yield key, entry[2], pack(entry)
+                continue
+            if self._base is None or key not in self._base.records:
+                continue
+            nloc = self._base.records[key][5]
+            packed = self._base.packed(key)
+            if packed is not None:
+                yield key, nloc, packed
 
     def _drop_delta(self, base_id: str) -> None:
         """Remove the delta of the replaced base.
@@ -208,6 +219,11 @@ class DuplicationTokenCache:
             with contextlib.suppress(Exception):
                 dump_sealed_pickle(self._delta_path, empty, domain=_DELTA_FILENAME)
 
+    def close(self) -> None:
+        """Close the base file; the next read reopens it."""
+        if self._base is not None:
+            self._base.close()
+
     def release_memory(self) -> None:
         """Drop cached representations after a full scan has persisted them.
 
@@ -215,29 +231,55 @@ class DuplicationTokenCache:
         verification, and the window tuples. The names of files too short to
         window are otherwise held for the whole scan.
         """
+        self.close()
+        self._base = None
         self._entries.clear()
         self._fresh.clear()
 
     # -- access ------------------------------------------------------------
 
-    def get(self, content_hash: str) -> _Entry | None:
-        entry = self._entries.get(content_hash)
+    def get(self, content_hash: str) -> TokenEntry | None:
+        entry = self.entry(content_hash)
         if entry is None:
             self.misses += 1
             return None
         self.hits += 1
         # Entries touched this run survive into the rewritten cache file.
-        self._fresh[content_hash] = entry
+        self._fresh[content_hash] = None
         return entry
 
-    def entry(self, content_hash: str) -> _Entry | None:
+    def entry(self, content_hash: str) -> TokenEntry | None:
         """Read an entry without touching hit/miss stats or freshness.
 
         The incremental pair-splice path reads unchanged files' cached
         tuples through this so its lookups don't skew the cache-hit
         telemetry that ``get`` feeds.
         """
-        return self._entries.get(content_hash)
+        entry = self._entries.get(content_hash)
+        if entry is not None or not self._in_base(content_hash):
+            return entry
+        entry = self._base.read(content_hash)
+        if entry is None:
+            return None
+        _intern(entry[0])
+        self._entries[content_hash] = entry
+        return entry
+
+    def survey(
+        self, content_hashes: list[str], wanted: set[int]
+    ) -> list[tuple[int, bool] | None]:
+        """``(nloc, has a window hash in *wanted*)`` per key, ``None`` when unknown.
+
+        Base entries are answered from the hash array alone.
+        """
+        stored = [k for k in content_hashes if k not in self._entries and self._in_base(k)]
+        found = self._base.sharing(stored, wanted) if stored else {}
+        for key in content_hashes:
+            entry = self._entries.get(key)
+            if entry is not None:
+                hashes = map(itemgetter(0), entry[3])
+                found[key] = (entry[2], not wanted.isdisjoint(hashes))
+        return [found.get(key) for key in content_hashes]
 
     def retain(self, content_hash: str) -> bool:
         """Mark an entry as live so ``save`` keeps it.
@@ -246,10 +288,9 @@ class DuplicationTokenCache:
         run; an incremental run that never reads unchanged files would
         otherwise evict them. Returns False when the hash is unknown.
         """
-        entry = self._entries.get(content_hash)
-        if entry is None:
+        if content_hash not in self._entries and not self._in_base(content_hash):
             return False
-        self._fresh[content_hash] = entry
+        self._fresh[content_hash] = None
         return True
 
     def put(
@@ -263,8 +304,18 @@ class DuplicationTokenCache:
         # Intern in place so the detector and cache share one kind list rather
         # than holding two repo-sized lists of references during a full scan.
         # Identity reuse also keeps the pickle compact and comparisons cheap.
-        for index, kind in enumerate(kinds):
-            kinds[index] = sys.intern(kind)
-        entry = (kinds, names, nloc, windows)
-        self._entries[content_hash] = entry
-        self._fresh[content_hash] = entry
+        _intern(kinds)
+        self._entries[content_hash] = (kinds, names, nloc, windows)
+        self._fresh[content_hash] = None
+
+    def _in_base(self, content_hash: str) -> bool:
+        return (
+            self._base is not None
+            and content_hash in self._base.records
+            and content_hash not in self._delta_shape[1]
+        )
+
+
+def _intern(kinds: list[str]) -> None:
+    for index, kind in enumerate(kinds):
+        kinds[index] = sys.intern(kind)

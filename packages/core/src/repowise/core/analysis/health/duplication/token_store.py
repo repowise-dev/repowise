@@ -1,0 +1,180 @@
+"""The token cache's base file: entries that are read one at a time.
+
+An update needs the streams of the few files its changed windows can pair
+with, so the file keeps every entry as its own block and every window hash in
+one array that can be searched without reading a block::
+
+    magic | header offset | entry blocks | window hashes | sealed header
+
+The header is sealed like the other caches and carries the digest of every
+block and of the hash array, so nothing is unpickled or trusted before it is
+verified. The file is replaced whole, never patched.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import os
+import pickle
+import struct
+from collections.abc import Callable, Iterable
+from itertools import chain
+from pathlib import Path
+from typing import Any, BinaryIO
+
+import numpy as np
+
+from repowise.core.cache_seal import seal, unseal
+from repowise.core.fsutils import make_temp_file
+
+from .token_entry import TokenEntry
+
+_MAGIC = b"RWDT1"
+_HEADER_AT = struct.Struct("<Q")
+_PREFIX_LEN = len(_MAGIC) + _HEADER_AT.size
+_HASH = "<u8"
+_PLACE = "<u4"
+
+#: One entry's blocks: its window hashes and everything else.
+Packed = tuple[bytes, bytes]
+# (first window, windows, block offset, block length, block digest, nloc)
+_Record = tuple[int, int, int, int, bytes, int]
+
+
+def pack(entry: TokenEntry) -> Packed:
+    kinds, names, nloc, windows = entry
+    rows = np.fromiter(chain.from_iterable(windows), _HASH, 4 * len(windows)).reshape(-1, 4)
+    block = pickle.dumps(
+        (kinds, names, nloc, rows[:, 1:].astype(_PLACE).tobytes()),
+        protocol=pickle.HIGHEST_PROTOCOL,
+    )
+    return rows[:, 0].tobytes(), block
+
+
+def _digest(hashes: bytes, block: bytes) -> bytes:
+    digest = hashlib.sha256(hashes)
+    digest.update(block)
+    return digest.digest()
+
+
+class TokenBase:
+    """A verified base file. Every method returns ``None`` for a damaged entry."""
+
+    def __init__(self, path: Path, records: dict[str, _Record], hashes: np.ndarray) -> None:
+        self.path = path
+        self.records = records
+        self._hashes = hashes
+        self._handle: BinaryIO | None = None
+
+    @classmethod
+    def open(cls, path: Path, *, domain: str) -> tuple[dict[str, Any], TokenBase]:
+        """The header and reader of *path*; raises on anything that does not verify."""
+        with path.open("rb") as fh:
+            prefix = fh.read(_PREFIX_LEN)
+            if len(prefix) != _PREFIX_LEN or not prefix.startswith(_MAGIC):
+                raise ValueError("unsupported token cache format")
+            header_at = _HEADER_AT.unpack_from(prefix, len(_MAGIC))[0]
+            if not _PREFIX_LEN <= header_at < os.fstat(fh.fileno()).st_size:
+                raise ValueError("truncated token cache")
+            fh.seek(header_at)
+            header = pickle.loads(unseal(fh.read(), domain=domain))
+            fh.seek(header["hashes_at"])
+            raw = fh.read(header_at - header["hashes_at"])
+        if hashlib.sha256(raw).digest() != header["hashes_digest"]:
+            raise ValueError("token cache window hashes do not match")
+        return header, cls(path, header["files"], np.frombuffer(raw, _HASH))
+
+    def close(self) -> None:
+        if self._handle is not None:
+            self._handle.close()
+            self._handle = None
+
+    def packed(self, key: str) -> Packed | None:
+        """The stored blocks of *key*; a damaged one leaves :attr:`records`."""
+        first, count, offset, length, digest, _nloc = self.records[key]
+        hashes = self._hashes[first : first + count].tobytes()
+        block = b""
+        with contextlib.suppress(OSError):
+            if self._handle is None:
+                self._handle = self.path.open("rb")
+            self._handle.seek(offset)
+            block = self._handle.read(length)
+        if _digest(hashes, block) != digest:
+            del self.records[key]
+            return None
+        return hashes, block
+
+    def read(self, key: str) -> TokenEntry | None:
+        packed = self.packed(key)
+        if packed is None:
+            return None
+        hashes, block = packed
+        kinds, names, nloc, places = pickle.loads(block)
+        columns = np.frombuffer(places, _PLACE).reshape(-1, 3).T.tolist()
+        windows = list(zip(np.frombuffer(hashes, _HASH).tolist(), *columns, strict=True))
+        return kinds, names, nloc, windows
+
+    def sharing(self, keys: Iterable[str], wanted: set[int]) -> dict[str, tuple[int, bool]]:
+        """``key -> (nloc, has a window hash in *wanted*)`` without reading a block."""
+        if wanted and len(self._hashes):
+            targets = np.sort(np.fromiter(wanted, _HASH, len(wanted)))
+            nearest = np.minimum(np.searchsorted(targets, self._hashes), len(targets) - 1)
+            found = np.flatnonzero(targets[nearest] == self._hashes)
+        else:
+            found = np.empty(0, dtype=np.intp)
+        out: dict[str, tuple[int, bool]] = {}
+        for key in keys:
+            first, count, *_, nloc = self.records[key]
+            at = int(found.searchsorted(first))
+            out[key] = (nloc, at < len(found) and bool(found[at] < first + count))
+        return out
+
+
+def write_base(
+    path: Path,
+    header: dict[str, Any],
+    entries: Iterable[tuple[str, int, Packed]],
+    *,
+    domain: str,
+    before_replace: Callable[[], None],
+) -> TokenBase:
+    """Atomically write *entries* as ``(key, nloc, blocks)`` and return the reader.
+
+    *before_replace* closes the reader *entries* may copy from: Windows cannot
+    replace an open file.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = make_temp_file(path.parent, prefix=path.name, suffix=".pkltmp")
+    try:
+        records: dict[str, _Record] = {}
+        columns: list[bytes] = []
+        first = 0
+        with os.fdopen(fd, "wb") as out:
+            out.write(_MAGIC + _HEADER_AT.pack(0))
+            for key, nloc, (hashes, block) in entries:
+                count = len(hashes) // 8
+                records[key] = (first, count, out.tell(), len(block), _digest(hashes, block), nloc)
+                out.write(block)
+                columns.append(hashes)
+                first += count
+            joined = b"".join(columns)
+            hashes_at = out.tell()
+            out.write(joined)
+            header_at = out.tell()
+            sealed = {
+                **header,
+                "files": records,
+                "hashes_at": hashes_at,
+                "hashes_digest": hashlib.sha256(joined).digest(),
+            }
+            out.write(seal(pickle.dumps(sealed, protocol=pickle.HIGHEST_PROTOCOL), domain=domain))
+            out.seek(len(_MAGIC))
+            out.write(_HEADER_AT.pack(header_at))
+        before_replace()
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    return TokenBase(path, records, np.frombuffer(joined, _HASH))

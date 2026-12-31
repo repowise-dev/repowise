@@ -267,10 +267,10 @@ def test_an_update_without_a_spliceable_index_still_isolates(
     assert _key(report) == _key(detect_clones(parsed, window_tokens=20, min_lines=4))
 
 
-def test_a_token_cache_past_the_bound_splices_in_the_worker(
+def test_an_update_of_many_files_splices_in_the_worker(
     tmp_path: Path, monkeypatch, shared_cache_key
 ):
-    """Past the size bound the load's retained pages cost more than the spawn."""
+    """Past the bound the pages the splice leaves committed cost more than the spawn."""
     import repowise.core.analysis.health.duplication.isolation as isolation
 
     parsed = _two_clones(tmp_path)
@@ -279,7 +279,7 @@ def test_a_token_cache_past_the_bound_splices_in_the_worker(
         parsed, window_tokens=20, min_lines=4, cache_dir=cache_dir, isolation_file_threshold=0
     )
     spawns = _record_spawns(isolation, monkeypatch)
-    monkeypatch.setattr(isolation, "_IN_PROCESS_SPLICE_MAX_CACHE_BYTES", 0)
+    monkeypatch.setattr(isolation, "_IN_PROCESS_SPLICE_MAX_CHANGED", 0)
 
     report = isolation.detect_clones_with_isolation(
         parsed,
