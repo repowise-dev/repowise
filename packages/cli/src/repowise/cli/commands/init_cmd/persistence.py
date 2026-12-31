@@ -1004,6 +1004,7 @@ def stamp_fresh_index(state: dict[str, Any], repo_path: Path, result: Any) -> No
     from repowise.cli.commands.update_cmd.command import _current_renderer_fingerprint
 
     state["renderer_fingerprint"] = _current_renderer_fingerprint(repo_path)
+    state.pop("wiki_refresh", None)  # every page was just written
     # This run just scored every file, so the periodic re-score cadence starts
     # now. Without the stamp the gate reads "never re-scored" and the very next
     # update re-scores the whole repo that init had only just finished scoring.

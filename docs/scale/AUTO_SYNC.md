@@ -236,6 +236,8 @@ off for any checkout someone edits.
    Affected pages beyond the budget are marked stale, and so are the pages of
    files a change starts or stops importing.
    `repowise update --full` refreshes them all, pricing the model's pages first.
+   Once a week, with the health re-score of every file, an update renders the
+   whole of a wiki built from code.
 5. In a workspace, re-run the cross-repo analysis.
 6. Save the new `HEAD` as the last synced commit.
 

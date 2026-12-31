@@ -161,6 +161,7 @@ from .stale_targets import (
     structure_ids_to_render,
 )
 from .wiki_rebuild import record_wiki_rebuilt, resolve_wiki_rebuild
+from .wiki_refresh import give_up_wiki_refresh, plan_wiki_refresh, record_wiki_refresh
 from .workspace import _print_member_error, _workspace_update
 
 if TYPE_CHECKING:
@@ -2030,6 +2031,7 @@ def _rebuild_index(run: UpdateRun) -> None:
     # partial health's repo-wide aggregates are unaffected.
     run.working_tree_only = _working_tree_only(run)
     run.head_ts = None if run.working_tree_only else _head_commit_ts(run.repo_path)
+    plan_wiki_refresh(run, rescores=_full_rescore_this_run(run))
     (
         run.parsed_files,
         run.source_map,
@@ -2255,8 +2257,12 @@ def _drop_from_decay(affected, rendered: set[str]) -> None:
 
 def _widen_for_full_render(run: UpdateRun) -> None:
     affected = run.affected
-    if run.full_generation or run.renderer_changed:
-        # A generation-config, renderer or upgrade rebuild re-renders the full page set.
+    if run.wiki_refresh:
+        console.print("[dim]Whole wiki refresh: every page is rendered from code.[/dim]")
+        run.ordinary_plan = replace(affected)
+    if run.whole_wiki:
+        # A generation-config, renderer or upgrade rebuild, or the weekly refresh,
+        # re-renders the full page set.
         affected.regenerate = [pf.file_info.path for pf in run.parsed_files]
         _drop_from_decay(affected, set(affected.regenerate))
     if run.renderer_changed and not run.full_generation and not run.index_only:
@@ -2350,7 +2356,7 @@ def _analyze_changes(run: UpdateRun) -> None:
         repo_wide_git_meta(
             run.repo_path, run.git_meta_map, run.git_decay_map, run.exclude_patterns
         )
-        if run.full_generation or run.renderer_changed
+        if run.whole_wiki
         else with_stored_git_meta(run.repo_path, rows, run.affected.regenerate)
     )
     if run.render_git_meta is None:
@@ -2364,6 +2370,7 @@ def _analyze_changes(run: UpdateRun) -> None:
 
 def _keep_pages_without_git(run: UpdateRun) -> None:
     """The store's git rows could not be read: leave the pages that need them as stored."""
+    give_up_wiki_refresh(run)  # it quotes every file's history
     # This run's own rows and changed files render; only neighbours wait.
     current = set(run.git_meta_map) | {fd.path for fd in run.file_diffs}
     kept = [p for p in run.affected.regenerate if p not in current]
@@ -2561,6 +2568,8 @@ class _TemplatePages:
     # False after a failed renderer-driven render: keep the old stamp and pages.
     renderer_render_ok: bool = True
     docs_deferred: bool = False
+    # Every page was rendered, over the current knowledge graph.
+    whole_wiki_written: bool = False
 
 
 def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
@@ -2614,19 +2623,35 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
     )
 
     _stage(run, "generate")
+    if run.knowledge_graph_outdated:
+        give_up_wiki_refresh(run)  # the pages would miss their layers
+    full_scope = run.whole_wiki
     with timed(run.timings, "render.prior_pages"):
-        prior_ids = load_prior_page_ids(run.repo_path, content_paths=run.affected.regenerate)
-    full_scope = run.full_generation or run.renderer_changed
+        prior_ids = load_prior_page_ids(
+            run.repo_path, content_paths=None if full_scope else run.affected.regenerate
+        )
 
     degraded = run.degraded
     degraded_before_render = len(degraded)
     with timed(run.timings, "render"):
         out.pages = _render_template_page_set(opts, run, out, prior_ids, full_scope)
+        if not out.pages and run.wiki_refresh:
+            # The changed files' pages must not wait for a wiki that cannot be rendered.
+            give_up_wiki_refresh(run)
+            full_scope = run.whole_wiki
+            if not full_scope:
+                prior_ids = load_prior_page_ids(
+                    run.repo_path, content_paths=run.affected.regenerate
+                )
+                out.pages = _render_template_page_set(opts, run, out, prior_ids, False)
     out.renderer_render_ok = not (run.renderer_changed or run.wiki_rebuild) or (
         bool(out.pages)
         and len(degraded) == degraded_before_render
         # Rendered without layers: the next run renders the wiki again.
         and not run.knowledge_graph_outdated
+    )
+    out.whole_wiki_written = (
+        full_scope and bool(out.pages) and not run.knowledge_graph_outdated
     )
     if run.config.generation_changed and len(degraded) > degraded_before_render:
         raise RuntimeError(
@@ -2692,7 +2717,8 @@ def _render_template_page_set(
         cfg=run.cfg,
         concurrency=opts.concurrency,
         degraded=run.degraded,
-        dead_code_report=run.dead_code_report,
+        # `init` writes its pages without one, and an update's covers part of the code.
+        dead_code_report=None if full_scope else run.dead_code_report,
         prior_page_ids=prior_ids,
         full_scope=full_scope,
         kg_data=kg_data,
@@ -2745,6 +2771,13 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
     )
     if template_wiki and pages.renderer_render_ok:
         record_wiki_rebuilt(run)
+    if template_wiki:
+        record_wiki_refresh(
+            run,
+            written=pages.whole_wiki_written,
+            failed_pages=pages.render_stats.get("failed_pages", 0),
+            rescores=_full_rescore_this_run(run),
+        )
     _persist_index_only_update(
         run.repo_path,
         run.graph_builder,
@@ -2861,6 +2894,10 @@ def _full_generation_page_ids(
     full_render = run.config.generation_changed or (
         (run.renderer_changed or run.wiki_rebuild) and pages.renderer_render_ok
     )
+    full_render = full_render or (run.wiki_refresh and pages.whole_wiki_written)
+    # A page that failed to render keeps its stored version, so nothing retires.
+    if pages.render_stats.get("failed_pages"):
+        return None
     if template_wiki and full_render and not pages.docs_deferred:
         return {page.page_id for page in pages.pages}
     return None
