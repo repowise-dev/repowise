@@ -2635,7 +2635,7 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
     degraded = run.degraded
     degraded_before_render = len(degraded)
     unread = False
-    if full_scope and not prior_ids and not run.config.generation_changed:
+    if full_scope and not prior_ids and not run.user_asked_for_wiki:
         # Unread is not empty: a page a model wrote would be replaced.
         unread = run_async(model_wrote_pages(run.repo_path)) is not False
         if unread:
@@ -2718,8 +2718,7 @@ def _render_template_page_set(
     kg_data = run.kg_data
     kept: set[str] = set()
     if full_scope:
-        if not run.config.generation_changed:
-            # Our release asks for this render, not the user's configuration.
+        if not run.user_asked_for_wiki:
             kept = pages_to_keep(prior_ids, (fd.path for fd in run.file_diffs))
         prior_ids = whole_render_prior(prior_ids, kept)
     pages = regenerate_deterministic_pages(

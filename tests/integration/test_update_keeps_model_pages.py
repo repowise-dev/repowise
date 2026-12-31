@@ -53,7 +53,7 @@ def _written_by_model(repo: Path) -> set[str]:
     return {page for page, (text, by, _) in _pages(repo).items() if (text, by) == ("Prose.", "some-model")}
 
 
-@pytest.mark.parametrize("cause", ["renderer", "changed_file"])
+@pytest.mark.parametrize("cause", ["renderer", "changed_file", "lost_commit"])
 def test_an_update_keeps_the_pages_a_model_wrote(repo, monkeypatch, cause: str) -> None:
     before = _written_by_model(repo)
     assert {page.partition(":")[0] for page in before} == set(_KINDS)
@@ -63,16 +63,21 @@ def test_an_update_keeps_the_pages_a_model_wrote(repo, monkeypatch, cause: str) 
         path.write_text(json.dumps({**state, "renderer_fingerprint": "older"}), encoding="utf-8")
     else:
         (repo / "shop/money.py").write_text("def cents(v):\n    return v\n", encoding="utf-8")
-        who = ["-c", "user.name=t", "-c", "user.email=t@e.x"]
-        subprocess.run(["git", *who, "commit", "-qam", "change"], cwd=repo, check=True)
-    _run(repo, monkeypatch, "update", "--index-only", "--no-agents")
+        who = ["git", "-c", "user.name=t", "-c", "user.email=t@e.x"]
+        subprocess.run([*who, "commit", "-qam", "change"], cwd=repo, check=True)
+        if cause == "lost_commit":
+            path = repo / ".repowise" / "state.json"
+            state = json.loads(path.read_text(encoding="utf-8"))
+            path.write_text(json.dumps({**state, "last_sync_commit": "0" * 40}), encoding="utf-8")
+    said = _run(repo, monkeypatch, "update", "--index-only", "--no-agents")
+    assert ("no longer in the git" in " ".join(said.split())) == (cause == "lost_commit")
     pages = _pages(repo)
     lost = {page: pages.get(page, ("gone",))[1:] for page in before - _written_by_model(repo)}
     assert not lost, lost
     # Kept as current: an update does not mark a chapter stale when one of its files changed.
     assert {pages[page][2] for page in before} == {"fresh"}
     # The pages built from code follow the new renderer, and still link to the kept ones.
-    if cause == "renderer":
+    if cause != "changed_file":
         assert {by for page, (_, by, _) in pages.items() if page not in before} == {"template"}
         with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db:
             parents = {row[0] for row in db.execute("SELECT parent_page_id FROM wiki_pages")}
