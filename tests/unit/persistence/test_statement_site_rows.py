@@ -8,8 +8,17 @@ import pytest
 from sqlalchemy import event, select, update
 
 from repowise.core.evidence.statement_join import Columns, StatementSite
-from repowise.core.persistence.crud import list_statement_sites, replace_statement_sites
+from repowise.core.persistence.crud import (
+    list_statement_sites,
+    replace_statement_sites,
+    stored_sites_fingerprint,
+    stored_sites_stamp,
+)
 from repowise.core.persistence.models import StatementSiteRow
+from repowise.core.workspace.statement_sites import (
+    refresh_statement_sites,
+    without_statement_sites,
+)
 from tests.unit.persistence.helpers import insert_repo
 
 SITES = [
@@ -81,3 +90,37 @@ async def test_stored_rows_with_a_gap_are_replaced(async_session) -> None:
     await replace_statement_sites(async_session, repo.id, SITES, "fp")
     assert await list_statement_sites(async_session, repo.id) == SITES
     assert await _ordinals(async_session, repo.id) == list(range(len(SITES)))
+
+
+async def test_leaving_the_table_out_deletes_this_repositorys_rows_and_stamp_once(
+    async_session, tmp_path
+) -> None:
+    repo = await insert_repo(async_session)
+    other = await insert_repo(async_session, name="other", local_path="/tmp/other")
+    for each in (repo, other):
+        await replace_statement_sites(async_session, each.id, SITES, "fp")
+    writes = []
+
+    def note(_conn, _cursor, statement, *_rest):
+        if statement.startswith(("INSERT", "UPDATE", "DELETE")):
+            writes.append(statement)
+
+    engine = async_session.get_bind()
+    event.listen(engine, "before_cursor_execute", note)
+    try:
+        with without_statement_sites():
+            assert await refresh_statement_sites(async_session, repo.id, tmp_path) is None
+            assert len(writes) == 2
+            # Any write drops a finished run's stored views, so a second run makes none.
+            assert await refresh_statement_sites(async_session, repo.id, tmp_path) is None
+            assert len(writes) == 2
+    finally:
+        event.remove(engine, "before_cursor_execute", note)
+    assert await list_statement_sites(async_session, repo.id) == []
+    assert await stored_sites_stamp(async_session, repo.id) == (None, None)
+    assert await list_statement_sites(async_session, other.id) == SITES
+    assert await stored_sites_fingerprint(async_session, other.id) == "fp"
+
+    # Outside again: a read, also when no changed path holds a site.
+    assert await refresh_statement_sites(async_session, repo.id, tmp_path, changed_paths=[]) == 0
+    assert await stored_sites_fingerprint(async_session, repo.id)
