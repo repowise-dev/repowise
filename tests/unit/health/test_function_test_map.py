@@ -13,6 +13,7 @@ from repowise.core.analysis.function_test_map import (
     decode_tests,
     encode_tests,
     function_test_map,
+    nearest_in_files,
     runnable_selector,
 )
 from repowise.core.analysis.health import HealthAnalyzer
@@ -495,3 +496,23 @@ async def test_validation_inputs_carry_spans_and_tests_for_files_that_are_no_hub
         _extract(), inputs.measured, inputs.inferred, evidence=inputs.evidence, order_tests=False
     )
     assert plan.tests == [f"{T}::test_parse"]
+
+
+def test_the_test_of_a_file_does_not_hang_on_the_order_of_its_functions() -> None:
+    tests = {
+        "rules/fees.py::small": (MappedTest("tests/test_b.py::test_b", 1),),
+        "rules/fees.py::whole": (MappedTest("tests/test_a.py::test_a", 1),),
+        "rules/fees.py::far": (MappedTest("tests/test_0.py::test_0", 2),),
+        "rules/fees.py::none": (),
+        "rules/tolls.py::toll": (
+            MappedTest("tests/test_tolls.py::test_x", 1),
+            MappedTest("tests/test_a.py::test_x", 1),
+        ),
+        "rules/tolls.py::other": (MappedTest("tests/test_a.py::test_x", 1),),
+    }
+    found = nearest_in_files(tests)
+    assert {path: test.selector for path, test in found.items()} == {
+        "rules/fees.py": "tests/test_a.py::test_a",
+        "rules/tolls.py": "tests/test_tolls.py::test_x",
+    }
+    assert nearest_in_files(dict(reversed(tests.items()))) == found
