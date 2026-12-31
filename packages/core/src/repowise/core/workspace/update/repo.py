@@ -902,7 +902,7 @@ async def _try_incremental_update(
                 force_full_git=git_history_stale(state),
                 products_sink=products_sink,
                 # A history re-walk moves every file's git rows; re-score them all,
-                # as ``update_cmd.persistence.full_rescore_due`` does.
+                # as ``rescore_due.full_rescore_due`` does.
                 rescore_health=rescore_health
                 or (GIT_HISTORY_VERSION_KEY in state and git_history_stale(state)),
                 rescan_security=rescan_security,

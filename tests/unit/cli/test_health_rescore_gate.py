@@ -12,9 +12,8 @@ import pytest
 from repowise.cli.commands.update_cmd.persistence import (
     _full_rescore_interval_days,
     full_rescore_due,
-    health_analyzer_changed,
 )
-from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
+from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION, health_analyzer_changed
 
 
 class TestRescoreIntervalEnv:

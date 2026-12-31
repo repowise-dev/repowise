@@ -31,7 +31,7 @@ from repowise.core.update_lock import (
     update_workspace_lock as _try_acquire_workspace_lock,
 )
 
-from ...analysis.health import health_analyzer_changed
+from ...analysis.health.rescore_due import full_rescore_due
 from ...analysis.security.patterns import security_scanner_changed
 from ...docs_mode import docs_mode_state_fields
 from ...ingestion.change_detector import ChangeDetector, has_working_tree_changes
@@ -54,6 +54,7 @@ from .repo import RepoUpdateResult, _has_persisted_repo_index, update_single_rep
 from .state import (
     check_repo_staleness,
     clear_stale_update_pending,
+    commit_ts,
     member_error,
     owe_rescore,
     read_repo_state,
@@ -351,7 +352,7 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
                 rebuild = graph_outdated(path)
                 if rebuild:
                     owe_rescore(path)
-                rescore = rebuild or health_analyzer_changed(repo_state)
+                rescore = rebuild or _full_rescore_due(update_pass, path, repo_state, new_head)
                 # Rebuilt before, short of a file that did not parse: scored
                 # again once it is whole, not on every commit until then.
                 short = not rescore and graph_outdated(path, tried_counts=False)
@@ -423,6 +424,14 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
                     result = RepoUpdateResult(alias=alias, updated=False, error=str(exc))
 
         return result
+
+
+def _full_rescore_due(
+    update_pass: _RepoUpdatePass, path: Path, state: dict[str, Any], new_head: str
+) -> bool:
+    # An uncommitted edit does not start the weekly pass, as in a single-repo update.
+    saved_file = update_pass.include_working_tree and new_head == state.get("last_sync_commit")
+    return full_rescore_due(state, None if saved_file else commit_ts(path, new_head))
 
 
 def _defer_in_flight_repo(
@@ -501,6 +510,9 @@ def _write_repo_state(
         from ...analysis.health import HEALTH_ANALYZER_VERSION
 
         state["health_analyzer_version"] = HEALTH_ANALYZER_VERSION
+        rescored_at = commit_ts(path, new_head)
+        if rescored_at is not None:
+            state["last_full_rescore_at"] = rescored_at
     if result.health_owed:
         state["health_analyzer_version"] = 0
     if result.security_rescanned:

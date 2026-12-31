@@ -5,14 +5,14 @@ from __future__ import annotations
 # Bump when a change to this analyzer makes already-persisted health rows wrong
 # — a new or removed biomarker, a changed attribution rule, a different finding
 # shape. ``repowise update`` compares it against the value stored in state.json
-# and re-scores on mismatch (see ``update_cmd.persistence.full_rescore_due``),
+# and re-scores on mismatch (see ``rescore_due.full_rescore_due``),
 # instead of waiting out the 7-day decay timer. Cached walks and token streams
 # do not read it: they key on their own code (``walk_cache.WALK_INPUTS``).
 #
 # Reach: a single-repo ``repowise update`` checks it before the "already up to
 # date" return, so a checkout with no new commits re-scores on its next update
-# too, from the graph it re-parses, with no model call. Workspace members and
-# the hosted indexer do not run this path at all.
+# too, from the graph it re-parses, with no model call. A workspace update
+# checks it for each member; the hosted indexer does not.
 #
 # Deliberately *not* folded into ``config_fingerprint``: that fingerprint means
 # "this repo's config content changed", and a workspace update answers drift in
