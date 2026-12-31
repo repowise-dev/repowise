@@ -645,8 +645,9 @@ async def _load_stored_file_links(repo_path: Path) -> set[tuple[str, str, str, s
     from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.persistence.models import GraphEdge
 
-    engine = create_engine(get_db_url_for_repo(repo_path))
+    engine = None
     try:
+        engine = create_engine(get_db_url_for_repo(repo_path))
         async with get_session(create_session_factory(engine)) as session:
             repo = await get_repository_by_path(session, str(repo_path))
             if repo is None:
@@ -668,7 +669,8 @@ async def _load_stored_file_links(repo_path: Path) -> set[tuple[str, str, str, s
     except Exception:
         return None
     finally:
-        await engine.dispose()
+        if engine is not None:
+            await engine.dispose()
 
 
 async def _load_file_page_render_keys(repo_path: Path) -> dict[str, str]:

@@ -86,6 +86,15 @@ def test_a_removed_import_plans_the_page_of_the_file_it_named() -> None:
     assert (plan.regenerate, plan.decay_only) == (["app.py", "lib.py"], [])
 
 
+def test_an_import_removed_between_files_that_change_together_plans_both() -> None:
+    # The pair keeps one edge, which now only says that they change together.
+    after = _graph()
+    after.add_edge("app.py", "lib.py", edge_type="co_changes")
+    before = _graph(("app.py", "lib.py"))
+    assert _plan(before, after).regenerate == ["app.py", "lib.py"]
+    assert _plan(after, before).regenerate == ["app.py", "lib.py"]
+
+
 def test_a_call_added_between_linked_files_plans_the_called_file() -> None:
     # The page lists the functions other files call first.
     after = _graph(("app.py", "lib.py"))
@@ -175,4 +184,9 @@ def test_the_first_link_of_a_repository_is_seen_without_a_delta(tmp_path: Path) 
 
 
 def test_without_a_delta_or_stored_links_the_importers_are_planned(tmp_path: Path) -> None:
+    assert _plan(_graph(), _graph(), repo=tmp_path, delta=Unknown(NO_SNAPSHOT)) is None
+
+
+def test_a_store_that_cannot_be_opened_plans_the_importers(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("REPOWISE_DB_URL", "no-such-database://x")
     assert _plan(_graph(), _graph(), repo=tmp_path, delta=Unknown(NO_SNAPSHOT)) is None

@@ -489,7 +489,7 @@ def compute_kg_fingerprint(graph_builder: Any) -> str:
         ",".join(sorted(cd)[:100]),
     ]
     links = sorted(
-        f"{u}|{v}|{edge_type}"
+        f"{u}\0{v}\0{edge_type}"
         for u, targets in g.adjacency()
         if "::" not in u
         for v, attrs in targets.items()
@@ -497,7 +497,7 @@ def compute_kg_fingerprint(graph_builder: Any) -> str:
     )
     shape, linked = (
         hashlib.sha256(text.encode()).hexdigest()[:16]
-        for text in ("|".join(parts), "\n".join(links))
+        for text in ("|".join(parts), "\0\0".join(links))
     )
     return f"{shape}-{linked}"
 

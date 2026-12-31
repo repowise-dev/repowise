@@ -194,6 +194,17 @@ class TestFingerprintDeterminism:
         assert before != after
         assert same_kg_shape(before, after)
 
+    def test_a_separator_in_a_file_name_does_not_hide_a_moved_link(self):
+        paths = ["a.py", "a.py|b.py", "b.py|c.py", "c.py"]
+        links = [("a.py", "b.py|c.py"), ("a.py|b.py", "c.py")]
+        first, second = (
+            compute_kg_fingerprint(
+                self._make_graph_builder(paths, [link], dict.fromkeys(paths, 0))
+            )
+            for link in links
+        )
+        assert first != second
+
     def test_a_fingerprint_of_an_earlier_version_has_the_same_shape(self):
         gb = self._make_graph_builder(["a.py"], [], {"a.py": 0})
         new = compute_kg_fingerprint(gb)
