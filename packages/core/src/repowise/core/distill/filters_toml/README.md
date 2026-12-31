@@ -39,6 +39,7 @@ Filter fields (all optional except a `match_*`):
 | `match_content` | regex | Route by content when the command is unknown (surfaces that see only bytes). |
 | `strip_lines_matching` | list[regex] | Drop matching lines (block-list mode). |
 | `keep_lines_matching` | list[regex] | Keep only matching lines (allow-list mode; wins over `strip`). |
+| `keep_after_matching` | list[regex] | From the first matching line on, keep every line that `strip` does not drop (e.g. an error and the text that explains it). |
 | `replace` | list[{pattern, replacement}] | Regex substitutions on surviving non-error lines. |
 | `match_output` | list[{pattern, message}] | Short-circuit to `message` when `pattern` is present and the output is error-free. |
 | `truncate_lines_at` | int | Truncate long non-error lines to this width with an ellipsis. |
@@ -46,7 +47,8 @@ Filter fields (all optional except a `match_*`):
 | `on_empty` | str | Rendering when nothing survives (e.g. `install: ok (no changes)`). |
 
 `keep_lines_matching` and `strip_lines_matching` are mutually exclusive per
-filter: if `keep` is set it takes precedence and `strip` is ignored.
+filter: if `keep` is set it takes precedence and `strip` is ignored, except
+after a `keep_after_matching` line, where `strip` decides.
 
 ## Adding a filter
 
