@@ -9,10 +9,12 @@ rows.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
-from collections.abc import Collection, Mapping
+from collections import Counter
+from collections.abc import Collection, Iterator, Mapping
 from io import BytesIO, TextIOWrapper
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
@@ -83,6 +85,9 @@ async def _answer(
     if need.kind == "declared":
         return await _edges_from(session, repo_id, keys, ["defines"])
     if need.kind == "callers":
+        held = session.info.get(_HELD_CALLERS)
+        if held is not None and (graph := await held.graph(session, repo_id, len(keys))):
+            return graph.edges_into(keys)
         return await _edges_into(
             session, repo_id, keys, sorted(EXECUTION_EDGE_TYPES), UNRELIABLE_CALL_ORIGINS
         )
@@ -95,6 +100,67 @@ async def _answer(
     if need.kind == "chained":
         return (await _cached_chained_files(session, repo_id)).intersection(keys)
     return await _known_files(session, repo_id, keys)
+
+
+#: ``session.info`` entry :func:`callers_held` keeps the :class:`_HeldCallers` under.
+_HELD_CALLERS = "test_reach_callers"
+
+#: Statements the call walks may spend on one repository before every call edge is
+#: read at once. A handful is cheaper than the whole table; hundreds are not.
+_LEVEL_READS = 20
+
+
+class _HeldCallers:
+    """The callers of every symbol, once the walks have asked for many of them."""
+
+    def __init__(self) -> None:
+        self._spent: Counter[str] = Counter()
+        self._graphs: dict[str, ImportGraph] = {}
+
+    async def graph(self, session: AsyncSession, repo_id: str, wanted: int) -> ImportGraph | None:
+        if repo_id not in self._graphs:
+            self._spent[repo_id] += -(-wanted // _IN_BATCH)
+            if self._spent[repo_id] <= _LEVEL_READS:
+                return None
+            self._graphs[repo_id] = await _load_callers(session, repo_id)
+        return self._graphs[repo_id]
+
+
+@contextlib.contextmanager
+def callers_held(session: AsyncSession) -> Iterator[None]:
+    """Within the block, call walks that read much of the graph read every caller at
+    once, and the walks after them answer from that. It must not write the graph."""
+    session.info[_HELD_CALLERS] = _HeldCallers()
+    try:
+        yield
+    finally:
+        session.info.pop(_HELD_CALLERS, None)
+
+
+_ROWS_AT_ONCE = 20_000
+
+
+async def _load_callers(session: AsyncSession, repo_id: str) -> ImportGraph:
+    """Every edge a ``callers`` need reads (:func:`_edges_into`), in one statement."""
+    params: dict[str, Any] = {"repo_id": repo_id}
+    ets = _in_clause("e", sorted(EXECUTION_EDGE_TYPES), params)
+    edges = _reliable_filter(UNRELIABLE_CALL_ORIGINS, params) + _runs_filter(params)
+    # Streamed: the driver would otherwise hold every row beside the map built from them.
+    rows = await session.stream(
+        text(
+            "SELECT DISTINCT source_node_id, target_node_id FROM graph_edges "
+            f"WHERE repository_id = :repo_id AND edge_type IN ({ets}){edges}"
+            f"{_LEGACY_CONFTEST_FILTER}"
+        ),
+        params,
+    )
+    callers: dict[str, list[str]] = {}
+    ids: dict[str, str] = {}
+    async for chunk in rows.partitions(_ROWS_AT_ONCE):
+        for source, target in chunk:
+            # One string per symbol, not one per edge.
+            callers.setdefault(target, []).append(ids.setdefault(source, source))
+    return ImportGraph({t: tuple(s) for t, s in callers.items()})
 
 
 async def call_graph_from_db(session: AsyncSession, repo_id: str) -> CallGraphView:
@@ -715,6 +781,7 @@ async def tests_reaching_by_tier(
     hubs: Collection[str] = frozenset(),
     helpers: bool = False,
     groups: Mapping[str, Collection[str]] | None = None,
+    rank: bool = True,
 ) -> dict[str, ReachedBy]:
     """:func:`tests_reaching`, also saying which tier answered each target.
 
@@ -746,6 +813,8 @@ async def tests_reaching_by_tier(
     *import_graph* (:func:`load_import_graph`) answers the import tier's
     levels from memory, for a caller that walks deep or more than once.
 
+    ``rank=False`` lists the tests by path, for a caller that asks only which.
+
     The walk is :func:`~.walk.tier_walk`, by default without those: the call walk
     first, then the import walk seeded with only the targets it left
     unanswered, so the weaker tier never speaks over the stronger one and
@@ -773,6 +842,7 @@ async def tests_reaching_by_tier(
         helpers=helpers,
         hubs=hubs,
         groups=groups,
+        rank=rank,
     )
     return await drive(walk, session, repo_id, import_graph=import_graph)
 
@@ -1001,6 +1071,16 @@ def _runs_filter(params: dict[str, Any]) -> str:
     return f" AND NOT (type_only = :never_runs AND ({sources}))"
 
 
+def _reliable_filter(excluded: Collection[str], params: dict[str, Any]) -> str:
+    """SQL leaving out the edges resolved in one of the *excluded* ways; binds into *params*."""
+    if not excluded:
+        return ""
+    # NULL means the row predates the vocabulary, not "unknown", so it has
+    # to survive the filter, and a bare NOT IN would drop it.
+    bad = _in_clause("o", sorted(excluded), params)
+    return f" AND (resolution_origin IS NULL OR resolution_origin NOT IN ({bad}))"
+
+
 #: Edges a test file writes itself: imports and references, not the wiring a
 #: test runner adds (a conftest or setup file reaches every test under it).
 _AUTHORED_EDGE_TYPES = sorted(FILE_DEPENDENCY_EDGE_TYPES - {"framework"})
@@ -1085,13 +1165,7 @@ async def _edges_into(
     """
     shared: dict[str, Any] = {"repo_id": repo_id}
     ets = _in_clause("e", edge_types, shared)
-    origin_filter = ""
-    if excluded_origins:
-        # NULL means the row predates the vocabulary, not "unknown", so it has
-        # to survive the filter, and a bare NOT IN would drop it.
-        bad = _in_clause("o", sorted(excluded_origins), shared)
-        origin_filter = f" AND (resolution_origin IS NULL OR resolution_origin NOT IN ({bad}))"
-    origin_filter += _runs_filter(shared)
+    origin_filter = _reliable_filter(excluded_origins, shared) + _runs_filter(shared)
     out: list[tuple[str, str]] = []
     # Each target is in one batch only, so a pair is distinct across batches too.
     targets = list(dict.fromkeys(targets))

@@ -35,6 +35,7 @@ from ...models import (
 )
 from ...sql import order_by, rule_predicate
 from ._notes import KEEP
+from .plain_rows import plain_rows
 from .shown import gated_counts, ungated
 
 if TYPE_CHECKING:
@@ -118,7 +119,7 @@ def _round_robin(groups: list[list[int]]) -> list[int]:
     return order
 
 
-def _finding_ids_by_file(findings: list[HealthFinding]) -> dict[str, dict[str, list[str]]]:
+def _finding_ids_by_file(findings: list[Any]) -> dict[str, dict[str, list[str]]]:
     """Public finding ids per file, grouped by biomarker, for evidence round-trips."""
     out: dict[str, dict[str, list[str]]] = {}
     for finding in findings:
@@ -283,14 +284,14 @@ def _open_items(
     return [o for o in opportunities if statuses.get(o.opportunity_id, "open") == "open"]
 
 
-def _price_plans(live_plans: list[RefactoringSuggestion], findings: list[HealthFinding]) -> None:
+def _price_plans(live_plans: list[RefactoringSuggestion], findings: list[Any]) -> None:
     """Each plan's own gain, by the findings its file has now."""
     from ....analysis.health.gain import FileGains
     from ....analysis.health.refactoring.models import RECOVERED_SHARE
     from ....analysis.health.refactoring.opportunity import plan_gain
 
-    by_file: dict[str, list[HealthFinding]] = {row.file_path: [] for row in live_plans}
-    by_marker: dict[tuple[str, str], list[HealthFinding]] = {}
+    by_file: dict[str, list[Any]] = {row.file_path: [] for row in live_plans}
+    by_marker: dict[tuple[str, str], list[Any]] = {}
     for finding in findings:
         if (held := by_file.get(finding.file_path)) is not None:
             held.append(finding)
@@ -434,25 +435,22 @@ async def finalize_refactoring_opportunities(
     # gone: dropping it here would resolve the opportunity the moment someone
     # said they were doing it.
     live_plans = [row for row in plan_rows if row.status in _LIVE_PLAN_STATUSES]
-    findings = list(
-        (
-            await session.execute(
-                # Ordered by the natural key: without it the rows came back in
-                # whichever index the planner chose, and the per-file finding
-                # id lists stored with each opportunity followed that order.
-                select(HealthFinding)
-                .where(HealthFinding.repository_id == repository_id)
-                .order_by(
-                    HealthFinding.file_path,
-                    HealthFinding.biomarker_type,
-                    HealthFinding.line_start,
-                    HealthFinding.function_name,
-                    HealthFinding.public_id,
-                )
+    findings = plain_rows(
+        await session.execute(
+            # Columns, not objects: every finding of the repository is read here, never written.
+            select(*HealthFinding.__table__.columns)
+            .where(HealthFinding.repository_id == repository_id)
+            # Ordered by the natural key: without it the rows came back in
+            # whichever index the planner chose, and the per-file finding
+            # id lists stored with each opportunity followed that order.
+            .order_by(
+                HealthFinding.file_path,
+                HealthFinding.biomarker_type,
+                HealthFinding.line_start,
+                HealthFinding.function_name,
+                HealthFinding.public_id,
             )
         )
-        .scalars()
-        .all()
     )
     # A marked finding whose code is fixed waits in the table and weighs on nothing.
     findings = [finding for finding in findings if is_detected(finding)]

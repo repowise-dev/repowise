@@ -1124,9 +1124,7 @@ def with_importers(
     """
     stack = list(picks)
     while stack:
-        fresh = [
-            p for p in sorted(parents.get(stack.pop(), ())) if p not in picks and p not in blocked
-        ]
+        fresh = sorted(frozenset(parents.get(stack.pop(), ())).difference(picks, blocked))
         picks.update(dict.fromkeys(fresh, "import-graph"))
         stack.extend(fresh)
     return list(picks.items())

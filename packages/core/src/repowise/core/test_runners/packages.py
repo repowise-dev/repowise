@@ -101,6 +101,23 @@ class _Checkout:
             path, self.manifests, name, accepts or (lambda directory: self.has(directory, name))
         )
 
+    def pytest_owner(self, path: str) -> str | None:
+        """The nearest package above *path* that configures pytest, asked once per directory."""
+        key = ("pytest_owner", path.replace("\\", "/").rpartition("/")[0])
+        if key not in self._memo:
+
+            def configured(directory: str) -> bool:
+                return self.memo(_declares_pytest, self.root / directory)
+
+            owners = [
+                self.owner(path, manifest, configured)
+                for manifest in ("pyproject.toml", "setup.cfg", "pytest.ini", "tox.ini")
+            ]
+            # A root command remains the safe fallback for repositories without a
+            # package-local pytest configuration.
+            self._memo[key] = max((o for o in owners if o is not None), key=len, default=None)
+        return self._memo[key]
+
     @cached_property
     def dotnet(self) -> _DotnetLayout:
         return _dotnet_layout(self.root, self.manifests)
@@ -178,17 +195,7 @@ def _declares_pytest(folder: Path) -> bool:
 
 def _python_run(repo: _Checkout, test: str) -> Run | None:
     """Run a Python test from its nearest pytest-configured package."""
-    path = file_of_test(test)
-    def configured(directory: str) -> bool:
-        return repo.memo(_declares_pytest, repo.root / directory)
-
-    owners = [
-        repo.owner(path, manifest, configured)
-        for manifest in ("pyproject.toml", "setup.cfg", "pytest.ini", "tox.ini")
-    ]
-    # A root command remains the safe fallback for repositories without a
-    # package-local pytest configuration.
-    owner = max((candidate for candidate in owners if candidate is not None), key=len, default=None)
+    owner = repo.pytest_owner(file_of_test(test))
     if owner is None:
         return None
     return (f"cd {quote_arg(owner)} && pytest" if owner else "pytest", quote_arg(relative_to(test, owner)))
