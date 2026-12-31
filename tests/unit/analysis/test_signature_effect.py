@@ -140,6 +140,12 @@ def test_text_only_changes_have_no_effect(before, after, lang):
             "member `b` is now optional",
         ),
         (
+            'function f(x: {"size(px)": number})',
+            'function f(x: {"size(px)"?: number})',
+            "typescript",
+            'member `"size(px)"` is now optional',
+        ),
+        (
             "function C({a}: {a: string})",
             "function C({a}: {a: string; b?: number})",
             "typescript",
