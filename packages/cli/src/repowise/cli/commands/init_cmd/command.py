@@ -562,7 +562,7 @@ def init_command(**params: Any) -> None:
     with init_output(params.get("progress", "rich"), resolve_repo_path(params.get("path"))):
         try:
             _run_init(resolve_structural_flags(InitOptions(**params)))
-        except (PipelineCancelled, KeyboardInterrupt):
+        except (PipelineCancelled, KeyboardInterrupt, click.Abort):
             exit_interrupted()
 
 

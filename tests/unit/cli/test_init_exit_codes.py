@@ -7,6 +7,7 @@ import signal
 import sys
 from types import SimpleNamespace
 
+import click
 import pytest
 from click.testing import CliRunner
 
@@ -73,6 +74,38 @@ def test_interrupt_after_indexing_exits_130(repo, monkeypatch):
 
     assert result.exit_code == EXIT_INTERRUPTED, result.output
     assert "repowise init --resume" in result.output
+
+
+def test_prompt_abort_exits_130(repo, monkeypatch):
+    """Ctrl-C inside a Click prompt raises click.Abort and still exits 130."""
+
+    def _abort(*_a, **_k):
+        raise click.Abort
+
+    monkeypatch.setattr(command, "_generate", _abort)
+
+    result = _init(repo, "--no-prose", "--yes")
+
+    assert result.exit_code == EXIT_INTERRUPTED, result.output
+    assert "Interrupted." in result.output
+    assert "repowise init --resume" in result.output
+
+
+def test_prompt_abort_with_json_progress_reports_interrupted(repo, monkeypatch):
+    """With --progress json, a Click abort ends with status 'interrupted'."""
+
+    def _abort(*_a, **_k):
+        raise click.Abort
+
+    monkeypatch.setattr(command, "_generate", _abort)
+
+    result = CliRunner(mix_stderr=False).invoke(
+        cli, ["init", str(repo), "--no-workspace", "--no-prose", "--yes", "--progress", "json"]
+    )
+
+    assert result.exit_code == EXIT_INTERRUPTED, result.output
+    summary = json.loads(result.stdout.strip().splitlines()[-1])
+    assert summary["status"] == "interrupted"
 
 
 def test_a_run_with_warnings_exits_degraded(repo, monkeypatch):
