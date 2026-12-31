@@ -47,7 +47,7 @@ from ...pipeline.incremental.prune import (
     save_hold_evidence,
 )
 from ...pipeline.persist import HeldPrune, graph_outdated
-from ...pipeline.uncommitted_reads import UNCOMMITTED_READS, uncommitted_reads, undone_reads
+from ...pipeline.uncommitted_reads import store_reads, uncommitted_reads, undone_reads
 from ..config import RepoEntry, WorkspaceConfig
 from .phases import analysis_config_changed, run_cross_repo_hooks
 from .repo import RepoUpdateResult, _has_persisted_repo_index, update_single_repo_index
@@ -492,7 +492,7 @@ def _write_repo_state(
     if result.working_tree_paths is not None:
         state["working_tree_paths"] = result.working_tree_paths
     if result.uncommitted_reads is not None:
-        state[UNCOMMITTED_READS] = result.uncommitted_reads
+        store_reads(state, result.uncommitted_reads)
     if result.phase_timings is not None:
         state["phase_timings"] = result.phase_timings
     if result.git_history_refreshed:

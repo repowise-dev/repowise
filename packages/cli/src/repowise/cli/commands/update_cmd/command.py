@@ -94,6 +94,7 @@ from repowise.core.pipeline.index_ahead import (
 from repowise.core.pipeline.uncommitted_reads import (
     UNCOMMITTED_READS,
     redone_paths,
+    store_reads,
     uncommitted_reads,
     undone_reads,
     with_undone,
@@ -1970,7 +1971,7 @@ def _config_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         exclude_patterns = list(cfg.get("exclude_patterns") or [])
         # Every file is scored from disk, the uncommitted ones too.
         edited = {diff.path for diff in run.detector.get_working_tree_changes()}
-        run.state[UNCOMMITTED_READS] = uncommitted_reads(run.state, run.detector, edited)
+        store_reads(run.state, uncommitted_reads(run.state, run.detector, edited))
         _stage(run, "rescore_health")
         with _errors_reported(run):
             _run_full_health_rescore(
@@ -2075,6 +2076,10 @@ def _unavailable_grammar_entries(parsed_files: list) -> list[str]:
     ]
 
 
+def _recorded_reads(run: UpdateRun, file_diffs: list) -> set[str]:
+    return {diff.path for diff in file_diffs} & (run.state.get(UNCOMMITTED_READS) or {}).keys()
+
+
 def _working_tree_only(run: UpdateRun) -> bool:
     """Only uncommitted files changed, so the history-driven phases have nothing new."""
     return bool(
@@ -2082,7 +2087,8 @@ def _working_tree_only(run: UpdateRun) -> bool:
         and run.head
         and run.head == run.base_ref
         and run.index_ahead is None
-        and not run.undone_reads
+        # What only such a run indexed needs no more than another one.
+        and not _recorded_reads(run, run.undone_reads)
         and not (
             run.config.health_changed
             or run.full_generation
@@ -2305,6 +2311,8 @@ def _analyze_changes(run: UpdateRun) -> None:
     # Stored git rows and p80 keep the dead-code and hotspot gates repo-wide.
     if not run.working_tree_only:
         _run_partial_analyses(run)
+    else:  # its paths are in ``working_tree_paths``; what is recorded has to follow
+        run.redone_paths = _recorded_reads(run, run.file_diffs) or None
 
     # The transient BlameIndex must not reach persistence or generation.
     from repowise.core.pipeline.phases.git import drop_transient_git_signals
@@ -2914,9 +2922,10 @@ def _summary_sources(run: UpdateRun) -> list[str]:
 
 def _record_uncommitted_reads(run: UpdateRun, failed_steps: list[str]) -> None:
     if run.redone_paths is not None:
-        run.state[UNCOMMITTED_READS] = uncommitted_reads(
+        reads = uncommitted_reads(
             run.state, run.detector, run.redone_paths, failed=bool(failed_steps)
         )
+        store_reads(run.state, reads)
 
 
 def _save_index(run: UpdateRun) -> IndexSave:

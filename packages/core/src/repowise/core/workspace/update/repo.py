@@ -143,7 +143,7 @@ class RepoUpdateResult:
     # The files this run redid from disk, None when it redid none. Its caller asks git
     # which are uncommitted and has them stored (``pipeline.uncommitted_reads``).
     redone_paths: set[str] | None = None
-    uncommitted_reads: list[str] | None = None
+    uncommitted_reads: dict[str, bool] | None = None
     # Seconds per phase of the incremental path (``PhaseTimings.totals``):
     # ``run`` for the whole update and the CLI update's phase names below it.
     # None on every other path.

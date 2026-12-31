@@ -72,8 +72,9 @@ class FileDiff:
     trigger_commit_message: str | None = None
     trigger_commit_author: str | None = None
     diff_text: str | None = None  # unified diff, capped at 4K chars
-    # A claimed document still on disk that can no longer be indexed, so its
-    # "deleted" status must outweigh the file's presence when rows are pruned.
+    # A claimed document still on disk that can no longer be indexed, or a tracked file
+    # deleted with an uncommitted edit in its rows: "deleted" must outweigh disk and git
+    # when rows are pruned.
     unindexable: bool = False
 
 

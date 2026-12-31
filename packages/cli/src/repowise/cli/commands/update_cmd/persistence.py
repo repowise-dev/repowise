@@ -1196,6 +1196,8 @@ def save_index_state(run: Any, failed_steps: list[str]) -> None:
     """
     stored = load_state(run.repo_path)
     state = {**stored, **{key: run.state[key] for key in _INDEX_STAMPS if key in run.state}}
+    if "uncommitted_reads" not in run.state:  # the run settled them all
+        state.pop("uncommitted_reads", None)
     backfill_docs_pointer(state, stored)
     # An index synced by file content has no range to come back to: a commit
     # here beside a null docs pointer would read as documented.
