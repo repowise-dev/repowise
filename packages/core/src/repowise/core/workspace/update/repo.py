@@ -536,9 +536,11 @@ def _changed_file_diffs(
         )
         working_tree_paths = sorted(dirty)
 
-    file_diffs = merge_file_diffs(
-        detector.get_changed_files(base_ref, head),
-        working_tree_diffs,
+    file_diffs = detector.with_undone_commits(
+        merge_file_diffs(detector.get_changed_files(base_ref, head), working_tree_diffs),
+        base_ref,
+        state.get("last_sync_commit"),
+        head,
     )
     file_diffs = detector.with_claim_changes(file_diffs, claim_changes)
     if not include_working_tree and state.get("working_tree_paths"):
