@@ -189,19 +189,20 @@ class DuplicationTokenCache:
     def _packed_live(self) -> Iterator[tuple[str, int, Packed]]:
         """This run's entries as the base stores them.
 
-        One held only by the old base is copied as bytes, never decoded.
+        One held only by the old base is copied as bytes, never decoded. One
+        that cannot be copied (damage, or another process replaced the file)
+        raises: a base short of entries must not replace a whole one.
         """
         for key in self._fresh:
             entry = self._entries.get(key)
             if entry is not None:
                 yield key, entry[2], pack(entry)
                 continue
-            if self._base is None or key not in self._base.records:
-                continue
-            nloc = self._base.records[key][5]
-            packed = self._base.packed(key)
-            if packed is not None:
-                yield key, nloc, packed
+            record = self._base.records.get(key) if self._base is not None else None
+            packed = self._base.packed(key) if record is not None else None
+            if packed is None:
+                raise ValueError("token cache entry cannot be copied")
+            yield key, record[5], packed
 
     def _drop_delta(self, base_id: str) -> None:
         """Remove the delta of the replaced base.

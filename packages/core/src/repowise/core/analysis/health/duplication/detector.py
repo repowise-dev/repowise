@@ -26,7 +26,7 @@ import posixpath
 import time
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass, field, replace
 from operator import itemgetter
 from pathlib import Path
@@ -320,9 +320,10 @@ def detect_clones(
         # Fall through to the full pipeline; it refreshes the artifact.
 
     content_keys: dict[str, str] = {}
-    per_file_streams, per_file_nloc, windows_by_grammar, per_file_hash = _collect_windows(
-        parsed_list, window_tokens, lim, diag, cache, source_reader, content_keys
-    )
+    with closing(cache) if cache is not None else nullcontext():  # also when cancelled
+        per_file_streams, per_file_nloc, windows_by_grammar, per_file_hash = _collect_windows(
+            parsed_list, window_tokens, lim, diag, cache, source_reader, content_keys
+        )
     if cache is not None:
         cache.save()
         # The persisted form holds another representation of every token

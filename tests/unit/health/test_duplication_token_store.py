@@ -237,6 +237,27 @@ def test_a_damaged_base_runs_the_full_pipeline_and_is_rewritten(tmp_path: Path, 
     assert report.diagnostics.get("incremental") is True
 
 
+def test_a_save_over_another_writers_base_never_drops_entries(tmp_path: Path, monkeypatch):
+    """Offsets of the loaded base do not fit the replacement: nothing is published."""
+    cache_dir = _seed(tmp_path, _FILES)
+    stale = _cache(cache_dir)
+    other = _cache(cache_dir)
+    monkeypatch.setattr(token_cache_mod, "_COMPACT_SHARE", 0.0)
+    other.put("first", ["ID"] * 30, [""] * 30, 1, [(7, 0, 1, 1)])
+    for name in _FILES:
+        other.retain(_digest(tmp_path / name))
+    other.save()
+    published = (cache_dir / _CACHE_FILENAME).read_bytes()
+
+    for name in _FILES:
+        stale.retain(_digest(tmp_path / name))
+    stale.put("second", ["ID"], [""], 1, [])
+    stale.save()
+
+    assert (cache_dir / _CACHE_FILENAME).read_bytes() == published
+    assert not list(cache_dir.glob("*.pkltmp"))
+
+
 @pytest.mark.parametrize("changed", ["version", "tokenizer"])
 def test_a_base_of_another_version_runs_the_full_pipeline(
     tmp_path: Path, monkeypatch, changed: str
