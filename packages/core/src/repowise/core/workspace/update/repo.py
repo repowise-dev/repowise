@@ -593,7 +593,12 @@ async def _partial_analysis(
             repo_path, performance_changed_paths, log=_log.info
         )
         # Without a coverage_map the changed files would lose their stored coverage.
-        stored_coverage_map = await load_stored_coverage_map(repo_path, log=_log.info)
+        stored_coverage_map, coverage_moved = await load_stored_coverage_map(
+            repo_path,
+            indexed={pf.file_info.path for pf in parsed_files},
+            added=any(diff.status in ("added", "renamed") for diff in file_diffs),
+            log=_log.info,
+        )
 
     partial_health_report, dead_code_report = run_partial_analysis(
         repo_path,
@@ -608,6 +613,7 @@ async def _partial_analysis(
         repo_function_mod_p80=stored_function_mod_p80,
         stored_file_signals=stored_file_signals,
         coverage_map=stored_coverage_map,
+        coverage_moved=coverage_moved,
         log=_log.info,
         health=health,
         timings=timings,

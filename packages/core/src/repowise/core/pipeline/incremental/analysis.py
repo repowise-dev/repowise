@@ -100,6 +100,7 @@ def run_partial_analysis(
     repo_function_mod_p80: int | None = None,
     stored_file_signals: dict[str, Any] | None = None,
     coverage_map: dict[str, dict] | None = None,
+    coverage_moved: frozenset[str] = frozenset(),
     log: LogFn | None = None,
     timings: PhaseTimings | None = None,
     dead_code: bool = True,
@@ -138,6 +139,9 @@ def run_partial_analysis(
     answer this run's changes moved gets the markers reading it again, with
     *git_decay_map*, this run's time-dependent fields of the idle files, over
     *stored_git_meta* as its history. ``None`` keeps every stored answer.
+
+    *coverage_map* is every file's stored coverage, *coverage_moved* the files whose rows
+    were just replaced. ``None``: unreadable, so no unchanged file is judged this run.
 
     ``None`` git metadata means the store could not be read, which is different from an
     empty mapping and narrows what the resulting report is allowed to
@@ -237,7 +241,7 @@ def run_partial_analysis(
                 )
                 _stored = None
                 # Without the stored git rows no file would read as a hotspot.
-                if stored_file_signals is not None and stored_git_meta is not None:
+                if None not in (stored_file_signals, stored_git_meta, coverage_map):
                     _idle = {
                         path: signals
                         for path, signals in stored_file_signals.items()
@@ -250,6 +254,7 @@ def run_partial_analysis(
                         ),
                         co_change_known=bool(git_decay_map),
                         config=_analyzer_config,
+                        coverage_moved=coverage_moved,
                         standing=None
                         if _usage is None
                         else Standing(

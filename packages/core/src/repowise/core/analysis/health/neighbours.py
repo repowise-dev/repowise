@@ -37,6 +37,10 @@ if TYPE_CHECKING:
 TEST_MARKERS: frozenset[str] = frozenset({"untested_hotspot", "untested_complexity"})
 #: Markers that read each function's nearest test.
 NEAREST_TEST_MARKERS: frozenset[str] = frozenset({"untested_complexity"})
+#: Markers that read the file's measured coverage.
+COVERAGE_MARKERS: frozenset[str] = frozenset(
+    {"coverage_gap", "coverage_gradient", "untested_complexity", "untested_hotspot"}
+)
 #: Markers read off the file's clone pairs.
 CLONE_MARKERS: frozenset[str] = frozenset({DRY_VIOLATION.name, ASSERTION_BLOCK.name})
 #: Detectors with a ``gate``: the file's place in the repository, which its own text does
@@ -68,6 +72,8 @@ class StoredFile:
     #: tests it is in neither.
     nearest_tests: Mapping[str, MappedTest | None] = field(default_factory=dict)
     unmapped: frozenset[str] = frozenset()
+    #: The line and branch percentages it was scored with.
+    coverage: tuple[float | None, float | None] = (None, None)
 
 
 @dataclass(frozen=True)
@@ -110,6 +116,8 @@ class StoredSignals:
     #: Where each file stood when the index was written. ``None`` when that is not known:
     #: every file a gate lets through now is then read.
     standing: Standing | None = None
+    #: Files whose stored coverage this run replaced: other lines can cover the same share.
+    coverage_moved: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -133,7 +141,7 @@ def evaluate_neighbours(
     # look, failed or ran out of time has no answer to compare.
     diagnostics = evaluator.dup_report.diagnostics
     compared = bool(diagnostics) and not diagnostics.get("timed_out")
-    readable = TEST_MARKERS | CLONE_MARKERS | GATED_MARKERS
+    readable = TEST_MARKERS | CLONE_MARKERS | GATED_MARKERS | COVERAGE_MARKERS
     others = [b.name for b in registered_biomarkers() if b.name not in readable]
     evaluator = dataclasses.replace(
         evaluator,
@@ -152,6 +160,8 @@ def evaluate_neighbours(
             markers |= _moved_gates(standing, stored, pf, was)
             if nearest is not None and _nearest_moved(nearest.get(pf.file_info.path, {}), was):
                 markers |= NEAREST_TEST_MARKERS
+            if _coverage_moved(analyzer.coverage_map, stored, pf.file_info.path, was):
+                markers |= COVERAGE_MARKERS
             if not markers:
                 continue
             walk = analyzer._walk_file(pf, run.vocab)
@@ -162,7 +172,11 @@ def evaluate_neighbours(
             log.warning("health_neighbour_failed", path=pf.file_info.path, error=repr(exc))
             analyzer.note_failed(pf, exc)
             continue
-        columns: dict[str, Any] = {"has_test_file": metric.has_test_file}
+        columns: dict[str, Any] = {
+            "has_test_file": metric.has_test_file,
+            "line_coverage_pct": metric.line_coverage_pct,
+            "branch_coverage_pct": metric.branch_coverage_pct,
+        }
         if compared:
             columns["duplication_pct"] = metric.duplication_pct
         out.append(
@@ -248,6 +262,16 @@ def _nearest_moved(now: Mapping[str, MappedTest | None], was: StoredFile) -> boo
 
     return not was.unmapped.isdisjoint(now) or any(
         judged(now.get(symbol)) != judged(test) for symbol, test in was.nearest_tests.items()
+    )
+
+
+def _coverage_moved(
+    coverage: Mapping[str, Mapping[str, Any]], stored: StoredSignals, path: str, was: StoredFile
+) -> bool:
+    now = coverage.get(path) or {}
+    return path in stored.coverage_moved or was.coverage != (
+        now.get("line_coverage_pct"),
+        now.get("branch_coverage_pct"),
     )
 
 

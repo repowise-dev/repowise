@@ -122,6 +122,7 @@ from .persistence import (
     _stamp_git_history,
     _stamp_scope,
     accept_landed_decisions,
+    coverage_unread,
     heal_commit_offsets,
     health_analyzer_changed,
     keep_decisions_current,
@@ -1328,7 +1329,8 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
     # A store read, so only asked when the run would otherwise exit or take the
     # config-only path.
     run.extraction_changed = current_but_config and parser_changed(run.repo_path)
-    if run.extraction_changed:
+    run.coverage_unread = current_but_config and coverage_unread(run.repo_path)
+    if run.extraction_changed or run.coverage_unread:
         run.git_is_current = False
     _announce_rework(run)
     # Not in ``git_is_current``: every exit that skips the re-parse runs the rescan
@@ -1436,6 +1438,8 @@ def _announce_rework(run: UpdateRun) -> None:
             else "[yellow]Another Repowise version built this index's graph; "
             "rebuilding it once.[/yellow]"
         )
+    elif run.coverage_unread:
+        console.print("[yellow]Coverage was added since this index was scored; re-scoring.[/yellow]")
     if run.renderer_changed:
         console.print(
             "[yellow]Wiki renderer changed since these pages were written; "
@@ -3073,12 +3077,14 @@ def _persist_docs(run: UpdateRun, docs: DocsPass) -> None:
 
 
 def _full_rescore_this_run(run: UpdateRun) -> bool:
-    """Whether this update re-scores every file: weekly, or forced by a config or parser change."""
+    """Whether this update re-scores every file: weekly, or forced by a config or parser
+    change, or by coverage added without a commit."""
     from .persistence import full_rescore_due
 
     return bool(
         run.config.health_changed
         or run.extraction_changed
+        or run.coverage_unread
         or full_rescore_due(run.state, run.head_ts)
     )
 
@@ -3520,8 +3526,9 @@ def _apply_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     if opts.dry_run:
         console.print("[yellow]Dry run: no pages regenerated.[/yellow]")
         return _emit_done(run, UpdateOutcome.DRY_RUN)
-    if run.extraction_changed:
-        # Every score reads the graph; :func:`full_rescore_due` answers this stamp.
+    if run.extraction_changed or run.coverage_unread:
+        # Every score reads the graph, and may the coverage; :func:`full_rescore_due`
+        # answers this stamp.
         from repowise.core.workspace.update.state import owe_rescore
 
         owe_rescore(run.repo_path)

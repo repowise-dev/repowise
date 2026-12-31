@@ -92,6 +92,8 @@ class UpdateRun:
     refresh_git: bool = False
     git_is_current: bool = False
     extraction_changed: bool = False
+    # Health has not read the stored coverage of some file, and no commit brings it to.
+    coverage_unread: bool = False
     # Extensions whose document extractor moved since the last index.
     claim_changes: ClaimChanges = field(default_factory=ClaimChanges)
     scanner_changed: bool = False
@@ -169,6 +171,7 @@ def rework_pending(run: UpdateRun, *, defer_renderer: bool = False) -> bool:
     return bool(
         run.analyzer_changed
         or run.extraction_changed
+        or run.coverage_unread
         or (run.renderer_changed and not defer_renderer)
         or run.wiki_rebuild
         or run.docs_base_lost
