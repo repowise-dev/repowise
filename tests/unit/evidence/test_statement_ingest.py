@@ -7,15 +7,19 @@ import json
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from repowise.core.evidence import EVIDENCE_FORMAT, parse_evidence
 from repowise.core.evidence.ingest import entry_paths, join_entries
 from repowise.core.evidence.statement_join import Columns, StatementSite
 from repowise.core.persistence import create_session_factory, get_session
-from repowise.core.persistence.crud import replace_statement_sites
+from repowise.core.persistence.crud import replace_statement_sites, stamp_sites_fingerprint
 from repowise.core.persistence.database import create_engine
-from repowise.core.persistence.models import EvidenceStatementStats
+from repowise.core.persistence.models import (
+    EvidenceStatementStats,
+    StatementSiteRow,
+    StatementSitesStamp,
+)
 from tests.unit.cli.test_evidence_cmd import _git_repo, _index
 from tests.unit.evidence.test_add import _ingest
 
@@ -149,6 +153,49 @@ def indexed(tmp_path: Path) -> Path:
 
     asyncio.run(store_sites())
     return tmp_path
+
+
+@pytest.mark.parametrize("stamp", ["never read", "last read failed"])
+def test_a_statement_is_not_said_to_have_no_site_when_the_sites_were_not_read(
+    indexed: Path, stamp: str
+) -> None:
+    async def unread() -> None:
+        engine = create_engine(f"sqlite+aiosqlite:///{indexed / '.repowise' / 'wiki.db'}")
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                if stamp == "never read":
+                    await session.execute(delete(StatementSiteRow))
+                    await session.execute(delete(StatementSitesStamp))
+                else:  # the rows of the read before are kept
+                    await stamp_sites_fingerprint(session, "r1", None)
+        finally:
+            await engine.dispose()
+
+    read = _ingest(indexed, _statements().encode(), workload="prod db", workload_class=None)
+    assert read["unlinked"] == {"database_schedule": 1, "no_statement_site": 2}
+    assert "statement_sites_not_read" not in [w["code"] for w in read["warnings"]]
+
+    asyncio.run(unread())
+    payload = _ingest(indexed, _statements().encode(), workload="prod db", workload_class=None)
+    assert payload["stored"] and not payload["restamped"]
+    assert payload["unlinked"] == (
+        {"sites_not_read": 4}
+        if stamp == "never read"
+        else {"database_schedule": 1, "sites_not_read": 2}
+    )
+    (warning,) = [w for w in payload["warnings"] if w["code"] == "statement_sites_not_read"]
+    assert "repowise update" in warning["remedy"]
+
+    query = {
+        "scope": {"kind": "test", "id": "t1"},
+        "query": "select 1",
+        "statement_fp": "0123456789abcdef",
+        "count": 1,
+    }
+    refused = _ingest(indexed, _queries(query).encode(), workload="ci", workload_class="unit_test")
+    assert refused["stored"] is False
+    assert refused["skipped"] == {"sites_not_read": 1}
+    assert "statement_sites_not_read" in [w["code"] for w in refused["warnings"]]
 
 
 def test_evidence_add_stores_the_issuing_function_and_what_the_join_found(indexed) -> None:

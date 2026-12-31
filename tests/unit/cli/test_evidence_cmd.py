@@ -635,6 +635,21 @@ def test_a_mostly_unmapped_file_stores_nothing_unless_allowed(indexed) -> None:
     assert run.mapping_partial is True
 
 
+def test_statements_the_index_never_looked_for_are_not_blamed_on_the_file(indexed) -> None:
+    root, head = indexed
+    path = root / "queries.json"
+    path.write_text(json.dumps({
+        "format": "repowise-evidence-v1", "kind": "query_count",
+        "queries": [{"scope": {"kind": "test", "id": "t1"}, "query": "select 1",
+                     "statement_fp": "0123456789abcdef", "count": 1}],
+    }))
+    result = _add(str(path), "--workload", "w", "--class", "unit_test", "--commit", head)
+    assert result.exit_code == 1
+    said = " ".join(result.output.split())
+    assert "Run `repowise update`" in said and "Nothing was stored." in said
+    assert "--allow-partial" not in said and "relative to the repository root" not in said
+
+
 def test_a_file_over_the_size_cap_is_refused_before_it_is_read(indexed) -> None:
     root, head = indexed
     (root / ".repowise" / "config.yaml").write_text("evidence:\n  max_file_mb: 0.0001\n")
