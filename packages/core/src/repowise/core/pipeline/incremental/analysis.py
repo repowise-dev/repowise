@@ -100,6 +100,33 @@ def _files_of_moved_models(
     return files_answered_otherwise(stored, models)
 
 
+def _measure_changed(
+    repo_path: Any, graph_builder: Any, parsed_files: list, file_diffs: list, log: LogFn
+) -> set[str]:
+    """Stamp the complexity of the changed files' symbols, without a health pass;
+    returns the files measured."""
+    changed = {fd.path for fd in file_diffs if fd.status != "deleted"}
+    if not changed:
+        return set()
+    try:
+        from repowise.core.analysis.health import HealthAnalyzer
+        from repowise.core.analysis.health.config import HealthConfig
+
+        # The walk is kept in the cache, so the re-score does not walk these files again.
+        return HealthAnalyzer(
+            graph_builder.graph(),
+            parsed_files=parsed_files,
+            duplication_cache_dir=Path(repo_path) / ".repowise",
+            repo_root=repo_path,
+        ).measure_complexity(
+            HealthConfig.analyzer_config(repo_path, [pf.file_info.path for pf in parsed_files]),
+            changed,
+        )
+    except Exception as exc:
+        log(f"[yellow]Complexity of the changed files not measured: {exc}[/yellow]")
+        return set()
+
+
 def _callers_of_moved_calls(graph_builder: Any, changed: set[str]) -> set[str] | None:
     """Functions outside *changed* whose calls reach another place now, as those through a
     re-export do when it moves. ``None`` when that cannot be told.
@@ -158,6 +185,7 @@ def run_partial_analysis(
     timings: PhaseTimings | None = None,
     dead_code: bool = True,
     health: bool = True,
+    measured: set[str] | None = None,
     base_ref: str | None = None,
 ) -> tuple[Any, Any]:
     """Run partial code-health + repo-wide dead-code analysis.
@@ -212,7 +240,9 @@ def run_partial_analysis(
 
     ``dead_code=False`` skips the dead-code pass and returns ``None`` for it,
     which keeps the stored findings. ``health=False`` skips the health pass
-    the same way, for a caller that re-scores every file afterwards.
+    the same way, for a caller that re-scores every file afterwards: the changed
+    files' symbols still get their complexity, which the pages and the symbol rows
+    written before that re-score read. *measured* collects those files.
     """
     log = log or _noop_log
 
@@ -404,13 +434,7 @@ def run_partial_analysis(
                 # dimension, metric, blame row, and refactoring detector.
                 partial_health_report.authoritative_paths = set(_health_changed)
                 partial_health_report.performance_authoritative_paths = set(_performance_changed)
-                partial_health_report.base_commit = base_ref
-                partial_health_report.renamed_paths = {
-                    fd.old_path: fd.path for fd in file_diffs if fd.status == "renamed" and fd.old_path
-                }
-                partial_health_report.deleted_paths = {
-                    fd.path for fd in file_diffs if fd.status == "deleted"
-                }
+                partial_health_report.follow_change(file_diffs, base_ref)
                 partial_health_report.metrics = [
                     metric
                     for metric in partial_health_report.metrics
@@ -473,6 +497,10 @@ def run_partial_analysis(
         finally:
             if timings is not None:
                 timings.stop("analysis.health")
+    else:
+        found = _measure_changed(repo_path, graph_builder, parsed_files, file_diffs, log)
+        if measured is not None:
+            measured |= found
 
     # Run dead-code analysis up front so both branches can persist its
     # results. Previously this sat below the ``if index_only``

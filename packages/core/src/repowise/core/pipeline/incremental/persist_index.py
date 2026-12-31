@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from repowise.core.pipeline.held_files import held_by_build
 from repowise.core.pipeline.index_persistence import (
@@ -37,6 +37,9 @@ from .prune import (
 )
 from .routes import refresh_routes, refresh_sites
 
+if TYPE_CHECKING:
+    from .rescore import LeftOutPass
+
 #: The steps that write or delete ``graph_nodes`` and ``graph_edges`` rows.
 GRAPH_ROW_STEPS = frozenset({
     "Config scope reconciliation",
@@ -60,6 +63,8 @@ class IncrementalPersist(PersistRun):
     partial_health_report: Any = None
     # The same for health.
     health_failed: bool = False
+    # Set when it was left out for the re-score of every file that follows.
+    left_out: LeftOutPass | None = None
     changed_paths: list[str] = field(default_factory=list)
     doc_drift_report: Any | None = None
     current_graph_file_paths: set[str] | None = None
@@ -156,8 +161,10 @@ async def restore_complexity(ctx: IncrementalPersist) -> None:
     # wider (a traversal change persists every file).
     from repowise.core.pipeline.persist import restore_stored_complexity
 
-    # Without a health report nothing was measured: a run over uncommitted files.
-    measured = [fd.path for fd in ctx.file_diffs or []] if ctx.partial_health_report else []
+    # Neither: nothing was measured, as in a run over uncommitted files.
+    measured = ctx.left_out.measured if ctx.left_out else []
+    if ctx.partial_health_report:
+        measured = [fd.path for fd in ctx.file_diffs or []]
     await restore_stored_complexity(ctx.session, ctx.repo_id, ctx.parsed_files, measured)
 
 
@@ -775,7 +782,11 @@ INDEX_STEPS: tuple[Step, ...] = (
     Step(
         "Dead-code run evidence",
         check_run_evidence,
-        when=lambda ctx: ctx.dead_code_report is not None and not ctx.health_written,
+        # With the pass left out the facts are still the last index's, and what they
+        # withhold stays withheld: the health write that follows checks its own.
+        when=lambda ctx: (
+            ctx.dead_code_report is not None and not ctx.health_written and ctx.left_out is None
+        ),
     ),
     Step("Security persist", persist_security, range_scoped=True),
     EXTERNAL_CALLS_STEP,
@@ -994,6 +1005,7 @@ async def persist_incremental_index(
     *,
     dead_code_failed: bool = False,
     health_failed: bool = False,
+    left_out: LeftOutPass | None = None,
     doc_drift_report: Any | None = None,
     current_graph_file_paths: set[str] | None = None,
     file_diffs: list[Any] | None = None,
@@ -1053,6 +1065,7 @@ async def persist_incremental_index(
         dead_code_report=dead_code_report,
         dead_code_failed=dead_code_failed,
         health_failed=health_failed,
+        left_out=left_out,
         partial_health_report=partial_health_report,
         changed_paths=changed_paths,
         doc_drift_report=doc_drift_report,

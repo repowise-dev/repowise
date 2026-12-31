@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json as _json
 import logging
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -24,6 +27,7 @@ from ...pipeline.uncommitted_reads import redone_paths, undone_reads, with_undon
 from .state import commit_exists, get_head_commit, member_error, read_repo_state
 
 if TYPE_CHECKING:
+    from ...pipeline.incremental.rescore import LeftOutPass
     from ...pipeline.persist import HeldPrune
 
 _log = logging.getLogger("repowise.workspace.update")
@@ -232,9 +236,14 @@ async def _incremental_repo_update(
 
     Raises on failure — the caller falls back to the full pipeline.
     """
-    from ...pipeline.incremental import persist_incremental_index, rebuild_graph_and_git
+    from ...pipeline.incremental import (
+        load_departed_functions,
+        persist_incremental_index,
+        rebuild_graph_and_git,
+    )
     from ...pipeline.incremental.feature import incremental_graph_enabled
     from ...pipeline.incremental.repair import record_repair_marker
+    from ...pipeline.incremental.rescore import LeftOutPass
     from ...pipeline.phase_timing import PhaseTimings, timed
     from ...pipeline.phases.git import drop_transient_git_signals, transient_git_signals
     from ...repo_config import load_repo_config
@@ -306,7 +315,13 @@ async def _incremental_repo_update(
         timings=timings,
     )
 
-    partial_health_report, dead_code_report, doc_drift_report = await _partial_analysis(
+    (
+        partial_health_report,
+        dead_code_report,
+        doc_drift_report,
+        measured,
+        changed_health,
+    ) = await _partial_analysis(
         repo_path,
         base_ref,
         file_diffs,
@@ -319,7 +334,18 @@ async def _incremental_repo_update(
         timings=timings,
     )
 
-    blame = transient_git_signals(git_meta_map)
+    left_out = (
+        LeftOutPass(
+            file_diffs,
+            base_ref,
+            transient_git_signals(git_meta_map),
+            measured,
+            await load_departed_functions(repo_path, file_diffs, log=_log.info),
+            changed_health,
+        )
+        if rescore_health
+        else None
+    )
     # Drop the transient, non-serializable ``BlameIndex`` before persistence.
     drop_transient_git_signals(list(git_meta_map.values()))
 
@@ -345,6 +371,7 @@ async def _incremental_repo_update(
     from ...pipeline.incremental.graph import persisted_paths
 
     failed_steps: list[str] = []
+    write_began = datetime.now(UTC)
     await persist_incremental_index(
         repo_path,
         graph_builder,
@@ -356,6 +383,7 @@ async def _incremental_repo_update(
         dead_code_failed=dead_code_report is None,
         # A re-score of every file follows when it did not run here.
         health_failed=bool(file_diffs) and partial_health_report is None and not rescore_health,
+        left_out=left_out,
         doc_drift_report=doc_drift_report,
         current_graph_file_paths={pf.file_info.path for pf in parsed_files},
         # Tombstones pages for deleted/renamed paths.
@@ -377,7 +405,14 @@ async def _incremental_repo_update(
     if rescore_health:
         with timed(timings, "rescore"):
             rescored_report = await _rescore_repo_health(
-                repo_path, graph_builder, parsed_files, merged_excludes, blame, timings
+                repo_path,
+                graph_builder,
+                parsed_files,
+                merged_excludes,
+                left_out,
+                timings,
+                rewrite_since=write_began,
+                failed_steps=failed_steps,
             )
     security_rescanned = False
     if rescan_security:
@@ -434,15 +469,18 @@ async def _rescore_repo_health(
     graph_builder: Any,
     parsed_files: list,
     exclude_patterns: list[str],
-    blame: dict[str, dict[str, Any]] | None = None,
+    left_out: LeftOutPass,
     timings: Any = None,
+    *,
+    rewrite_since: datetime,
+    failed_steps: list[str],
 ) -> Any:
     """Every file's health re-scored against the just-persisted history, or ``None``.
 
-    Best-effort, like the CLI's periodic re-score: on failure the stored
-    scores stand and the result says health was not re-scored.
+    Best-effort, like the CLI's periodic re-score: on failure the changed
+    files get their own pass and the result says health was not re-scored.
     """
-    from ...pipeline.incremental.rescore import rescore_health_from_store
+    from ...pipeline.incremental.rescore import rescore_health_from_store, score_left_out
 
     try:
         return await rescore_health_from_store(
@@ -451,13 +489,22 @@ async def _rescore_repo_health(
             parsed_files,
             exclude_patterns,
             log=_log.info,
-            # The changed-files health write that snapshots was skipped.
+            # A deleted file's prune may have taken one already.
             snapshot=True,
-            blame=blame,
+            rewrite_since=rewrite_since,
+            left_out=left_out,
             timings=timings,
         )
     except Exception:
         _log.warning("Health re-score failed for %s", repo_path, exc_info=True)
+    await score_left_out(
+        repo_path,
+        left_out,
+        parsed_files,
+        failed_steps=failed_steps,
+        rewrite_since=rewrite_since,
+        log=_log.warning,
+    )
     return None
 
 
@@ -570,11 +617,13 @@ async def _partial_analysis(
     git_decay_map: dict[str, dict] | None = None,
     health: bool = True,
     timings: Any = None,
-) -> tuple[Any, Any, Any]:
+) -> tuple[Any, Any, Any, set[str], Callable[[], Any]]:
     """Partial health, dead-code and doc-drift reports over the changed files.
 
-    Returns ``(partial_health_report, dead_code_report, doc_drift_report)``;
-    ``health=False`` skips the health pass and returns ``None`` for it.
+    Returns ``(partial_health_report, dead_code_report, doc_drift_report, measured,
+    changed_health)``; ``health=False`` skips the health pass and returns ``None`` for
+    it. ``measured`` are then the changed files whose complexity was measured, and
+    ``changed_health`` runs the pass later over the same inputs.
     """
     from ...pipeline.incremental import (
         DocDriftUpdate,
@@ -612,12 +661,12 @@ async def _partial_analysis(
             log=_log.info,
         )
 
-    partial_health_report, dead_code_report = run_partial_analysis(
+    analyze = functools.partial(
+        run_partial_analysis,
         repo_path,
         graph_builder,
-        git_meta_map,
-        parsed_files,
-        file_diffs,
+        parsed_files=parsed_files,
+        file_diffs=file_diffs,
         source_map=source_map,
         stored_git_meta=stored_git_meta,
         git_decay_map=git_decay_map,
@@ -628,9 +677,12 @@ async def _partial_analysis(
         coverage_map=stored_coverage_map,
         coverage_moved=coverage_moved,
         log=_log.info,
-        health=health,
         timings=timings,
         base_ref=base_ref,
+    )
+    measured: set[str] = set()
+    partial_health_report, dead_code_report = analyze(
+        git_meta_map=git_meta_map, health=health, measured=measured
     )
     doc_drift_report = run_doc_drift_partial(
         graph_builder,
@@ -640,7 +692,15 @@ async def _partial_analysis(
         timings=timings,
         update=DocDriftUpdate.from_file_diffs(base_ref, file_diffs),
     )
-    return partial_health_report, dead_code_report, doc_drift_report
+    # The caller strips the blame from the rows before it stores them.
+    rows = {} if health else {path: dict(row) for path, row in git_meta_map.items()}
+    return (
+        partial_health_report,
+        dead_code_report,
+        doc_drift_report,
+        measured,
+        lambda: analyze(git_meta_map=rows, dead_code=False)[0],
+    )
 
 
 def _export_kg_state(repo_path: Path, alias: str, kg: Any) -> dict[str, Any] | None:
