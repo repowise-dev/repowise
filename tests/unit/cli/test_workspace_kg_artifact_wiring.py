@@ -36,11 +36,16 @@ def test_do_index_save_idiom_writes_artifact(tmp_path):
 
 
 def test_generate_docs_for_added_repo_passes_repo_path(tmp_path):
-    """``generate_all`` must receive ``repo_path`` so the KG artifact loads."""
+    """``generate_all`` must receive ``repo_path`` so the KG artifact loads.
+
+    The stored complexity is back on the symbols by then: it ranks them for a page.
+    """
     repo_path = tmp_path
 
+    order: list[str] = []
     generator = MagicMock()
-    generator.generate_all = AsyncMock(return_value=[])
+    generator.generate_all = AsyncMock(side_effect=lambda *_a, **_k: order.append("pages") or [])
+    restore = AsyncMock(side_effect=lambda *_a, **_k: order.append("complexity"))
 
     traverser = MagicMock()
     traverser.traverse.return_value = []
@@ -78,6 +83,7 @@ def test_generate_docs_for_added_repo_passes_repo_path(tmp_path):
         patch("repowise.core.persistence.upsert_repository", AsyncMock()),
         patch("repowise.core.persistence.upsert_page_from_generated", AsyncMock()),
         patch("repowise.core.persistence.FullTextSearch", return_value=fts),
+        patch("repowise.core.pipeline.persist.restore_stored_complexity", restore),
     ):
         _generate_docs_for_added_repo(
             repo_path=repo_path,
@@ -89,3 +95,4 @@ def test_generate_docs_for_added_repo_passes_repo_path(tmp_path):
 
     generator.generate_all.assert_awaited_once()
     assert generator.generate_all.await_args.kwargs["repo_path"] == repo_path
+    assert order == ["complexity", "pages"]
