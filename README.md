@@ -97,6 +97,8 @@ repowise risk main..HEAD              # how risky, what it reaches, what the dif
 repowise impacted-tests main..HEAD    # only the tests this change needs
 ```
 
+Put your own default branch in place of `main`.
+
 <a id="why-repowise"></a>
 <a id="pick-what-you-came-for"></a>
 

@@ -135,6 +135,9 @@ picks the tool.
 | "What should we fix first?" | `get_health` |
 | "Which tests should I run for my branch against `main`?" | `get_change_risk`, `get_risk` |
 
+Agents other than Claude Code need `repowise config set mcp.tools standard` and
+a restart to list all of these tools.
+
 Every one of these works without an API key. What each tool returns:
 [MCP Tools](../agent/MCP_TOOLS.md). The same answers on the command line:
 
@@ -143,6 +146,8 @@ repowise health            # lowest-scoring files, and why
 repowise dead-code         # what nothing references
 repowise risk main..HEAD   # size and bug-fix record for your branch
 ```
+
+Put your own default branch in place of `main`.
 
 ### 5. Open the dashboard
 
