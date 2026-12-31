@@ -861,8 +861,8 @@ INDEX_STEPS: tuple[Step, ...] = (
     Step("Git rollups", refresh_git_rollups, when=_has_git_input),
 )
 
-#: Last of what the queue reads: plans, findings, decisions. Range-scoped as the health
-#: step is: a failure leaves the old queue, and the next update owes this range again.
+#: After all the queue reads: plans, findings, decisions. A failure leaves the old queue,
+#: and the next update scores every file, as it does when the health step fails.
 REFACTORING_QUEUE_STEP = Step(
     "Refactoring queue", compose_queue, when=lambda ctx: ctx.queue_owed, range_scoped=True
 )

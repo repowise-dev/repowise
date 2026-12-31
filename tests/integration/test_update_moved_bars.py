@@ -24,6 +24,7 @@ from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
 from repowise.core.analysis.health import engine
 from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
+from repowise.core.persistence import crud
 from repowise.core.pipeline.incremental import graph, persist_index
 from repowise.core.pipeline.incremental.graph_seed import _CACHE_NAME
 
@@ -381,6 +382,43 @@ def test_a_revert_after_a_failed_read_brings_the_findings_back(
     different, findings = repo.follow({**{path: _BASE[path] for path in files}, **also})
     assert findings >= _AT_THE_BAR
     assert not different, _shown(different)
+
+
+@pytest.mark.parametrize("gone", [False, True], ids=["edited", "deleted"])
+def test_a_revert_after_a_failed_queue_brings_the_findings_back(
+    tmp_path, monkeypatch, gone
+) -> None:
+    """The health rows of the failed run are stored, so the range alone cannot repair them."""
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+    path = "rules/billing.py"
+
+    async def fails(*_args, **_kwargs):
+        raise RuntimeError("no queue")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(crud, "finalize_refactoring_opportunities", fails)
+        repo.commit({path: None if gone else "def bill(row):\n    return row\n"})
+        repo.run(repo.path, _UPDATE)
+
+    repo.commit({path: _BASE[path]})
+    store, fresh = repo.run(repo.path, _UPDATE), repo.fresh()
+    different = [d for d in compare(store, fresh)[0] if _of_health(d)]
+    assert _findings(store) >= _AT_THE_BAR
+    assert not different, _shown(different)
+    assert _queue(store) == _queue(fresh)
+
+
+def _queue(store: Path) -> list[tuple]:
+    with closing(sqlite3.connect(store / "wiki.db")) as db:
+        rows = db.execute(
+            "SELECT opportunity_id, queue_position, rank_score FROM refactoring_opportunities"
+            " WHERE status = 'open'"
+        )
+        found = sorted(rows)
+    assert found
+    return found
 
 
 def _does_not_parse(monkeypatch, path: str) -> None:
