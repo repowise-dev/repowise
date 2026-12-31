@@ -142,6 +142,7 @@ def test_the_range_scoped_set_is_exactly_these_steps():
         "Git persist",
         "Dead-code persist",
         "Dead-code failure record",
+        "Function blame persist",
         "Health persist",
         "Symbol persist",
         "Security persist",

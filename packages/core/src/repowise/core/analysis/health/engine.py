@@ -83,6 +83,7 @@ from .repo_tests import _has_paired_test_file as _has_paired_test_file
 from .repo_tests import _path_basenames as _path_basenames
 from .scope import scores_language
 from .scoring import compute_kpis
+from .source_fingerprint import grammar_failed
 from .source_reader import SourceReader, disk_source_reader
 from .sql_complexity import configured_sql_dialect, walks_statements
 
@@ -92,6 +93,7 @@ from .walk_cache import HealthWalkCache
 
 if TYPE_CHECKING:
     from ..function_test_map import FunctionTests
+    from .function_blame_rollup import FunctionBlameRollup
 
 log = structlog.get_logger(__name__)
 
@@ -196,6 +198,18 @@ def _compute_repo_active_contributors(git_meta_map: dict[str, dict]) -> int | No
 # Method) they run in this process: starting spawn workers costs seconds, which
 # a changed-files pass of a few files never repays.
 _POOL_MIN_JOBS = 200
+
+
+class _UnreadWalk(FileComplexity):
+    """The empty walk of a file that could not be read, not of one without functions."""
+
+
+def _was_read(pf: Any, fcx: FileComplexity) -> bool:
+    """Whether *fcx* tells what *pf* holds now; without its grammar a walk is empty too."""
+    from repowise.core.ingestion.parser import grammar_tag_for
+
+    grammar = grammar_tag_for(pf.file_info.language, pf.file_info.path)
+    return not isinstance(fcx, _UnreadWalk) and not grammar_failed(grammar)
 
 
 def _walk_request(
@@ -475,6 +489,35 @@ class HealthAnalyzer:
             on_step=on_step,
             timings=timings,
             stored=stored,
+        )
+
+    def analyze_function_blame(self, config: dict | None = None) -> FunctionBlameRollup:
+        """Roll up every live blame index without widening health scoring.
+
+        A complete Git-history refresh covers unchanged functions too. Reuse
+        the native walker/cache and configured vocabulary, but do not run
+        biomarkers, duplication or refactoring for that wider population.
+
+        Raises when the rollup fails: no rows must mean that there are none.
+        """
+        from .function_blame_rollup import (
+            FunctionBlameRollup,
+            build_function_blame_rows,
+            has_blame_index,
+        )
+
+        targets = [
+            pf
+            for pf in self._target_files(None)
+            if has_blame_index(self.git_meta_map.get(pf.file_info.path) or {})
+        ]
+        if not targets:
+            return FunctionBlameRollup([], frozenset())
+        walked = self._walk_files(targets, _RunConfig.read(config).vocab, None, partial=True)
+        return FunctionBlameRollup(
+            build_function_blame_rows(walked, self.git_meta_map),
+            # What an unread file holds now is unknown, so it keeps its rows.
+            frozenset(pf.file_info.path for pf, fcx in walked if _was_read(pf, fcx)),
         )
 
     async def analyze_async(
@@ -776,7 +819,7 @@ class HealthAnalyzer:
         """An empty walk for this pass, never cached."""
         log.debug("health_walk_failed", path=pf.file_info.path, error=str(error))
         self.note_failed(pf, error)
-        return FileComplexity(functions=[], classes=[])
+        return _UnreadWalk(functions=[], classes=[])
 
     def note_failed(self, pf: Any, error: BaseException) -> None:
         """Remember a file another run can read. Any other error comes again with the same

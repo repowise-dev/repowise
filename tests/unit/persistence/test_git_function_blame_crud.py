@@ -161,6 +161,12 @@ async def test_replace_drops_a_reblamed_files_vanished_functions(async_session) 
     # b.py was not re-blamed, so its row stays.
     assert rows == {"a.py::kept": 4, "a.py::new": 1, "b.py::other": 1}
 
+    # Re-blamed without a single row: the stored ones are gone.
+    await replace_git_function_blame_for_files(async_session, repo.id, [], {"a.py"})
+    await async_session.commit()
+    kept = await get_git_function_blames(async_session, repo.id)
+    assert [r.symbol_id for r in kept] == ["b.py::other"]
+
 
 @pytest.mark.asyncio
 async def test_health_readers_skip_history_only_rows(async_session) -> None:

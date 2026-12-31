@@ -2334,6 +2334,7 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         timings=run.timings,
         dead_code=dead_code,
         base_ref=run.base_ref,
+        full_git_history=bool(run.full_git_summaries),
     )
     run.dead_code_failed = dead_code and run.dead_code_report is None
     # Without a changed file the pass has nothing to say.
