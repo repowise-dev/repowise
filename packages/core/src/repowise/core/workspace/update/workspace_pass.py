@@ -357,10 +357,12 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
                 repo_state = read_repo_state(path)
                 # A graph other code built is rebuilt, and moves every score.
                 rebuild = graph_outdated(path)
-                # With a new commit the update judges those files itself.
-                same_head = new_head == repo_state.get("last_sync_commit")
-                unread = same_head and await asyncio.to_thread(coverage_unread, path)
-                if rebuild or unread:
+                # With a changed file the update judges those files itself.
+                nothing_new = new_head == repo_state.get("last_sync_commit") and not (
+                    update_pass.include_working_tree and has_working_tree_changes(path)
+                )
+                unread = nothing_new and await asyncio.to_thread(coverage_unread, path)
+                if rebuild:
                     owe_rescore(path)
                 rescore = (
                     rebuild

@@ -703,6 +703,8 @@ class TestUpdateWorkspace:
     def test_coverage_added_without_a_commit_scores_the_member_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        import asyncio
+
         from click.testing import CliRunner
 
         from repowise.cli.main import cli
@@ -747,6 +749,16 @@ class TestUpdateWorkspace:
         member.commit("d.py", "D = 1\n")
         result = member.update()
         assert (result.error, result.health_rescored) == (None, False)
+        assert member.update().skipped_reason == "up_to_date"
+
+        # So does a watched save.
+        report.write_text(report.read_text(encoding="utf-8").replace("DA:2,1", "DA:2,0"))
+        assert CliRunner().invoke(cli, args).exit_code == 0
+        (member.repo / "d.py").write_text("D = 2\n")
+        (saved,) = asyncio.run(
+            update_workspace(tmp_path, member.config, run_hooks=False, include_working_tree=True)
+        )
+        assert (saved.updated, saved.health_rescored) == (True, False)
         assert member.update().skipped_reason == "up_to_date"
 
     def test_a_saved_file_does_not_start_the_weekly_pass(self, tmp_path: Path) -> None:

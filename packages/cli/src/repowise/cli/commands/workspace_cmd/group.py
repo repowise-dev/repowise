@@ -96,7 +96,7 @@ def workspace_list(path: str | None) -> None:
         indexed_ago = _format_relative_time(entry.indexed_at)
 
         # Staleness check
-        is_stale, _head, behind = check_repo_staleness(abs_path, entry.last_commit_at_index)
+        is_stale, head, behind = check_repo_staleness(abs_path, entry.last_commit_at_index)
         is_stale = is_stale or index_left_ahead(load_state(abs_path))
 
         if is_stale and behind > 0:
@@ -105,7 +105,7 @@ def workspace_list(path: str | None) -> None:
             status = "[yellow]stale[/yellow]"
         elif file_count > 0:
             status = "[green]up to date[/green]"
-            if coverage_unread(abs_path):
+            if head and coverage_unread(abs_path):
                 status += " · coverage waits for an update"
         else:
             status = "[yellow]empty[/yellow]"
