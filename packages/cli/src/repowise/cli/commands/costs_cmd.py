@@ -24,13 +24,10 @@ def _parse_date(value: str | None) -> datetime | None:
         return None
     try:
         return datetime.fromisoformat(value)
-    except ValueError:
-        try:
-            from dateutil.parser import parse as _parse  # type: ignore[import-untyped]
-
-            return _parse(value)
-        except Exception as exc:
-            raise click.BadParameter(f"Cannot parse date '{value}': {exc}") from exc
+    except ValueError as exc:
+        raise click.BadParameter(
+            f"Cannot parse date '{value}'. Use ISO format, for example 2026-01-01."
+        ) from exc
 
 
 @click.command("costs")
