@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -38,9 +38,16 @@ class LeftOutPass:
     base_ref: str | None
     #: This update's blame of the changed files (``transient_git_signals``).
     blame: Mapping[str, dict[str, Any]]
+    #: The changed files whose complexity this update measured (``run_partial_analysis``).
+    measured: Collection[str]
     #: ``load_departed_functions``, read before the prune.
     departed: Sequence[Any]
     analyze: Callable[[], Any]
+
+    @property
+    def added(self) -> bool:
+        """Whether the index now has a file it did not have."""
+        return any(fd.status in ("added", "renamed") for fd in self.file_diffs)
 
 
 async def coverage_for_rescore(
@@ -48,6 +55,9 @@ async def coverage_for_rescore(
     repo_id: str,
     repo_path: Path,
     parsed_files: list[Any],
+    *,
+    added: bool = False,
+    log: LogFn | None = None,
 ) -> RescoreCoverage:
     """Coverage to feed a health re-score, preserved across updates.
 
@@ -63,12 +73,14 @@ async def coverage_for_rescore(
     cfg = CoverageConfig.from_repo_config(load_repo_config(repo_path))
 
     # ``None`` keeps the stored rows (e.g. from `coverage add`).
-    reports = await coverage_reports_to_reread(session, repo_id, Path(repo_path), cfg)
+    reports = await coverage_reports_to_reread(
+        session, repo_id, Path(repo_path), cfg, added=added
+    )
     if reports is not None:
         # Reingestion is authoritative. Falling back to old rows when a report
         # disappeared (or now maps to nothing) makes this config refresh differ
         # from a clean index and then incorrectly stamps stale data current.
-        return _reingested_coverage(repo_path, reports, parsed_files, cfg)
+        return _reingested_coverage(repo_path, reports, parsed_files, cfg, log or _noop_log)
 
     coverage_map = await load_coverage_map(session, repo_id)
     source_format = next((e["source_format"] for e in coverage_map.values()), None)
@@ -76,9 +88,10 @@ async def coverage_for_rescore(
 
 
 def _reingested_coverage(
-    repo_path: Path, reports: Any, parsed_files: list[Any], cfg: Any
+    repo_path: Path, reports: Any, parsed_files: list[Any], cfg: Any, log: LogFn
 ) -> RescoreCoverage:
-    """The re-read reports resolved onto this run's files; empty when nothing maps."""
+    """The re-read reports resolved onto this run's files. When nothing maps, no file and
+    what the reports did name, which says why and when to read them again."""
     from repowise.core.analysis.health.coverage import build_coverage_map
 
     if not reports:
@@ -93,8 +106,9 @@ def _reingested_coverage(
         report_prefixes=reports,
         ignore=cfg.ignore,
     )
-    if not resolved.coverage_map:
-        return RescoreCoverage(authoritative=True)
+    log(f"Re-read coverage from {len(reports)} report(s): {len(resolved.files)} file(s) stored")
+    if stale := resolved.alignment.warning():
+        log(f"[yellow]{stale}[/yellow]")
     return RescoreCoverage(
         resolved.coverage_map,
         resolved.files,
@@ -176,7 +190,14 @@ async def rescore_health_from_store(
                 stored_function_churn, _ = await get_repo_function_churn(session, repo.id)
                 stored_bar = await get_repo_function_mod_p80(session, repo.id)
                 _drop_outdated(blame, stored_blame_findings, stored_function_churn or {})
-                coverage = await coverage_for_rescore(session, repo.id, repo_path, parsed_files)
+                coverage = await coverage_for_rescore(
+                    session,
+                    repo.id,
+                    repo_path,
+                    parsed_files,
+                    added=left_out is not None and left_out.added,
+                    log=log,
+                )
             report = _analyze(
                 repo_path,
                 graph_builder,
@@ -235,13 +256,50 @@ async def rescore_health_from_store(
 
 
 async def score_left_out(
-    repo_path: Any, left_out: LeftOutPass, *, rewrite_since: datetime | None = None
-) -> bool:
-    """Run and store the pass *left_out* for a re-score that failed; whether it read all.
+    repo_path: Any,
+    left_out: LeftOutPass,
+    parsed_files: list,
+    *,
+    failed_steps: list[str] | None = None,
+    degraded: list[str] | None = None,
+    rewrite_since: datetime | None = None,
+    log: LogFn | None = None,
+) -> None:
+    """Run and store the pass *left_out* for a re-score that failed.
 
-    The stored rows are then those of an update without a re-score. ``rewrite_since`` is
-    :func:`rescore_health_from_store`'s.
+    The stored rows are then those of an update without a re-score. When this fails too,
+    or could not read all, *failed_steps* and *degraded* name it as that update would.
+    ``rewrite_since`` is :func:`rescore_health_from_store`'s.
     """
+    log = log or _noop_log
+    if not left_out.file_diffs:
+        await _check_run_evidence(repo_path, log)
+        return
+    try:
+        # In a thread of its own: the command line's pass runs an event loop for its reads.
+        report = await asyncio.to_thread(left_out.analyze)
+        if report is not None:
+            await _store_left_out(repo_path, left_out, report, parsed_files, rewrite_since)
+        scored = report is not None and not report.incomplete
+    except Exception as exc:
+        log(f"[yellow]Health of the changed files not stored: {exc}[/yellow]")
+        report, scored = None, False
+    if report is None:
+        await _check_run_evidence(repo_path, log)
+    if not scored:
+        if failed_steps is not None:
+            failed_steps.append("Health analysis")
+        if degraded is not None:
+            degraded.append("Health analysis: the changed files were not all scored")
+
+
+async def _store_left_out(
+    repo_path: Any,
+    left_out: LeftOutPass,
+    report: Any,
+    parsed_files: list,
+    rewrite_since: datetime | None,
+) -> None:
     from repowise.core.persistence import (
         create_engine,
         create_session_factory,
@@ -250,27 +308,64 @@ async def score_left_out(
         upsert_repository,
     )
     from repowise.core.persistence.database import resolve_db_url
-    from repowise.core.pipeline.persist import snapshot_health_from_store
+    from repowise.core.pipeline.index_persistence import (
+        IndexWrite,
+        apply_index_persistence,
+        publish_index_persistence,
+    )
+    from repowise.core.pipeline.persist import (
+        persist_symbol_analysis,
+        refresh_governance_findings,
+        snapshot_health_from_store,
+    )
 
     from .graph_seed import save_health_usage
     from .health import persist_partial_health
 
-    # In a thread of its own: the command line's pass runs an event loop for its reads.
-    if (report := await asyncio.to_thread(left_out.analyze)) is None:
-        return False
     # Their rows are pruned by now.
     report.departed_functions = left_out.departed
+    changed = {fd.path for fd in left_out.file_diffs}
+    unmeasured = changed.difference(left_out.measured)
     engine = create_engine(resolve_db_url(Path(repo_path)))
     try:
         await init_db(engine)
         async with get_session(create_session_factory(engine)) as session:
             repo = await upsert_repository(session, name=repo_path.name, local_path=str(repo_path))
-            await persist_partial_health(session, repo.id, report, repo_path)
-            await snapshot_health_from_store(session, repo.id, rewrite_since=rewrite_since)
+            repo_id = repo.id
+            await persist_symbol_analysis(
+                session, repo_id, [pf for pf in parsed_files if pf.file_info.path in unmeasured]
+            )
+            await persist_partial_health(session, repo_id, report, repo_path)
+            await snapshot_health_from_store(session, repo_id, rewrite_since=rewrite_since)
+            # Both read the health rows, and ran before these were there.
+            await refresh_governance_findings(session, repo_id)
+            await apply_index_persistence(
+                session,
+                repo_id,
+                IndexWrite("incremental", parsed_files, changed_paths=tuple(sorted(changed))),
+            )
     finally:
         await engine.dispose()
+    await publish_index_persistence(repo_id, Path(repo_path))
     save_health_usage(repo_path, report)
-    return not report.incomplete
+
+
+async def _check_run_evidence(repo_path: Any, log: LogFn) -> None:
+    """Code seen running must not read as safe to delete. The health writers see to that;
+    neither ran, so the stored facts decide."""
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path, refresh_ran_findings
+    from repowise.core.persistence.database import resolve_db_url
+
+    engine = create_engine(resolve_db_url(Path(repo_path)))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            if repo := await get_repository_by_path(session, str(repo_path)):
+                await refresh_ran_findings(session, repo.id)
+    except Exception as exc:
+        log(f"[yellow]Run evidence not checked: {exc}[/yellow]")
+    finally:
+        await engine.dispose()
 
 
 def _drop_outdated(blame: Mapping[str, Any], *stored: dict[str, Any]) -> None:
@@ -417,6 +512,8 @@ async def _save_rescore(
     from repowise.core.pipeline.phase_timing import timed
     from repowise.core.workspace.update import get_head_commit
 
+    from .recent_counts import recount_recent_commits
+
     # Graph nodes first: the plan annotations the writer below stores
     # read each symbol's ``public_api`` from them.
     with timed(stage_timings, "persist.graph_nodes"):
@@ -446,8 +543,11 @@ async def _save_rescore(
         await _reread_by_origin(session, repo.id, repo_path, graph_builder, moved)
         await persist_entries(session, repo.id, graph_builder, parsed_files)
     # Rows for the files blamed above, so the next re-score reads them.
-    if report.function_blame_rows:
-        await replace_git_function_blame_for_files(session, repo.id, report.function_blame_rows)
+    await replace_git_function_blame_for_files(
+        session, repo.id, report.function_blame_rows, file_paths=report.function_blame_files
+    )
+    with timed(stage_timings, "persist.recent_counts"):
+        await recount_recent_commits(session, repo.id, repo_path)
     if coverage.authoritative:
         await _save_reingested_coverage(session, repo, repo_path, coverage)
 

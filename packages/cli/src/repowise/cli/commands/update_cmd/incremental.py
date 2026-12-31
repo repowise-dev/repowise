@@ -322,6 +322,7 @@ def _run_partial_analysis(
     timings: PhaseTimings | None = None,
     dead_code: bool = True,
     health: bool = True,
+    measured: set[str] | None = None,
     base_ref: str | None = None,
 ) -> tuple[Any, Any]:
     """Run partial code-health + repo-wide dead-code analysis.
@@ -371,6 +372,7 @@ def _run_partial_analysis(
         timings=timings,
         dead_code=dead_code,
         health=health,
+        measured=measured,
         base_ref=base_ref,
     )
 

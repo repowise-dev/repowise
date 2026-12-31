@@ -125,7 +125,7 @@ def _affinity(function_id: str, selector: str) -> tuple[int, int, str]:
     name = function_id.rsplit("::", 1)[-1].lstrip("_").lower()
     test_name = selector.rsplit("::", 1)[-1].lower()
     names_it = len(name) >= _MIN_NAME_MATCH and name in test_name
-    test_file = PurePosixPath(file_of_symbol(selector)).name
+    test_file = file_of_symbol(selector).rpartition("/")[2]
     return (
         0 if names_it else 1,
         0 if test_file in _paired(file_of_symbol(function_id)) else 1,

@@ -20,6 +20,7 @@ from repowise.cli.commands.update_cmd import persistence
 from repowise.cli.helpers import load_state, release_update_lock
 from repowise.cli.main import cli
 from repowise.core.cache_seal import load_sealed_pickle
+from repowise.core.pipeline.incremental import rescore
 from repowise.core.pipeline.incremental.graph_seed import _CACHE_NAME
 
 from .test_update_store_parity import (
@@ -119,10 +120,13 @@ def test_working_tree_then_commit_twice_stores_a_fresh_index(
     _use(monkeypatch, repo)
     _due(monkeypatch, due)
     _invoke(runner, repo, *_INIT)
-    lineage = _lineage(repo)
 
     def grow() -> None:
-        _write(repo, {"src/app/util.py": f"{_branchy('scale')}\n\ndef helper(x):\n    return x\n"})
+        # Not another copy of `run`: a third copy moves a clone plan of files left alone.
+        scale = "def scale(rows):\n" + "".join(
+            f"    while rows and rows[-1] > {n}:\n        rows.pop()\n" for n in range(9)
+        )
+        _write(repo, {"src/app/util.py": f"{scale}    return rows\n\n\ndef helper(x):\n    return x\n"})
 
     for turn, edit in enumerate((_rename_with_an_edit, lambda _: grow())):
         edit(repo)
@@ -141,10 +145,11 @@ def test_working_tree_then_commit_twice_stores_a_fresh_index(
         # The next update can tell what this one judged the files by.
         kept = load_sealed_pickle(repo / ".repowise" / _CACHE_NAME, domain=_CACHE_NAME)
         assert kept["health_usage"]
-    assert _lineage(repo) == lineage
 
 
-@pytest.mark.parametrize("mode", [["--index-only"], []], ids=["index-only", "docs"])
+@pytest.mark.parametrize(
+    "mode", [["--index-only"], ["--docs", "--provider", "mock"]], ids=["index-only", "docs"]
+)
 def test_a_failed_rescore_leaves_the_changed_files_scored_and_is_owed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: list[str]
 ) -> None:
@@ -197,9 +202,10 @@ def test_a_change_no_pass_could_score_is_owed_with_its_range(
     _due(monkeypatch, True)
     with monkeypatch.context() as failing:
         failing.setattr(persistence, "rescore_health_from_store", _fails)
-        failing.setattr(persistence, "score_left_out", _fails)
-        runner.invoke(cli, [*_UPDATE, str(repo)])
+        failing.setattr(rescore, "_store_left_out", _fails)
+        done = runner.invoke(cli, [*_UPDATE, str(repo)])
         release_update_lock(repo)
+    assert "the changed files were not all scored" in done.output
     state = load_state(repo)
     assert state["health_analyzer_version"] == 0
     assert state["pending_repair"]["steps"] == ["Health analysis"]

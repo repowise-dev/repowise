@@ -631,6 +631,48 @@ async def _load_stale_file_page_ages(repo_path: Path) -> dict[str, float]:
         await engine.dispose()
 
 
+def load_stored_file_links(repo_path: Path) -> set[tuple[str, str, str, str | None]] | None:
+    """The store's file-to-file code edges as ``(source, target, type, hint)``; ``None`` unread."""
+    return run_async(_load_stored_file_links(repo_path))
+
+
+async def _load_stored_file_links(repo_path: Path) -> set[tuple[str, str, str, str | None]] | None:
+    from sqlalchemy import select as sa_select
+
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.ingestion.models import NON_CODE_EDGE_TYPES
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.persistence.models import GraphEdge
+
+    engine = None
+    try:
+        engine = create_engine(get_db_url_for_repo(repo_path))
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                return None
+            rows = await session.execute(
+                sa_select(
+                    GraphEdge.source_node_id,
+                    GraphEdge.target_node_id,
+                    GraphEdge.edge_type,
+                    GraphEdge.hint_source,
+                ).where(
+                    GraphEdge.repository_id == repo.id,
+                    GraphEdge.edge_type.not_in(sorted(NON_CODE_EDGE_TYPES)),
+                    GraphEdge.source_node_id.not_like("%::%"),
+                    GraphEdge.target_node_id.not_like("%::%"),
+                )
+            )
+            return {tuple(row) for row in rows}
+    except Exception:
+        return None
+    finally:
+        if engine is not None:
+            await engine.dispose()
+
+
 async def _load_file_page_render_keys(repo_path: Path) -> dict[str, str]:
     from repowise.cli.helpers import get_db_url_for_repo
     from repowise.core.persistence import create_engine, create_session_factory, get_session

@@ -89,7 +89,7 @@ def test_no_page_is_rendered_from_an_outdated_graph(
         args[-1].extend([failure] if failure else [])
 
     monkeypatch.setattr(upd_cmd, "_refresh_knowledge_graph", _refresh)
-    monkeypatch.setattr(upd_cmd, "_kg_shape_unchanged", lambda *_a: shape_unchanged)
+    monkeypatch.setattr(upd_cmd, "_kg_unchanged", lambda *_a: (shape_unchanged,) * 2)
     run = UpdateRun.__new__(UpdateRun)
     run.__dict__.update(
         dict.fromkeys(
@@ -120,7 +120,7 @@ def test_a_whole_wiki_is_not_paid_for_without_its_graph(
     monkeypatch.setattr(
         upd_cmd, "_refresh_knowledge_graph", lambda *args: args[-1].append("boom")
     )
-    monkeypatch.setattr(upd_cmd, "_kg_shape_unchanged", lambda *_a: False)
+    monkeypatch.setattr(upd_cmd, "_kg_unchanged", lambda *_a: (False, False))
     run = MagicMock(
         state={},
         file_diffs=[],

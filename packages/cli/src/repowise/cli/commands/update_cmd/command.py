@@ -62,6 +62,7 @@ from repowise.cli.helpers import (
     write_update_pending,
 )
 from repowise.cli.ui.mode_names import scope_line
+from repowise.core.analysis.health import health_analyzer_changed
 from repowise.core.cache_seal import sweep_orphan_temps
 from repowise.core.damaged_index import damaged_index
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
@@ -136,7 +137,6 @@ from .persistence import (
     accept_landed_decisions,
     coverage_unread,
     heal_commit_offsets,
-    health_analyzer_changed,
     keep_decisions_current,
     parser_changed,
     prune_orphan_vectors,
@@ -316,7 +316,7 @@ def _finish_outcome(
         with timed(timings, "decisions_shared"):
             keep_decisions_current(repo_path)
         with timed(timings, "read_snapshots"):
-            refresh_read_snapshots(repo_path)
+            refresh_read_snapshots(repo_path, walked)
         with timed(timings, "routes"):
             refresh_stale_tables(repo_path)
         with timed(timings, "contracts"):
@@ -2139,14 +2139,19 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
         run.state[STALE_PAGES_PLANNED_KEY] = run.sync_point
     # The builder's cached pagerank spares a full-graph pass.
     from .deterministic import load_stale_file_page_ages
+    from .stale_targets import leave_moved_links_stale, pages_of_moved_links
 
-    run.affected = run.detector.get_affected_pages(
-        file_diffs,
-        run.graph_builder.graph(),
-        run.cascade_budget,
-        pagerank=run.graph_builder.pagerank(),
-        stale_pages=load_stale_file_page_ages(run.repo_path),
-    )
+    run.affected = pages_of_moved_links(run, opts, file_diffs)
+    if run.affected is None:
+        run.affected = run.detector.get_affected_pages(
+            file_diffs,
+            run.graph_builder.graph(),
+            run.cascade_budget,
+            pagerank=run.graph_builder.pagerank(),
+            stale_pages=load_stale_file_page_ages(run.repo_path),
+        )
+        if not opts.dry_run:
+            leave_moved_links_stale(run)
     from .stale_targets import (
         stale_flow_pages,
         stale_front_pages,
@@ -2393,11 +2398,15 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         base_ref=run.base_ref,
     )
     rescored = _full_rescore_this_run(run)
+    measured: set[str] = set()
     run.partial_health_report, run.dead_code_report = analyze(
-        git_meta_map=run.git_meta_map, dead_code=dead_code, health=not rescored
+        git_meta_map=run.git_meta_map,
+        dead_code=dead_code,
+        health=not rescored,
+        measured=measured,
     )
     if rescored:
-        run.left_out_health = _left_out_health(run, analyze)
+        run.left_out_health = _left_out_health(run, measured, analyze)
     run.dead_code_failed = dead_code and run.dead_code_report is None
     # Without a changed file the pass has nothing to say.
     run.health_failed = (
@@ -2416,7 +2425,9 @@ def _run_partial_analyses(run: UpdateRun) -> None:
     )
 
 
-def _left_out_health(run: UpdateRun, analyze: Callable[..., tuple[Any, Any]]) -> LeftOutPass:
+def _left_out_health(
+    run: UpdateRun, measured: set[str], analyze: Callable[..., tuple[Any, Any]]
+) -> LeftOutPass:
     """The changed files' health pass, for the re-score that stands for it."""
     from repowise.core.pipeline.incremental import load_departed_functions
     from repowise.core.pipeline.phases.git import transient_git_signals
@@ -2427,6 +2438,7 @@ def _left_out_health(run: UpdateRun, analyze: Callable[..., tuple[Any, Any]]) ->
         run.file_diffs,
         run.base_ref,
         transient_git_signals(rows),
+        measured,
         run_async(load_departed_functions(run.repo_path, run.file_diffs, log=console.print)),
         lambda: analyze(git_meta_map=rows, dead_code=False)[0],
     )
@@ -2487,27 +2499,31 @@ def _dead_code_unchanged(run: UpdateRun) -> bool:
     return all(map(is_prose, rendered)) and not run.stale_deterministic_ids
 
 
-def _kg_shape_unchanged(run: UpdateRun, prior_fingerprint: str | None) -> bool:
-    """Whether the refresh will only patch the changed files' nodes (no rebuild)."""
+def _kg_unchanged(run: UpdateRun, prior_fingerprint: str | None) -> tuple[bool, bool]:
+    """Whether the refresh only patches the changed files' nodes, and whether the layers stand."""
     from repowise.core.analysis.knowledge_graph import (
         compute_kg_fingerprint,
+        same_kg_shape,
         should_skip_kg_rebuild,
     )
 
     try:
         fingerprint = compute_kg_fingerprint(run.graph_builder)
     except Exception:
-        return False
+        return False, False
     kg_path = run.repo_path / ".repowise" / "knowledge-graph.json"
-    return should_skip_kg_rebuild(prior_fingerprint, fingerprint, kg_path)
+    return (
+        should_skip_kg_rebuild(prior_fingerprint, fingerprint, kg_path),
+        kg_path.exists() and same_kg_shape(prior_fingerprint, fingerprint),
+    )
 
 
 def _refresh_knowledge_graph_stage(run: UpdateRun) -> None:
     """Rebuild the knowledge graph when its fingerprint moved (not before a commit)."""
     prior_fingerprint = (run.state.get("knowledge_graph") or {}).get("fingerprint")
-    shape_unchanged = _kg_shape_unchanged(run, prior_fingerprint)
+    unchanged, shape_unchanged = _kg_unchanged(run, prior_fingerprint)
     if run.working_tree_only:
-        run.knowledge_graph_outdated = not shape_unchanged
+        run.knowledge_graph_outdated = not unchanged
         return
     run.knowledge_graph_shape_unchanged = shape_unchanged
     failures: list[str] = []
@@ -2989,7 +3005,7 @@ def _save_index(run: UpdateRun) -> IndexSave:
         dead_code_report=run.dead_code_report,
         dead_code_failed=run.dead_code_failed,
         health_failed=run.health_failed,
-        health_left_out=run.left_out_health is not None,
+        left_out=run.left_out_health,
         partial_health_report=run.partial_health_report,
         doc_drift_report=run.doc_drift_report,
         file_diffs=run.file_diffs,
@@ -3212,9 +3228,9 @@ def _rescore_after_persist(
                 rewrite_since=write_began,
                 left_out=left_out,
                 failed_steps=failed_steps,
+                degraded=run.degraded,
+                state=run.state,
             )
-        if left_out is not None and not rescored:
-            run.state["health_analyzer_version"] = 0
     # Scored over git rows that did not land: not stamped, so the next update
     # re-scores after the repair.
     if rescored and "Git persist" not in failed_steps:

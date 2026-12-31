@@ -332,6 +332,13 @@ async def _persist_neighbours(
         )
 
 
+def _dependents(report: Any) -> Any:
+    """How many use each file. ``None`` when the pass that counts them is incomplete: the
+    stored counts then stay."""
+    usage = None if getattr(report, "incomplete", None) else getattr(report, "usage", None)
+    return None if usage is None else usage.dependents
+
+
 def _refreshed_metric(refreshed: Any, stored: Any, commit: str | None) -> dict:
     """The stored metric row with the rescored numbers written over it.
 
@@ -384,10 +391,13 @@ async def _settle_history(
     # Per-function blame rollup for the changed files (keeps git_function_blame
     # current between full indexes; FULL git tier only — empty otherwise).
     fn_blame_rows = getattr(report, "function_blame_rows", None)
-    if fn_blame_rows:
+    blamed = getattr(report, "function_blame_files", None) or set()
+    if fn_blame_rows or blamed:
         from repowise.core.persistence.crud import replace_git_function_blame_for_files
 
-        await replace_git_function_blame_for_files(session, repo_id, fn_blame_rows)
+        await replace_git_function_blame_for_files(
+            session, repo_id, fn_blame_rows or [], file_paths=blamed
+        )
     # The refresh below judges every file by the bar these counts give.
     await _put_in_function_churn(session, repo_id, report, changed_paths)
     # Only a full index rewrites the whole population, so rows an older version
@@ -443,11 +453,13 @@ async def persist_partial_health(
     say which of them an update pays for.
     """
     from repowise.core.analysis.lineage import similar_by_source
+    from repowise.core.analysis.test_collection import one_test_lookup
     from repowise.core.evidence.hotness import refresh_symbol_hotness
     from repowise.core.persistence.crud import (
         PayoffContext,
         finalize_performance_opportunities,
         finalize_refactoring_opportunities,
+        recount_plan_callers,
         refresh_health_classifications,
         upsert_health_findings,
         upsert_health_metrics,
@@ -478,6 +490,7 @@ async def persist_partial_health(
     performance_paths = sorted(
         set(getattr(report, "performance_authoritative_paths", None) or ()) - set(changed_paths)
     )
+    dependents = _dependents(report)
     # Nothing scored and no finding moved in another file.
     if not changed_paths and not performance_paths and not getattr(report, "neighbours", None):
         # A deleted test or caller still leaves the rows of the functions it reached.
@@ -499,6 +512,12 @@ async def persist_partial_health(
                 head_commit=await _analyzed_commit(session, repo_id),
                 repo_path=repo_path,
             )
+        # A deleted importer still moves the counts of the plans it used.
+        async with session.begin_nested():
+            if dependents is not None and await recount_plan_callers(session, repo_id, dependents):
+                await finalize_refactoring_opportunities(
+                    session, repo_id, analyzed_commit=await _analyzed_commit(session, repo_id)
+                )
         return
     analyzed_commit = await _analyzed_commit(session, repo_id)
     # One savepoint over the findings and everything derived from them. This
@@ -542,6 +561,7 @@ async def persist_partial_health(
                     if suggestion.refactoring_type != "performance_fix"
                 ],
                 file_paths=changed_paths,
+                users_known=dependents is not None,
                 # Before the facts below replace the stored ones: those are the
                 # measures a resolved plan was detected against.
                 payoff=PayoffContext(
@@ -587,18 +607,21 @@ async def persist_partial_health(
         # That is what makes the two paths agree, and it retires the file-scoped
         # plan bookkeeping that used to try to reach a shared intervention from
         # its callers.
-        with timed(timings, "persist.health.finalize_performance"):
-            await finalize_performance_opportunities(
-                session,
-                repo_id,
-                analyzed_commit=analyzed_commit,
-                plan_policy=getattr(report, "performance_plan_policy", None),
-                execution_roles=getattr(report, "execution_roles", None),
-            )
-        # Repository-wide, like the queue above and for the same reason: an
-        # opportunity folds a file's plans, and a file this run did not touch
-        # can still lose one when a cross-file plan elsewhere resolves.
-        with timed(timings, "persist.health.finalize_refactoring"):
-            await finalize_refactoring_opportunities(
-                session, repo_id, analyzed_commit=analyzed_commit
-            )
+        with one_test_lookup(session):
+            with timed(timings, "persist.health.finalize_performance"):
+                await finalize_performance_opportunities(
+                    session,
+                    repo_id,
+                    analyzed_commit=analyzed_commit,
+                    plan_policy=getattr(report, "performance_plan_policy", None),
+                    execution_roles=getattr(report, "execution_roles", None),
+                )
+            if dependents is not None:
+                await recount_plan_callers(session, repo_id, dependents)
+            # Repository-wide, like the queue above and for the same reason: an
+            # opportunity folds a file's plans, and a file this run did not touch
+            # can still lose one when a cross-file plan elsewhere resolves.
+            with timed(timings, "persist.health.finalize_refactoring"):
+                await finalize_refactoring_opportunities(
+                    session, repo_id, analyzed_commit=analyzed_commit
+                )

@@ -29,12 +29,11 @@ from repowise.cli.helpers import (
     run_async,
     save_state,
 )
-from repowise.core.analysis.health import health_analyzer_changed
+from repowise.core.analysis.health import rescore_due
 from repowise.core.analysis.security.patterns import security_scanner_changed
 from repowise.core.ingestion.git_indexer import (
     GIT_HISTORY_VERSION,
     GIT_HISTORY_VERSION_KEY,
-    git_history_stale,
 )
 from repowise.core.pipeline import PhaseTimings, timed
 from repowise.core.pipeline.incremental.prune import (
@@ -403,6 +402,7 @@ def _rescore_stale_findings(
     force_full_rescore: bool,
     left_out: LeftOutPass | None,
     failed_steps: list[str],
+    degraded: list[str],
     timings: PhaseTimings | None,
     write_began: datetime,
 ) -> tuple[Any, Any, Any]:
@@ -418,7 +418,6 @@ def _rescore_stale_findings(
     # invalidates every persisted score, and the partial health update above
     # only reached the changed files.
     last_full_rescore_at = state.get("last_full_rescore_at")
-    health_analyzer_version = state.get("health_analyzer_version")
     rescored = False
     if force_full_rescore or left_out is not None or full_rescore_due(state, head_ts):
         with timed(timings, "rescore"):
@@ -431,9 +430,10 @@ def _rescore_stale_findings(
                 rewrite_since=write_began,
                 left_out=left_out,
                 failed_steps=failed_steps,
+                degraded=degraded,
+                state=state,
             )
-        if left_out is not None and not rescored:
-            health_analyzer_version = 0
+    health_analyzer_version = state.get("health_analyzer_version")
     # The re-score reads git rows from the store: scored over rows that did not
     # land, it is not stamped, so the next update re-scores after the repair.
     if rescored and "Git persist" not in failed_steps:
@@ -917,7 +917,7 @@ def _persist_index_only_update(
             changed_paths,
             dead_code_failed=dead_code_failed,
             health_failed=health_failed,
-            health_left_out=left_out_health is not None,
+            left_out=left_out_health,
             doc_drift_report=doc_drift_report,
             file_diffs=file_diffs,
             knowledge_graph_result=knowledge_graph_result,
@@ -962,6 +962,7 @@ def _persist_index_only_update(
             force_full_rescore=force_full_rescore,
             left_out=left_out_health,
             failed_steps=failed_steps,
+            degraded=degraded,
             timings=timings,
             write_began=write_began,
         )
@@ -1445,35 +1446,10 @@ def rescan_security_if_changed(
 
 
 def full_rescore_due(state: dict, head_ts: float | None) -> bool:
-    """Whether a full health re-score is due this update.
-
-    Three independent triggers:
-
-    * the analyzer changed since these rows were written — re-score now, so a
-      correction lands on the next update rather than waiting out the timer;
-    * this update re-reads the whole git history over rows a stamped walk
-      wrote (rules changed, or a linked bug issue came or went): every file's
-      git rows move, prior-defect counts among them, and a finding scored over
-      the old rows would outlive them;
-    * the periodic idle-file cadence (#728).
-
-    The version check is deliberately ahead of the ``head_ts`` guard: an
-    analyzer change invalidates the rows whether or not git is readable.
-
-    Absent ``head_ts`` (git unavailable) → the time gate cannot fire. Absent
-    time stamp (never re-scored, or legacy state) → due, to establish the
-    recovered baseline.
-    """
-    if health_analyzer_changed(state):
-        return True
-    if GIT_HISTORY_VERSION_KEY in state and git_history_stale(state):
-        return True
-    if head_ts is None:
-        return False
-    last = state.get("last_full_rescore_at")
-    if not isinstance(last, int | float):
-        return True
-    return (head_ts - float(last)) >= _full_rescore_interval_days() * 86400.0
+    """The shared rule, with the interval read here so a malformed one is warned about."""
+    return rescore_due.full_rescore_due(
+        state, head_ts, interval_days=_full_rescore_interval_days()
+    )
 
 
 def run_decay_health_rescore(
@@ -1486,6 +1462,8 @@ def run_decay_health_rescore(
     rewrite_since: datetime | None = None,
     left_out: LeftOutPass | None = None,
     failed_steps: list[str] | None = None,
+    degraded: list[str] | None = None,
+    state: dict | None = None,
 ) -> bool:
     """Periodic full health re-score off the already-built graph (#728).
 
@@ -1495,7 +1473,8 @@ def run_decay_health_rescore(
     True on success so the caller can stamp ``last_full_rescore_at``; a failure
     is logged and leaves the stamp so the next update retries. The changed files
     then get the pass that was *left_out* for this one; one that fails too is named
-    in *failed_steps*, as it is on an update without a re-score.
+    in *failed_steps* and *degraded*, as it is on an update without a re-score. *state* then owes the
+    re-score, whatever the week says.
     """
     try:
         run_async(
@@ -1512,22 +1491,21 @@ def run_decay_health_rescore(
         return True
     except Exception as exc:
         console.print(f"[yellow]Idle-file health re-score skipped: {exc}[/yellow]")
-    if left_out is not None and left_out.file_diffs:
-        scored = _score_changed_files(repo_path, left_out, rewrite_since)
-        if not scored and failed_steps is not None:
-            failed_steps.append("Health analysis")
+    if left_out is not None:
+        if state is not None:
+            state["health_analyzer_version"] = 0
+        run_async(
+            score_left_out(
+                repo_path,
+                left_out,
+                parsed_files or [],
+                failed_steps=failed_steps,
+                degraded=degraded,
+                rewrite_since=rewrite_since,
+                log=console.print,
+            )
+        )
     return False
-
-
-def _score_changed_files(
-    repo_path: Any, left_out: LeftOutPass, rewrite_since: datetime | None
-) -> bool:
-    """Run and store the pass *left_out* for a re-score that failed."""
-    try:
-        return run_async(score_left_out(repo_path, left_out, rewrite_since=rewrite_since))
-    except Exception as exc:
-        console.print(f"[yellow]Health of the changed files not stored: {exc}[/yellow]")
-        return False
 
 
 def run_full_security_rescan(

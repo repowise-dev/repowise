@@ -582,7 +582,7 @@ def is_runnable_test(
     not classify as a test is not runnable whatever its name. Test support
     (``conftest.py``, fixtures, helpers) never is.
     """
-    if PurePosixPath(path).suffix.lower() == ".test":
+    if _dot_test(path):
         return is_test is True
     return (
         is_test is not False
@@ -590,6 +590,11 @@ def is_runnable_test(
         and (roots is None or is_test_path(path, roots=roots))
         and (phpunit_roots is None or is_test_path(path, phpunit_roots=phpunit_roots))
     )
+
+
+@functools.lru_cache(maxsize=_PATH_MEMO)
+def _dot_test(path: str) -> bool:
+    return PurePosixPath(path).suffix.lower() == ".test"
 
 
 @functools.lru_cache(maxsize=_PATH_MEMO)
