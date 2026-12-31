@@ -15,7 +15,6 @@ class _Symbol:
     name: str
     id: str
     signature: str
-    is_declaration: bool = False
 
 
 @dataclass

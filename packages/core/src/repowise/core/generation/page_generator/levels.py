@@ -91,15 +91,12 @@ def spotlight_symbol(
     """The symbol a spotlight *target* renders, and its file.
 
     A file can declare the name more than once, so prefer the symbol that won
-    the ranking over whichever comes first in the file, and a definition over an
-    overload stub or a prototype.
+    the ranking over whichever comes first in the file.
     """
     path, name = target
     if (parsed := parsed_by_path.get(path)) is None:
         return None
-    same_name = sorted(
-        (s for s in parsed.symbols if s.name == name), key=lambda s: s.is_declaration
-    )
+    same_name = [s for s in parsed.symbols if s.name == name]
     symbol = next((s for s in same_name if s.id == symbol_id), None) or next(iter(same_name), None)
     return None if symbol is None else (symbol, parsed)
 
