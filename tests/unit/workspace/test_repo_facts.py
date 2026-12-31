@@ -24,7 +24,7 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     posts: Mapped[list["Post"]] = relationship("Post")
 
-links = Table("user_tag_links", Base.metadata, Column("user_id", ForeignKey("users.id")),
+links = Table("user-tag-links", Base.metadata, Column("user_id", ForeignKey("users.id")),
               Column("tag_id", ForeignKey("tags.id")))
 
 class Tag(Base):
@@ -69,7 +69,7 @@ FILES = {
     "with_parent": "from app.base import with_parent\n",
     # What one file's text says keeps an answer open.
     "uncalled": "from app.service import named\nregister(named)\n",
-    "table": "NAME = 'user_tag_links'\n",
+    "table": "NAME = 'user-tag-links'\n",
     "declares": "class Feed:\n    posts = 1\n\n    def size(self):\n        return len(self.posts)\n",
 }
 

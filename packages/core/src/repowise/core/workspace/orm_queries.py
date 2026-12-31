@@ -1248,7 +1248,8 @@ class _Reader:
         ``secondary=``, or calls ``with_parent``."""
         if self.repo.facts.get(_WITH_PARENT):
             return True
-        self.repo.consulted.add(table.table)
+        # A new file is asked by whole words: of ``user-tag-links``, the longest.
+        self.repo.consulted.add(max(re.findall(r"\w+", table.table), key=len, default=""))
         both = f"{table.name}.{table.table}"
         for path, text in self.repo.texts.items():
             if (
