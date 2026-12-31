@@ -816,7 +816,8 @@ def _widest_kind(
 ) -> str:
     """What brought in most of *scope*, by its kind and count: the reason names nothing from the code.
 
-    Of two kinds with one count, the first by alphabet.
+    For a typed read, the count of the one key most files read. Of two kinds with one count, the
+    first by alphabet.
     """
     from repowise.core.ingestion.type_engine.stored_reads import unpack_rows
 
@@ -1033,10 +1034,18 @@ def expand_scope(
     scope |= resting
     # An unedited file that resolves nothing has no edges to redo.
     scope = {path for path in scope if path in plan.scope or _resolvable(parsed_files[path])}
-    reached = {"edited": plan.scope, "importers": importers, "import led elsewhere": rerouted, "spelled names": spelling}
-    reason = _scope_refusal(
-        scope, parsed_files, lambda: _widest_kind(reached, engine_reads, changed, scope)
-    )
+
+    def widest_kind() -> str:
+        reached = {
+            "edited": plan.scope,
+            "importers": importers,
+            "import led elsewhere": rerouted,
+            "spelled names": spelling,
+        }
+        reached["other"] = scope.difference(resting, *reached.values())
+        return _widest_kind(reached, engine_reads, changed, scope)
+
+    reason = _scope_refusal(scope, parsed_files, widest_kind)
     logger.info(
         "graph_patch_scope",
         edited=len(plan.scope),
@@ -1149,7 +1158,8 @@ def with_root_changes(
     if not widen:
         return plan
     scope = set(plan.scope) | widen
-    reason = _scope_refusal(scope, parsed_files, lambda: f", widest: package roots, {len(widen)}")
+    reached = {"package roots": widen, "other": plan.scope}
+    reason = _scope_refusal(scope, parsed_files, lambda: _widest_kind(reached, None, (), scope))
     logger.info("graph_patch_roots_changed", roots=len(plan.roots_changed), widened=len(widen), refused=reason)
     if reason is not None:
         return PatchPlan(False, reason=reason)
