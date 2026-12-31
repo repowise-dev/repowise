@@ -129,6 +129,28 @@ def test_prompt_eof_does_not_exit_130(repo, monkeypatch, capsys):
     assert "Interrupted." not in captured.out + captured.err
 
 
+@pytest.mark.parametrize("progress", ["rich", "json"])
+def test_internal_eof_preserves_diagnostic(repo, monkeypatch, progress):
+    """An EOF from init itself should keep its message in both output modes."""
+
+    def _fail(_opts):
+        raise EOFError("truncated index")
+
+    monkeypatch.setattr(command, "_run_init", _fail)
+
+    result = CliRunner(mix_stderr=False).invoke(
+        cli, ["init", str(repo), "--no-workspace", "--no-prose", "--yes", "--progress", progress]
+    )
+
+    assert result.exit_code == 1, result.output
+    assert "truncated index" in result.stderr
+    assert "Aborted!" not in result.stderr
+    if progress == "json":
+        summary = json.loads(result.stdout.strip().splitlines()[-1])
+        assert summary["status"] == "failed"
+        assert summary["error"] == "truncated index"
+
+
 def test_a_run_with_warnings_exits_degraded(repo, monkeypatch):
     """A degraded result: the index is saved and the last line says why."""
     real = _ingest.index_repository

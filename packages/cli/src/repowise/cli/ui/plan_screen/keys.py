@@ -18,6 +18,10 @@ REPOS = "repos"
 
 
 
+class PromptEOFError(EOFError):
+    """Raised when a Click prompt reaches the end of input."""
+
+
 class _InputEndedError(Exception):
     """End of input inside a click prompt; click lets anything but EOF and ^C through."""
 
@@ -46,7 +50,7 @@ def end_of_input_is_eof() -> Iterator[None]:
     try:
         yield
     except _InputEndedError:
-        raise EOFError from None
+        raise PromptEOFError from None
     finally:
         click.termui.visible_prompt_func, click.termui.hidden_prompt_func = saved
 
