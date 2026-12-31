@@ -82,6 +82,7 @@ async def test_the_update_hands_its_timings_to_the_health_writer(monkeypatch) ->
         partial_health_report=object(),
         repo_path="/tmp/r",
         timings=PhaseTimings(),
+        queue_owed=False,
     )
 
     await persist_index.persist_health(ctx)

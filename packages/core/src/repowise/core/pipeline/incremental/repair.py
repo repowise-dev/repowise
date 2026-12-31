@@ -17,8 +17,8 @@ from repowise.core.git_sha import is_sha_prefix
 _REPAIR_MAX_COMMITS = 500
 
 
-#: The steps whose failure leaves health rows a fresh index has not.
-_HEALTH_STEPS = frozenset({"Health analysis", "Health persist"})
+#: The steps whose failure leaves health rows a fresh index has not, or a queue without them.
+_HEALTH_STEPS = frozenset({"Health analysis", "Health persist", "Refactoring queue"})
 
 
 def settle_health(failed_steps: list[str]) -> None:
