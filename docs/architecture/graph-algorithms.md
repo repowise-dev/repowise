@@ -199,8 +199,8 @@ rebuild.
 | Declarations or imports change, or files are added or removed | Python, JavaScript, TypeScript, Go, C, C++, as long as the edit reaches at most eight files, or half of the files with code to resolve. The half is a fifth when one of the files it reaches is code in a language other than Python, JavaScript, TypeScript or Go |
 
 `state.json` records under `graph_update` which path ran and why, how many files
-were edited and indexed, and, for an edit that reaches too many files, the name
-most of them share. `REPOWISE_INCREMENTAL_GRAPH=0` always rebuilds the graph in
+were edited and indexed, and, for an edit that reaches too many files, what kind
+of link brought in most of them and the name most of them share. `REPOWISE_INCREMENTAL_GRAPH=0` always rebuilds the graph in
 full.
 
 ---
