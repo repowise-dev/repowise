@@ -36,7 +36,6 @@ _WORD = re.compile(r"[\w$]+")
 
 # Members no call site spells: constructors run through the class name. A
 # change to one is a change to its class, so the class name stands for it.
-_CONSTRUCTOR_NAMES = frozenset({"__init__", "__new__", "__post_init__"})
 _JS_CONSTRUCTOR_LANGUAGES = frozenset({"typescript", "javascript"})
 
 _INCLUDE_LANGUAGES = frozenset({"c", "cpp"})
@@ -111,13 +110,14 @@ def _name_facts(parsed: Any) -> set[tuple]:
     return facts
 
 
-def _unspelled(name: str, language: str | None = None) -> bool:
+def _unspelled(name: str, language: str) -> bool:
     """A member no call site names: a constructor or another dunder."""
     if name == "constructor":
         return language in _JS_CONSTRUCTOR_LANGUAGES
     if language == "swift" and name in ("init", "deinit"):
         return True
-    return name in _CONSTRUCTOR_NAMES or (name.startswith("__") and name.endswith("__"))
+    # Elsewhere ``__name__`` is a name like any other, and a call may write it.
+    return language == "python" and name.startswith("__") and name.endswith("__")
 
 
 def _value_members(parsed: Any | None) -> set[tuple[str, str]]:

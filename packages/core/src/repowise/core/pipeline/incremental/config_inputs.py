@@ -54,6 +54,9 @@ from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from repowise.core.ingestion.framework_facts.astro import ASTRO_CONFIGS, directory_in
+from repowise.core.ingestion.framework_facts.nuxt import NUXT_CONFIGS, nuxt_config_reads
+
 # Files a graph step opens by exact name (lowercased), wherever they sit, on
 # top of every manifest and descriptor name the language registry declares
 # (:func:`_registry_names`), which this list does not restate.
@@ -349,12 +352,22 @@ def _swift_package(_text: str, path: Path, _root: Path) -> object:
     return [parse_package_swift(path), parse_package_manifest(path)]
 
 
+def _astro_config(text: str, _path: Path, _root: Path) -> object:
+    return [directory_in(text, "publicDir", "public"), directory_in(text, "srcDir", "src")]
+
+
+def _nuxt_config(text: str, _path: Path, _root: Path) -> object:
+    return nuxt_config_reads(text)
+
+
 # Indexed source that a build step also reads as a manifest. Its parse decides what an
 # edit does to its own edges, and the record whether other files' may move.
 _SOURCE_PROJECTORS: dict[str, Callable[[str, Path, Path], object]] = {
     "build.gradle.kts": _gradle_script,
     "settings.gradle.kts": _gradle_settings,
     "Package.swift": _swift_package,
+    **dict.fromkeys(ASTRO_CONFIGS, _astro_config),
+    **dict.fromkeys(NUXT_CONFIGS, _nuxt_config),
 }
 
 
