@@ -81,7 +81,7 @@ async def test_loader_reloads_persisted_coverage(tmp_path):
         ],
     )
 
-    cm = await load_stored_coverage_map(repo_path)
+    cm, _ = await load_stored_coverage_map(repo_path)
     assert cm["src/a.py"]["line_coverage_pct"] == 0.8
     assert cm["src/a.py"]["covered_lines"] == [1, 2, 3, 4]
     assert cm["src/b.py"]["line_coverage_pct"] == 0.0
@@ -90,7 +90,7 @@ async def test_loader_reloads_persisted_coverage(tmp_path):
 
 async def test_loader_no_store_returns_empty(tmp_path):
     """Reading must never conjure a store, and an absent repo is no coverage."""
-    assert await load_stored_coverage_map(tmp_path) == {}
+    assert await load_stored_coverage_map(tmp_path) == ({}, frozenset())
     assert not (tmp_path / ".repowise").exists()
 
 
@@ -126,10 +126,10 @@ async def test_loader_rereads_a_report_written_after_the_last_ingest(tmp_path, m
 
     monkeypatch.setattr(coverage, "build_coverage_map", _counted)
 
-    cm = await load_stored_coverage_map(repo_path)
+    cm, _ = await load_stored_coverage_map(repo_path)
     assert cm["src/a.py"]["line_coverage_pct"] == 50.0
     # Stored with a newer ingest, so the next update keeps it without a re-read.
-    again = await load_stored_coverage_map(repo_path)
+    again, _ = await load_stored_coverage_map(repo_path)
     assert again["src/a.py"]["line_coverage_pct"] == 50.0
     assert len(reads) == 1
 
@@ -172,7 +172,7 @@ async def test_loader_keeps_stored_rows_when_reingest_is_off(tmp_path, monkeypat
         lambda _p: {"coverage": {"reingest_on_update": False}},
     )
 
-    cm = await load_stored_coverage_map(repo_path)
+    cm, _ = await load_stored_coverage_map(repo_path)
     assert cm["src/a.py"]["line_coverage_pct"] == 0.0
 
 
@@ -198,9 +198,30 @@ async def test_a_failed_reread_still_loads_the_stored_rows(tmp_path, monkeypatch
     monkeypatch.setattr(coverage, "build_coverage_map", _broken)
     logged: list[str] = []
 
-    cm = await load_stored_coverage_map(repo_path, log=logged.append)
+    cm, _ = await load_stored_coverage_map(repo_path, log=logged.append)
     assert cm["src/a.py"]["line_coverage_pct"] == 0.0
     assert any("Coverage re-read skipped" in line for line in logged)
+
+
+async def test_a_report_that_cannot_be_read_once_is_read_by_the_next_update(tmp_path, monkeypatch):
+    from repowise.core.analysis.health.coverage import discovery
+
+    repo_path = tmp_path / "repo"
+    repo_path.mkdir()
+    await _seed(
+        repo_path, [{"file_path": "src/a.py", "line_coverage_pct": 0.0, "total_coverable_lines": 2}]
+    )
+    _newer_report(repo_path, "src/a.py")
+
+    def _locked(_path):
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(discovery, "read_report_text", _locked)
+        cm, moved = await load_stored_coverage_map(repo_path, indexed={"src/a.py"})
+    assert (cm["src/a.py"]["line_coverage_pct"], moved) == (0.0, frozenset())
+    cm, moved = await load_stored_coverage_map(repo_path, indexed={"src/a.py"})
+    assert (cm["src/a.py"]["line_coverage_pct"], moved) == (50.0, {"src/a.py"})
 
 
 async def test_reread_report_between_commits_stamps_older_commit(tmp_path, monkeypatch):
@@ -252,7 +273,7 @@ async def test_reread_report_between_commits_stamps_older_commit(tmp_path, monke
 
     monkeypatch.setattr("repowise.core.persistence.crud.get_health_metrics", _metrics)
 
-    cm = await load_stored_coverage_map(repo_path)
+    cm, _ = await load_stored_coverage_map(repo_path)
     assert cm["src/a.py"]["line_coverage_pct"] == 100.0
 
     engine = create_engine(resolve_db_url(repo_path))

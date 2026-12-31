@@ -858,6 +858,11 @@ last health pass judged by. The update compares them with the new ones and judge
 (`neighbours.py` for the first two, the performance closure for the others). Without stored
 counts, as after a pass that failed or could not read a file, it judges every file that is over the bar or has such a finding.
 
+A report re-read by the update, or stored by `coverage add`, changes coverage of files nobody
+edited. The update compares each file's coverage with what it was scored with and judges the
+four markers that read it again where they differ. At the same commit, `coverage add` makes the
+next update score every file once.
+
 An update whose pass failed, could not read or parse a file or could not look for clones leaves
 `health_analyzer_version` 0 in `state.json`, and the next update scores every file again. A
 range of commits would not do: a revert takes a file out of it whose rows the incomplete pass
@@ -933,7 +938,8 @@ repowise coverage add coverage.xml --format cobertura
 repowise status                            # Health: 7.4 (avg) · 6.2 (hotspots) · 2.1 (worst: ...)
 ```
 
-`repowise update` silently re-scores changed files only.
+`repowise update` silently re-scores the changed files, and the markers of others that a
+change moved (§9).
 
 ---
 
