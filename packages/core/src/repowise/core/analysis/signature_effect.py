@@ -876,8 +876,9 @@ def _compare_pair(
         p.has_default and q.has_default and _tight(p.default, lang) != _tight(q.default, lang)
     ):
         notes.add(EFFECT_COMPATIBLE, f"changed the default of `{name}`")
-    if lang == "kotlin" and _now_nullable(p.type, q.type):
-        # Not for a ``vararg``: a spread ``IntArray`` does not fit ``vararg Int?``.
+    # Not for a ``vararg``: a spread ``IntArray`` does not fit ``vararg Int?``. One
+    # behind another modifier (``private vararg val xs``) has it in its name here.
+    if lang == "kotlin" and "vararg " not in name and _now_nullable(p.type, q.type):
         notes.add(
             EFFECT_COMPATIBLE,
             f"widened the type of {_label(name)} from `{p.type}` to `{q.type}`",

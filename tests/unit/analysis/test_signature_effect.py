@@ -346,9 +346,18 @@ def test_a_leading_self_is_a_parameter_of_a_module_function():
     assert effect.effect == EFFECT_BREAKING
 
 
-def test_a_kotlin_vararg_of_a_nullable_type_does_not_take_a_spread_array():
+@pytest.mark.parametrize(
+    "before",
+    [
+        "fun f(vararg xs: Int)",
+        "fun f(a: String, vararg xs: Int)",
+        "class A(vararg val xs: Int)",
+        "class A(private vararg val xs: Int)",
+    ],
+)
+def test_a_kotlin_vararg_of_a_nullable_type_does_not_take_a_spread_array(before):
     # ``f(*intArrayOf(1))`` fits ``vararg Int``, not ``vararg Int?``.
-    effect = _effect("fun f(vararg xs: Int)", "fun f(vararg xs: Int?)", "kotlin")
+    effect = _effect(before, before.replace("Int)", "Int?)"), "kotlin")
     assert effect.effect == EFFECT_BREAKING
 
 
