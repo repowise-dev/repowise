@@ -14,8 +14,8 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
-from .framework_route_args import call_arg_spans as call_arg_spans
 from .framework_routes import match_paren, scan_code
+from .framework_routes_args import call_arg_spans as call_arg_spans
 
 #: Extensions a relative import may omit, longest first so `.d.ts` style
 #: suffixes never shadow a shorter one.

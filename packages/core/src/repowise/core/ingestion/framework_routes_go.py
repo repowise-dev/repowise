@@ -3,8 +3,8 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 
-from .framework_route_args import call_arg_spans
 from .framework_routes import RouteMatch, _blank_outside, scan_code
+from .framework_routes_args import call_arg_spans
 
 _SERVING_ARGUMENT = {
     "github.com/gin-gonic/gin": -1,
