@@ -411,6 +411,9 @@ object Matcher {{
             "class A(val callback: () -> Unit = {})",
             "class A(val callback: () -> Unit = { start() })",
             '@Deprecated("legacy") class A',
+            '@Étiquette("legacy") class A',
+            '@`Important`("legacy") class A',
+            '@kotlin.Deprecated("legacy") @Suppress("unused") open class A',
             '@Deprecated("use B", ReplaceWith("B()")) internal class A',
         ],
     )

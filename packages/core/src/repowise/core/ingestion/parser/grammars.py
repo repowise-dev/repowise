@@ -728,10 +728,19 @@ _KOTLIN_MISPARSED_SPANS = re.compile(
 )
 
 
-_KOTLIN_CLASS_LINE = re.compile(
-    rb"^[ \t]*(?:(?:@[\w.]+|" + _KOTLIN_MODIFIER_WORDS.encode() + rb")[ \t]+)*"
-    rb"(?:class|interface|object)\b[^{}\r\n]*\{(?P<body>[^\r\n]*)"
+_KOTLIN_CLASS_PREFIX = re.compile(
+    rb"[ \t]+|(?:@(?:`[^`\r\n]+`|[\w.\x80-\xff])+|"
+    + _KOTLIN_MODIFIER_WORDS.encode()
+    + rb")(?=[ \t])"
 )
+_KOTLIN_CLASS_LINE = re.compile(rb"(?:class|interface|object)\b[^{}\r\n]*\{(?P<body>[^\r\n]*)")
+
+
+def _kotlin_class_keyword_offset(line: bytearray) -> int:
+    offset = 0
+    while prefix := _KOTLIN_CLASS_PREFIX.match(line, offset):
+        offset = prefix.end()
+    return offset
 
 
 def _kotlin_class_line(line: bytearray) -> re.Match[bytes] | None:
@@ -745,7 +754,7 @@ def _kotlin_class_line(line: bytearray) -> re.Match[bytes] | None:
             if not openings:
                 line[start : token.end()] = b" " * (token.end() - start)
         elif not openings:
-            return _KOTLIN_CLASS_LINE.match(bytes(line))
+            return _KOTLIN_CLASS_LINE.match(bytes(line), _kotlin_class_keyword_offset(line))
     return None
 
 
