@@ -12,7 +12,7 @@ from __future__ import annotations
 # Reach: a single-repo ``repowise update`` checks it before the "already up to
 # date" return, so a checkout with no new commits re-scores on its next update
 # too, from the graph it re-parses, with no model call. A workspace update
-# checks it for each member; the hosted indexer does not.
+# checks it for each member.
 #
 # Deliberately *not* folded into ``config_fingerprint``: that fingerprint means
 # "this repo's config content changed", and a workspace update answers drift in
