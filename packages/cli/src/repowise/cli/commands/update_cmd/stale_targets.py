@@ -67,7 +67,7 @@ def pages_of_moved_links(
 
 
 def leave_moved_links_stale(run: UpdateRun) -> None:
-    """Mark the file pages of a wiki a model writes whose links moved and this plan leaves out.
+    """Mark the file pages of a wiki a model writes whose links moved and this run does not render.
 
     The cascade follows the importers in the graph as it is now, so it misses the file
     a change starts or stops importing. No model writes a file page: a later update
@@ -78,7 +78,9 @@ def leave_moved_links_stale(run: UpdateRun) -> None:
 
     # With the index lost the store has no links to compare with: all would look moved.
     moved = None if run.index_lost else _files_of_moved_links(run)
-    if not moved or not (left := moved.difference(run.affected.regenerate)):
+    # A run over the index alone renders no page of this wiki, its planned ones included.
+    rendered = () if run.index_only else run.affected.regenerate
+    if not moved or not (left := moved.difference(rendered)):
         return
     try:
         run_async(_mark_file_pages(run, left))

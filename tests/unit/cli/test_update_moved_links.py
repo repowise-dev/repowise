@@ -223,6 +223,7 @@ def test_a_model_run_marks_the_moved_links_it_does_not_render(
     stale_targets.leave_moved_links_stale(
         SimpleNamespace(
             repo_path=tmp_path,
+            index_only=False,
             index_lost=index_lost,
             affected=affected,
             graph_builder=SimpleNamespace(

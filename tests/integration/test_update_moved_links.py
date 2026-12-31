@@ -114,7 +114,9 @@ def test_an_index_only_update_of_a_model_wiki_keeps_the_mark(tmp_path: Path) -> 
     _git(repo, "commit", "-qam", "use the new helper")
     _run("update", repo, "--index-only", *_COMMON)
     assert _pages(repo) == {"old.py": ("stale", True), "new.py": ("stale", False)}
+    assert _names_caller(repo, "caller.py")[0] == "stale"
     assert _stale_above(repo) == above
 
     _run("update", repo, *update, *_COMMON)
     assert _pages(repo) == {"old.py": ("fresh", False), "new.py": ("fresh", True)}
+    assert _names_caller(repo, "caller.py")[0] == "fresh"
