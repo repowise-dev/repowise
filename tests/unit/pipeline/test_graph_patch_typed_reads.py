@@ -671,3 +671,29 @@ def test_an_added_file_does_not_move_the_other_imports_of_an_edited_one(tmp_path
     assert plan.eligible, plan.reason
     assert not wrong, "\n".join(wrong)
     assert "src/chain.ts" not in plan.scope
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "def go(x):\n    return x.__probe__()\n",
+        "from app.near import make\n\ndef go():\n    return make().__probe__()\n",
+    ],
+    ids=["a receiver of no known type", "what a function of another file gives"],
+)
+def test_a_written_call_of_a_method_between_underscores_follows_it(tmp_path: Path, use: str) -> None:
+    """The edit names the class, not the method: the reads lead to who writes the call."""
+    near = "class Near:\n    pass\n\ndef make():\n    return Near()\n"
+    files = {
+        "app/__init__.py": "",
+        "app/near.py": near,
+        "app/one.py": "class One:\n    def __probe__(self):\n        return 1\n",
+        "app/use.py": use,
+    }
+    method = near.replace("    pass\n", "    def __probe__(self):\n        return 2\n")
+    repo = PatchedRepo(tmp_path, files)
+    for step in ({**files, "app/near.py": method}, files):
+        plan, wrong, _ = repo.update(step)
+        assert plan.eligible, plan.reason
+        assert "app/use.py" in plan.scope
+        assert not wrong, "\n".join(wrong)

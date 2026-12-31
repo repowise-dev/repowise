@@ -90,12 +90,11 @@ _STR_LITERAL_RE = re.compile(r"""["'`]([^"'`\n]+)["'`]""")
 PATH_PREFIX_OFF_RE = re.compile(r"\bpathPrefix\s*:\s*false\b")
 COMPONENTS_KEY_RE = re.compile(r"(?m)^\s*components\s*:")
 
-#: Everything a reader looks for in the text of a ``nuxt.config``.
+#: Everything a reader looks for in the text of a ``nuxt.config``, beside :func:`_nuxt_dirs`.
 _CONFIG_READS = (
     _LANG_DIR_RE,
     _SRC_DIR_RE,
     _COMPAT_V4_RE,
-    _DIR_BLOCK_RE,
     _SERVER_DIR_RE,
     _EXTENDS_ARRAY_RE,
     _EXTENDS_STRING_RE,
@@ -104,9 +103,9 @@ _CONFIG_READS = (
 )
 
 
-def nuxt_config_reads(config: str) -> list[list[str]]:
+def nuxt_config_reads(config: str) -> list[object]:
     """What the readers of a ``nuxt.config`` can find in its text, comments and all."""
-    return [pattern.findall(config) for pattern in _CONFIG_READS]
+    return [_nuxt_dirs(config), *(pattern.findall(config) for pattern in _CONFIG_READS)]
 
 
 def _nuxt_dirs(config: str) -> dict[str, str]:
