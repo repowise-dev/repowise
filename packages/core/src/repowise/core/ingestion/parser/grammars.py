@@ -729,32 +729,42 @@ _KOTLIN_MISPARSED_SPANS = re.compile(
 
 
 _KOTLIN_CLASS_PREFIX = re.compile(
-    rb"[ \t]+|(?:@(?:`[^`\r\n]+`|[\w.\x80-\xff])+|"
+    rb"[ \t]+|@(?:`[^`\r\n]+`|[\w.\x80-\xff])+[ \t]*|(?:"
     + _KOTLIN_MODIFIER_WORDS.encode()
     + rb")(?=[ \t])"
 )
-_KOTLIN_CLASS_LINE = re.compile(rb"(?:class|interface|object)\b[^{}\r\n]*\{(?P<body>[^\r\n]*)")
+_KOTLIN_CLASS_KEYWORD = re.compile(rb"(?:class|interface|object)\b")
+_KOTLIN_HEADER_DELIMITER = re.compile(rb"`[^`\r\n]+`|[(){}]")
 
 
-def _kotlin_class_keyword_offset(line: bytearray) -> int:
+def _kotlin_class_keyword_offset(line: bytes) -> int | None:
+    """Step over each modifier and annotation, including its balanced argument list."""
+    from ..lang_helpers.source_prep import _kotlin_close_paren_of
+
     offset = 0
     while prefix := _KOTLIN_CLASS_PREFIX.match(line, offset):
         offset = prefix.end()
-    return offset
+        if prefix[0].startswith(b"@") and line.startswith(b"(", offset):
+            close = _kotlin_close_paren_of(line, offset)
+            if close < 0:
+                return None
+            offset = close + 1
+    return offset if _KOTLIN_CLASS_KEYWORD.match(line, offset) else None
 
 
-def _kotlin_class_line(line: bytearray) -> re.Match[bytes] | None:
-    """Skip annotation arguments and constructor defaults before looking for the body."""
-    openings: list[int] = []
-    for token in re.finditer(rb"[(){}]", line):
+def _kotlin_class_body_start(line: bytes) -> int | None:
+    """The first brace outside the constructor parameters and supertype arguments."""
+    offset = _kotlin_class_keyword_offset(line)
+    if offset is None:
+        return None
+    depth = 0
+    for token in _KOTLIN_HEADER_DELIMITER.finditer(line, offset):
         if token[0] == b"(":
-            openings.append(token.start())
-        elif token[0] == b")" and openings:
-            start = openings.pop()
-            if not openings:
-                line[start : token.end()] = b" " * (token.end() - start)
-        elif not openings:
-            return _KOTLIN_CLASS_LINE.match(bytes(line), _kotlin_class_keyword_offset(line))
+            depth += 1
+        elif token[0] == b")":
+            depth -= 1
+        elif depth == 0 and token[0] == b"{":
+            return token.end()
     return None
 
 
@@ -784,7 +794,7 @@ def _kotlin_comment_end(source: bytes, start: int) -> int:
     return len(source)
 
 
-def _kotlin_class_code(source: bytes) -> bytearray:
+def _kotlin_class_code(source: bytes) -> bytes:
     """Hide literals and comments, including nested block comments, at their byte offsets."""
     from ..lang_helpers.source_prep import _KOTLIN_STRING_OR_COMMENT_RE
 
@@ -796,7 +806,7 @@ def _kotlin_class_code(source: bytes) -> bytearray:
             end = _kotlin_comment_end(source, start)
         fill = b" " if token[0].startswith(b"/") else b"x"
         code[start:end] = re.sub(rb"[^\r\n]", fill, source[start:end])
-    return code
+    return bytes(code)
 
 
 def _kotlin_class_separators(source: bytes, errors: list[tuple[int, int]]) -> Iterable[int]:
@@ -806,13 +816,13 @@ def _kotlin_class_separators(source: bytes, errors: list[tuple[int, int]]) -> It
         next_start += len(line) + 1
         if b"{" not in line or not any(lo <= row <= hi for lo, hi in errors):
             continue
-        match = _kotlin_class_line(line)
-        if not match:
+        body = _kotlin_class_body_start(line)
+        if body is None:
             continue
-        offset = _kotlin_member_separator(match["body"])
+        offset = _kotlin_member_separator(line[body:])
         if offset is None:
             continue
-        pos = start + match.start("body") + offset
+        pos = start + body + offset
         if source[pos] in b" \t":
             yield pos
 

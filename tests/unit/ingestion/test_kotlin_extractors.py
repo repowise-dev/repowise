@@ -413,6 +413,8 @@ object Matcher {{
             '@Deprecated("legacy") class A',
             '@Étiquette("legacy") class A',
             '@`Important`("legacy") class A',
+            '@`Named{v}`("legacy") class A',
+            '@Deprecated ("legacy") class A',
             '@kotlin.Deprecated("legacy") @Suppress("unused") open class A',
             '@Deprecated("use B", ReplaceWith("B()")) internal class A',
         ],
@@ -476,9 +478,11 @@ class Last { fun nested() = items.map { it.trim() } }
             b"class C { fun c() {}/* note */}\n"
             b"class D { fun d() {} }\n"
             b"class E { fun e() { run() }\n}\n"
+            b'@Incomplete("text" class Missing { fun f() {} }\n'
+            b"class Host(val factory: () -> Unit = { run() }\n"
             b"/* outer /* inner */\nclass Hidden { fun f() {} }\n"
         )
-        assert list(_kotlin_class_separators(source, [(1, 8)])) == [source.index(b" }\nclass E {")]
+        assert list(_kotlin_class_separators(source, [(1, 10)])) == [source.index(b" }\nclass E {")]
 
     @pytest.mark.parametrize(
         ("src", "has_error"),
