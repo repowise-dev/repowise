@@ -108,7 +108,9 @@ async def test_a_deleted_caller_leaves_the_page_of_what_it_called(repo: Path) ->
     # No file of the change is left to render.
     moved = _spotlights(await _render(repo, prior=_stored(before), changed=set()))
 
-    assert set(moved) == {"symbol_spotlight:lib_3.py::work_3"}
+    page_id = "symbol_spotlight:lib_3.py::work_3"
+    assert set(moved) == {page_id}
+    assert moved[page_id].content == (await _render(repo))[page_id].content
 
 
 async def test_a_stale_spotlight_is_rendered_again(repo: Path) -> None:

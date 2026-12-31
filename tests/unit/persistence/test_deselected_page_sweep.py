@@ -178,8 +178,9 @@ class TestDeselectedSpotlights:
         assert await _ids(async_session) == stored
 
         new = await self._picks(async_session, repo_id, 9)
-        assert await _sweep(async_session, repo_id) == ["symbol_spotlight:src/f10.py::fn10"]
-        assert len(stored | new) - 1 == len(await _ids(async_session))
+        replaced = "symbol_spotlight:src/f10.py::fn10"
+        assert await _sweep(async_session, repo_id) == [replaced]
+        assert await _ids(async_session) == (stored | new) - {replaced}
 
     async def test_near_clone_loser_is_retired(self, async_session, repo_id) -> None:
         # Three same-shaped files in one directory: generation keeps the top one.
