@@ -14,7 +14,9 @@ from repowise.core.ingestion.framework_routes import (
     HTTP_METHODS,
     micronaut_annotations,
     spring_class_paths,
+    spring_class_verbs,
     spring_route_prefixes,
+    spring_route_verbs,
     spring_routes,
 )
 
@@ -39,24 +41,27 @@ class SpringDialect:
         content = ctx.content
         annotations = micronaut_annotations(content)
         class_paths = spring_class_paths(content, annotations)
+        class_verbs = spring_class_verbs(content, annotations)
         out: list[Contract] = []
         for route in outside_comments(ctx, spring_routes(content, annotations)):
-            # An unrestricted `@RequestMapping` serves every verb (`*`);
-            # an unreadable path or unsupported verb is refused.
+            # An unrestricted `@RequestMapping` inherits class-level verbs or
+            # serves every verb (`*`) when neither level restricts `method`.
             if route.path is None:
                 continue
-            method = "*" if route.verb == "ALL" else route.verb
-            if method != "*" and method not in HTTP_METHODS:
+            verbs = spring_route_verbs(class_verbs, route.offset) if route.verb == "ALL" else (route.verb,)
+            methods = [v for v in ("*" if v == "ALL" else v for v in verbs) if v == "*" or v in HTTP_METHODS]
+            if not methods:
                 continue
             for prefix in spring_route_prefixes(class_paths, route.offset) or ():
-                c = build_provider_contract(
-                    ctx,
-                    method=method,
-                    # An empty mapping on an unmapped class is the root route.
-                    path_raw=compose_prefix(prefix, route.path) or "/",
-                    framework="spring",
-                    line=line_at(content, route.offset),
-                )
-                if c is not None:
-                    out.append(c)
+                for method in methods:
+                    c = build_provider_contract(
+                        ctx,
+                        method=method,
+                        # An empty mapping on an unmapped class is the root route.
+                        path_raw=compose_prefix(prefix, route.path) or "/",
+                        framework="spring",
+                        line=line_at(content, route.offset),
+                    )
+                    if c is not None:
+                        out.append(c)
         return out

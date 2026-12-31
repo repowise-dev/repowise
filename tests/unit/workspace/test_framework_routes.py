@@ -1044,3 +1044,29 @@ def test_spring_unrestricted_request_mapping_links_to_get_consumer(tmp_path: Pat
     assert [(lk.provider_repo, lk.contract_id, lk.consumer_contract_id) for lk in links] == [
         ("backend", "http::*::/api/meta", "http::GET::/api/meta")
     ]
+
+
+def test_spring_class_level_request_method_inherited_by_unrestricted_method(tmp_path: Path) -> None:
+    from repowise.core.workspace.matching import match_contracts
+
+    backend = tmp_path / "backend"
+    backend.mkdir()
+    (backend / "MetaController.java").write_text(
+        "@RestController\n"
+        '@RequestMapping(value = "/api", method = RequestMethod.POST)\n'
+        "class MetaController {\n"
+        '    @RequestMapping("/meta")\n'
+        '    String meta() { return "m"; }\n'
+        '    @GetMapping("/health")\n'
+        '    String health() { return "ok"; }\n'
+        "}\n"
+    )
+    frontend = tmp_path / "frontend"
+    frontend.mkdir()
+    (frontend / "client.ts").write_text('export const load = () => fetch("/api/meta");\n')
+
+    providers = [c for c in HttpExtractor().extract(backend, "backend") if c.role == "provider"]
+    assert {c.contract_id for c in providers} == {"http::POST::/api/meta", "http::GET::/api/health"}
+
+    consumers = [c for c in HttpExtractor().extract(frontend, "frontend") if c.role == "consumer"]
+    assert match_contracts(providers + consumers) == []
