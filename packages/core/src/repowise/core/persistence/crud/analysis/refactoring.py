@@ -12,7 +12,7 @@ what makes them agree.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
@@ -46,6 +46,8 @@ if TYPE_CHECKING:
 # one triage system rather than one per layer.
 ALLOWED_STATUSES = ("open", "acknowledged", "resolved", "false_positive")
 
+_LIVE_STATUSES = ("open", "acknowledged")
+
 # Owned end to end by ``crud/analysis/performance.py``, which rebuilds these
 # rows from the merged stored findings once per index on both paths.
 _PERFORMANCE_TYPE = "performance_fix"
@@ -73,6 +75,24 @@ _REFRESHED_COLUMNS = (
     "source_biomarker",
     "opportunity_id",
 )
+
+
+def _said(plan: Any) -> dict[str, Any]:
+    """What a stored row or a detected plan says, but for what the finalizers write on it:
+    its gain, and its callers where they count those."""
+    from ....analysis.health.refactoring.recommendations import SUMMED_CALLERS
+
+    values = (
+        {name: getattr(plan, name) for name in _REFRESHED_COLUMNS}
+        if isinstance(plan, RefactoringSuggestion)
+        else _refactoring_row_kwargs(plan, "", public_id="-")
+    )
+    said = {name: values.get(name) for name in _REFRESHED_COLUMNS if name != "impact_delta"}
+    for name in ("plan_json", "evidence_json", "blast_radius_json"):
+        said[name] = json.loads(said[name] or "{}")
+    if plan.refactoring_type in SUMMED_CALLERS:
+        said["blast_radius_json"].pop("callers", None)
+    return said
 
 
 def _refactoring_row_kwargs(
@@ -443,6 +463,63 @@ async def upsert_refactoring_suggestions(
         payoff=payoff,
         users_known=users_known,
     )
+
+
+async def upsert_moved_plans(
+    session: AsyncSession,
+    repository_id: str,
+    suggestions: list[Any],
+    *,
+    file_paths: Collection[str],
+    refactoring_type: str,
+    payoff: PayoffContext | None = None,
+    users_known: bool = True,
+) -> int:
+    """:func:`upsert_refactoring_suggestions` for the files whose plans say something new.
+
+    *suggestions* are all plans of the kind in *file_paths*. A written row loses its rank
+    until the finalizers run, so a file that says the same is left alone. Returns how many
+    files moved.
+    """
+    from ....analysis.health.refactoring.identity import (
+        REFACTORING_MODEL_VERSION,
+        assign_public_ids,
+    )
+
+    scope = set(file_paths)
+    rows = await session.scalars(
+        select(RefactoringSuggestion).where(
+            RefactoringSuggestion.repository_id == repository_id,
+            RefactoringSuggestion.refactoring_type == refactoring_type,
+            RefactoringSuggestion.status.in_(_LIVE_STATUSES),
+        )
+    )
+    live = [row for row in rows if row.file_path in scope]
+    public_ids = assign_public_ids(suggestions)
+    stored = await _reusable_rows(
+        session, repository_id, live, public_ids, REFACTORING_MODEL_VERSION
+    )
+    moved = set()
+    for suggestion, public_id in zip(suggestions, public_ids, strict=True):
+        row = stored.get(public_id)
+        gone = row is None or plan_is_gone(row.status, row.status_reason)
+        if gone or row.file_path not in scope or _said(row) != _said(suggestion):
+            moved.add(suggestion.file_path)
+        if not gone and row.status not in _LIVE_STATUSES:
+            # Only live rows are priced again, so a plan a person closed keeps its gain.
+            suggestion.impact_delta = row.impact_delta
+    detected = set(public_ids)
+    moved |= {row.file_path for row in live if row.public_id not in detected}
+    await upsert_refactoring_suggestions(
+        session,
+        repository_id,
+        suggestions,
+        file_paths=sorted(moved),
+        refactoring_type=refactoring_type,
+        payoff=payoff,
+        users_known=users_known,
+    )
+    return len(moved)
 
 
 async def update_refactoring_suggestion_status(
