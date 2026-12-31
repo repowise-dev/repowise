@@ -104,8 +104,8 @@ async def _load_prior_page_ids(
                 pid
                 for pid, tp, *_ in rows
                 if (tp or "").split("::", 1)[0] in content_paths
-                # Their metadata says which routes they list.
-                or pid.startswith("api_contract:")
+                # Their metadata says which routes they list, or which render they are.
+                or pid.startswith(("api_contract:", "symbol_spotlight:"))
             ]
             prior.update(await _prior_bodies(session, repo.id, wanted))
             return prior
@@ -379,7 +379,8 @@ def _render_pages(
         if complete_context
         else {p: s for p, s in source_map.items() if p in regen_set}
     )
-    if not affected_parsed:
+    # An empty slice still renders: the callers a deleted file took away.
+    if not parsed_files:
         return []
 
     try:
@@ -630,6 +631,48 @@ async def _load_stale_file_page_ages(repo_path: Path) -> dict[str, float]:
         await engine.dispose()
 
 
+def load_stored_file_links(repo_path: Path) -> set[tuple[str, str, str, str | None]] | None:
+    """The store's file-to-file code edges as ``(source, target, type, hint)``; ``None`` unread."""
+    return run_async(_load_stored_file_links(repo_path))
+
+
+async def _load_stored_file_links(repo_path: Path) -> set[tuple[str, str, str, str | None]] | None:
+    from sqlalchemy import select as sa_select
+
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.ingestion.models import NON_CODE_EDGE_TYPES
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.persistence.models import GraphEdge
+
+    engine = None
+    try:
+        engine = create_engine(get_db_url_for_repo(repo_path))
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                return None
+            rows = await session.execute(
+                sa_select(
+                    GraphEdge.source_node_id,
+                    GraphEdge.target_node_id,
+                    GraphEdge.edge_type,
+                    GraphEdge.hint_source,
+                ).where(
+                    GraphEdge.repository_id == repo.id,
+                    GraphEdge.edge_type.not_in(sorted(NON_CODE_EDGE_TYPES)),
+                    GraphEdge.source_node_id.not_like("%::%"),
+                    GraphEdge.target_node_id.not_like("%::%"),
+                )
+            )
+            return {tuple(row) for row in rows}
+    except Exception:
+        return None
+    finally:
+        if engine is not None:
+            await engine.dispose()
+
+
 async def _load_file_page_render_keys(repo_path: Path) -> dict[str, str]:
     from repowise.cli.helpers import get_db_url_for_repo
     from repowise.core.persistence import create_engine, create_session_factory, get_session
@@ -674,7 +717,7 @@ def hydrate_symbol_complexity(repo_path: Path, parsed_files: list, paths: set[st
 
     A parse leaves every symbol at the default of 1; only health analysis
     measures it, and an update analyses the changed files alone. Any other
-    file it re-renders would otherwise print 1 on every spotlight. The stored
+    file would otherwise print 1 on its spotlights, and rank them lower. The stored
     value is what the last full health run measured for code that has not
     changed since. Best effort: an unreadable store leaves the defaults.
     """
@@ -723,68 +766,6 @@ def with_stored_git_meta(
 
     stored = run_async(load_stored_git_rows(repo_path, missing))
     return None if stored is None else {**stored, **git_meta_map}
-
-
-def load_spotlight_render_keys(repo_path: Path) -> dict[str, list[str]]:
-    """``defining file path -> render keys`` for the wiki's symbol spotlights.
-
-    Grouped by file rather than returned per page id because that is the unit
-    the sweep and the regeneration both work in: a spotlight's target path is
-    ``<file>::<symbol>``, and one stale spotlight makes its whole file the work
-    item. A row with no key is kept as an empty string, which is what a page
-    written before spotlights carried a fingerprint looks like.
-    """
-    return run_async(_load_spotlight_render_keys(repo_path))
-
-
-async def _load_spotlight_render_keys(repo_path: Path) -> dict[str, list[str]]:
-    from repowise.cli.helpers import get_db_url_for_repo
-    from repowise.core.persistence import create_engine, create_session_factory, get_session
-
-    engine = create_engine(get_db_url_for_repo(repo_path))
-    try:
-        import json
-
-        from sqlalchemy import select as sa_select
-
-        from repowise.core.generation.page_generator.structural import RENDER_KEY
-        from repowise.core.persistence.crud import get_repository_by_path
-        from repowise.core.persistence.models import Page
-
-        async with get_session(create_session_factory(engine)) as session:
-            repo = await get_repository_by_path(session, str(repo_path))
-            if repo is None:
-                return {}
-            rows = await session.execute(
-                sa_select(Page.target_path, Page.metadata_json).where(
-                    Page.repository_id == repo.id, Page.page_type == "symbol_spotlight"
-                )
-            )
-            keys: dict[str, list[str]] = {}
-            for target_path, meta_json in rows:
-                if not target_path or "::" not in target_path:
-                    # Not a shape this sweep can attribute to a file. Skipping
-                    # it means the page is left alone rather than re-rendered
-                    # on every run against an expectation we cannot compute.
-                    continue
-                try:
-                    meta = json.loads(meta_json or "{}")
-                except (TypeError, ValueError):
-                    meta = {}
-                file_path = target_path.split("::", 1)[0]
-                keys.setdefault(file_path, []).append(str(meta.get(RENDER_KEY) or ""))
-            return keys
-    except Exception as exc:
-        # Same contract as the file-page loader: never block an update on it.
-        # Said out loud rather than swallowed, because the failure is silent by
-        # construction — returning nothing makes every spotlight look current,
-        # so an improved template would quietly never land and the run would
-        # still report success. Printed rather than logged: the CLI sets the
-        # logger to ERROR, so a warning there would not survive.
-        console.print(f"[yellow]Could not read spotlight render keys: {exc}[/yellow]")
-        return {}
-    finally:
-        await engine.dispose()
 
 
 # Repo-wide pages the cascade marks stale on any decay. Both are model types.

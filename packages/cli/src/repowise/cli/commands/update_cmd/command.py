@@ -313,7 +313,7 @@ def _finish_outcome(
         with timed(timings, "decisions_shared"):
             keep_decisions_current(repo_path)
         with timed(timings, "read_snapshots"):
-            refresh_read_snapshots(repo_path)
+            refresh_read_snapshots(repo_path, walked)
         with timed(timings, "routes"):
             refresh_stale_tables(repo_path)
         with timed(timings, "contracts"):
@@ -803,9 +803,8 @@ def _current_renderer_fingerprint(repo_path) -> str:
 def _stale_renderer_paths(repo_path, parsed_files) -> list[str]:
     """File paths whose stored pages predate the current structural renderers.
 
-    Covers file pages and symbol spotlights. Both sweeps return file paths, so
-    the union is the set of files to re-parse; regenerating a file re-renders
-    every page derived from it, including its spotlights.
+    File pages only: each run compares every spotlight's own key where it
+    renders them.
 
     Never raises: a failure here means the run behaves exactly as it did
     before the fingerprint existed, which is the safe direction. The style and
@@ -813,29 +812,21 @@ def _stale_renderer_paths(repo_path, parsed_files) -> list[str]:
     would look stale on every run.
     """
     try:
-        from repowise.core.generation.page_generator.structural import (
-            stale_file_page_paths,
-            stale_spotlight_paths,
-        )
+        from repowise.core.generation.page_generator.structural import stale_file_page_paths
 
-        from .deterministic import load_file_page_render_keys, load_spotlight_render_keys
+        from .deterministic import load_file_page_render_keys
 
-        parsed_files = list(parsed_files)
         language, style_fp, template_dir = _renderer_inputs(repo_path)
-        kwargs = {
-            "language": language,
-            "style_fingerprint": style_fp,
-            "template_dir": template_dir,
-        }
-
-        stale: list[str] = []
         stored_pages = load_file_page_render_keys(repo_path)
-        if stored_pages:
-            stale.extend(stale_file_page_paths(stored_pages, parsed_files, **kwargs))
-        stored_spotlights = load_spotlight_render_keys(repo_path)
-        if stored_spotlights:
-            stale.extend(stale_spotlight_paths(stored_spotlights, parsed_files, **kwargs))
-        return list(dict.fromkeys(stale))
+        if not stored_pages:
+            return []
+        return stale_file_page_paths(
+            stored_pages,
+            parsed_files,
+            language=language,
+            style_fingerprint=style_fp,
+            template_dir=template_dir,
+        )
     except Exception as exc:
         log.debug("update.stale_renderer_check_failed", error=str(exc))
         return []
@@ -2145,8 +2136,11 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
         run.state[STALE_PAGES_PLANNED_KEY] = run.sync_point
     # The builder's cached pagerank spares a full-graph pass.
     from .deterministic import load_stale_file_page_ages
+    from .stale_targets import pages_of_moved_links
 
-    run.affected = run.detector.get_affected_pages(
+    run.affected = pages_of_moved_links(
+        run, opts, file_diffs
+    ) or run.detector.get_affected_pages(
         file_diffs,
         run.graph_builder.graph(),
         run.cascade_budget,
@@ -2323,10 +2317,13 @@ def _analyze_changes(run: UpdateRun) -> None:
         with_stored_git_meta,
     )
 
+    # Spotlights are ranked over the whole repository, so every file health does not
+    # measure below. It measures none of the uncommitted ones.
+    measured = set() if run.working_tree_only else {fd.path for fd in run.file_diffs}
     hydrate_symbol_complexity(
         run.repo_path,
         run.parsed_files,
-        set(run.affected.regenerate) - {fd.path for fd in run.file_diffs},
+        {pf.file_info.path for pf in run.parsed_files} - measured,
     )
 
     # Stored git rows and p80 keep the dead-code and hotspot gates repo-wide.
@@ -2467,27 +2464,31 @@ def _dead_code_unchanged(run: UpdateRun) -> bool:
     return all(map(is_prose, rendered)) and not run.stale_deterministic_ids
 
 
-def _kg_shape_unchanged(run: UpdateRun, prior_fingerprint: str | None) -> bool:
-    """Whether the refresh will only patch the changed files' nodes (no rebuild)."""
+def _kg_unchanged(run: UpdateRun, prior_fingerprint: str | None) -> tuple[bool, bool]:
+    """Whether the refresh only patches the changed files' nodes, and whether the layers stand."""
     from repowise.core.analysis.knowledge_graph import (
         compute_kg_fingerprint,
+        same_kg_shape,
         should_skip_kg_rebuild,
     )
 
     try:
         fingerprint = compute_kg_fingerprint(run.graph_builder)
     except Exception:
-        return False
+        return False, False
     kg_path = run.repo_path / ".repowise" / "knowledge-graph.json"
-    return should_skip_kg_rebuild(prior_fingerprint, fingerprint, kg_path)
+    return (
+        should_skip_kg_rebuild(prior_fingerprint, fingerprint, kg_path),
+        kg_path.exists() and same_kg_shape(prior_fingerprint, fingerprint),
+    )
 
 
 def _refresh_knowledge_graph_stage(run: UpdateRun) -> None:
     """Rebuild the knowledge graph when its fingerprint moved (not before a commit)."""
     prior_fingerprint = (run.state.get("knowledge_graph") or {}).get("fingerprint")
-    shape_unchanged = _kg_shape_unchanged(run, prior_fingerprint)
+    unchanged, shape_unchanged = _kg_unchanged(run, prior_fingerprint)
     if run.working_tree_only:
-        run.knowledge_graph_outdated = not shape_unchanged
+        run.knowledge_graph_outdated = not unchanged
         return
     run.knowledge_graph_shape_unchanged = shape_unchanged
     failures: list[str] = []

@@ -354,6 +354,8 @@ async def _save_rescore(
     from repowise.core.pipeline.phase_timing import timed
     from repowise.core.workspace.update import get_head_commit
 
+    from .recent_counts import recount_recent_commits
+
     # Graph nodes first: the plan annotations the writer below stores
     # read each symbol's ``public_api`` from them.
     with timed(stage_timings, "persist.graph_nodes"):
@@ -383,8 +385,11 @@ async def _save_rescore(
         await _reread_by_origin(session, repo.id, repo_path, graph_builder, moved)
         await persist_entries(session, repo.id, graph_builder, parsed_files)
     # Rows for the files blamed above, so the next re-score reads them.
-    if report.function_blame_rows:
-        await replace_git_function_blame_for_files(session, repo.id, report.function_blame_rows)
+    await replace_git_function_blame_for_files(
+        session, repo.id, report.function_blame_rows, file_paths=report.function_blame_files
+    )
+    with timed(stage_timings, "persist.recent_counts"):
+        await recount_recent_commits(session, repo.id, repo_path)
     if coverage.authoritative:
         await _save_reingested_coverage(session, repo, repo_path, coverage)
 

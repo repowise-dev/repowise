@@ -233,8 +233,18 @@ def test_deleted_paths_are_keyed_from_the_git_root(tmp_path: Path) -> None:
     assert gone_git_paths(tmp_path / "pkg", diffs) == {"pkg/gone.py", "pkg/old.py"}
 
 
-async def test_complexity_is_restored_outside_the_diffed_files(repo, monkeypatch):
-    # A traversal change persists every file, but partial health measured only the diff.
+@pytest.mark.parametrize(
+    ("health_report", "measured"),
+    [
+        # A traversal change persists every file, but partial health measured only the diff.
+        (object(), ["src/a.py"]),
+        # An update of uncommitted files runs no health: nothing was measured.
+        (None, []),
+    ],
+)
+async def test_complexity_is_restored_for_the_unmeasured_files(
+    repo, monkeypatch, health_report, measured
+):
     rec = StepRecorder(monkeypatch)
     install_shared_steps(rec)
 
@@ -243,7 +253,7 @@ async def test_complexity_is_restored_outside_the_diffed_files(repo, monkeypatch
         graph_builder(),
         dict(GIT_META),
         dead_code_report(),
-        object(),
+        health_report,
         ["src/a.py", "src/b.py"],
         file_diffs=file_diffs(),
         parsed_files=parsed_files(),
@@ -253,7 +263,7 @@ async def test_complexity_is_restored_outside_the_diffed_files(repo, monkeypatch
     )
 
     [(args, _kwargs)] = rec.args_of("restore_stored_complexity")
-    assert args[-1] == ["src/a.py"]
+    assert args[-1] == measured
 
 
 def test_install_shared_steps_restores_real_full_text_search(

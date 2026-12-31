@@ -10,6 +10,7 @@ and ``when`` for those the stores say so of.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections import Counter
 from collections.abc import Callable
@@ -101,19 +102,10 @@ BY_DESIGN = (
     Known(
         "an update rewrites the pages of changed files, and leaves the others as they are",
         (
-            *_of("page_fts[file_page].", "content", "summary"),
             *_of("page_fts[module_page].", "content", "digest"),
             "page_fts[onboarding].content",
             *_of("page_fts[repo_overview].", "content", "summary"),
-            "wiki_pages[api_contract].metadata_json/backlinks",
-            *_of("wiki_pages[file_page].", "content", "source_hash", "summary"),
-            *_of(
-                "wiki_pages[file_page].metadata_json/",
-                "backlinks",
-                "layer_role",
-                "related_pages",
-                "wiki_links",
-            ),
+            "wiki_pages[file_page].metadata_json/backlinks",
             *_of(
                 "wiki_pages[module_page].",
                 "content",
@@ -146,6 +138,15 @@ BY_DESIGN = (
         ),
     ),
     Known(
+        "the commits of the last 90 days grow old without a change to the file",
+        (
+            "page_fts[file_page].content",
+            *_of("wiki_pages[file_page].", "content", "source_hash"),
+        ),
+        ("cool_untouched_hotspots",),
+        when=lambda found, stores: _only_the_recent_commits_differ(found, stores),
+    ),
+    Known(
         "a module page that names a file that is gone is stale until ``update --full``",
         ("wiki_pages[module_page].freshness_status",),
         (
@@ -164,24 +165,24 @@ BY_DESIGN = (
     Known(
         "the same: an untouched page also keeps the links it gives to a changed one",
         (
-            "wiki_pages[changed api_contract].metadata_json/backlinks",
             "wiki_pages[changed file_page].metadata_json/backlinks",
         ),
     ),
 )
 
 
+def _only_the_recent_commits_differ(found: Difference, stores: Stores) -> bool:
+    content = "SELECT content FROM wiki_pages WHERE id = ?"
+    ours, theirs = (
+        [re.sub(r"\d+ in the last 90 days", "", text) for text in _values(store, content, found.row)]
+        for store in (stores.update, stores.fresh)
+    )
+    return ours == theirs
+
+
 def _values(store: Path, query: str, key: str) -> list:
     with closing(sqlite3.connect(store / "wiki.db")) as db:
         return [row[0] for row in db.execute(query, (key,))]
-
-
-def _was_never_written(found: Difference, stores: Stores) -> bool:
-    path = found.row.partition(":")[2].partition("::")[0]
-    page = "SELECT id FROM wiki_pages WHERE id = ?"
-    return path not in stores.changed and not any(
-        _values(store, page, found.row) for store in stores.earlier
-    )
 
 
 def _only_the_order_differs(found: Difference, _stores: Stores) -> bool:
@@ -190,41 +191,9 @@ def _only_the_order_differs(found: Difference, _stores: Stores) -> bool:
 
 TO_FIX = (
     Known(
-        "a function that becomes important gets no page of its own while its file is untouched",
-        _at(
-            "symbol_spotlight:shop/tables.py::code",
-            "page_fts[symbol_spotlight].+row",
-            "wiki_pages[symbol_spotlight].+row",
-        ),
-        (
-            "add_files",
-            "delete_a_file",
-            "rename_a_file",
-            "test_an_untouched_file",
-            "edit_a_conftest",
-            "add_a_conftest_above_untouched_tests",
-            "mark_a_file_generated",
-            "edit_docs_only",
-            "edit_one_side_of_a_clone",
-            "break_a_clone",
-        ),
-        when=_was_never_written,
-    ),
-    Known(
         "the stored answer names the commit of the run before",
         ("read_snapshots.payload_json/basis",),
         ("delete_a_file", "edit_docs_only"),
-    ),
-    Known(
-        "an import that moves without changing the number of nodes, edges or communities "
-        "does not rebuild the knowledge graph",
-        (
-            "knowledge-graph.json:/edges[]",
-            "knowledge-graph.json:/nodes[]",
-            "knowledge_graph_tour_steps[file_page].target_path",
-            "knowledge_graph_tour_steps[file_page].title",
-        ),
-        ("change_an_import",),
     ),
     Known(
         "the exported tour lists no wiki pages where a fresh one leaves the key out",
@@ -235,11 +204,6 @@ TO_FIX = (
         ("knowledge_graph_layers.node_ids_json",),
         ("edit_docs_only", "edit_one_side_of_a_clone", "break_a_clone"),
         when=_only_the_order_differs,
-    ),
-    Known(
-        "a function keeps its recent commits after they leave the window",
-        ("git_function_blame.recent_mod_count",),
-        ("cool_untouched_hotspots",),
     ),
     Known(
         "the age of dead code stands still on a commit without code",
@@ -373,11 +337,6 @@ FINDINGS = (
         "events: the same, with one for each of the two commits",
         ("events.-row @ ownership_shift|shop|",),
         ("outrank_untouched_hotspots", "drop_the_busier_files"),
-    ),
-    Known(
-        "module-page: an untouched page keeps the links it had",
-        ("wiki_pages[module_page].metadata_json/backlinks",),
-        ("raise_the_bar_for_much_used_code",),
     ),
     Known(
         "module-page: stale until ``update --full`` when it names a file that is gone",
