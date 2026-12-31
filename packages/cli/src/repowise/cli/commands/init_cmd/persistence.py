@@ -991,7 +991,8 @@ def stamp_fresh_index(state: dict[str, Any], repo_path: Path, result: Any) -> No
     # This index's health rows were written by the current analyzer, so start
     # tracking it here — otherwise a fresh install carries no stamp and the
     # first analyzer change after it cannot tell it needs a re-score. A pass that
-    # failed wrote none: 0 makes the first update score every file.
+    # failed wrote none: 0 makes the first update score every file. A file it could
+    # not read does not count, or one that never reads costs every update a full pass.
     scored = getattr(result, "health_report", None) is not None
     state["health_analyzer_version"] = HEALTH_ANALYZER_VERSION if scored else 0
     # Same reasoning for the security scanner (#3072): this run just scanned

@@ -943,6 +943,7 @@ async def _full_index_update(
             git_history_refreshed=getattr(result, "git_summary", None) is not None,
             # The full pipeline scores every file with this build's analyzer.
             health_rescored=getattr(result, "health_report", None) is not None,
+            # Not for a file it could not read: one that never reads would be owed each time.
             health_owed=getattr(result, "health_report", None) is None,
             # The full pipeline scans every file with this build's scanner.
             security_rescanned=True,
