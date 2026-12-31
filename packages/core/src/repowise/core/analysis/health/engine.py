@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import os
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -78,10 +78,12 @@ from .pool_jobs import WalkJob, run_extract_method_job, run_walk_job
 from .ranking import deduction_by_path
 from .refactoring import (
     PerformancePlanPolicy,
+    RefactoringContext,
     RefactoringSuggestion,
     performance_fix_suggestions,
     rank_suggestions,
 )
+from .refactoring.graph_reads import UNREAD, beside_graph, graph_reads
 from .refactoring.graph_signals import (
     build_file_scc_index,
     build_methods_by_file,
@@ -360,6 +362,8 @@ class HealthAnalyzer:
         #: What failed in this pass, though it may not in another: files (:meth:`note_failed`)
         #: and the clone detection.
         self.incomplete: set[str] = set()
+        #: Files where a detector of the ``GRAPH_PLANS`` failed: judged at the next update too.
+        self.unjudged: set[str] = set()
         self.test_index = RepoTestIndex(self.graph, self.parsed_files, self._execution_graph)
         self.perf_stage = CrossFunctionPerfStage(
             self.graph,
@@ -481,9 +485,13 @@ class HealthAnalyzer:
         )
         with timed(timings, "analysis.health.walk"):
             walked = self._walk_files(
-                self._target_files(changed_set), run.vocab, on_step, partial=changed_set is not None
+                self._target_files(changed_set),
+                run.vocab,
+                on_step,
+                partial=changed_set is not None,
+                save=stored is None,
             )
-        return self._score(
+        report = self._score(
             run,
             walked,
             dup_report,
@@ -493,6 +501,9 @@ class HealthAnalyzer:
             timings=timings,
             stored=stored,
         )
+        if stored is not None:  # with the walks of the unchanged files it judged again
+            self._save_walk_cache(keep_unused=True)
+        return report
 
     def measure_complexity(self, config: dict | None, paths: set[str]) -> set[str]:
         """Stamp the symbols of *paths* as :meth:`analyze` does, and score nothing.
@@ -664,10 +675,12 @@ class HealthAnalyzer:
         on_step: Any | None,
         *,
         partial: bool = False,
+        save: bool = True,
     ) -> list[tuple[Any, FileComplexity]]:
         """Walk every target before any biomarker runs, so the repo-wide
         percentiles are computed once over the whole walked set. *partial*
-        (a changed-files pass) keeps the cached walks of the files it skipped.
+        (a changed-files pass) keeps the cached walks of the files it skipped;
+        without *save* the caller saves them, when no more walks can follow.
 
         An update walks here, and after a walker change its cache misses
         everything once: those walks go to the spawn pool as in
@@ -681,6 +694,15 @@ class HealthAnalyzer:
             if on_step:
                 on_step(pf.file_info.path)
 
+        walked = self._walk_more(targets, vocab, tick)
+        if save:
+            self._save_walk_cache(keep_unused=partial)
+        return walked
+
+    def _walk_more(
+        self, targets: list[Any], vocab: AssertVocabulary, tick: Any = lambda _pf: None
+    ) -> list[tuple[Any, FileComplexity]]:
+        """The walks of *targets* off the loaded cache; many misses go to the spawn pool."""
         requests = [_walk_request_or_empty(self, pf, vocab) for pf in targets]
         results: list[Any] = [PENDING] * len(targets)
         pending: list[int] = []
@@ -696,7 +718,6 @@ class HealthAnalyzer:
             if results[i] is PENDING:
                 results[i] = self._finish_walk(targets[i], requests[i])
                 tick(targets[i])
-        self._save_walk_cache(keep_unused=partial)
         return list(zip(targets, results, strict=True))
 
     async def _walk_files_async(
@@ -812,11 +833,56 @@ class HealthAnalyzer:
         if isinstance(error, OSError | MemoryError | ParseWorkerCrashError):
             self.incomplete.add(pf.file_info.path)
 
-    def _usage(self) -> Usage | None:
+    def _usage(
+        self, evaluator: FileEvaluator, nloc: Mapping[str, int], stored: StoredSignals | None
+    ) -> Usage | None:
         index = self._execution_graph()
         if self.incomplete or index is None:
             return None
-        return Usage(self.file_dependents(), dict(index.in_degree))
+        reads = beside = None
+        if evaluator.run.refactoring_enabled:
+            beside = beside_graph(self.community_label_map, evaluator.split_partial_types)
+            held = stored is not None and stored.graph_held and stored.beside_graph == beside
+            was = stored.graph_reads if held else None
+            reads = self._graph_reads(evaluator, nloc, was, stored.files if was is not None else ())
+        return Usage(self.file_dependents(), dict(index.in_degree), reads, beside)
+
+    def _graph_reads(
+        self,
+        evaluator: FileEvaluator,
+        nloc: Mapping[str, int],
+        was: Mapping[str, str] | None,
+        kept: Collection[str],
+    ) -> dict[str, str]:
+        """*nloc* is each scored file's own: a short file has no Split File plan. The files
+        *kept* read the same graph as when *was* was made, so they keep what it says."""
+        methods, split = evaluator.methods_by_file or {}, evaluator.split_partial_types
+        reads: dict[str, str | None] = {path: (was or {}).get(path) for path in kept}
+        for pf in self._target_files(None):
+            path = pf.file_info.path
+            if reads.get(path, UNREAD) != UNREAD:
+                continue
+            ctx = RefactoringContext(
+                file_path=path,
+                language=pf.file_info.language,
+                nloc=nloc.get(path) or 0,
+                community_label_map=self.community_label_map,
+                graph=self.graph,
+                file_methods=methods.get(path, ()),
+            )
+            split_types = () if ctx.language != "csharp" else split and split.get(path, ())
+            # Any type may be split: C++ and others have more kinds than "class".
+            types = [s.id for s in pf.symbols if s.kind not in ("function", "method")]
+            try:
+                reads[path] = graph_reads(ctx, types, split_types)
+            except Exception as exc:  # the others keep theirs
+                log.warning("health_graph_reads_failed", path=path, error=repr(exc))
+                reads[path] = UNREAD
+        return {path: read for path, read in reads.items() if read}
+
+    def _leave_unjudged(self, usage: Usage | None) -> None:
+        if usage is not None and usage.graph_reads is not None:
+            usage.graph_reads.update(dict.fromkeys(self.unjudged, UNREAD))
 
     def _score(
         self,
@@ -866,8 +932,20 @@ class HealthAnalyzer:
         if stored is not None:
             with timed(timings, "analysis.health.neighbours"):
                 neighbours = evaluate_neighbours(self, evaluator, stored)
+        # A partial pass that had no stored answers to compare judged only its own files.
+        usage = None
+        if changed_files is None or stored is not None:
+            nloc = {path: was.nloc for path, was in stored.files.items()} if stored else {}
+            with timed(timings, "analysis.health.usage"):
+                usage = self._usage(
+                    evaluator,
+                    nloc | {metric.file_path: metric.nloc for metric in metrics},
+                    stored,
+                )
+        if stored is not None:
             with timed(timings, "analysis.health.neighbour_plans"):
-                other_plans = neighbour_plans(self, evaluator, stored)
+                other_plans = neighbour_plans(self, evaluator, stored, usage, neighbours)
+        self._leave_unjudged(usage)
         # KPIs are repo-wide; on an incremental run they would be biased
         # by the changed-files subset. Skip them in that case — the
         # ``persist`` step recomputes KPIs from the merged DB rows.
@@ -889,8 +967,7 @@ class HealthAnalyzer:
             neighbour_plans=other_plans,
             function_facts=self._function_fact_rows(walked),
             function_tests=function_tests,
-            # A partial pass that had no stored answers to compare judged only its own files.
-            usage=self._usage() if changed_files is None or stored is not None else None,
+            usage=usage if not self.incomplete else None,
             incomplete=frozenset(self.incomplete),
             repo_function_mod_p80=full_repo_fn_mod_p80,
             function_churn=function_churn,

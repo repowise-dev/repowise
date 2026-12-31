@@ -18,6 +18,7 @@ from repowise.core.pipeline.incremental.changes import (
     Unknown,
     compare_graphs,
     moved_counts,
+    only_places_moved,
 )
 from repowise.core.pipeline.incremental.graph import _graph_delta
 
@@ -133,3 +134,23 @@ def test_the_record_of_a_run_holds_counts_or_the_reason() -> None:
 
     assert moved_counts(compare_graphs(graph, before)) == {"nodes": 1, "edges": 1}
     assert moved_counts(Unknown(REPAIR)) == {"unknown": REPAIR}
+
+
+@pytest.mark.parametrize(
+    ("move", "places"),
+    [
+        (lambda graph: None, True),
+        (lambda graph: graph.nodes["b.py::f"].update(start_line=9), True),
+        (lambda graph: graph.edges["a.py::f", "b.py::f"].update(call_lines=[9]), True),
+        (lambda graph: graph.nodes["b.py::f"].update(signature="f(x)"), False),
+        (lambda graph: graph.edges["a.py", "b.py"].update(imported_names=["g"]), False),
+        (lambda graph: graph.add_node("c.py", node_type="file"), False),
+        (lambda graph: graph.remove_edge("a.py::f", "b.py::f"), False),
+    ],
+    ids=["nothing", "lines", "call-lines", "signature", "imported-names", "new-file", "gone-call"],
+)
+def test_an_edit_that_only_shifts_a_file_moves_places(move, places: bool) -> None:
+    graph = _graph()
+    before = _snapshot(graph)
+    move(graph)
+    assert only_places_moved(compare_graphs(graph, before)) is places

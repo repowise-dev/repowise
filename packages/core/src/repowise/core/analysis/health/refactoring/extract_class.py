@@ -69,7 +69,7 @@ from .responsibilities import held_methods, separable_responsibilities
 # The cohesion biomarkers this detector answers. A class is only suggested
 # for splitting if one of these flagged it, so the suggestion list never
 # exceeds (and stays consistent with) what health already surfaces.
-_SOURCE_BIOMARKERS = ("low_cohesion", "god_class")
+CLASS_MARKERS = ("low_cohesion", "god_class")
 
 # Mirror ``LowCohesionDetector._MIN_METHODS`` so a class we suggest splitting
 # is exactly one the cohesion biomarker would also flag — never noise below
@@ -183,7 +183,7 @@ class ExtractClassDetector(RefactoringDetector):
             effort_bucket=effort_bucket(cls.total_nloc),
             blast_radius={"dependents_count": ctx.dependents_count},
             confidence=self._confidence(cls),
-            source_biomarker=source or _SOURCE_BIOMARKERS[0],
+            source_biomarker=source or CLASS_MARKERS[0],
         )
 
     def _by_responsibility(
@@ -240,7 +240,7 @@ class ExtractClassDetector(RefactoringDetector):
         """
         by_class: dict[str, list[tuple[Any, str]]] = {}
         for f in ctx.findings:
-            if getattr(f, "biomarker_type", "") not in _SOURCE_BIOMARKERS:
+            if getattr(f, "biomarker_type", "") not in CLASS_MARKERS:
                 continue
             name = getattr(f, "function_name", None)
             if not name:
