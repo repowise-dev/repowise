@@ -17,7 +17,7 @@ import structlog
 
 from repowise.core.ingestion.languages.registry import REGISTRY as _LANG_REGISTRY
 from repowise.core.ingestion.package_roots import package_manifest_names, package_roots_from_paths
-from repowise.core.ingestion.symbol_identity import without_shadowed
+from repowise.core.ingestion.symbol_identity import id_holders
 from repowise.core.ingestion.symbol_use import NO_SYMBOL_USE, SymbolUse
 
 from ..api_contract_detector import detect_code_api_contracts
@@ -548,7 +548,7 @@ def _rank_symbol_candidates(
     scored_ids: list[tuple[float, tuple[str, str], str]] = []
     for p in inputs.parsed_files:
         file_pr = inputs.pagerank.get(p.file_info.path, 0.0)
-        for sym in without_shadowed(p.symbols):
+        for sym in id_holders(p.symbols):
             s = score_symbol(sym, uses.get(sym.id, NO_SYMBOL_USE), file_pr, max_pr)
             if s > 0.0:
                 scored_ids.append((s, (p.file_info.path, sym.name), sym.id))

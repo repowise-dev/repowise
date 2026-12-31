@@ -70,7 +70,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from ..ids import SYMBOL_SEP
@@ -647,18 +647,6 @@ def id_holders(symbols: Iterable[Symbol]) -> list[Symbol]:
         if held is None or takes_shared_id(vars(held), sym):
             holders[sym.id] = sym
     return list(holders.values())
-
-
-def without_shadowed(symbols: Sequence[Symbol]) -> Sequence[Symbol]:
-    """*symbols* without those whose id another of them holds (:func:`id_holders`).
-
-    What the store says of an id is said of its holder: an overload stub has no measured
-    complexity of its own there.
-    """
-    if len({sym.id for sym in symbols}) == len(symbols):
-        return symbols
-    held = {sym.id: sym for sym in id_holders(symbols)}
-    return [sym for sym in symbols if held.get(sym.id, sym) is sym]
 
 
 def symbols_by_id(symbols: Iterable[Symbol]) -> dict[str, Symbol]:
