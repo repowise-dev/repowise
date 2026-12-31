@@ -113,8 +113,11 @@ async def persist_analysis(result: Any, session: Any, repo_id: str) -> bool:
             )
         # Per-function blame rollup (FULL tier only; empty otherwise).
         fn_blame_rows = getattr(hr, "function_blame_rows", None)
-        if fn_blame_rows:
-            await replace_git_function_blame_for_files(session, repo_id, fn_blame_rows)
+        blamed = getattr(hr, "function_blame_files", None) or set()
+        if fn_blame_rows or blamed:
+            await replace_git_function_blame_for_files(
+                session, repo_id, fn_blame_rows or [], file_paths=blamed
+            )
         # Snapshot the run for trend tracking (rolling delete inside). From
         # the rows just written, by the same writer the update path uses.
         if not await _persist.snapshot_health_from_store(session, repo_id):

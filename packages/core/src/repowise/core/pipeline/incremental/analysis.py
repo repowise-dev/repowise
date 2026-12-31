@@ -384,6 +384,7 @@ def run_partial_analysis(
                     for row in partial_health_report.function_blame_rows
                     if row.get("file_path") in _health_changed
                 ]
+                partial_health_report.function_blame_files &= _health_changed
                 _rescored = _health_changed | _performance_changed
                 _left = partial_health_report.deleted_paths | partial_health_report.renamed_paths.keys()
                 _asked = stored_model_reads
