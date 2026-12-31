@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,8 @@ class UpdateRun:
     start: float
     timings: PhaseTimings
     emitter: Any = None
+    # Shows the completion panel, once nothing is left to wait for.
+    show_completion: Callable[[], None] | None = None
     repo_path: Path = field(init=False, repr=False)
 
     # Preflight: stored state, the resolved mode and the commit range.

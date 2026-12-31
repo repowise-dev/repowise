@@ -152,6 +152,8 @@ class RepoUpdateResult:
     # ``run`` for the whole update and the CLI update's phase names below it.
     # None on every other path.
     phase_timings: dict[str, float] | None = None
+    # CPU seconds beside them (``PhaseTimings.cpu_totals``).
+    phase_cpu_seconds: dict[str, float] | None = None
     # True when this run walked the whole git history and persisted every row,
     # so the caller stamps ``git_history_version``.
     git_history_refreshed: bool = False
@@ -448,6 +450,7 @@ async def _incremental_repo_update(
         symbol_count=sum(pf.symbol_count for pf in parsed_files),
         kg_state=kg_state,
         phase_timings=timings.totals,
+        phase_cpu_seconds=timings.cpu_totals,
         working_tree_paths=working_tree_paths,
         redone_paths=redone_paths(file_diffs, graph_builder, parsed_files, report),
         git_history_refreshed=bool(full_git_summaries) and "Git persist" not in failed_steps,

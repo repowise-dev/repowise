@@ -98,6 +98,12 @@ which ran, under `graph_update`. Set `REPOWISE_INCREMENTAL_GRAPH=0` to always
 rebuild. Which edits are patched, per language:
 [updating the graph after an edit](../architecture/graph-algorithms.md#updating-the-graph-after-an-edit).
 
+**Where did a slow update spend its time?** An update of one repository
+that takes over a minute ends with its longest steps, up to three, and the
+reason when it rebuilt the graph. `state.json` keeps every step of the last run: `phase_timings` in seconds,
+`phase_cpu_seconds` as processor time (without `git` and worker processes) and
+`pages_rendered`. Steps can nest, so compare each with `run`, not with the sum.
+
 **"The index at ... is damaged and cannot be read."** SQLite cannot read
 `.repowise/wiki.db`. Move `wiki.db`, `wiki.db-wal` and `wiki.db-shm` (those
 that exist) to another folder, then run `repowise init` again. Wiki pages and

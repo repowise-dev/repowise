@@ -84,6 +84,7 @@ from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.index_scope import MODEL_COMMAND
 from repowise.core.pipeline.held_files import tree_of_result
+from repowise.core.pipeline.phase_timing import stamp_timings
 from repowise.core.redaction import redact_secrets
 from repowise.core.source_sync import LEDGER_KEY
 from repowise.core.update_lock import init_in_progress, release_update_lock, try_acquire_update_lock
@@ -776,9 +777,7 @@ def _repo_state(
         state["provider"] = ctx.provider.provider_name
         state["model"] = ctx.provider.model_name
     # Read after generation and persistence: both write into the same table.
-    repo_phase_timings: dict[str, float] = index.callback.timings
-    if repo_phase_timings:
-        state["phase_timings"] = repo_phase_timings
+    stamp_timings(state, index.callback.timings, index.callback.table.cpu_totals)
     apply_git_history_coverage_state(state, result)
     # Same ledger write the single-repo paths make (#6031).
     mining_state.record_extraction_report(

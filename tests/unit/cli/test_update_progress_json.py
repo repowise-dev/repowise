@@ -343,9 +343,9 @@ class TestRunUpdateSequence:
         assert calls == [
             "save_state",
             "finish_outcome",
-            "save_state",
             "consume_update_pending",
             "record_update_outcome",
+            "save_state",
         ]
         state = json.loads((repo / ".repowise" / "state.json").read_text(encoding="utf-8"))
         assert state["last_sync_commit"] == head

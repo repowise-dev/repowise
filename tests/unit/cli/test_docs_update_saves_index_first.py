@@ -166,6 +166,8 @@ def test_a_stopped_docs_run_keeps_its_index_and_the_next_one_writes_the_pages(
         "config_fingerprint",
         "config_dependency_fingerprints",
         "phase_timings",
+        "phase_cpu_seconds",
+        "pages_rendered",
     ):
         assert state.get(key) == before.get(key), key
     assert _freshness(root)["file_page:a.py"] == "stale"
@@ -623,6 +625,8 @@ def test_the_index_is_readable_when_the_first_page_starts(repo, monkeypatch) -> 
     # The scan would compete with the page writes.
     assert events == ["pages", "scan"]
     assert _state(root)["phase_timings"]["run"] > 0
+    assert _state(root)["phase_cpu_seconds"]["run"] > 0
+    assert _state(root)["pages_rendered"] > 0
 
 
 def test_a_failed_index_step_is_marked_before_the_pages_and_stays_marked(repo, monkeypatch) -> None:
