@@ -506,3 +506,18 @@ def test_one_walk_finds_the_headers_that_a_walk_per_unit_finds(seed: int) -> Non
 
     assert found == sorted(h for h in reached if h in parsed and h.endswith(".h"))
     assert found
+
+
+def test_symbol_uses_are_read_only_once_an_include_moved(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[int] = []
+    real = include_reach._uses
+    monkeypatch.setattr(include_reach, "_uses", lambda *a: reads.append(1) or real(*a))
+    edges = [("a.cpp", "b.h", "imports"), ("main.cpp::go", "a.cpp::run", "calls")]
+    parsed = _parsed("a.cpp", "b.h", "c.h", "main.cpp")
+
+    kept = _verdict(_graph(edges), _seed(edges[:1]), parsed)
+    assert (kept, reads) == (include_reach.ReachVerdict(), [])
+
+    moved = _verdict(_graph([*edges, ("a.cpp", "c.h", "imports")]), _seed(edges), parsed)
+    assert reads
+    assert "main.cpp" in moved.widen
