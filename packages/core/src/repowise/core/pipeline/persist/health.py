@@ -340,6 +340,7 @@ async def _persist_health_subsystems(
     refresh_governance: bool,
     compose_queue: bool = True,
 ) -> None:
+    from repowise.core.analysis.lineage import similar_by_source
     from repowise.core.evidence.hotness import refresh_symbol_hotness
     from repowise.core.persistence.crud import (
         PayoffContext,
@@ -378,7 +379,11 @@ async def _persist_health_subsystems(
                 fact_rows,
                 roles=getattr(hr, "execution_roles", None),
                 tests=getattr(hr, "function_tests", None),
+                # Set by an update that left the changed files' own pass out.
+                renames=getattr(hr, "renamed_paths", None),
+                pruned=getattr(hr, "departed_functions", ()),
                 commit=analyzed_commit,
+                similar=similar_by_source(repo_path, getattr(hr, "base_commit", None)),
             )
         await refresh_symbol_hotness(
             session, repo_id, head_commit=analyzed_commit, repo_path=repo_path

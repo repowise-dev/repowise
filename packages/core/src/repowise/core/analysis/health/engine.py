@@ -486,6 +486,14 @@ class HealthAnalyzer:
             stored=stored,
         )
 
+    def measure_complexity(self, config: dict | None, paths: set[str]) -> None:
+        """Stamp the symbols of *paths* as :meth:`analyze` does, and score nothing."""
+        run = _RunConfig.read(config)
+        for pf, fcx in self._walk_files(
+            self._target_files(paths), run.vocab, None, partial=True
+        ):
+            self._populate_symbol_complexity(pf, fcx.functions)
+
     async def analyze_async(
         self,
         config: dict | None = None,

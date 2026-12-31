@@ -293,6 +293,37 @@ async def _stored_nearest_tests(
     return nearest, unmapped
 
 
+async def load_departed_functions(
+    repo_path: Any, file_diffs: Iterable[Any], *, log: LogFn | None = None
+) -> list[Any]:
+    """The stored functions (``lineage.FunctionBody``) of the files this range deleted or
+    renamed away. The prune takes their rows, and one may live on elsewhere."""
+    log = log or _noop_log
+    paths = {
+        fd.old_path if fd.status == "renamed" else fd.path
+        for fd in file_diffs
+        if fd.status in ("renamed", "deleted")
+    } - {None}
+    if not paths or not _has_store(repo_path):
+        return []
+    try:
+        from repowise.core.persistence import create_engine, create_session_factory, get_session
+        from repowise.core.persistence.crud import get_repository_by_path
+        from repowise.core.persistence.crud.analysis.function_facts import stored_bodies
+        from repowise.core.persistence.database import resolve_db_url
+
+        engine = create_engine(resolve_db_url(repo_path))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                repo = await get_repository_by_path(session, str(repo_path))
+                return await stored_bodies(session, repo.id, sorted(paths)) if repo else []
+        finally:
+            await engine.dispose()
+    except Exception as exc:
+        log(f"[yellow]Functions of removed files unavailable: {exc}[/yellow]")
+        return []
+
+
 async def load_stored_file_signals(
     repo_path: Any, *, log: LogFn | None = None
 ) -> dict[str, Any] | None:

@@ -73,6 +73,7 @@ from .knowledge_graph import (
 )
 from .loaders import (
     as_full_index_git_rows,
+    load_departed_functions,
     load_stored_coverage_map,
     load_stored_file_signals,
     load_stored_function_mod_p80,
@@ -110,6 +111,7 @@ __all__ = [
     "as_full_index_git_rows",
     "build_filtered_changed_paths",
     "build_repo_graph",
+    "load_departed_functions",
     "load_stored_coverage_map",
     "load_stored_file_signals",
     "load_stored_function_mod_p80",

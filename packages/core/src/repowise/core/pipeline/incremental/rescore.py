@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +26,19 @@ class RescoreCoverage:
     authoritative: bool = False
     # How the reingested report mapped (``CoverageProvenance``); None when reused.
     provenance: Any = None
+
+
+@dataclass(frozen=True)
+class LeftOutPass:
+    """The changed files' own health pass, which an update leaves out when it re-scores
+    every file: what the re-score needs of the change."""
+
+    file_diffs: Sequence[Any]
+    base_ref: str | None
+    #: This update's blame of the changed files (``transient_git_signals``).
+    blame: Mapping[str, dict[str, Any]]
+    #: ``load_departed_functions``, read before the prune.
+    departed: Sequence[Any] = ()
 
 
 async def coverage_for_rescore(
@@ -99,7 +112,7 @@ async def rescore_health_from_store(
     timings: Any = None,
     snapshot: bool = False,
     rewrite_since: datetime | None = None,
-    blame: Mapping[str, dict[str, Any]] | None = None,
+    left_out: LeftOutPass | None = None,
 ) -> Any:
     """Re-score every file's health against the stored git metadata; return the report.
 
@@ -119,8 +132,8 @@ async def rescore_health_from_store(
     update may have taken one already, with the changed-files health write, passes
     the moment before that write as ``rewrite_since``: that snapshot mixes new
     scores with old ones, and gets the re-scored values.
-    ``blame`` is this update's blame of the changed files (``transient_git_signals``),
-    for the same caller: without it what is stored of them would be replayed.
+    ``left_out`` is the pass over the changed files this one stands for: without its
+    blame and diff, what is stored of those files would be replayed.
     """
     import pathspec
 
@@ -140,7 +153,10 @@ async def rescore_health_from_store(
     )
     from repowise.core.pipeline.phase_timing import timed
 
+    from .graph_seed import save_health_usage
+
     log = log or _noop_log
+    blame = left_out.blame if left_out is not None else {}
     stage_timings = timings.scoped("rescore.") if timings is not None else None
     exclude_spec = (
         pathspec.PathSpec.from_lines("gitwildmatch", exclude_patterns) if exclude_patterns else None
@@ -157,7 +173,7 @@ async def rescore_health_from_store(
                 stored_blame_findings = await _stored_blame_findings(session, repo.id)
                 stored_function_churn, _ = await get_repo_function_churn(session, repo.id)
                 stored_bar = await get_repo_function_mod_p80(session, repo.id)
-                _drop_outdated(blame or {}, stored_blame_findings, stored_function_churn or {})
+                _drop_outdated(blame, stored_blame_findings, stored_function_churn or {})
                 coverage = await coverage_for_rescore(session, repo.id, repo_path, parsed_files)
             report = _analyze(
                 repo_path,
@@ -173,6 +189,9 @@ async def rescore_health_from_store(
             if stored_function_churn is None:
                 # The changed files' blame alone is not the repository's counts.
                 report.function_churn = None
+            if left_out is not None:
+                report.follow_change(left_out.file_diffs, left_out.base_ref)
+                report.departed_functions = left_out.departed
             log(
                 f"Health re-score: [cyan]{len(parsed_files)} files[/cyan], "
                 f"[yellow]{len(report.findings)} findings[/yellow]"
@@ -207,6 +226,7 @@ async def rescore_health_from_store(
     finally:
         await engine.dispose()
     await publish_index_persistence(repo_id, Path(repo_path))
+    save_health_usage(repo_path, report)
     return report
 
 

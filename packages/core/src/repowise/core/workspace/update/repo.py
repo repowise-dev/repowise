@@ -24,6 +24,7 @@ from ...pipeline.uncommitted_reads import redone_paths, undone_reads, with_undon
 from .state import commit_exists, get_head_commit, member_error, read_repo_state
 
 if TYPE_CHECKING:
+    from ...pipeline.incremental.rescore import LeftOutPass
     from ...pipeline.persist import HeldPrune
 
 _log = logging.getLogger("repowise.workspace.update")
@@ -232,9 +233,14 @@ async def _incremental_repo_update(
 
     Raises on failure — the caller falls back to the full pipeline.
     """
-    from ...pipeline.incremental import persist_incremental_index, rebuild_graph_and_git
+    from ...pipeline.incremental import (
+        load_departed_functions,
+        persist_incremental_index,
+        rebuild_graph_and_git,
+    )
     from ...pipeline.incremental.feature import incremental_graph_enabled
     from ...pipeline.incremental.repair import record_repair_marker
+    from ...pipeline.incremental.rescore import LeftOutPass
     from ...pipeline.phase_timing import PhaseTimings, timed
     from ...pipeline.phases.git import drop_transient_git_signals, transient_git_signals
     from ...repo_config import load_repo_config
@@ -319,7 +325,16 @@ async def _incremental_repo_update(
         timings=timings,
     )
 
-    blame = transient_git_signals(git_meta_map)
+    left_out = (
+        LeftOutPass(
+            file_diffs,
+            base_ref,
+            transient_git_signals(git_meta_map),
+            await load_departed_functions(repo_path, file_diffs, log=_log.info),
+        )
+        if rescore_health
+        else None
+    )
     # Drop the transient, non-serializable ``BlameIndex`` before persistence.
     drop_transient_git_signals(list(git_meta_map.values()))
 
@@ -377,7 +392,7 @@ async def _incremental_repo_update(
     if rescore_health:
         with timed(timings, "rescore"):
             rescored_report = await _rescore_repo_health(
-                repo_path, graph_builder, parsed_files, merged_excludes, blame, timings
+                repo_path, graph_builder, parsed_files, merged_excludes, left_out, timings
             )
     security_rescanned = False
     if rescan_security:
@@ -434,7 +449,7 @@ async def _rescore_repo_health(
     graph_builder: Any,
     parsed_files: list,
     exclude_patterns: list[str],
-    blame: dict[str, dict[str, Any]] | None = None,
+    left_out: LeftOutPass,
     timings: Any = None,
 ) -> Any:
     """Every file's health re-scored against the just-persisted history, or ``None``.
@@ -453,7 +468,7 @@ async def _rescore_repo_health(
             log=_log.info,
             # The changed-files health write that snapshots was skipped.
             snapshot=True,
-            blame=blame,
+            left_out=left_out,
             timings=timings,
         )
     except Exception:

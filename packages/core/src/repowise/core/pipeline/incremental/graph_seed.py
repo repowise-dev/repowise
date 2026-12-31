@@ -672,6 +672,26 @@ def discard_snapshot_metrics(repo_path: Any) -> None:
         invalidate_seed_edge_cache(repo_path)
 
 
+def save_health_usage(repo_path: Any, health_report: Any) -> None:
+    """Record in the stored snapshot what a re-score of every file judged by.
+
+    That re-score runs after the update saved its snapshot, which then says "not known".
+    """
+    path = Path(repo_path).resolve() / ".repowise" / _CACHE_NAME
+    usage = getattr(health_report, "usage", None)
+    health_usage = usage._asdict() if usage else None
+    try:
+        cache = load_sealed_pickle(path, domain=_CACHE_NAME)
+        if isinstance(cache, dict) and cache.get("health_usage") != health_usage:
+            cache["health_usage"] = health_usage
+            dump_sealed_pickle(path, cache, domain=_CACHE_NAME)
+    except FileNotFoundError:
+        return
+    except Exception as exc:
+        log.warning("graph_seed_cache_usage_not_saved", error=str(exc))
+        invalidate_seed_edge_cache(repo_path)
+
+
 def confirm_kept_snapshot(repo_path: Any, graph_builder: Any) -> Any | None:
     """Compare the built graph with the snapshot this run set aside, once per update.
 
