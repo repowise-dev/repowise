@@ -118,6 +118,7 @@ async def test_unchanged_health_rows_follow_graph(async_session, tmp_path, via_u
             repo_path=tmp_path,
             timings=None,
             health_written=False,
+            queue_owed=False,
         )
         await persist_health(ctx)
         assert ctx.health_written
