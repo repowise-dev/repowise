@@ -15,7 +15,7 @@ from ...index import Ancestors, Index, MemberInfo, TypeInfo
 from ...reads import ReadLog
 from ...types import Type
 from .modules import Modules, PythonImport
-from .program import Program, source_name
+from .program import Program
 from .reading import PythonReader
 from .values import builtin, known_union
 
@@ -59,8 +59,9 @@ class Python:
         """An attribute set on an object is there for every file."""
         return True
 
-    def called(self, name: str) -> str:
-        return source_name(name)
+    def called(self, names: set[str]) -> Iterable[str]:
+        # ``source_name`` of each, without a call for each.
+        return {name.removesuffix("()").partition("#")[0] for name in names}
 
     def spelled(self, info: TypeInfo) -> str:
         return re.split(r"[.|]", info.name)[-1]
