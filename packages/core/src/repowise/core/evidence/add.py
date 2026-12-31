@@ -812,7 +812,8 @@ async def _join_stamp(
 
     parts = []
     if _joins_sites(doc):
-        parts.append(f"sites={await stored_sites_fingerprint(session, repo_id)}")
+        # Not "None", which older runs that said "no site" carry: one added again is a new run.
+        parts.append(f"sites={await stored_sites_fingerprint(session, repo_id) or 'not_read'}")
     if evidence_kinds[doc.kind].join in ROUTE_JOINS:
         parts.append(f"routes={await stored_routes_fingerprint(session, repo_id)}")
     if samples:
@@ -1666,7 +1667,7 @@ _SITES_NOT_READ = {
         "The index has not read where this repository's code sends its statements, so "
         "the statements counted as sites_not_read could not be matched to a function."
     ),
-    "remedy": "Run `repowise update`, then add the file again.",
+    "remedy": "Run `repowise update`. This evidence matches once it is added again.",
 }
 
 
