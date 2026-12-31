@@ -2114,14 +2114,15 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
         pagerank=run.graph_builder.pagerank(),
         stale_pages=load_stale_file_page_ages(run.repo_path),
     )
-    run.timings.stop("plan_pages")
     from .stale_targets import (
         stale_flow_pages,
         stale_front_pages,
         stale_pages_naming_gone_files,
     )
 
-    stale_flow_pages(run, file_diffs, dry_run=opts.dry_run)
+    # The one step here that walks the whole graph.
+    with timed(run.timings, "plan_pages.flows"):
+        stale_flow_pages(run, file_diffs, dry_run=opts.dry_run)
     if not opts.dry_run:
         stale_front_pages(run, file_diffs)
     stale_pages_naming_gone_files(run, file_diffs, opts)
@@ -2129,6 +2130,7 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
     _add_moved_hotspots(opts, run)
     _widen_for_full_render(run)
     _report_page_plan(run)
+    run.timings.stop("plan_pages")
 
 
 def _unpaged_file_paths(run: UpdateRun) -> list[str]:
@@ -2532,7 +2534,8 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
     )
 
     _stage(run, "generate")
-    prior_ids = load_prior_page_ids(run.repo_path, content_paths=run.affected.regenerate)
+    with timed(run.timings, "render.prior_pages"):
+        prior_ids = load_prior_page_ids(run.repo_path, content_paths=run.affected.regenerate)
     full_scope = run.full_generation or run.renderer_changed
 
     degraded = run.degraded

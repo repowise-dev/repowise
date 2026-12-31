@@ -8,7 +8,7 @@ import networkx as nx
 import pytest
 
 from repowise.core.entries.declared import declared_entries
-from repowise.core.entries.model import CLI, KIND_LABELS, ROUTE, TOOL, Entry
+from repowise.core.entries.model import API, CLI, KIND_LABELS, PROGRAM, ROUTE, TOOL, Entry
 from repowise.core.generation.flow_call_sites import call_context
 from repowise.core.generation.flow_entries import DocSection, doc_mentions
 from repowise.core.generation.flow_pages import select_flow_plans
@@ -154,6 +154,26 @@ def test_doc_mentions_count_code_as_typed_not_prose():
     ]
     assert doc_mentions(entry, sections) == 1
     assert doc_mentions(Entry("t.py::get_x", TOOL, "get_x"), [DocSection("a.md", "", 1, 2, "", ("x = get_x(1)",))]) == 1
+
+
+@pytest.mark.parametrize(
+    ("kind", "name", "span", "other"),
+    [
+        (CLI, "app sync", "app sync --all", "run app sync"),
+        (PROGRAM, "app", "app", "apps"),
+        (ROUTE, "GET /orders/{param}/lines", "curl /orders/{id}/lines", "/v1/orders/{id}/lines"),
+        (ROUTE, "GET /{param}", "/{id}", "/orders/{id}"),
+        (API, "Session.execute", "session.execute(query)", "session.executed"),
+        (API, "Session.execute", "Session.execute", "executes"),
+        (TOOL, "get_x", "from app import get_x", "target_x(1)"),
+    ],
+)
+def test_doc_mentions_find_every_form_the_pattern_allows(kind, name, span, other):
+    def section(text: str) -> DocSection:
+        return DocSection("a.md", "", 1, 2, "", ("unrelated", text))
+
+    entry = Entry("a.py::f", kind, name)
+    assert doc_mentions(entry, [section(span), section(other)]) == 1
 
 
 # ---------------------------------------------------------------------------
