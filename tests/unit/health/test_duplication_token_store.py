@@ -389,6 +389,24 @@ def test_a_saved_base_reads_back_equal(tmp_path: Path):
     reread.close()
 
 
+@pytest.mark.parametrize("meanwhile", ["removed", "replaced"])
+def test_a_writers_reader_that_lost_its_file_reports_damage(tmp_path: Path, meanwhile: str):
+    """It loads the window hashes on first use, so the file can be gone by then."""
+    cache = _cache(tmp_path)
+    cache.put("a", ["ID"], ["x"], 1, [(5, 0, 1, 1)])
+    cache.save()
+    if meanwhile == "removed":
+        (tmp_path / _CACHE_FILENAME).unlink()
+    else:
+        other = _cache(tmp_path)
+        other.put("b", ["ID"] * 40, ["y"] * 40, 1, [(7, 0, 1, 1)])
+        other.save()
+
+    assert cache._base.packed("a") is None
+    assert cache._base.damaged
+    cache.close()
+
+
 @pytest.mark.parametrize("changed", ["version", "tokenizer"])
 def test_a_base_of_another_version_runs_the_full_pipeline(
     tmp_path: Path, monkeypatch, changed: str

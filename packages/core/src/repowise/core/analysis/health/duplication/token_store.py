@@ -118,9 +118,10 @@ class TokenBase:
     def packed(self, key: str) -> Packed | None:
         """The stored blocks of *key*; a damaged one leaves :attr:`records`."""
         first, count, offset, length, digest, _nloc = self.records[key]
-        hashes = self._hashes[first : first + count].tobytes()
-        block = b""
-        with contextlib.suppress(OSError):
+        hashes = block = b""
+        # ValueError: the hash array, loaded on first use, no longer verifies.
+        with contextlib.suppress(OSError, ValueError):
+            hashes = self._hashes[first : first + count].tobytes()
             if self._handle is None:
                 self._handle = self.path.open("rb")
             self._handle.seek(offset)
