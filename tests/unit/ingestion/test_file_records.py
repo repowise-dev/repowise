@@ -6,6 +6,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -218,6 +219,40 @@ def test_a_walk_told_to_keep_more_files_leaves_no_record(repo: Path, opened) -> 
     )
     traverser.describe(list(traverser._walk()))
     assert len(_same_as_a_full_read(repo, opened)) == len(_FILES)
+
+
+async def test_a_full_index_trusts_no_record(repo: Path, opened) -> None:
+    from repowise.core.pipeline.phases import ingestion
+
+    options = ingestion._WalkOptions(
+        exclude_patterns=[],
+        include_submodules=False,
+        include_nested_repos=False,
+        skip_tests=False,
+        skip_infra=False,
+        derive_environment_facts=False,
+    )
+    for _ in range(2):
+        opened.clear()
+        await ingestion._traverse_stage(repo, options, None)
+        assert len(opened) == len(_FILES)
+    assert _same_as_a_full_read(repo, opened) == _ALWAYS_READ
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_update_full_trusts_no_record(repo: Path, monkeypatch, dry_run: bool) -> None:
+    from repowise.cli.commands import upgrade_flow
+    from repowise.cli.commands.update_cmd import catch_up, command
+
+    _walk(repo, keep=True)
+    kept_at_start: list[bool] = []
+    records = repo / ".repowise" / "file_records.pkl"
+    monkeypatch.setattr(catch_up, "is_full_index", lambda _: True)
+    monkeypatch.setattr(catch_up, "catch_up", lambda *_: kept_at_start.append(records.exists()))
+    monkeypatch.setattr(upgrade_flow, "unused_model_note", lambda *_, **__: None)
+    options = SimpleNamespace(dry_run=dry_run, provider_name=None, model=None, yes=True)
+    command._full_upgrade(options, SimpleNamespace(repo_path=repo))
+    assert kept_at_start == [dry_run]
 
 
 def test_git_vouches_only_for_bytes_it_did_not_rewrite(repo: Path) -> None:

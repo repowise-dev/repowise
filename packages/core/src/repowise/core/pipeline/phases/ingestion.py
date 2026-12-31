@@ -650,7 +650,9 @@ async def _traverse_stage(
     indexed or not.
     """
     from repowise.core.ingestion import FileTraverser
+    from repowise.core.ingestion.file_records import drop_records
 
+    drop_records(repo_path / ".repowise")  # a full index trusts nothing kept
     traverser = FileTraverser(
         repo_path,
         extra_exclude_patterns=walk.exclude_patterns or None,

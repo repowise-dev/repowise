@@ -4,10 +4,17 @@ A record follows from the file's path, its bytes and the project's test and
 package configs. Git names the bytes without a read, so an update describes only
 the files whose bytes or configs moved. The path rules are not part of a record:
 the walk asks them of every file on every run.
+
+Limits: a record is trusted where git calls the file clean and its size is the
+blob's. That is wrong for an edit git cannot see (same size, old mtime put back),
+and for a file a filter of equal length wrote before its attribute was removed.
+Any later change of the file ends it, and a full index or ``update --full``
+starts without records (:func:`drop_records`).
 """
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import sys
 import time
@@ -25,6 +32,12 @@ if TYPE_CHECKING:
 
 _CACHE_FILENAME = "file_records.pkl"
 _NO_TIME = datetime.min
+
+
+def drop_records(index_dir: Path) -> None:
+    """Have the next walk read every file. Records only save time: a failure keeps them."""
+    with contextlib.suppress(OSError):
+        (index_dir / _CACHE_FILENAME).unlink(missing_ok=True)
 
 
 class FileRecords:
