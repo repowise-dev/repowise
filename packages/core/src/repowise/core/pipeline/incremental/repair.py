@@ -58,6 +58,9 @@ def record_repair_marker(new_state: dict, prior_state: dict, failed_steps: list[
     if not isinstance(prior, dict):  # a hand-edited or truncated state file
         prior = {}
     from_commit = prior.get("from_commit") or prior_state.get("last_sync_commit")
+    if from_commit == new_state.get("last_sync_commit"):
+        # HEAD was reset to the marker's commit: what is unrepaired starts at the old pointer.
+        from_commit = prior_state.get("last_sync_commit") or from_commit
     if not from_commit:
         # Nothing to diff back to (a first index, or a state file with no
         # pointer). Widening from an unknown base is not something we can do

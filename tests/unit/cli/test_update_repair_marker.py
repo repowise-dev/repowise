@@ -73,6 +73,15 @@ def test_consecutive_failures_keep_the_oldest_unrepaired_commit():
     assert new_state["pending_repair"]["steps"] == ["Git persist", "Health persist"]
 
 
+def test_a_repair_that_fails_after_a_reset_to_its_commit_is_still_owed():
+    marker = {"from_commit": _OLD, "steps": ["Git persist"]}
+    prior = {"last_sync_commit": _HEAD, "pending_repair": marker}
+    new_state: dict = {"last_sync_commit": _OLD}
+    record_repair_marker(new_state, prior, ["Git persist"])
+    assert new_state["pending_repair"]["from_commit"] == _HEAD
+    assert owed_repair_line(new_state, Path.cwd()) is not None
+
+
 def test_a_junk_marker_does_not_crash_the_update():
     """A hand-edited or truncated state file must not take the run down with it."""
     new_state: dict = {"last_sync_commit": "c2"}

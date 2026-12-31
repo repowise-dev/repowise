@@ -741,11 +741,15 @@ def test_an_init_leaves_no_earlier_repair(repo, monkeypatch) -> None:
     assert "pending_repair" not in _state(root)
 
 
-def test_the_owed_repair_is_settled_after_a_reset_to_its_commit(repo, monkeypatch) -> None:
+def test_the_owed_repair_is_settled_after_a_reset_to_its_commit(repo) -> None:
     root, _first = repo
     _add_function(root)
     _commit(root, "c1")
-    _failed_symbols(root, monkeypatch)
+    assert _update(root, "--index-only").exit_code == 0
+    assert "gamma" in _symbols(root)
+    marker = {"from_commit": _git(root, "rev-parse", "HEAD~1"), "steps": ["Git persist"]}
+    state = json.dumps({**_state(root), "pending_repair": marker})
+    (root / ".repowise" / "state.json").write_text(state, encoding="utf-8")
     _git(root, "reset", "-q", "--hard", "HEAD~1")
     done = _update(root, "--index-only")
     assert done.exit_code == 0, done.output
