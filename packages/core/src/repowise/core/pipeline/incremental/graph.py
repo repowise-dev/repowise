@@ -1461,6 +1461,7 @@ async def rebuild_graph_and_git(
     else:
         from .graph_seed import stored_unparsed_rows
 
+        graph_builder.rebuilt_without_snapshot = patch_graph
         graph_builder.stored_unparsed_rows = await stored_unparsed_rows(
             repo_path,
             graph_builder.traversed_file_paths,

@@ -85,6 +85,7 @@ async def _run_restyle(
         upsert_repository,
     )
     from repowise.core.pipeline import rehydrate_graph_builder, run_generation
+    from repowise.core.pipeline.persist import restore_stored_complexity
     from repowise.core.pipeline.resume.rehydrate import rehydrate_git_meta_map
 
     url = get_db_url_for_repo(repo_path)
@@ -103,6 +104,9 @@ async def _run_restyle(
         git_meta_map = await rehydrate_git_meta_map(session, repo_id)
 
     parsed_files, source_map, repo_structure = _reparse(repo_path, exclude_patterns)
+    # Only health measures complexity, and it ranks the symbols that get a page.
+    async with get_session(sf) as session:
+        await restore_stored_complexity(session, repo_id, parsed_files, [], repo_path=repo_path)
     console.print(
         f"Re-parsed [cyan]{len(parsed_files)}[/cyan] files (graph + git reused from index)."
     )
