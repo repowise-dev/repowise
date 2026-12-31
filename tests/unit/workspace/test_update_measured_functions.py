@@ -81,16 +81,27 @@ def test_a_measured_function_is_read_where_the_update_left_it(
     assert _read(repo, _HOT) == [(measured, "stale")]
 
 
-def test_a_run_at_head_is_stale_for_a_function_deleted_since(tmp_path: Path) -> None:
+@pytest.mark.parametrize("rescored", [False, True], ids=["the change alone", "every file"])
+def test_a_function_deleted_in_the_working_tree_is_followed_into_the_commit(
+    tmp_path: Path, rescored: bool
+) -> None:
     repo, _ = _repo_with_a_rename(tmp_path, "repo")
     assert asyncio.run(update_single_repo_index(repo)).error is None
     head = get_head_commit(repo)
     _mark_indexed(repo, head)
     _measure_busy(repo, "hectic.py::busy", head)
     assert _read(repo, _HOT) == [("hectic.py::busy", "current")]
+    body = (repo / "hectic.py").read_text()
     (repo / "hectic.py").unlink()
 
     result = asyncio.run(update_single_repo_index(repo, include_working_tree=True))
 
     assert result.error is None
     assert _read(repo, _HOT) == [("hectic.py::busy", "stale")]
+
+    # The file comes back under another name, in a commit.
+    (repo / "frantic.py").write_text(body)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "rename")
+    assert asyncio.run(update_single_repo_index(repo, rescore_health=rescored)).error is None
+    assert _read(repo, _HOT) == [("frantic.py::busy", "body_unchanged")]

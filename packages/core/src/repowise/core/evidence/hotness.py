@@ -501,11 +501,16 @@ def _run_rows(
 
 
 def _one_per_symbol(rows: list[_Row]) -> list[_Row]:
-    """Costliest first (self, then inclusive); a symbol reached twice (two old
-    ids, one lineage) keeps its costlier row."""
+    """Costliest first (self, then inclusive), stale rows last; a symbol reached twice
+    (two old ids, one now) keeps the first."""
     rows = sorted(
         rows,
-        key=lambda r: (-(r.cost.self_value or 0.0), -(r.cost.total_value or 0.0), r.cost.symbol_id),
+        key=lambda r: (
+            r.freshness == "stale",
+            -(r.cost.self_value or 0.0),
+            -(r.cost.total_value or 0.0),
+            r.cost.symbol_id,
+        ),
     )
     seen: set[str] = set()
     kept: list[_Row] = []
