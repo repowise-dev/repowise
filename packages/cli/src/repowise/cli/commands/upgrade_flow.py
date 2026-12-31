@@ -360,7 +360,9 @@ async def _run_upgrade(
     # Pages are written before that pass measures complexity, so they read the
     # stored values, as an update's pages do.
     async with get_session(sf) as session:
-        await restore_stored_complexity(session, repo_id, parsed_files, [])
+        await restore_stored_complexity(
+            session, repo_id, parsed_files, [], repo_path=repo_path
+        )
     console.print(
         f"Re-parsed [cyan]{len(parsed_files)}[/cyan] files for doc generation "
         "(graph reused from index — not re-resolved)."

@@ -6,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, delete, select, update
+from sqlalchemy import and_, delete, func, not_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 if TYPE_CHECKING:
@@ -291,17 +291,27 @@ async def prune_unscored_health_rows(session: AsyncSession, repository_id: str) 
     update only touches the files that changed, so prose and configuration rows
     written by an older version would otherwise sit in the average forever.
     Files with no graph node are left alone: no language is not the same answer
-    as a language health does not score. Returns the number of rows removed,
-    which is zero on every update after the first.
+    as a language health does not score. So is the scoreless row of a skipped
+    generated file, which a full index keeps: nothing parsed the file, and when
+    a manifest names it its node says ``unknown``. Returns the number of rows
+    removed, which is zero on every update after the first.
     """
     languages = await get_file_language_map(session, repository_id)
     stale = [path for path, language in languages.items() if not scores_language(language)]
     if not stale:
         return 0
+    placeholder = and_(
+        HealthFileMetric.score.is_(None),
+        func.coalesce(HealthFileMetric.code_origin, "") == "generated",
+    )
     removed = 0
-    for model in (HealthFileMetric, HealthFinding):
+    for model, kept in ((HealthFileMetric, (not_(placeholder),)), (HealthFinding, ())):
         removed += await _batch_delete_in(
-            session, model, model.file_path, stale, prefilter=(model.repository_id == repository_id,)
+            session,
+            model,
+            model.file_path,
+            stale,
+            prefilter=(model.repository_id == repository_id, *kept),
         )
     return removed
 
