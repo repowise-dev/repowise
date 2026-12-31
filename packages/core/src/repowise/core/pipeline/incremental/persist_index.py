@@ -27,7 +27,7 @@ from ._common import LogFn, _noop_log
 from .commits import persist_incremental_commits
 from .external_systems import refresh_external_systems
 from .health import persist_partial_health
-from .loaders import gone_git_paths
+from .loaders import gone_files, gone_git_paths
 from .prune import (
     PRUNE_FAILURE_STEP,
     REQUIRED_PRUNE_RETRY_STEPS,
@@ -593,9 +593,12 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
     # After every step that upserts rows by path on purpose: the git step
     # indexes the changed *paths*, deleted ones included, so the prune has to
     # have the final say on what the store claims.
+    from repowise.core.persistence.crud.analysis.function_facts import delete_file_rows
+
     from ..persist import HeldPrune
 
     held = HeldPrune()
+    gone = gone_files(ctx.file_diffs, ctx.parsed_files)
     await prune_deleted_files(
         ctx.session,
         ctx.repo_id,
@@ -611,12 +614,17 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         left_index=_left_index(ctx),
         outside_links=_outside_links(ctx),
         held=held,
+        unpaired=() if ctx.health_written else gone,
         skip=ctx.skip,
         log=ctx.log,
         degraded=ctx.degraded,
         prune_refusals=ctx.prune_refusals,
         timings=ctx.timings,
     )
+    if ctx.health_written:
+        # Also those a run without a health write kept (``unpaired``): their graph nodes
+        # went then, so the prune does not see them.
+        await delete_file_rows(ctx.session, ctx.repo_id, gone)
     if ctx.prune_refusals:
         raise PruneHoldError(ctx.failed_steps or (), held=held)
 

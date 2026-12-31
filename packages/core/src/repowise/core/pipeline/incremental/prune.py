@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -186,6 +186,7 @@ async def prune_deleted_files(
     left_index: set[str] | None = None,
     outside_links: set[str] | None = None,
     held: HeldPrune | None = None,
+    unpaired: Collection[str] = (),
 ) -> None:
     """Drop file-scoped rows for deleted files, then rebuild the queues built from them.
 
@@ -200,7 +201,7 @@ async def prune_deleted_files(
     sources); they fail every liveness test, and edges deleted with them are
     not rebuilt afterwards. A graph that cannot be read skips the prune.
 
-    *left_index*, *outside_links* and *held* are passed through: see prune_deleted_file_rows.
+    *left_index*, *outside_links*, *held* and *unpaired* are passed through: see prune_deleted_file_rows.
     """
     pruned_count = 0
     try:
@@ -221,6 +222,7 @@ async def prune_deleted_files(
                 left_index=left_index,
                 outside_links=outside_links,
                 held=held,
+                unpaired=unpaired,
             )
         if pruned_count:
             log(f"Pruned rows for [cyan]{pruned_count}[/cyan] deleted file(s)")

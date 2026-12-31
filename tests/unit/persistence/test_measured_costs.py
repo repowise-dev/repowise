@@ -1902,6 +1902,7 @@ async def test_a_caller_holding_the_run_through_a_shared_helper_is_named_on_its_
         [{"repository_id": repo.id, "symbol_id": sym("load"), "body_tokens": 150,
           "body_digest": "d-load"}],
     )
+    async_session.add(GraphNode(repository_id=repo.id, node_id=sym("load"), node_type="symbol"))
     await async_session.flush()
     await replace_workload_hotness(
         async_session, repo.id,
@@ -2132,6 +2133,10 @@ async def test_a_functions_shares_of_a_run_are_read_from_its_stored_costs(async_
     async_session.add_all([
         FunctionFact(repository_id=repo.id, symbol_id=f"{APP}::{n}", execution_role="sync",
                      body_digest=n[0] * 32)
+        for n in ("handler", "render", "count")
+    ])
+    async_session.add_all([
+        GraphNode(repository_id=repo.id, node_id=f"{APP}::{n}", node_type="symbol")
         for n in ("handler", "render", "count")
     ])
     async_session.add_all([

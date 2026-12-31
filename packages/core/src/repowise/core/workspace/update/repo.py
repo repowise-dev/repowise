@@ -237,7 +237,6 @@ async def _incremental_repo_update(
     Raises on failure — the caller falls back to the full pipeline.
     """
     from ...pipeline.incremental import (
-        load_departed_functions,
         persist_incremental_index,
         rebuild_graph_and_git,
     )
@@ -340,7 +339,6 @@ async def _incremental_repo_update(
             base_ref,
             transient_git_signals(git_meta_map),
             measured,
-            await load_departed_functions(repo_path, file_diffs, log=_log.info),
             changed_health,
         )
         if rescore_health

@@ -21,6 +21,7 @@ from repowise.core.persistence.models import (
     EvidenceRun,
     EvidenceSymbolCost,
     FunctionFact,
+    GraphNode,
     HealthFileMetric,
     Repository,
     SymbolHotness,
@@ -294,6 +295,8 @@ def test_a_profile_stamps_lineage_and_body_and_rebuilds_hotness(indexed) -> None
         (await session.get(Repository, "r1")).head_commit = head
         session.add(FunctionFact(repository_id="r1", symbol_id="src/app.py::build",
                                  body_digest="d" * 32, lineage_id="L" * 16))
+        session.add(GraphNode(repository_id="r1", node_id="src/app.py::build",
+                              node_type="symbol"))
 
     _db(root, at_head)
     result = _add(str(_write(root)), "--workload", "cli build", "--class", "entry_point",

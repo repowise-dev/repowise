@@ -20,7 +20,7 @@ async def _fails(*_args, **_kwargs):
 
 def _left_out(analyze) -> LeftOutPass:
     diffs = [SimpleNamespace(path="a.py", old_path=None, status="modified")]
-    return LeftOutPass(diffs, "base", {}, {"a.py"}, [], analyze)
+    return LeftOutPass(diffs, "base", {}, {"a.py"}, analyze)
 
 
 def _rescore(tmp_path: Path, left_out: LeftOutPass | None) -> tuple[dict, list[str], list[str]]:
@@ -109,4 +109,4 @@ def test_the_left_out_pass_keeps_the_blame_the_stored_rows_lose(tmp_path: Path) 
     assert call["dead_code"] is False
     assert transient_git_signals(call["git_meta_map"]) == kept
     assert transient_git_signals(rows) == {"a.py": {}}
-    assert (left_out.blame, left_out.measured, left_out.departed) == (kept, {"a.py"}, [])
+    assert (left_out.blame, left_out.measured) == (kept, {"a.py"})

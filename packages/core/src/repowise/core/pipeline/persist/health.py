@@ -381,7 +381,6 @@ async def _persist_health_subsystems(
                 tests=getattr(hr, "function_tests", None),
                 # Set by an update that left the changed files' own pass out.
                 renames=getattr(hr, "renamed_paths", None),
-                pruned=getattr(hr, "departed_functions", ()),
                 commit=analyzed_commit,
                 similar=similar_by_source(repo_path, getattr(hr, "base_commit", None)),
             )

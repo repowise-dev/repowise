@@ -24,9 +24,8 @@ from repowise.core.persistence import (
     upsert_repository,
 )
 from repowise.core.persistence.crud import replace_dead_code_findings
-from repowise.core.persistence.crud.analysis import function_facts
 from repowise.core.persistence.database import resolve_db_url
-from repowise.core.pipeline.incremental import load_departed_functions, rescore
+from repowise.core.pipeline.incremental import rescore
 from repowise.core.pipeline.incremental.graph_seed import _CACHE_NAME, save_health_usage
 from repowise.core.pipeline.incremental.rescore import LeftOutPass, score_left_out
 from repowise.core.workspace.update import get_head_commit, update_single_repo_index
@@ -130,6 +129,71 @@ def test_a_rescore_follows_a_function_through_the_rename(tmp_path: Path) -> None
     assert _lineage(repo, "busy") == lineage
 
 
+def _facts_of(repo: Path, path: str) -> list[tuple]:
+    return _read(repo, f"SELECT symbol_id FROM function_facts WHERE symbol_id LIKE '{path}::%'")
+
+
+def _update_without_health(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _broken(*_args, **_kwargs):
+        raise RuntimeError("no walker")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(HealthAnalyzer, "analyze", _broken)
+        result = asyncio.run(update_single_repo_index(repo))
+    assert (result.error, result.pending_repair["steps"]) == (None, ["Health analysis"])
+
+
+@pytest.mark.parametrize("rescored", [False, True], ids=["the change alone", "every file"])
+def test_the_health_write_after_a_failed_one_still_pairs_the_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rescored: bool
+) -> None:
+    repo, lineage = _repo_with_a_rename(tmp_path, "repo")
+    _update_without_health(repo, monkeypatch)
+    # The old rows wait for the write that pairs them.
+    assert _facts_of(repo, "busy.py") == [("busy.py::busy",)]
+
+    assert asyncio.run(update_single_repo_index(repo, rescore_health=rescored)).error is None
+
+    assert _lineage(repo, "busy") == lineage
+    assert _facts_of(repo, "busy.py") == []
+
+
+@pytest.mark.parametrize("rescored", [False, True], ids=["the change alone", "every file"])
+def test_the_rows_of_a_deleted_file_go_with_the_health_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rescored: bool
+) -> None:
+    repo, _ = _repo_with_a_rename(tmp_path, "repo")
+    _git(repo, "rm", "hectic.py")
+    _git(repo, "commit", "-m", "delete")
+    _update_without_health(repo, monkeypatch)
+    assert _facts_of(repo, "busy.py") == [("busy.py::busy",)]
+
+    assert asyncio.run(update_single_repo_index(repo, rescore_health=rescored)).error is None
+
+    assert _facts_of(repo, "busy.py") == []
+
+
+def test_an_update_stopped_before_its_rescore_keeps_the_lineage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, lineage = _repo_with_a_rename(tmp_path, "repo")
+
+    class _Killed(BaseException):
+        pass
+
+    async def _stop(*_args, **_kwargs):
+        raise _Killed
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(rescore, "rescore_health_from_store", _stop)
+        with pytest.raises(_Killed):
+            asyncio.run(update_single_repo_index(repo, rescore_health=True))
+    assert asyncio.run(update_single_repo_index(repo)).error is None
+
+    assert _lineage(repo, "busy") == lineage
+    assert _facts_of(repo, "busy.py") == []
+
+
 def test_what_no_pass_could_score_is_owed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo, _ = _repo_with_a_rename(tmp_path, "repo")
     before = _read(repo, "SELECT score FROM health_file_metrics WHERE file_path = 'a.py'")
@@ -175,7 +239,7 @@ def test_complexity_that_was_not_measured_keeps_the_stored_one_until_a_pass_scor
 def _left_out(analyze, *, changed: bool = True) -> LeftOutPass:
     diffs = [SimpleNamespace(path="a.py", old_path=None, status="modified")] if changed else []
     return LeftOutPass(
-        file_diffs=diffs, base_ref=None, blame={}, measured=set(), departed=[], analyze=analyze
+        file_diffs=diffs, base_ref=None, blame={}, measured=set(), analyze=analyze
     )
 
 
@@ -247,24 +311,6 @@ async def test_a_pass_that_could_not_read_all_is_stored_and_owed(
     await score_left_out(tmp_path, _left_out(lambda: report), [], failed_steps=failed)
 
     assert (kept, failed) == ([report], ["Health analysis"])
-
-
-def test_the_functions_of_removed_files_are_read_and_a_failure_is_said(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    repo, lineage = _repo_with_a_rename(tmp_path, "repo")
-    diffs = [
-        SimpleNamespace(path="hectic.py", old_path="busy.py", status="renamed"),
-        SimpleNamespace(path="a.py", old_path=None, status="modified"),
-    ]
-    found = asyncio.run(load_departed_functions(repo, diffs))
-    assert [(f.symbol_id, f.lineage_id) for f in found] == [("busy.py::busy", lineage)]
-    assert asyncio.run(load_departed_functions(repo, diffs[1:])) == []
-
-    monkeypatch.setattr(function_facts, "stored_bodies", _fails)
-    said: list[str] = []
-    assert asyncio.run(load_departed_functions(repo, diffs, log=said.append)) == []
-    assert said == ["[yellow]Functions of removed files unavailable: no memory[/yellow]"]
 
 
 def test_health_usage_is_added_to_the_stored_snapshot(tmp_path: Path) -> None:

@@ -342,6 +342,27 @@ async def test_function_facts_of_a_deleted_file_are_pruned(async_session, repo_w
     }
 
 
+async def test_unpaired_function_facts_wait_and_are_not_current_code(
+    async_session, repo_with_kept_file
+):
+    """Kept for the health write that pairs them; nobody reads them as indexed functions."""
+    from repowise.core.persistence.crud import stored_bodies, write_function_facts
+
+    repo = await insert_repo(async_session)
+    await _seed(async_session, repo.id)
+    kept, gone = f"{KEPT}::main", f"{STALE}::main"
+    await write_function_facts(async_session, repo.id, [{"symbol_id": s} for s in (kept, gone)])
+
+    await prune_deleted_file_rows(
+        async_session, repo.id, repo_with_kept_file, live_hint={KEPT}, unpaired={STALE}
+    )
+
+    stored = await stored_bodies(async_session, repo.id, None)
+    current = await stored_bodies(async_session, repo.id, None, indexed=True)
+    assert {b.symbol_id for b in stored} == {kept, gone}
+    assert [b.symbol_id for b in current] == [kept]
+
+
 class _Graph:
     def __init__(self, *files: str) -> None:
         import networkx as nx

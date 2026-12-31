@@ -17,7 +17,7 @@ import json
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, delete, insert, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, exists, insert, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.ingestion.symbol_identity import file_of_symbol
@@ -148,7 +148,6 @@ async def write_function_facts(
     roles: ExecutionRoles | None = None,
     tests: FunctionTests | None = None,
     departed: Iterable[str] = (),
-    pruned: Iterable[FunctionBody] = (),
     renames: Mapping[str, str] | None = None,
     commit: str | None = None,
     similar: SimilarFn | None = None,
@@ -160,17 +159,15 @@ async def write_function_facts(
     Each new row inherits the lineage of the replaced row it continues
     (``analysis.lineage.pair_lineage``). *departed* names deleted or renamed-away
     files whose stored rows may be where a function came from; they are read,
-    not deleted; *pruned* are such rows, read before a prune took them. *renames*
-    maps old paths to new, *commit* is the commit analysed, and *similar*
-    compares a moved function's old and new bodies.
+    not deleted. *renames* maps old paths to new, *commit* is the commit analysed,
+    and *similar* compares a moved function's old and new bodies.
     """
     # Here, not at module level: the move passes import the health analyzer,
     # which imports this package.
     from ....analysis.lineage import FunctionBody, pair_lineage
 
     paths = None if file_paths is None else [*file_paths, *departed]
-    # A stored row wins over one read earlier under the same id.
-    old = [*pruned, *await stored_bodies(session, repository_id, paths)]
+    old = await stored_bodies(session, repository_id, paths)
     if file_paths is None:
         await session.execute(delete(FunctionFact).where(FunctionFact.repository_id == repository_id))
     else:
@@ -199,10 +196,28 @@ async def write_function_facts(
     return len(fresh)
 
 
+def in_index() -> ColumnElement[bool]:
+    """Whether a stored row's function is in the graph.
+
+    The rows of a file that is gone wait for the health write that pairs them
+    (``prune_deleted_file_rows``), and a reader that does not start from the graph
+    must not take them for current code.
+    """
+    return exists().where(
+        GraphNode.repository_id == FunctionFact.repository_id,
+        GraphNode.node_id == FunctionFact.symbol_id,
+    )
+
+
 async def stored_bodies(
-    session: AsyncSession, repository_id: str, paths: Iterable[str] | None
+    session: AsyncSession,
+    repository_id: str,
+    paths: Iterable[str] | None,
+    *,
+    indexed: bool = False,
 ) -> list[FunctionBody]:
-    """The stored body and lineage of each function in *paths* (every one when ``None``)."""
+    """The stored body and lineage of each function in *paths* (every one when ``None``);
+    with *indexed*, of those the graph holds (:func:`in_index`)."""
     from ....analysis.lineage import FunctionBody
 
     columns = (
@@ -218,7 +233,9 @@ async def stored_bodies(
     )
     out: list[FunctionBody] = []
     for clause in clauses:
-        out.extend(FunctionBody(*row) for row in await session.execute(select(*columns).where(clause)))
+        query = select(*columns).where(clause)
+        rows = await session.execute(query.where(in_index()) if indexed else query)
+        out.extend(FunctionBody(*row) for row in rows)
     return out
 
 

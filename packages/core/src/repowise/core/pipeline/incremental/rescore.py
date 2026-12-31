@@ -40,8 +40,6 @@ class LeftOutPass:
     blame: Mapping[str, dict[str, Any]]
     #: The changed files whose complexity this update measured (``run_partial_analysis``).
     measured: Collection[str]
-    #: ``load_departed_functions``, read before the prune.
-    departed: Sequence[Any]
     analyze: Callable[[], Any]
 
     @property
@@ -214,7 +212,6 @@ async def rescore_health_from_store(
                 report.function_churn = None
             if left_out is not None:
                 report.follow_change(left_out.file_diffs, left_out.base_ref)
-                report.departed_functions = left_out.departed
             log(
                 f"Health re-score: [cyan]{len(parsed_files)} files[/cyan], "
                 f"[yellow]{len(report.findings)} findings[/yellow]"
@@ -307,6 +304,7 @@ async def _store_left_out(
         init_db,
         upsert_repository,
     )
+    from repowise.core.persistence.crud.analysis.function_facts import delete_file_rows
     from repowise.core.persistence.database import resolve_db_url
     from repowise.core.pipeline.index_persistence import (
         IndexWrite,
@@ -321,9 +319,8 @@ async def _store_left_out(
 
     from .graph_seed import save_health_usage
     from .health import persist_partial_health
+    from .loaders import gone_files
 
-    # Their rows are pruned by now.
-    report.departed_functions = left_out.departed
     changed = {fd.path for fd in left_out.file_diffs}
     unmeasured = changed.difference(left_out.measured)
     engine = create_engine(resolve_db_url(Path(repo_path)))
@@ -336,6 +333,10 @@ async def _store_left_out(
                 session, repo_id, [pf for pf in parsed_files if pf.file_info.path in unmeasured]
             )
             await persist_partial_health(session, repo_id, report, repo_path)
+            # The prune kept them for the write above to read.
+            await delete_file_rows(
+                session, repo_id, gone_files(left_out.file_diffs, parsed_files)
+            )
             await snapshot_health_from_store(session, repo_id, rewrite_since=rewrite_since)
             # Both read the health rows, and ran before these were there.
             await refresh_governance_findings(session, repo_id)

@@ -357,6 +357,7 @@ async def prune_deleted_file_rows(
     left_index: set[str] | None = None,
     outside_links: set[str] | None = None,
     held: HeldPrune | None = None,
+    unpaired: Collection[str] = (),
 ) -> tuple[int, list[str]]:
     """Delete file-scoped rows for files that are gone, on an incremental update.
 
@@ -394,6 +395,9 @@ async def prune_deleted_file_rows(
     files that are missing with no commit to say so count towards the floor.
 
     *held* is filled with what the refusals were judged on.
+
+    *unpaired* are files whose ``function_facts`` stay: the health write that covers
+    this change still has to read where their functions went, maybe in a later update.
 
     Returns ``(deleted_path_count, refusals)``, where a refusal is a one-line
     explanation of a floor guard that fired, for the caller's degraded report.
@@ -537,7 +541,7 @@ async def prune_deleted_file_rows(
     # the target's measures the payoff keeps.
     await _resolve_plans_of_deleted_files(session, repo_id, _dead, liveness)
     # Keyed on the symbol: a deleted file's rows are one key range of the id.
-    await delete_file_rows(session, repo_id, dead_paths)
+    await delete_file_rows(session, repo_id, dead_paths.difference(unpaired))
     # Keyed on the DOCUMENT. The incremental drift pass scopes its write to the
     # documents it read, so a deleted one is never in scope and its rows would
     # outlive the file without this. ``_FileLiveness`` asks disk and
