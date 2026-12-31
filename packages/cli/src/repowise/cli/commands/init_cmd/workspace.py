@@ -639,8 +639,12 @@ def _keep_written_docs(repo: Any, ctx: _WorkspaceCtx, docs: _RepoDocs) -> bool:
     state = load_state(repo.path)
     if not keeps_written_docs(resolve_docs_mode(state), asked_for_code=ctx.asked_for_code):
         return False
-    if state.get("total_pages") == 0:  # the model run failed before it wrote one
-        return False
+    # 0 after a model run that failed, and after a resume that wrote none: ask the store.
+    if state.get("total_pages") == 0:
+        from repowise.cli.commands.update_cmd.deterministic import model_wrote_pages
+
+        if run_async(model_wrote_pages(repo.path)) is False:
+            return False
     docs.kept, docs.docs_mode = True, "llm"
     docs.pages_kept = state.get("total_pages") or 0
     console.print("    [dim]Keeping the documentation a model already wrote.[/dim]\n")

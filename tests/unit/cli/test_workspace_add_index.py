@@ -312,6 +312,7 @@ def test_a_failed_model_run_does_not_leave_the_wiki_empty_for_good(ws, monkeypat
 
     monkeypatch.setattr(init_workspace, "_run_workspace_generation", boom)
     _run(ws_root, cfg, docs_mode="llm")
+    _model_pages(monkeypatch, False)
     monkeypatch.setattr(init_workspace, "run_repo_generation", lambda **_k: _pages(3))
     _run(ws_root, cfg, docs_mode="deterministic")
 
@@ -326,3 +327,24 @@ def test_a_failed_model_run_does_not_leave_the_wiki_empty_for_good(ws, monkeypat
     _run(ws_root, cfg, docs_mode="llm")
     assert calls["save_config"] == []
     assert load_state(ws_root / "added")["total_pages"] == 5
+
+
+def _model_pages(monkeypatch, answer):
+    async def model_wrote_pages(_repo_path):
+        return answer
+
+    target = "repowise.cli.commands.update_cmd.deterministic.model_wrote_pages"
+    monkeypatch.setattr(target, model_wrote_pages)
+
+
+@pytest.mark.parametrize(("stored", "kept"), [(True, True), (None, True), (False, False)])
+def test_a_page_total_of_zero_asks_the_store(tmp_path, monkeypatch, stored, kept):
+    """A resume that skipped every page leaves the total at 0 over a written wiki."""
+    from repowise.cli.helpers import save_state
+
+    (tmp_path / ".repowise").mkdir()
+    save_state(tmp_path, {"docs_mode": "llm", "docs_enabled": True, "total_pages": 0})
+    _model_pages(monkeypatch, stored)
+    ctx, docs = SimpleNamespace(asked_for_code=False), init_workspace._RepoDocs()
+    assert init_workspace._keep_written_docs(SimpleNamespace(path=tmp_path), ctx, docs) is kept
+    assert docs.kept is kept
