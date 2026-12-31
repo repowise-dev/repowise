@@ -915,6 +915,7 @@ def test_an_update_follows_a_link_to_the_file_that_changed(tmp_path: Path, monke
         pytest.skip("symlinks need a privilege here")
     _git(incremental, "init", "-q")
     _git(incremental, "config", "core.symlinks", "true")
+    _git(incremental, "config", "core.autocrlf", "false")
     _commit(incremental, "seed")
     runner = CliRunner()
     monkeypatch.setenv(
@@ -946,25 +947,19 @@ def test_an_update_follows_a_link_to_the_file_that_changed(tmp_path: Path, monke
         "src/app/linked.py": 1,
     }
 
-    (incremental / "src/app/util.py").unlink()
-    _commit(incremental, "chore: drop util")
-    _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
-    _assert_store_matches_init(tmp_path, monkeypatch, incremental, "control-gone")
 
-
-@pytest.mark.parametrize("case", ["middle link retargeted", "target of an unread type"])
+@pytest.mark.parametrize("case", ["middle link retargeted", "target not committed", "target gone"])
 def test_a_link_the_update_does_not_follow_still_rebuilds_the_graph(
     tmp_path: Path, monkeypatch, case: str
 ) -> None:
     """The parse finds the changed link, so a link missed here costs time, not a wrong graph."""
     incremental = tmp_path / "incremental" / "repo"
     incremental.mkdir(parents=True)
-    _write(incremental, {**_REGISTRAR, "code.data": "def held():\n    return 1\n"})
+    _write(incremental, _REGISTRAR)
     app = incremental / "src/app"
     try:
         (app / "middle.py").symlink_to("util.py")
         (app / "first.py").symlink_to("middle.py")
-        (app / "typed.py").symlink_to("../../code.data")
     except OSError:
         pytest.skip("symlinks need a privilege here")
     _git(incremental, "init", "-q")
@@ -981,13 +976,16 @@ def test_a_link_the_update_does_not_follow_still_rebuilds_the_graph(
         (app / "middle.py").unlink()
         (app / "middle.py").symlink_to("checks_a.py")
         _commit(incremental, "chore: retarget")
-    else:
-        _write(incremental, {"code.data": "def held():\n    return 1\n\n\ndef more():\n    return held()\n"})
-        # A second edit, or the working tree reads as clean.
+    elif case == "target not committed":
         _write(incremental, {"src/app/util.py": _REGISTRAR["src/app/util.py"] + "\nRATE = 2\n"})
         options.append("--working-tree")
+    else:
+        _git(incremental, "mv", "src/app/util.py", "src/app/moved.py")
+        _commit(incremental, "chore: move")
     _invoke(runner, incremental, "update", *options)
     assert _graph_update(incremental)["mode"] != "patch", _graph_update(incremental)
+    if case == "target gone":
+        return  # git still tracks the link, so its rows stay, as those of any such file
 
     control = tmp_path / "control" / "repo"
     shutil.copytree(

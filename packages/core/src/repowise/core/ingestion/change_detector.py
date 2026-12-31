@@ -15,6 +15,7 @@ Key design decisions:
 from __future__ import annotations
 
 import difflib
+import hashlib
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -203,7 +204,6 @@ class ChangeDetector:
             return []
 
         results: list[FileDiff] = []
-        counted: list[object] = []
         output_dirs: dict[Path, bool] = {}  # one listing per output-named dir
         try:
             head_commit = repo.head.commit
@@ -219,10 +219,7 @@ class ChangeDetector:
                 if not path or not _counts_as_change(path, self.repo_path, output_dirs, item):
                     continue
                 results.append(self._file_diff_from_item(item))
-                counted.append(item)
             untracked = self._untracked_files(repo)
-            known = {diff.path for diff in results}
-            results += self._link_diffs(counted, known, created=untracked)
         except Exception as exc:
             from .document_extractors import DocumentExtractionError
 
@@ -501,31 +498,33 @@ class ChangeDetector:
             item.change_type, self._within(item.a_path), self._within(item.b_path)
         )
 
-    def _link_diffs(
-        self, items: Iterable[object], known: set[str], created: Iterable[str] = ()
-    ) -> list[FileDiff]:
-        """A diff for each tracked link to a changed file, less the *known* paths.
+    def _link_diffs(self, items: Iterable[object], known: set[str]) -> list[FileDiff]:
+        """A diff for each tracked link to a file edited in place, less the *known* paths.
 
-        The index holds what a link points to under the link's own path, while git
-        reports only the target. *created* are untracked files.
+        The index holds the target's content under the link's own path, while git reports
+        only the target. Any other change to a target, and an uncommitted edit on top, stays
+        unreported: a changed parse no diff names makes the update build the full graph.
         """
-        changed: dict[str, tuple[object, _ChangeStatus]] = {}
+        edited = {}
         for item in items:
             _status, old, new = self._classified(item)
-            if new:
-                changed[new] = (item, "modified" if old == new else "added")
-            if old and old != new:
-                changed.setdefault(old, (item, "deleted"))
-        changed.update((path, (None, "added")) for path in created)
-        if not changed:
-            return []
+            if new and old == new and item.b_blob:
+                edited[new] = item
         diffs: list[FileDiff] = []
-        for link, target in self._tracked_links().items():
-            if link not in known and target in changed:
-                item, status = changed[target]
-                old, new = (None if status == gone else link for gone in ("added", "deleted"))
-                diffs.append(self._file_diff(item, status, old, new))
+        for link, target in self._tracked_links().items() if edited else ():
+            item = edited.get(target)
+            if item and link not in known and self._on_disk(link, item.b_blob.hexsha):
+                diffs.append(self._file_diff(item, "modified", link, link))
         return diffs
+
+    def _on_disk(self, path: str, blob_sha: str) -> bool:
+        """Whether *path* reads as that git blob."""
+        try:
+            data = (self.repo_path / path).read_bytes()
+        except OSError:
+            return False
+        header = b"blob %d\0" % len(data)
+        return hashlib.sha1(header + data, usedforsecurity=False).hexdigest() == blob_sha
 
     def _tracked_links(self) -> dict[str, str | None]:
         """Each tracked link and the file it leads to in the repository, listed once a run."""
@@ -536,7 +535,7 @@ class ChangeDetector:
             self._links = {
                 link: repo_relative(self.repo_path / link, self.repo_path, resolve=True)
                 for link in map(self._within, entries)
-                if link
+                if link and clean_git_text(link) == link  # a name not UTF-8 is in no index
             }
         return self._links
 

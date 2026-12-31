@@ -657,18 +657,15 @@ class TestLinksToChangedFiles:
         self._git(repo, "commit", "-qm", "change")
 
     def _statuses(self, repo: Path) -> dict[str, str]:
-        """The change as the working tree shows it, checked against the same change committed."""
-        dirty = {d.path: d.status for d in ChangeDetector(repo).get_working_tree_changes()}
-        self._commit(repo)
         diffs = ChangeDetector(repo).get_changed_files()
         assert len({d.path for d in diffs}) == len(diffs)
-        assert dirty == {d.path: d.status for d in diffs}
-        return dirty
+        return {d.path: d.status for d in diffs}
 
-    def test_an_edited_file_brings_every_link_to_it(self, linked: Path) -> None:
+    def test_a_committed_edit_brings_every_link_to_the_file(self, linked: Path) -> None:
         (linked / "util.py").write_text(
-            "def helper():\n    return 2\n\n\ndef more():\n    return 4\n", encoding="utf-8"
+            "def helper():\n    return 2\n\n\ndef more():\n    return 4\n", encoding="utf-8", newline="\n"
         )
+        self._commit(linked)
         assert self._statuses(linked) == dict.fromkeys(
             ["util.py", "pkg/link.py", "second.py"], "modified"
         )
@@ -676,29 +673,36 @@ class TestLinksToChangedFiles:
         assert diff.old_parsed.file_info.path == diff.new_parsed.file_info.path == "pkg/link.py"
         assert [s.name for s in diff.symbol_diff.added] == ["more"]
 
-    def test_a_link_goes_and_comes_with_its_file(self, linked: Path) -> None:
-        self._git(linked, "mv", "util.py", "new.py")
-        assert self._statuses(linked) == {
-            "new.py": "renamed",
-            "late.py": "added",
-            "pkg/link.py": "deleted",
-            "second.py": "deleted",
-        }
-
     def test_a_link_git_reports_itself_is_named_once(self, linked: Path) -> None:
-        (linked / "util.py").write_text("def helper():\n    return 5\n", encoding="utf-8")
+        (linked / "util.py").write_text(
+            "def helper():\n    return 5\n", encoding="utf-8", newline="\n"
+        )
         (linked / "second.py").unlink()
         (linked / "second.py").symlink_to("pkg/other.py")
+        self._commit(linked)
         assert self._statuses(linked) == dict.fromkeys(
             ["util.py", "pkg/link.py", "second.py"], "modified"
         )
 
-    def test_a_new_file_fills_the_link_that_waited_for_it(self, linked: Path) -> None:
-        (linked / "new.py").write_text("def new():\n    return 7\n", encoding="utf-8")
-        assert self._statuses(linked) == {"new.py": "added", "late.py": "added"}
-        diff = _by_path(ChangeDetector(linked).get_changed_files())["late.py"]
-        assert [s.name for s in diff.symbol_diff.added] == ["new"]
+    def test_an_uncommitted_edit_on_top_leaves_the_links_out(self, linked: Path) -> None:
+        """Nothing would tell a later run that a link's rows hold an edit undone since."""
+        util = linked / "util.py"
+        util.write_text("def helper():\n    return 5\n", encoding="utf-8", newline="\n")
+        self._commit(linked)
+        util.write_text("def helper():\n    return 6\n", encoding="utf-8", newline="\n")
+        assert self._statuses(linked) == {"util.py": "modified"}
+        assert [d.path for d in ChangeDetector(linked).get_working_tree_changes()] == ["util.py"]
 
-    def test_a_folder_link_is_not_a_file(self, linked: Path) -> None:
-        (linked / "pkg/other.py").write_text("def other():\n    return 6\n", encoding="utf-8")
-        assert self._statuses(linked) == {"pkg/other.py": "modified"}
+    @pytest.mark.parametrize(
+        ("change", "expected"),
+        [
+            (["mv", "util.py", "new.py"], {"new.py": "renamed"}),
+            (["rm", "-q", "--cached", "util.py"], {"util.py": "deleted"}),
+        ],
+    )
+    def test_a_target_that_moves_or_goes_leaves_the_links_out(
+        self, linked: Path, change: list[str], expected: dict[str, str]
+    ) -> None:
+        self._git(linked, *change)
+        self._git(linked, "commit", "-qm", "change")
+        assert self._statuses(linked) == expected
