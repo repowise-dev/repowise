@@ -9,7 +9,11 @@ from types import SimpleNamespace
 import networkx as nx
 import pytest
 
-from repowise.cli.commands.update_cmd.stale_targets import pages_of_moved_links
+from repowise.cli.commands.update_cmd.stale_targets import (
+    leave_moved_links_stale,
+    pages_of_moved_links,
+)
+from repowise.core.ingestion.change_detector import AffectedPages
 from repowise.core.persistence import create_engine, create_session_factory, get_session
 from repowise.core.persistence.crud import batch_upsert_graph_edges, upsert_repository
 from repowise.core.persistence.database import init_db, resolve_db_url
@@ -190,3 +194,40 @@ def test_without_a_delta_or_stored_links_the_importers_are_planned(tmp_path: Pat
 def test_a_store_that_cannot_be_opened_plans_the_importers(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("REPOWISE_DB_URL", "no-such-database://x")
     assert _plan(_graph(), _graph(), repo=tmp_path, delta=Unknown(NO_SNAPSHOT)) is None
+
+
+def _left_stale(before, after, *, repo=Path("."), delta=None, index_lost=False) -> AffectedPages:
+    """The plan of a model run for an edit of app.py, whose importer is user.py."""
+    affected = AffectedPages(regenerate=["app.py", "user.py"], rename_patch=[], decay_only=["other.py"])
+    run = SimpleNamespace(
+        repo_path=repo,
+        index_lost=index_lost,
+        affected=affected,
+        graph_builder=SimpleNamespace(
+            graph=lambda: after, graph_delta=delta or _delta(before, after)
+        ),
+        parsed_files=[SimpleNamespace(file_info=SimpleNamespace(path=p)) for p in FILES],
+    )
+    leave_moved_links_stale(run)
+    assert affected.regenerate == ["app.py", "user.py"]
+    assert affected.stale_due_to_budget == 0
+    return affected
+
+
+@pytest.mark.parametrize("added", [True, False], ids=["added", "removed"])
+def test_a_model_run_leaves_the_other_end_of_a_moved_import_stale(added: bool) -> None:
+    linked, unlinked = _graph(("app.py", "lib.py")), _graph()
+    before, after = (unlinked, linked) if added else (linked, unlinked)
+    assert _left_stale(before, after).decay_only == ["other.py", "lib.py"]
+    assert _left_stale(before, before).decay_only == ["other.py"]
+
+
+def test_a_model_run_that_cannot_tell_which_links_moved_keeps_its_plan(tmp_path: Path) -> None:
+    after = _graph(("app.py", "lib.py"))
+    unknown = Unknown(NO_SNAPSHOT)
+    assert _left_stale(_graph(), after, repo=tmp_path, delta=unknown).decay_only == ["other.py"]
+
+    (lost := tmp_path / "lost").mkdir()
+    _store_edges(lost, nx.DiGraph())
+    plan = _left_stale(_graph(), after, repo=lost, delta=unknown, index_lost=True)
+    assert plan.decay_only == ["other.py"]

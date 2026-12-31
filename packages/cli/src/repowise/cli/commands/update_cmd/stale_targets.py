@@ -44,30 +44,17 @@ def pages_of_moved_links(
     the caller then takes the importers of the changed files, within the budget.
     """
     from repowise.core.ingestion.change_detector import AffectedPages
-    from repowise.core.pipeline.incremental.changes import (
-        GraphDelta,
-        files_with_moved_links,
-        files_with_unstored_links,
-    )
     from repowise.core.pipeline.incremental.graph import persisted_paths
-
-    from .deterministic import load_stored_file_links
 
     # Also when this run defers its pages: they are then owed to the next one, and
     # the graph it stores no longer tells which links moved.
     if not (run.index_only and resolve_docs_mode(run.state) == "deterministic"):
         return None
-    delta = getattr(run.graph_builder, "graph_delta", None)
-    if isinstance(delta, GraphDelta):
-        moved = files_with_moved_links(delta)
-    elif (stored := load_stored_file_links(run.repo_path)) is not None:
-        moved = files_with_unstored_links(run.graph_builder.graph(), stored)
-    else:
+    moved = _files_of_moved_links(run)
+    if moved is None:
         return None
     changed = dict.fromkeys(persisted_paths(file_diffs, run.graph_builder))
-    indexed = {pf.file_info.path for pf in run.parsed_files}
-    linked = sorted(moved & indexed - changed.keys())
-    pages = [*changed, *linked]
+    pages = [*changed, *sorted(moved - changed.keys())]
     budget = len(pages) if opts.cascade_budget is None else max(opts.cascade_budget, 0)
     if run.working_tree_only:
         budget = min(budget, len(changed))
@@ -77,6 +64,39 @@ def pages_of_moved_links(
         decay_only=pages[budget:],
         stale_due_to_budget=len(pages[budget:]),
     )
+
+
+def leave_moved_links_stale(run: UpdateRun) -> None:
+    """Mark the pages of a wiki a model writes whose links this change moved and nothing renders.
+
+    The cascade follows the importers in the graph as it is now, so it misses the file
+    a change starts or stops importing. The mark costs no model call.
+    """
+    # With the index lost the store has no links to compare with: all would look moved.
+    moved = None if run.index_lost else _files_of_moved_links(run)
+    if moved:
+        planned = {*run.affected.regenerate, *run.affected.decay_only}
+        run.affected.decay_only.extend(sorted(moved - planned))
+
+
+def _files_of_moved_links(run: UpdateRun) -> set[str] | None:
+    """The indexed files at either end of a link that moved; ``None`` when nothing tells."""
+    from repowise.core.pipeline.incremental.changes import (
+        GraphDelta,
+        files_with_moved_links,
+        files_with_unstored_links,
+    )
+
+    from .deterministic import load_stored_file_links
+
+    delta = getattr(run.graph_builder, "graph_delta", None)
+    if isinstance(delta, GraphDelta):
+        moved = files_with_moved_links(delta)
+    elif (stored := load_stored_file_links(run.repo_path)) is not None:
+        moved = files_with_unstored_links(run.graph_builder.graph(), stored)
+    else:
+        return None
+    return moved & {pf.file_info.path for pf in run.parsed_files}
 
 
 def load_actionable_stale_targets(run: UpdateRun, opts: UpdateOptions) -> int:
