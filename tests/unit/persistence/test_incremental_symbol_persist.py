@@ -154,6 +154,32 @@ async def test_unchanged_files_keep_their_measured_complexity(async_session, tmp
     assert (await _symbol_row(async_session, repo.id, "b.py::bar")).complexity_estimate == 3
 
 
+def test_an_id_two_functions_share_is_measured_not_given_one_value(tmp_path, monkeypatch):
+    """The store has one complexity for the id; a file that cannot be read still gets it."""
+    from repowise.core.analysis.health import HealthAnalyzer
+    from repowise.core.pipeline.persist import apply_stored_complexity
+
+    branchy = "def foo(x):\n    if x:\n        return 1\n    return 2\n"
+    (tmp_path / "a.py").write_text(f"{branchy}\n\ndef foo(x):\n    return x\n")
+    (tmp_path / "b.py").write_text("def bar():\n    return 2\n")
+    stored = {"a.py::foo": 9, "b.py::bar": 7}
+
+    def _values(parsed) -> dict[str, list[int]]:
+        return {pf.file_info.path: [s.complexity_estimate for s in pf.symbols] for pf in parsed}
+
+    parsed = _parse(tmp_path)
+    apply_stored_complexity(parsed, stored, repo_path=tmp_path)
+    assert _values(parsed) == {"a.py": [2, 1], "b.py": [7]}
+
+    def _broken(*_args, **_kwargs):
+        raise OSError("no walk")
+
+    monkeypatch.setattr(HealthAnalyzer, "measure_complexity", _broken)
+    parsed = _parse(tmp_path)
+    apply_stored_complexity(parsed, stored, repo_path=tmp_path)
+    assert _values(parsed) == {"a.py": [9, 9], "b.py": [7]}
+
+
 async def test_full_reindex_prunes_removed_symbols_and_preserves_unparsed_files(
     async_session, tmp_path
 ):

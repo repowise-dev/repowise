@@ -165,7 +165,9 @@ async def restore_complexity(ctx: IncrementalPersist) -> None:
     measured = ctx.left_out.measured if ctx.left_out else []
     if ctx.partial_health_report:
         measured = [fd.path for fd in ctx.file_diffs or []]
-    await restore_stored_complexity(ctx.session, ctx.repo_id, ctx.parsed_files, measured)
+    await restore_stored_complexity(
+        ctx.session, ctx.repo_id, ctx.parsed_files, measured, repo_path=ctx.repo_path
+    )
 
 
 async def sweep_retired(ctx: IncrementalPersist) -> None:
