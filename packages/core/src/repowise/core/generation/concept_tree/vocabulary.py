@@ -980,6 +980,14 @@ def phrase_pattern(term: str) -> re.Pattern[str]:
     return re.compile(r"\b" + r"[\s_\-]+".join(words) + r"\b", re.I)
 
 
+def _fold_case(text: str) -> str:
+    """*text* with every two letters ``re.I`` takes as one made equal.
+
+    ``casefold`` does that for all but the dotted and dotless Turkish i.
+    """
+    return text.replace("İ", "i").replace("ı", "i").casefold()
+
+
 def _definition_from_prose(prose: str, pattern: re.Pattern[str]) -> str | None:
     """A sentence in code prose that opens by naming the term.
 
@@ -1099,19 +1107,19 @@ def extract_house_terms(
 
     patterns = {c.term.lower(): phrase_pattern(c.term) for c in candidates}
     # Every match of a term's pattern contains every word of that term, so a
-    # substring test on the lowercased prose rejects most (file, term) pairs
+    # substring test on the case-folded prose rejects most (file, term) pairs
     # before the regex engine is started. It is a necessary condition and
     # nothing else, so the terms that survive are exactly the ones that
     # survived before — this is the same scan, done on a fraction of the
     # pairs. It is worth the two lines: the corpus is every source file in the
     # repository and the pattern set is up to two hundred, so the product is
     # where the whole cost of mining sits.
-    words = {c.term.lower(): [w.lower() for w in term_words(c.term)] for c in candidates}
+    words = {c.term.lower(): [_fold_case(w) for w in term_words(c.term)] for c in candidates}
     code_files: dict[str, list[str]] = {c.term.lower(): [] for c in candidates}
     code_definitions: dict[str, tuple[str, str]] = {}
     prose_corpus, dir_names = _scan_tree(repo_root)
     for rel, prose in prose_corpus:
-        folded = prose.lower()
+        folded = _fold_case(prose)
         for key, pattern in patterns.items():
             if not all(word in folded for word in words[key]):
                 continue

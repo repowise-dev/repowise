@@ -100,7 +100,7 @@ def test_the_map_shares_what_each_file_mounts_with_the_contracts(tmp_path):
 
 
 def test_a_file_the_run_holds_no_text_of_is_judged_by_its_head_on_disk(tmp_path):
-    """The map and the onboarding pages read one origin per file, as health does."""
+    """The map judges a file as the health pass does, also without its text in hand."""
     client = tmp_path / "client"
     client.mkdir()
     for name in ("api.py", "models.py"):
