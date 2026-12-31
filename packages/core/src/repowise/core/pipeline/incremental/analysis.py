@@ -125,6 +125,44 @@ def _measure_changed(
         log(f"[yellow]Complexity of the changed files not measured: {exc}[/yellow]")
 
 
+def _callers_of_moved_calls(graph_builder: Any, changed: set[str]) -> set[str] | None:
+    """Functions outside *changed* whose calls reach another place now, as those through a
+    re-export do when it moves. ``None`` when that cannot be told.
+
+    Compared with the last stored graph, so not for a move a ``--working-tree`` update
+    stored: it judges no health, and judging every file on each commit after one costs
+    seconds under ``repowise watch``. The weekly re-score settles those."""
+    from .changes import SHORT_GRAPH, GraphDelta
+    from .feature import incremental_graph_enabled
+
+    delta = getattr(graph_builder, "graph_delta", None)
+    if isinstance(delta, GraphDelta):
+        return {
+            edge.source
+            for edge in delta.edges
+            if edge.source_file not in changed
+            and _execution_side(edge.before) != _execution_side(edge.after)
+        }
+    # With the snapshot switched off, or a file that never parses, no update ever knows:
+    # a full pass each time.
+    never = delta is None or getattr(delta, "reason", None) == SHORT_GRAPH
+    return set() if never or not incremental_graph_enabled() else None
+
+
+def _execution_side(edge: Mapping[str, Any] | None) -> tuple | None:
+    """What the performance pass reads of a graph edge; ``None`` for one it leaves out."""
+    from repowise.core.analysis.execution_graph import (
+        call_line_values,
+        is_reliable_execution_edge,
+    )
+
+    if edge is None or not is_reliable_execution_edge(
+        edge.get("edge_type"), edge.get("resolution_origin")
+    ):
+        return None
+    return call_line_values(edge), tuple(edge.get("spawn_lines") or ())
+
+
 def run_partial_analysis(
     repo_path: Any,
     graph_builder: Any,
@@ -253,6 +291,16 @@ def run_partial_analysis(
                 "health_usage"
             )
             _usage = Usage(**_judged_by) if _judged_by else None
+            _moved_callers = _callers_of_moved_calls(
+                graph_builder,
+                _health_changed | {fd.old_path for fd in file_diffs if fd.status == "renamed"},
+            )
+            # A path has four calls at most, and the moved one is one of them.
+            _performance_changed |= parsed_paths & (
+                parsed_paths
+                if _moved_callers is None
+                else execution_index.files_around(_moved_callers, forward_depth=0, reverse_depth=3)
+            )
             _performance_changed |= (
                 _files_of_moved_hot_functions(
                     _usage, execution_index.in_degree, stored_file_signals
@@ -367,6 +415,9 @@ def run_partial_analysis(
                     | _gone,
                     stored=_stored,
                 )
+                # The users of a file it is short of are not counted.
+                if isinstance(_delta, Unknown) and _delta.reason == SHORT_GRAPH:
+                    partial_health_report.usage = None
                 # The rows are written all the same, so no later run would see what moved.
                 if _stored is None:
                     partial_health_report.incomplete |= {"the unchanged files"}
@@ -405,6 +456,7 @@ def run_partial_analysis(
                     for row in partial_health_report.function_blame_rows
                     if row.get("file_path") in _health_changed
                 ]
+                partial_health_report.function_blame_files &= _health_changed
                 _rescored = _health_changed | _performance_changed
                 _left = partial_health_report.deleted_paths | partial_health_report.renamed_paths.keys()
                 _asked = stored_model_reads

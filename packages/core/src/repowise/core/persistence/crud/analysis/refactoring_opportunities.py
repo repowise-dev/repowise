@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import Select, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from ....test_paths import is_test_related_path
 from ...models import (
@@ -281,6 +283,63 @@ def _open_items(
     return [o for o in opportunities if statuses.get(o.opportunity_id, "open") == "open"]
 
 
+def _price_plans(live_plans: list[RefactoringSuggestion], findings: list[HealthFinding]) -> None:
+    """Each plan's own gain, by the findings its file has now."""
+    from ....analysis.health.gain import FileGains
+    from ....analysis.health.refactoring.models import RECOVERED_SHARE
+    from ....analysis.health.refactoring.opportunity import plan_gain
+
+    by_file: dict[str, list[HealthFinding]] = {row.file_path: [] for row in live_plans}
+    by_marker: dict[tuple[str, str], list[HealthFinding]] = {}
+    for finding in findings:
+        if (held := by_file.get(finding.file_path)) is not None:
+            held.append(finding)
+            by_marker.setdefault((finding.file_path, finding.biomarker_type), []).append(finding)
+    gains = {path: FileGains(held) for path, held in by_file.items()}
+    for row in live_plans:
+        share = json.loads(row.evidence_json or "{}").get(RECOVERED_SHARE)
+        answered = by_marker.get((row.file_path, row.source_biomarker or ""), ())
+        gain = plan_gain(row, share, answered, gains[row.file_path])
+        if gain is not None and gain != row.impact_delta:
+            row.impact_delta = gain
+            _keep_changed_at(row)
+
+
+def _keep_changed_at(row: RefactoringSuggestion) -> None:
+    """What the finalizers derive is no change to the plan: ``updated_at``'s onupdate
+    does not fire for a column the statement writes."""
+    flag_modified(row, "updated_at")
+
+
+async def recount_plan_callers(
+    session: AsyncSession, repository_id: str, dependents: Mapping[str, int]
+) -> int:
+    """Count the users of the live plans again, where the count is one over files.
+
+    A file imported somewhere new moves the count of a plan nobody touched. Returns how
+    many moved; the ranks read them, so the caller composes the queue after this.
+    """
+    from ....analysis.health.refactoring.recommendations import SUMMED_CALLERS, users_now
+
+    rows = await session.scalars(
+        select(RefactoringSuggestion).where(
+            RefactoringSuggestion.repository_id == repository_id,
+            RefactoringSuggestion.status.in_(tuple(_LIVE_PLAN_STATUSES)),
+            RefactoringSuggestion.refactoring_type.in_((*SUMMED_CALLERS, "extract_class")),
+        )
+    )
+    moved = 0
+    for row in rows:
+        blast = json.loads(row.blast_radius_json or "{}")
+        now = blast | users_now(row.refactoring_type, row.file_path, blast, dependents)
+        if now != blast:
+            row.blast_radius_json = json.dumps(now)
+            _keep_changed_at(row)
+            moved += 1
+    await session.flush()
+    return moved
+
+
 async def _rank_live_plans(
     session: AsyncSession, repository_id: str, findings: list[Any]
 ) -> list[Any]:
@@ -351,6 +410,7 @@ async def finalize_refactoring_opportunities(
 
     Returns the number of open opportunities.
     """
+    from ....analysis.health.marks import is_detected
     from ....analysis.health.models import primary_biomarker_by_file
     from ....analysis.health.refactoring.opportunity import (
         compose_opportunities,
@@ -394,6 +454,10 @@ async def finalize_refactoring_opportunities(
         .scalars()
         .all()
     )
+    # A marked finding whose code is fixed waits in the table and weighs on nothing.
+    findings = [finding for finding in findings if is_detected(finding)]
+
+    _price_plans(live_plans, findings)
 
     # Rank and validation are resolved once, here, for every live plan. They
     # used to be rebuilt on every request for every open plan, which is the
@@ -1034,6 +1098,7 @@ __all__ = [
     "get_refactoring_summary",
     "list_refactoring_opportunities",
     "owning_refactoring_opportunity",
+    "recount_plan_callers",
     "refactoring_facet_counts",
     "refactoring_opportunities_by_id",
     "refactoring_reason_counts",

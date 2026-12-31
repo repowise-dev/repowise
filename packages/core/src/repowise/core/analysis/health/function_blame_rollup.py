@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any
 
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 
+from ...ingestion.git_indexer.file_history import blamed_size
 from ...ingestion.git_indexer.function_blame import (
     BlameIndex,
     blame_as_of,
@@ -48,6 +50,32 @@ CommitEntry = tuple[str, int, int, list[str]]
 CommitSpan = tuple[int, int, frozenset[str]]
 
 
+def _blame_of(meta: dict) -> tuple[BlameIndex | None, bool]:
+    """A file's blame, and whether it serves its functions' owner and history only."""
+    # ``commit_set_blame``: a re-score's blame for a file stored without sets.
+    idx = meta.get("blame_index") or meta.get("commit_set_blame")
+    if isinstance(idx, BlameIndex) and idx.lines:
+        return idx, False
+    idx = meta.get("history_blame_index")
+    return (idx if isinstance(idx, BlameIndex) and idx.lines else None), True
+
+
+def files_with_known_blame(
+    walked: list[tuple[Any, Any]], git_meta_map: dict[str, dict], repo_path: Path | None
+) -> set[str]:
+    """The files whose rows :func:`build_function_blame_rows` gives in full: those with
+    blame, those without a function and those too large to blame."""
+
+    def known(path: str, fcx: Any) -> bool:
+        if not fcx.functions or _blame_of(git_meta_map.get(path) or {})[0] is not None:
+            return True
+        # Neither has a file that is gone from the disk since the walk a size.
+        root = Path(repo_path) if repo_path is not None else None
+        return root is not None and blamed_size(root, path) is None and (root / path).is_file()
+
+    return {pf.file_info.path for pf, fcx in walked if known(pf.file_info.path, fcx)}
+
+
 def build_function_blame_rows(
     walked: list[tuple[Any, Any]],
     git_meta_map: dict[str, dict],
@@ -71,13 +99,8 @@ def build_function_blame_rows(
 
     for pf, fcx in walked:
         path = pf.file_info.path
-        meta = git_meta_map.get(path) or {}
-        # ``commit_set_blame``: a re-score's blame for a file stored without sets.
-        idx = meta.get("blame_index") or meta.get("commit_set_blame")
-        history_only = not isinstance(idx, BlameIndex) or not idx.lines
-        if history_only:
-            idx = meta.get("history_blame_index")
-        if not isinstance(idx, BlameIndex) or not idx.lines:
+        idx, history_only = _blame_of(git_meta_map.get(path) or {})
+        if idx is None:
             continue
         since = (now_ts if now_ts is not None else blame_as_of(idx)) - recent_window_days * 86400
         for fc in fcx.functions:

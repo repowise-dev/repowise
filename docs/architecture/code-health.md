@@ -887,6 +887,9 @@ or one paired by name. The update works that file out again for each stored find
 `graph_delta`, what moved in the graph, and judges the tests again whose way to such a helper
 moved (`asserts/oracle_reach.py`). When the graphs could not be compared it judges every test.
 
+Every run, full or update, counts the users a refactoring plan states and prices its gain from
+the findings its file has now: both move under a file nobody edited.
+
 ---
 
 ## 10. Persistence schema

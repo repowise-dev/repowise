@@ -9,6 +9,8 @@ to 249 files and cost two thirds of the health pass.
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.analysis.health.biomarkers import registered_biomarkers
 from repowise.core.analysis.health.scoring import dimensions_for
 from repowise.core.pipeline.incremental import _performance_only_config
@@ -113,6 +115,43 @@ def test_prose_changes_are_not_spliced_and_dead_code_can_be_skipped(monkeypatch)
     assert seen["duplication_files"] == {"a.py"}
     assert health is not None
     assert dead is None
+
+
+@pytest.mark.parametrize("short", [False, True])
+def test_a_short_graph_counts_no_users(monkeypatch, short) -> None:
+    from types import SimpleNamespace
+
+    import networkx as nx
+
+    from repowise.core.analysis.health.engine import HealthReport
+    from repowise.core.analysis.health.models import Usage
+    from repowise.core.pipeline.incremental import analysis
+    from repowise.core.pipeline.incremental.changes import SHORT_GRAPH, GraphDelta, Unknown
+
+    usage = Usage({"b.py": 1}, {})
+
+    class FakeAnalyzer:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def analyze(self, config=None, **kwargs):
+            return HealthReport(repo_id="", analyzed_at=None, usage=usage)
+
+    monkeypatch.setattr("repowise.core.analysis.health.HealthAnalyzer", FakeAnalyzer)
+    info = SimpleNamespace(path="a.py", abs_path="a.py", language="python", is_test=False)
+    builder = SimpleNamespace(
+        graph=lambda: nx.DiGraph(),
+        community_detection=lambda: {},
+        graph_delta=Unknown(SHORT_GRAPH) if short else GraphDelta(),
+    )
+    monkeypatch.setattr("repowise.core.analysis.communities.file_community_labels", lambda _b: {})
+
+    health, _ = analysis.run_partial_analysis(
+        ".", builder, {}, [SimpleNamespace(file_info=info)],
+        [SimpleNamespace(path="a.py", status="modified")], dead_code=False,
+    )  # fmt: skip
+
+    assert health.usage == (None if short else usage)
 
 
 def test_a_report_that_could_not_be_prepared_is_no_report(monkeypatch) -> None:

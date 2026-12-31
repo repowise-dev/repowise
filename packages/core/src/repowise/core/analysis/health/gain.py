@@ -22,6 +22,7 @@ from typing import Any
 from .biomarkers.base import BiomarkerResult
 from .governance import GOVERNANCE_BIOMARKERS
 from .history_refresh import as_biomarker_result
+from .marks import counts_in_score
 from .models import Severity
 from .rows import field
 from .scoring import (
@@ -39,13 +40,39 @@ Removal = Iterable[tuple[Any, float]]
 def removal_gain(findings: Iterable[Any], removed: Removal) -> float:
     """Defect score the file gains when each removed finding loses its share.
 
-    Scores the file twice per call, so pricing every candidate is quadratic in
-    the file's findings; cheap at real counts (tens). Cache the "before" side
-    per file if a caller ever prices hundreds.
+    Scores the file twice per call. :class:`FileGains` prices many removals of one file.
     """
     before, after = _lifted(findings, removed)
-    gain = score_file(after)[0]["defect"] - score_file(before)[0]["defect"]
-    return round(max(0.0, gain), 3)
+    return _gained(score_file(before)[0]["defect"], after)
+
+
+class FileGains:
+    """:func:`removal_gain` of one finding at a time, for a file asked about many times."""
+
+    def __init__(self, findings: Iterable[Any]) -> None:
+        self._scored = {id(f): as_biomarker_result(f) for f in findings if _is_scored(f)}
+        self._defect: float | None = None
+        self._known: dict[tuple[int, float], float] = {}
+
+    def of(self, finding: Any, share: float) -> float:
+        key = id(finding), min(max(share, 0.0), 1.0)
+        if key not in self._known:
+            self._known[key] = self._price(*key)
+        return self._known[key]
+
+    def _price(self, removed: int, share: float) -> float:
+        if share == 0.0 or removed not in self._scored:
+            return 0.0
+        if self._defect is None:
+            self._defect = score_file(list(self._scored.values()))[0]["defect"]
+        after = (
+            _left(result, share if key == removed else 0.0) for key, result in self._scored.items()
+        )
+        return _gained(self._defect, [result for result in after if result is not None])
+
+
+def _gained(before: float, after: list[BiomarkerResult]) -> float:
+    return round(max(0.0, score_file(after)[0]["defect"] - before), 3)
 
 
 def structure_freed(findings: Iterable[Any], removed: Removal) -> float:
@@ -71,23 +98,31 @@ def _lifted(
     shares = {id(f): min(max(share, 0.0), 1.0) for f, share in removed}
     before: list[BiomarkerResult] = []
     after: list[BiomarkerResult] = []
-    for f in findings:
-        # Governance is written by a later pass that deducts nothing
-        # (``history_refresh``); a stored ``resolved`` row is no longer detected
-        # and a false positive never counted (``marks``);
-        # an advisory row deducts nothing, and the scorer here has no language.
-        if (
-            field(f, "biomarker_type", "") in GOVERNANCE_BIOMARKERS
-            or field(f, "status", None) in ("resolved", "false_positive")
-            or finding_is_advisory(f)
-        ):
-            continue
+    for f in filter(_is_scored, findings):
         result = as_biomarker_result(f)
         before.append(result)
-        share = shares.get(id(f), 0.0)
-        if share < 1.0:
-            after.append(_shrunk(result, 1.0 - share) if share > 0 else result)
+        left = _left(result, shares.get(id(f), 0.0))
+        if left is not None:
+            after.append(left)
     return before, after
+
+
+def _is_scored(finding: Any) -> bool:
+    # Governance is written by a later pass that deducts nothing
+    # (``history_refresh``); an advisory row deducts nothing, and the scorer
+    # here has no language.
+    return not (
+        field(finding, "biomarker_type", "") in GOVERNANCE_BIOMARKERS
+        or not counts_in_score(finding)
+        or finding_is_advisory(finding)
+    )
+
+
+def _left(result: BiomarkerResult, share: float) -> BiomarkerResult | None:
+    """*result* after a removal of *share* of it, ``None`` when nothing is left."""
+    if share <= 0:
+        return result
+    return _shrunk(result, 1.0 - share) if share < 1.0 else None
 
 
 def _shrunk(result: BiomarkerResult, keep: float) -> BiomarkerResult:
