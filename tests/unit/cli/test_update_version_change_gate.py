@@ -37,7 +37,7 @@ def test_current_versions_stay_up_to_date(tmp_path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(upd_cmd, "parser_changed", lambda _p: False)
     monkeypatch.setattr(
         "repowise.cli.commands.update_cmd.persistence.run_decay_health_rescore",
-        lambda *a, **k: rescored.append(1) or HEALTH_ANALYZER_VERSION,
+        lambda *a, **k: rescored.append(1) or True,
     )
     rescanned: list[int] = []
     monkeypatch.setattr(
@@ -78,7 +78,7 @@ def test_parser_change_reparses_an_unchanged_checkout(
     rescored: list[int] = []
     monkeypatch.setattr(
         "repowise.cli.commands.update_cmd.persistence.run_decay_health_rescore",
-        lambda *a, **k: rescored.append(1) or HEALTH_ANALYZER_VERSION,
+        lambda *a, **k: rescored.append(1) or True,
     )
 
     out = _invoke_update(repo)
@@ -93,7 +93,7 @@ def test_a_failed_rescore_after_a_graph_rebuild_is_retried(
 ) -> None:
     repo, _ = _indexed_repo(tmp_path)
     save_state(repo, {**load_state(repo), "health_analyzer_version": HEALTH_ANALYZER_VERSION})
-    outcomes = [None, HEALTH_ANALYZER_VERSION]
+    outcomes = [False, True]
     monkeypatch.setattr(
         "repowise.cli.commands.update_cmd.persistence.run_decay_health_rescore",
         lambda *a, **k: outcomes.pop(0),
@@ -280,7 +280,7 @@ def test_parser_change_reparses_when_the_config_fingerprint_also_moved(
     rescored: list[int] = []
     monkeypatch.setattr(
         "repowise.cli.commands.update_cmd.persistence.run_decay_health_rescore",
-        lambda *a, **k: rescored.append(1) or HEALTH_ANALYZER_VERSION,
+        lambda *a, **k: rescored.append(1) or True,
     )
 
     out = _invoke_update(repo)

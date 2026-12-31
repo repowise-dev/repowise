@@ -21,10 +21,11 @@ _REPAIR_MAX_COMMITS = 500
 _HEALTH_STEPS = frozenset({"Health analysis", "Health persist"})
 
 
-def owes_health(steps: Any) -> bool:
-    """Whether *steps*, of a range that will not be covered again, leave health behind.
-    Only a re-score of every file repairs that."""
-    return isinstance(steps, list) and not _HEALTH_STEPS.isdisjoint(steps)
+def settle_health(failed_steps: list[str]) -> None:
+    """Drop the owed analysis after a re-score of every file in the same run: a file that
+    fails there too would make each update owe the next one another."""
+    if "Health analysis" in failed_steps:
+        failed_steps.remove("Health analysis")
 
 
 def record_repair_marker(new_state: dict, prior_state: dict, failed_steps: list[str]) -> None:
@@ -49,6 +50,10 @@ def record_repair_marker(new_state: dict, prior_state: dict, failed_steps: list[
     if not failed_steps:
         new_state.pop("pending_repair", None)
         return
+    if not _HEALTH_STEPS.isdisjoint(failed_steps):
+        # No range describes these rows: a revert takes a file out of it whose rows this
+        # run wrote. 0 makes the next update score every file.
+        new_state["health_analyzer_version"] = 0
     prior = prior_state.get("pending_repair")
     if not isinstance(prior, dict):  # a hand-edited or truncated state file
         prior = {}
@@ -61,8 +66,6 @@ def record_repair_marker(new_state: dict, prior_state: dict, failed_steps: list[
         # The graph record must not say all of it was stored (``graph_rebuild_tried``).
         if isinstance(new_state.get("graph_update"), dict):
             new_state["graph_update"].pop("built_by", None)
-        if owes_health(failed_steps):
-            new_state["health_analyzer_version"] = 0
         return
     # Union, not replace: the marker names one range, so it has to name
     # everything still unrepaired in it. Run 1 failing the git persist and run 2

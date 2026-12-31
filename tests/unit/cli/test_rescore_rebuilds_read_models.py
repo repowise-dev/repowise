@@ -194,22 +194,6 @@ class TestRescoreRebuildsTheReadModels:
         # The column the index-freshness signal is read from.
         assert metrics[_SCORED] == head
 
-    async def test_a_file_it_could_not_read_leaves_a_re_score_owed(
-        self, git_repo: Path, monkeypatch: pytest.MonkeyPatch
-    ):
-        from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION, engine
-
-        await _seed_orphan_opportunity(git_repo)
-        args = (git_repo, _EmptyGraphBuilder(), [_parsed_file(git_repo)], [])
-
-        def in_use(*_a, **_k):
-            raise OSError("in use")
-
-        with monkeypatch.context() as patched:
-            patched.setattr(engine, "_walk_request", in_use)
-            assert await _rescore_health_from_db(*args) == 0
-        assert await _rescore_health_from_db(*args) == HEALTH_ANALYZER_VERSION
-
 
 async def _seed_history(repo_path: Path) -> str:
     """Stored git metadata that clears every percentile gate, plus a stored

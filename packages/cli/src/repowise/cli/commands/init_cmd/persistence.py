@@ -30,7 +30,7 @@ from repowise.cli.helpers import (
 )
 from repowise.cli.state_persistence import build_kg_state, save_knowledge_graph_json
 from repowise.core.analysis.decisions import mining_state
-from repowise.core.analysis.health import health_stamp
+from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
 from repowise.core.analysis.security_scan import SECURITY_SCANNER_VERSION
 from repowise.core.decision_lanes import record_decision_lanes
 from repowise.core.docs_mode import docs_mode_state_fields
@@ -990,8 +990,10 @@ def stamp_fresh_index(state: dict[str, Any], repo_path: Path, result: Any) -> No
     state[PIN_REVIEWED_KEY] = True
     # This index's health rows were written by the current analyzer, so start
     # tracking it here — otherwise a fresh install carries no stamp and the
-    # first analyzer change after it cannot tell it needs a re-score.
-    state["health_analyzer_version"] = health_stamp(getattr(result, "health_report", None))
+    # first analyzer change after it cannot tell it needs a re-score. A pass that
+    # failed wrote none: 0 makes the first update score every file.
+    scored = getattr(result, "health_report", None) is not None
+    state["health_analyzer_version"] = HEALTH_ANALYZER_VERSION if scored else 0
     # Same reasoning for the security scanner (#3072): this run just scanned
     # every file, so start tracking its version here too.
     state["security_scanner_version"] = SECURITY_SCANNER_VERSION

@@ -38,7 +38,7 @@ from ...ingestion.package_roots import module_for as _module_for  # noqa: F401 (
 from ...ingestion.package_roots import package_roots_from_paths as _package_roots
 from ...ingestion.package_roots import scan_package_roots as _scan_package_roots
 from ...installed_components import is_installed_component
-from ...pipeline.parse_pool import PENDING, run_with_deadline
+from ...pipeline.parse_pool import PENDING, ParseWorkerCrashError, run_with_deadline
 from ...stats import percentile
 from ..dead_code.file_reachability import file_dependency_neighbors
 from ..execution_roles import ExecutionRoles
@@ -345,8 +345,9 @@ class HealthAnalyzer:
         # Supplied by a caller that already knows the roots its files sit under.
         self._package_roots_cache: set[str] | None = package_roots
         self._execution_graph_cache: CallGraphIndex | None = None
-        #: Files this pass could not read, though another may (:meth:`note_unread`).
-        self.unread: set[str] = set()
+        #: What failed in this pass, though it may not in another: files (:meth:`note_failed`)
+        #: and the clone detection.
+        self.incomplete: set[str] = set()
         self.test_index = RepoTestIndex(self.graph, self.parsed_files, self._execution_graph)
         self.perf_stage = CrossFunctionPerfStage(
             self.graph, self._execution_graph, self._origins, self.parsed_files, self.read_source
@@ -582,6 +583,7 @@ class HealthAnalyzer:
             return report
         except Exception as exc:
             log.warning("health_duplication_failed", error=str(exc))
+            self.incomplete.add("clone detection")
             return DuplicationReport()
 
     def _duplication_off(self, run: _RunConfig) -> bool:
@@ -773,18 +775,18 @@ class HealthAnalyzer:
     def walk_failed(self, pf: Any, error: BaseException) -> FileComplexity:
         """An empty walk for this pass, never cached."""
         log.debug("health_walk_failed", path=pf.file_info.path, error=str(error))
-        self.note_unread(pf, error)
+        self.note_failed(pf, error)
         return FileComplexity(functions=[], classes=[])
 
-    def note_unread(self, pf: Any, error: BaseException) -> None:
+    def note_failed(self, pf: Any, error: BaseException) -> None:
         """Remember a file another run can read. Any other error comes again with the same
         text, and a fresh index has it too."""
-        if isinstance(error, OSError | MemoryError):
-            self.unread.add(pf.file_info.path)
+        if isinstance(error, OSError | MemoryError | ParseWorkerCrashError):
+            self.incomplete.add(pf.file_info.path)
 
     def _usage(self) -> Usage | None:
         index = self._execution_graph()
-        if self.unread or index is None:
+        if self.incomplete or index is None:
             return None
         return Usage(self.file_dependents(), dict(index.in_degree))
 
@@ -855,7 +857,7 @@ class HealthAnalyzer:
             function_tests=function_tests,
             # A partial pass that had no stored answers to compare judged only its own files.
             usage=self._usage() if changed_files is None or stored is not None else None,
-            unread=frozenset(self.unread),
+            incomplete=frozenset(self.incomplete),
             repo_function_mod_p80=full_repo_fn_mod_p80,
             function_churn=function_churn,
             refactoring_suggestions=suggestions,

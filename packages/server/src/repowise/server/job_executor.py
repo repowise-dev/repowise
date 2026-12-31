@@ -19,7 +19,6 @@ from typing import Any
 import structlog
 from sqlalchemy.exc import DBAPIError, OperationalError
 
-from repowise.core.analysis.health import health_stamp
 from repowise.core.cancellation import (
     CancellationToken,
     PipelineCancelled,
@@ -744,7 +743,7 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
         docs,
         head=head,
         total_pages=len(all_pages),
-        health_rescored=bool(health_stamp(getattr(result, "health_report", None))),
+        health_rescored=getattr(result, "health_report", None) is not None,
         wiki_rewritten=docs.llm and bool(all_pages) and not count_stub_fallbacks(all_pages),
     )
     await _refresh_repo_contracts(Path(spec.repo_path), spec.job_id)

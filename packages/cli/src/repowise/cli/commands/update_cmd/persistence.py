@@ -29,7 +29,7 @@ from repowise.cli.helpers import (
     run_async,
     save_state,
 )
-from repowise.core.analysis.health import health_analyzer_changed, health_stamp
+from repowise.core.analysis.health import health_analyzer_changed
 from repowise.core.analysis.security.patterns import security_scanner_changed
 from repowise.core.ingestion.git_indexer import (
     GIT_HISTORY_VERSION,
@@ -44,7 +44,7 @@ from repowise.core.pipeline.incremental.prune import (
     record_prune_refusal,
     save_hold_evidence,
 )
-from repowise.core.pipeline.incremental.repair import record_repair_marker
+from repowise.core.pipeline.incremental.repair import record_repair_marker, settle_health
 from repowise.core.pipeline.incremental.rescore import (  # noqa: F401 (re-export)
     RescoreCoverage,
     rescore_health_from_store,
@@ -399,7 +399,7 @@ def _rescore_stale_findings(
     source_map: dict | None,
     exclude_patterns: list[str] | None,
     force_full_rescore: bool,
-    git_persisted: bool,
+    failed_steps: list[str],
     timings: PhaseTimings | None,
     write_began: datetime,
 ) -> tuple[Any, Any, Any]:
@@ -416,7 +416,7 @@ def _rescore_stale_findings(
     # only reached the changed files.
     last_full_rescore_at = state.get("last_full_rescore_at")
     health_analyzer_version = state.get("health_analyzer_version")
-    rescored = None
+    rescored = False
     if force_full_rescore or full_rescore_due(state, head_ts):
         with timed(timings, "rescore"):
             rescored = run_decay_health_rescore(
@@ -429,14 +429,17 @@ def _rescore_stale_findings(
             )
     # The re-score reads git rows from the store: scored over rows that did not
     # land, it is not stamped, so the next update re-scores after the repair.
-    if rescored is not None and git_persisted:
+    if rescored and "Git persist" not in failed_steps:
         # Only the time gate reads this, and it treats a non-numeric value as
         # "never re-scored", so leave a real stamp alone rather than writing
         # None over it when git gave us no timestamp.
         if head_ts is not None:
             last_full_rescore_at = head_ts
-        health_analyzer_version = rescored
-    if force_full_rescore and rescored is None:
+        from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
+
+        health_analyzer_version = HEALTH_ANALYZER_VERSION
+        settle_health(failed_steps)
+    if force_full_rescore and not rescored:
         raise RuntimeError(
             "Configuration-triggered health re-score failed; the previous "
             "fingerprint was retained so the next update retries."
@@ -947,7 +950,7 @@ def _persist_index_only_update(
             source_map=source_map,
             exclude_patterns=exclude_patterns,
             force_full_rescore=force_full_rescore,
-            git_persisted="Git persist" not in failed_steps,
+            failed_steps=failed_steps,
             timings=timings,
             write_began=write_began,
         )
@@ -1212,16 +1215,16 @@ async def _rescore_health_from_db(
     *,
     timings: PhaseTimings | None = None,
     rewrite_since: datetime | None = None,
-) -> int:
+) -> None:
     """Full-replace health re-score reading git metadata from the DB.
 
     Shared by the config-changed rebuild path and the periodic decay re-score
     (#728); the work lives in core so the workspace update can run it too.
     The health history gets one point of the re-scored store, in place of the
     one this update took at or after *rewrite_since*.
-    Stages record ``rescore.*`` rows in *timings*. Returns the ``health_stamp`` to store.
+    Stages record ``rescore.*`` rows in *timings*.
     """
-    report = await rescore_health_from_store(
+    await rescore_health_from_store(
         repo_path,
         graph_builder,
         parsed_files,
@@ -1231,7 +1234,6 @@ async def _rescore_health_from_db(
         snapshot=True,
         rewrite_since=rewrite_since,
     )
-    return health_stamp(report)
 
 
 def _run_full_health_rescore(
@@ -1284,7 +1286,7 @@ def _run_full_health_rescore(
 
     try:
         with timed(timings, "rescore"):
-            stamp = run_async(
+            run_async(
                 _rescore_health_from_db(
                     repo_path, graph_builder, parsed_files, exclude_patterns, timings=timings
                 )
@@ -1294,6 +1296,8 @@ def _run_full_health_rescore(
         console.print(f"[yellow]Health re-score failed: {exc}[/yellow]")
         raise
 
+    from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
+
     # Same full-replace re-score the periodic gate runs, so it restarts the same
     # cadence. Left unstamped when git is unreadable: the gate cannot fire
     # without a head_ts either.
@@ -1302,7 +1306,7 @@ def _run_full_health_rescore(
         "last_sync_commit": head,
         "config_fingerprint": curr_fingerprint,
         # These rows were just rewritten by this analyzer.
-        "health_analyzer_version": stamp,
+        "health_analyzer_version": HEALTH_ANALYZER_VERSION,
     }
     if dependency_fingerprints is not None:
         new_state["config_dependency_fingerprints"] = dependency_fingerprints
@@ -1447,17 +1451,17 @@ def run_decay_health_rescore(
     *,
     timings: PhaseTimings | None = None,
     rewrite_since: datetime | None = None,
-) -> int | None:
+) -> bool:
     """Periodic full health re-score off the already-built graph (#728).
 
     Reuses the update's ``graph_builder`` / ``parsed_files`` (no second rebuild)
     and reads the just-refreshed git_metadata from the DB, so idle files' health
     findings recover in lockstep with their decayed inputs. Best-effort: returns
-    the ``health_analyzer_version`` to stamp (0 when a file could not be read). A
-    failure is logged and returns None: the stamps stay, so the next update retries.
+    True on success so the caller can stamp ``last_full_rescore_at``; a failure
+    is logged and leaves the stamp so the next update retries.
     """
     try:
-        return run_async(
+        run_async(
             _rescore_health_from_db(
                 repo_path,
                 graph_builder,
@@ -1467,9 +1471,10 @@ def run_decay_health_rescore(
                 rewrite_since=rewrite_since,
             )
         )
+        return True
     except Exception as exc:
         console.print(f"[yellow]Idle-file health re-score skipped: {exc}[/yellow]")
-        return None
+        return False
 
 
 def run_full_security_rescan(

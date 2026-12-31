@@ -1202,7 +1202,6 @@ def _raise_no_sync_base(run: UpdateRun) -> NoReturn:
 
 def _widen_to_pending_repair(run: UpdateRun) -> None:
     from repowise.core.pipeline.incremental.repair import (
-        owes_health,
         resolve_repair_base,
         unchecked_repair_marker,
     )
@@ -1217,9 +1216,7 @@ def _widen_to_pending_repair(run: UpdateRun) -> None:
             "Run [bold]repowise init --force[/bold] to rebuild the index.[/yellow]"
         )
         # Dropped in memory only: every save_state past the lock builds on this dict.
-        dropped = run.state.pop("pending_repair", None) or {}
-        if owes_health(dropped.get("steps")):
-            run.state["health_analyzer_version"] = 0
+        run.state.pop("pending_repair", None)
     elif repaired_ref != run.base_ref:
         console.print(
             f"[dim]Re-covering commits an earlier update did not finish "
@@ -3089,10 +3086,13 @@ def _rescore_after_persist(
     run: UpdateRun, failed_steps: list[str], write_began: datetime
 ) -> None:
     """Re-score every file off this run's graph: weekly, or forced by a config or parser change."""
+    from repowise.core.analysis.health import HEALTH_ANALYZER_VERSION
+    from repowise.core.pipeline.incremental.repair import settle_health
+
     from .persistence import run_decay_health_rescore
 
     health_changed = run.config.health_changed
-    rescored = None
+    rescored = False
     if _full_rescore_this_run(run):
         with timed(run.timings, "rescore"):
             rescored = run_decay_health_rescore(
@@ -3105,12 +3105,13 @@ def _rescore_after_persist(
             )
     # Scored over git rows that did not land: not stamped, so the next update
     # re-scores after the repair.
-    if rescored is not None and "Git persist" not in failed_steps:
+    if rescored and "Git persist" not in failed_steps:
         # No timestamp (git unavailable): keep the existing stamp.
         if run.head_ts is not None:
             run.state["last_full_rescore_at"] = run.head_ts
-        run.state["health_analyzer_version"] = rescored
-    if health_changed and rescored is None:
+        run.state["health_analyzer_version"] = HEALTH_ANALYZER_VERSION
+        settle_health(failed_steps)
+    if health_changed and not rescored:
         raise RuntimeError(
             "Configuration-triggered health re-score failed; the previous "
             "fingerprint was retained so the next update retries."

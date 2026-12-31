@@ -357,8 +357,8 @@ async def persist_health(ctx: IncrementalPersist) -> None:
 
 
 async def owe_health(ctx: IncrementalPersist) -> None:
-    unread = getattr(ctx.partial_health_report, "unread", None)
-    reason = f"could not read {len(unread)} file(s)" if unread else "the pass failed"
+    parts = sorted(getattr(ctx.partial_health_report, "incomplete", None) or ())
+    reason = f"could not finish {len(parts)} part(s), {parts[0]} first" if parts else "it failed"
     ctx.skip("Health analysis", RuntimeError(reason), range_scoped=True)
 
 
@@ -686,12 +686,12 @@ DEAD_CODE_FAILED_STEP = Step(
     range_scoped=True,
 )
 
-#: A pass that raised, or that could not read a file, leaves rows a fresh index has not:
-#: the next update covers the range again.
+#: A pass that raised, or was incomplete, leaves rows a fresh index has not:
+#: the next update scores every file (``record_repair_marker``).
 HEALTH_OWED_STEP = Step(
     "Health analysis record",
     owe_health,
-    when=lambda ctx: ctx.health_failed or bool(getattr(ctx.partial_health_report, "unread", None)),
+    when=lambda ctx: ctx.health_failed or bool(getattr(ctx.partial_health_report, "incomplete", None)),
     guarded=False,
 )
 

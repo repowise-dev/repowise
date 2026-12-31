@@ -226,7 +226,6 @@ async def _incremental_repo_update(
 
     Raises on failure — the caller falls back to the full pipeline.
     """
-    from ...analysis.health import health_stamp
     from ...pipeline.incremental import persist_incremental_index, rebuild_graph_and_git
     from ...pipeline.incremental.feature import incremental_graph_enabled
     from ...pipeline.incremental.repair import record_repair_marker
@@ -414,7 +413,7 @@ async def _incremental_repo_update(
         # The re-score reads git rows from the store: scored over rows that did
         # not land, it is not stamped, so the next run re-scores with the walk.
         health_rescored=rescored_report is not None and "Git persist" not in failed_steps,
-        health_owed=(rescore_health and not health_stamp(rescored_report))
+        health_owed=(rescore_health and rescored_report is None)
         or marker.get("health_analyzer_version") == 0,
         security_rescanned=security_rescanned,
         graph_update=getattr(graph_builder, "incremental_graph_decision", None),
@@ -739,17 +738,12 @@ async def update_single_repo_index(
     if reason is None:
         # Re-cover a range an earlier update failed to persist, as the
         # single-repo update does.
-        from ...pipeline.incremental.repair import (
-            owes_health,
-            resolve_repair_base,
-            unchecked_repair_marker,
-        )
+        from ...pipeline.incremental.repair import resolve_repair_base, unchecked_repair_marker
 
         base_ref, give_up = resolve_repair_base(repo_path, state, str(base_ref), None)
         if give_up is not None:
             _log.warning("workspace_update: %s dropping a pending repair: %s", alias, give_up)
-            dropped = state.pop("pending_repair", None) or {}
-            rescore_health = rescore_health or owes_health(dropped.get("steps"))
+            state.pop("pending_repair", None)
         # A marker git could not check was not re-covered: keep it for the next update.
         unrepaired = unchecked_repair_marker(state, base_ref, give_up)
         incremental_result, update_error = await _try_incremental_update(
@@ -917,7 +911,6 @@ async def _full_index_update(
     """Run the full index-only pipeline; a failure becomes an error result."""
     alias = repo_path.name
     try:
-        from ...analysis.health import health_stamp
         from ...pipeline.full_index import index_repo_full
 
         result = await index_repo_full(
@@ -950,7 +943,7 @@ async def _full_index_update(
             git_history_refreshed=getattr(result, "git_summary", None) is not None,
             # The full pipeline scores every file with this build's analyzer.
             health_rescored=getattr(result, "health_report", None) is not None,
-            health_owed=not health_stamp(getattr(result, "health_report", None)),
+            health_owed=getattr(result, "health_report", None) is None,
             # The full pipeline scans every file with this build's scanner.
             security_rescanned=True,
         )

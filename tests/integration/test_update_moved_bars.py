@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from repowise.cli.commands.update_cmd import command
+from repowise.cli.commands.update_cmd import command, persistence
 from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
 from repowise.core.analysis.health import engine
@@ -342,26 +342,63 @@ def test_a_changed_file_whose_pass_failed_is_judged_by_the_next_update(
     assert not different, _shown(different)
 
 
-def test_a_file_the_first_index_could_not_read_is_judged_by_the_next_update(
-    tmp_path, monkeypatch
-) -> None:
-    repo = _Repo(tmp_path, monkeypatch)
-    # Long enough for a finding of its own, and nobody uses it: no bar leads to it.
-    alone = "rules/alone.py"
-    repo.commit({**_BASE, alone: _table(40, 0) + _long("alone")})
+def _cannot_read(monkeypatch, *paths: str) -> None:
     walk = engine._walk_request
 
     def request(analyzer, pf, vocab):
-        if pf.file_info.path == alone:
+        if pf.file_info.path in paths:
             raise OSError("in use")
         return walk(analyzer, pf, vocab)
 
-    with monkeypatch.context() as patched:
-        patched.setattr(engine, "_walk_request", request)
-        repo.init()
+    monkeypatch.setattr(engine, "_walk_request", request)
 
-    different, _ = repo.follow({"rules/bootstrap.py": "READY = False\n"})
+
+@pytest.mark.parametrize(
+    ("edited", "also"),
+    [
+        (("billing",), {}),
+        (("billing",), {"rules/bootstrap.py": "READY = False\n"}),
+        (("billing", "pricing"), {}),
+    ],
+    ids=["alone", "with-an-edit", "two-files"],
+)
+def test_a_revert_after_a_failed_read_brings_the_findings_back(
+    tmp_path, monkeypatch, edited, also
+) -> None:
+    """The range the next update covers again no longer names the file."""
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+    files = [f"rules/{name}.py" for name in edited]
+    with monkeypatch.context() as patched:
+        _cannot_read(patched, "rules/billing.py")
+        repo.commit({path: _BASE[path] + "\nDONE = True\n" for path in files})
+        repo.run(repo.path, _UPDATE)
+
+    different, findings = repo.follow({**{path: _BASE[path] for path in files}, **also})
+    assert findings >= _AT_THE_BAR
     assert not different, _shown(different)
+
+
+def test_a_file_that_never_reads_costs_one_re_score(tmp_path, monkeypatch) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+    scored: list[int] = []
+    rescore = persistence._rescore_health_from_db
+
+    async def counted(*args, **kwargs):
+        scored.append(1)
+        await rescore(*args, **kwargs)
+
+    monkeypatch.setattr(persistence, "_rescore_health_from_db", counted)
+    _cannot_read(monkeypatch, "rules/billing.py")
+    counts = []
+    for n, path in enumerate(["billing", "bootstrap", "bootstrap"]):
+        repo.commit({f"rules/{path}.py": _BASE[f"rules/{path}.py"] + f"\nDONE = {n}\n"})
+        repo.run(repo.path, _UPDATE)
+        counts.append(len(scored))
+    assert counts == [0, 1, 1]
 
 
 def _table(rows: int, n: int) -> str:

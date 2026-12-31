@@ -318,6 +318,7 @@ def run_partial_analysis(
                 )
         except Exception as exc:
             log(f"[yellow]Health analysis skipped: {exc}[/yellow]")
+            partial_health_report = None  # half prepared, it must not pass for a whole one
         finally:
             if timings is not None:
                 timings.stop("analysis.health")
