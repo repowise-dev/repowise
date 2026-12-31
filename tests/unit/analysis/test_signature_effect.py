@@ -115,6 +115,32 @@ def test_text_only_changes_have_no_effect(before, after, lang):
         ),
         ("function F(a int)", "function F(a int, opts ...Opt)", "go", "added `...opts`"),
         ("f(String[] a) -> void", "f(String... a) -> void", "java", "now takes `a` as varargs"),
+        # A Kotlin parameter that also takes ``null``.
+        (
+            "fun f(name: String)",
+            "fun f(name: String?)",
+            "kotlin",
+            "widened the type of `name` from `String` to `String?`",
+        ),
+        (
+            "fun f(xs: List<String>)",
+            "fun f(xs: List<String>?)",
+            "kotlin",
+            "widened the type of `xs` from `List<String>` to `List<String>?`",
+        ),
+        (
+            "fun f(done: () -> Unit)",
+            "fun f(done: (() -> Unit)?)",
+            "kotlin",
+            "widened the type of `done` from `() -> Unit` to `(() -> Unit)?`",
+        ),
+        (
+            "fun f(load: suspend (Int) -> A?)",
+            "fun f(load: (suspend (Int) -> A?)? = null)",
+            "kotlin",
+            "`load` is now optional and widened the type of `load` "
+            "from `suspend (Int) -> A?` to `(suspend (Int) -> A?)?`",
+        ),
         (
             "function C({a, b}: {a: string; b: number})",
             "function C({a, b}: {a: string; b?: number})",
@@ -230,6 +256,49 @@ def test_changes_every_existing_call_survives_are_compatible(before, after, lang
             "changed its return type from `int` to `string`",
         ),
         (
+            "F(int n) -> void",
+            "F(int? n) -> void",
+            "csharp",
+            "changed the type of `n` from `int` to `int?`",
+        ),
+        (
+            "fun f(name: String?)",
+            "fun f(name: String)",
+            "kotlin",
+            "changed the type of `name` from `String?` to `String`",
+        ),
+        # The mark belongs to the result of the function, not to the parameter.
+        (
+            "fun f(done: () -> Unit)",
+            "fun f(done: () -> Unit?)",
+            "kotlin",
+            "changed the type of `done` from `() -> Unit` to `() -> Unit?`",
+        ),
+        (
+            "fun f(xs: MutableList<String>)",
+            "fun f(xs: MutableList<String?>)",
+            "kotlin",
+            "changed the type of `xs` from `MutableList<String>` to `MutableList<String?>`",
+        ),
+        (
+            "fun f(name: String)",
+            "fun f(name: Label?)",
+            "kotlin",
+            "changed the type of `name` from `String` to `Label?`",
+        ),
+        (
+            "fun f() -> String",
+            "fun f() -> String?",
+            "kotlin",
+            "changed its return type from `String` to `String?`",
+        ),
+        (
+            "fun f() -> String?",
+            "fun f() -> String",
+            "kotlin",
+            "changed its return type from `String?` to `String`",
+        ),
+        (
             "foo(String a) -> void",
             "foo(String a) -> Integer",
             "apex",
@@ -274,6 +343,12 @@ def test_a_classmethod_becoming_static_is_compatible():
 
 def test_a_leading_self_is_a_parameter_of_a_module_function():
     effect = _effect("def f(self, a)", "def f(a)", "python", kind="function")
+    assert effect.effect == EFFECT_BREAKING
+
+
+def test_a_kotlin_vararg_of_a_nullable_type_does_not_take_a_spread_array():
+    # ``f(*intArrayOf(1))`` fits ``vararg Int``, not ``vararg Int?``.
+    effect = _effect("fun f(vararg xs: Int)", "fun f(vararg xs: Int?)", "kotlin")
     assert effect.effect == EFFECT_BREAKING
 
 
