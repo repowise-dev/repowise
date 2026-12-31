@@ -10,9 +10,11 @@ rendering (:mod:`.reporting`).
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -87,6 +89,7 @@ from repowise.core.pipeline.incremental.prune import (
     clear_prune_refusal,
     standing_hold,
 )
+from repowise.core.pipeline.incremental.rescore import LeftOutPass
 from repowise.core.pipeline.index_ahead import (
     clear_index_ahead,
     read_index_ahead,
@@ -2379,26 +2382,37 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         repo_function_mod_p80 = _load_stored_function_mod_p80(repo_path)
         stored_file_signals = _load_stored_file_signals(repo_path)
     dead_code = not _dead_code_unchanged(run)
-    run.partial_health_report, run.dead_code_report = _run_partial_analysis(
+    analyze = functools.partial(
+        _run_partial_analysis,
         repo_path,
         run.graph_builder,
-        run.git_meta_map,
-        run.parsed_files,
-        run.file_diffs,
-        run.source_map,
+        parsed_files=run.parsed_files,
+        file_diffs=run.file_diffs,
+        source_map=run.source_map,
         stored_git_meta=stored_git_meta,
         git_decay_map=run.git_decay_map,
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=repo_function_mod_p80,
         stored_file_signals=stored_file_signals,
         timings=run.timings,
-        dead_code=dead_code,
         base_ref=run.base_ref,
     )
+    rescored = _full_rescore_this_run(run)
+    measured: set[str] = set()
+    run.partial_health_report, run.dead_code_report = analyze(
+        git_meta_map=run.git_meta_map,
+        dead_code=dead_code,
+        health=not rescored,
+        measured=measured,
+    )
+    if rescored:
+        run.left_out_health = _left_out_health(run, measured, analyze)
     run.dead_code_failed = dead_code and run.dead_code_report is None
     # Without a changed file the pass has nothing to say.
-    run.health_failed = bool(run.file_diffs) and run.partial_health_report is None
-    every_file = _full_rescore_this_run(run) or run.scanner_changed
+    run.health_failed = (
+        bool(run.file_diffs) and run.partial_health_report is None and not rescored
+    )
+    every_file = rescored or run.scanner_changed
     report = None if every_file else run.partial_health_report
     run.redone_paths = redone_paths(run.file_diffs, run.graph_builder, run.parsed_files, report)
     run.doc_drift_report = _run_doc_drift_partial(
@@ -2408,6 +2422,25 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         timings=run.timings,
         base_ref=run.base_ref,
         file_diffs=run.file_diffs,
+    )
+
+
+def _left_out_health(
+    run: UpdateRun, measured: set[str], analyze: Callable[..., tuple[Any, Any]]
+) -> LeftOutPass:
+    """The changed files' health pass, for the re-score that stands for it."""
+    from repowise.core.pipeline.incremental import load_departed_functions
+    from repowise.core.pipeline.phases.git import transient_git_signals
+
+    # The blame is taken off this run's rows before they are stored.
+    rows = {path: dict(row) for path, row in run.git_meta_map.items()}
+    return LeftOutPass(
+        run.file_diffs,
+        run.base_ref,
+        transient_git_signals(rows),
+        measured,
+        run_async(load_departed_functions(run.repo_path, run.file_diffs, log=console.print)),
+        lambda: analyze(git_meta_map=rows, dead_code=False)[0],
     )
 
 
@@ -2735,6 +2768,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
         exclude_patterns=run.exclude_patterns,
         head_ts=run.head_ts,
         force_full_rescore=config.health_changed,
+        left_out_health=run.left_out_health,
         full_git_summary=(run.full_git_summaries[0] if run.full_git_summaries else None),
         unchecked_repair=run.unchecked_repair,
         content_snapshot=run.content_snapshot,
@@ -2971,6 +3005,7 @@ def _save_index(run: UpdateRun) -> IndexSave:
         dead_code_report=run.dead_code_report,
         dead_code_failed=run.dead_code_failed,
         health_failed=run.health_failed,
+        left_out=run.left_out_health,
         partial_health_report=run.partial_health_report,
         doc_drift_report=run.doc_drift_report,
         file_diffs=run.file_diffs,
@@ -3181,7 +3216,8 @@ def _rescore_after_persist(
 
     health_changed = run.config.health_changed
     rescored = False
-    if _full_rescore_this_run(run):
+    left_out = run.left_out_health
+    if left_out is not None or _full_rescore_this_run(run):
         with timed(run.timings, "rescore"):
             rescored = run_decay_health_rescore(
                 run.repo_path,
@@ -3190,6 +3226,10 @@ def _rescore_after_persist(
                 run.exclude_patterns,
                 timings=run.timings,
                 rewrite_since=write_began,
+                left_out=left_out,
+                failed_steps=failed_steps,
+                degraded=run.degraded,
+                state=run.state,
             )
     # Scored over git rows that did not land: not stamped, so the next update
     # re-scores after the repair.

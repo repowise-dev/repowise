@@ -45,8 +45,10 @@ from repowise.core.pipeline.incremental.prune import (
 )
 from repowise.core.pipeline.incremental.repair import record_repair_marker, settle_health
 from repowise.core.pipeline.incremental.rescore import (  # noqa: F401 (re-export)
+    LeftOutPass,
     RescoreCoverage,
     rescore_health_from_store,
+    score_left_out,
 )
 from repowise.core.pipeline.incremental.rescore import (
     coverage_for_rescore as _coverage_for_rescore,  # noqa: F401 (re-export)
@@ -398,7 +400,9 @@ def _rescore_stale_findings(
     source_map: dict | None,
     exclude_patterns: list[str] | None,
     force_full_rescore: bool,
+    left_out: LeftOutPass | None,
     failed_steps: list[str],
+    degraded: list[str],
     timings: PhaseTimings | None,
     write_began: datetime,
 ) -> tuple[Any, Any, Any]:
@@ -414,9 +418,8 @@ def _rescore_stale_findings(
     # invalidates every persisted score, and the partial health update above
     # only reached the changed files.
     last_full_rescore_at = state.get("last_full_rescore_at")
-    health_analyzer_version = state.get("health_analyzer_version")
     rescored = False
-    if force_full_rescore or full_rescore_due(state, head_ts):
+    if force_full_rescore or left_out is not None or full_rescore_due(state, head_ts):
         with timed(timings, "rescore"):
             rescored = run_decay_health_rescore(
                 repo_path,
@@ -425,7 +428,12 @@ def _rescore_stale_findings(
                 exclude_patterns or [],
                 timings=timings,
                 rewrite_since=write_began,
+                left_out=left_out,
+                failed_steps=failed_steps,
+                degraded=degraded,
+                state=state,
             )
+    health_analyzer_version = state.get("health_analyzer_version")
     # The re-score reads git rows from the store: scored over rows that did not
     # land, it is not stamped, so the next update re-scores after the repair.
     if rescored and "Git persist" not in failed_steps:
@@ -828,6 +836,7 @@ def _persist_index_only_update(
     exclude_patterns: list[str] | None = None,
     head_ts: float | None = None,
     force_full_rescore: bool = False,
+    left_out_health: LeftOutPass | None = None,
     full_git_summary: Any | None = None,
     reconcile_full_scope: bool = False,
     full_generation_page_ids: set[str] | None = None,
@@ -908,6 +917,7 @@ def _persist_index_only_update(
             changed_paths,
             dead_code_failed=dead_code_failed,
             health_failed=health_failed,
+            left_out=left_out_health,
             doc_drift_report=doc_drift_report,
             file_diffs=file_diffs,
             knowledge_graph_result=knowledge_graph_result,
@@ -950,7 +960,9 @@ def _persist_index_only_update(
             source_map=source_map,
             exclude_patterns=exclude_patterns,
             force_full_rescore=force_full_rescore,
+            left_out=left_out_health,
             failed_steps=failed_steps,
+            degraded=degraded,
             timings=timings,
             write_began=write_began,
         )
@@ -1219,6 +1231,7 @@ async def _rescore_health_from_db(
     *,
     timings: PhaseTimings | None = None,
     rewrite_since: datetime | None = None,
+    left_out: LeftOutPass | None = None,
 ) -> None:
     """Full-replace health re-score reading git metadata from the DB.
 
@@ -1237,6 +1250,7 @@ async def _rescore_health_from_db(
         timings=timings,
         snapshot=True,
         rewrite_since=rewrite_since,
+        left_out=left_out,
     )
 
 
@@ -1446,6 +1460,10 @@ def run_decay_health_rescore(
     *,
     timings: PhaseTimings | None = None,
     rewrite_since: datetime | None = None,
+    left_out: LeftOutPass | None = None,
+    failed_steps: list[str] | None = None,
+    degraded: list[str] | None = None,
+    state: dict | None = None,
 ) -> bool:
     """Periodic full health re-score off the already-built graph (#728).
 
@@ -1453,7 +1471,10 @@ def run_decay_health_rescore(
     and reads the just-refreshed git_metadata from the DB, so idle files' health
     findings recover in lockstep with their decayed inputs. Best-effort: returns
     True on success so the caller can stamp ``last_full_rescore_at``; a failure
-    is logged and leaves the stamp so the next update retries.
+    is logged and leaves the stamp so the next update retries. The changed files
+    then get the pass that was *left_out* for this one; one that fails too is named
+    in *failed_steps* and *degraded*, as it is on an update without a re-score. *state* then owes the
+    re-score, whatever the week says.
     """
     try:
         run_async(
@@ -1464,12 +1485,27 @@ def run_decay_health_rescore(
                 exclude_patterns,
                 timings=timings,
                 rewrite_since=rewrite_since,
+                left_out=left_out,
             )
         )
         return True
     except Exception as exc:
         console.print(f"[yellow]Idle-file health re-score skipped: {exc}[/yellow]")
-        return False
+    if left_out is not None:
+        if state is not None:
+            state["health_analyzer_version"] = 0
+        run_async(
+            score_left_out(
+                repo_path,
+                left_out,
+                parsed_files or [],
+                failed_steps=failed_steps,
+                degraded=degraded,
+                rewrite_since=rewrite_since,
+                log=console.print,
+            )
+        )
+    return False
 
 
 def run_full_security_rescan(
