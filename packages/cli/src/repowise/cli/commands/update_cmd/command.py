@@ -152,6 +152,7 @@ from .workspace import _print_member_error, _workspace_update
 if TYPE_CHECKING:
     from repowise.core.persistence.vector_store import EmbedOutcome
     from repowise.core.workspace.repo_contracts import WalkedTree
+    from repowise.core.workspace.repo_index import StoredSymbols
 
     from .full_persist import IndexSave
 
@@ -289,10 +290,12 @@ def _finish_outcome(
     write: bool = True,
     timings: PhaseTimings | None = None,
     walked: WalkedTree | None = None,
+    symbols: StoredSymbols | None = None,
 ) -> None:
     """Every update outcome ends here: the shared decision copies, the stored
     read views, then the editor files that quote them. ``write=False`` (a dry
-    run) skips the first two. *walked* is the files the run's rebuild read."""
+    run) skips the first two. *walked* is the files the run's rebuild
+    read and *symbols* the stored ones its route table read."""
     if write:
         with timed(timings, "orphan_vectors"):
             prune_orphan_vectors(repo_path)
@@ -303,7 +306,7 @@ def _finish_outcome(
         with timed(timings, "routes"):
             refresh_stale_tables(repo_path)
         with timed(timings, "contracts"):
-            refresh_repo_contracts(repo_path, walked)
+            refresh_repo_contracts(repo_path, walked, symbols)
     with timed(timings, "editor_files"):
         _refresh_editor_stamp(repo_path, agents_md, degraded)
 
@@ -2485,7 +2488,10 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         run.degraded,
         timings=run.timings,
         walked=tree_of_build(run.graph_builder, run.source_map),
+        symbols=getattr(run.graph_builder, "stored_symbols", None),
     )
+    if run.graph_builder is not None:
+        run.graph_builder.stored_symbols = None
     run.timings.stop("run")
     _record_timings(repo_path, run.timings)
     consume_update_pending(repo_path, run.head)
@@ -2801,6 +2807,8 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     prior = dict(run.state)
     # Before the provider, so a missing key or a stopped model run costs no index.
     index = _save_index(run)
+    # Not kept for the contracts: the model may write pages for hours first.
+    run.graph_builder.stored_symbols = None
     docs = _start_docs_pass(opts, run)
     docs.index = index
     docs.failed_steps = index.failed_steps

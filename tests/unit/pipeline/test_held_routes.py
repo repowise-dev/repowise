@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import pickle
 import subprocess
 from collections.abc import Awaitable, Callable, Iterator
@@ -32,10 +33,11 @@ from repowise.core.pipeline import held_routes, run_pipeline
 from repowise.core.pipeline.full_index import index_repo_full
 from repowise.core.pipeline.phases import ingestion
 from repowise.core.update_lock import release_update_lock
-from repowise.core.workspace import repo_routes
+from repowise.core.workspace import repo_contracts, repo_routes
 from repowise.core.workspace.config import WORKSPACE_CONFIG_FILENAME
 from repowise.core.workspace.extractors.http.file_reads import ROUTE_READS_FILENAME
 from repowise.core.workspace.registry import open_repo_db
+from repowise.core.workspace.repo_index import RepoIndex
 
 GIN = '"github.com/gin-gonic/gin"'
 
@@ -634,6 +636,36 @@ def test_held_rows_the_store_does_not_match_are_read_again(repo: Path, reads, st
     _with_store(repo, step)
     assert reads == [False]
     assert _stored(repo) == before
+
+
+def test_an_update_reads_the_stored_symbols_once_for_routes_and_contracts(
+    repo: Path, monkeypatch
+) -> None:
+    """The contracts are the ones a run that reads them itself stores."""
+    _index(repo)
+    loads: list[str] = []
+    real = RepoIndex._load_symbols
+
+    async def counted(self: RepoIndex, repo_id: str) -> None:
+        loads.append(repo_id)
+        await real(self, repo_id)
+
+    monkeypatch.setattr(RepoIndex, "_load_symbols", counted)
+    _write(repo, {"web/app.js": FILES["web/app.js"].replace("/items", "/things")})
+    _update(repo)
+    assert len(loads) == 1
+
+    def contracts() -> dict[str, Any]:
+        stored = json.loads(repo_contracts.repo_contracts_path(repo).read_text("utf-8"))
+        del stored["generated_at"], stored["repo_provenance"]
+        return stored
+
+    updated = contracts()
+    assert "/things" in json.dumps(updated)
+    repo_contracts.repo_contracts_path(repo).unlink()
+    asyncio.run(repo_contracts.run_repo_contract_extraction(repo))
+    assert len(loads) == 2
+    assert contracts() == updated
 
 
 def test_a_graph_read_back_from_the_store_holds_the_stored_routes(repo: Path, monkeypatch) -> None:

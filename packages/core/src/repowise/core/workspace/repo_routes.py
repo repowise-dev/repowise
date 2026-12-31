@@ -26,7 +26,7 @@ import hashlib
 import json
 import logging
 from collections import ChainMap
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -36,7 +36,7 @@ from repowise.core.build_units.services import NO_SERVICES, RepoServices, load_r
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
     from repowise.core.workspace.extractors.http.file_reads import CallReads, MountsOnly, RouteReads
-    from repowise.core.workspace.repo_index import RepoIndex
+    from repowise.core.workspace.repo_index import RepoIndex, StoredSymbols
 
 _log = logging.getLogger("repowise.workspace.repo_routes")
 
@@ -328,6 +328,7 @@ async def refresh_route_table(
     held: Mapping[str, bytes | None] | None = None,
     read: HeldRoutes | None = None,
     graph: str | None = None,
+    symbols_sink: Callable[[StoredSymbols | None], None] | None = None,
 ) -> int | None:
     """Re-read *repo_path*'s routes into ``http_routes``; returns the rows written.
 
@@ -343,7 +344,8 @@ async def refresh_route_table(
     excludes, symbols or edges they were read with are not the stored ones.
     *graph* names the code that built the graph, for a run that just stored one. A
     caller without one leaves it out: the store then says, so that rows read while a
-    rebuild is still owed are read again after it.
+    rebuild is still owed are read again after it. *symbols_sink* gets the symbols the
+    check of *read* loaded, for a later step of the run to take over.
     """
     from repowise.core.persistence.crud.http_routes import (
         replace_http_routes,
@@ -362,6 +364,8 @@ async def refresh_route_table(
         index = None
         if read is not None:
             index = await _load_index(session, repo_id, repo_path)
+            if symbols_sink is not None:
+                symbols_sink(index.stored_symbols())
         if (
             read is None
             or read.fingerprint != fingerprint
