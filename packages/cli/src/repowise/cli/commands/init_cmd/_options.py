@@ -155,6 +155,7 @@ class InitRun:
     gaps: list[str] = field(default_factory=list)
     effective_index_only: bool = False
     phase_timings: dict[str, float] = field(default_factory=dict)
+    phase_cpu_seconds: dict[str, float] = field(default_factory=dict)
     scope_embedder: str | None = None
     # What the finish reported, kept for the --progress json summary.
     mcp_repointed: bool = False

@@ -35,7 +35,7 @@ from repowise.core.ingestion.git_indexer import (
     GIT_HISTORY_VERSION,
     GIT_HISTORY_VERSION_KEY,
 )
-from repowise.core.pipeline import PhaseTimings, timed
+from repowise.core.pipeline import PhaseTimings, stamp_timings, timed
 from repowise.core.pipeline.incremental.prune import (
     PRUNE_REFUSED_AT,
     PruneHoldError,
@@ -824,7 +824,6 @@ def _persist_index_only_update(
     partial_health_report: Any,
     state: dict,
     head: str | None,
-    start: float,
     changed_paths: list[str],
     doc_drift_report: Any | None = None,
     file_diffs: list | None = None,
@@ -860,7 +859,7 @@ def _persist_index_only_update(
     health_failed: bool = False,
 ) -> None:
     """Persist the index-only update (graph + symbols + git + dead-code + health + KG),
-    save state, and print the completion line. No LLM regeneration.
+    and save state. No LLM regeneration. The caller shows the completion panel.
 
     ``force_full_rescore`` runs the full health re-score regardless of the
     periodic gate. Set by the config-changed caller, which relies on this path
@@ -1064,31 +1063,15 @@ def _persist_index_only_update(
             degraded.append(f"Knowledge-graph export: {exc}")
     if timings is not None:
         timings.stop("run")
-        new_state["phase_timings"] = timings.totals
+        stamp_timings(
+            new_state, timings.totals, timings.cpu_totals, pages_rendered=pages_rendered
+        )
     _stamp_scope(repo_path, new_state, failed_steps)
     stamp_file_page_scope(repo_path, new_state, parsed_files, graph_builder, git_meta_map)
     save_state(repo_path, new_state)
     from repowise.core.ingestion.content_baseline import advance_baseline
 
     advance_baseline(repo_path, head, content_snapshot, clean=content_clean)
-    elapsed = time.monotonic() - start
-    from repowise.core.index_scope import upgrade_command
-
-    from .reporting import show_index_only_completion
-
-    show_index_only_completion(
-        graph_builder=graph_builder,
-        dead_code_report=dead_code_report,
-        changed_count=len(changed_paths),
-        git_files=len(git_meta_map or {}),
-        elapsed=elapsed,
-        degraded=degraded,
-        pages_rendered=pages_rendered,
-        template_wiki=template_wiki,
-        changed_paths=changed_paths,
-        upgrade_command=upgrade_command(new_state.get("index_scope")),
-        ladder_step=_ladder_step(repo_path),
-    )
 
 
 def _ladder_step(repo_path: Path) -> tuple[str, str] | None:
@@ -1274,8 +1257,6 @@ def _run_full_health_rescore(
     is not re-detected; on failure leaves the fingerprint so the next update
     retries.
     """
-    import time
-
     start = time.monotonic()
 
     # Share the rebuild path with the incremental update so both produce the
@@ -1336,7 +1317,7 @@ def _run_full_health_rescore(
     owe_wiki_refresh(new_state)
     if timings is not None:
         timings.stop("run")
-        new_state["phase_timings"] = timings.totals
+        stamp_timings(new_state, timings.totals, timings.cpu_totals)
     from repowise.core.index_scope import stamp_index_scope
 
     stamp_index_scope(

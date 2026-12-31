@@ -48,6 +48,7 @@ from repowise.core.pipeline.index_persistence import (
     apply_index_persistence,
     publish_index_persistence,
 )
+from repowise.core.pipeline.phase_timing import stamp_timings
 from repowise.core.repo_config import config_dependency_fingerprints
 
 if TYPE_CHECKING:
@@ -824,6 +825,7 @@ def save_full_state_and_config(
     result: Any,
     provider: Any,
     phase_timings: dict[str, float],
+    phase_cpu_seconds: dict[str, float] | None = None,
     degraded: list[str] | None = None,
     embedder_name_resolved: str,
     exclude_patterns: list[str],
@@ -895,8 +897,7 @@ def save_full_state_and_config(
     state["include_submodules"] = include_submodules
     total_tokens = sum(p.total_tokens for p in (result.generated_pages or []))
     state["total_tokens"] = total_tokens
-    if phase_timings:
-        state["phase_timings"] = phase_timings
+    stamp_timings(state, phase_timings, phase_cpu_seconds)
     # What this run degraded on. A scripted run exits 0 either way, so without
     # this an agent records a clean index for a run that skipped, say, execution
     # flow tracing entirely.

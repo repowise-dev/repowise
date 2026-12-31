@@ -79,7 +79,7 @@ from repowise.core.ingestion.git_indexer import (
     GIT_HISTORY_VERSION_KEY,
     git_history_stale,
 )
-from repowise.core.pipeline import PhaseTimings, timed
+from repowise.core.pipeline import PhaseTimings, stamp_timings, timed
 from repowise.core.pipeline.held_files import tree_of_build
 from repowise.core.pipeline.incremental.graph import persisted_paths
 from repowise.core.pipeline.incremental.prune import (
@@ -154,6 +154,7 @@ from .reporting import (
     render_header,
     render_slower,
     show_full_completion,
+    show_index_only_completion,
 )
 from .stale_targets import (
     can_regenerate_pages,
@@ -237,7 +238,8 @@ def _settle_embeddings(run: UpdateRun, stats: dict[str, Any] | None = None) -> N
     failed, error_type = stats.get("embed_failed_pages") or 0, stats.get("embed_error_type")
     if not failed and not run.defer_docs and not stats.get("unembedded"):
         try:
-            outcome = embed_owed_pages(repo_path, embedder)
+            with timed(run.timings, "owed_vectors"):
+                outcome = embed_owed_pages(repo_path, embedder)
         except Exception as exc:
             log.debug("owed_vectors_failed", error=redact_secrets(str(exc)))
             message = f"Pages an earlier run left out of semantic search were not embedded: {redact_secrets(str(exc))}"
@@ -336,7 +338,14 @@ def _record_timings(repo_path: Any, timings: PhaseTimings) -> None:
     path = get_repowise_dir(repo_path) / STATE_FILENAME
     try:
         written = path.stat()
-        save_state(repo_path, {**load_state(repo_path), "phase_timings": timings.totals})
+        state = load_state(repo_path)
+        stamp_timings(
+            state,
+            timings.totals,
+            timings.cpu_totals,
+            pages_rendered=state.get("pages_rendered"),
+        )
+        save_state(repo_path, state)
         os.utime(path, ns=(written.st_atime_ns, written.st_mtime_ns))
     except OSError as exc:
         log.debug("update.timings_not_stored", error=str(exc))
@@ -1577,8 +1586,8 @@ def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> None:
                 "renderer_fingerprint": (
                     state.get("renderer_fingerprint") if opts.defer_docs else run.curr_renderer_fp
                 ),
-                "phase_timings": run.timings.totals,
             }
+            stamp_timings(healed, run.timings.totals, run.timings.cpu_totals)
             # Up to date means no extractor change was owed: the set is current.
             stamp_extractor_claims(healed)
             save_state(repo_path, healed)
@@ -1932,7 +1941,7 @@ def _no_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     # No file to re-read for an extractor change either: record the set.
     stamp_extractor_claims(persisted)
     run.timings.stop("run")
-    persisted["phase_timings"] = run.timings.totals
+    stamp_timings(persisted, run.timings.totals, run.timings.cpu_totals)
     save_state(repo_path, persisted)
     _advance_content_baseline(run)
     # The server reads head_commit from the DB row, not state.json.
@@ -2005,7 +2014,7 @@ def _config_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
             "config_dependency_fingerprints": config.curr_dependency_fps,
         }
         run.timings.stop("run")
-        updated_state["phase_timings"] = run.timings.totals
+        stamp_timings(updated_state, run.timings.totals, run.timings.cpu_totals)
         save_state(repo_path, updated_state)
     _advance_content_baseline(run)
     stamp_head_commit(repo_path, head)
@@ -2596,8 +2605,6 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     )
     if run.graph_builder is not None:
         run.graph_builder.stored_symbols = None
-    run.timings.stop("run")
-    _record_timings(repo_path, run.timings)
     consume_update_pending(repo_path, run.head)
     _record_update_outcome(
         index_only=True,
@@ -2605,6 +2612,7 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         generated_pages=pages.pages,
         docs_mode=pages.docs_mode,
     )
+    run.show_completion = partial(_show_index_only_panel, run, pages)
     _settle_embeddings(run, pages.render_stats)
     return _emit_done(
         run,
@@ -2612,6 +2620,42 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         pages_generated=len(pages.pages),
         degraded=run.degraded,
     )
+
+
+def _show_index_only_panel(run: UpdateRun, pages: _TemplatePages) -> None:
+    from repowise.core.index_scope import upgrade_command
+
+    changed_paths = _persisted_changed_paths(run)
+    show_index_only_completion(
+        graph_builder=run.graph_builder,
+        dead_code_report=run.dead_code_report,
+        changed_count=len(changed_paths),
+        git_files=len(run.persisted_git_meta or {}),
+        elapsed=time.monotonic() - run.start,
+        degraded=run.degraded,
+        pages_rendered=len(pages.pages),
+        template_wiki=pages.docs_mode == "deterministic" and not pages.docs_deferred,
+        changed_paths=changed_paths,
+        upgrade_command=upgrade_command(load_state(run.repo_path).get("index_scope")),
+        ladder_step=_ladder_step(run.repo_path),
+        steps=run.timings.totals,
+        graph_update=getattr(run.graph_builder, "incremental_graph_decision", None),
+    )
+
+
+def _finish_run(run: UpdateRun) -> None:
+    """Store the timings of the whole run and show its panel, now nothing is left to wait for."""
+    if run.show_completion is None:
+        return
+    run.timings.stop("run")
+    _record_timings(run.repo_path, run.timings)
+    run.show_completion()
+
+
+def _persisted_changed_paths(run: UpdateRun) -> list[str]:
+    if run.config.traversal_changed:
+        return [pf.file_info.path for pf in run.parsed_files]
+    return persisted_paths(run.file_diffs, run.graph_builder)
 
 
 def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePages) -> None:
@@ -2772,11 +2816,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
     config = run.config
     assert config is not None
     template_wiki = pages.docs_mode == "deterministic"
-    persisted_changed_paths = (
-        [pf.file_info.path for pf in run.parsed_files]
-        if config.traversal_changed
-        else persisted_paths(run.file_diffs, run.graph_builder)
-    )
+    persisted_changed_paths = _persisted_changed_paths(run)
     config_vector_store = _config_vector_store(run, pages)
     # Render-time embedding is off on a config run, so any count is the re-embed's.
     config_embed_failed = config.generation_changed and (
@@ -2800,7 +2840,6 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
         run.partial_health_report,
         run.state,
         run.head,
-        run.start,
         persisted_changed_paths,
         doc_drift_report=run.doc_drift_report,
         file_diffs=run.file_diffs,
@@ -3003,6 +3042,8 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     )
     _save_docs_state(run, docs)
 
+    # ``_save_docs_state`` closed ``run``; what follows counts as well.
+    run.timings.start("run")
     # A pending marker is kept only when it names a newer commit.
     consume_update_pending(repo_path, run.head)
     if not opts.skip_cross_repo_hooks:
@@ -3348,7 +3389,12 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
         stamp_extractor_claims(state)
     # Closed at the state write, as on the index-only path.
     run.timings.stop("run")
-    state["phase_timings"] = run.timings.totals
+    stamp_timings(
+        state,
+        run.timings.totals,
+        run.timings.cpu_totals,
+        pages_rendered=len(docs.generated_pages),
+    )
     save_state(repo_path, state)
     _advance_content_baseline(run, clean=not docs.failed_steps)
 
@@ -3427,8 +3473,7 @@ def _sync_workspace_entry(repo_path: Path, *, holding_lock: bool = False) -> Non
 
 
 def _report_docs_outcome(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> UpdateOutcome:
-    """Record the outcome, then the JSON ``done`` event or the completion panel."""
-    elapsed = time.monotonic() - run.start
+    """Record the outcome and settle the vectors; the panel follows, or the JSON ``done`` event."""
     _record_update_outcome(
         index_only=False,
         changed_count=len(run.file_diffs),
@@ -3436,16 +3481,21 @@ def _report_docs_outcome(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) ->
         generated_pages=docs.generated_pages,
     )
 
+    run.show_completion = partial(_show_docs_panel, opts, run, docs)
+    _settle_embeddings(run, docs.full_stats)
+    return _emit_done(
+        run,
+        UpdateOutcome.REGENERATED,
+        pages_generated=len(docs.generated_pages),
+        cost_usd=docs.cost_tracker.session_cost,
+        degraded=run.degraded,
+    )
+
+
+def _show_docs_panel(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) -> None:
     if run.emitter is not None:
-        _settle_embeddings(run, docs.full_stats)
-        return _emit_done(
-            run,
-            UpdateOutcome.REGENERATED,
-            pages_generated=len(docs.generated_pages),
-            cost_usd=docs.cost_tracker.session_cost,
-            duration_s=elapsed,
-            degraded=run.degraded,
-        )
+        return
+    elapsed = time.monotonic() - run.start
     show_full_completion(
         generated_pages=docs.generated_pages,
         decay_count=len(run.affected.decay_only),
@@ -3458,12 +3508,12 @@ def _report_docs_outcome(opts: UpdateOptions, run: UpdateRun, docs: DocsPass) ->
         elapsed=elapsed,
         degraded=run.degraded,
         ladder_step=_ladder_step(run.repo_path),
+        steps=run.timings.totals,
+        graph_update=getattr(run.graph_builder, "incremental_graph_decision", None),
     )
     _render_update_report(
         docs.generated_pages, run.affected, docs.new_decision_markers, elapsed, detail=opts.verbose
     )
-    _settle_embeddings(run, docs.full_stats)
-    return UpdateOutcome.REGENERATED
 
 
 def run_update(
@@ -3552,18 +3602,24 @@ def run_update(
         from repowise.cli.commands.sources_cmd import sync_after_update
 
         if not opts.dry_run:
-            sync_after_update(run.repo_path, before=True)
+            with timed(run.timings, "sources"):
+                sync_after_update(run.repo_path, before=True)
         try:
             outcome = _update_single_repo(opts, run)
             if not opts.dry_run and outcome in (UpdateOutcome.REGENERATED, UpdateOutcome.NOOP):
-                sync_after_update(run.repo_path)
+                with timed(run.timings, "sources"):
+                    sync_after_update(run.repo_path)
                 _sync_workspace_entry(
                     run.repo_path, holding_lock=run.workspace_lock_root is not None
                 )
+        except click.ClickException:
+            _finish_run(run)  # The index was saved; only its search vectors failed.
+            raise
         finally:
             # Only a lock this call took: a deferred call leaves the holder's.
             if run.workspace_lock_root is not None:
                 release_own_workspace_lock(run.workspace_lock_root)
+        _finish_run(run)
         return outcome
     finally:
         if not opts.dry_run:
