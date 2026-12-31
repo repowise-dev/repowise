@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -87,12 +88,16 @@ async def refresh_unchanged_history(
         for r in refreshed
         if _numbers_moved(r, stored[r.file_path])
     ]
-    finding_writes = [
-        r
-        for r in refreshed
-        if _history_findings_moved(r, findings_by_path.get(r.file_path, []), markers)
-    ]
-    if not metric_writes and not finding_writes:
+    finding_writes = []
+    says: list[tuple[Any, Any]] = []
+    for r in refreshed:
+        held = findings_by_path.get(r.file_path, [])
+        moved = None if _history_findings_moved(r, held, markers) else _moved_says(r, held, markers)
+        if moved is None:
+            finding_writes.append(r)
+        else:
+            says += moved
+    if not metric_writes and not finding_writes and not says:
         return 0
 
     # One savepoint over both: a file whose findings were rewritten but whose
@@ -111,11 +116,14 @@ async def refresh_unchanged_history(
             )
         if metric_writes:
             await upsert_health_metrics(session, repo_id, metric_writes)
+        for row, now in says:
+            row.reason, row.details_json = now.reason, json.dumps(now.details)
     logger.debug(
         "health_history_refreshed",
         repo_id=repo_id,
         metric_rows=len(metric_writes),
         finding_rows=len(finding_writes),
+        text_rows=len(says),
         markers=len(markers),
     )
     return len(finding_writes)
@@ -227,6 +235,45 @@ def _history_findings_moved(
         }
 
     return key(refreshed.findings) != key(stored_findings)
+
+
+def _moved_says(
+    refreshed: Any, stored_findings: list[Any], markers: frozenset[str]
+) -> list[tuple[Any, Any]] | None:
+    """The stored findings that stand but quote an old rank, each with the finding of now.
+
+    Another file's commit moves the ranks, and a rewrite would give a new id to a finding
+    nobody touched. ``None`` when one came, went or weighs another amount: that is a rewrite.
+    """
+    from repowise.core.analysis.health.finding_identity import finding_public_id
+    from repowise.core.analysis.health.rows import detail_map
+
+    def weighs(finding: Any) -> tuple[str, float]:
+        return str(finding.severity), round(float(finding.health_impact or 0.0), 3)
+
+    def says(finding: Any) -> tuple:
+        kind = finding.biomarker_type, finding.function_name
+        return *kind, *weighs(finding), finding.reason, detail_map(finding)
+
+    # One for one, so two equal findings do not stand for a single one.
+    new = [(says(f), f) for f in refreshed.findings if f.biomarker_type in markers]
+    old = []
+    for held in (f for f in stored_findings if f.biomarker_type in markers):
+        said = says(held)
+        same = next((i for i, (now, _) in enumerate(new) if now == said), None)
+        if same is None:
+            old.append(held)
+        else:
+            del new[same]
+
+    def by_identity(findings: list[Any]) -> list[tuple]:
+        keyed = [((finding_public_id(f), *weighs(f)), f) for f in findings]
+        return sorted(keyed, key=lambda pair: pair[0])
+
+    was, now = by_identity(old), by_identity([f for _, f in new])
+    if [key for key, _ in was] != [key for key, _ in now]:
+        return None
+    return [(held, f) for (_, held), (_, f) in zip(was, now, strict=True)]
 
 
 def _any_resolved(findings: list[Any], markers: frozenset[str]) -> bool:
@@ -431,9 +478,19 @@ async def persist_partial_health(
     performance_paths = sorted(
         set(getattr(report, "performance_authoritative_paths", None) or ()) - set(changed_paths)
     )
-    # Nothing scored and nothing moved in another file. Stored roles refresh on the
-    # next run that scores any file.
+    # Nothing scored and no finding moved in another file.
     if not changed_paths and not performance_paths and not getattr(report, "neighbours", None):
+        # A deleted test or caller still leaves the rows of the functions it reached.
+        if getattr(report, "function_facts", None) is not None:
+            with timed(timings, "persist.health.facts"):
+                await write_function_facts(
+                    session,
+                    repo_id,
+                    (),
+                    file_paths=(),
+                    roles=getattr(report, "execution_roles", None),
+                    tests=getattr(report, "function_tests", None),
+                )
         # Measured functions still follow the new commit and any deleted ones.
         with timed(timings, "persist.health.hotness"):
             await refresh_symbol_hotness(

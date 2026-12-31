@@ -9,7 +9,7 @@ Types and functions are values here (``y``, ``b``).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any, Protocol
 
 from ..definitions import NEVER, Definitions, Frame, arms, join, kept
@@ -71,8 +71,8 @@ class GDScript:
     def visible(self, _extension: MemberInfo, _at: Place, _index: Index) -> bool:
         return True
 
-    def called(self, name: str) -> str:
-        return name
+    def called(self, names: set[str]) -> Iterable[str]:
+        return names
 
     def spelled(self, info: TypeInfo) -> str:
         return info.name

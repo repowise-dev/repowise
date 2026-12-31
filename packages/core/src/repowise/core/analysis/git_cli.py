@@ -290,9 +290,11 @@ def clean_blobs(repo_path: str, pathspecs: Sequence[str]) -> dict[str, str]:
 
     A content key for a file that is too large to read on every run. Paths are
     relative to *repo_path*. Empty when git cannot answer: the caller then reads the files.
+    Left out are links, and files git was told not to compare (``assume-unchanged``,
+    ``skip-worktree``).
     """
     try:
-        listed = run_git(["ls-files", "-s", "-z", "--", *pathspecs], repo_path)
+        listed = run_git(["ls-files", "-s", "-v", "-z", "--", *pathspecs], repo_path)
         changed = run_git(["diff", "--name-only", "--relative", "-z", "--", *pathspecs], repo_path)
     except (OSError, subprocess.SubprocessError):
         return {}
@@ -301,12 +303,53 @@ def clean_blobs(repo_path: str, pathspecs: Sequence[str]) -> dict[str, str]:
     blobs: dict[str, str] = {}
     for record in listed.stdout.split("\0"):
         meta, _, path = record.partition("\t")
-        # ``<mode> <blob> <stage>``; a stage above 0 is an unresolved merge.
-        if path and meta.endswith(" 0"):
-            blobs[path] = meta.split()[1]
+        # ``<tag> <mode> <blob> <stage>``; a stage above 0 is an unresolved merge.
+        if path and meta.startswith("H 100") and meta.endswith(" 0"):
+            blobs[path] = meta.split()[2]
     for path in changed.stdout.split("\0"):
         blobs.pop(path, None)
     return blobs
+
+
+def blobs_on_disk(repo_path: str) -> dict[str, tuple[str, int]]:
+    """``{path: (blob id, size)}`` of the clean tracked files no filter rewrites.
+
+    A file on disk of that very size holds the blob's bytes: git calls a file
+    clean when it differs in line endings only, but undoing that takes bytes away.
+    A size is only a proof there, so a file with a ``filter`` or a
+    ``working-tree-encoding`` is left out.
+    """
+    blobs = clean_blobs(repo_path, ())
+    paths = "\0".join(blobs)
+    if not blobs:
+        return {}
+    try:
+        attributes = run_git(
+            ["check-attr", "-z", "--stdin", "filter", "working-tree-encoding"],
+            repo_path,
+            input=paths + "\0",
+        )
+        sizes = run_git(
+            ["cat-file", "--batch-check=%(objectsize)"],
+            repo_path,
+            input="\n".join(blobs.values()) + "\n",
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    lines = sizes.stdout.splitlines()
+    if attributes.returncode or sizes.returncode or len(lines) != len(blobs):
+        return {}
+    fields = attributes.stdout.split("\0")
+    rewritten = {
+        path
+        for path, value in zip(fields[::3], fields[2::3], strict=False)
+        if value != "unspecified"
+    }
+    return {
+        path: (blob, int(size))
+        for (path, blob), size in zip(blobs.items(), lines, strict=True)
+        if size.isdigit() and path not in rewritten
+    }
 
 
 def generated_worktree_paths(repo_path: str) -> tuple[str, ...]:

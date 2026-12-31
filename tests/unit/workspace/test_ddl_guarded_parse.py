@@ -7,6 +7,7 @@ tables declared after it.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from repowise.core.workspace import config as config_mod
 from repowise.core.workspace.extractors.base import ScanContext, iter_source_files
 from repowise.core.workspace.extractors.data import DataExtractor
 from repowise.core.workspace.extractors.data.ddl import DdlDialect, ddl_only, ddl_targets
+from tests.unit._timing import assert_linear_growth
 
 
 def _tables(content: str) -> list[str]:
@@ -145,20 +147,24 @@ def test_sql_dialect_scanning_keeps_following_tables(source: str, expected: list
 
 @pytest.mark.parametrize(
     "source",
-    ["/* " * 20000, "".join(f"$tag{i}$" for i in range(20000)), "/* " * 200000 + "*/ " * 199999],
+    [
+        lambda n: "/* " * n,
+        lambda n: "".join(f"$tag{i}$" for i in range(n)),
+        lambda n: "/* " * n + "*/ " * (n - 1),
+    ],
     ids=["comments", "dollar-quotes", "nested-comments"],
 )
-def test_unterminated_openers_are_bounded(source: str) -> None:
-    start = time.perf_counter()
-    assert ddl_only(source) == ""
-    assert time.perf_counter() - start < 2
+def test_unterminated_openers_are_read_in_linear_time(source: Callable[[int], str]) -> None:
+    assert ddl_only(source(20_000)) == ""
+    assert_linear_growth(ddl_only, source(5000), source(20_000))
 
 
-def test_many_backslash_tokens_on_one_line_are_bounded() -> None:
-    source = "SELECT " + ("\\n" + " " * 40) * 20000 + "; CREATE TABLE later (id INT);"
-    start = time.perf_counter()
-    assert _tables(source) == ["data::later"]
-    assert time.perf_counter() - start < 3
+def test_many_backslash_tokens_on_one_line_are_read_in_linear_time() -> None:
+    def source(count: int) -> str:
+        return "SELECT " + ("\\n" + " " * 40) * count + "; CREATE TABLE later (id INT);"
+
+    assert _tables(source(20_000)) == ["data::later"]
+    assert_linear_growth(_tables, source(5000), source(20_000))
 
 
 def test_comment_nesting_follows_the_dialect() -> None:

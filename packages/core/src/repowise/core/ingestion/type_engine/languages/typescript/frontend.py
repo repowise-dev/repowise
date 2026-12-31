@@ -69,9 +69,9 @@ class TypeScript:
         """What a script declares is there for every file."""
         return True
 
-    def called(self, name: str) -> str:
-        """The name in the source: a function that gets one from the lowering has none."""
-        return name
+    def called(self, names: set[str]) -> Iterable[str]:
+        """The names in the source: a function that gets one from the lowering has none."""
+        return names
 
     def spelled(self, info: TypeInfo) -> str:
         return info.name.rpartition(".")[2]

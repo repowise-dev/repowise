@@ -26,6 +26,7 @@ def _run(tmp_path, *paths: str, **overrides) -> SimpleNamespace:
         "base_ref": "abc",
         "analyzer_changed": False,
         "extraction_changed": False,
+        "coverage_unread": False,
         "renderer_changed": False,
         "wiki_rebuild": False,
         "history_stale": False,

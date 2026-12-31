@@ -31,6 +31,7 @@ from typing import Any
 
 from repowise.core.analysis.public_api import forwards
 from repowise.core.ingestion.lang_helpers import swift
+from repowise.core.ingestion.languages.families import calling_family
 from repowise.core.ingestion.models import TS_JS_LANGUAGES, Symbol
 from repowise.core.ingestion.nested_identity import members_of_shared_names
 from repowise.core.ingestion.type_engine.facts import Header, unpack_header, visible_digest
@@ -45,7 +46,8 @@ from .moved_types import MovedTypes, moved_types
 # Shell and Dockerfile resolve through no language pass of their own: their
 # imports (``source``, ``FROM``) and calls go through the shared resolvers,
 # and every other file sees only their surface (functions, ENTRYPOINT/EXPOSE,
-# imports), so an edit that leaves it unchanged re-resolves just the file.
+# imports), so an edit that leaves it unchanged re-resolves just the file, and one
+# that changes a shell file's reaches the files that spell its names.
 # Objective-C resolves through the shared tiers plus its includes, which the
 # include-reach check covers like C/C++; a surface change to it still rebuilds.
 # HTML gives other files only its path: its ``<script src>``/``<link href>``
@@ -72,7 +74,7 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 # the build checks afterwards that no file's include reach moved
 # (:mod:`.include_reach`). Data files come and go too, by :func:`_gives_its_path`.
 SURFACE_PATCH_LANGUAGES = frozenset(
-    {"python", "typescript", "javascript", "c", "cpp", "go", "rust", "html", "sql", "svelte"}
+    {"python", "typescript", "javascript", "c", "cpp", "go", "rust", "html", "shell", "sql", "svelte"}
 )
 
 
@@ -443,6 +445,10 @@ def _edit_plan(
     registers = before.registrars or parsed.registrars
     if surface_fingerprint(before) == surface_fingerprint(parsed) and not registers:
         return before, False, None
+    # A script whose first line names another interpreter now: files that could call into
+    # it no longer can, by the language they are in and not by a name.
+    if calling_family(before.file_info.language) != calling_family(parsed.file_info.language):
+        return None, False, f"{path}: its language changed"
     if not (_surface_patchable(before) and _surface_patchable(parsed)):
         return None, False, f"{path}: its dependency surface changed"
     return before, True, None

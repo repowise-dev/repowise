@@ -693,6 +693,8 @@ def _site_words(parsed: Any) -> Iterator[str]:
     """The words of everything *parsed* looks up by name: calls, value references, bases, types."""
     for site in (*parsed.calls, *parsed.references, *parsed.task_uses):
         while site is not None:
+            # The name whole too: ``save!`` is counted as it stands.
+            yield site.target_name
             for value in (site.target_name, site.receiver_name, getattr(site, "scope_name", None)):
                 yield from _NAME_WORD.findall(value or "")
             site = getattr(site, "receiver_call", None)

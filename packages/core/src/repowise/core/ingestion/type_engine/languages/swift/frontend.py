@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ...engine import TypeEngine
@@ -57,8 +57,8 @@ class Swift:
 
     # -- Names -------------------------------------------------------------
 
-    def called(self, name: str) -> str:
-        return name
+    def called(self, names: set[str]) -> Iterable[str]:
+        return names
 
     def spelled(self, info: TypeInfo) -> str:
         return info.name

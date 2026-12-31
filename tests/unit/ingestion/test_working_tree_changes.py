@@ -597,3 +597,34 @@ class TestANameThatIsNotUtf8:
         self._change(repo)
         items = _diff_items(gitpython.Repo(repo), "", "HEAD")
         assert [i.b_path for i in items] == ["helpers.py", "main.py", "util.py"]
+
+
+def test_a_range_from_an_older_base_also_names_what_went_back_since_the_index(repo: Path) -> None:
+    """The index stands at the second commit, which the third takes back."""
+    r = gitpython.Repo(repo)
+    before = (repo / "main.py").read_text(encoding="utf-8")
+    base = r.head.commit.hexsha
+    (repo / "main.py").write_text("def alpha():\n    return 9\n", encoding="utf-8")
+    (repo / "extra.py").write_text("def more():\n    return 3\n", encoding="utf-8")
+    r.index.add(["main.py", "extra.py"])
+    synced = r.index.commit("second").hexsha
+    (repo / "main.py").write_text(before, encoding="utf-8")
+    (repo / "extra.py").unlink()
+    r.index.remove(["extra.py"])
+    r.index.add(["main.py"])
+    head = r.index.commit("third").hexsha
+    r.close()
+    detector = ChangeDetector(repo)
+    changed = detector.get_changed_files(base, head)
+    assert not changed
+
+    found = _by_path(detector.with_undone_commits(changed, base, synced, head))
+
+    assert {path: diff.status for path, diff in found.items()} == {
+        "main.py": "modified",
+        "extra.py": "deleted",
+    }
+    assert found["main.py"].new_parsed is not None
+    # From the index's own commit the range says it all.
+    assert not detector.with_undone_commits([], synced, synced, head)
+    assert not detector.with_undone_commits([], base, None, head)

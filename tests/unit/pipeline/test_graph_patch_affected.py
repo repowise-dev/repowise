@@ -718,18 +718,29 @@ def test_scripts_a_refreshing_patch_reaches_are_re_resolved(tmp_path: Path, edit
 
 
 @pytest.mark.parametrize(
-    ("edit", "reason"),
+    "edit",
     [
         pytest.param(
-            _sh("scripts/lib.sh", "helper() {", "farewell() {\n  echo bye\n}\nhelper() {"),
-            "scripts/lib.sh: its dependency surface changed",
-            id="sh-function-added",
+            _sh("scripts/lib.sh", "helper() {", "farewell() {\n  echo bye\n}\nhelper() {"), id="sh-function-added"
         ),
-        pytest.param(
-            _sh("scripts/run.sh", "source ./lib.sh", "source ./other.sh"),
-            "scripts/run.sh: its dependency surface changed",
-            id="sh-source-changed",
-        ),
+        pytest.param(_sh("scripts/run.sh", "source ./lib.sh", "source ./other.sh"), id="sh-source-changed"),
+        pytest.param(_edit(scripts__new_DOT_sh="#!/bin/sh\ngreet\n"), id="sh-added"),
+        pytest.param(_edit(scripts__solo_DOT_sh=None), id="sh-removed"),
+    ],
+)
+def test_shell_surface_changes_patch(tmp_path: Path, edit: Any) -> None:
+    tree, seed = _index(tmp_path, _SH)
+    edit(tree)
+
+    patched = _patch(tree, seed)
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    _assert_equals_full(tree, patched, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [
         pytest.param(
             _sh("docker/Dockerfile", "FROM python:3.12-slim", "FROM python:3.13-slim"),
             "docker/Dockerfile: its dependency surface changed",
@@ -740,11 +751,9 @@ def test_scripts_a_refreshing_patch_reaches_are_re_resolved(tmp_path: Path, edit
             "docker/Dockerfile: its dependency surface changed",
             id="dockerfile-expose",
         ),
-        pytest.param(_edit(scripts__new_DOT_sh="#!/bin/sh\ngreet\n"), "scripts/new.sh: file added", id="sh-added"),
-        pytest.param(_edit(scripts__solo_DOT_sh=None), "scripts/solo.sh: file removed", id="sh-removed"),
     ],
 )
-def test_shell_and_dockerfile_surface_changes_fall_back(tmp_path: Path, edit: Any, reason: str) -> None:
+def test_dockerfile_surface_changes_fall_back(tmp_path: Path, edit: Any, reason: str) -> None:
     tree, seed = _index(tmp_path, _SH)
     edit(tree)
 

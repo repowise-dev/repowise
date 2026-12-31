@@ -200,6 +200,7 @@ def test_the_stored_form_round_trips_and_rejects_garbage() -> None:
     assert decode_tests("[]") == ()
     assert decode_tests(None) is None
     assert decode_tests("{") is None
+    assert decode_tests('[["tests/test_a.py::test_a",1],[42,1]]') is None
 
 
 def test_the_analyzer_maps_tests_over_the_whole_graph() -> None:
