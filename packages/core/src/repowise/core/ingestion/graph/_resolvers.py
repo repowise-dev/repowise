@@ -752,6 +752,7 @@ class ResolveMixin:
             rails_index=rails_index,
             jvm_index=jvm_index,
             source_map=self._source_map,
+            patch=scope is not None,
         )
 
         # Record which C/C++ declarations were paired with a definition. The
