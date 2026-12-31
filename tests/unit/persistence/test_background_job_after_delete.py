@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import subprocess
@@ -51,6 +52,19 @@ def _until(check, seconds: float = 30.0) -> None:
         time.sleep(0.05)
 
 
+def _delete_index(repo: Path) -> None:
+    """Delete the folder as a user would, again if the job wrote a file into it meanwhile."""
+
+    def deleted() -> bool:
+        try:
+            shutil.rmtree(repo / ".repowise")
+        except OSError:
+            return False
+        return True
+
+    _until(deleted)
+
+
 #: Each job, held in the middle of its work.
 _JOBS = {
     "drain": """
@@ -77,7 +91,7 @@ def test_a_job_ends_when_its_index_is_deleted(repo: Path, name: str) -> None:
     job = _start(_JOBS[name], repo)
     try:
         _until(lambda: background_job_running(repo))
-        shutil.rmtree(repo / ".repowise")
+        _delete_index(repo)
         assert job.wait(timeout=15) == 0
         assert not (repo / ".repowise").exists()
     finally:
@@ -90,7 +104,7 @@ def test_a_drain_waiting_for_an_update_ends_when_the_index_is_deleted(repo: Path
     job = _start(_JOBS["drain"], repo)
     try:
         _until(lambda: background_job_running(repo))
-        shutil.rmtree(repo / ".repowise")
+        _delete_index(repo)
         assert job.wait(timeout=15) == 0
         assert not (repo / ".repowise").exists()
     finally:
@@ -115,6 +129,38 @@ def test_uninstall_stops_a_running_job_before_it_deletes(repo: Path, name: str) 
     finally:
         job.kill()
         job.wait()
+
+
+@pytest.mark.parametrize("name", list(_JOBS))
+def test_uninstall_deletes_again_when_a_job_was_still_starting(
+    repo: Path, monkeypatch, name: str
+) -> None:
+    """The job took its lock after the wait and wrote it into the folder being deleted."""
+    from repowise.cli.agent_targets.types import FileAction
+    from repowise.cli.uninstall import runner
+    from repowise.cli.uninstall.inventory import Group, Item
+
+    jobs: list[subprocess.Popen] = []
+    rmtree = shutil.rmtree
+
+    def beaten_once(path: Path) -> None:
+        if jobs:
+            return rmtree(path)
+        (repo / ".repowise" / background_jobs.STOP_FILENAME).unlink()
+        jobs.append(_start(_JOBS[name], repo))
+        _until(lambda: background_job_running(repo))
+        raise OSError(errno.ENOTEMPTY, "Directory not empty")
+
+    monkeypatch.setattr(runner.shutil, "rmtree", beaten_once)
+    item = Item(group=Group.INDEX, path=repo / ".repowise", label="index", exists=True)
+    try:
+        assert runner._remove_index(repo, item).action is FileAction.REMOVED
+        assert jobs[0].wait(timeout=15) == 0
+        assert not (repo / ".repowise").exists()
+    finally:
+        for job in jobs:
+            job.kill()
+            job.wait()
 
 
 def test_uninstall_keeps_the_whole_index_while_a_job_does_not_stop(repo: Path, monkeypatch) -> None:
