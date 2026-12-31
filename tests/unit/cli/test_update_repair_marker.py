@@ -16,6 +16,7 @@ import pytest
 from repowise.core.pipeline.incremental.persist_index import REFACTORING_QUEUE_STEP
 from repowise.core.pipeline.incremental.repair import (
     _REPAIR_MAX_COMMITS,
+    owed_repair_line,
     record_repair_marker,
     resolve_repair_base,
     unchecked_repair_marker,
@@ -190,3 +191,23 @@ def test_a_widened_given_up_or_junk_marker_is_not_kept():
     assert unchecked_repair_marker({"pending_repair": {"from_commit": "-x"}}, _SHA, None) is None
     assert unchecked_repair_marker({"pending_repair": "garbage"}, _SHA, None) is None
     assert unchecked_repair_marker({}, _SHA, None) is None
+
+
+@pytest.mark.parametrize(
+    ("state", "says"),
+    [
+        ({}, None),
+        ({"pending_repair": "torn"}, None),
+        ({"pending_repair": {"from_commit": "head", "steps": ["Git persist"]}}, None),
+        ({"pending_repair": {"from_commit": "old"}}, "everything. `repowise update --index-only`"),
+        (
+            {"pending_repair": {"from_commit": "old", "steps": ["Git persist", "Symbol persist"]}},
+            "everything (Git persist, Symbol persist). `repowise update --index-only`",
+        ),
+        ({"prune_refused_at": "head"}, "`repowise update` says how to settle it."),
+    ],
+    ids=["clean", "unreadable", "at-head", "no-steps", "steps", "held-deletion"],
+)
+def test_the_owed_line_names_a_command_only_when_it_repairs_something(state, says) -> None:
+    line = owed_repair_line({"last_sync_commit": "head", **state})
+    assert line is None if says is None else says in line

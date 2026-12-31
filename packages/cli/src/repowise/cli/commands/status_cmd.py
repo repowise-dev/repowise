@@ -889,6 +889,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
     """
     from repowise.cli.commands._page_freshness import stale_page_count
     from repowise.cli.commands.update_cmd.workspace import index_left_ahead
+    from repowise.core.pipeline.incremental.repair import owed_repair_line
     from repowise.core.workspace import check_repo_staleness
     from repowise.core.workspace.update import sync_workspace_state_from_disk
 
@@ -920,6 +921,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
             "commits_behind": None,
             "mapping_valid": None,
             "damage": None,
+            "unfinished_update": None,
         }
         if not row["indexed"]:
             rows.append(row)
@@ -933,6 +935,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
         )
         repo_state = load_state(abs_path)
         mapping_valid, damage = _member_mapping(abs_path)
+        unfinished_update = owed_repair_line(repo_state, entry.alias)
         row.update(
             files=file_count,
             symbols=symbol_count,
@@ -942,12 +945,13 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
             index_scope=resolve_index_scope(repo_state, {}),
             storage_bytes=directory_bytes(repowise_dir),
             head=current_head,
-            stale=is_stale or index_left_ahead(repo_state),
+            stale=is_stale or index_left_ahead(repo_state) or unfinished_update is not None,
             commits_behind=behind,
             # False when the index cannot describe this checkout, even though
             # .repowise/ exists (issue #1748).
             mapping_valid=mapping_valid,
             damage=damage,
+            unfinished_update=unfinished_update,
         )
         rows.append(row)
     return rows
@@ -1099,6 +1103,10 @@ def _workspace_status(target: CommandTarget, fmt: str = "table") -> None:
         console.print(f"  [red]{r['alias']}[/red]: {escape(r['damage']['error'])}")
         console.print(f"    {escape(r['damage']['remedy'])}")
 
+    for r in rows:
+        if r["unfinished_update"]:
+            console.print(f"  [yellow]{r['alias']}[/yellow]: {r['unfinished_update']}")
+
     # A count that disagrees with the checkout is the cheap preflight #1748 asks
     # for, and it is invisible in the row above: both numbers look fine on their
     # own. Print them side by side for anyone who has to act on it.
@@ -1217,7 +1225,9 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
     # An unfinished init has no stamps yet; the resume line covers it.
     rescore = _rescore_pending(state) if incomplete is None else []
     from repowise.cli.commands._page_freshness import stale_page_count
+    from repowise.core.pipeline.incremental.repair import owed_repair_line
 
+    unfinished_update = owed_repair_line(state)
     stale_pages = run_async(stale_page_count(repo_path))
     from repowise.cli.providers.vector_store import legacy_store_notice
     from repowise.core.persistence.vector_store.numpy_store import vectors_dir
@@ -1239,6 +1249,7 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
                 "indexed": True,
                 "incomplete": incomplete,
                 "stuck_update_lock": stuck_update,
+                "unfinished_update": unfinished_update,
                 "state": {
                     "last_sync_commit": state.get("last_sync_commit"),
                     "total_pages": state.get("total_pages", 0),
@@ -1296,6 +1307,8 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
     state_table.add_row("Last sync commit", state.get("last_sync_commit", "—") or "—")
     if stuck_update is not None:
         state_table.add_row("Update lock", f"[yellow]{stuck_update}[/yellow]")
+    if unfinished_update is not None:
+        state_table.add_row("Unfinished update", f"[yellow]{unfinished_update}[/yellow]")
     state_table.add_row("Total pages", str(total_pages))
     state_table.add_row("Stale pages", str(stale_pages) if stale_pages is not None else "Unknown")
     state_table.add_row("Provider", state.get("provider", "—") or "—")

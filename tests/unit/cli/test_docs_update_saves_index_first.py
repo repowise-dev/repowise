@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+from repowise.cli.commands.doctor_cmd import collect_repo_checks
 from repowise.cli.commands.update_cmd import command
 from repowise.cli.commands.update_cmd.command import release_update_lock
 from repowise.cli.main import cli
@@ -680,6 +681,37 @@ def test_the_next_docs_update_repairs_what_an_earlier_one_did_not_store(repo, mo
     assert done.exit_code == 0, done.output
     assert "gamma" in _symbols(root)
     assert "pending_repair" not in _state(root)
+
+
+def _unfinished(root: Path) -> list[Any]:
+    """What ``status`` and ``doctor`` say of an update that could not store everything."""
+    args = ["status", str(root), "--no-workspace", "--format", "json"]
+    status = CliRunner().invoke(cli, args)
+    assert status.exit_code == 0, status.output
+    rows = {row.id: (row.level, row.detail, row.fix) for row in collect_repo_checks(root)}
+    return [json.loads(status.output)["unfinished_update"], rows.get("unfinished-update")]
+
+
+def test_status_and_doctor_name_a_repair_until_their_command_ran(repo, monkeypatch) -> None:
+    root, _first = repo
+    assert _unfinished(root) == [None, None]
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch)
+    command = "repowise update --index-only"
+    line = (
+        "An earlier update could not store everything (Symbol persist). "
+        f"`{command}` finishes it."
+    )
+    assert _unfinished(root) == [line, ("warn", line, command)]
+    table = CliRunner().invoke(cli, ["status", str(root), "--no-workspace"], terminal_width=400)
+    assert "Unfinished update" in table.output
+
+    done = CliRunner().invoke(cli, [*command.split()[1:], str(root), "--no-workspace"])
+    release_update_lock(root)
+    assert done.exit_code == 0, done.output
+    assert "gamma" in _symbols(root)
+    assert _unfinished(root) == [None, None]
 
 
 @pytest.mark.parametrize("empty_commit", [False, True])

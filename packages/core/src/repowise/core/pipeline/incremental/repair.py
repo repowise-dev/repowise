@@ -77,6 +77,34 @@ def record_repair_marker(new_state: dict, prior_state: dict, failed_steps: list[
     }
 
 
+def owed_repair_line(state: dict, alias: str | None = None) -> str | None:
+    """What an update failed to store and the command that redoes it, or None.
+
+    *alias* names a workspace member. ``--index-only``: at an unmoved HEAD a
+    documentation update leaves the marker as it is.
+    """
+    from .prune import PRUNE_REFUSED_AT
+
+    repo = f" --repo {alias}" if alias else ""
+    if PRUNE_REFUSED_AT in state:
+        return (
+            "Many indexed files are missing from this checkout, so the last update stored "
+            f"nothing. `repowise update{repo}` says how to settle it."
+        )
+    marker = state.get("pending_repair")
+    from_commit = marker.get("from_commit") if isinstance(marker, dict) else None
+    # A marker at the synced commit names no range an update could redo.
+    if not from_commit or from_commit == state.get("last_sync_commit"):
+        return None
+    steps = marker.get("steps")
+    named = ", ".join(map(str, steps)) if isinstance(steps, list) else ""
+    failed = f" ({named})" if named else ""
+    return (
+        f"An earlier update could not store everything{failed}. "
+        f"`repowise update{repo} --index-only` finishes it."
+    )
+
+
 def resolve_repair_base(
     repo_path: Any, state: dict, base_ref: str, head: str | None
 ) -> tuple[str, str | None]:
