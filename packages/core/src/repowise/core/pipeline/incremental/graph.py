@@ -1332,11 +1332,12 @@ def _graph_delta(
     from ...workspace.update.state import read_repo_state
     from ..persist.graph import _graph_is_complete
 
+    # First: a graph that stays short is never saved, and that is the reason to name.
+    if not _graph_is_complete(graph_builder, parsed_files):
+        return Unknown(SHORT_GRAPH)
     previous = getattr(graph_builder, "previous_seed_edges", None)
     if not seeded or previous is None:
         return Unknown(NO_SNAPSHOT)
-    if not _graph_is_complete(graph_builder, parsed_files):
-        return Unknown(SHORT_GRAPH)
     if retry_prune or read_repo_state(Path(repo_path)).get("pending_repair"):
         return Unknown(REPAIR)
     if graph_builder.graph_unmoved:

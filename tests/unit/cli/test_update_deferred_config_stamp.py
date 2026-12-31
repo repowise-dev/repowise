@@ -137,6 +137,7 @@ def test_a_no_change_run_after_a_deferred_one_is_not_nothing_to_do() -> None:
 
     class _Run:
         file_diffs: ClassVar[list] = []
+        repair_only: ClassVar[frozenset[str]] = frozenset()
         config: ClassVar = _Config()
         stale_db_paths: ClassVar[list] = []
         stale_deterministic_ids: ClassVar[list] = []

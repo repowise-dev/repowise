@@ -243,6 +243,23 @@ def function_test_map(
     return out
 
 
+def nearest_in_files(tests: Mapping[str, tuple[MappedTest, ...]]) -> dict[str, MappedTest]:
+    """The nearest test of any function of each file. The order of *tests* does not decide."""
+    best: dict[str, tuple[int, str, MappedTest]] = {}
+    for symbol, found in tests.items():
+        if not found:
+            continue
+        path, test = file_of_symbol(symbol), found[0]
+        was = best.get(path)
+        if was is None or test.hops <= was[0]:
+            new = (test.hops, symbol, test)
+            best[path] = min(
+                (new, was) if was else (new,),
+                key=lambda t: (t[0], _affinity(t[1], t[2].selector)),
+            )
+    return {path: test for path, (_, _, test) in best.items()}
+
+
 def encode_tests(tests: Iterable[MappedTest]) -> str:
     """The stored form: ``[[selector, hops], ...]``, compact."""
     return json.dumps([[test.selector, test.hops] for test in tests], separators=(",", ":"))

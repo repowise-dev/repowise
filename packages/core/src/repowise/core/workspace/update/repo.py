@@ -20,6 +20,7 @@ from ...pipeline.incremental.prune import (
     PruneHoldError,
     standing_hold,
 )
+from ...pipeline.uncommitted_reads import redone_paths, undone_reads, with_undone
 from .state import commit_exists, get_head_commit, member_error, read_repo_state
 
 if TYPE_CHECKING:
@@ -139,6 +140,10 @@ class RepoUpdateResult:
     # tree state has no ``last_sync_commit`` to diff against. A commit-anchored
     # run only drops the paths it settled; None leaves the stored list alone.
     working_tree_paths: list[str] | None = None
+    # The files this run redid from disk, None when it redid none. Its caller asks git
+    # which are uncommitted and has them stored (``pipeline.uncommitted_reads``).
+    redone_paths: set[str] | None = None
+    uncommitted_reads: dict[str, bool] | None = None
     # Seconds per phase of the incremental path (``PhaseTimings.totals``):
     # ``run`` for the whole update and the CLI update's phase names below it.
     # None on every other path.
@@ -398,6 +403,7 @@ async def _incremental_repo_update(
             )
         )
 
+    report = None if rescore_health or rescan_security else partial_health_report
     kg_state = _export_kg_state(repo_path, alias, kg)
     marker: dict[str, Any] = {}
     record_repair_marker(marker, state, failed_steps)
@@ -410,6 +416,7 @@ async def _incremental_repo_update(
         kg_state=kg_state,
         phase_timings=timings.totals,
         working_tree_paths=working_tree_paths,
+        redone_paths=redone_paths(file_diffs, graph_builder, parsed_files, report),
         git_history_refreshed=bool(full_git_summaries) and "Git persist" not in failed_steps,
         # The re-score reads git rows from the store: scored over rows that did
         # not land, it is not stamped, so the next run re-scores with the walk.
@@ -542,6 +549,7 @@ def _changed_file_diffs(
         state.get("last_sync_commit"),
         head,
     )
+    file_diffs = with_undone(file_diffs, undone_reads(state, detector))
     file_diffs = detector.with_claim_changes(file_diffs, claim_changes)
     if not include_working_tree and state.get("working_tree_paths"):
         working_tree_paths = detector.unsettled_working_tree_paths(
@@ -953,6 +961,7 @@ async def _full_index_update(
             file_count=result.file_count,
             symbol_count=result.symbol_count,
             kg_state=kg_state,
+            redone_paths={parsed.file_info.path for parsed in getattr(result, "parsed_files", ())},
             git_history_refreshed=getattr(result, "git_summary", None) is not None,
             # The full pipeline scores every file with this build's analyzer.
             health_rescored=getattr(result, "health_report", None) is not None,
