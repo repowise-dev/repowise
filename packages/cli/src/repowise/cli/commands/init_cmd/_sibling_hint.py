@@ -13,8 +13,11 @@ def sibling_repo_count(repo_path: Path) -> int:
 
     Only the parent's direct children are scanned, so the check stays one
     directory listing. A home or filesystem root is skipped: a folder of
-    unrelated clones is not a workspace anyone asked for.
+    unrelated clones is not a workspace anyone asked for. So is a folder without
+    ``.git``: a workspace is built from git repos and would leave it out.
     """
+    if not (repo_path / ".git").exists():  # a file in a linked worktree
+        return 0
     parent = repo_path.parent
     if parent == repo_path or parent in (Path.home().resolve(), Path(parent.anchor)):
         return 0
