@@ -631,12 +631,11 @@ async def prune_absent_rows(ctx: IncrementalPersist) -> None:
 
     with timed(ctx.timings, "persist.prune"):
         detector = ChangeDetector(Path(ctx.repo_path))
+        uncommitted = await asyncio.to_thread(detector.uncommitted_paths)
+        if uncommitted is None:  # git cannot say
+            return
         await prune_graph_rows_without_snapshot(
-            ctx.session,
-            ctx.repo_id,
-            ctx.graph_builder,
-            ctx.parsed_files or [],
-            await asyncio.to_thread(detector.uncommitted_paths) or set(),
+            ctx.session, ctx.repo_id, ctx.graph_builder, ctx.parsed_files or [], uncommitted
         )
 
 
