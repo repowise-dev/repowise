@@ -11,7 +11,7 @@ from repowise.core.persistence.crud import (
     replace_symbol_hotness,
     save_evidence_run,
 )
-from repowise.core.persistence.models import FunctionFact, SymbolHotness
+from repowise.core.persistence.models import FunctionFact, GraphNode, SymbolHotness
 from tests.unit.persistence.helpers import insert_repo
 
 HEAD = "a" * 40
@@ -39,6 +39,12 @@ async def _facts(session, repo_id: str, *ids: str) -> None:
         insert(FunctionFact.__table__),
         [{"repository_id": repo_id, "symbol_id": sid, "execution_role": "unknown",
           "body_digest": "d"} for sid in ids],
+    )
+    # A stored row is current code while the graph has its function.
+    await session.execute(
+        insert(GraphNode.__table__),
+        [{"id": f"n-{sid}", "repository_id": repo_id, "node_id": sid, "node_type": "symbol"}
+         for sid in ids],
     )
 
 
