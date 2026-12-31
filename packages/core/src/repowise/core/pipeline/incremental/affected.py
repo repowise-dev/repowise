@@ -794,20 +794,39 @@ def _widest_word(
     return min(counts, key=lambda word: (-counts[word], word)).decode()
 
 
+#: The kinds of keys a typed call is read by, in words for the stored reason.
+_READ_KINDS = {
+    "callable": "called name",
+    "declaring": "declared name",
+    "export": "exported name",
+    "exporting": "exported name",
+    "import": "import",
+    "imports": "import",
+    "member": "type member",
+    "names": "type member",
+    "type": "type name",
+}
+
+
 def _widest_kind(
     reached: dict[str, Collection[str]],
     packed: bytes | None,
     changed: Collection[tuple],
     scope: Collection[str],
 ) -> str:
-    """What brought in most of *scope*, by its kind and count: the reason names nothing from the code."""
+    """What brought in most of *scope*, by its kind and count: the reason names nothing from the code.
+
+    Of two kinds with one count, the first by alphabet.
+    """
     from repowise.core.ingestion.type_engine.stored_reads import unpack_rows
 
     rows = unpack_rows(packed) if packed and changed else {}
     keys = Counter(key for path in scope for key in set(changed).intersection(rows.get(path, ())))
     counts = {kind: len(set(files).intersection(scope)) for kind, files in reached.items()}
-    counts |= {f"typed read of one {key[0]}": n for key, n in keys.most_common(1)}
-    kind = max(counts, key=counts.__getitem__)
+    for key, n in keys.items():
+        kind = _READ_KINDS.get(key[0], "other lookup")
+        counts[kind] = max(n, counts.get(kind, 0))
+    kind = min(counts, key=lambda kind: (-counts[kind], kind))
     return f", widest: {kind}, {counts[kind]}"
 
 

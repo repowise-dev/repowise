@@ -911,7 +911,7 @@ def test_the_limit_in_a_mixed_repository_follows_the_files_to_redo(
     if patched:
         assert len(plan.scope) == 13
     else:
-        assert plan.reason == "the edit reaches 13 of 39 files, widest: importers, 12"
+        assert plan.reason == "the edit reaches 13 of 39 files, widest: declared name, 12"
 
 
 def test_a_refused_edit_names_the_word_that_widened_it_most(tmp_path: Path) -> None:
@@ -945,8 +945,12 @@ def test_a_refused_edit_says_which_kind_of_read_widened_it() -> None:
         {"importers": {"src/f1.ts", "src/f2.ts"}}, pack_rows(rows), {secret, ("callable", "run")}, scope
     )
 
-    assert said == ", widest: typed read of one type, 8"
+    assert said == ", widest: type name, 8"
     assert _widest_kind({"importers": {"src/f1.ts"}}, None, {secret}, scope) == ", widest: importers, 1"
+    # A tie goes by alphabet, whatever order the kinds come in.
+    for kinds in (["spelled names", "importers"], ["importers", "spelled names"]):
+        tied = {kind: {"src/f1.ts"} for kind in kinds}
+        assert _widest_kind(tied, None, (), scope) == ", widest: importers, 1"
 
 
 def test_a_planner_failure_falls_back_to_the_full_build(
