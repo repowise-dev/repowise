@@ -9,6 +9,7 @@ from repowise.core.analysis.health.function_blame_rollup import (
     blame_commit_entries,
     build_function_blame_rows,
     commit_spans,
+    files_with_known_blame,
 )
 from repowise.core.ingestion.git_indexer.function_blame import BlameIndex
 
@@ -147,3 +148,17 @@ def test_a_file_blamed_for_history_only_gets_marked_rows() -> None:
     rows = build_function_blame_rows(walked, history, now_ts=_NOW)
     assert [r["function_name"] for r in rows] == [r["function_name"] for r in scored]
     assert all(r["history_only"] for r in rows)
+
+
+def test_files_with_known_blame_leave_out_a_file_that_could_not_be_read(tmp_path) -> None:
+    walked, meta = _walked_and_meta()
+    walked.append((_Pf("empty.py"), _Fcx([])))
+    for path, size in (("unread.py", 10), ("tests/large.py", 200 * 1024)):
+        walked.append((_Pf(path), _Fcx([_Fn("foo", 1, 3)])))
+        meta[path] = {"blame_index": BlameIndex()}
+        (tmp_path / path).parent.mkdir(exist_ok=True)
+        (tmp_path / path).write_bytes(b"#" * size)
+    walked.append((_Pf("gone_since.py"), _Fcx([_Fn("foo", 1, 3)])))
+    # A file too large to blame has no rows in any index.
+    known = files_with_known_blame(walked, meta, tmp_path)
+    assert known == {"a.py", "empty.py", "tests/large.py"}
