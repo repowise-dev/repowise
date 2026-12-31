@@ -1,6 +1,6 @@
 """Symbols that share one id (an overload set, a function defined twice) after an update.
 
-The store keeps one row for the id. Rows and pages have to be a fresh index's, also for
+The store keeps one row, and one complexity, for the id. Rows and pages have to be a fresh index's, also for
 files the update did not touch.
 """
 
@@ -58,13 +58,31 @@ else:
             return 2
         return value
 '''
+# The stored definition is the small one; the page is of the first.
+_WRAPPED = """def answer(value):
+    \"\"\"Answer one question from the store.\"\"\"
+    if value is None:
+        return ""
+    for part in str(value):
+        if part == "x" and value:
+            return part
+    return value
+
+
+_answer = answer
+
+
+def answer(value):
+    return _answer(value)
+"""
 _USE = (
-    "from app.over import clean\nfrom app.twice import pick\n\n\n"
-    "def use(v):\n    return clean(pick(v))\n"
+    "from app.over import clean\nfrom app.twice import pick\nfrom app.wrapped import answer\n\n\n"
+    "def use(v):\n    return answer(clean(pick(v)))\n"
 )
 _FILES = {
     "src/app/over.py": _OVERLOADED,
     "src/app/twice.py": _TWICE,
+    "src/app/wrapped.py": _WRAPPED,
     "src/app/use.py": _USE,
     "src/app/again.py": _USE,
     "src/app/lone.py": "def lone(x):\n    return x\n",
@@ -117,7 +135,10 @@ def test_shared_ids_read_as_in_a_fresh_index(
     assert _read(repo, _SYMBOLS) == _read(fresh, _SYMBOLS)
     pages = {row[0]: row for row in _read(repo, _PAGES)}
     expected = {row[0]: row for row in _read(fresh, _PAGES)}
-    shared = {f"symbol_spotlight:src/app/{name}" for name in ("over.py::clean", "twice.py::pick")}
+    shared = {
+        f"symbol_spotlight:src/app/{name}"
+        for name in ("over.py::clean", "twice.py::pick", "wrapped.py::answer")
+    }
     assert shared <= expected.keys()
     assert {i: pages.get(i) for i in shared} == {i: expected[i] for i in shared}
     if not workspace:

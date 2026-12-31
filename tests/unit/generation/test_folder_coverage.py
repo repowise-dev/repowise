@@ -58,7 +58,6 @@ class _FakeSymbol:
     def __post_init__(self) -> None:
         if not self.qualified_name:
             self.qualified_name = self.name
-        self.id = self.id or self.qualified_name
 
 
 @dataclass
