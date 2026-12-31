@@ -619,11 +619,12 @@ def _self_uses(mod: _Module) -> tuple[set[ast.AST], set[ast.AST]]:
         reading: set[ast.AST] = set()
         rebinding: set[ast.AST] = set()
         for node in mod.nodes:
-            if isinstance(node, ast.Name) and node.id == "self":
-                if not isinstance(node.ctx, ast.Load):
-                    rebinding.update(_owners(mod, node))
-                elif isinstance(holder := mod.parents[node], ast.Attribute):
-                    reading.update(_owners(mod, holder))
+            if not isinstance(node, ast.Name) or node.id != "self":
+                continue
+            if not isinstance(node.ctx, ast.Load):
+                rebinding.update(_owners(mod, node))
+            elif isinstance(holder := mod.parents[node], ast.Attribute):
+                reading.update(_owners(mod, holder))
         mod.self_uses = reading, rebinding
     return mod.self_uses
 

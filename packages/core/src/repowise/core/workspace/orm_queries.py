@@ -852,6 +852,8 @@ def _params(fn: _Function) -> list[str]:
 
 #: A parameter not known yet: (function node id, name).
 _Hole = tuple[int, str]
+#: What a function is handed, and the parameters it waits on in order (:func:`_shape`).
+_Shape = tuple[tuple[tuple[str, "_Value"], ...], tuple[_Hole, ...]]
 
 
 @dataclass
@@ -880,7 +882,7 @@ class _Trail:
 
 def _shape(
     binding: Mapping[str, _Value | None],
-) -> tuple[tuple[tuple[str, _Value], ...], tuple[_Hole, ...]] | None:
+) -> _Shape | None:
     """*binding* with its parameters not known yet numbered in order, and those
     parameters; None when a value holds several, which have no order."""
     numbers: dict[_Hole, _Hole] = {}
@@ -1029,14 +1031,9 @@ class _Reader:
             self._open[-1].follow(self._trails[key])
             return cached[0]
         shape = _shape(binding)
-        quiet = self._quiet.get((fid, shape[0])) if shape is not None else None
-        if shape is not None and quiet is not None and quiet[2].fits(budget, self._stack):
-            # Another caller's unknown values, and nothing here says whose they are.
-            value = _renamed(quiet[0], dict(zip(quiet[1], shape[1], strict=True)))
-            self._memo[key] = (value, budget, False)
-            self._trails[key] = quiet[2]
-            self._open[-1].follow(quiet[2])
-            return value
+        alike = self._alike(fid, shape, budget)
+        if alike is not None:
+            return self._keep(key, alike[0], budget, alike[1])
         if depth > _MAX_DEPTH or fid in self._stack:
             self.cut.add(fid)
             self._cuts += 1
@@ -1055,13 +1052,35 @@ class _Reader:
             self._stack.pop()
             self._running.pop()
             self._open.pop()
-        self._memo[key] = (walker.returns, budget, self._cuts != cuts)
-        trail.noted = trail.noted or self._cuts != cuts
-        self._trails[key] = trail
-        self._open[-1].follow(trail)
+        gave_up = self._cuts != cuts
+        trail.noted = trail.noted or gave_up
         if shape is not None and not trail.noted:
             self._quiet[(fid, shape[0])] = (walker.returns, shape[1], trail)
-        return walker.returns
+        return self._keep(key, walker.returns, budget, trail, gave_up)
+
+    def _alike(
+        self, fid: int, shape: _Shape | None, budget: int
+    ) -> tuple[_Value | None, _Trail] | None:
+        """What an earlier read of the function gives for another caller's unknown
+        values, when nothing it left behind says whose they are; None without one."""
+        quiet = self._quiet.get((fid, shape[0])) if shape is not None else None
+        if shape is None or quiet is None or not quiet[2].fits(budget, self._stack):
+            return None
+        return _renamed(quiet[0], dict(zip(quiet[1], shape[1], strict=True))), quiet[2]
+
+    def _keep(
+        self,
+        key: tuple[Any, ...],
+        value: _Value | None,
+        budget: int,
+        trail: _Trail,
+        gave_up: bool = False,
+    ) -> _Value | None:
+        """Keep a read under *key*, as part of the one that asked for it; its *value*."""
+        self._memo[key] = (value, budget, gave_up)
+        self._trails[key] = trail
+        self._open[-1].follow(trail)
+        return value
 
     def note(self) -> None:
         """The read going on leaves something behind that names its own parameters, or
