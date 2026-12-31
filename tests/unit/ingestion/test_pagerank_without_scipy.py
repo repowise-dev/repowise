@@ -7,6 +7,7 @@ and a PageRank call must never import scipy.
 
 from __future__ import annotations
 
+import random
 import subprocess
 import sys
 
@@ -86,6 +87,35 @@ def test_defaults_match_nx_pagerank_signature():
 def test_non_convergence_raises_like_networkx():
     with pytest.raises(nx.PowerIterationFailedConvergence):
         pagerank(_graphs()["ring"], max_iter=1, tol=1e-15)
+
+
+def _random_graph(seed: int) -> nx.DiGraph:
+    """Hubs, dangling nodes, self-loops and islands, inserted in no particular order."""
+    rnd = random.Random(seed)
+    g = nx.DiGraph()
+    g.add_nodes_from(rnd.sample(range(400), 400))
+    g.add_edges_from((rnd.randrange(250), int(rnd.random() ** 3 * 400)) for _ in range(1500))
+    return g
+
+
+@pytest.mark.parametrize("seed", range(5))
+@pytest.mark.parametrize("kwargs", [{}, {"alpha": 0.7}, {"max_iter": 50, "tol": 1e-4}])
+def test_an_unweighted_graph_scores_the_same_bits_without_the_networkx_loop(
+    seed, kwargs, monkeypatch
+):
+    """The scores are stored, so equal within a tolerance is not enough."""
+    from repowise.core.ingestion.graph import _pagerank
+
+    g = _random_graph(seed)
+    view = nx.restricted_view(g, [], list(g.edges())[::7])
+    expected = [_pagerank._power_iteration(graph, **kwargs) for graph in (g, view)]
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("an unweighted graph must not reach the networkx loop")
+
+    monkeypatch.setattr(_pagerank, "_power_iteration", _boom)
+    for graph, scores in zip((g, view), expected, strict=True):
+        assert list(pagerank(graph, **kwargs).items()) == list(scores.items())
 
 
 def test_pagerank_never_imports_scipy():
