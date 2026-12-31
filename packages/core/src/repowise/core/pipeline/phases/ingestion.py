@@ -656,6 +656,7 @@ async def _traverse_stage(
         extra_exclude_patterns=walk.exclude_patterns or None,
         include_submodules=walk.include_submodules,
         include_nested_repos=walk.include_nested_repos,
+        records_dir=repo_path / ".repowise",
     )
     file_infos, walked = await _build_file_infos(traverser, progress)
     repo_structure = traverser.get_repo_structure(file_infos)

@@ -700,6 +700,7 @@ def _traverse_repo(
     *,
     include_submodules: bool,
     include_nested_repos: bool,
+    read_only: bool,
     timings: PhaseTimings | None,
 ) -> tuple[Any, list[Any], Any, list[str]]:
     """Walk once, build file metadata, and derive repo structure.
@@ -715,6 +716,7 @@ def _traverse_repo(
         extra_exclude_patterns=exclude_patterns or None,
         include_submodules=include_submodules,
         include_nested_repos=include_nested_repos,
+        records_dir=None if read_only else Path(repo_path) / ".repowise",
     )
     with timed(timings, "rebuild.traverse"):
         all_paths = list(traverser._walk())
@@ -962,6 +964,7 @@ pass reads the sources.
         exclude_patterns,
         include_submodules=include_submodules,
         include_nested_repos=include_nested_repos,
+        read_only=read_only,
         timings=timings,
     )
 
