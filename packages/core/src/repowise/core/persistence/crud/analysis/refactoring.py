@@ -216,15 +216,28 @@ async def _reusable_rows(
     return reusable
 
 
+def _with_stored_users(row: RefactoringSuggestion, blast_json: str) -> str:
+    """*blast_json* with the counts :func:`recount_plan_callers` owns as *row* has them."""
+    from ....analysis.health.refactoring.recommendations import users_now
+
+    blast, stored = json.loads(blast_json), json.loads(row.blast_radius_json or "{}")
+    counts = users_now(row.refactoring_type, row.file_path, blast, {})
+    return json.dumps(blast | {name: stored[name] for name in counts if name in stored})
+
+
 def _refresh_detected_row(
     row: RefactoringSuggestion,
     suggestion: Any,
     repository_id: str,
     public_id: str,
     now: datetime,
+    *,
+    users_known: bool = True,
 ) -> bool:
     """Refresh a detected-again row in place. True when it was gone and is live again."""
     values = _refactoring_row_kwargs(suggestion, repository_id, public_id=public_id)
+    if not users_known:
+        values["blast_radius_json"] = _with_stored_users(row, values["blast_radius_json"])
     for name in _REFRESHED_COLUMNS:
         if name in values:
             setattr(row, name, values[name])
@@ -276,6 +289,7 @@ async def finalize_refactoring_suggestions(
     file_paths: list[str] | None = None,
     refactoring_type: str | None = None,
     payoff: PayoffContext | None = None,
+    users_known: bool = True,
 ) -> int:
     """Reconcile a detector run against the stored plans. Returns rows left open.
 
@@ -305,7 +319,8 @@ async def finalize_refactoring_suggestions(
       resolved for the same reason. Ids are not translated across models.
 
     With *payoff*, each current-model plan this call resolves gets a payoff row
-    (``refactoring_payoff``), and a reopened plan loses its own.
+    (``refactoring_payoff``), and a reopened plan loses its own. Without
+    *users_known* a stored plan keeps its counts of users.
     """
     from ....analysis.health.refactoring.identity import (
         REFACTORING_MODEL_VERSION,
@@ -358,7 +373,9 @@ async def finalize_refactoring_suggestions(
                 )
             )
             continue
-        if _refresh_detected_row(row, suggestion, repository_id, public_id, now):
+        if _refresh_detected_row(
+            row, suggestion, repository_id, public_id, now, users_known=users_known
+        ):
             reopened.append(row.id)
 
     resolved = _resolve_undetected_rows(stored_rows, seen, now, REFACTORING_MODEL_VERSION)
@@ -406,6 +423,7 @@ async def upsert_refactoring_suggestions(
     file_paths: list[str],
     refactoring_type: str | None = None,
     payoff: PayoffContext | None = None,
+    users_known: bool = True,
 ) -> None:
     """Reconcile suggestions **only for the given file paths**.
 
@@ -423,6 +441,7 @@ async def upsert_refactoring_suggestions(
         file_paths=list(file_paths),
         refactoring_type=refactoring_type,
         payoff=payoff,
+        users_known=users_known,
     )
 
 

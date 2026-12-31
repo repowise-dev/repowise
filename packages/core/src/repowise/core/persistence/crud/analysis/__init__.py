@@ -181,6 +181,7 @@ from .refactoring_opportunities import (
     get_refactoring_opportunity,
     get_refactoring_summary,
     list_refactoring_opportunities,
+    recount_plan_callers,
     refactoring_facet_counts,
     update_refactoring_opportunity_status,
 )
@@ -285,6 +286,7 @@ __all__ = [
     "prune_unscored_health_rows",
     "ranked_by_workload",
     "ranked_refactoring_suggestions",
+    "recount_plan_callers",
     "refactoring_facet_counts",
     "refresh_health_classifications",
     "refresh_ran_findings",
