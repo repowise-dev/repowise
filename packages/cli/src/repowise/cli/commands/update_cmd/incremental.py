@@ -321,6 +321,7 @@ def _run_partial_analysis(
     stored_file_signals: dict[str, Any] | None = None,
     timings: PhaseTimings | None = None,
     dead_code: bool = True,
+    health: bool = True,
     base_ref: str | None = None,
 ) -> tuple[Any, Any]:
     """Run partial code-health + repo-wide dead-code analysis.
@@ -337,17 +338,22 @@ def _run_partial_analysis(
         run_partial_analysis,
     )
 
-    # Same row as the caller's stored reads: the table accumulates repeats.
-    with timed(timings, "analysis.stored_reads"):
-        coverage_map, coverage_moved = run_async(
-            load_stored_coverage_map(
-                repo_path,
-                indexed={pf.file_info.path for pf in parsed_files},
-                added=any(diff.status in ("added", "renamed") for diff in file_diffs),
-                log=console.print,
+    coverage: dict[str, Any] = {}
+    # Only health reads these, and a re-score of every file reads the reports itself.
+    if health:
+        # Same row as the caller's stored reads: the table accumulates repeats.
+        with timed(timings, "analysis.stored_reads"):
+            coverage["coverage_map"], coverage["coverage_moved"] = run_async(
+                load_stored_coverage_map(
+                    repo_path,
+                    indexed={pf.file_info.path for pf in parsed_files},
+                    added=any(diff.status in ("added", "renamed") for diff in file_diffs),
+                    log=console.print,
+                )
             )
-        )
-        stored_model_reads = run_async(load_stored_model_reads(repo_path, log=console.print))
+            coverage["stored_model_reads"] = run_async(
+                load_stored_model_reads(repo_path, log=console.print)
+            )
     return run_partial_analysis(
         repo_path,
         graph_builder,
@@ -360,12 +366,11 @@ def _run_partial_analysis(
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=repo_function_mod_p80,
         stored_file_signals=stored_file_signals,
-        stored_model_reads=stored_model_reads,
-        coverage_map=coverage_map,
-        coverage_moved=coverage_moved,
+        **coverage,
         log=console.print,
         timings=timings,
         dead_code=dead_code,
+        health=health,
         base_ref=base_ref,
     )
 
