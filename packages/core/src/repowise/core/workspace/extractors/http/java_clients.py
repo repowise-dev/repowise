@@ -71,6 +71,7 @@ from repowise.core.workspace.origins import ContractOrigin
 from ..calls import call_arguments_uncommented
 from ..langs import JAVA, KOTLIN
 from ..strings import (
+    _SLASH_RUN_RE,
     JAVA_SYNTAX,
     NAME_RE,
     _parse_literal,
@@ -335,12 +336,15 @@ def spring_request_calls(ctx: ScanContext) -> Iterator[ClientCallMatch]:
         args = call_arguments_uncommented(ctx, m.end() - 1)
         if method is None or not args:
             continue
+        path = _built_path(args[0], constants)
         yield ClientCallMatch(
             client="webclient",
-            url=_built_path(args[0], constants) or args[0],
+            url=path or args[0],
             offset=m.start(),
             method=method,
             origin=ContractOrigin.CLIENT_CALL,
+            # A builder collapses repeated slashes: `//a/b` there is a path, not a host.
+            compose=partial(_SLASH_RUN_RE.sub, "/") if path else None,
         )
 
 

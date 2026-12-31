@@ -542,6 +542,7 @@ class Client {
                 // the open cart, its lines :) and the user's (see below
                 .path("/carts/" + id + "/lines") /* all, of them ( */
                 .build()).retrieve();
+        webClient.get().uri(b -> b.path("//accounts//bills").build()).retrieve();
     }
 }
 """
@@ -707,6 +708,7 @@ class TestSpringRequestClients:
             ("http::GET::/owners/{param}/pets", None),
             ("http::GET::/stock", None),
             ("http::DELETE::/carts/{param}/lines", None),
+            ("http::GET::/accounts/bills", None),
         ]
 
     def test_a_uri_function_that_hides_a_part_of_the_path_emits_nothing(self) -> None:
