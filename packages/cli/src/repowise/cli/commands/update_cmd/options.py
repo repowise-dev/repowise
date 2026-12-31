@@ -88,6 +88,10 @@ class UpdateRun:
     renderer_changed: bool = False
     # An upgrade asked this run to rebuild the wiki once (see wiki_rebuild.py).
     wiki_rebuild: bool = False
+    # The whole wiki is due with the weekly health re-score, and this run renders it
+    # (see wiki_refresh.py).
+    wiki_refresh_due: bool = False
+    wiki_refresh: bool = False
 
     # Change detection.
     detector: Any = None
@@ -168,6 +172,11 @@ class UpdateRun:
         """Whether this run regenerates the whole page set, every level included."""
         config = getattr(self, "config", None)
         return bool(config and config.generation_changed) or self.wiki_rebuild
+
+    @property
+    def whole_wiki(self) -> bool:
+        """Whether this run renders every page of a wiki built from code."""
+        return self.full_generation or self.renderer_changed or self.wiki_refresh
 
 
 def own_diffs(run: UpdateRun) -> list:

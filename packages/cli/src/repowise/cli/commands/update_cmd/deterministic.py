@@ -56,7 +56,7 @@ def load_prior_page_ids(
     repo_path: Path,
     page_types: Iterable[str] | None = None,
     *,
-    content_paths: Iterable[str] = (),
+    content_paths: Iterable[str] | None = (),
 ) -> dict:
     """Every page already in the wiki (of *page_types*, when given), without its body.
 
@@ -64,13 +64,15 @@ def load_prior_page_ids(
     re-rendered page can still link to the pages this run did not touch.
     Bodies are read only for the pages of *content_paths*, the files this run
     re-renders: a page that comes out byte-identical keeps its stored vector.
+    ``None``, for a run that renders the whole wiki, reads every body.
     The full ``load_prior_pages`` would pull every page's content.
     """
-    return run_async(_load_prior_page_ids(repo_path, page_types, set(content_paths)))
+    paths = None if content_paths is None else set(content_paths)
+    return run_async(_load_prior_page_ids(repo_path, page_types, paths))
 
 
 async def _load_prior_page_ids(
-    repo_path: Path, page_types: Iterable[str] | None, content_paths: set[str]
+    repo_path: Path, page_types: Iterable[str] | None, content_paths: set[str] | None
 ) -> dict:
     from repowise.cli.helpers import get_db_url_for_repo
     from repowise.core.persistence import create_engine, create_session_factory, get_session
@@ -99,11 +101,12 @@ async def _load_prior_page_ids(
                 for pid, _tp, title, status in rows
             }
             # How It Works keeps what starts the code for a run that cannot list it.
-            content_paths = content_paths | {target_path(SLOT_HOW_IT_WORKS)}
+            with_body = (content_paths or set()) | {target_path(SLOT_HOW_IT_WORKS)}
             wanted = [
                 pid
                 for pid, tp, *_ in rows
-                if (tp or "").split("::", 1)[0] in content_paths
+                if content_paths is None
+                or (tp or "").split("::", 1)[0] in with_body
                 # Their metadata says which routes they list, or which render they are.
                 or pid.startswith(("api_contract:", "symbol_spotlight:"))
             ]
@@ -111,6 +114,34 @@ async def _load_prior_page_ids(
             return prior
     except Exception:
         return {}
+    finally:
+        await engine.dispose()
+
+
+async def model_wrote_pages(repo_path: Path) -> bool:
+    """Whether a model wrote any stored page. True when the store cannot say."""
+    from sqlalchemy import select as sa_select
+
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.persistence.models import Page
+    from repowise.core.providers.llm.template import TEMPLATE_PROVIDER_NAME
+
+    engine = create_engine(get_db_url_for_repo(repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            if repo is None:
+                return False
+            query = sa_select(Page.id).where(
+                Page.repository_id == repo.id,
+                Page.provider_name != TEMPLATE_PROVIDER_NAME,
+                Page.freshness_status != "tombstone",
+            )
+            return (await session.execute(query.limit(1))).first() is not None
+    except Exception:
+        return True
     finally:
         await engine.dispose()
 
@@ -458,6 +489,8 @@ def _render_pages(
         if stats_out is not None:
             if embed_during_generation and resolved_vector_store is None:
                 stats_out["unembedded"] = True
+            if failed := len(getattr(generator, "failed_page_ids", ())):
+                stats_out["failed_pages"] = stats_out.get("failed_pages", 0) + failed
             stats_out["embed_failed_pages"] = (
                 stats_out.get("embed_failed_pages", 0) + generator.embed_failed_pages
             )

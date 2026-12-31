@@ -10,7 +10,6 @@ and ``when`` for those the stores say so of.
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 from collections import Counter
 from collections.abc import Callable
@@ -101,11 +100,14 @@ BY_DESIGN = (
     ),
     Known(
         "an update rewrites the pages of changed files, and leaves the others as they are",
+        ("wiki_pages[file_page].metadata_json/backlinks",),
+    ),
+    Known(
+        "a page about many files waits for the weekly re-score, or for ``update --full``",
         (
             *_of("page_fts[module_page].", "content", "digest"),
             "page_fts[onboarding].content",
             *_of("page_fts[repo_overview].", "content", "summary"),
-            "wiki_pages[file_page].metadata_json/backlinks",
             *_of(
                 "wiki_pages[module_page].",
                 "content",
@@ -138,29 +140,9 @@ BY_DESIGN = (
         ),
     ),
     Known(
-        "the commits of the last 90 days grow old without a change to the file",
-        (
-            "page_fts[file_page].content",
-            *_of("wiki_pages[file_page].", "content", "source_hash"),
-        ),
-        ("cool_untouched_hotspots",),
-        when=lambda found, stores: _only_the_recent_commits_differ(found, stores),
-    ),
-    Known(
-        "a module page that names a file that is gone is stale until ``update --full``",
+        "a module page that names a file that is gone is stale until the weekly re-score",
         ("wiki_pages[module_page].freshness_status",),
-        (
-            "delete_a_file",
-            "rename_a_file",
-            "test_an_untouched_file",
-            "edit_a_conftest",
-            "add_a_conftest_above_untouched_tests",
-            "mark_a_file_generated",
-            "edit_docs_only",
-            "edit_one_side_of_a_clone",
-            "break_a_clone",
-            "cool_untouched_hotspots",
-        ),
+        ("delete_a_file", "rename_a_file"),
     ),
     Known(
         "the same: an untouched page also keeps the links it gives to a changed one",
@@ -169,15 +151,6 @@ BY_DESIGN = (
         ),
     ),
 )
-
-
-def _only_the_recent_commits_differ(found: Difference, stores: Stores) -> bool:
-    content = "SELECT content FROM wiki_pages WHERE id = ?"
-    ours, theirs = (
-        [re.sub(r"\d+ in the last 90 days", "", text) for text in _values(store, content, found.row)]
-        for store in (stores.update, stores.fresh)
-    )
-    return ours == theirs
 
 
 def _values(store: Path, query: str, key: str) -> list:
@@ -339,7 +312,7 @@ FINDINGS = (
         ("outrank_untouched_hotspots", "drop_the_busier_files"),
     ),
     Known(
-        "module-page: stale until ``update --full`` when it names a file that is gone",
+        "module-page: stale until the weekly re-score when it names a file that is gone",
         ("wiki_pages[module_page].freshness_status",),
         ("delete_and_rename",),
     ),

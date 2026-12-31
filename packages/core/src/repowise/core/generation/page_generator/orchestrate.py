@@ -123,6 +123,8 @@ class _GenerationRun:
         # The page ids the store holds, read once on first need. See
         # ``_new_vectors_only``.
         self._stored_vector_ids: set[str] | None = None
+        # The lookups of levels._repo_indexes, built by the first level that asks.
+        self.repo_indexes: tuple | None = None
         # Scoped generation: when set, a level emits a page only if its id is
         # in this set (and not already completed). None means "every page the
         # selection allows", the historical behaviour. The whole repo is still
@@ -693,7 +695,10 @@ class _GenerationRun:
         # imports-type edges only, and excludes support paths — and the wiki's
         # file cards already cite its steps. One tour, every surface.
         if self.kg_ctx.available and self.kg_ctx.get_graph_mode():
-            self.tour_stops = [dict(s) for s in self.kg_ctx.get_tour()]
+            # The page ids are added to the stored graph after a run: not part of a stop.
+            self.tour_stops = [
+                {k: v for k, v in s.items() if k != "wikiPageIds"} for s in self.kg_ctx.get_tour()
+            ]
         if not self.tour_stops:
             # Tour: ordered stops over the selected file/infra pages + overview.
             stops = build_tour(

@@ -441,16 +441,19 @@ def _execution_flows(graph_builder: Any) -> list[Any]:
 
 
 def _repo_indexes(run: _GenerationRun) -> tuple[dict[str, Any], set[str], _Resolver, dict]:
-    """The whole-repo lookups every module page reads, built once per call, not per page."""
+    """The whole-repo lookups every module page reads, built once per run, not per level."""
     from ..context.graph_intelligence import build_symbol_index
 
+    if run.repo_indexes is not None:
+        return run.repo_indexes
     parsed_by_path = indexed_parsed_files(run.graph_builder, run.parsed_files)
-    return (
+    run.repo_indexes = (
         parsed_by_path,
         package_roots_from_paths(set(parsed_by_path)),
         _Resolver(parsed_by_path),
         build_symbol_index(run.graph),
     )
+    return run.repo_indexes
 
 
 def build_level4_coros(
