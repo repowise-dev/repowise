@@ -885,23 +885,12 @@ def _detect_clones_incremental(
     old_streams_map: dict[str, _Stream] = {}
     new_streams_map: dict[str, _Stream] = dict(new_streams)
     per_file_nloc: dict[str, int] = dict(new_nloc)
-    # Only a file sharing a touched hash is read; the rest give their line
-    # count and stay cached.
-    others = list(unchanged)
-    surveyed = cache.survey([old_files[p] for p in others], {h for _g, h in touched})
-    for p, found in zip(others, surveyed, strict=True):
-        check_cancelled()
-        h = old_files[p]
-        if found is None:
-            return None
-        per_file_nloc[p], shares = found
-        cache.retain(h)
-        if not shares:
-            continue
-        entry = cache.entry(h)
-        if entry is None:
-            return None
-        kinds, names, _nloc, window_tuples = entry
+    found = _cached_unchanged(cache, {p: old_files[p] for p in unchanged}, touched)
+    if found is None:
+        return None
+    unchanged_nloc, sharing = found
+    per_file_nloc.update(unchanged_nloc)
+    for p, (kinds, names, _nloc, window_tuples) in sharing.items():
         g = path_grammar[p]
         for row in window_tuples:
             key = (g, row[0])
@@ -1065,6 +1054,32 @@ def _detect_clones_incremental(
         pairs_by_file=pairs_by_file,
         diagnostics=diagnostics,
     )
+
+
+def _cached_unchanged(
+    cache: Any, files: dict[str, str], touched: set[_BucketKey]
+) -> tuple[dict[str, int], dict[str, Any]] | None:
+    """Every unchanged file's line count, and the entry of each sharing a touched hash.
+
+    Only those are read; all of *files* (path -> content hash) stay cached.
+    ``None`` when the cache cannot answer for one of them.
+    """
+    nloc: dict[str, int] = {}
+    sharing: dict[str, Any] = {}
+    surveyed = cache.survey(list(files.values()), {h for _grammar, h in touched})
+    for (path, content_hash), found in zip(files.items(), surveyed, strict=True):
+        check_cancelled()
+        if found is None:
+            return None
+        nloc[path], shares = found
+        cache.retain(content_hash)
+        if not shares:
+            continue
+        entry = cache.entry(content_hash)
+        if entry is None:
+            return None
+        sharing[path] = entry
+    return nloc, sharing
 
 
 def _budget_allows(
