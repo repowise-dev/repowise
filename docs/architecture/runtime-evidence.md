@@ -433,7 +433,7 @@ nothing is timed. A measured row's `verify` names its tests as that check. Every
 - `--command` holds one program and its arguments on one line of up to 1,000 characters. Shell syntax (`;`, `&`, `|`, `$`, backticks, `<`, `>`, brackets, `!`) is refused outside quotes. A single-quoted argument holds any of them (`jq -c '.[] | select(.a)' data.json`), while inside double quotes `$`, backticks and `!` are still refused. The verify line that prints it assumes sh, bash or PowerShell quoting, not cmd.exe's. Without `--command`, a workload name that does not read as a command gets `<command that runs NAME>`.
 - `--measured-at` wins over the time the file records. The file's own time comes from pprof `time_nanos`, `go test -json` event times, a JUnit `timestamp` with its offset, pytest-benchmark `datetime`, Google Benchmark `context.date` with its offset, or a v1 window's end.
 - `--window` is stored with the run as a v1 file's `window` is, and its end dates a run whose file records no time. It is refused for a file that states its own window. Adding the same run again with another window corrects it.
-- Evidence measured at another commit joins only functions whose body is unchanged since, and such a row's freshness is `body_unchanged` (`get_context` reads `earlier commit, same body`). A run at the indexed commit reads `stale` for a function an uncommitted change has edited or removed since.
+- Evidence measured at another commit joins only functions whose body is unchanged since, and such a row's freshness is `body_unchanged` (`get_context` reads `earlier commit, same body`). A run at the indexed commit reads `stale` for a function an uncommitted change has removed since.
 
 ## `evidence add`
 

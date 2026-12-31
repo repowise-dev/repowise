@@ -44,7 +44,7 @@ Per run (thresholds from the ``evidence.*`` settings, :class:`HotnessRules`):
 - A deterministic tracer (a run whose rows carry call counts) orders
   functions within the run only: rank, never a share, never a lead.
 - *Freshness*: ``current`` at the indexed commit, unless an uncommitted change
-  moved the body since; ``body_unchanged`` from an
+  removed the function since; ``body_unchanged`` from an
   older commit whose function body is unchanged since (the digest stored at
   ingest equals the indexed one); otherwise ``stale``: kept, flagged, not
   ranked. A row measured under another symbol id follows its lineage to the
@@ -475,12 +475,14 @@ def _run_rows(
         symbol_id = current.current_id(cost)
         if origins.get(file_of_symbol(symbol_id)) != "production":
             continue
+        # A digest was stored, so the function was indexed when the run was added.
+        removed = cost.body_digest is not None and symbol_id not in current.digest
         rows.append(
             _Row(
                 run,
                 cost,
                 symbol_id,
-                freshness=_freshness(at_head, cost.body_digest, current.digest.get(symbol_id)),
+                freshness=_freshness(at_head and not removed, cost.body_digest, current.digest.get(symbol_id)),
                 ordering_only=ordering_only,
                 samples=_samples(run, cost),
                 lineage_id=cost.lineage_id,
@@ -665,13 +667,12 @@ def _takes_place(row: _Row) -> bool:
 
 
 def _freshness(at_head: bool, measured_digest: str | None, current_digest: str | None) -> str:
-    """The stored body decides; a run at the indexed commit that stored none is current."""
-    if measured_digest and measured_digest != current_digest:
-        # At the indexed commit too: the index holds uncommitted changes.
-        return "stale"
+    """Not at the indexed commit (or either commit unknown): the stored body decides."""
     if at_head:
         return "current"
-    return "body_unchanged" if measured_digest else "stale"
+    if measured_digest and measured_digest == current_digest:
+        return "body_unchanged"
+    return "stale"
 
 
 def _samples(run: RunFacts, cost: CostFacts) -> int | None:

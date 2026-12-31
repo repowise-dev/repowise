@@ -19,7 +19,6 @@ from tests.unit.workspace.test_incremental_update import (
     forbid_full_pipeline,  # noqa: F401 (fixture)
 )
 from tests.unit.workspace.test_rescore_left_out import (
-    _branchy,
     _one_clock,  # noqa: F401 (fixture)
     _read,
     _repo_with_a_rename,
@@ -82,20 +81,14 @@ def test_a_measured_function_is_read_where_the_update_left_it(
     assert _read(repo, _HOT) == [(measured, "stale")]
 
 
-@pytest.mark.parametrize("deleted", [True, False], ids=["deleted", "edited"])
-def test_a_run_at_head_is_stale_where_the_working_tree_moved_on(
-    tmp_path: Path, deleted: bool
-) -> None:
+def test_a_run_at_head_is_stale_for_a_function_deleted_since(tmp_path: Path) -> None:
     repo, _ = _repo_with_a_rename(tmp_path, "repo")
     assert asyncio.run(update_single_repo_index(repo)).error is None
     head = get_head_commit(repo)
     _mark_indexed(repo, head)
     _measure_busy(repo, "hectic.py::busy", head)
     assert _read(repo, _HOT) == [("hectic.py::busy", "current")]
-    if deleted:
-        (repo / "hectic.py").unlink()
-    else:
-        (repo / "hectic.py").write_text(_branchy("busy", 3))
+    (repo / "hectic.py").unlink()
 
     result = asyncio.run(update_single_repo_index(repo, include_working_tree=True))
 
