@@ -11,8 +11,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .js import js_frameworks
+from .js import JS_FRAMEWORKS, js_frameworks
 from .npm import NpmManifest, npm_manifests
+from .nuxt import NUXT_I18N
 
 #: ``package.json`` dependency -> (stack display name, category).
 NPM_STACK_NAMES: dict[str, tuple[str, str]] = {
@@ -38,6 +39,12 @@ NPM_STACK_NAMES: dict[str, tuple[str, str]] = {
     "webpack": ("Webpack", "infra"),
     "turbo": ("Turborepo", "infra"),
 }
+
+#: Every dependency name a graph step looks for in a ``package.json``. An update rebuilds
+#: the graph when one of them comes or goes, so a new reader's name belongs here.
+NPM_READ_PACKAGES: frozenset[str] = frozenset(
+    {*NPM_STACK_NAMES, NUXT_I18N, *(pkg for facts in JS_FRAMEWORKS for pkg in facts.npm_packages)}
+)
 
 
 def convention_framework_names(manifest: NpmManifest) -> list[str]:

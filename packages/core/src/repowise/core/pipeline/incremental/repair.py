@@ -17,6 +17,16 @@ from repowise.core.git_sha import is_sha_prefix
 _REPAIR_MAX_COMMITS = 500
 
 
+#: The steps whose failure leaves health rows a fresh index has not.
+_HEALTH_STEPS = frozenset({"Health analysis", "Health persist"})
+
+
+def settle_health(failed_steps: list[str]) -> None:
+    """Drop what health owes after a stored re-score of every file in the same run: a step
+    that fails each time would make each update owe the next one another."""
+    failed_steps[:] = [step for step in failed_steps if step not in _HEALTH_STEPS]
+
+
 def record_repair_marker(new_state: dict, prior_state: dict, failed_steps: list[str]) -> None:
     """Record, or clear, the commit range this update failed to fully persist.
 
@@ -39,6 +49,10 @@ def record_repair_marker(new_state: dict, prior_state: dict, failed_steps: list[
     if not failed_steps:
         new_state.pop("pending_repair", None)
         return
+    if not _HEALTH_STEPS.isdisjoint(failed_steps):
+        # No range describes these rows: a revert takes a file out of it whose rows this
+        # run wrote. 0 makes the next update score every file.
+        new_state["health_analyzer_version"] = 0
     prior = prior_state.get("pending_repair")
     if not isinstance(prior, dict):  # a hand-edited or truncated state file
         prior = {}

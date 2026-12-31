@@ -165,11 +165,15 @@ async def _put_in_function_churn(
 def _numbers_moved(refreshed: Any, stored: Any) -> bool:
     """Whether the stored row's numbers differ from the re-scored ones.
 
-    Includes a row whose split was never recorded, so the first update after
+    Each score on its own: a performance finding of a file this run did not change moves
+    only that one. Includes a row whose split was never recorded, so the first update after
     the split ships backfills it without touching any finding.
     """
     return (
-        _differs(refreshed.score, stored.score, 2)
+        any(
+            _differs(getattr(refreshed, column), getattr(stored, column), 2)
+            for column in ("score", "defect_score", "maintainability_score", "performance_score")
+        )
         or _differs(refreshed.structure_deduction, stored.structure_deduction, 3)
         or _differs(refreshed.history_deduction, stored.history_deduction, 3)
     )
@@ -319,6 +323,59 @@ def _refreshed_metric(refreshed: Any, stored: Any, commit: str | None) -> dict:
     }
 
 
+async def _settle_history(
+    session: Any,
+    repo_id: str,
+    report: Any,
+    changed_paths: list[str],
+    repo_path: Any,
+    timings: PhaseTimings | None,
+) -> None:
+    """Bring every file's history findings and score to the metadata of this run."""
+    from repowise.core.pipeline.persist import leave_out_false_positives
+
+    # Per-function blame rollup for the changed files (keeps git_function_blame
+    # current between full indexes; FULL git tier only — empty otherwise).
+    fn_blame_rows = getattr(report, "function_blame_rows", None)
+    if fn_blame_rows:
+        from repowise.core.persistence.crud import replace_git_function_blame_for_files
+
+        await replace_git_function_blame_for_files(session, repo_id, fn_blame_rows)
+    # The refresh below judges every file by the bar these counts give.
+    await _put_in_function_churn(session, repo_id, report, changed_paths)
+    # Only a full index rewrites the whole population, so rows an older version
+    # scored for prose or configuration go here rather than lingering in the
+    # average, and rows written before ``is_test`` existed get it from their
+    # path. Both before the refresh, which should not re-score a row that is
+    # about to be deleted.
+    from repowise.core.persistence.crud import (
+        backfill_is_test,
+        clear_unanalysed_scores,
+        prune_unscored_health_rows,
+    )
+
+    with timed(timings, "persist.health.repairs"):
+        await prune_unscored_health_rows(session, repo_id)
+        await clear_unanalysed_scores(session, repo_id)
+        await backfill_is_test(session, repo_id)
+    # Then every file's git-derived markers, against the metadata the git step
+    # just stored. The files this run walked too: the analysis scored them
+    # before the git step re-ranked the table, so a percentile-gated marker
+    # (prior defects, change entropy) could miss a file this range moved past
+    # its gate. Before the snapshot, or the trend would describe the store as it
+    # stood one update ago.
+    if repo_path is not None:
+        with timed(timings, "persist.health.history"):
+            try:
+                await refresh_unchanged_history(session, repo_id, repo_path, skip_paths=set())
+            except Exception as exc:
+                # Never fails the run: the next update re-derives the whole thing
+                # from the stored git metadata, so nothing is stranded behind.
+                logger.debug("health_history_refresh_skipped", repo_id=repo_id, error=str(exc))
+    # For the files the refresh passes over, such as generated ones.
+    await leave_out_false_positives(session, repo_id)
+
+
 async def persist_partial_health(
     session: Any,
     repo_id: str,
@@ -352,7 +409,6 @@ async def persist_partial_health(
     )
     from repowise.core.pipeline.persist import (
         _analyzed_commit,
-        leave_out_false_positives,
         path_liveness,
         persist_skipped_generated_placeholders,
     )
@@ -374,10 +430,9 @@ async def persist_partial_health(
     performance_paths = sorted(
         set(getattr(report, "performance_authoritative_paths", None) or ()) - set(changed_paths)
     )
-    # Nothing analysed: a deletion-only update runs no health analysis, so it
-    # has no role map to restamp stored roles with. Roles, like performance
-    # findings, refresh on the next run that analyses any file.
-    if not changed_paths and not performance_paths:
+    # Nothing scored and nothing moved in another file. Stored roles refresh on the
+    # next run that scores any file.
+    if not changed_paths and not performance_paths and not getattr(report, "neighbours", None):
         # Measured functions still follow the new commit and any deleted ones.
         with timed(timings, "persist.health.hotness"):
             await refresh_symbol_hotness(
@@ -463,6 +518,9 @@ async def persist_partial_health(
             await refresh_symbol_hotness(
                 session, repo_id, head_commit=analyzed_commit, repo_path=repo_path
             )
+        # Before the finalizers: both read the findings and scores this settles, and a
+        # finding it rewrites gets a new id, which the plans name.
+        await _settle_history(session, repo_id, report, changed_paths, repo_path, timings)
         # A partial run sees a subset of the findings, so the plans and the
         # queue it would derive are a subset too. Both are rebuilt here instead,
         # from the merged stored rows, by the same writer the full path uses.
@@ -484,49 +542,3 @@ async def persist_partial_health(
             await finalize_refactoring_opportunities(
                 session, repo_id, analyzed_commit=analyzed_commit
             )
-    # Per-function blame rollup for the changed files (keeps git_function_blame
-    # current between full indexes; FULL git tier only — empty otherwise).
-    fn_blame_rows = getattr(report, "function_blame_rows", None)
-    if fn_blame_rows:
-        from repowise.core.persistence.crud import replace_git_function_blame_for_files
-
-        await replace_git_function_blame_for_files(session, repo_id, fn_blame_rows)
-    # The refresh below judges every file by the bar these counts give.
-    await _put_in_function_churn(session, repo_id, report, changed_paths)
-    # Only a full index rewrites the whole population, so rows an older version
-    # scored for prose or configuration go here rather than lingering in the
-    # average, and rows written before ``is_test`` existed get it from their
-    # path. Both before the refresh, which should not re-score a row that is
-    # about to be deleted.
-    from repowise.core.persistence.crud import (
-        backfill_is_test,
-        clear_unanalysed_scores,
-        prune_unscored_health_rows,
-    )
-
-    with timed(timings, "persist.health.repairs"):
-        await prune_unscored_health_rows(session, repo_id)
-        await clear_unanalysed_scores(session, repo_id)
-        await backfill_is_test(session, repo_id)
-    # Then every file's git-derived markers, against the metadata the git step
-    # just stored. The files this run walked too: the analysis scored them
-    # before the git step re-ranked the table, so a percentile-gated marker
-    # (prior defects, change entropy) could miss a file this range moved past
-    # its gate. Before the snapshot, or the trend would describe the store as it
-    # stood one update ago.
-    if repo_path is not None:
-        with timed(timings, "persist.health.history"):
-            try:
-                await refresh_unchanged_history(session, repo_id, repo_path, skip_paths=set())
-            except Exception as exc:
-                # Never fails the run: the next update re-derives the whole thing
-                # from the stored git metadata, so nothing is stranded behind.
-                logger.debug("health_history_refresh_skipped", repo_id=repo_id, error=str(exc))
-    # For the files the refresh passes over, such as generated ones.
-    await leave_out_false_positives(session, repo_id)
-    # The store now holds the merged repository, so the snapshot describes the
-    # whole of it, not this run's changed files.
-    from repowise.core.pipeline.persist import snapshot_health_from_store
-
-    with timed(timings, "persist.health.snapshot"):
-        await snapshot_health_from_store(session, repo_id)

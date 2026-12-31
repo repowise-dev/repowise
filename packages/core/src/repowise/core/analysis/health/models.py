@@ -11,7 +11,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, NamedTuple
 
 
 class Severity(StrEnum):
@@ -19,6 +19,15 @@ class Severity(StrEnum):
     MEDIUM = "medium"
     HIGH = "high"
     CRITICAL = "critical"
+
+
+class Usage(NamedTuple):
+    """How much the repository used each file and function when a pass judged them: what
+    the most-used gates read. The next update compares its own with it."""
+
+    #: Files that use each analysed file, and distinct reliable callers of each function.
+    dependents: dict[str, int]
+    callers: dict[str, int]
 
 
 @dataclass
@@ -303,3 +312,9 @@ class HealthReport:
     # (``function_test_map.function_test_map``), restamped onto every stored
     # row. None without a graph, like ``function_facts``.
     function_tests: dict[str, tuple] | None = None
+    # What this pass judged every file by. None when it could not read some file, so the
+    # next update does not take the stored rows for its answer.
+    usage: Usage | None = None
+    # Files it could not read, and "clone detection", when another pass may do better: a
+    # partial one then owes a re-score of every file.
+    incomplete: frozenset[str] = frozenset()

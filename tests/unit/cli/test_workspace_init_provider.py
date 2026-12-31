@@ -22,6 +22,7 @@ from repowise.core.ingestion.git_indexer.records import GitHistoryCoverage, GitI
 
 def _fake_result() -> SimpleNamespace:
     return SimpleNamespace(
+        health_report=SimpleNamespace(),
         file_count=3,
         symbol_count=9,
         generated_pages=[],

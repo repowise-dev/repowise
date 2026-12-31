@@ -118,6 +118,32 @@ def test_prose_changes_are_not_spliced_and_dead_code_can_be_skipped(monkeypatch)
     assert dead is None
 
 
+def test_a_report_that_could_not_be_prepared_is_no_report(monkeypatch) -> None:
+    """Its caller takes a report for a pass that finished."""
+    from types import SimpleNamespace
+
+    import networkx as nx
+
+    from repowise.core.pipeline.incremental import analysis
+
+    class FakeAnalyzer:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def analyze(self, config=None, **kwargs):
+            return SimpleNamespace(metrics=None)
+
+    monkeypatch.setattr("repowise.core.analysis.health.HealthAnalyzer", FakeAnalyzer)
+    parsed = [SimpleNamespace(file_info=SimpleNamespace(path="a.py", language="python"))]
+    diffs = [SimpleNamespace(path="a.py", status="modified")]
+    builder = SimpleNamespace(graph=lambda: nx.DiGraph(), community_detection=lambda: {})
+    monkeypatch.setattr("repowise.core.analysis.communities.file_community_labels", lambda _b: {})
+
+    health, _ = analysis.run_partial_analysis(".", builder, {}, parsed, diffs, dead_code=False)
+
+    assert health is None
+
+
 def test_the_walk_reaches_the_sinks_of_every_rescored_loop_owner(monkeypatch) -> None:
     """A rescored loop owner keeps a cross-function finding whose sink is off the closure.
 

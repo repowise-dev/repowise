@@ -29,6 +29,8 @@ from .base import BiomarkerResult, FileContext
 _COVERAGE_LOW = 40.0
 _COVERAGE_VERY_LOW = 15.0
 _DEPENDENTS_THRESHOLD = 4
+
+
 def _is_hotspot(ctx: FileContext) -> bool:
     """The repository's own hotspot verdict, and only that.
 
@@ -55,6 +57,18 @@ class UntestedHotspotDetector:
     name = "untested_hotspot"
     category = "test_coverage"
 
+    def gate(self, ctx: FileContext) -> dict[str, int | None] | None:
+        """What a finding says of the file's place in the repository, ``None`` when it
+        is no hotspot or too few files use it."""
+        # Few users is not enough leverage to flag: it would over-trigger on
+        # leaf files churned by one author.
+        if not _is_hotspot(ctx) or ctx.dependents_count < _DEPENDENTS_THRESHOLD:
+            return None
+        return {
+            "dependents_count": ctx.dependents_count,
+            "commit_count_90d": (ctx.git_meta or {}).get("commit_count_90d"),
+        }
+
     def detect(self, ctx: FileContext) -> list[BiomarkerResult]:
         # A test file is not undertested. Coverage reports rarely instrument
         # the suite itself, so where coverage is ingested every test file reads
@@ -63,11 +77,8 @@ class UntestedHotspotDetector:
             return []
         if not _has_something_to_test(ctx):
             return []
-        if not _is_hotspot(ctx):
-            return []
-        if ctx.dependents_count < _DEPENDENTS_THRESHOLD:
-            # Not enough leverage to flag — would over-trigger on
-            # leaf files churned by one author.
+        standing = self.gate(ctx)
+        if standing is None:
             return []
 
         cov = ctx.line_coverage_pct
@@ -102,7 +113,6 @@ class UntestedHotspotDetector:
         else:
             severity = Severity.MEDIUM
 
-        meta = ctx.git_meta or {}
         return [
             BiomarkerResult(
                 biomarker_type=self.name,
@@ -113,8 +123,7 @@ class UntestedHotspotDetector:
                 details={
                     "line_coverage_pct": cov,
                     "branch_coverage_pct": ctx.branch_coverage_pct,
-                    "dependents_count": ctx.dependents_count,
-                    "commit_count_90d": meta.get("commit_count_90d"),
+                    **standing,
                     "has_test_file": ctx.has_test_file,
                     "reached_by_tests": ctx.reached_by_tests,
                 },

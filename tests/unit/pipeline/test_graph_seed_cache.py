@@ -11,6 +11,7 @@ import networkx as nx
 import pytest
 from sqlalchemy import select
 
+from repowise.core.analysis.health.models import Usage
 from repowise.core.cache_seal import dump_sealed_pickle
 from repowise.core.ingestion import GraphBuilder
 from repowise.core.ingestion.external_calls import EXTERNAL_CALL_SITES_VERSION
@@ -24,7 +25,9 @@ from repowise.core.persistence import (
 )
 from repowise.core.persistence.crud import stamp_external_call_sites, upsert_repository
 from repowise.core.persistence.database import resolve_db_url
-from repowise.core.persistence.models import Repository
+from repowise.core.persistence.models import GraphNode, Repository
+from repowise.core.pipeline.incremental.changes import GraphDelta
+from repowise.core.pipeline.incremental.graph import _graph_delta
 from repowise.core.pipeline.incremental.graph_seed import (
     confirm_kept_snapshot,
     invalidate_seed_edge_cache,
@@ -32,7 +35,9 @@ from repowise.core.pipeline.incremental.graph_seed import (
     load_seed_edges_for_reconciliation,
     restore_unparsed_graph_rows,
     save_seed_edge_cache,
+    stored_unparsed_rows,
 )
+from repowise.core.pipeline.persist.graph import _graph_is_complete
 
 
 def _gb() -> SimpleNamespace:
@@ -333,12 +338,39 @@ async def test_moved_snapshot_misses_when_the_stored_edges_changed(
     assert await load_seed_edges(moved) is None
 
 
+async def test_an_unparsed_file_is_judged_by_its_stored_rows_without_a_snapshot(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root, engine, sf = await _repo_db(tmp_path, monkeypatch)
+    async with get_session(sf) as session:
+        repo_id = (await session.execute(select(Repository.id))).scalar_one()
+        for node_id, path in (("a.py", None), ("a.py::run", "a.py"), ("bare.py", None)):
+            session.add(GraphNode(repository_id=repo_id, node_id=node_id, file_path=path))
+    await engine.dispose()
+
+    async def complete(unparsed: str) -> bool:
+        graph = nx.DiGraph()
+        graph.add_nodes_from(["a.py", "bare.py", "c.py"])
+        rows = await stored_unparsed_rows(root, {unparsed, "c.py"}, {"c.py"})
+        builder = SimpleNamespace(
+            graph=lambda: graph,
+            traversed_file_paths={unparsed, "c.py"},
+            stored_unparsed_rows=rows,
+        )
+        return _graph_is_complete(builder, [SimpleNamespace(file_info=SimpleNamespace(path="c.py"))])
+
+    assert await complete("bare.py")
+    assert await complete("never_indexed.py")
+    assert not await complete("a.py")
+    assert await stored_unparsed_rows(root, {"c.py"}, {"c.py"}) is None
+
+
 async def _write_snapshot(root: Path, sf, **overrides) -> None:
     async with get_session(sf) as session:
         repo_id = (await session.execute(select(Repository.id))).scalar_one()
     graph = _gb().graph()
     payload = {
-        "version": 2,
+        "version": 3,
         "repo_id": repo_id,
         "edge_count": 4,
         "parser_fingerprint": graph_fingerprint(),
@@ -468,6 +500,39 @@ async def _seeded_update(root: Path) -> tuple[GraphBuilder, bytes]:
     builder.seed_snapshot_kept = invalidate_seed_edge_cache(root, keep=True)
     assert builder.seed_snapshot_kept
     return builder, saved
+
+
+async def test_an_unmoved_graph_is_not_compared_again(tmp_path: Path, monkeypatch) -> None:
+    root, engine, _sf = await _repo_db(tmp_path, monkeypatch)
+    try:
+        builder, _saved = await _seeded_update(root)
+        confirm_kept_snapshot(root, builder)
+
+        def compared(*_args: object) -> None:
+            raise AssertionError("compared again")
+
+        monkeypatch.setattr("repowise.core.pipeline.incremental.graph.compare_graphs", compared)
+        delta = _graph_delta(root, builder, [], seeded=True, retry_prune=False, log=print)
+
+        assert delta == GraphDelta()
+    finally:
+        await engine.dispose()
+
+
+async def test_a_list_edited_in_place_shows_in_what_moved(tmp_path: Path, monkeypatch) -> None:
+    """The graph shares it with the snapshot in memory, so only the saved file has the old one."""
+    root, engine, _sf = await _repo_db(tmp_path, monkeypatch)
+    try:
+        builder, _saved = await _seeded_update(root)
+        builder.graph().edges["a.py::run", "b.py::work"]["call_lines"].append(8)
+        confirm_kept_snapshot(root, builder)
+
+        delta = _graph_delta(root, builder, [], seeded=True, retry_prune=False, log=print)
+
+        (edge,) = delta.edges
+        assert (edge.before["call_lines"], edge.after["call_lines"]) == ([4], [4, 8])
+    finally:
+        await engine.dispose()
 
 
 def _count_writes(monkeypatch) -> list[Path]:
@@ -718,6 +783,34 @@ async def test_an_unchanged_graph_replays_the_metrics_a_fresh_build_computes(
         await save_seed_edge_cache(root, builder)
         assert writes == []
         assert (await load_seed_edges(root)) is not None
+    finally:
+        await engine.dispose()
+
+
+_USAGE = {"dependents": {"a.py": 1}, "callers": {}}
+
+
+@pytest.mark.parametrize(
+    ("stored", "now"), [(None, None), (None, _USAGE), (_USAGE, _USAGE), (_USAGE, None)]
+)
+async def test_an_unchanged_graph_is_written_again_when_its_health_is_not_the_same(
+    tmp_path: Path, monkeypatch, stored: dict | None, now: dict | None
+) -> None:
+    root, engine, _sf = await _repo_db(tmp_path, monkeypatch)
+    try:
+        builder = await _update_after_a_memo(root)
+        builder.previous_seed_edges["health_usage"] = stored
+        assert _replay(root, builder) is True
+        writes = _count_writes(monkeypatch)
+        builder.graph_nodes_written = builder.metrics_on_final_graph = True
+
+        await save_seed_edge_cache(
+            root, builder, health_report=SimpleNamespace(usage=now and Usage(**now))
+        )
+
+        assert len(writes) == (0 if stored == now else 1)
+        if stored != now:
+            assert (await load_seed_edges(root))["health_usage"] == now
     finally:
         await engine.dispose()
 
