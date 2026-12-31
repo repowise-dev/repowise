@@ -33,6 +33,7 @@ def _run(tmp_path, *paths: str, **overrides) -> SimpleNamespace:
         "refresh_git": False,
         "config": SimpleNamespace(changed=False),
         "file_diffs": [SimpleNamespace(path=p, old_path=None) for p in paths],
+        "repair_only": frozenset(),
         "affected": SimpleNamespace(regenerate=[]),
         "stale_deterministic_ids": set(),
         "docs_base_lost": False,

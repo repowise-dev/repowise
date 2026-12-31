@@ -17,7 +17,7 @@ from repowise.cli.helpers import console, run_async
 from repowise.core.docs_mode import resolve_docs_mode
 from repowise.core.ingestion.change_detector import FileDiff
 
-from .options import UpdateOptions, UpdateRun
+from .options import UpdateOptions, UpdateRun, own_diffs
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -101,11 +101,11 @@ def changed_since_written(run: UpdateRun, moved: Iterable[str]) -> list[FileDiff
     *moved* are the files whose stored page was written from other content.
     """
     moved = set(moved)
-    known = {fd.path for fd in run.file_diffs}
+    known = {fd.path for fd in own_diffs(run)}
     return [
         *(
             fd
-            for fd in run.file_diffs
+            for fd in own_diffs(run)
             if not run.index_lost or fd.status != "modified" or fd.path in moved
         ),
         *(_diff(path, "modified") for path in sorted(moved - known)),
