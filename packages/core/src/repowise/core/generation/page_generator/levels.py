@@ -18,6 +18,7 @@ import structlog
 
 from repowise.core.ids import is_external
 from repowise.core.ingestion.package_roots import package_roots_from_paths
+from repowise.core.ingestion.symbol_identity import without_shadowed
 
 from ...analysis.public_api import _Resolver, compute_public_api
 from .. import onboarding as _onboarding
@@ -91,12 +92,13 @@ def spotlight_symbol(
     """The symbol a spotlight *target* renders, and its file.
 
     A file can declare the name more than once, so prefer the symbol that won
-    the ranking over whichever comes first in the file.
+    the ranking over whichever comes first in the file. Several can share its id
+    too; the one the index stores is rendered, not an overload stub.
     """
     path, name = target
     if (parsed := parsed_by_path.get(path)) is None:
         return None
-    same_name = [s for s in parsed.symbols if s.name == name]
+    same_name = [s for s in without_shadowed(parsed.symbols) if s.name == name]
     symbol = next((s for s in same_name if s.id == symbol_id), None) or next(iter(same_name), None)
     return None if symbol is None else (symbol, parsed)
 
