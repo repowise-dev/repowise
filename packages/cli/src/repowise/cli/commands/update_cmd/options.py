@@ -8,6 +8,7 @@ from typing import Any
 
 from repowise.core.ingestion.extractor_claims import ClaimChanges
 from repowise.core.pipeline import PhaseTimings
+from repowise.core.pipeline.incremental.rescore import LeftOutPass
 from repowise.core.pipeline.index_ahead import IndexAhead
 
 from .config_changes import ConfigChanges
@@ -146,6 +147,8 @@ class UpdateRun:
     dead_code_failed: bool = False
     # The health pass raised.
     health_failed: bool = False
+    # Set when that pass was left out: this run re-scores every file.
+    left_out_health: LeftOutPass | None = None
     doc_drift_report: Any = None
     persisted_git_meta: Any = None
     knowledge_graph_result: Any = None

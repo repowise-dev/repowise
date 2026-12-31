@@ -424,6 +424,7 @@ def _generate_docs_for_added_repo(
     # generation we need parsed files in-memory, and the same graph init
     # builds (framework and dynamic-hint edges included).
     from repowise.core.pipeline.incremental import build_repo_graph
+    from repowise.core.pipeline.persist import restore_stored_complexity
 
     parsed_files, source_map, graph_builder, repo_structure, _count = build_repo_graph(
         repo_path, exclude_patterns, collect_sources=True
@@ -453,30 +454,35 @@ def _generate_docs_for_added_repo(
     )
 
     async def _do() -> list[Any]:
-        pages = await generator.generate_all(
-            parsed_files,
-            source_map,
-            graph_builder,
-            repo_structure,
-            repo_path.name,
-            repo_path=repo_path,
-        )
-
-        url = get_db_url_for_repo(repo_path)
-        engine = create_engine(url)
-        await init_db(engine)
-        sf = create_session_factory(engine)
-        async with get_session(sf) as session:
-            repo = await upsert_repository(
-                session,
-                name=repo_path.name,
-                local_path=str(repo_path),
+        engine = create_engine(get_db_url_for_repo(repo_path))
+        try:
+            await init_db(engine)
+            sf = create_session_factory(engine)
+            async with get_session(sf) as session:
+                repo = await upsert_repository(
+                    session,
+                    name=repo_path.name,
+                    local_path=str(repo_path),
+                )
+                # Only health measures complexity, and it ranks the symbols that get a page.
+                await restore_stored_complexity(
+                    session, repo.id, parsed_files, [], repo_path=repo_path
+                )
+            pages = await generator.generate_all(
+                parsed_files,
+                source_map,
+                graph_builder,
+                repo_structure,
+                repo_path.name,
+                repo_path=repo_path,
             )
-            await upsert_pages_from_generated(session, pages, repo.id)
-        fts = FullTextSearch(engine, repository_id=repo.id)
-        await fts.ensure_index()
-        await fts.index_pages(pages)
-        await engine.dispose()
-        return pages
+            async with get_session(sf) as session:
+                await upsert_pages_from_generated(session, pages, repo.id)
+            fts = FullTextSearch(engine, repository_id=repo.id)
+            await fts.ensure_index()
+            await fts.index_pages(pages)
+            return pages
+        finally:
+            await engine.dispose()
 
     return run_async(_do())

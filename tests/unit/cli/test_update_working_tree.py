@@ -239,8 +239,8 @@ def test_working_tree_only_update_skips_history_phases_until_the_commit(
     assert result.exit_code == 0, result.output
 
     assert analysis and drift and commits + commits_core
-    # Each label is real: the commit's update records every one of them.
-    assert history_phases <= _phase_rows(repo)
+    # The commit's update re-scores every file, so the changed files get no pass of their own.
+    assert history_phases & _phase_rows(repo) == {"persist.commits", "rescore"}
     assert load_state(repo)["last_sync_commit"] == _git(repo, "rev-parse", "HEAD")
 
 

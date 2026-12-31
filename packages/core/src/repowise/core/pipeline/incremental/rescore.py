@@ -57,6 +57,7 @@ async def coverage_for_rescore(
     parsed_files: list[Any],
     *,
     added: bool = False,
+    log: LogFn | None = None,
 ) -> RescoreCoverage:
     """Coverage to feed a health re-score, preserved across updates.
 
@@ -79,7 +80,7 @@ async def coverage_for_rescore(
         # Reingestion is authoritative. Falling back to old rows when a report
         # disappeared (or now maps to nothing) makes this config refresh differ
         # from a clean index and then incorrectly stamps stale data current.
-        return _reingested_coverage(repo_path, reports, parsed_files, cfg)
+        return _reingested_coverage(repo_path, reports, parsed_files, cfg, log or _noop_log)
 
     coverage_map = await load_coverage_map(session, repo_id)
     source_format = next((e["source_format"] for e in coverage_map.values()), None)
@@ -87,9 +88,10 @@ async def coverage_for_rescore(
 
 
 def _reingested_coverage(
-    repo_path: Path, reports: Any, parsed_files: list[Any], cfg: Any
+    repo_path: Path, reports: Any, parsed_files: list[Any], cfg: Any, log: LogFn
 ) -> RescoreCoverage:
-    """The re-read reports resolved onto this run's files; empty when nothing maps."""
+    """The re-read reports resolved onto this run's files. When nothing maps, no file and
+    what the reports did name, which says why and when to read them again."""
     from repowise.core.analysis.health.coverage import build_coverage_map
 
     if not reports:
@@ -104,8 +106,9 @@ def _reingested_coverage(
         report_prefixes=reports,
         ignore=cfg.ignore,
     )
-    if not resolved.coverage_map:
-        return RescoreCoverage(authoritative=True)
+    log(f"Re-read coverage from {len(reports)} report(s): {len(resolved.files)} file(s) stored")
+    if stale := resolved.alignment.warning():
+        log(f"[yellow]{stale}[/yellow]")
     return RescoreCoverage(
         resolved.coverage_map,
         resolved.files,
@@ -193,6 +196,7 @@ async def rescore_health_from_store(
                     repo_path,
                     parsed_files,
                     added=left_out is not None and left_out.added,
+                    log=log,
                 )
             report = _analyze(
                 repo_path,
@@ -257,13 +261,14 @@ async def score_left_out(
     parsed_files: list,
     *,
     failed_steps: list[str] | None = None,
+    degraded: list[str] | None = None,
     rewrite_since: datetime | None = None,
     log: LogFn | None = None,
 ) -> None:
     """Run and store the pass *left_out* for a re-score that failed.
 
     The stored rows are then those of an update without a re-score. When this fails too,
-    or could not read all, *failed_steps* names it as that update would.
+    or could not read all, *failed_steps* and *degraded* name it as that update would.
     ``rewrite_since`` is :func:`rescore_health_from_store`'s.
     """
     log = log or _noop_log
@@ -281,8 +286,11 @@ async def score_left_out(
         report, scored = None, False
     if report is None:
         await _check_run_evidence(repo_path, log)
-    if not scored and failed_steps is not None:
-        failed_steps.append("Health analysis")
+    if not scored:
+        if failed_steps is not None:
+            failed_steps.append("Health analysis")
+        if degraded is not None:
+            degraded.append("Health analysis: the changed files were not all scored")
 
 
 async def _store_left_out(
