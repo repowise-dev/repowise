@@ -825,6 +825,7 @@ async def test_a_stored_benchmark_among_the_nearest_tests_is_never_listed(async_
     async_session.add_all(
         [
             _run(repo.id, "r1"),
+            GraphNode(repository_id=repo.id, node_id=f"{APP}::load", node_type="symbol"),
             FunctionFact(
                 repository_id=repo.id,
                 symbol_id=f"{APP}::load",

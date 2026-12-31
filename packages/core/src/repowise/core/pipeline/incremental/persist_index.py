@@ -599,6 +599,8 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
 
     held = HeldPrune()
     gone = gone_files(ctx.file_diffs, ctx.parsed_files)
+    # A report that could not read a file may have missed where a function went.
+    paired = ctx.health_written and not getattr(ctx.partial_health_report, "incomplete", None)
     await prune_deleted_files(
         ctx.session,
         ctx.repo_id,
@@ -614,14 +616,14 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         left_index=_left_index(ctx),
         outside_links=_outside_links(ctx),
         held=held,
-        unpaired=() if ctx.health_written else gone,
+        unpaired=() if paired else gone,
         skip=ctx.skip,
         log=ctx.log,
         degraded=ctx.degraded,
         prune_refusals=ctx.prune_refusals,
         timings=ctx.timings,
     )
-    if ctx.health_written:
+    if paired:
         # Also those a run without a health write kept (``unpaired``): their graph nodes
         # went then, so the prune does not see them.
         await delete_file_rows(ctx.session, ctx.repo_id, gone)

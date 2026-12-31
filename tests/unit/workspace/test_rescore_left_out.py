@@ -158,6 +158,34 @@ def test_the_health_write_after_a_failed_one_still_pairs_the_rename(
     assert _facts_of(repo, "busy.py") == []
 
 
+@pytest.mark.parametrize("due", [False, True], ids=["the change alone", "for a failed re-score"])
+def test_a_pass_that_could_not_read_the_new_file_leaves_the_old_rows_for_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, due: bool
+) -> None:
+    repo, lineage = _repo_with_a_rename(tmp_path, "repo")
+    analyze = HealthAnalyzer.analyze
+
+    def _unread(self, *args, **kwargs):
+        report = analyze(self, *args, **kwargs)
+        report.incomplete = frozenset({"hectic.py"})
+        report.function_facts = [
+            row for row in report.function_facts if not row["symbol_id"].startswith("hectic.py")
+        ]
+        return report
+
+    with monkeypatch.context() as failing:
+        failing.setattr(HealthAnalyzer, "analyze", _unread)
+        failing.setattr(rescore, "rescore_health_from_store", _fails)
+        result = asyncio.run(update_single_repo_index(repo, rescore_health=due))
+    assert result.pending_repair["steps"] == ["Health analysis"]
+    assert _facts_of(repo, "busy.py") == [("busy.py::busy",)]
+
+    assert asyncio.run(update_single_repo_index(repo)).error is None
+
+    assert _lineage(repo, "busy") == lineage
+    assert _facts_of(repo, "busy.py") == []
+
+
 @pytest.mark.parametrize("rescored", [False, True], ids=["the change alone", "every file"])
 def test_the_rows_of_a_deleted_file_go_with_the_health_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rescored: bool

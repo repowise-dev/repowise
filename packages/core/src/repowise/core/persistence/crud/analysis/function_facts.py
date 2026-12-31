@@ -355,6 +355,7 @@ async def tests_for_functions(
             select(FunctionFact.symbol_id, FunctionFact.tests_json).where(
                 FunctionFact.repository_id == repository_id,
                 FunctionFact.symbol_id.in_(ids[i : i + _CHUNK]),
+                in_index(),
             )
         )
         out.update(_decoded(result.all(), k))

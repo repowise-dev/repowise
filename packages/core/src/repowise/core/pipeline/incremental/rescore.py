@@ -333,10 +333,11 @@ async def _store_left_out(
                 session, repo_id, [pf for pf in parsed_files if pf.file_info.path in unmeasured]
             )
             await persist_partial_health(session, repo_id, report, repo_path)
-            # The prune kept them for the write above to read.
-            await delete_file_rows(
-                session, repo_id, gone_files(left_out.file_diffs, parsed_files)
-            )
+            if not report.incomplete:
+                # The prune kept them for the write above to read.
+                await delete_file_rows(
+                    session, repo_id, gone_files(left_out.file_diffs, parsed_files)
+                )
             await snapshot_health_from_store(session, repo_id, rewrite_since=rewrite_since)
             # Both read the health rows, and ran before these were there.
             await refresh_governance_findings(session, repo_id)
