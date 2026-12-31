@@ -674,6 +674,8 @@ BUILD_UNITS_STEP = Step(
     "Build units persist",
     persist_units,
     when=lambda ctx: getattr(ctx.graph_builder, "build_units", None) is not None,
+    # Written whole each time, but the plans of this range were made from the old ones.
+    range_scoped=True,
 )
 
 #: The rows a raised pass left are the last
@@ -750,6 +752,11 @@ INDEX_STEPS: tuple[Step, ...] = (
         when=lambda ctx: ctx.doc_drift_report is not None,
     ),
     Step("Graph nodes persist", persist_nodes),
+    # Before health, whose plans name tests, callers and benchmarks from these rows. The
+    # symbols first: the edge step writes the stamp by which both see a new parser.
+    Step("Symbol persist", persist_symbols, range_scoped=True),
+    Step("Graph edges persist", persist_edges, range_scoped=True),
+    BUILD_UNITS_STEP,
     Step(
         "Health persist",
         persist_health,
@@ -762,10 +769,7 @@ INDEX_STEPS: tuple[Step, ...] = (
         check_run_evidence,
         when=lambda ctx: ctx.dead_code_report is not None and not ctx.health_written,
     ),
-    Step("Symbol persist", persist_symbols, range_scoped=True),
     Step("Security persist", persist_security, range_scoped=True),
-    Step("Graph edges persist", persist_edges, range_scoped=True),
-    BUILD_UNITS_STEP,
     EXTERNAL_CALLS_STEP,
     OPEN_CALLS_STEP,
     Step(
