@@ -455,6 +455,7 @@ async def persist_partial_health(
         upsert_refactoring_suggestions,
         write_function_facts,
     )
+    from repowise.core.persistence.crud.analysis.health import save_model_reads
     from repowise.core.pipeline.persist import (
         _analyzed_commit,
         path_liveness,
@@ -524,6 +525,7 @@ async def persist_partial_health(
                 file_paths=performance_paths,
                 dimension="performance",
             )
+        await save_model_reads(session, repo_id, report)
         await _persist_neighbours(
             session, repo_id, getattr(report, "neighbours", None) or [], analyzed_commit
         )

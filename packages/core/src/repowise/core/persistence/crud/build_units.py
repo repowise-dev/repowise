@@ -116,16 +116,18 @@ async def replace_build_units(
         for path, unit_ids in index.file_owners.items()
         for unit_id in unit_ids
     ]
-    for table in _TABLES:
-        await session.execute(delete(table).where(table.c.repository_id == repository_id))
-    for table, rows in (
-        (BuildUnitRow.__table__, units),
-        (BuildUnitDep.__table__, deps),
-        (BuildUnitFile.__table__, files),
-    ):
-        for i in range(0, len(rows), _BATCH_SIZE):
-            await session.execute(insert(table), rows[i : i + _BATCH_SIZE])
-    await session.flush()
+    # The three tables move together: a caller that carries on after an error would
+    # otherwise read, and commit, units without their files.
+    async with session.begin_nested():
+        for table in _TABLES:
+            await session.execute(delete(table).where(table.c.repository_id == repository_id))
+        for table, rows in (
+            (BuildUnitRow.__table__, units),
+            (BuildUnitDep.__table__, deps),
+            (BuildUnitFile.__table__, files),
+        ):
+            for i in range(0, len(rows), _BATCH_SIZE):
+                await session.execute(insert(table), rows[i : i + _BATCH_SIZE])
     return len(units)
 
 

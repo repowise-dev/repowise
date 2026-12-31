@@ -19,7 +19,7 @@ from .perf import (
     collect_crossfn_io_in_loop,
 )
 from .perf.lazy_load import collect_lazy_loads
-from .perf.orm_models import build_model_index
+from .perf.orm_models import ModelIndex, build_model_index
 from .perf.table_scale import settle_small_table_loops
 from .source_reader import SourceReader
 
@@ -39,12 +39,15 @@ class CrossFunctionPerfStage:
         origins: dict[str, CodeOrigin],
         parsed_files: list[Any],
         read_source: SourceReader,
+        model_index: ModelIndex | None = None,
     ) -> None:
         self._graph = graph
         self._execution_graph = execution_graph
         self._origins = origins
         self._parsed_files = parsed_files
         self._read_source = read_source
+        # The caller's when it built one, else built by the first run.
+        self.model_index = model_index
 
     def run(
         self,
@@ -62,7 +65,9 @@ class CrossFunctionPerfStage:
         for _pf, fcx in walked:
             fcx.perf_hits.extend(fcx.unbounded_reductions)
         with timed(timings, "analysis.health.lazy_load"):
-            index = build_model_index(self._parsed_files, self._read_source)
+            index = self.model_index = self.model_index or build_model_index(
+                self._parsed_files, self._read_source
+            )
             collect_lazy_loads(walked, self._parsed_files, read_source=self._read_source, index=index)
         with timed(timings, "analysis.health.small_tables"):
             try:

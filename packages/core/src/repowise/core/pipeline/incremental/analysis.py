@@ -13,6 +13,8 @@ from ._common import LogFn, _noop_log
 
 if TYPE_CHECKING:
     from repowise.core.analysis.health.models import Usage
+    from repowise.core.analysis.health.perf.model_reads import ModelReads
+    from repowise.core.analysis.health.perf.orm_models import ModelIndex
 
 
 def _performance_only_config(config: dict | None, performance_only: set[str]) -> dict | None:
@@ -86,6 +88,18 @@ def _lost_files(
     return {fd.path for fd in file_diffs if fd.path in unparsed and scored & {fd.path, fd.old_path}}
 
 
+def _files_of_moved_models(
+    stored: ModelReads | None, models: ModelIndex, parsed_files: list
+) -> set[str]:
+    """The files whose loops *models* judges otherwise; with no answers known, every
+    file whose loops could ask."""
+    from repowise.core.analysis.health.perf.model_reads import files_answered_otherwise
+
+    if stored is None:
+        return {pf.file_info.path for pf in parsed_files if pf.file_info.language == "python"}
+    return files_answered_otherwise(stored, models)
+
+
 def run_partial_analysis(
     repo_path: Any,
     graph_builder: Any,
@@ -99,6 +113,7 @@ def run_partial_analysis(
     stored_performance_callers: set[str] | None = None,
     repo_function_mod_p80: int | None = None,
     stored_file_signals: dict[str, Any] | None = None,
+    stored_model_reads: ModelReads | None = None,
     coverage_map: dict[str, dict] | None = None,
     coverage_moved: frozenset[str] = frozenset(),
     log: LogFn | None = None,
@@ -143,6 +158,9 @@ def run_partial_analysis(
     *coverage_map* is every file's stored coverage, *coverage_moved* the files whose rows
     were just replaced. ``None``: unreadable, so no unchanged file is judged this run.
 
+    *stored_model_reads* is what the stored loops asked of the models. One that would get
+    another answer is judged again; ``None`` judges every loop that may ask.
+
     ``None`` git metadata means the store could not be read, which is different from an
     empty mapping and narrows what the resulting report is allowed to
     overwrite. See ``load_stored_git_meta``.
@@ -180,7 +198,10 @@ def run_partial_analysis(
             from repowise.core.analysis.health.engine import repo_dependents_p80
             from repowise.core.analysis.health.models import Usage
             from repowise.core.analysis.health.neighbours import Standing, StoredSignals
+            from repowise.core.analysis.health.perf.model_reads import UNKNOWN_READS, model_reads
+            from repowise.core.analysis.health.perf.orm_models import build_model_index
             from repowise.core.analysis.health.scope import scores_language
+            from repowise.core.analysis.health.source_reader import disk_source_reader
 
             _health_changed = {
                 fd.path for fd in file_diffs if fd.status in ("added", "modified", "renamed")
@@ -205,6 +226,14 @@ def run_partial_analysis(
                 )
                 & parsed_paths
             )
+            # A loop is also judged by the model it reads, which no edge from it shows.
+            _models = None
+            if file_diffs:
+                with timed(timings, "analysis.health.models"):
+                    _models = build_model_index(parsed_files, disk_source_reader)
+                    _performance_changed |= parsed_paths & _files_of_moved_models(
+                        stored_model_reads, _models, parsed_files
+                    )
             # A loop owner the closure re-scores keeps a cross-function finding
             # only if the pass walks the sink its calls reach, and the closure
             # walks back to an owner without following the owner's other calls.
@@ -234,6 +263,7 @@ def run_partial_analysis(
                 repo_root=repo_path,
                 coverage_map=coverage_map,
                 execution_graph=execution_index,
+                model_index=_models,
             )
             # Any change can move the graph: a deleted manifest takes the imports it resolved.
             if file_diffs:
@@ -326,12 +356,26 @@ def run_partial_analysis(
                     for row in partial_health_report.function_blame_rows
                     if row.get("file_path") in _health_changed
                 ]
+                _rescored = _health_changed | _performance_changed
+                _left = partial_health_report.deleted_paths | partial_health_report.renamed_paths.keys()
+                _asked = stored_model_reads
+                if _asked is None:  # every loop parsed now was judged, and only those
+                    _asked = {
+                        path: UNKNOWN_READS
+                        for path in (stored_file_signals or {}).keys() - parsed_paths
+                        if path.endswith(".py")
+                    }
+                partial_health_report.model_reads = {
+                    path: asked
+                    for path, asked in _asked.items()
+                    # One this run could not parse keeps its questions for the next.
+                    if path not in _left and path not in _rescored
+                } | model_reads(_models, _rescored)
                 # The writer replaces facts only for the re-scored files, so a
                 # sink file's rows would land on top of its stored ones.
                 if partial_health_report.function_facts is not None:
                     from repowise.core.ingestion.symbol_identity import file_of_symbol
 
-                    _rescored = _health_changed | _performance_changed
                     partial_health_report.function_facts = [
                         row
                         for row in partial_health_report.function_facts

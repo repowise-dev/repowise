@@ -78,6 +78,7 @@ from .loaders import (
     load_stored_function_mod_p80,
     load_stored_git_meta,
     load_stored_git_rows,
+    load_stored_model_reads,
     load_stored_performance_callers,
 )
 from .persist_index import (
@@ -114,6 +115,7 @@ __all__ = [
     "load_stored_function_mod_p80",
     "load_stored_git_meta",
     "load_stored_git_rows",
+    "load_stored_model_reads",
     "load_stored_performance_callers",
     "logger",
     "persist_incremental_commits",

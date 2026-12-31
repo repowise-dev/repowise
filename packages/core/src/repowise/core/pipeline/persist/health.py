@@ -349,10 +349,12 @@ async def _persist_health_subsystems(
         save_refactoring_suggestions,
         write_function_facts,
     )
+    from repowise.core.persistence.crud.analysis.health import save_model_reads
 
     findings = list(getattr(hr, "findings", None) or [])
     async with session.begin_nested():
         await save_health_findings(session, repo_id, findings)
+        await save_model_reads(session, repo_id, hr)
         await leave_out_false_positives(session, repo_id)
         await save_refactoring_suggestions(
             session,
