@@ -127,8 +127,7 @@ class UnreadFiles:
     def _run(self, read: Callable[[], T]) -> T:
         self._failures = []
         self._turned = set()
-        if self._last is not None:
-            self._last = self._last.with_traceback(None)  # its frames hold the read that failed
+        _drop_frames(self._last)
         try:
             return read()
         except Exception as exc:
@@ -142,6 +141,17 @@ class UnreadFiles:
         self._failures.append((turn, path))
         self._last = exc
         _log.debug("statement sites: reading %s failed", path, exc_info=exc)
+
+
+def _drop_frames(failure: BaseException | None) -> None:
+    """Let go of the read *failure* stopped, which its frames and those of what led to it hold."""
+    pending, seen = [failure], set()
+    while pending:
+        exc = pending.pop()
+        if exc is not None and id(exc) not in seen:
+            seen.add(id(exc))
+            exc.__traceback__ = None
+            pending += (exc.__cause__, exc.__context__)
 
 
 def _halves(group: list[str]) -> list[list[str]]:

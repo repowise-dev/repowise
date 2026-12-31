@@ -549,10 +549,17 @@ def test_the_warning_says_what_is_missing_and_why(
     ]
 
 
-def test_a_read_that_starts_again_frees_the_trees_of_the_one_that_failed() -> None:
+@pytest.mark.parametrize("chained", [False, True])
+def test_a_read_that_starts_again_frees_the_trees_of_the_one_that_failed(chained: bool) -> None:
     class Tree:
         def __init__(self) -> None:
             self.parent = self  # a cycle, as a module and its functions are
+
+    def raise_from(held: Tree) -> None:
+        try:
+            raise KeyError(held.parent is held)
+        except KeyError as exc:
+            raise ValueError from exc
 
     unread = UnreadFiles({"app/a.py"})
     trees: list[weakref.ref[Tree]] = []
@@ -566,6 +573,8 @@ def test_a_read_that_starts_again_frees_the_trees_of_the_one_that_failed() -> No
         trees.append(weakref.ref(tree))
         if "app/a.py" not in unread:
             with unread.reading("app/a.py"):
+                if chained:
+                    raise_from(tree)
                 raise ValueError(tree.parent is tree)
 
     unread.read(read)
