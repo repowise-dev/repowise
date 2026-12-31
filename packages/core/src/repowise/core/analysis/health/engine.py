@@ -853,13 +853,15 @@ class HealthAnalyzer:
         with timed(timings, "analysis.health.finalize"):
             execution_roles = self._mark_perf_entry_reachability(findings)
             suggestions = self._with_performance_plans(run, findings, suggestions)
+        blame_rows, blame_files = self._function_blame(walked)
         return HealthReport(
             repo_id="",
             analyzed_at=datetime.now(UTC),
             findings=findings,
             metrics=metrics,
             kpis=kpis,
-            function_blame_rows=self._function_blame_rows(walked),
+            function_blame_rows=blame_rows,
+            function_blame_files=blame_files,
             execution_roles=execution_roles,
             neighbours=neighbours,
             function_facts=self._function_fact_rows(walked),
@@ -1145,21 +1147,28 @@ class HealthAnalyzer:
                 out[path] = rows
         return out
 
-    def _function_blame_rows(self, walked: list[tuple[Any, FileComplexity]]) -> list[dict]:
+    def _function_blame(
+        self, walked: list[tuple[Any, FileComplexity]]
+    ) -> tuple[list[dict], set[str]]:
         """Build the per-function blame rollup from the walked files + the
         FULL-tier blame indexes attached to ``git_meta_map``.
 
         Cheap (reads the already-materialised blame index; no extra git) and
         failure-isolated so a rollup hiccup never breaks the health report.
-        Returns an empty list on the ESSENTIAL tier (no blame indexes).
+        No rows on the ESSENTIAL tier (no blame indexes). With them the files they are
+        complete for: not one that could not be read.
         """
         try:
-            from .function_blame_rollup import build_function_blame_rows
+            from .function_blame_rollup import build_function_blame_rows, files_with_known_blame
 
-            return build_function_blame_rows(list(walked), self.git_meta_map)
+            return (
+                build_function_blame_rows(list(walked), self.git_meta_map),
+                files_with_known_blame(walked, self.git_meta_map, self.repo_root)
+                - set(self.incomplete),
+            )
         except Exception as exc:
             log.debug("function_blame_rollup_failed", error=str(exc))
-            return []
+            return [], set()
 
     def _walk(self, pf: Any, vocab: AssertVocabulary) -> FileComplexity:
         request = _walk_request(self, pf, vocab)

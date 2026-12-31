@@ -410,7 +410,16 @@ class ExecutionGraphIndex:
         """
         changed = set(changed_files)
         seeds = {symbol for path in changed for symbol in self.declares.get(path, ())}
-        affected = set(changed)
+        return changed | self.files_around(
+            seeds, forward_depth=forward_depth, reverse_depth=reverse_depth
+        )
+
+    def files_around(
+        self, seeds: set[str], *, forward_depth: int, reverse_depth: int
+    ) -> set[str]:
+        """The files of *seeds* (symbols), of what they reach within *forward_depth*, and of
+        what reaches any of those within *reverse_depth*."""
+        affected = {file_of_symbol(seed) for seed in seeds}
 
         def walk(adjacency: Mapping[str, Iterable[str]], start: set[str], depth: int) -> set[str]:
             if depth <= 0 or not start:
