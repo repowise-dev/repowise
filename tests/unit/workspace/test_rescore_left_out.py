@@ -201,6 +201,32 @@ def test_the_rows_of_a_deleted_file_go_with_the_health_write(
     assert _facts_of(repo, "busy.py") == []
 
 
+@pytest.mark.parametrize("rescored", [False, True], ids=["the change alone", "every file"])
+@pytest.mark.parametrize("moved", [True, False], ids=["moved", "deleted"])
+def test_an_uncommitted_deletion_waits_for_the_commit_that_says_what_became_of_it(
+    tmp_path: Path, moved: bool, rescored: bool
+) -> None:
+    repo, lineage = _repo_with_a_rename(tmp_path, "repo")
+    asyncio.run(update_single_repo_index(repo))
+    _mark_indexed(repo, get_head_commit(repo))
+    body = (repo / "hectic.py").read_text()
+    (repo / "hectic.py").unlink()
+    result = asyncio.run(update_single_repo_index(repo, include_working_tree=True))
+    # Health is stored, and nothing says yet whether the function is gone or on its way.
+    assert (result.error, result.pending_repair) == (None, None)
+    assert _facts_of(repo, "hectic.py") == [("hectic.py::busy",)]
+
+    if moved:
+        (repo / "frantic.py").write_text(body)
+    _git(repo, "add", "-A", ":!.repowise")
+    _git(repo, "commit", "-m", "settle")
+    assert asyncio.run(update_single_repo_index(repo, rescore_health=rescored)).error is None
+
+    assert _facts_of(repo, "hectic.py") == []
+    if moved:
+        assert _lineage(repo, "busy") == lineage
+
+
 def test_an_update_stopped_before_its_rescore_keeps_the_lineage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

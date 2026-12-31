@@ -293,11 +293,11 @@ class _FileLiveness:
             self._committed.update((path, path in found) for path in new)
         return frozenset(path for path in paths if self._committed[path])
 
-    def named_again(self, removed: Collection[str]) -> frozenset[str]:
+    def named_again(self, removed: Collection[str], *, owed: bool = True) -> frozenset[str]:
         """Those of the *removed* files whose removal a later update will read.
 
         ``HEAD`` still has the file, so the commit comes later, or the last synced commit
-        had it and that range is owed. A file that was never committed is not named again,
+        had it and that range is *owed*. A file that was never committed is not named again,
         nor is one that is on disk and only left the index.
         """
         from repowise.core.git_refs import held_by_commit
@@ -307,7 +307,7 @@ class _FileLiveness:
         if not away:
             return frozenset()
         named: set[str] = set()
-        for commit in filter(None, ("HEAD", read_state_commit(self._root))):
+        for commit in filter(None, ("HEAD", read_state_commit(self._root) if owed else None)):
             named |= held_by_commit(str(self.base), commit, away) or frozenset()
         return frozenset(named)
 

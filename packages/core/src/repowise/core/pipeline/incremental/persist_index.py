@@ -595,12 +595,14 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
     # have the final say on what the store claims.
     from repowise.core.persistence.crud.analysis.function_facts import delete_file_rows
 
-    from ..persist import HeldPrune
+    from ..persist import HeldPrune, _FileLiveness
 
     held = HeldPrune()
     gone = gone_files(ctx.file_diffs, ctx.parsed_files)
     # A report that could not read a file may have missed where a function went.
     paired = ctx.health_written and not getattr(ctx.partial_health_report, "incomplete", None)
+    # A deletion not committed yet may be half of a move: its commit pairs them again.
+    waiting = _FileLiveness(ctx.repo_path).named_again(gone, owed=False) if paired else gone
     await prune_deleted_files(
         ctx.session,
         ctx.repo_id,
@@ -616,7 +618,7 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         left_index=_left_index(ctx),
         outside_links=_outside_links(ctx),
         held=held,
-        unpaired=() if paired else gone,
+        unpaired=waiting,
         skip=ctx.skip,
         log=ctx.log,
         degraded=ctx.degraded,
@@ -626,7 +628,7 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
     if paired:
         # Also those an earlier run left waiting: their graph nodes went then, so the
         # prune does not see them.
-        await delete_file_rows(ctx.session, ctx.repo_id, gone)
+        await delete_file_rows(ctx.session, ctx.repo_id, gone - waiting)
     if ctx.prune_refusals:
         raise PruneHoldError(ctx.failed_steps or (), held=held)
 

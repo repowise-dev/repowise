@@ -312,6 +312,7 @@ async def _store_left_out(
         publish_index_persistence,
     )
     from repowise.core.pipeline.persist import (
+        _FileLiveness,
         persist_symbol_analysis,
         refresh_governance_findings,
         snapshot_health_from_store,
@@ -334,10 +335,10 @@ async def _store_left_out(
             )
             await persist_partial_health(session, repo_id, report, repo_path)
             if not report.incomplete:
-                # The prune kept them for the write above to read.
-                await delete_file_rows(
-                    session, repo_id, gone_files(left_out.file_diffs, parsed_files)
-                )
+                # The prune kept them for the write above to read. One not committed waits on.
+                gone = gone_files(left_out.file_diffs, parsed_files)
+                waiting = _FileLiveness(repo_path).named_again(gone, owed=False)
+                await delete_file_rows(session, repo_id, gone - waiting)
             await snapshot_health_from_store(session, repo_id, rewrite_since=rewrite_since)
             # Both read the health rows, and ran before these were there.
             await refresh_governance_findings(session, repo_id)
