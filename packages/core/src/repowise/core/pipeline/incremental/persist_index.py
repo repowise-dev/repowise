@@ -8,6 +8,7 @@ once in :data:`INCREMENTAL_STEPS` (inside the session) and
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -625,11 +626,17 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
 
 
 async def prune_absent_rows(ctx: IncrementalPersist) -> None:
+    from repowise.core.ingestion import ChangeDetector
     from repowise.core.pipeline.persist import prune_graph_rows_without_snapshot
 
     with timed(ctx.timings, "persist.prune"):
+        detector = ChangeDetector(Path(ctx.repo_path))
         await prune_graph_rows_without_snapshot(
-            ctx.session, ctx.repo_id, ctx.graph_builder, ctx.parsed_files or []
+            ctx.session,
+            ctx.repo_id,
+            ctx.graph_builder,
+            ctx.parsed_files or [],
+            await asyncio.to_thread(detector.uncommitted_paths) or set(),
         )
 
 
@@ -815,7 +822,8 @@ INDEX_STEPS: tuple[Step, ...] = (
     Step(
         ABSENT_ROWS_STEP,
         prune_absent_rows,
-        when=lambda ctx: getattr(ctx.graph_builder, "rebuilt_without_snapshot", False) is True,
+        when=lambda ctx: getattr(ctx.graph_builder, "rebuilt_without_snapshot", False) is True
+        and not ctx.graph_rows_skipped,
     ),
     # After the prune, or the trend would count files that are gone.
     Step("Health snapshot", snapshot_health, when=_health_rows_moved),

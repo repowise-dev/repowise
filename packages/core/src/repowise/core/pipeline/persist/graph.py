@@ -542,19 +542,28 @@ async def prune_absent_graph_rows(
 
 
 async def prune_graph_rows_without_snapshot(
-    session: Any, repo_id: str, graph_builder: Any, parsed_files: list[Any]
+    session: Any, repo_id: str, graph_builder: Any, parsed_files: list[Any], uncommitted: set[str]
 ) -> None:
     """Match the stored graph to an update's full build that had no snapshot to compare with.
 
     A file that leaves the index but not the disk keeps its rows, which the next
     snapshot carries. Without one nothing can: the counts differ, no snapshot is
-    saved, and every later update rebuilds in full. A short graph prunes nothing.
+    saved, and every later update rebuilds in full. A short graph prunes nothing, nor
+    does a file that left through an *uncommitted* edit: undone, no diff would name it.
     """
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import GraphNode
+
     from .co_change_edges import _CO_CHANGES
 
     if not _graph_is_complete(graph_builder, parsed_files):
         return
     graph = graph_builder.graph()
+    if unsettled := uncommitted - set(graph.nodes):
+        stored = select(GraphNode.node_id).where(GraphNode.repository_id == repo_id)
+        if not unsettled.isdisjoint((await session.execute(stored)).scalars()):
+            return
     # A walk that found no pair to replace leaves the graph without the stored ones.
     walked = getattr(graph_builder, "co_change_edges_complete", False)
     await prune_absent_graph_rows(
