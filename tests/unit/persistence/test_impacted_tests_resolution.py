@@ -843,6 +843,26 @@ async def test_a_resolved_conftest_import_keeps_its_importer(async_session) -> N
     }
 
 
+async def test_a_shared_read_is_kept_for_one_lookup_and_key(async_session) -> None:
+    from repowise.core.analysis.test_collection import one_test_lookup, read_once
+
+    reads: list[str] = []
+
+    async def ask(name: str) -> str:
+        async def read() -> str:
+            reads.append(name)
+            return name
+
+        return await read_once(async_session, ("runs", name), read)
+
+    with one_test_lookup(async_session):
+        assert [await ask("a"), await ask("b"), await ask("a")] == ["a", "b", "a"]
+    assert reads == ["a", "b"]
+    await ask("a")
+    await ask("a")
+    assert reads == ["a", "b", "a", "a"]
+
+
 async def test_asking_only_which_tests_finds_the_same_ones(async_session) -> None:
     """The scope narrowing skips the ranking and the plain import walk, never a test."""
     from repowise.core.analysis.test_collection import _graph_candidates

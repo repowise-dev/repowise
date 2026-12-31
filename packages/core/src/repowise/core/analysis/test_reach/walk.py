@@ -44,8 +44,12 @@ CLOSURE_DEPTH = sys.maxsize
 # Seeds one closure walk carries. Every node keeps the set of seeds it was
 # reached from, so a walk's memory grows with seeds times files; more targets
 # than this are walked in batches of it. Ceiling: the batches repeat the walk
-# over shared ancestors; a seed bitset per node is the upgrade path.
+# over shared ancestors.
 CLOSURE_SEED_CAP = 200
+
+# Seeds one walk carries as bits. A node's set is as wide as its highest seed, so
+# without a bound many seeds with few shared callers would take memory squared.
+SEEDS_PER_WALK = 2048
 
 _V = TypeVar("_V")
 
@@ -67,15 +71,11 @@ def call_walk(
     declares, and the walk carries the seed from there.
 
     Each test carries the fewest call hops it took and how many of its symbols
-    made a call at that depth. Every node records each seed's distance, not
-    the level it was found at: one level's batch can carry a seed through a
-    node another seed entered, so the level alone overstates how close a test
-    is. A shorter distance found later re-queues the node; which tests reach
-    which seed is unchanged by that, only how far.
+    made a call at that depth.
 
     *symbol_seeds* enters the named targets at exactly those symbol ids. *avoid*
     names files reach does not pass through, except into a target's own
-    symbols. Each level reads the distances it started with, so a seed moves
+    symbols. Each level carries what the one before it added, so a seed moves
     one hop per level: no test is reached past *max_depth*, and the answer
     depends neither on which other seeds share the walk nor on edge order.
 
@@ -86,6 +86,19 @@ def call_walk(
     Ceiling: *avoid* keeps only seeds named for the file itself, so a group's
     label carries nothing through an avoided file.
     """
+    if len(seeds) > SEEDS_PER_WALK:
+        found = {}
+        for batch in _batched(seeds):
+            found |= yield from call_walk(
+                batch,
+                test_files,
+                max_depth,
+                symbol_seeds=symbol_seeds,
+                avoid=avoid,
+                fan_in_cap=fan_in_cap,
+                groups=groups,
+            )
+        return found
     origins = yield from _call_origins(seeds, symbol_seeds, groups)
     if not origins:
         return {}
@@ -97,7 +110,7 @@ def call_walk(
     known = {node: bits.mask(held) for node, held in origins.items()}
     arrived = dict(known)
     met: dict[str, int] = {}
-    found: dict[str, dict[str, ReachDistance]] = {}
+    found = {}
     for hops in range(1, max_depth + 1):
         if not arrived:
             break
@@ -134,6 +147,10 @@ def call_walk(
     return found
 
 
+def _batched(seeds: list[str]) -> Iterable[list[str]]:
+    return (seeds[i : i + SEEDS_PER_WALK] for i in range(0, len(seeds), SEEDS_PER_WALK))
+
+
 class _SeedBits:
     """Sets of one walk's seeds as ints. Many nodes hold the same set, so each is
     unpacked once."""
@@ -151,15 +168,14 @@ class _SeedBits:
         return out
 
     def seeds(self, mask: int) -> tuple[str, ...]:
-        key = mask
-        held = self._unpacked.get(key)
+        held = self._unpacked.get(mask)
         if held is None:
-            found = []
-            while mask:
-                low = mask & -mask
+            found, left = [], mask
+            while left:
+                low = left & -left
                 found.append(self._seeds[low.bit_length() - 1])
-                mask ^= low
-            held = self._unpacked[key] = tuple(found)
+                left ^= low
+            held = self._unpacked[mask] = tuple(found)
         return held
 
     def owned_by(self, file: str) -> int:
@@ -222,6 +238,11 @@ def import_walk(
     Also ``{seed: {test: the files it imports on a route to the seed}}``.
     *groups* lets a seed stand for a set of files (:func:`_seed_nodes`).
     """
+    entries: dict[str, dict[str, set[str]]] = {}
+    if len(seeds) > SEEDS_PER_WALK:
+        for batch in _batched(seeds):
+            entries |= (yield from import_walk(batch, test_files, max_depth, groups))[1]
+        return {seed: set(tests) for seed, tests in entries.items()}, entries
     # Sets of seeds as ints, as in :func:`call_walk`: only what just arrived moves on.
     bits = _SeedBits(seeds)
     known = {node: bits.mask(held) for node, held in _seed_nodes(seeds, groups).items()}
@@ -250,7 +271,6 @@ def import_walk(
             if fresh := carried & ~known.get(node, 0):
                 known[node] = known.get(node, 0) | fresh
                 arrived[node] = fresh
-    entries: dict[str, dict[str, set[str]]] = {}
     for (test, dependency), carried in reached.items():
         for seed in bits.seeds(carried):
             entries.setdefault(seed, {}).setdefault(test, set()).add(dependency)

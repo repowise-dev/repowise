@@ -6,6 +6,7 @@ import random
 
 import pytest
 
+from repowise.core.analysis.test_reach import walk
 from repowise.core.analysis.test_reach.maps import ImportGraph, WalkMaps, run
 from repowise.core.analysis.test_reach.walk import call_walk, import_walk
 from repowise.core.ingestion.symbol_identity import file_of_symbol
@@ -36,12 +37,14 @@ def _random_maps(rng: random.Random) -> WalkMaps:
     )
 
 
-def _calls_by_definition(maps: WalkMaps, seed: str, depth: int, avoid: set[str]):
-    """``{test: (fewest hops, distinct callers at that distance)}`` for one file."""
+def _calls_by_definition(maps: WalkMaps, seed: str, start: set[str], depth: int, avoid, cap):
+    """``{test: (fewest hops, distinct callers at that distance)}`` for one seed entering
+    at the symbols of *start*."""
     found: dict[str, tuple[int, int]] = {}
-    level = seen = set(maps.declares.get(seed, ()))
+    level = seen = start
     for hops in range(1, depth + 1):
-        callers = {caller for node in level for caller in maps.callers.get(node, ())}
+        into = [maps.callers.get(node, ()) for node in level]
+        callers = {c for who in into if cap is None or len(who) <= cap for c in who}
         at_tests: dict[str, int] = {}
         for caller in callers:
             if (owner := file_of_symbol(caller)) in maps.test_files:
@@ -57,21 +60,42 @@ def _calls_by_definition(maps: WalkMaps, seed: str, depth: int, avoid: set[str])
     return found
 
 
-@pytest.mark.parametrize("start", range(0, 200, 50))
-def test_a_batch_of_seeds_gets_what_each_seed_gets_alone(start: int) -> None:
+@pytest.mark.parametrize("per_walk", [2, 2048])
+def test_a_batch_of_seeds_gets_what_each_seed_gets_alone(monkeypatch, per_walk: int) -> None:
+    """Also when the seeds are more than one walk carries."""
+    monkeypatch.setattr(walk, "SEEDS_PER_WALK", per_walk)
     met = 0
-    for number in range(start, start + 50):
+    for number in range(200):
         rng = random.Random(number)
         maps = _random_maps(rng)
         seeds = sorted(maps.files)
         depth = rng.randint(1, 5)
         avoid = set(rng.sample(seeds, 1)) if number % 2 else set()
+        cap = rng.choice([None, 1, 2])
+        # A label standing for two files, and a file entered at one of its symbols.
+        groups = {"group": rng.sample(seeds, 2)}
+        named = rng.choice(seeds)
+        symbol_seeds = {named: maps.declares[named][:1]} if number % 3 else None
+        start = {seed: set(maps.declares[seed]) for seed in seeds}
+        start |= {seed: set(ids) for seed, ids in (symbol_seeds or {}).items()}
+        start["group"] = {s for file in groups["group"] for s in maps.declares[file]}
 
-        batch = run(call_walk(seeds, maps.test_files, depth, avoid=avoid), maps)
+        batch = run(
+            call_walk(
+                [*seeds, "group"],
+                maps.test_files,
+                depth,
+                symbol_seeds=symbol_seeds,
+                avoid=avoid,
+                fan_in_cap=cap,
+                groups=groups,
+            ),
+            maps,
+        )
         by_definition = {
             seed: found
-            for seed in seeds
-            if (found := _calls_by_definition(maps, seed, depth, avoid))
+            for seed, symbols in start.items()
+            if (found := _calls_by_definition(maps, seed, symbols, depth, avoid, cap))
         }
         assert {
             seed: {test: (d.hops, d.callers) for test, d in tests.items()}

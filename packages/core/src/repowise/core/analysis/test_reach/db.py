@@ -13,6 +13,7 @@ import contextlib
 import hashlib
 import json
 import logging
+from collections import Counter
 from collections.abc import Collection, Iterator, Mapping
 from io import BytesIO, TextIOWrapper
 from pathlib import Path, PurePosixPath
@@ -85,12 +86,8 @@ async def _answer(
         return await _edges_from(session, repo_id, keys, ["defines"])
     if need.kind == "callers":
         held = session.info.get(_HELD_CALLERS)
-        # A level of one statement is a cheap seek; a wider one says the walk
-        # covers much of the graph, and the walks after it will as well.
-        if held is not None and repo_id not in held and len(keys) > _IN_BATCH:
-            held[repo_id] = await _load_callers(session, repo_id)
-        if held is not None and repo_id in held:
-            return held[repo_id].edges_into(keys)
+        if held is not None and (graph := await held.graph(session, repo_id, len(keys))):
+            return graph.edges_into(keys)
         return await _edges_into(
             session, repo_id, keys, sorted(EXECUTION_EDGE_TYPES), UNRELIABLE_CALL_ORIGINS
         )
@@ -105,19 +102,42 @@ async def _answer(
     return await _known_files(session, repo_id, keys)
 
 
-#: ``session.info`` entry :func:`callers_held` keeps the call edges under, by repository.
+#: ``session.info`` entry :func:`callers_held` keeps the :class:`_HeldCallers` under.
 _HELD_CALLERS = "test_reach_callers"
+
+#: Statements the call walks may spend on one repository before every call edge is
+#: read at once. A handful is cheaper than the whole table; hundreds are not.
+_LEVEL_READS = 20
+
+
+class _HeldCallers:
+    """The callers of every symbol, once the walks have asked for many of them."""
+
+    def __init__(self) -> None:
+        self._spent: Counter[str] = Counter()
+        self._graphs: dict[str, ImportGraph] = {}
+
+    async def graph(self, session: AsyncSession, repo_id: str, wanted: int) -> ImportGraph | None:
+        if repo_id not in self._graphs:
+            self._spent[repo_id] += -(-wanted // _IN_BATCH)
+            if self._spent[repo_id] <= _LEVEL_READS:
+                return None
+            self._graphs[repo_id] = await _load_callers(session, repo_id)
+        return self._graphs[repo_id]
 
 
 @contextlib.contextmanager
 def callers_held(session: AsyncSession) -> Iterator[None]:
-    """Within the block, one wide call walk reads every caller at once and the walks
-    after it answer from that. The block must not write the graph."""
-    session.info[_HELD_CALLERS] = {}
+    """Within the block, call walks that read much of the graph read every caller at
+    once, and the walks after them answer from that. It must not write the graph."""
+    session.info[_HELD_CALLERS] = _HeldCallers()
     try:
         yield
     finally:
         session.info.pop(_HELD_CALLERS, None)
+
+
+_ROWS_AT_ONCE = 20_000
 
 
 async def _load_callers(session: AsyncSession, repo_id: str) -> ImportGraph:
@@ -125,7 +145,8 @@ async def _load_callers(session: AsyncSession, repo_id: str) -> ImportGraph:
     params: dict[str, Any] = {"repo_id": repo_id}
     ets = _in_clause("e", sorted(EXECUTION_EDGE_TYPES), params)
     edges = _reliable_filter(UNRELIABLE_CALL_ORIGINS, params) + _runs_filter(params)
-    rows = await session.execute(
+    # Streamed: the driver would otherwise hold every row beside the map built from them.
+    rows = await session.stream(
         text(
             "SELECT DISTINCT source_node_id, target_node_id FROM graph_edges "
             f"WHERE repository_id = :repo_id AND edge_type IN ({ets}){edges}"
@@ -135,9 +156,10 @@ async def _load_callers(session: AsyncSession, repo_id: str) -> ImportGraph:
     )
     callers: dict[str, list[str]] = {}
     ids: dict[str, str] = {}
-    for source, target in rows:
-        # One string per symbol, not one per edge.
-        callers.setdefault(target, []).append(ids.setdefault(source, source))
+    async for chunk in rows.partitions(_ROWS_AT_ONCE):
+        for source, target in chunk:
+            # One string per symbol, not one per edge.
+            callers.setdefault(target, []).append(ids.setdefault(source, source))
     return ImportGraph({t: tuple(s) for t, s in callers.items()})
 
 

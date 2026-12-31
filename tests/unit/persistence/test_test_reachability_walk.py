@@ -1476,7 +1476,7 @@ async def test_a_group_label_reaches_every_test_its_files_reach(async_session):
 
 
 async def test_one_lookup_reads_the_callers_once_and_answers_the_same(async_session, monkeypatch):
-    """A wide level reads every call edge at once, by the same rules as a read per level."""
+    """Many level reads become one of every call edge, by the same rules."""
     from repowise.core.analysis.test_collection import one_test_lookup
     from repowise.core.analysis.test_reach import db
 
@@ -1493,8 +1493,31 @@ async def test_one_lookup_reads_the_callers_once_and_answers_the_same(async_sess
             ("src/a.py::run", "src/c.py::run", "calls", "import_scoped"),
         ],
     )
+    # Two edges no walk follows: a type-only one of a Python file, and the old conftest hint.
+    for source, target, edge_type, extra in (
+        ("tests/test_b.py::test_it", "src/c.py::run", "calls", {"type_only": True}),
+        (
+            "tests/test_b.py::test_it",
+            "src/a.py::run",
+            "dynamic_uses",
+            {"hint_source": "pytest_conftest"},
+        ),
+    ):
+        async_session.add(
+            GraphEdge(
+                repository_id=repo.id,
+                source_node_id=source,
+                target_node_id=target,
+                edge_type=edge_type,
+                **extra,
+            )
+        )
+    await async_session.flush()
     plain = await by_tier(async_session, repo.id, sources)
-    assert set(plain) == {"src/a.py", "src/c.py"}
+    assert {path: row.tests for path, row in plain.items()} == {
+        "src/a.py": ["tests/test_a.py"],
+        "src/c.py": ["tests/test_a.py"],
+    }
 
     loads = []
     load, level = db._load_callers, db._edges_into
@@ -1508,11 +1531,11 @@ async def test_one_lookup_reads_the_callers_once_and_answers_the_same(async_sess
         return await level(session, repo_id, targets, edge_types, origins)
 
     with one_test_lookup(async_session):
-        # A narrow level stays a seek.
+        # A few levels stay seeks.
         assert await by_tier(async_session, repo.id, ["src/c.py"]) == {"src/c.py": plain["src/c.py"]}
         monkeypatch.setattr(db, "_load_callers", _load)
         monkeypatch.setattr(db, "_edges_into", _level)
-        monkeypatch.setattr(db, "_IN_BATCH", 1)
+        monkeypatch.setattr(db, "_LEVEL_READS", 0)
         assert await by_tier(async_session, repo.id, sources) == plain
         assert await by_tier(async_session, repo.id, sources) == plain
     assert loads == [repo.id]

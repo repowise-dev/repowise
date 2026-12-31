@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from collections.abc import Collection, Generator, Mapping
 from dataclasses import dataclass
-from functools import cache
 from typing import Any, Literal, NamedTuple, TypeVar
 
 from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES, FILE_DEPENDENCY_EDGE_TYPES
@@ -136,21 +135,15 @@ class ImportGraph:
         }  # fmt: skip
         if not inits:
             return self
-
-        @cache
-        def above(directory: str) -> tuple[str, ...]:
-            """The inits in *directory* and the directories over it."""
-            init = f"{directory}/__init__.py" if directory else "__init__.py"
-            here = (init,) if init in inits else ()
-            return here + (above(directory.rpartition("/")[0]) if directory else ())
-
         out = {t: list(s) for t, s in self.importers.items()}
         for f in files:
             if not f.endswith(".py"):
                 continue
-            directory = f.rpartition("/")[0]
-            for init in above(directory):
-                if init != f:
+            directory = f
+            while directory:
+                directory = directory.rpartition("/")[0]
+                init = f"{directory}/__init__.py" if directory else "__init__.py"
+                if init in inits and init != f:
                     out.setdefault(init, []).append(f)
         return ImportGraph({t: tuple(sorted(set(s))) for t, s in out.items()})
 

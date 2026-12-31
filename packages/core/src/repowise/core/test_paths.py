@@ -1277,11 +1277,6 @@ def _qualified_affixes(rel_path: str) -> tuple[int, tuple[tuple[str, str], ...]]
     return len(p.stem), tuple((f"{head}{p.stem}", tail) for head, tail in _paired_affixes(p))
 
 
-@lru_cache(maxsize=_PATHS_KEPT)
-def _file_name(path: str) -> str:
-    return PurePath(path).name
-
-
 def _qualified_name(test_name: str, rel_path: str) -> bool:
     """*test_name* is a paired name for *rel_path* with a qualifier after the stem."""
     for lead, tail in _qualified_affixes(rel_path)[1]:
@@ -1306,7 +1301,7 @@ def names_test_for(test_path: str, rel_path: str, siblings: Collection[str] = ()
     """
     if not can_pair_as_test(test_path):
         return False
-    name = _file_name(test_path)
+    name = PurePath(test_path).name
     if name in paired_test_names(rel_path):
         return True
     if not _qualified_name(name, rel_path):

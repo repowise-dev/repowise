@@ -1677,7 +1677,8 @@ async def narrow_scopes(
     only for targets that reached a scope. The conftests and pytest configs
     (nested ones included) come from :func:`read_checkout` of the indexed
     checkout. A target the walk gives nothing for, or a checkout that cannot
-    be read, keeps every test under each scope it reached. Keys may be symbol
+    be read, keeps every test under each scope it reached. The tests of a scoped
+    target come in no useful order: rank them. Keys may be symbol
     ids (``path::name``); the walk starts at their file. Inside
     :func:`one_test_lookup` a target asked again with the same tests, in any
     order, gets its first answer, unless a read failed for that one.
