@@ -10,6 +10,7 @@ from sqlalchemy import select, update
 
 from repowise.core.analysis.health.marks import NOT_DETECTED_KEY
 from repowise.core.analysis.health.models import HealthFileMetricData, HealthReport, Usage
+from repowise.core.analysis.health.refactoring.models import RefactoringSuggestion as Suggestion
 from repowise.core.persistence import crud
 from repowise.core.persistence.models import HealthFinding, RefactoringSuggestion
 from repowise.core.pipeline.incremental import persist_partial_health
@@ -121,3 +122,35 @@ async def test_a_gain_or_a_count_that_moved_is_no_change_to_the_plan(async_sessi
     assert await _gain(async_session, repo_id) not in (0, plan["impact_delta"])
     changed = await async_session.scalar(select(RefactoringSuggestion.updated_at))
     assert changed.replace(tzinfo=UTC) == _LONG_AGO
+
+
+def _helper(files: list[str]) -> Suggestion:
+    """The plan of a block all of *files* have, as a pass that reads no findings makes it."""
+    occurrences = [{"file": path, "line_start": 1, "line_end": 40} for path in files]
+    return Suggestion(
+        refactoring_type="extract_helper", file_path=_HUB, target_symbol="price", line_start=1,
+        line_end=40, plan={"occurrences": occurrences}, evidence={}, impact_delta=0.0,
+        effort_bucket="S", blast_radius={"files": files}, confidence="high",
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("status", ["false_positive", "resolved"])
+async def test_a_plan_a_person_closed_keeps_its_gain_when_a_copy_moves(
+    async_session, status
+) -> None:
+    repo_id = (await insert_repo(async_session)).id
+    before, after = _helper([_HUB, "src/b.py"]), _helper([_HUB, "src/b.py"])
+    before.impact_delta = 1.5
+    after.plan["occurrences"][1] |= {"line_start": 11, "line_end": 50}
+    await crud.save_refactoring_suggestions(async_session, repo_id, [before])
+    row = await async_session.scalar(select(RefactoringSuggestion))
+    await crud.update_refactoring_suggestion_status(async_session, repo_id, row.id, status)
+
+    moved = await crud.upsert_moved_plans(
+        async_session, repo_id, [after], file_paths=[_HUB], refactoring_type="extract_helper"
+    )
+    await crud.finalize_refactoring_opportunities(async_session, repo_id)
+
+    [row] = await async_session.scalars(select(RefactoringSuggestion))
+    assert (moved, row.status, row.impact_delta) == (1, status, 1.5)
+    assert json.loads(row.plan_json)["occurrences"][1]["line_start"] == 11

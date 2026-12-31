@@ -33,6 +33,7 @@ from .biomarkers.untested_hotspot import BIOMARKER as UNTESTED_HOTSPOT
 from .complexity.walker import detect_inline_tests
 from .file_evaluator import FileEvaluator, _RunConfig
 from .models import HealthFindingData
+from .refactoring import CLONE_PLANS, RefactoringSuggestion
 
 if TYPE_CHECKING:
     from ..execution_graph import ExecutionGraphIndex
@@ -162,15 +163,59 @@ class NeighbourFile:
     findings: list[HealthFindingData] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class NeighbourPlans:
+    """Every plan of one kind in the untouched files of *file_paths*."""
+
+    refactoring_type: str
+    file_paths: list[str]
+    plans: list[RefactoringSuggestion]
+
+
+def neighbour_plans(
+    analyzer: HealthAnalyzer, evaluator: FileEvaluator, stored: StoredSignals
+) -> list[NeighbourPlans]:
+    """The plans of the unchanged files that other files can move.
+
+    A clone plan quotes the lines, history and source of every file with the block, and
+    lives in one of them. Making them all again is cheaper than telling which moved, and
+    leaves none behind when a run stored no health.
+    """
+    evaluator = dataclasses.replace(
+        evaluator, run=_RunConfig.read(stored.config), git_meta=stored.git_meta
+    )
+    # Without the co-change history the clones of two unchanged files read as dormant.
+    if not (evaluator.run.refactoring_enabled and stored.co_change_known and _compared(evaluator)):
+        return []
+    paths, plans = [], []
+    for pf in analyzer._target_files(None):
+        if pf.file_info.path not in stored.files:
+            continue
+        try:
+            found = evaluator.clone_plans(pf)
+        except Exception as exc:  # it keeps its stored plans, as a file that cannot be read
+            log.warning("neighbour_plans_failed", path=pf.file_info.path, error=repr(exc))
+            analyzer.note_failed(pf, exc)
+            continue
+        if found is not None:
+            paths.append(pf.file_info.path)
+            plans += found
+    return [NeighbourPlans(CLONE_PLANS, paths, plans)]
+
+
+def _compared(evaluator: FileEvaluator) -> bool:
+    """Whether this pass has an answer on clones. One that found none says so in its
+    diagnostics; one that did not look, failed or ran out of time has nothing to compare."""
+    diagnostics = evaluator.dup_report.diagnostics
+    return bool(diagnostics) and not diagnostics.get("timed_out")
+
+
 def evaluate_neighbours(
     analyzer: HealthAnalyzer, evaluator: FileEvaluator, stored: StoredSignals
 ) -> list[NeighbourFile]:
     """The unchanged files whose *stored* signals another file moved, evaluated again."""
     run = _RunConfig.read(stored.config)
-    # A pass that found no clones says so in its diagnostics; one that did not
-    # look, failed or ran out of time has no answer to compare.
-    diagnostics = evaluator.dup_report.diagnostics
-    compared = bool(diagnostics) and not diagnostics.get("timed_out")
+    compared = _compared(evaluator)
     readable = TEST_MARKERS | CLONE_MARKERS | GATED_MARKERS | COVERAGE_MARKERS | ORACLE_MARKERS
     others = [b.name for b in registered_biomarkers() if b.name not in readable]
     evaluator = dataclasses.replace(
