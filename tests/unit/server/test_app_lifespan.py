@@ -567,6 +567,7 @@ def embedder_env(monkeypatch, tmp_path):
         "REPOWISE_EMBEDDING_MODEL",
         "REPOWISE_EMBEDDING_DIMS",
         "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
         "OPENROUTER_API_KEY",
