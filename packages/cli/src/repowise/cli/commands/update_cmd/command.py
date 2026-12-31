@@ -2175,7 +2175,9 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
     if not opts.dry_run:
         stale_front_pages(run, file_diffs)
     stale_pages_naming_gone_files(run, file_diffs, opts)
-    _add_stale_pages(run, stale_renderer_paths, _unpaged_file_paths(run))
+    # A run that writes no pages must not record the fill as tried.
+    unpaged = _unpaged_file_paths(run) if can_regenerate_pages(run, opts) else []
+    _add_stale_pages(run, stale_renderer_paths, unpaged)
     _add_moved_hotspots(opts, run)
     _widen_for_full_render(run)
     _report_page_plan(run)
@@ -2185,11 +2187,13 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
 def _unpaged_file_paths(run: UpdateRun) -> list[str]:
     """Eligible files with no file page yet; rendered with the changed files.
 
-    None while the cap is reached: the pages it leaves out are omitted on purpose.
+    Asked each time: a commit elsewhere can make a file eligible, as when the near-copy
+    that had the page for its group goes. None while the cap is reached: the pages it
+    leaves out are omitted on purpose.
     """
     from .persistence import file_paths_without_page
 
-    if _file_page_cap_reached(run) or not _may_lack_file_pages(run):
+    if _file_page_cap_reached(run):
         return []
     missing = file_paths_without_page(
         run.repo_path, run.parsed_files, run.graph_builder, run.git_meta_map
@@ -2199,23 +2203,6 @@ def _unpaged_file_paths(run: UpdateRun) -> list[str]:
     if missing:
         console.print(f"Files with no page yet: [cyan]{len(missing)}[/cyan]")
     return missing
-
-
-def _may_lack_file_pages(run: UpdateRun) -> bool:
-    """Whether any eligible file can be without a page, so the lookup is worth its store read.
-
-    Either the stored scope counts some as omitted (or has no count yet), or
-    this run adds a path the plan does not render. Otherwise every eligible
-    file had a page at the last stamp. A file that turns eligible without a
-    diff is counted by the stamp after this run and filled by the next one.
-    """
-    omitted = _stored_file_pages(run).get("omitted")
-    if omitted is None or omitted:
-        return True
-    rendered = set(run.affected.regenerate)
-    return any(
-        fd.status in ("added", "renamed") and fd.path not in rendered for fd in own_diffs(run)
-    )
 
 
 def _add_stale_pages(

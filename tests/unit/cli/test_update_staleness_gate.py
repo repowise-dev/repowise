@@ -155,6 +155,7 @@ def test_planning_pages_records_the_commit_only_when_it_can_render(
     command._plan_pages(SimpleNamespace(cascade_budget=5, verbose=False, dry_run=False), run)
     # Without a model the stale pages wait for an update at this commit that has one.
     assert run.state.get(command.STALE_PAGES_PLANNED_KEY) == ("abc123" if renders else None)
+    assert (command.FILE_PAGE_FILL_KEY in run.state) == renders
 
 
 @pytest.mark.parametrize("full", [False, True], ids=["plain-update", "full-catch-up"])
