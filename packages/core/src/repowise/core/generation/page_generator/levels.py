@@ -67,20 +67,12 @@ def build_level01_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
     ]
 
     # ---- Level 1: symbol_spotlight (allow-set filtered) ----
-    parsed_by_path: dict[str, Any] = {p.file_info.path: p for p in run.parsed_files}
-    top_symbols: list[tuple[Any, Any]] = []
     chosen_ids = getattr(run.selection, "spotlight_symbol_ids", None) or {}
-    for file_path, sym_name in run.selection.symbol_spotlights:
-        pf = parsed_by_path.get(file_path)
-        if pf is None:
-            continue
-        # A file can declare the name more than once, so prefer the symbol that
-        # won the ranking over whichever comes first in the file.
-        same_name = [s for s in pf.symbols if s.name == sym_name]
-        chosen_id = chosen_ids.get((file_path, sym_name))
-        sym = next((s for s in same_name if s.id == chosen_id), None) or next(iter(same_name), None)
-        if sym is not None:
-            top_symbols.append((sym, pf))
+    top_symbols = [
+        found
+        for target in run.selection.symbol_spotlights
+        if (found := spotlight_symbol(run.repo_files, target, chosen_ids.get(target)))
+    ]
 
     level1 = [
         (
@@ -91,6 +83,22 @@ def build_level01_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
         if run._emit(compute_page_id("symbol_spotlight", f"{pf.file_info.path}::{sym.name}"))
     ]
     return level0 + level1
+
+
+def spotlight_symbol(
+    parsed_by_path: dict[str, Any], target: tuple[str, str], symbol_id: str | None
+) -> tuple[Any, Any] | None:
+    """The symbol a spotlight *target* renders, and its file.
+
+    A file can declare the name more than once, so prefer the symbol that won
+    the ranking over whichever comes first in the file.
+    """
+    path, name = target
+    if (parsed := parsed_by_path.get(path)) is None:
+        return None
+    same_name = [s for s in parsed.symbols if s.name == name]
+    symbol = next((s for s in same_name if s.id == symbol_id), None) or next(iter(same_name), None)
+    return None if symbol is None else (symbol, parsed)
 
 
 def _topo_order_code_files(run: _GenerationRun) -> None:

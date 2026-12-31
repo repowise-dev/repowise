@@ -57,8 +57,7 @@ class _Builder:
 
 
 # Forty production files with one distinct public function each, ranked by
-# how many other files call it: the default keeps MIN_SPOTLIGHTS (ten), the
-# margin protects fifteen.
+# how many other files call it: the default keeps MIN_SPOTLIGHTS (ten).
 _RANKED = [f"src/f{i:02d}.py" for i in range(40)]
 
 
@@ -152,11 +151,10 @@ class TestDeselectedFilePages:
 
 @pytest.mark.asyncio
 class TestDeselectedSpotlights:
-    async def test_far_outside_the_cut_is_retired(self, async_session, repo_id) -> None:
+    async def test_outside_the_cut_is_retired(self, async_session, repo_id) -> None:
         top = await _add(async_session, repo_id, "symbol_spotlight", "src/f00.py::fn0")
-        # Rank 13: past the cut of ten, inside the margin, so it is kept.
-        boundary = await _add(async_session, repo_id, "symbol_spotlight", "src/f12.py::fn12")
-        out = await _add(async_session, repo_id, "symbol_spotlight", "src/f20.py::fn20")
+        last = await _add(async_session, repo_id, "symbol_spotlight", "src/f09.py::fn9")
+        out = await _add(async_session, repo_id, "symbol_spotlight", "src/f10.py::fn10")
         test_sym = await _add(
             async_session, repo_id, "symbol_spotlight", "tests/test_a.py::test_a"
         )
@@ -164,7 +162,7 @@ class TestDeselectedSpotlights:
         swept = await _sweep(async_session, repo_id)
 
         assert sorted(swept) == sorted([out, test_sym])
-        assert await _ids(async_session) == {top, boundary}
+        assert await _ids(async_session) == {top, last}
 
     async def test_near_clone_loser_is_retired(self, async_session, repo_id) -> None:
         # Three same-shaped files in one directory: generation keeps the top one.

@@ -259,10 +259,6 @@ async def sweep_absent_symbol_spotlights(
     return stale
 
 
-# Hysteresis: a spotlight is retired only past this multiple of the selection's cut.
-SPOTLIGHT_RETIRE_MARGIN = 1.5
-
-
 async def sweep_deselected_pages(
     session: Any,
     repo_id: str,
@@ -279,20 +275,14 @@ async def sweep_deselected_pages(
     """
     from sqlalchemy import select
 
-    from repowise.core.generation.page_generator.helpers import _select_clone_representatives
-    from repowise.core.generation.selection.selector import (
-        SelectionInputs,
-        _is_code_file,
-        file_page_eligible,
-        rank_symbol_candidates,
-    )
+    from repowise.core.generation.selection.selector import file_page_eligible, select_spotlights
     from repowise.core.persistence.models import GitMetadata, Page
 
     parsed_by_path = {p.file_info.path: p for p in parsed_files or []}
     if not parsed_by_path or graph_builder is None:
         return []
     try:
-        pagerank = graph_builder.pagerank()
+        graph_builder.pagerank()
     except Exception:  # a released graph cannot rank anything
         return []
 
@@ -335,26 +325,7 @@ async def sweep_deselected_pages(
         ]
 
     if spot_rows:
-        # The same candidate pool generation ranks: near-clone losers out first.
-        parsed = list(parsed_by_path.values())
-        if getattr(config, "dedupe_near_clones", True):
-            losers = _select_clone_representatives(
-                [p for p in parsed if _is_code_file(p)], pagerank
-            )
-            parsed = [p for p in parsed if p.file_info.path not in losers]
-        ranked, keep = rank_symbol_candidates(
-            SelectionInputs(
-                parsed_files=parsed,
-                pagerank=pagerank,
-                betweenness={},
-                community={},
-                community_info=None,
-                git_meta_map={},
-                config=config,
-                symbol_uses=graph_builder.symbol_uses(),
-            )
-        )
-        kept = {target for _, target in ranked[: int(keep * SPOTLIGHT_RETIRE_MARGIN)]}
+        kept = select_spotlights(graph_builder, parsed_by_path.values(), config)
         for pid, target in spot_rows:
             path, sep, name = (target or "").partition("::")
             if sep and path in parsed_by_path and (path, name) not in kept:

@@ -570,6 +570,32 @@ def _rank_symbol_candidates(
     return ranked, keep, winners
 
 
+def select_spotlights(
+    graph_builder: Any, parsed_files: Iterable[Any], config: Any
+) -> dict[tuple[str, str], str]:
+    """The spotlights a full index of *parsed_files* writes: ``target -> symbol id``.
+
+    An update holds the whole repository's files and graph, so it renders and
+    retires by this choice, never by one among the files it re-renders.
+    """
+    parsed = list(parsed_files)
+    pagerank = graph_builder.pagerank()
+    losers = near_clone_paths(parsed, pagerank, enabled=getattr(config, "dedupe_near_clones", True))
+    ranked, keep, winners = _rank_symbol_candidates(
+        SelectionInputs(
+            parsed_files=[p for p in parsed if p.file_info.path not in losers],
+            pagerank=pagerank,
+            betweenness={},
+            community={},
+            community_info=None,
+            git_meta_map=None,
+            config=config,
+            symbol_uses=graph_builder.symbol_uses(),
+        )
+    )
+    return {target: winners[target] for _, target in ranked[:keep]}
+
+
 def _layer_map_from_kg(
     inputs: SelectionInputs,
 ) -> tuple[dict[str, str], dict[str, str]]:
