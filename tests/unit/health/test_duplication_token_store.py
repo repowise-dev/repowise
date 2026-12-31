@@ -368,6 +368,27 @@ def test_a_base_lost_before_the_rewrite_copies_it_costs_only_the_save(
     assert _update_matches_fresh(tmp_path, cache_dir, {"a.py"}).diagnostics.get("incremental")
 
 
+def test_a_saved_base_reads_back_equal(tmp_path: Path):
+    """The writer's own reader and a fresh load agree, and only the base is left."""
+    entries = {
+        "a": (["ID", "ID"], ["x", "y"], 2, [(2**63, 0, 1, 1), (5, 1, 1, 2)]),
+        "short": (["ID"], [""], 1, []),
+        "b": (["ID"], ["z"], 1, [(5, 0, 3, 3)]),
+    }
+    cache = _cache(tmp_path)
+    for key, entry in entries.items():
+        cache.put(key, *entry)
+    cache.save()
+    reread = _cache(tmp_path)
+
+    shared = cache._base.sharing(entries, {2**63})
+    assert shared == reread._base.sharing(entries, {2**63})
+    assert shared == {"a": (2, True), "short": (1, False), "b": (1, False)}
+    assert {key: reread.entry(key) for key in entries} == entries
+    assert [p.name for p in tmp_path.iterdir()] == [_CACHE_FILENAME]
+    reread.close()
+
+
 @pytest.mark.parametrize("changed", ["version", "tokenizer"])
 def test_a_base_of_another_version_runs_the_full_pipeline(
     tmp_path: Path, monkeypatch, changed: str
