@@ -175,8 +175,10 @@ class HealthWalkCache:
         a changed-files pass must not evict the walks of every file it skipped.
         Entries of deleted files then age out on the next whole-repo pass.
         """
-        if not self._fresh or (keep_unused and not self.misses):
-            return  # nothing the file does not hold
+        if not self._fresh:
+            return
+        if keep_unused and all(self._entries.get(k) is v for k, v in self._fresh.items()):
+            return  # the file holds every one
         files = {**self._entries, **self._fresh} if keep_unused else self._fresh
         try:
             dump_sealed_pickle(
