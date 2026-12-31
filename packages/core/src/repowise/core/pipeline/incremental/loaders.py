@@ -308,6 +308,7 @@ async def load_stored_file_signals(
             DRY_VIOLATION,
             GATED_MARKERS,
             NAMED_TEST_MARKERS,
+            ORACLE_MARKERS,
             StoredFile,
         )
         from repowise.core.analysis.health.perf.ranking import RANKED_MARKERS
@@ -335,7 +336,11 @@ async def load_stored_file_signals(
                     ).where(
                         HealthFinding.repository_id == repo.id,
                         HealthFinding.biomarker_type.in_(
-                            CLONE_MARKERS | GATED_MARKERS | RANKED_MARKERS | NAMED_TEST_MARKERS
+                            CLONE_MARKERS
+                            | GATED_MARKERS
+                            | RANKED_MARKERS
+                            | NAMED_TEST_MARKERS
+                            | ORACLE_MARKERS
                         ),
                         # Marked as fixed: finding it again reopens it.
                         HealthFinding.status != "resolved",
@@ -345,10 +350,14 @@ async def load_stored_file_signals(
                 partners: dict[str, set[str]] = {}
                 gated: dict[str, dict[str, tuple[dict[str, Any], ...]]] = {}
                 ranked: set[str] = set()
+                silent: set[str] = set()
                 named: dict[str, dict[tuple[int | None, int | None], str | None]] = {}
                 # The open row last, then the latest: it says what stands now.
                 for row in sorted(rows, key=lambda row: (row.status == "open", row.updated_at)):
                     details = detail_map(row)
+                    if row.biomarker_type in ORACLE_MARKERS:
+                        silent.add(row.file_path)
+                        continue
                     if row.biomarker_type in NAMED_TEST_MARKERS:
                         for action in filter(None, details.get("actions") or ()):
                             if row.status == "open" and action.get("kind") == "add-tests":
@@ -393,6 +402,7 @@ async def load_stored_file_signals(
                         frozenset(unmapped.get(path, ())),
                         (lines, branches),
                         named.get(path, {}),
+                        path in silent,
                     )
                     for path, tested, pct, lines, branches in files
                 }
