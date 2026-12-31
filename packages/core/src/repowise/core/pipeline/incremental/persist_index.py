@@ -28,7 +28,7 @@ from ._common import LogFn, _noop_log
 from .commits import persist_incremental_commits
 from .external_systems import refresh_external_systems
 from .health import persist_partial_health
-from .loaders import gone_git_paths
+from .loaders import gone_files, gone_git_paths
 from .prune import (
     PRUNE_FAILURE_STEP,
     REQUIRED_PRUNE_RETRY_STEPS,
@@ -599,9 +599,16 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
     # After every step that upserts rows by path on purpose: the git step
     # indexes the changed *paths*, deleted ones included, so the prune has to
     # have the final say on what the store claims.
-    from ..persist import HeldPrune
+    from repowise.core.persistence.crud.analysis.function_facts import settle_gone_rows
+
+    from ..persist import HeldPrune, _FileLiveness
 
     held = HeldPrune()
+    gone = gone_files(ctx.file_diffs, ctx.parsed_files)
+    # A report that could not read a file may have missed where a function went.
+    paired = ctx.health_written and not getattr(ctx.partial_health_report, "incomplete", None)
+    # A deletion not committed yet may be half of a move: its commit pairs them again.
+    waiting = _FileLiveness(ctx.repo_path).named_again(gone, owed=False) if paired else gone
     await prune_deleted_files(
         ctx.session,
         ctx.repo_id,
@@ -617,12 +624,17 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         left_index=_left_index(ctx),
         outside_links=_outside_links(ctx),
         held=held,
+        unpaired=waiting,
         skip=ctx.skip,
         log=ctx.log,
         degraded=ctx.degraded,
         prune_refusals=ctx.prune_refusals,
         timings=ctx.timings,
     )
+    if paired:
+        # Also those an earlier run left waiting: their graph nodes went then, so the
+        # prune does not see them.
+        await settle_gone_rows(ctx.session, ctx.repo_id, gone, waiting)
     if ctx.prune_refusals:
         raise PruneHoldError(ctx.failed_steps or (), held=held)
 

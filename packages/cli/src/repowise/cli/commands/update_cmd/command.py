@@ -2436,7 +2436,6 @@ def _left_out_health(
     run: UpdateRun, measured: set[str], analyze: Callable[..., tuple[Any, Any]]
 ) -> LeftOutPass:
     """The changed files' health pass, for the re-score that stands for it."""
-    from repowise.core.pipeline.incremental import load_departed_functions
     from repowise.core.pipeline.phases.git import transient_git_signals
 
     # The blame is taken off this run's rows before they are stored.
@@ -2446,7 +2445,6 @@ def _left_out_health(
         run.base_ref,
         transient_git_signals(rows),
         measured,
-        run_async(load_departed_functions(run.repo_path, run.file_diffs, log=console.print)),
         lambda: analyze(git_meta_map=rows, dead_code=False)[0],
     )
 

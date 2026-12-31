@@ -826,7 +826,9 @@ async def rebuild_symbol_hotness(
         await replace_workload_hotness(session, repository_id, [])
         return None
     runs, costs = inputs
-    current = CurrentFunctions.from_bodies(await stored_bodies(session, repository_id, None))
+    current = CurrentFunctions.from_bodies(
+        await stored_bodies(session, repository_id, None, indexed=True)
+    )
     paths = {
         file_of_symbol(current.current_id(cost)) for rows in costs.values() for cost in rows
     }

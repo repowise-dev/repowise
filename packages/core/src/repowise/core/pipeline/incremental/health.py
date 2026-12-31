@@ -617,7 +617,6 @@ async def persist_partial_health(
                     # Where a moved function came from: its file was deleted or renamed away.
                     departed={*renames, *(getattr(report, "deleted_paths", None) or ())},
                     renames=renames,
-                    pruned=getattr(report, "departed_functions", ()),
                     commit=analyzed_commit,
                     similar=similar_by_source(repo_path, getattr(report, "base_commit", None)),
                 )

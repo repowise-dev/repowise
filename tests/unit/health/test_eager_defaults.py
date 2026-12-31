@@ -119,9 +119,17 @@ async def test_stored_eager_defaults_reach_the_next_step_for_production_rows(sto
 
     from repowise.core.persistence.crud import write_function_facts
     from repowise.core.persistence.crud.analysis.evidence import step_findings
-    from repowise.core.persistence.models import FunctionFact
+    from repowise.core.persistence.models import FunctionFact, GraphNode
 
     session, repo = store
+    session.add(
+        GraphNode(
+            repository_id=repo, node_id="pkg/utils.py::TypeTracker::wrap", node_type="symbol"
+        )
+    )
+    session.add(
+        GraphNode(repository_id=repo, node_id="tests/test_utils.py::helper", node_type="symbol")
+    )
     await write_function_facts(
         session,
         repo,

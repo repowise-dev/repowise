@@ -16,6 +16,7 @@ from repowise.core.persistence.models import (
     EvidenceRun,
     EvidenceSymbolCost,
     FunctionFact,
+    GraphNode,
     HealthFileMetric,
     Repository,
     SymbolHotness,
@@ -71,6 +72,7 @@ def _index(root: Path, head: str | None) -> None:
                     ))
                     session.add(FunctionFact(repository_id="r1", symbol_id=sid,
                                              body_digest=name * 32, lineage_id=name * 16))
+                    session.add(GraphNode(repository_id="r1", node_id=sid, node_type="symbol"))
         finally:
             await engine.dispose()
 

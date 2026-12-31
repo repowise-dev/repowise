@@ -120,6 +120,7 @@ def test_working_tree_then_commit_twice_stores_a_fresh_index(
     _use(monkeypatch, repo)
     _due(monkeypatch, due)
     _invoke(runner, repo, *_INIT)
+    lineage = _lineage(repo)
 
     def grow() -> None:
         # Not another copy of `run`: a third copy moves a clone plan of files left alone.
@@ -142,9 +143,51 @@ def test_working_tree_then_commit_twice_stores_a_fresh_index(
         _invoke(runner, fresh, *_INIT)
         _use(monkeypatch, repo)
         assert not (moved := _differences(_stored(repo), _stored(fresh))), _shown(moved)
+        assert _lineage(repo) == lineage
         # The next update can tell what this one judged the files by.
         kept = load_sealed_pickle(repo / ".repowise" / _CACHE_NAME, domain=_CACHE_NAME)
         assert kept["health_usage"]
+
+
+def test_a_plain_move_after_an_uncommitted_edit_keeps_the_lineage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _new(tmp_path / "repo")
+    runner = CliRunner()
+    _use(monkeypatch, repo)
+    _due(monkeypatch, False)
+    _invoke(runner, repo, *_INIT)
+    lineage = _lineage(repo)
+
+    busy = repo / "src/app/busy.py"
+    busy.write_text(busy.read_text() + "\n\ndef more(x):\n    return x\n")
+    _invoke(runner, repo, *_UPDATE, "--working-tree")
+    busy.rename(busy.with_name("hectic.py"))
+    _invoke(runner, repo, *_UPDATE, "--working-tree")
+    _commit(repo, "feat: move busy")
+    _invoke(runner, repo, *_UPDATE)
+
+    assert _lineage(repo) == lineage
+
+
+@pytest.mark.parametrize("due", [True, False], ids=["re-score due", "not due"])
+def test_a_file_deleted_before_its_commit_leaves_no_function_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, due: bool
+) -> None:
+    repo = _new(tmp_path / "repo")
+    runner = CliRunner()
+    _use(monkeypatch, repo)
+    _due(monkeypatch, due)
+    _invoke(runner, repo, *_INIT)
+    waiting = "SELECT symbol_id FROM function_facts WHERE symbol_id LIKE '%/busy.py::%'"
+
+    (repo / "src/app/busy.py").unlink()
+    _invoke(runner, repo, *_UPDATE, "--working-tree")
+    assert _read(repo, waiting) == [("src/app/busy.py::busy",)]
+    _commit(repo, "feat: drop busy")
+    _invoke(runner, repo, *_UPDATE)
+
+    assert _read(repo, waiting) == []
 
 
 @pytest.mark.parametrize(
