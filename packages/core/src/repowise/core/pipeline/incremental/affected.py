@@ -14,6 +14,8 @@ changed by name. An unchanged file can only resolve differently when
   type references are compared with those names, not its text; in Python,
   TypeScript and JavaScript they are followed (:mod:`.moved_types`);
 * it imports a file whose default export changed;
+* its typed calls follow an import into a file no type engine reads (a component) whose
+  names changed;
 * its typed calls rest on a declaration the edit changed, or on one it now adds
   where a name was looked for in vain: the last build saved what each file read
   (:mod:`repowise.core.ingestion.type_engine.stored_reads`).
@@ -32,7 +34,11 @@ from dataclasses import replace
 from pathlib import PurePosixPath
 from typing import Any
 
-from repowise.core.ingestion.models import CONTAINMENT_EDGE_TYPES, TEMPORAL_EDGE_TYPES
+from repowise.core.ingestion.models import (
+    CONTAINMENT_EDGE_TYPES,
+    TEMPORAL_EDGE_TYPES,
+    TS_JS_LANGUAGES,
+)
 
 from ._common import logger
 
@@ -453,9 +459,9 @@ def _may_reroute(
 
 
 def _family(parsed: Any) -> str:
-    """The language whose resolver reads *parsed*'s imports; JS and TS share one."""
+    """The language whose resolver reads *parsed*'s imports; JS, TS and components share one."""
     language = parsed.file_info.language
-    return "typescript" if language == "javascript" else language
+    return "typescript" if language in TS_JS_LANGUAGES else language
 
 
 def _rerouted_files(
@@ -547,6 +553,10 @@ _MOCKED_LANGUAGES = frozenset({"typescript", "javascript"})
 
 _NAME_WORD = re.compile(r"[\w$]+")
 
+#: Languages whose files are resolved from their parse: a word of the markup or a comment
+#: binds nothing. The text only tells whether a function calls itself.
+_READ_BY_SITES = frozenset({"svelte"})
+
 # What may stand on either side of a spelled word for it to be the whole word.
 _WORD_BYTES = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
 
@@ -588,6 +598,25 @@ def _files_spelling(
         and _resolvable(parsed)
         and _spells(source_map.get(path), exact, folded)
     }
+
+
+def _parsed_words(parsed: Any) -> Iterator[str]:
+    """The words of every name *parsed* can look up. An import's path is not one: it is resolved again."""
+    yield from _site_words(parsed)
+    # What a file declares it does not look up: every ``+page.svelte`` is a component ``page``.
+    others = [*parsed.export_aliases, *parsed.export_aliases.values()]
+    for site in (*parsed.calls, *parsed.references, *parsed.task_uses):
+        others += [site.namespace, *(site.argument_types or ()), *(site.argument_names or ()), *(site.supplied_props or ())]
+    others += [sym.signature.replace(sym.name, " ", 1) for sym in parsed.symbols if sym.signature]
+    others += [rel.written for rel in parsed.heritage] + [ref.qualifier for ref in parsed.type_refs]
+    for imp in parsed.imports:
+        others += [*imp.imported_names, *(name for b in imp.bindings for name in (b.local_name, b.exported_name))]
+    yield from (word for name in others if name for word in _NAME_WORD.findall(name))
+
+
+def _files_with_sites_of(parsed_files: dict[str, Any], names: Collection[str]) -> set[str]:
+    """Files whose parse holds one of *names*."""
+    return {path for path, pf in parsed_files.items() if not names.isdisjoint(_parsed_words(pf))}
 
 
 def _files_naming(parsed_files: dict[str, Any], names: Collection[str]) -> set[str]:
@@ -662,7 +691,7 @@ def _files_under_moved_mocks(
 
 def _site_words(parsed: Any) -> Iterator[str]:
     """The words of everything *parsed* looks up by name: calls, value references, bases, types."""
-    for site in (*parsed.calls, *parsed.references):
+    for site in (*parsed.calls, *parsed.references, *parsed.task_uses):
         while site is not None:
             for value in (site.target_name, site.receiver_name, getattr(site, "scope_name", None)):
                 yield from _NAME_WORD.findall(value or "")
@@ -830,6 +859,30 @@ def _moved_imports(
     return moved | {("imports", path) for _, path, _ in moved}
 
 
+def _imports_without_engine(
+    plan: Any,
+    targets_of: Callable[[str], list[tuple[str, ...]]],
+    resolutions: dict[str, tuple],
+    parsed_files: dict[str, Any],
+) -> set[tuple[str, ...]]:
+    """The keys of the imports that lead to a file of ``plan.without_engine``, in any file
+    whose typed calls are kept.
+
+    A typed call asks such a file for a name, not for a declaration an engine keeps, and
+    may ask through the import of a file that passes the name on.
+    """
+    if not plan.without_engine:
+        return set()
+    edited = set(plan.scope)
+    keys: set[tuple[str, ...]] = set()
+    for path in _files_with_reads(parsed_files, ()):
+        found = targets_of(path) if path in edited else [saved[2] for saved in resolutions[path][1]]
+        for imp, targets in zip(parsed_files[path].imports, found, strict=True):
+            if not plan.without_engine.isdisjoint(targets):
+                keys.add(("import", path, imp.module_path))
+    return keys
+
+
 def expand_scope(
     graph_builder: Any,
     plan: Any,
@@ -898,7 +951,12 @@ def expand_scope(
         if pf.file_info.language not in READS_KEPT or pf.file_info.language in _C_LANGUAGES
     }
     kept = {p: pf for p, pf in parsed_files.items() if p not in unread}
-    spelling = _files_spelling(unread, source_map, names - include_only, plan.stems, scope)
+    read_by_text = {p: pf for p, pf in unread.items() if pf.file_info.language not in _READ_BY_SITES}
+    spelling = _files_spelling(read_by_text, source_map, names - include_only, plan.stems, scope)
+    at_sites = {p: pf for p, pf in unread.items() if p not in read_by_text}
+    spelling |= _files_with_sites_of(at_sites, names - include_only)
+    # Only a type is ever looked up by a file's name.
+    spelling |= _files_typed_by_name(at_sites, (), plan.stems)
     edited = {*plan.scope, *rerouted}
     scope |= _without_other_languages(spelling, plan, edited, parsed_files, source_map)
     exact = {p: pf for p, pf in kept.items() if pf.file_info.language in EXACT_TYPE_LANGUAGES}
@@ -912,6 +970,7 @@ def expand_scope(
     scope |= _files_naming(parsed_files, plan.site_names)
     scope |= _files_naming(unread, plan.value_members)
     changed = plan.declarations | _moved_imports(plan, rerouted, targets_of, resolutions, parsed_files)
+    changed |= _imports_without_engine(plan, targets_of, resolutions, parsed_files)
     resting = _files_resting_on(parsed_files, engine_reads, changed, scope)
     if resting is None:
         return PatchPlan(False, reason="no record of what typed calls were read from")

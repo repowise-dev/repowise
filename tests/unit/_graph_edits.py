@@ -297,6 +297,100 @@ export function loose() { return ping(); }
     without=frozenset({"return_type"}),
 )
 
+_SVELTE = Language(
+    _files("""
+=== src/types.ts
+export class Foo { run() { return 1; } }
+export class Bar { run() { return 2; } }
+=== src/bases.ts
+export class Base { save() { return 1; } }
+export class Other { save() { return 2; } }
+=== src/Kinds.svelte
+<script module lang="ts">
+  import { Base, Other } from './bases';
+  import { Bar, Foo } from './types';
+  export class Child extends Base {}
+  export class Holder { item: Foo = make(); }
+  export const root = new Foo();
+  export function typed(): Foo { return build(); }
+</script>
+=== src/Util.svelte
+<script module lang="ts">
+  export function clean(s: string) { return s; }
+  export function trim(s: string) { return s; }
+</script>
+<slot />
+=== src/hub.ts
+export { default as Fancy } from './Card.svelte';
+export { tidy } from './Names.svelte';
+=== src/Names.svelte
+<script module lang="ts">
+  export { clean as tidy } from './Util.svelte';
+</script>
+=== src/Card.svelte
+<script lang="ts">
+  import { trim } from './Util.svelte';
+  export let title = '';
+</script>
+<h1>{trim(title)}</h1>
+=== src/Extra.svelte
+<script module lang="ts">
+  export function ping() { return 0; }
+</script>
+=== src/use.ts
+import Card from './Card.svelte';
+import { Fancy, tidy } from './hub';
+import { Child, root, typed } from './Kinds.svelte';
+import { clean, trim } from './Util.svelte';
+export function use(target: Element) {
+  new Card({ target });
+  new Fancy({ target });
+  root.run();
+  typed().run();
+  new Child().save();
+  tidy(clean(trim('x')));
+}
+=== src/Page.svelte
+<script lang="ts">
+  import Card from './Card.svelte';
+  import Extra from './Extra.svelte';
+  import { Fancy, tidy } from './hub';
+  import { Child, Holder, root, typed } from './Kinds.svelte';
+  import { clean, trim } from './Util.svelte';
+  function use() {
+    root.run();
+    new Holder().item.run();
+    const a = typed();
+    a.run();
+    new Child().save();
+    return tidy(clean(trim('x')));
+  }
+</script>
+<Card title={trim('a')} on:click={use} />
+<Fancy />
+{#if tidy('b')}<Extra />{/if}
+=== src/Loose.svelte
+<script lang="ts">
+  function loose() { return ping(); }
+</script>
+<Badge on:click={loose} />
+"""),
+    (
+        _swap("rename", "src/Util.svelte", "function clean(", "function scrub("),
+        _swap("duplicate", "src/Card.svelte", "<h1>", "<script module>export function ping() {}</script>\n<h1>"),
+        _swap("delete", "src/Util.svelte", "  export function trim(s: string) { return s; }\n", ""),
+        _swap("return_type", "src/Kinds.svelte", "typed(): Foo", "typed(): Bar"),
+        _swap("field_type", "src/Kinds.svelte", "item: Foo", "item: Bar"),
+        _swap("base_class", "src/Kinds.svelte", "extends Base", "extends Other"),
+        _swap("imports", "src/Names.svelte", "clean as tidy", "trim as tidy"),
+        _swap("initialiser", "src/Kinds.svelte", "new Foo()", "new Bar()"),
+        _swap("body", "src/Page.svelte", "<Card title={trim('a')} on:click={use} />", "<Card />"),
+        Edit("move_file", move=(("src/Card.svelte", "src/Panel.svelte"),)),
+        Edit("add_file", add=(("src/Badge.svelte", "<b>new</b>\n"),)),
+        Edit("remove_file", remove=("src/Extra.svelte",)),
+    ),
+)
+
 _GO = Language(
     _files("""
 === go.mod
@@ -988,6 +1082,7 @@ LANGUAGES: Mapping[str, Language] = {
     "python": _PYTHON,
     "typescript": _TYPESCRIPT,
     "javascript": _JAVASCRIPT,
+    "svelte": _SVELTE,
     "go": _GO,
     "rust": _RUST,
     "c": _C,

@@ -66,6 +66,7 @@ class SurfaceKeys:
     cross_names: frozenset[str] = frozenset()
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
     switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
+    without_engine: frozenset[str] = frozenset()
     retyped: frozenset[str] = frozenset()
     value_members: frozenset[str] = frozenset()
     languages: frozenset[str] = frozenset()
@@ -362,6 +363,7 @@ def surface_keys(
     module_imports_changed: set[str] = set()
     import_names: dict[str, frozenset[str]] = {}
     switched: dict[str, tuple[tuple, tuple]] = {}
+    without_engine: set[str] = set()
     retyped: set[str] = set()
     value_members: set[str] = set()
     counted: set[str] = set()
@@ -371,6 +373,8 @@ def surface_keys(
         if (after or before).file_info.language == "go":
             edit_names |= _go_clause_names(path, before, after, parsed_files)
             retyped |= _go_retyped(before, after)
+        if (after or before).file_info.language not in READS_KEPT and (edit_names or via_importers):
+            without_engine.add(path)
         if imported:
             import_names[path] = frozenset(imported)
         if before is not None and after is not None and any(bindings := switched_bindings(before, after)):
@@ -407,6 +411,7 @@ def surface_keys(
         cross_names=frozenset(cross_names - names),
         import_names=tuple(sorted(import_names.items())),
         switched=tuple(switched.items()),
+        without_engine=frozenset(without_engine),
         retyped=frozenset(_hierarchy(retyped, _class_index(parses)[1]) if retyped else ()),
         value_members=frozenset(value_members),
         languages=frozenset(
