@@ -328,7 +328,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "type_only": false
           }
         ],
         "is_reexport": false,
@@ -357,7 +358,8 @@
             "is_static_import": false,
             "member_of": null,
             "line": null,
-            "column": null
+            "column": null,
+            "type_only": false
           }
         ],
         "is_reexport": false,

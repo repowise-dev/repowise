@@ -59,3 +59,44 @@ def test_type_only_reexport_does_not_load_a_component(tmp_path: Path, ext: str):
         f"Card.{ext}": _app(ext, "", "<div />"),
     }
     assert not _build_calls(tmp_path, files)
+
+
+def test_named_helper_can_share_the_component_filename(tmp_path: Path):
+    files = {
+        "App.svelte": _app("svelte", 'import { Render } from "./index";', "<Render />"),
+        "index.ts": 'export { Card as Render } from "./Card.svelte";\n',
+        "Card.svelte": '<script module lang="ts">\nexport function Card() {}\n</script>\n',
+    }
+    assert _build_calls(tmp_path, files) == {("App.svelte::App", "Card.svelte::Card")}
+
+
+@pytest.mark.parametrize("ext", ["svelte", "vue"])
+def test_mixed_reexport_keeps_only_runtime_bindings(tmp_path: Path, ext: str):
+    files = {
+        f"App.{ext}": _app(ext, 'import { Shape, View } from "./index";', "<Shape /><View />"),
+        "index.ts": f'export {{ type helper as Shape, default as View }} from "./Card.{ext}";\n',
+        f"Card.{ext}": '<script module lang="ts">\nexport function helper() {}\n</script>\n',
+    }
+    assert _build_calls(tmp_path, files) == {(f"App.{ext}::App", f"Card.{ext}::Card")}
+
+
+@pytest.mark.parametrize("ext", ["svelte", "vue"])
+def test_type_only_name_in_a_mixed_import_is_not_a_value(tmp_path: Path, ext: str):
+    files = {
+        f"App.{ext}": _app(
+            ext,
+            f'import View, {{ type helper as Shape }} from "./Card.{ext}";',
+            "<Shape /><View />",
+        ),
+        f"Card.{ext}": '<script module lang="ts">\nexport function helper() {}\n</script>\n',
+    }
+    assert _build_calls(tmp_path, files) == {(f"App.{ext}::App", f"Card.{ext}::Card")}
+
+
+@pytest.mark.parametrize("ext", ["svelte", "vue"])
+def test_direct_type_import_cannot_render_a_component(tmp_path: Path, ext: str):
+    files = {
+        f"App.{ext}": _app(ext, f'import type View from "./Card.{ext}";', "<View />"),
+        f"Card.{ext}": _app(ext, "", "<div />"),
+    }
+    assert not _build_calls(tmp_path, files)

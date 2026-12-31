@@ -1963,6 +1963,8 @@ class CallResolver(
             and call.argument_count is None
             and self._language_of(file_path) in ("svelte", "vue")
         ):
+            if binding.type_only:
+                return True, None
             matched, target = self._sfc_import_target(file_path, binding)
             if matched:
                 return True, self._resolved_callable(

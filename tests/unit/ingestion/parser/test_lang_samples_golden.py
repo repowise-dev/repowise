@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from repowise.core.ingestion.models import TS_JS_LANGUAGES
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.traverser import _detect_language
 from tests.unit.ingestion.parser._helpers import _make_file_info
@@ -27,7 +28,18 @@ LANGUAGES = sorted(p.name for p in SAMPLES.iterdir() if p.is_dir())
 
 #: Languages the type engine reads the facts of.
 _LOWERED = frozenset(
-    {"cpp", "csharp", "java", "kotlin", "php", "python", "rust", "swift", "typescript", "javascript"}
+    {
+        "cpp",
+        "csharp",
+        "java",
+        "kotlin",
+        "php",
+        "python",
+        "rust",
+        "swift",
+        "typescript",
+        "javascript",
+    }
 )
 
 # ``file_info`` fields that describe the machine, not the parse.
@@ -55,6 +67,10 @@ def _parse_language(parser: ASTParser, language: str) -> dict:
         row = dataclasses.asdict(parser.parse_file(info, source))
         for key in _VOLATILE_INFO:
             row["file_info"].pop(key)
+        if info.language not in TS_JS_LANGUAGES:
+            for imp in row["imports"]:
+                for binding in imp["bindings"]:
+                    assert binding.pop("type_only") is False
         if info.language != "tcl":
             # Keep Tcl-only call metadata out of other languages' snapshots.
             for key in ("calls", "references"):

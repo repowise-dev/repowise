@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from ..analysis.public_api import _Resolver, import_reexports
+from ..analysis.public_api import _Resolver, forwards, import_reexports
 from .extractors.synthetic_symbols.sfc_component import component_name
 from .models import TS_JS_LANGUAGES, Import, NamedBinding, ParsedFile
 
@@ -65,6 +65,10 @@ def _renames_on_the_way(binding: NamedBinding | None, name: str) -> bool:
     return binding is not None and (binding.exported_name or name) != name
 
 
+def _explicit_binding(parsed: ParsedFile, binding: NamedBinding) -> bool:
+    return any(b is binding for imp in parsed.imports for b in imp.bindings)
+
+
 class BarrelForwardingMixin:
     """Barrel origin maps, built once at construction."""
 
@@ -91,10 +95,15 @@ class BarrelForwardingMixin:
         if path not in self._sfc_reexports:
             parsed = self._parsed_files[path]
             self._sfc_reexports[path] = {
-                public: (source, original, imp.type_only)
+                binding.local_name: (
+                    binding.source_file,
+                    binding.exported_name,
+                    imp.type_only or binding.type_only,
+                )
                 for imp in parsed.imports
-                for public, original, source in import_reexports(imp, parsed, self._parsed_files)
-                if public and original
+                if forwards(imp, parsed)
+                for binding in imp.bindings
+                if binding.source_file and binding.exported_name and binding.local_name != "*"
             }
         return self._sfc_reexports[path].get(name)
 
@@ -120,15 +129,17 @@ class BarrelForwardingMixin:
         self, caller: str, binding: NamedBinding, path: str, name: str, language: str
     ) -> str | None:
         component = component_name(path, language)
+        wanted = component if name == "default" else name
+        target = self._published(path, wanted, top_level=True) if wanted else None
+        if not target:
+            return None
+        symbol = self._symbols_by_id[target]
+        synthetic = symbol.kind == "class" and symbol.signature == f"<{component} />"
         if name == "default":
-            return self._published(path, component, top_level=True) if component else None
-        if name == component:
-            explicit = any(
-                b is binding for imp in self._parsed_files[caller].imports for b in imp.bindings
-            )
-            if explicit:
-                return None
-        return self._published(path, name, top_level=True)
+            return target if synthetic else None
+        if synthetic and _explicit_binding(self._parsed_files[caller], binding):
+            return None
+        return target
 
     def _record_own_exports(self) -> None:
         resolver: _Resolver | None = None
