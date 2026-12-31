@@ -134,6 +134,8 @@ class RepoUpdateResult:
     symbol_count: int = 0
     error: str | None = None
     first_time_indexed: bool = False  # True if this run was a first-time index
+    # Why an earlier update's repair was given up, with the re-index command.
+    repair_dropped: str | None = None
     # state.json "knowledge_graph" summary block when this run refreshed the
     # KG; None means the persisted block is still current. State-file writes
     # stay with the caller, so the block rides on the result.
@@ -440,7 +442,7 @@ async def _incremental_repo_update(
 
     report = None if rescore_health or rescan_security else partial_health_report
     kg_state = _export_kg_state(repo_path, alias, kg)
-    marker: dict[str, Any] = {}
+    marker: dict[str, Any] = {"last_sync_commit": get_head_commit(repo_path)}
     record_repair_marker(marker, state, failed_steps)
     timings.stop("run")
     return RepoUpdateResult(
@@ -819,7 +821,11 @@ async def update_single_repo_index(
     if reason is None:
         # Re-cover a range an earlier update failed to persist, as the
         # single-repo update does.
-        from ...pipeline.incremental.repair import resolve_repair_base, unchecked_repair_marker
+        from ...pipeline.incremental.repair import (
+            dropped_repair_line,
+            resolve_repair_base,
+            unchecked_repair_marker,
+        )
 
         base_ref, give_up = resolve_repair_base(repo_path, state, str(base_ref), None)
         if give_up is not None:
@@ -840,6 +846,8 @@ async def update_single_repo_index(
         if incremental_result is not None:
             if unrepaired is not None and incremental_result.pending_repair is None:
                 incremental_result.pending_repair = unrepaired
+            if give_up is not None and incremental_result.updated:
+                incremental_result.repair_dropped = dropped_repair_line(give_up, repo_path)
             return incremental_result
         reason = "update_failed"
 

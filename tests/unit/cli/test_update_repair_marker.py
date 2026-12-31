@@ -16,10 +16,13 @@ import pytest
 from repowise.core.pipeline.incremental.persist_index import REFACTORING_QUEUE_STEP
 from repowise.core.pipeline.incremental.repair import (
     _REPAIR_MAX_COMMITS,
+    owed_repair_line,
     record_repair_marker,
     resolve_repair_base,
     unchecked_repair_marker,
 )
+
+_HEAD, _OLD = "a" * 40, "b" * 40
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -68,6 +71,15 @@ def test_consecutive_failures_keep_the_oldest_unrepaired_commit():
     record_repair_marker(new_state, prior, ["Health persist"])
     assert new_state["pending_repair"]["from_commit"] == "c0"
     assert new_state["pending_repair"]["steps"] == ["Git persist", "Health persist"]
+
+
+def test_a_repair_that_fails_after_a_reset_to_its_commit_is_still_owed():
+    marker = {"from_commit": _OLD, "steps": ["Git persist"]}
+    prior = {"last_sync_commit": _HEAD, "pending_repair": marker}
+    new_state: dict = {"last_sync_commit": _OLD}
+    record_repair_marker(new_state, prior, ["Git persist"])
+    assert new_state["pending_repair"]["from_commit"] == _HEAD
+    assert owed_repair_line(new_state, Path.cwd()) is not None
 
 
 def test_a_junk_marker_does_not_crash_the_update():
@@ -190,3 +202,24 @@ def test_a_widened_given_up_or_junk_marker_is_not_kept():
     assert unchecked_repair_marker({"pending_repair": {"from_commit": "-x"}}, _SHA, None) is None
     assert unchecked_repair_marker({"pending_repair": "garbage"}, _SHA, None) is None
     assert unchecked_repair_marker({}, _SHA, None) is None
+
+
+@pytest.mark.parametrize(
+    ("state", "says"),
+    [
+        ({}, None),
+        ({"pending_repair": "torn"}, None),
+        ({"pending_repair": {"from_commit": "--output=x"}}, None),
+        ({"pending_repair": {"from_commit": _HEAD, "steps": ["Git persist"]}}, None),
+        ({"pending_repair": {"from_commit": _OLD}}, "everything. `repowise update --index-only`"),
+        (
+            {"pending_repair": {"from_commit": _OLD, "steps": ["Git persist", "Symbol persist"]}},
+            "everything (Git persist, Symbol persist). `repowise update --index-only`",
+        ),
+        ({"prune_refused_at": "head"}, "`repowise update` says how to settle it."),
+    ],
+    ids=["clean", "unreadable", "no-commit-id", "at-head", "no-steps", "steps", "held-deletion"],
+)
+def test_the_owed_line_names_a_command_only_when_it_repairs_something(state, says) -> None:
+    line = owed_repair_line({"last_sync_commit": _HEAD, **state}, Path.cwd())
+    assert line is None if says is None else says in line

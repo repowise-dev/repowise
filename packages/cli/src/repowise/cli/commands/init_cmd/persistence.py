@@ -987,6 +987,8 @@ def stamp_fresh_index(state: dict[str, Any], repo_path: Path, result: Any) -> No
 
     state["config_fingerprint"] = config_fingerprint(repo_path)
     state["config_dependency_fingerprints"] = config_dependency_fingerprints(repo_path)
+    # Every row was just written, also those an earlier update failed to store.
+    state.pop("pending_repair", None)
     # This init records only a provider the repo chose, so there is no
     # inherited one for a later review to find.
     state[PIN_REVIEWED_KEY] = True
