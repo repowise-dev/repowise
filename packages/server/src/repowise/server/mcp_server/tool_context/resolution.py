@@ -513,6 +513,11 @@ _RESOLVERS: tuple[Resolver, ...] = (
 
 async def resolve_target(q: TargetQuery) -> Resolution:
     """Run the ladder; the first resolver that answers wins."""
+    if not q.target.strip():
+        return {
+            "target": q.target,
+            "error": f"Target not found: '{q.target}'. A non-empty name is required.",
+        }
     for resolver in _RESOLVERS:
         found = await resolver(q)
         if found is not None:
