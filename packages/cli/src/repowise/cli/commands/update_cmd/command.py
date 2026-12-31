@@ -1240,6 +1240,7 @@ def _widen_to_pending_repair(run: UpdateRun) -> None:
         )
         # Dropped in memory only: every save_state past the lock builds on this dict.
         run.state.pop("pending_repair", None)
+        run.repair_dropped = True
     elif repaired_ref != base:
         console.print(
             f"[dim]Re-covering commits an earlier update did not finish "
@@ -1577,7 +1578,7 @@ def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> None:
         rescanned = run.scanner_changed and rescan_security_if_changed(
             repo_path, state, list(run.cfg.get("exclude_patterns") or [])
         )
-        if needs_backfill or rescanned:
+        if needs_backfill or rescanned or run.repair_dropped:
             run.timings.stop("run")
             healed = {
                 **state,

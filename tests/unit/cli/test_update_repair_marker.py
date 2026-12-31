@@ -22,6 +22,8 @@ from repowise.core.pipeline.incremental.repair import (
     unchecked_repair_marker,
 )
 
+_HEAD, _OLD = "a" * 40, "b" * 40
+
 
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
@@ -198,16 +200,17 @@ def test_a_widened_given_up_or_junk_marker_is_not_kept():
     [
         ({}, None),
         ({"pending_repair": "torn"}, None),
-        ({"pending_repair": {"from_commit": "head", "steps": ["Git persist"]}}, None),
-        ({"pending_repair": {"from_commit": "old"}}, "everything. `repowise update --index-only`"),
+        ({"pending_repair": {"from_commit": "--output=x"}}, None),
+        ({"pending_repair": {"from_commit": _HEAD, "steps": ["Git persist"]}}, None),
+        ({"pending_repair": {"from_commit": _OLD}}, "everything. `repowise update --index-only`"),
         (
-            {"pending_repair": {"from_commit": "old", "steps": ["Git persist", "Symbol persist"]}},
+            {"pending_repair": {"from_commit": _OLD, "steps": ["Git persist", "Symbol persist"]}},
             "everything (Git persist, Symbol persist). `repowise update --index-only`",
         ),
         ({"prune_refused_at": "head"}, "`repowise update` says how to settle it."),
     ],
-    ids=["clean", "unreadable", "at-head", "no-steps", "steps", "held-deletion"],
+    ids=["clean", "unreadable", "no-commit-id", "at-head", "no-steps", "steps", "held-deletion"],
 )
 def test_the_owed_line_names_a_command_only_when_it_repairs_something(state, says) -> None:
-    line = owed_repair_line({"last_sync_commit": "head", **state})
+    line = owed_repair_line({"last_sync_commit": _HEAD, **state})
     assert line is None if says is None else says in line

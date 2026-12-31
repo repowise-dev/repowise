@@ -714,6 +714,54 @@ def test_status_and_doctor_name_a_repair_until_their_command_ran(repo, monkeypat
     assert _unfinished(root) == [None, None]
 
 
+def test_a_repair_no_update_can_redo_is_named_no_longer(repo, monkeypatch) -> None:
+    from repowise.core.pipeline.incremental import repair
+
+    root, _first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch)
+    given_up = lambda _repo, _state, base, _head: (base, "the range has grown")  # noqa: E731
+    monkeypatch.setattr(repair, "resolve_repair_base", given_up)
+    done = _update(root, "--index-only")
+    assert "Dropping the pending repair" in done.output
+    assert _unfinished(root) == [None, None]
+
+
+def test_an_init_leaves_no_earlier_repair(repo, monkeypatch) -> None:
+    root, _first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch)
+    args = ["init", str(root), "--provider", "mock", "--yes", "--force"]
+    result = CliRunner().invoke(cli, args)
+    release_update_lock(root)
+    assert result.exit_code == 0, result.output
+    assert "pending_repair" not in _state(root)
+
+
+def test_the_workspace_command_status_names_repairs_the_member(repo, monkeypatch) -> None:
+    from repowise.core.workspace import RepoEntry, WorkspaceConfig
+
+    root, _first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch)
+    entry = RepoEntry(path=root.name, alias="api", is_primary=True)
+    WorkspaceConfig(repos=[entry], default_repo="api").save(root.parent)
+    monkeypatch.chdir(root.parent)
+    status = CliRunner().invoke(cli, ["status", "--workspace", "--format", "json"])
+    assert status.exit_code == 0, status.output
+    [member] = json.loads(status.output[status.output.index("{") :])["repos"]
+    command = member["unfinished_update"].split("`")[1]
+    assert command == "repowise update --repo api --index-only"
+    done = CliRunner().invoke(cli, command.split()[1:])
+    release_update_lock(root)
+    assert done.exit_code == 0, done.output
+    assert "gamma" in _symbols(root)
+    assert "pending_repair" not in _state(root)
+
+
 @pytest.mark.parametrize("empty_commit", [False, True])
 def test_an_update_without_a_changed_file_leaves_the_repair(
     repo, monkeypatch, empty_commit

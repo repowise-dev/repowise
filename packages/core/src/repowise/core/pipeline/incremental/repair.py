@@ -77,6 +77,15 @@ def record_repair_marker(new_state: dict, prior_state: dict, failed_steps: list[
     }
 
 
+def repair_is_owed(state: dict) -> bool:
+    """Whether *state* names a commit range an update can still redo. A marker at the
+    synced commit names none."""
+    marker = state.get("pending_repair")
+    base = marker.get("from_commit") if isinstance(marker, dict) else None
+    readable = isinstance(base, str) and is_sha_prefix(base.lower())
+    return readable and base != state.get("last_sync_commit")
+
+
 def owed_repair_line(state: dict, alias: str | None = None) -> str | None:
     """What an update failed to store and the command that redoes it, or None.
 
@@ -88,15 +97,12 @@ def owed_repair_line(state: dict, alias: str | None = None) -> str | None:
     repo = f" --repo {alias}" if alias else ""
     if PRUNE_REFUSED_AT in state:
         return (
-            "Many indexed files are missing from this checkout, so the last update stored "
-            f"nothing. `repowise update{repo}` says how to settle it."
+            "The last update is on hold: many indexed files are missing from this checkout. "
+            f"`repowise update{repo}` says how to settle it."
         )
-    marker = state.get("pending_repair")
-    from_commit = marker.get("from_commit") if isinstance(marker, dict) else None
-    # A marker at the synced commit names no range an update could redo.
-    if not from_commit or from_commit == state.get("last_sync_commit"):
+    if not repair_is_owed(state):
         return None
-    steps = marker.get("steps")
+    steps = state["pending_repair"].get("steps")
     named = ", ".join(map(str, steps)) if isinstance(steps, list) else ""
     failed = f" ({named})" if named else ""
     return (

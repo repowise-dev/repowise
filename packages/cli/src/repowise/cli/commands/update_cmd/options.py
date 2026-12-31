@@ -81,6 +81,8 @@ class UpdateRun:
     # The repair marker this run could not check, so it keeps it (see
     # ``unchecked_repair_marker``).
     unchecked_repair: dict | None = None
+    # The run gave the marker up, and the stored state still names it.
+    repair_dropped: bool = False
     # A docs update keeps its base and also reads the files changed since this, the
     # marker's commit.
     repair_from: str | None = None

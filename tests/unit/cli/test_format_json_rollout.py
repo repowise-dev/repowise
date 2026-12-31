@@ -342,7 +342,7 @@ def test_workspace_status_names_an_update_that_could_not_finish(tmp_path, capsys
     from repowise.cli.commands import status_cmd
 
     (tmp_path / "api" / ".repowise").mkdir(parents=True)
-    marker = {"from_commit": "abc", "steps": ["Git persist"]}
+    marker = {"from_commit": "a" * 40, "steps": ["Git persist"]}
     state = {"last_sync_commit": "def", "pending_repair": marker}
     (tmp_path / "api" / ".repowise" / "state.json").write_text(json.dumps(state))
     repo = SimpleNamespace(alias="api", path="api", indexed_at=None, last_commit_at_index=None)
