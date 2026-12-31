@@ -95,13 +95,14 @@ def pair_lineage(
     """
     renames = dict(renames or {})
     new_by_id = {body.symbol_id: body for body in new}
-    old_by_id = {body.symbol_id: body for body in old}
+    # Sorted: the store reads rows in no order, and one lineage may have two.
+    old_by_id = {body.symbol_id: body for body in sorted(old, key=lambda b: b.symbol_id)}
     lineage: dict[str, str] = {}
     events: list[LineageEvent] = []
 
     # A kept id first, so a file renamed onto an existing one cannot take
     # the lineage of a function that never left.
-    _carry_kept(old_by_id, new_by_id, renames, lineage)
+    _carry_kept(old_by_id, new_by_id, renames, lineage, events)
     removed = _carry_file_renames(old_by_id, new_by_id, renames, lineage, events)
     added = [body for sid, body in new_by_id.items() if sid not in lineage]
 
@@ -111,8 +112,12 @@ def pair_lineage(
 
     paired_old = _carry_moves(base, head, old_by_id, renames, similar, lineage, events)
     _record_broken(base, head, paired_old, old_by_id, renames, similar is not None, lineage, events)
+    carried = set(lineage.values())
     for body in added:
-        lineage.setdefault(body.symbol_id, mint_lineage(body.symbol_id, commit))
+        fresh = mint_lineage(body.symbol_id, commit)
+        if fresh in carried:  # minted for this id before, and its function moved on
+            fresh = mint_lineage(body.symbol_id, f"{commit}+")
+        lineage.setdefault(body.symbol_id, fresh)
     return LineagePlan(lineage, events)
 
 
@@ -125,13 +130,23 @@ def _carry_kept(
     new_by_id: Mapping[str, FunctionBody],
     renames: Mapping[str, str],
     lineage: dict[str, str],
+    events: list[LineageEvent],
 ) -> None:
-    """An id present on both sides keeps its lineage, unless its file was renamed and the
-    function is there: the id then names a new function in a recreated file."""
+    """An id present on both sides keeps its lineage, unless its function is in the file
+    its own was renamed to: the id then names a new function in a recreated file."""
+    carried: set[str] = set()
     for sid, body in old_by_id.items():
-        target = _renamed(sid, renames)
-        if sid in new_by_id and (target == sid or target not in new_by_id):
-            lineage[sid] = _lineage_of(body)
+        held, target = _lineage_of(body), _renamed(sid, renames)
+        if sid not in new_by_id or held in carried:
+            continue
+        there = old_by_id.get(target)
+        if target in new_by_id and (there is None or _lineage_of(there) == held):
+            lineage[target] = held
+            if there is None:
+                events.append(LineageEvent(held, sid, target, "file_rename"))
+        else:
+            lineage[sid] = held
+        carried.add(held)
 
 
 def _carry_file_renames(
