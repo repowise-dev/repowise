@@ -226,7 +226,9 @@ async def rescore_health_from_store(
     finally:
         await engine.dispose()
     await publish_index_persistence(repo_id, Path(repo_path))
-    save_health_usage(repo_path, report)
+    if left_out is not None:
+        # Judged by the graph this update just saved; another caller's may not be the stored one.
+        save_health_usage(repo_path, report)
     return report
 
 
