@@ -984,6 +984,8 @@ def test_spring_contracts_compose_each_prefix_and_skip_what_they_cannot_read(
         "http::PUT::/v2/c",
         "http::PUT::/api/d",
         "http::PUT::/v2/d",
+        "http::*::/api/any",
+        "http::*::/v2/any",
         "http::GET::/plain",
         "http::GET::/pets/{param}",
         "http::GET::/",
@@ -1011,3 +1013,34 @@ def test_spring_routes_survive_char_literals_and_raw_strings() -> None:
     kotlin = 'class A { val s = BLOCK@GetMapping("/no")BLOCK\n @GetMapping("/yes") fun a() = 1 }'
     assert paths(java.replace("BLOCK", block)) == ["/yes"]
     assert paths(kotlin.replace("BLOCK", block)) == ["/yes"]
+
+
+def test_spring_unrestricted_request_mapping_links_to_get_consumer(tmp_path: Path) -> None:
+    from repowise.core.workspace.matching import match_contracts
+
+    backend = tmp_path / "backend"
+    backend.mkdir()
+    (backend / "MetaController.java").write_text(
+        "@RestController\n"
+        '@RequestMapping("/api")\n'
+        "class MetaController {\n"
+        '    @RequestMapping("/meta")\n'
+        '    String meta() { return "m"; }\n'
+        '    @RequestMapping(value = "/one", method = RequestMethod.GET)\n'
+        '    String one() { return "1"; }\n'
+        '    @RequestMapping(value = "/head", method = RequestMethod.HEAD)\n'
+        "    void head() {}\n"
+        "}\n"
+    )
+    frontend = tmp_path / "frontend"
+    frontend.mkdir()
+    (frontend / "client.ts").write_text('export const load = () => fetch("/api/meta");\n')
+
+    providers = [c for c in HttpExtractor().extract(backend, "backend") if c.role == "provider"]
+    assert {c.contract_id for c in providers} == {"http::*::/api/meta", "http::GET::/api/one"}
+
+    consumers = [c for c in HttpExtractor().extract(frontend, "frontend") if c.role == "consumer"]
+    links = match_contracts(providers + consumers)
+    assert [(lk.provider_repo, lk.contract_id, lk.consumer_contract_id) for lk in links] == [
+        ("backend", "http::*::/api/meta", "http::GET::/api/meta")
+    ]

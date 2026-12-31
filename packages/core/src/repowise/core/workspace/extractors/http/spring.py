@@ -41,14 +41,17 @@ class SpringDialect:
         class_paths = spring_class_paths(content, annotations)
         out: list[Contract] = []
         for route in outside_comments(ctx, spring_routes(content, annotations)):
-            # An unrestricted `@RequestMapping` serves every verb, which the
-            # contract layer has no method for; an unreadable path is refused.
-            if route.verb not in HTTP_METHODS or route.path is None:
+            # An unrestricted `@RequestMapping` serves every verb (`*`);
+            # an unreadable path or unsupported verb is refused.
+            if route.path is None:
+                continue
+            method = "*" if route.verb == "ALL" else route.verb
+            if method != "*" and method not in HTTP_METHODS:
                 continue
             for prefix in spring_route_prefixes(class_paths, route.offset) or ():
                 c = build_provider_contract(
                     ctx,
-                    method=route.verb,
+                    method=method,
                     # An empty mapping on an unmapped class is the root route.
                     path_raw=compose_prefix(prefix, route.path) or "/",
                     framework="spring",
