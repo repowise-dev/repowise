@@ -265,6 +265,21 @@ def test_a_partial_save_keeps_the_entries_it_did_not_touch(tmp_path: Path) -> No
     assert after.get(other) is not None
 
 
+def test_a_partial_pass_that_walked_nothing_new_does_not_write(tmp_path: Path) -> None:
+    key = HealthWalkCache.key("python", compute_content_hash(_SRC))
+    seed = HealthWalkCache(tmp_path)
+    seed.put(key, _walk(tmp_path))
+    seed.save()
+    before = seed._path.read_bytes()
+    seed._path.write_bytes(before + b" ")
+
+    partial = HealthWalkCache(tmp_path)
+    partial._entries = seed._fresh
+    assert partial.get(key) is not None
+    partial.save(keep_unused=True)
+    assert seed._path.read_bytes() == before + b" "
+
+
 def test_a_changed_files_pass_leaves_the_other_walks_cached(tmp_path: Path, monkeypatch) -> None:
     # An update scores its changed files; the weekly whole-repo pass that
     # follows must find every other file's walk still cached.
