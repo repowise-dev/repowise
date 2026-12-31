@@ -579,7 +579,7 @@ class TestUpdateWorkspace:
         assert member.update().health_rescored is True
         assert member.update().skipped_reason == "up_to_date"
 
-    def test_a_rescore_that_could_not_read_a_file_is_repeated(
+    def test_a_rescore_that_could_not_read_a_file_runs_once(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from repowise.core.analysis.health import engine
@@ -592,9 +592,9 @@ class TestUpdateWorkspace:
 
         with monkeypatch.context() as failing:
             failing.setattr(engine, "_walk_request", _in_use)
-            member.update()
-        assert member.update().health_rescored is True
-        assert member.update().skipped_reason == "up_to_date"
+            assert member.update().health_rescored is True
+            # A file that never reads must not score the member again on each run.
+            assert member.update().skipped_reason == "up_to_date"
 
     @pytest.mark.parametrize("failures", [1, 2])
     def test_a_failed_node_write_after_a_rebuild_is_made_up_for(
