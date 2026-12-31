@@ -18,6 +18,7 @@ from repowise.cli.helpers import console, run_async
 
 if TYPE_CHECKING:
     from repowise.core.workspace.repo_contracts import WalkedTree
+    from repowise.core.workspace.repo_index import StoredSymbols
 
 log = structlog.get_logger(__name__)
 
@@ -141,14 +142,18 @@ def refresh_stale_tables(repo_path: Any) -> None:
             log.info("stored_table_refreshed", table=table, rows=written)
 
 
-def refresh_repo_contracts(repo_path: Any, walked: WalkedTree | None = None) -> None:
+def refresh_repo_contracts(
+    repo_path: Any,
+    walked: WalkedTree | None = None,
+    symbols: StoredSymbols | None = None,
+) -> None:
     """Re-read the repo's own contracts into ``.repowise/contracts.json``.
 
     Where :func:`in_repo_contracts` says no it is silent and removes what an
     earlier run stored. A repo without a route, call or topic prints nothing
     either. Best-effort: a failure is named and the previous file is left as it
     was; it never fails the index. *walked* is the files the command already
-    walked, read in place of a second walk.
+    walked, read in place of a second walk, and *symbols* the stored ones it read.
     """
     import time
 
@@ -170,7 +175,7 @@ def refresh_repo_contracts(repo_path: Any, walked: WalkedTree | None = None) -> 
 
     start = time.monotonic()
     try:
-        result = run_async(run_repo_contract_extraction(root, walked))
+        result = run_async(run_repo_contract_extraction(root, walked, symbols))
     except Exception as exc:
         log.warning("repo_contracts_failed", error=repr(exc))
         try:

@@ -484,6 +484,42 @@ async def load_coverage_map(session: AsyncSession, repository_id: str) -> dict[s
     }
 
 
+async def files_scored_with_other_coverage(
+    session: AsyncSession, repository_id: str
+) -> set[str]:
+    """The files whose stored score read other percentages than the stored coverage has.
+
+    Ceiling: a report that covers other lines of the same share is not seen here.
+    """
+    from repowise.core.analysis.health.coverage.model import measured_share
+
+    covered = {
+        path: (measured_share(line, total), branch)
+        for path, line, branch, total in await session.execute(
+            select(
+                CoverageFile.file_path,
+                CoverageFile.line_coverage_pct,
+                CoverageFile.branch_coverage_pct,
+                CoverageFile.total_coverable_lines,
+            ).where(CoverageFile.repository_id == repository_id)
+        )
+    }
+    scored = await session.execute(
+        select(
+            HealthFileMetric.file_path,
+            HealthFileMetric.line_coverage_pct,
+            HealthFileMetric.branch_coverage_pct,
+        ).where(
+            HealthFileMetric.repository_id == repository_id,
+            # A file nothing scored reads no coverage.
+            HealthFileMetric.score.is_not(None),
+        )
+    )
+    return {
+        path for path, line, branch in scored if (line, branch) != covered.get(path, (None, None))
+    }
+
+
 def empty_coverage_summary() -> dict[str, Any]:
     """The summary's shape when nothing is stored: no measurement, not zero percent."""
     return {

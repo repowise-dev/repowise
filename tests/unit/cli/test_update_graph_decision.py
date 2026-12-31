@@ -54,6 +54,7 @@ def test_rebuild_index_records_graph_decision_in_run_state(monkeypatch, tmp_path
         renderer_changed=False,
         analyzer_changed=False,
         extraction_changed=False,
+        coverage_unread=False,
         history_stale=False,
         refresh_git=False,
         repo_path=Path(tmp_path),

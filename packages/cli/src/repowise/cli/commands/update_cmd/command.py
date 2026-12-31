@@ -130,6 +130,7 @@ from .persistence import (
     _stamp_git_history,
     _stamp_scope,
     accept_landed_decisions,
+    coverage_unread,
     heal_commit_offsets,
     health_analyzer_changed,
     keep_decisions_current,
@@ -161,6 +162,7 @@ from .workspace import _print_member_error, _workspace_update
 if TYPE_CHECKING:
     from repowise.core.persistence.vector_store import EmbedOutcome
     from repowise.core.workspace.repo_contracts import WalkedTree
+    from repowise.core.workspace.repo_index import StoredSymbols
 
     from .full_persist import IndexSave
 
@@ -298,10 +300,12 @@ def _finish_outcome(
     write: bool = True,
     timings: PhaseTimings | None = None,
     walked: WalkedTree | None = None,
+    symbols: StoredSymbols | None = None,
 ) -> None:
     """Every update outcome ends here: the shared decision copies, the stored
     read views, then the editor files that quote them. ``write=False`` (a dry
-    run) skips the first two. *walked* is the files the run's rebuild read."""
+    run) skips the first two. *walked* is the files the run's rebuild
+    read and *symbols* the stored ones its route table read."""
     if write:
         with timed(timings, "orphan_vectors"):
             prune_orphan_vectors(repo_path)
@@ -312,7 +316,7 @@ def _finish_outcome(
         with timed(timings, "routes"):
             refresh_stale_tables(repo_path)
         with timed(timings, "contracts"):
-            refresh_repo_contracts(repo_path, walked)
+            refresh_repo_contracts(repo_path, walked, symbols)
     with timed(timings, "editor_files"):
         _refresh_editor_stamp(repo_path, agents_md, degraded)
 
@@ -982,9 +986,12 @@ def _update_workspace_target(opts: UpdateOptions, run: UpdateRun, target) -> Upd
 def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     """``--full``: catch a full index up, or upgrade a lesser one from the persisted graph."""
     from repowise.cli.commands.upgrade_flow import unused_model_note, written_by_a_model_error
+    from repowise.core.ingestion.file_records import drop_records
 
     from .catch_up import bring_commits_in, catch_up, is_full_index
 
+    if not opts.dry_run:
+        drop_records(run.repo_path / ".repowise")
     if is_full_index(run.repo_path):
         note = unused_model_note(opts.provider_name, opts.model, run.repo_path, yes=opts.yes)
         if note is not None and not opts.dry_run:
@@ -1337,7 +1344,8 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
     # A store read, so only asked when the run would otherwise exit or take the
     # config-only path.
     run.extraction_changed = current_but_config and parser_changed(run.repo_path)
-    if run.extraction_changed:
+    run.coverage_unread = current_but_config and coverage_unread(run.repo_path)
+    if run.extraction_changed or run.coverage_unread:
         run.git_is_current = False
     _announce_rework(run)
     # Not in ``git_is_current``: every exit that skips the re-parse runs the rescan
@@ -1445,6 +1453,8 @@ def _announce_rework(run: UpdateRun) -> None:
             else "[yellow]Another Repowise version built this index's graph; "
             "rebuilding it once.[/yellow]"
         )
+    elif run.coverage_unread:
+        console.print("[yellow]Coverage was added since this index was scored; re-scoring.[/yellow]")
     if run.renderer_changed:
         console.print(
             "[yellow]Wiki renderer changed since these pages were written; "
@@ -2503,7 +2513,10 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         run.degraded,
         timings=run.timings,
         walked=tree_of_build(run.graph_builder, run.source_map),
+        symbols=getattr(run.graph_builder, "stored_symbols", None),
     )
+    if run.graph_builder is not None:
+        run.graph_builder.stored_symbols = None
     run.timings.stop("run")
     _record_timings(repo_path, run.timings)
     consume_update_pending(repo_path, run.head)
@@ -2820,6 +2833,8 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     prior = dict(run.state)
     # Before the provider, so a missing key or a stopped model run costs no index.
     index = _save_index(run)
+    # Not kept for the contracts: the model may write pages for hours first.
+    run.graph_builder.stored_symbols = None
     docs = _start_docs_pass(opts, run)
     docs.index = index
     docs.failed_steps = index.failed_steps
@@ -3099,12 +3114,14 @@ def _persist_docs(run: UpdateRun, docs: DocsPass) -> None:
 
 
 def _full_rescore_this_run(run: UpdateRun) -> bool:
-    """Whether this update re-scores every file: weekly, or forced by a config or parser change."""
+    """Whether this update re-scores every file: weekly, or forced by a config or parser
+    change, or by coverage added without a commit."""
     from .persistence import full_rescore_due
 
     return bool(
         run.config.health_changed
         or run.extraction_changed
+        or run.coverage_unread
         or full_rescore_due(run.state, run.head_ts)
     )
 
@@ -3546,8 +3563,9 @@ def _apply_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     if opts.dry_run:
         console.print("[yellow]Dry run: no pages regenerated.[/yellow]")
         return _emit_done(run, UpdateOutcome.DRY_RUN)
-    if run.extraction_changed:
-        # Every score reads the graph; :func:`full_rescore_due` answers this stamp.
+    if run.extraction_changed or run.coverage_unread:
+        # Every score reads the graph, and may the coverage; :func:`full_rescore_due`
+        # answers this stamp.
         from repowise.core.workspace.update.state import owe_rescore
 
         owe_rescore(run.repo_path)

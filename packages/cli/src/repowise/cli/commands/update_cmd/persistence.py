@@ -1371,6 +1371,22 @@ def parser_changed(repo_path: Path) -> bool:
     return graph_outdated(repo_path)
 
 
+def coverage_unread(repo_path: Path) -> bool:
+    """Whether ``coverage add`` stored percentages the health rows do not have yet."""
+    from repowise.core.persistence.crud import files_scored_with_other_coverage
+    from repowise.core.persistence.crud.repository import read_repo_store
+
+    try:
+        return bool(
+            read_repo_store(
+                repo_path, lambda db, repo: files_scored_with_other_coverage(db, repo.id)
+            )
+        )
+    except Exception as exc:
+        log.debug("coverage_unread_check_failed", error=str(exc))
+        return False
+
+
 def renderer_changed(
     stored_fp: str | None, current_fp: str, docs_mode: str, *, index_only: bool
 ) -> bool:
