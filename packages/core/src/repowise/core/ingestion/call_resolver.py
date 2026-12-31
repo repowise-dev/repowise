@@ -1020,9 +1020,15 @@ class CallResolver(
         """
         if self._cpp_includer_map is None:
             includers: dict[str, list[str]] = defaultdict(list)
-            sources = [p for p, parsed in self._parsed_files.items() if parsed.file_info.language in C_FAMILY]
+            sources = [
+                p
+                for p, parsed in self._parsed_files.items()
+                if parsed.file_info.language in C_FAMILY
+            ]
             for path in sources:
-                for target in self._parsed_files.keys() & set(self._cpp_written_includes(path)) - {path}:
+                for target in self._parsed_files.keys() & set(self._cpp_written_includes(path)) - {
+                    path
+                }:
                     includers[target].append(path)
             self._cpp_includer_map = includers
         return self._cpp_includer_map
@@ -1099,7 +1105,11 @@ class CallResolver(
         if callee is None or not callee.is_declaration or callee.parent_name is not None:
             return resolved
         led = self._redirect_to_definition(resolved)
-        caller, body = (self._symbol_paths_by_id.get(i, "") for i in (resolved.caller_id, led.callee_id)) if led else ("", "")
+        caller, body = (
+            (self._symbol_paths_by_id.get(i, "") for i in (resolved.caller_id, led.callee_id))
+            if led
+            else ("", "")
+        )
         return resolved if self._ships_into_unshipped_file(caller, body) else led
 
     def _published(self, file_path: str, name: str, *, top_level: bool = False) -> str | None:
@@ -1775,7 +1785,7 @@ class CallResolver(
 
         # Tier 2: import-scoped.
         binding = self._import_bindings.get(file_path, {}).get(target_name)
-        handled, hit = self._bound_import_call(call, caller_id, binding)
+        handled, hit = self._bound_import_call(file_path, call, caller_id, binding)
         if handled:
             return hit
         if not declared:
@@ -1942,11 +1952,22 @@ class CallResolver(
 
     def _bound_import_call(
         self,
+        file_path: str,
         call: CallSite,
         caller_id: str,
         binding: NamedBinding | None,
     ) -> tuple[bool, ResolvedCall | None]:
         """2a: the specific imported name, binding-aware."""
+        if (
+            binding
+            and call.argument_count is None
+            and self._language_of(file_path) in ("svelte", "vue")
+        ):
+            matched, target = self._sfc_import_target(file_path, binding)
+            if matched:
+                return True, self._resolved_callable(
+                    caller_id, target, 0.90, call.line, "import_scoped"
+                )
         published = self._imported_symbol(binding, call.target_name)
         return self._scoped_import_result(caller_id, call.line, published)
 
@@ -2661,7 +2682,6 @@ def _written_bare(lines: list[str], caller: Symbol, call: CallSite) -> bool:
 def _declaration_pattern(name: str) -> re.Pattern[str]:
     """*name* as a word before its parameters, a type annotation or an assignment."""
     return re.compile(rf"\b{re.escape(name)}\b\s*(?:<[^<>()]*>\s*)?[(:=]")
-
 
 
 # An all-caps macro around a call (``FMT_POSIX_CALL(dup(fd))``) may rewrite it,
