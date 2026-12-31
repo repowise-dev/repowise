@@ -8,6 +8,7 @@ from contextlib import closing
 import pytest
 
 from tests.integration.test_update_moved_bars import _UPDATE, _cannot_read, _long, _Repo, _shown
+from tests.integration.update_parity.store_compare import compare
 
 _CALC = "rules/calc.py"
 _CALLS = "    assert {name}(*range(12)) == 0\n"
@@ -53,6 +54,17 @@ def test_a_test_of_a_function_comes_and_goes(tmp_path, monkeypatch) -> None:
     different, _ = repo.follow({_SECOND: None})
     assert not different, _shown(different)
     assert _tiers(repo) == untested
+
+
+def test_a_deleted_test_leaves_the_functions_it_reached(tmp_path, monkeypatch) -> None:
+    """The finding stands, for another test is nearer, and the list of tests is shorter."""
+    also = "tests/test_more.py"
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit({**_BASE, also: _test_of("first").replace("test_first", "test_more")})
+    repo.init()
+    repo.commit({also: None})
+    found = compare(repo.run(repo.path, _UPDATE), repo.fresh())[0]
+    assert not (moved := [d for d in found if d.label.startswith("function_facts")]), _shown(moved)
 
 
 def test_a_test_that_came_while_the_file_could_not_be_read(tmp_path, monkeypatch) -> None:

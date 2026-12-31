@@ -477,9 +477,19 @@ async def persist_partial_health(
     performance_paths = sorted(
         set(getattr(report, "performance_authoritative_paths", None) or ()) - set(changed_paths)
     )
-    # Nothing scored and nothing moved in another file. Stored roles refresh on the
-    # next run that scores any file.
+    # Nothing scored and no finding moved in another file.
     if not changed_paths and not performance_paths and not getattr(report, "neighbours", None):
+        # A deleted test or caller still leaves the rows of the functions it reached.
+        if getattr(report, "function_facts", None) is not None:
+            with timed(timings, "persist.health.facts"):
+                await write_function_facts(
+                    session,
+                    repo_id,
+                    (),
+                    file_paths=(),
+                    roles=getattr(report, "execution_roles", None),
+                    tests=getattr(report, "function_tests", None),
+                )
         # Measured functions still follow the new commit and any deleted ones.
         with timed(timings, "persist.health.hotness"):
             await refresh_symbol_hotness(
