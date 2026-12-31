@@ -8,6 +8,7 @@ past it. No cache dir -> behavior (and filesystem) unchanged.
 
 from __future__ import annotations
 
+import pickle
 from datetime import UTC, datetime
 
 import pytest
@@ -704,9 +705,39 @@ def test_a_metrics_run_writes_the_cache_once_and_keeps_every_kind(tmp_path, monk
     assert not saves
 
 
-def test_what_a_failed_run_found_is_still_written(tmp_path):
+def test_what_a_failed_metric_run_found_is_still_written(tmp_path, monkeypatch):
+    import asyncio
+
+    builder = _build(tmp_path, _FILES)
+
+    def fail():
+        raise RuntimeError("flows")
+
+    monkeypatch.setattr(builder, "execution_flows", fail)
+    with pytest.raises(RuntimeError, match="flows"):
+        asyncio.run(builder.compute_metrics_parallel())
+
+    kept = CentralityCache(tmp_path)
+    kept._ensure_loaded()
+    assert kept._pagerank.keys() == {"file", "symbol"}
+
+
+def test_a_write_that_failed_is_tried_again_at_release(tmp_path, monkeypatch):
+    from repowise.core.ingestion.graph import _centrality_cache
+
+    def full_disk(*args, **kwargs):
+        raise OSError
+
     cache = CentralityCache(tmp_path)
-    with pytest.raises(RuntimeError), cache.one_save():
-        cache.put_pagerank("file", signature="s", alpha=0.85, values={"a.py": 1.0})
-        raise RuntimeError
+    cache.hold()
+    cache.put_pagerank("file", signature="s", alpha=0.85, values={"a.py": 1.0})
+    with monkeypatch.context() as m:
+        m.setattr(_centrality_cache, "dump_sealed_pickle", full_disk)
+        cache.put("file", "s", {"a.py": 0.5}, graph=_graph([("a.py", "b.py")]), scored_commit=None)
+    copy = pickle.loads(pickle.dumps(cache))
+    cache.release()
     assert CentralityCache(tmp_path).lookup_pagerank("file", signature="s", alpha=0.85) == {"a.py": 1.0}
+
+    # A copy made meanwhile waits for no release.
+    copy.put_pagerank("file", signature="t", alpha=0.85, values={"a.py": 2.0})
+    assert CentralityCache(tmp_path).lookup_pagerank("file", signature="t", alpha=0.85) == {"a.py": 2.0}

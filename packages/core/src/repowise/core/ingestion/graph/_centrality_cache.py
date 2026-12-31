@@ -42,8 +42,6 @@ from __future__ import annotations
 import hashlib
 import threading
 import weakref
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -185,7 +183,7 @@ class CentralityCache:
         self._loaded = False
         self._signatures: dict[str, tuple[weakref.ref, str]] = {}
         self._signature_lock = threading.Lock()
-        # Inside :meth:`one_save`: whether a put waits for the write at its end.
+        # Between :meth:`hold` and :meth:`release`: whether a put waits for the write there.
         self._holding = False
         self._unsaved = False
 
@@ -199,6 +197,7 @@ class CentralityCache:
         state["_lock"] = None
         state["_signature_lock"] = None
         state["_signatures"] = {}  # weak references do not pickle
+        state["_holding"] = state["_unsaved"] = False
         return state
 
     def __setstate__(self, state: dict) -> None:
@@ -212,25 +211,25 @@ class CentralityCache:
         self.__dict__.setdefault("_holding", False)
         self.__dict__.setdefault("_unsaved", False)
 
-    @contextmanager
-    def one_save(self) -> Iterator[None]:
-        """Write the file once for the cheap results put inside, not once for each.
+    def hold(self) -> None:
+        """Write the file once for the cheap results put from here on, at :meth:`release`.
 
         The file holds every kind, so each write costs as much as all of them.
         Betweenness takes minutes to score on a large repository and is still
         written at once, for a run that is stopped.
         """
-        self._holding = True
-        try:
-            yield
-        finally:
-            with self._lock:
-                self._holding = False
-                if self._unsaved:
-                    self._save_locked()
+        with self._lock:
+            self._holding = True
+
+    def release(self) -> None:
+        """End :meth:`hold` and write what waited."""
+        with self._lock:
+            self._holding = False
+            if self._unsaved:
+                self._save_locked()
 
     def _save_or_hold(self) -> None:
-        """Persist now, or at the end of :meth:`one_save`; caller holds ``_lock``."""
+        """Persist now, or at :meth:`release`; caller holds ``_lock``."""
         if self._holding:
             self._unsaved = True
         else:
@@ -272,7 +271,6 @@ class CentralityCache:
 
     def _save_locked(self) -> None:
         """Persist every entry atomically; caller holds ``_lock``."""
-        self._unsaved = False
         try:
             payload = {
                 "version": _CACHE_VERSION,
@@ -282,6 +280,7 @@ class CentralityCache:
                 "flows": self._flows,
             }
             dump_sealed_pickle(self._path, payload, domain=_CACHE_FILENAME)
+            self._unsaved = False
         except Exception as exc:
             log.debug("centrality_cache_save_failed", error=str(exc))
 
