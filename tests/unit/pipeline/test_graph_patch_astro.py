@@ -39,7 +39,8 @@ _APP = {
     "src/scripts/menu.ts": "export function menu() { return 1; }\n",
     "src/layouts/Base.astro": (
         "---\nimport Tabs from '../components/tabs/index.astro';\n---\n"
-        "<script is:inline src='/app.js'></script><script src='../scripts/menu.ts'></script>\n"
+        "<script is:inline src='/app.js'></script><script is:inline src='/site/late.js'></script>\n"
+        "<script src='../scripts/menu.ts'></script>\n"
         "<script>\n  import { track } from '../lib/stores';\n  track();\n</script>\n<Tabs /><slot />\n"
     ),
     "src/pages/index.astro": (
@@ -52,6 +53,8 @@ _APP = {
     "src/content/post.mdx": "import Soon from '../components/Soon.astro';\n\n<Soon />\n",
     "public/app.js": "export function boot() {}\n",
     "static/app.js": "export function other() {}\n",
+    # Served only where the config makes ``site`` the source directory.
+    "site/late.js": "export function late() {}\n",
 }
 
 
@@ -114,11 +117,6 @@ def _swapped(path: str, old: str, new: str) -> dict[str, str]:
             id="a-component-used-without-an-import-appears",
         ),
         pytest.param(
-            {"src/components/Soon.astro": "<p>soon</p>\n"},
-            set(),
-            id="a-component-only-mdx-imports-appears",
-        ),
-        pytest.param(
             {"public/app.js": None}, {"src/layouts/Base.astro"}, id="a-served-script-is-removed"
         ),
         pytest.param(
@@ -131,7 +129,7 @@ def _swapped(path: str, old: str, new: str) -> dict[str, str]:
         ),
         pytest.param(
             {"astro.config.mjs": _CONFIG % "publicDir: './public', srcDir: './site'"},
-            set(),
+            {"src/layouts/Base.astro"},
             id="the-source-directory-moves",
         ),
         pytest.param(
@@ -157,6 +155,15 @@ def test_a_component_edit_patches_to_the_full_graph(
         assert plan.eligible, plan.reason
         assert not wrong, "\n".join(wrong)
         assert moved <= found
+
+
+def test_a_component_only_mdx_imports_is_kept_alive(tmp_path: Path) -> None:
+    repo = PatchedRepo(tmp_path, _APP)
+    soon = "src/components/Soon.astro"
+    plan, wrong, _ = repo.update({**_APP, soon: "<p>soon</p>\n"})
+    assert plan.eligible, plan.reason
+    assert not wrong, "\n".join(wrong)
+    assert dict(repo.full[0][soon])["is_reachability_root"]
 
 
 @pytest.mark.parametrize("caller", ["src/use.ts", "src/Use.astro"])
