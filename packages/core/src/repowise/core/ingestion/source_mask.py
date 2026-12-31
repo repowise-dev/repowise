@@ -8,6 +8,7 @@ analysis, none of which should read a name written in a comment as code.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 __all__ = ["can_mask", "drop_bracketed", "drop_jvm_comments", "mask_source", "split_jvm_comments"]
 
@@ -122,32 +123,54 @@ def _opens_tag(text: str, i: int, prev_sig: str) -> bool:
     return _ends_in_keyword(text, j, frozenset({"return"}))
 
 
-def _ends_in_keyword(text: str, end: int, keywords: frozenset[str]) -> bool:
-    """Whether the code before *end* ends in one of *keywords*, not in a member of that name."""
+def _in_name(ch: str) -> bool:
+    """Whether *ch* can stand inside a JS name: also a combining mark or a zero-width joiner."""
+    return ch in "$\u200c\u200d" or f"_{ch}".isidentifier()
+
+
+def _before_blanks(text: str, end: int, spans: Sequence[tuple[int, int]]) -> int:
+    """Where the code before *end* ends, without blanks, line breaks and the comments in *spans*."""
+    k = len(spans)
+    while end:
+        if text[end - 1].isspace():
+            end -= 1
+            continue
+        while k and spans[k - 1][1] > end:
+            k -= 1
+        if not k or spans[k - 1][1] != end or not text.startswith(("/*", "//"), spans[k - 1][0]):
+            break
+        end = spans[k - 1][0]
+    return end
+
+
+def _ends_in_keyword(
+    text: str, end: int, keywords: frozenset[str], spans: Sequence[tuple[int, int]] = ()
+) -> bool:
+    """Whether the code before *end* ends in one of *keywords*, not in a member of that name.
+
+    *spans* are the masked spans so far: a comment in them may stand between the name and its dot.
+    """
     k = end
-    while k and (text[k - 1].isalnum() or text[k - 1] in "_$#"):
+    while k and (_in_name(text[k - 1]) or text[k - 1] == "#"):
         k -= 1
     if text[k:end] not in keywords:
         return False
     # ``this.return < max`` names a member, also across spaces and a line break.
-    while k and text[k - 1].isspace():
-        k -= 1
+    k = _before_blanks(text, k, spans)
     return text[max(k - 1, 0) : k] != "." or text[max(k - 3, 0) : k] == "..."
 
 
-def _ends_in_loop_of(text: str, end: int) -> bool:
+def _ends_in_loop_of(text: str, end: int, spans: Sequence[tuple[int, int]]) -> bool:
     """Whether the code before *end* ends in the ``of`` of a ``for`` loop, not in a name ``of``.
 
     The keyword follows the loop's target: a name, or a pattern or member that ends in a bracket.
     """
-    if not _ends_in_keyword(text, end, frozenset({"of"})):
+    if not _ends_in_keyword(text, end, frozenset({"of"}), spans):
         return False
-    k = end - 2
-    while k and text[k - 1].isspace():
-        k -= 1
-    if not k or _ends_in_keyword(text, k, _PREFIX_KEYWORDS):
+    k = _before_blanks(text, end - 2, spans)
+    if not k or _ends_in_keyword(text, k, _PREFIX_KEYWORDS, spans):
         return False
-    return text[k - 1] in "]}$" or f"_{text[k - 1]}".isidentifier()
+    return text[k - 1] in "]}" or _in_name(text[k - 1])
 
 
 def _operand_end(text: str, end: int, spans: list[tuple[int, int]]) -> int:
@@ -191,12 +214,10 @@ def _ends_postfix(text: str, last: int, spans: list[tuple[int, int]]) -> bool:
         return text[end] in "+-!" and text[last + 1].isspace()
     if operand and operand in "]\"'`":
         return True
-    # ``isidentifier`` also takes a combining mark, which ``isalnum`` does not.
-    named = bool(operand) and (operand == "$" or f"_{operand}".isidentifier())
-    if not named or _ends_in_keyword(text, end, _PREFIX_KEYWORDS):
+    if not operand or not _in_name(operand) or _ends_in_keyword(text, end, _PREFIX_KEYWORDS, spans):
         return False
     # Nothing can be counted up or down right after the ``of`` of a loop, so there it is a name.
-    return text[last] != "!" or not _ends_in_loop_of(text, end)
+    return text[last] != "!" or not _ends_in_loop_of(text, end, spans)
 
 
 def _opens_regex(

@@ -121,6 +121,9 @@ _CALL = '; fetch("/api/x");\n'
         "a = of-- / 2",
         "a = of! / 2",
         "return of! / 2",
+        "a = e\u0301return! / 2",
+        "a = e\u200creturn! / 2",
+        "a = e\u200d++ / 2",
         "a = e\u0301++ / 2",
         'a = "x"! / 2',
         "a = `x`! / 2",
@@ -135,6 +138,12 @@ def test_a_comment_beside_a_postfix_operator_does_not_hide_it(strings: bool) -> 
     text = "a = i /* n */ ++ /* by */ / 2; f(x);\n"
     expected = "a = i         ++          / 2; f(x);\n"
     assert mask_source(text, ".ts", strings=strings) == expected
+
+
+@pytest.mark.parametrize("comment", ["/* c */", " // c\n "])
+def test_a_comment_between_a_member_and_its_dot_does_not_make_it_a_keyword(comment: str) -> None:
+    text = f"a = o.{comment}return! / 2; f(x);\n"
+    assert mask_source(text, ".ts").endswith("return! / 2; f(x);\n")
 
 
 @pytest.mark.parametrize(
@@ -171,6 +180,8 @@ def test_a_comment_beside_a_postfix_operator_does_not_hide_it(strings: bool) -> 
         "for (const a of !",
         "for (const [a] of!",
         "for (a.of of !",
+        "for (const a\u200c of !",
+        "for (const a /* c */ of !",
     ],
 )
 def test_a_slash_after_a_prefix_or_binary_operator_still_opens_a_regex(head: str) -> None:
