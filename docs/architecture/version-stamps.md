@@ -49,6 +49,9 @@ of the same code agree.
   the fingerprint of the graph they were read against and are read again after it.
   A module that ingestion starts to import must be added to `GRAPH_SOURCES`, and
   `tests/unit/test_code_digest.py` fails until it is.
+- The file records (`core/ingestion/file_records.py`), what the walk makes of a
+  file kept by its git blob id, carry the same fingerprint, the Python version
+  and a digest of the test and package configs.
 - The dead-code token cache and the doc-drift extraction cache name the few
   modules their results depend on.
 

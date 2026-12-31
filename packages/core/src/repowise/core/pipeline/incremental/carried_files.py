@@ -27,6 +27,7 @@ from repowise.core.analysis.health.walk_cache import _CACHE_FILENAME as _HEALTH_
 from repowise.core.analysis.knowledge_graph import KNOWLEDGE_GRAPH_FILENAME
 from repowise.core.analysis.test_reach.mock_facts import _CACHE_FILENAME as _TEST_MOCKS
 from repowise.core.ingestion.dynamic_hints.scan_cache import _CACHE_NAME as _DYNAMIC_HINT_SCANS
+from repowise.core.ingestion.file_records import _CACHE_FILENAME as _FILE_RECORDS
 from repowise.core.ingestion.framework_edges.scan_cache import _CACHE_FILENAME as _FRAMEWORK_SCAN
 from repowise.core.ingestion.git_commit_index import _DEEP_CACHE_GLOB, _WINDOW_CACHE_NAME
 from repowise.core.ingestion.git_indexer.fix_shape_cache import _CACHE_NAME as _FIX_SHAPE
@@ -62,6 +63,7 @@ __all__ = ["CARRIED_DIRS", "CARRIED_FILES", "CARRIED_GLOBS", "SEALED_FILES"]
 #: The entries of ``document-cache/`` (:data:`CARRIED_DIRS`) are sealed the same way.
 SEALED_FILES: tuple[str, ...] = (
     _PARSE,
+    _FILE_RECORDS,
     _CENTRALITY,
     _GRAPH_SEED,
     _RESOLVED_IMPORTS,
