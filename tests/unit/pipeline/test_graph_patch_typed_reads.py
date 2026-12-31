@@ -674,15 +674,19 @@ def test_an_added_file_does_not_move_the_other_imports_of_an_edited_one(tmp_path
 
 
 @pytest.mark.parametrize(
-    "use",
+    ("use", "known"),
     [
-        "def go(x):\n    return x.__probe__()\n",
-        "from app.near import make\n\ndef go():\n    return make().__probe__()\n",
+        ("from app.near import make\n\ndef go():\n    return make().__probe__()\n", True),
+        ("from app.near import Near\n\ndef go():\n    return Near().__probe__()\n", True),
+        ("def go(x):\n    return x.__probe__()\n", False),
     ],
-    ids=["a receiver of no known type", "what a function of another file gives"],
+    ids=["what a function of another file gives", "an instance", "a receiver of no known type"],
 )
-def test_a_written_call_of_a_method_between_underscores_follows_it(tmp_path: Path, use: str) -> None:
-    """The edit names the class, not the method: the reads lead to who writes the call."""
+def test_a_written_call_of_a_method_between_underscores_equals_a_full_build(
+    tmp_path: Path, use: str, known: bool
+) -> None:
+    """The edit names the class, not the method: the reads lead to who calls it on that class.
+    A call on a receiver of no known type has no edge in a full build either, so it stays."""
     near = "class Near:\n    pass\n\ndef make():\n    return Near()\n"
     files = {
         "app/__init__.py": "",
@@ -693,7 +697,7 @@ def test_a_written_call_of_a_method_between_underscores_follows_it(tmp_path: Pat
     method = near.replace("    pass\n", "    def __probe__(self):\n        return 2\n")
     repo = PatchedRepo(tmp_path, files)
     for step in ({**files, "app/near.py": method}, files):
-        plan, wrong, _ = repo.update(step)
+        plan, wrong, moved = repo.update(step)
         assert plan.eligible, plan.reason
-        assert "app/use.py" in plan.scope
         assert not wrong, "\n".join(wrong)
+        assert ("app/use.py" in moved, "app/use.py" in plan.scope) == (known, known)
