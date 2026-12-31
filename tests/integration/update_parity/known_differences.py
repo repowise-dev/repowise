@@ -105,7 +105,7 @@ BY_DESIGN = (
             *_of("page_fts[module_page].", "content", "digest"),
             "page_fts[onboarding].content",
             *_of("page_fts[repo_overview].", "content", "summary"),
-            *_of("wiki_pages[file_page].metadata_json/", "backlinks", "layer_role"),
+            "wiki_pages[file_page].metadata_json/backlinks",
             *_of(
                 "wiki_pages[module_page].",
                 "content",
@@ -194,17 +194,6 @@ TO_FIX = (
         "the stored answer names the commit of the run before",
         ("read_snapshots.payload_json/basis",),
         ("delete_a_file", "edit_docs_only"),
-    ),
-    Known(
-        "an import that moves without changing the number of nodes, edges or communities "
-        "does not rebuild the knowledge graph",
-        (
-            "knowledge-graph.json:/edges[]",
-            "knowledge-graph.json:/nodes[]",
-            "knowledge_graph_tour_steps[file_page].target_path",
-            "knowledge_graph_tour_steps[file_page].title",
-        ),
-        ("change_an_import",),
     ),
     Known(
         "the exported tour lists no wiki pages where a fresh one leaves the key out",
