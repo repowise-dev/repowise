@@ -268,6 +268,7 @@ async def prune_deleted_files(
     # findings the prune just deleted; without this they keep serving a cause
     # whose evidence is gone, on a file the store no longer claims exists.
     try:
+        from repowise.core.analysis.test_collection import one_test_lookup
         from repowise.core.persistence.crud import (
             finalize_performance_opportunities,
             finalize_refactoring_opportunities,
@@ -276,15 +277,16 @@ async def prune_deleted_files(
 
         async with session.begin_nested():
             analyzed_commit = await _analyzed_commit(session, repo_id)
-            await finalize_performance_opportunities(
-                session,
-                repo_id,
-                analyzed_commit=analyzed_commit,
-                plan_policy=getattr(health_report, "performance_plan_policy", None),
-                execution_roles=getattr(health_report, "execution_roles", None),
-            )
-            await finalize_refactoring_opportunities(
-                session, repo_id, analyzed_commit=analyzed_commit
-            )
+            with one_test_lookup(session):
+                await finalize_performance_opportunities(
+                    session,
+                    repo_id,
+                    analyzed_commit=analyzed_commit,
+                    plan_policy=getattr(health_report, "performance_plan_policy", None),
+                    execution_roles=getattr(health_report, "execution_roles", None),
+                )
+                await finalize_refactoring_opportunities(
+                    session, repo_id, analyzed_commit=analyzed_commit
+                )
     except Exception as exc:
         skip("Queue rebuild after prune", exc)

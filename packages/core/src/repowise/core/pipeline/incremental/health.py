@@ -453,6 +453,7 @@ async def persist_partial_health(
     say which of them an update pays for.
     """
     from repowise.core.analysis.lineage import similar_by_source
+    from repowise.core.analysis.test_collection import one_test_lookup
     from repowise.core.evidence.hotness import refresh_symbol_hotness
     from repowise.core.persistence.crud import (
         PayoffContext,
@@ -605,20 +606,21 @@ async def persist_partial_health(
         # That is what makes the two paths agree, and it retires the file-scoped
         # plan bookkeeping that used to try to reach a shared intervention from
         # its callers.
-        with timed(timings, "persist.health.finalize_performance"):
-            await finalize_performance_opportunities(
-                session,
-                repo_id,
-                analyzed_commit=analyzed_commit,
-                plan_policy=getattr(report, "performance_plan_policy", None),
-                execution_roles=getattr(report, "execution_roles", None),
-            )
-        if dependents is not None:
-            await recount_plan_callers(session, repo_id, dependents)
-        # Repository-wide, like the queue above and for the same reason: an
-        # opportunity folds a file's plans, and a file this run did not touch
-        # can still lose one when a cross-file plan elsewhere resolves.
-        with timed(timings, "persist.health.finalize_refactoring"):
-            await finalize_refactoring_opportunities(
-                session, repo_id, analyzed_commit=analyzed_commit
-            )
+        with one_test_lookup(session):
+            with timed(timings, "persist.health.finalize_performance"):
+                await finalize_performance_opportunities(
+                    session,
+                    repo_id,
+                    analyzed_commit=analyzed_commit,
+                    plan_policy=getattr(report, "performance_plan_policy", None),
+                    execution_roles=getattr(report, "execution_roles", None),
+                )
+            if dependents is not None:
+                await recount_plan_callers(session, repo_id, dependents)
+            # Repository-wide, like the queue above and for the same reason: an
+            # opportunity folds a file's plans, and a file this run did not touch
+            # can still lose one when a cross-file plan elsewhere resolves.
+            with timed(timings, "persist.health.finalize_refactoring"):
+                await finalize_refactoring_opportunities(
+                    session, repo_id, analyzed_commit=analyzed_commit
+                )

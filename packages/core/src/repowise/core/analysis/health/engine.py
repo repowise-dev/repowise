@@ -273,6 +273,7 @@ class HealthAnalyzer:
         package_roots: set[str] | None = None,
         clone_index_dir: Any | None = None,
         clone_scan: CloneScanAhead | None = None,
+        execution_graph: CallGraphIndex | None = None,
         model_index: ModelIndex | None = None,
     ) -> None:
         self.graph = graph
@@ -348,7 +349,8 @@ class HealthAnalyzer:
         self._tested_files = frozenset(tested_files or ())
         # Supplied by a caller that already knows the roots its files sit under.
         self._package_roots_cache: set[str] | None = package_roots
-        self._execution_graph_cache: CallGraphIndex | None = None
+        # *graph* must not change between that build and the end of the analysis.
+        self._execution_graph_cache: CallGraphIndex | None = execution_graph
         #: What failed in this pass, though it may not in another: files (:meth:`note_failed`)
         #: and the clone detection.
         self.incomplete: set[str] = set()

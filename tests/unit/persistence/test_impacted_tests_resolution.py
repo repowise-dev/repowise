@@ -877,7 +877,7 @@ async def test_narrow_scopes_resolves_a_reached_conftest_as_the_selection_does(
     import subprocess
 
     from repowise.core.analysis import conftest_routes, test_collection
-    from repowise.core.analysis.test_collection import narrow_scopes
+    from repowise.core.analysis.test_collection import narrow_scopes, one_test_lookup
 
     def _scanned(*_args, **_kwargs):
         raise AssertionError("narrow_scopes scanned for helper readers")
@@ -903,6 +903,64 @@ async def test_narrow_scopes_resolves_a_reached_conftest_as_the_selection_does(
     assert (tmp_path / ".repowise" / conftest_routes._NAMES_FILENAME).is_file()
     monkeypatch.setattr(conftest_routes, "_read_local_names", _scanned)
     assert await narrow_scopes(async_session, repo.id, reached, test_files) == out
+
+    # Two askers in one lookup: the second gets the first one's answers, and only
+    # a target it alone asks for is looked up, over the checkout already read.
+    checkout, reads, walked, broken = test_collection.read_checkout, [], [], [True]
+    candidates = test_collection._graph_candidates
+
+    def _read(path, head=None):
+        reads.append(path)
+        return checkout(path, head)
+
+    async def _walk(session, repo_id, targets, **kwargs):
+        walked.append(targets)
+        if broken and broken.pop():
+            raise OSError("database is locked")
+        return await candidates(session, repo_id, targets, **kwargs)
+
+    monkeypatch.setattr(test_collection, "read_checkout", _read)
+    monkeypatch.setattr(test_collection, "_graph_candidates", _walk)
+    util, store = "src/app/util.py", "src/app/store.py"
+    more = {**reached, store: ["tests/conftest.py"]}
+    with one_test_lookup(async_session):
+        # A walk that failed answers with every test under the scope, for that asker only.
+        failed = await narrow_scopes(async_session, repo.id, reached, test_files)
+        assert len(failed[util]) == 3
+        first = await narrow_scopes(async_session, repo.id, reached, test_files)
+        second = await narrow_scopes(async_session, repo.id, more, test_files)
+        # A target the index does not hold can move the others' answers: all are walked.
+        unindexed = {**more, "src/new.py": ["tests/conftest.py"]}
+        third = await narrow_scopes(async_session, repo.id, unindexed, test_files)
+    assert walked == [[util], [util], [store], [store, util, "src/new.py"]]
+    assert len(reads) == 1
+    assert first == out
+    # Nothing is kept once the block ends, so this one reads and walks again.
+    assert second == await narrow_scopes(async_session, repo.id, more, test_files)
+    assert third == await narrow_scopes(async_session, repo.id, unindexed, test_files)
+    assert len(reads) == 3
+
+
+async def test_one_lookup_answers_when_the_indexed_paths_cannot_be_read(
+    async_session, tmp_path, monkeypatch
+) -> None:
+    from repowise.core.analysis import test_reachability
+    from repowise.core.analysis.test_collection import narrow_scopes, one_test_lookup
+
+    repo = await insert_repo(async_session, local_path=str(tmp_path))
+    await _conftest_graph(async_session, repo.id, stamped=True)
+    test_files = {"tests/conftest.py", "tests/test_a.py", "tests/test_b.py", "tests/test_c.py"}
+
+    async def _locked(session, repo_id):
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(test_reachability, "cached_file_paths", _locked)
+    with one_test_lookup(async_session):
+        out = await narrow_scopes(
+            async_session, repo.id, {"src/app/util.py": ["tests/conftest.py"]}, test_files
+        )
+
+    assert out == {"src/app/util.py": ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]}
 
 
 async def test_narrow_scopes_keeps_every_test_under_a_conftest_it_cannot_read(
