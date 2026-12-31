@@ -7,7 +7,7 @@ from contextlib import closing
 
 import pytest
 
-from tests.integration.test_update_moved_bars import _long, _Repo, _shown
+from tests.integration.test_update_moved_bars import _UPDATE, _cannot_read, _long, _Repo, _shown
 
 _CALC = "rules/calc.py"
 _CALLS = "    assert {name}(*range(12)) == 0\n"
@@ -53,6 +53,23 @@ def test_a_test_of_a_function_comes_and_goes(tmp_path, monkeypatch) -> None:
     different, _ = repo.follow({_SECOND: None})
     assert not different, _shown(different)
     assert _tiers(repo) == untested
+
+
+def test_a_test_that_came_while_the_file_could_not_be_read(tmp_path, monkeypatch) -> None:
+    """That update stores the new test and leaves the finding: the next one sees no difference."""
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+    untested = _tiers(repo)
+    with monkeypatch.context() as patched:
+        _cannot_read(patched, _CALC)
+        repo.commit({_SECOND: _test_of("second")})
+        repo.run(repo.path, _UPDATE)
+    assert _tiers(repo) == untested
+
+    different, _ = repo.follow({"rules/other.py": "def other(row):\n    return [row]\n"})
+    assert not different, _shown(different)
+    assert _tiers(repo) != untested
 
 
 @pytest.mark.parametrize("stored", [None, "{not json"], ids=["never-mapped", "unreadable"])
