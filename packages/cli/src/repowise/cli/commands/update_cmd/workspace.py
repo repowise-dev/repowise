@@ -325,7 +325,8 @@ def _repo_staleness(
 ) -> _RepoStaleness:
     """Whether one repo is behind its index, its config or its working tree."""
     from repowise.cli.helpers import load_state
-    from repowise.core.ingestion.change_detector import has_working_tree_changes
+    from repowise.core.ingestion.change_detector import ChangeDetector, has_working_tree_changes
+    from repowise.core.pipeline.uncommitted_reads import undone_reads
     from repowise.core.repo_config import config_fingerprint, health_scores_outdated
     from repowise.core.workspace import check_repo_staleness
 
@@ -351,7 +352,7 @@ def _repo_staleness(
     dirty = bool(
         indexed and not is_stale and include_working_tree and has_working_tree_changes(abs_path)
     )
-    is_stale = is_stale or dirty
+    is_stale = is_stale or dirty or bool(undone_reads(repo_state, ChangeDetector(abs_path)))
     status = _staleness_label(
         indexed=indexed,
         config_stale=config_stale,

@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -89,6 +90,13 @@ from repowise.core.pipeline.index_ahead import (
     clear_index_ahead,
     read_index_ahead,
     record_index_ahead,
+)
+from repowise.core.pipeline.uncommitted_reads import (
+    UNCOMMITTED_READS,
+    redone_paths,
+    uncommitted_reads,
+    undone_reads,
+    with_undone,
 )
 from repowise.core.reasoning import REASONING_MODES
 from repowise.core.redaction import redact_secrets
@@ -1257,6 +1265,7 @@ def _collect_working_tree(opts: UpdateOptions, run: UpdateRun) -> None:
     )
     if run.content_baseline is not None:
         _collect_content_changes(run)
+    run.undone_reads = undone_reads(run.state, detector)
     if not opts.include_working_tree:
         return
     run.working_tree_diffs = detector.get_working_tree_changes()
@@ -1370,7 +1379,7 @@ def _at_sync_base(run: UpdateRun) -> bool:
     run must go on to record it as ``last_sync_commit``. Nor is an index that a
     stopped docs run left ahead: the files it holds may have gone back.
     """
-    if run.index_ahead is not None or run.docs_base_lost:
+    if run.index_ahead is not None or run.docs_base_lost or run.undone_reads:
         return False
     if run.content_baseline is not None:
         return run.head is None and not run.content_diffs
@@ -1593,6 +1602,7 @@ def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
     if run.index_ahead is not None:
         known = {path for diff in changed for path in (diff.path, diff.old_path) if path}
         changed = changed + run.detector.stale_working_tree_diffs(run.index_ahead.paths, known)
+    changed = with_undone(changed, run.undone_reads)
     run.file_diffs = run.detector.with_claim_changes(changed, run.claim_changes)
     if run.claim_changes:
         console.print(
@@ -1941,6 +1951,9 @@ def _config_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     if config.health_changed:
         cfg = load_config(repo_path)
         exclude_patterns = list(cfg.get("exclude_patterns") or [])
+        # Every file is scored from disk, the uncommitted ones too.
+        edited = {diff.path for diff in run.detector.get_working_tree_changes()}
+        run.state[UNCOMMITTED_READS] = uncommitted_reads(run.state, run.detector, edited)
         _stage(run, "rescore_health")
         with _errors_reported(run):
             _run_full_health_rescore(
@@ -2052,6 +2065,7 @@ def _working_tree_only(run: UpdateRun) -> bool:
         and run.head
         and run.head == run.base_ref
         and run.index_ahead is None
+        and not run.undone_reads
         and not (
             run.config.health_changed
             or run.full_generation
@@ -2339,6 +2353,9 @@ def _run_partial_analyses(run: UpdateRun) -> None:
     run.dead_code_failed = dead_code and run.dead_code_report is None
     # Without a changed file the pass has nothing to say.
     run.health_failed = bool(run.file_diffs) and run.partial_health_report is None
+    every_file = _full_rescore_this_run(run) or run.scanner_changed
+    report = None if every_file else run.partial_health_report
+    run.redone_paths = redone_paths(run.file_diffs, run.graph_builder, run.parsed_files, report)
     run.doc_drift_report = _run_doc_drift_partial(
         run.graph_builder,
         run.source_map,
@@ -2671,6 +2688,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
         content_docs_pending=pages.docs_mode == "llm" and not pages.docs_deferred,
         dead_code_failed=run.dead_code_failed,
         health_failed=run.health_failed,
+        record_reads=partial(_record_uncommitted_reads, run),
         # Only a history-window change invalidates mined decisions.
         history_window_changed=config.git_changed,
         reconcile_full_scope=config.traversal_changed,
@@ -2872,6 +2890,13 @@ def _summary_sources(run: UpdateRun) -> list[str]:
     return [*run.affected.decay_only, *removed]
 
 
+def _record_uncommitted_reads(run: UpdateRun, failed_steps: list[str]) -> None:
+    if run.redone_paths is not None:
+        run.state[UNCOMMITTED_READS] = uncommitted_reads(
+            run.state, run.detector, run.redone_paths, failed=bool(failed_steps)
+        )
+
+
 def _save_index(run: UpdateRun) -> IndexSave:
     """Commit the rebuilt index, its re-scores and its sync pointer.
 
@@ -2926,6 +2951,7 @@ def _save_index(run: UpdateRun) -> IndexSave:
                 parsed_files=run.parsed_files,
                 source_map=run.source_map,
             )
+    _record_uncommitted_reads(run, write.failed_steps)
     save_index_state(run, write.failed_steps)
     return write
 

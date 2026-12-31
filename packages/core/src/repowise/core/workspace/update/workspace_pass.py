@@ -34,7 +34,7 @@ from repowise.core.update_lock import (
 from ...analysis.health import health_analyzer_changed
 from ...analysis.security.patterns import security_scanner_changed
 from ...docs_mode import docs_mode_state_fields
-from ...ingestion.change_detector import has_working_tree_changes
+from ...ingestion.change_detector import ChangeDetector, has_working_tree_changes
 from ...ingestion.git_indexer import (
     GIT_HISTORY_VERSION,
     GIT_HISTORY_VERSION_KEY,
@@ -47,6 +47,7 @@ from ...pipeline.incremental.prune import (
     save_hold_evidence,
 )
 from ...pipeline.persist import HeldPrune, graph_outdated
+from ...pipeline.uncommitted_reads import UNCOMMITTED_READS, uncommitted_reads, undone_reads
 from ..config import RepoEntry, WorkspaceConfig
 from .phases import analysis_config_changed, run_cross_repo_hooks
 from .repo import RepoUpdateResult, _has_persisted_repo_index, update_single_repo_index
@@ -285,6 +286,8 @@ async def _repo_is_stale(abs_path: Path, include_working_tree: bool) -> tuple[bo
     # the work the watcher woke up for.
     if not is_stale and include_working_tree and has_working_tree_changes(abs_path):
         is_stale = True
+    if not is_stale and await asyncio.to_thread(undone_reads, state, ChangeDetector(abs_path)):
+        is_stale = True
     # A held prune re-tries every pass until a clean prune or a fresh init clears it.
     return is_stale or PRUNE_REFUSED_AT in state, current_head
 
@@ -372,6 +375,14 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
             result.first_time_indexed = first_time and result.updated
 
             if result.updated and new_head:
+                if result.redone_paths is not None:
+                    result.uncommitted_reads = await asyncio.to_thread(
+                        uncommitted_reads,
+                        repo_state,
+                        ChangeDetector(path),
+                        result.redone_paths,
+                        failed=result.pending_repair is not None,
+                    )
                 _write_repo_state(path, alias, new_head, first_time, result)
                 if short and not graph_outdated(path, tried_counts=False):
                     owe_rescore(path)
@@ -480,6 +491,8 @@ def _write_repo_state(
         state["knowledge_graph"] = result.kg_state
     if result.working_tree_paths is not None:
         state["working_tree_paths"] = result.working_tree_paths
+    if result.uncommitted_reads is not None:
+        state[UNCOMMITTED_READS] = result.uncommitted_reads
     if result.phase_timings is not None:
         state["phase_timings"] = result.phase_timings
     if result.git_history_refreshed:

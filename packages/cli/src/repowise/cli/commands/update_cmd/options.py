@@ -87,6 +87,10 @@ class UpdateRun:
     # Change detection.
     detector: Any = None
     working_tree_diffs: list = field(default_factory=list)
+    # Files an earlier update read with an edit that has been undone since.
+    undone_reads: list = field(default_factory=list)
+    # The files this run reads from disk to redo them, None when it analyses none.
+    redone_paths: set[str] | None = None
     analyzer_changed: bool = False
     history_stale: bool = False
     refresh_git: bool = False
