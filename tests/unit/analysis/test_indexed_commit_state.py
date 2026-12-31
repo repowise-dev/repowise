@@ -12,6 +12,7 @@ and the import-time contract.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -68,6 +69,9 @@ def test_indexed_commit_does_not_import_pipeline():
     ``repowise.core.pipeline`` out of ``sys.modules`` — the regression the
     move to ``workspace.state`` exists to prevent."""
     env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(CORE_SRC)}
+    if sys.platform == "win32":
+        # asyncio imports _overlapped, which needs SystemRoot to initialize Winsock.
+        env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     code = (
         "import sys; "
         "import repowise.core.analysis.test_collection as t; "
