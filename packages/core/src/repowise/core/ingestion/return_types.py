@@ -12,22 +12,44 @@ _CPP_PREFIX = re.compile(r"^(?:(?:const|volatile|typename|class|struct)\s+)+")
 _CPP_SUFFIX = re.compile(r"\s*(?:\*|&|&&)\s*$")
 
 
+def _group_close(
+    signature: str, start: int, opener: str, closer: str, *, arrows: bool = False
+) -> int | None:
+    """Index of the *closer* that balances the *opener* at *start*, else None."""
+    depth = 0
+    previous = ""
+    for index in range(start, len(signature)):
+        char = signature[index]
+        arrow = arrows and char == closer and previous in ("-", "=")
+        if char == opener and not arrow:
+            depth += 1
+        elif char == closer and not arrow:
+            depth -= 1
+            if depth == 0:
+                return index
+        previous = char
+    return None
+
+
 def declared_return_type(signature: str) -> str | None:
     """Return the declared portion of a stored symbol signature, if present.
 
-    The arrow is the one after the first parameter list, so a function-typed
-    parameter (``f(cb: () -> Foo) -> Bar``) does not end the list early.
+    The parameter list follows any generic ``<...>`` group, and the arrow is
+    the one after that list, so a function-typed parameter or bound
+    (``f(cb: () -> Foo) -> Bar``) does not end the list early.
     """
 
     opened = parameter_list_start(signature)
-    arrow = signature.find(" -> ")
-    if 0 <= opened < arrow:
+    arrow = -1
+    if opened >= 0:
         depth = 0
         for index in range(opened, len(signature)):
             depth += {"(": 1, ")": -1}.get(signature[index], 0)
             if depth == 0:
                 arrow = signature.find(" -> ", index)
                 break
+    else:
+        arrow = signature.find(" -> ")
     value = signature[arrow + 4 :].strip() if arrow >= 0 else ""
     return value or None
 
@@ -38,19 +60,29 @@ _PAIRS = {"(": ")", "[": "]", "{": "}", "<": ">"}
 def parameter_list_start(signature: str, search_from: int = 0) -> int:
     """Index of the ``(`` that opens the parameter list, -1 when there is none.
 
-    A PEP 695 type parameter list sits before it and can hold a parenthesized
-    constraint tuple (``def first[T: (int, str)](items)``), so brackets that
-    open before the first ``(`` are skipped.
+    A bracketed type-parameter group sits before it and can hold parentheses:
+    ``<F: Fn(i32) -> i32>``, ``<F extends (x: number) => void>``, Go's
+    ``[T any, F func(T) bool]`` or a PEP 695 tuple constraint
+    (``def first[T: (int, str)](items)``). Groups that open before the first
+    ``(`` are skipped.
     """
-    start = signature.find("(", search_from)
-    bracket = signature.find("[", search_from)
-    if 0 <= bracket < start:
-        depth = 0
-        for index in range(bracket, len(signature)):
-            depth += {"[": 1, "]": -1}.get(signature[index], 0)
-            if depth == 0:
-                return signature.find("(", index)
-    return start
+    index = search_from
+    while index < len(signature):
+        char = signature[index]
+        if char == "<" and (index == 0 or signature[index - 1] not in ("-", "=")):
+            close = _group_close(signature, index, "<", ">", arrows=True)
+            if close is not None:
+                index = close + 1
+                continue
+        if char == "[":
+            close = _group_close(signature, index, "[", "]")
+            if close is not None:
+                index = close + 1
+                continue
+        if char == "(":
+            return index
+        index += 1
+    return -1
 
 
 def signature_parameters(signature: str) -> list[str] | None:
