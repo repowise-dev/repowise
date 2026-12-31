@@ -179,6 +179,15 @@ class UpdateRun:
         return bool(config and config.generation_changed) or self.wiki_rebuild
 
     @property
+    def user_asked_for_wiki(self) -> bool:
+        """Whether a generation config edit asks for every page again.
+
+        Not a new release, nor an index whose commit is gone: those are no reason to
+        replace a page a model wrote.
+        """
+        return self.config.generation_changed and not self.index_lost
+
+    @property
     def whole_wiki(self) -> bool:
         """Whether this run renders every page of a wiki built from code."""
         return self.full_generation or self.renderer_changed or self.wiki_refresh

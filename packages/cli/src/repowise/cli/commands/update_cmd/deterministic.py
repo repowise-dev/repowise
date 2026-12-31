@@ -15,7 +15,7 @@ enrichment. All three are prompting, and this path has no model.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -69,11 +69,40 @@ def load_prior_page_ids(
     The full ``load_prior_pages`` would pull every page's content.
     """
     paths = None if content_paths is None else set(content_paths)
-    prior = run_async(_load_prior_page_ids(repo_path, page_types, paths))
-    if paths is None:
-        # Its pages link to each other only: a stored page it does not write retires.
-        return {pid: replace(page, freshness_status="tombstone") for pid, page in prior.items()}
-    return prior
+    return run_async(_load_prior_page_ids(repo_path, page_types, paths))
+
+
+def pages_to_keep(prior: dict, changed: Iterable[str]) -> set[str]:
+    """What a render of our own asking leaves alone: the pages a model wrote.
+
+    The pages of a *changed* file are written again, as in any update. A page
+    about many files is not one of them, even when its id starts with a path.
+    """
+    from repowise.core.generation.models import MODEL_WRITTEN_PAGE_TYPES
+    from repowise.core.providers.llm.template import TEMPLATE_PROVIDER_NAME
+
+    paths = set(changed)
+    return {
+        pid
+        for pid, page in prior.items()
+        if page.freshness_status != "tombstone"
+        and page.provider_name != TEMPLATE_PROVIDER_NAME
+        and (
+            pid.partition(":")[0] in MODEL_WRITTEN_PAGE_TYPES
+            or pid.partition(":")[2].split("::", 1)[0] not in paths
+        )
+    }
+
+
+def whole_render_prior(prior: dict, kept: Collection[str]) -> dict:
+    """*prior* for a render of the whole wiki: its pages link to each other and to *kept*.
+
+    Any other stored page retires when this render does not write it.
+    """
+    return {
+        pid: page if pid in kept else replace(page, freshness_status="tombstone")
+        for pid, page in prior.items()
+    }
 
 
 async def _load_prior_page_ids(
@@ -95,15 +124,19 @@ async def _load_prior_page_ids(
             repo = await get_repository_by_path(session, str(repo_path))
             if repo is None:
                 return {}
-            query = sa_select(Page.id, Page.target_path, Page.title, Page.freshness_status).where(
+            query = sa_select(
+                Page.id, Page.target_path, Page.title, Page.freshness_status, Page.provider_name
+            ).where(
                 Page.repository_id == repo.id
             )
             if page_types is not None:
                 query = query.where(Page.page_type.in_(tuple(page_types)))
             rows = (await session.execute(query)).all()
             prior: dict = {
-                pid: PriorPage("", "", "", title=title or "", freshness_status=status or "")
-                for pid, _tp, title, status in rows
+                pid: PriorPage(
+                    "", "", "", title=title or "", freshness_status=status or "", provider_name=by
+                )
+                for pid, _tp, title, status, by in rows
             }
             # How It Works keeps what starts the code for a run that cannot list it.
             with_body = (content_paths or set()) | {target_path(SLOT_HOW_IT_WORKS)}
@@ -179,6 +212,7 @@ def regenerate_deterministic_pages(
     prior_page_ids: dict | None = None,
     kg_data: dict | None = None,
     full_scope: bool = False,
+    kept_page_ids: Collection[str] = (),
     stats_out: dict[str, Any] | None = None,
     embed_during_generation: bool = True,
 ) -> list:
@@ -209,6 +243,7 @@ def regenerate_deterministic_pages(
         kg_data=kg_data,
         degrade_label="Template page refresh",
         full_scope=full_scope,
+        kept_page_ids=kept_page_ids,
         stats_out=stats_out,
         embed_during_generation=embed_during_generation,
     )
@@ -381,6 +416,7 @@ def _render_pages(
     kg_data: dict | None,
     degrade_label: str,
     full_scope: bool = False,
+    kept_page_ids: Collection[str] = (),
     only_page_ids: set[str] | None = None,
     vector_store: Any = None,
     stats_out: dict[str, Any] | None = None,
@@ -395,6 +431,9 @@ def _render_pages(
     failed to land, so the caller can fail the run instead of reporting a
     healthy semantic index. ``stats_out["unembedded"]`` says the run had no
     store to embed them into.
+
+    ``kept_page_ids`` stay as they are stored. Those this wiki still has are
+    named in ``stats_out["kept_page_ids"]``.
 
     A configuration-driven rebuild embeds the finalized pages at persistence.
     It disables generation-time embedding to avoid embedding the same pages
@@ -472,6 +511,7 @@ def _render_pages(
             prior_pages=prior_page_ids or {},
             repo_path=repo_path,
         )
+        kept: set[str] = set()
         # A template render takes every page it is fed; deterministic mode
         # bypasses the budget already, so no page-id scoping is needed.
         with console.status("  Rebuilding documentation pages from code…"):
@@ -487,11 +527,15 @@ def _render_pages(
                     dead_code_report=dead_code_report,
                     kg_data=kg_data,
                     only_page_ids=only_page_ids,
+                    kept_page_ids=kept_page_ids,
+                    preserved_page_ids=kept,
                     # Without it a failed embed was logged and nothing else.
                     on_warning=degraded.append,
                 )
             )
         if stats_out is not None:
+            if kept:
+                stats_out["kept_page_ids"] = kept
             if embed_during_generation and resolved_vector_store is None:
                 stats_out["unembedded"] = True
             if failed := len(getattr(generator, "failed_page_ids", ())):
