@@ -902,6 +902,48 @@ def test_editing_one_decorated_file_keeps_the_graph_patchable(
     assert _store(incremental)["graph_edges"] == expected
 
 
+def test_an_update_follows_a_link_to_the_file_that_changed(tmp_path: Path, monkeypatch) -> None:
+    """git names only the target, so a link's rows and the patch both rest on finding the link."""
+    incremental = tmp_path / "incremental" / "repo"
+    incremental.mkdir(parents=True)
+    files = {**_REGISTRAR, "AGENTS.md": "# Guide\n\nSee `src/app/util.py`.\n"}
+    _write(incremental, files)
+    try:
+        (incremental / "CLAUDE.md").symlink_to("AGENTS.md")
+        (incremental / "src/app/linked.py").symlink_to("util.py")
+    except OSError:
+        pytest.skip("symlinks need a privilege here")
+    _git(incremental, "init", "-q")
+    _git(incremental, "config", "core.symlinks", "true")
+    _commit(incremental, "seed")
+    runner = CliRunner()
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{incremental / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, incremental, *_INIT)
+
+    edits = [
+        {"AGENTS.md": files["AGENTS.md"] + "\n## Deploy\n\nSee `src/app/checks_a.py`.\n"},
+        {"src/app/util.py": files["src/app/util.py"] + "\n\n" + _branchy("priced")},
+    ]
+    for number, edit in enumerate(edits):
+        _write(incremental, edit)
+        _commit(incremental, f"feat: edit {number}")
+        _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+        assert _graph_update(incremental)["mode"] == "patch", _graph_update(incremental)
+        _assert_store_matches_init(tmp_path, monkeypatch, incremental, f"control-{number}")
+    with closing(sqlite3.connect(incremental / ".repowise" / "wiki.db")) as conn:
+        found = conn.execute(
+            "SELECT count(*) FROM graph_nodes WHERE node_id = 'src/app/linked.py::priced'"
+        ).fetchone()
+    assert found == (1,)
+
+    (incremental / "src/app/util.py").unlink()
+    _commit(incremental, "chore: drop util")
+    _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
+    _assert_store_matches_init(tmp_path, monkeypatch, incremental, "control-gone")
+
+
 def _timings(repo: Path) -> dict[str, float]:
     state = json.loads((repo / ".repowise" / "state.json").read_text(encoding="utf-8"))
     return state["phase_timings"]
@@ -921,7 +963,9 @@ def _assert_store_matches_init(
 ) -> None:
     runner = CliRunner()
     control = tmp_path / name / "repo"
-    shutil.copytree(incremental, control, ignore=shutil.ignore_patterns(".repowise"))
+    shutil.copytree(
+        incremental, control, symlinks=True, ignore=shutil.ignore_patterns(".repowise")
+    )
     monkeypatch.setenv(
         "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{control / '.repowise' / 'wiki.db'}"
     )

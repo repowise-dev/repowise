@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Literal
 import structlog
 
 from ..author_identity import clean_git_text
+from ..fsutils import repo_relative
 from .models import FileInfo, ParsedFile, Symbol
 from .traverser import _detect_language, is_candidate_source_path, is_repowise_output
 
@@ -172,7 +173,8 @@ class ChangeDetector:
             log.warning("git diff failed", base=base_ref, until=until_ref, error=str(exc))
             raise
 
-        return [self._file_diff_from_item(item) for item in diff_items if self._item_in_scope(item)]
+        diffs = [self._file_diff_from_item(i) for i in diff_items if self._item_in_scope(i)]
+        return diffs + self._link_diffs(diff_items, {diff.path for diff in diffs})
 
     def get_working_tree_changes(self) -> list[FileDiff]:
         """Return FileDiffs for changes that are in the working tree, not in git.
@@ -200,6 +202,7 @@ class ChangeDetector:
             return []
 
         results: list[FileDiff] = []
+        counted: list[object] = []
         output_dirs: dict[Path, bool] = {}  # one listing per output-named dir
         try:
             head_commit = repo.head.commit
@@ -215,6 +218,8 @@ class ChangeDetector:
                 if not path or not _counts_as_change(path, self.repo_path, output_dirs, item):
                     continue
                 results.append(self._file_diff_from_item(item))
+                counted.append(item)
+            results += self._link_diffs(counted, {diff.path for diff in results})
             untracked = self._untracked_files(repo)
         except Exception as exc:
             from .document_extractors import DocumentExtractionError
@@ -486,11 +491,45 @@ class ChangeDetector:
         makes the same code correct for a diff whose right-hand side *is* the
         working tree.
         """
+        return self._file_diff(item, *self._classified(item))
+
+    def _classified(self, item: object) -> tuple[_ChangeStatus, str | None, str | None]:
         # Paths inside the module, however deep the module sits in the repo.
-        status, old_path, new_path = _classify_change(
+        return _classify_change(
             item.change_type, self._within(item.a_path), self._within(item.b_path)
         )
 
+    def _link_diffs(self, items: Iterable[object], known: set[str]) -> list[FileDiff]:
+        """A diff for each tracked link to a changed file, less the *known* paths.
+
+        The index holds what a link points to under the link's own path, while git
+        reports only the target.
+        """
+        changed: dict[str, tuple[object, _ChangeStatus]] = {}
+        for item in items:
+            _status, old, new = self._classified(item)
+            if new:
+                changed[new] = (item, "modified" if old == new else "added")
+            if old and old != new:
+                changed.setdefault(old, (item, "deleted"))
+        if not changed:
+            return []
+        diffs: list[FileDiff] = []
+        scope = ("--", self._prefix) if self._prefix else ()
+        for entry in self._get_repo().git.ls_files("-s", "-z", *scope).split("\0"):
+            link = self._within(entry.partition("\t")[2]) if entry.startswith("120000 ") else None
+            if not link or link in known:
+                continue
+            target = repo_relative(self.repo_path / link, self.repo_path, resolve=True)
+            if target in changed:
+                item, status = changed[target]
+                old, new = (None if status == gone else link for gone in ("added", "deleted"))
+                diffs.append(self._file_diff(item, status, old, new))
+        return diffs
+
+    def _file_diff(
+        self, item: object, status: _ChangeStatus, old_path: str | None, new_path: str | None
+    ) -> FileDiff:
         path = new_path or old_path or ""
 
         # Parse old version (from git blob)

@@ -628,3 +628,70 @@ def test_a_range_from_an_older_base_also_names_what_went_back_since_the_index(re
     # From the index's own commit the range says it all.
     assert not detector.with_undone_commits([], synced, synced, head)
     assert not detector.with_undone_commits([], base, None, head)
+
+
+class TestLinksToChangedFiles:
+    """git reports a changed file, not the tracked links to it, whose content changed too."""
+
+    @pytest.fixture
+    def linked(self, repo: Path) -> Path:
+        (repo / "pkg").mkdir()
+        (repo / "pkg/other.py").write_text("def other():\n    return 3\n", encoding="utf-8")
+        try:
+            (repo / "pkg/link.py").symlink_to("../util.py")
+            (repo / "second.py").symlink_to("pkg/link.py")
+            (repo / "late.py").symlink_to("new.py")
+            (repo / "folder").symlink_to("pkg", target_is_directory=True)
+            (repo / "out.py").symlink_to(repo.parent / "elsewhere.py")
+        except OSError:
+            pytest.skip("symlinks need a privilege here")
+        self._git(repo, "config", "core.symlinks", "true")
+        self._commit(repo)
+        return repo
+
+    def _git(self, repo: Path, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+    def _commit(self, repo: Path) -> None:
+        self._git(repo, "add", "-A")
+        self._git(repo, "commit", "-qm", "change")
+
+    def _statuses(self, repo: Path) -> dict[str, str]:
+        """The change as the working tree shows it, checked against the same change committed."""
+        dirty = {d.path: d.status for d in ChangeDetector(repo).get_working_tree_changes()}
+        self._commit(repo)
+        diffs = ChangeDetector(repo).get_changed_files()
+        assert len({d.path for d in diffs}) == len(diffs)
+        committed = {d.path: d.status for d in diffs}
+        assert dirty.keys() <= committed.keys() | {"new.py", "late.py"}
+        return committed
+
+    def test_an_edited_file_brings_every_link_to_it(self, linked: Path) -> None:
+        (linked / "util.py").write_text(
+            "def helper():\n    return 2\n\n\ndef more():\n    return 4\n", encoding="utf-8"
+        )
+        assert self._statuses(linked) == dict.fromkeys(
+            ["util.py", "pkg/link.py", "second.py"], "modified"
+        )
+        diff = _by_path(ChangeDetector(linked).get_changed_files())["pkg/link.py"]
+        assert diff.old_parsed.file_info.path == diff.new_parsed.file_info.path == "pkg/link.py"
+        assert [s.name for s in diff.symbol_diff.added] == ["more"]
+
+    def test_a_link_goes_and_comes_with_its_file(self, linked: Path) -> None:
+        self._git(linked, "mv", "util.py", "new.py")
+        assert self._statuses(linked) == {
+            "new.py": "renamed",
+            "late.py": "added",
+            "pkg/link.py": "deleted",
+            "second.py": "deleted",
+        }
+
+    def test_a_link_git_reports_itself_is_named_once(self, linked: Path) -> None:
+        (linked / "util.py").write_text("def helper():\n    return 5\n", encoding="utf-8")
+        (linked / "pkg/link.py").unlink()
+        (linked / "pkg/link.py").symlink_to("other.py")
+        assert self._statuses(linked) == {"util.py": "modified", "pkg/link.py": "modified"}
+
+    def test_a_folder_link_is_not_a_file(self, linked: Path) -> None:
+        (linked / "pkg/other.py").write_text("def other():\n    return 6\n", encoding="utf-8")
+        assert self._statuses(linked) == {"pkg/other.py": "modified"}
