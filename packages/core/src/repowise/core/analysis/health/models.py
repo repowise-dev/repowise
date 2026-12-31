@@ -287,6 +287,9 @@ class HealthReport:
     # Files outside both sets whose test pairing or clones this run's changes
     # moved (``neighbours.NeighbourFile``): only the markers reading those are replaced.
     neighbours: list[Any] = field(default_factory=list)
+    # The plans of files outside both sets, made again whole kind by kind
+    # (``neighbours.NeighbourPlans``).
+    neighbour_plans: list[Any] = field(default_factory=list)
     # What an incremental run diffed, for the writer that carries each
     # function's lineage (``analysis.lineage``): the base commit, renamed
     # files ``{old: new}`` and deleted files.

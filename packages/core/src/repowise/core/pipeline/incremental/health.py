@@ -339,6 +339,43 @@ def _dependents(report: Any) -> Any:
     return None if usage is None else usage.dependents
 
 
+def _payoff_context(report: Any, repo_path: Any, commit: str | None) -> Any:
+    from repowise.core.persistence.crud import PayoffContext
+    from repowise.core.pipeline.persist import path_liveness
+
+    return PayoffContext(
+        fact_rows=getattr(report, "function_facts", None),
+        is_live=path_liveness(repo_path),
+        commit=commit,
+    )
+
+
+async def _persist_neighbour_plans(
+    session: Any, repo_id: str, report: Any, commit: str | None, repo_path: Any
+) -> int:
+    """Store the plans other files moved, and who uses the files of every plan.
+
+    Returns how much moved: the finalizers then have to run.
+    """
+    from repowise.core.persistence.crud import recount_plan_callers, upsert_moved_plans
+
+    dependents = _dependents(report)
+    moved = 0
+    for kind in getattr(report, "neighbour_plans", None) or []:
+        moved += await upsert_moved_plans(
+            session,
+            repo_id,
+            kind.plans,
+            file_paths=kind.file_paths,
+            refactoring_type=kind.refactoring_type,
+            payoff=_payoff_context(report, repo_path, commit),
+            users_known=dependents is not None,
+        )
+    if dependents is not None:
+        moved += await recount_plan_callers(session, repo_id, dependents)
+    return moved
+
+
 def _refreshed_metric(refreshed: Any, stored: Any, commit: str | None) -> dict:
     """The stored metric row with the rescored numbers written over it.
 
@@ -456,10 +493,8 @@ async def persist_partial_health(
     from repowise.core.analysis.test_collection import one_test_lookup
     from repowise.core.evidence.hotness import refresh_symbol_hotness
     from repowise.core.persistence.crud import (
-        PayoffContext,
         finalize_performance_opportunities,
         finalize_refactoring_opportunities,
-        recount_plan_callers,
         refresh_health_classifications,
         upsert_health_findings,
         upsert_health_metrics,
@@ -469,7 +504,6 @@ async def persist_partial_health(
     from repowise.core.persistence.crud.analysis.health import save_model_reads
     from repowise.core.pipeline.persist import (
         _analyzed_commit,
-        path_liveness,
         persist_skipped_generated_placeholders,
     )
 
@@ -490,7 +524,6 @@ async def persist_partial_health(
     performance_paths = sorted(
         set(getattr(report, "performance_authoritative_paths", None) or ()) - set(changed_paths)
     )
-    dependents = _dependents(report)
     # Nothing scored and no finding moved in another file.
     if not changed_paths and not performance_paths and not getattr(report, "neighbours", None):
         # A deleted test or caller still leaves the rows of the functions it reached.
@@ -512,12 +545,11 @@ async def persist_partial_health(
                 head_commit=await _analyzed_commit(session, repo_id),
                 repo_path=repo_path,
             )
-        # A deleted importer still moves the counts of the plans it used.
+        # A deleted file still moves the plans that named it or that it used.
         async with session.begin_nested():
-            if dependents is not None and await recount_plan_callers(session, repo_id, dependents):
-                await finalize_refactoring_opportunities(
-                    session, repo_id, analyzed_commit=await _analyzed_commit(session, repo_id)
-                )
+            commit = await _analyzed_commit(session, repo_id)
+            if await _persist_neighbour_plans(session, repo_id, report, commit, repo_path):
+                await finalize_refactoring_opportunities(session, repo_id, analyzed_commit=commit)
         return
     analyzed_commit = await _analyzed_commit(session, repo_id)
     # One savepoint over the findings and everything derived from them. This
@@ -561,15 +593,12 @@ async def persist_partial_health(
                     if suggestion.refactoring_type != "performance_fix"
                 ],
                 file_paths=changed_paths,
-                users_known=dependents is not None,
+                users_known=_dependents(report) is not None,
                 # Before the facts below replace the stored ones: those are the
                 # measures a resolved plan was detected against.
-                payoff=PayoffContext(
-                    fact_rows=getattr(report, "function_facts", None),
-                    is_live=path_liveness(repo_path),
-                    commit=analyzed_commit,
-                ),
+                payoff=_payoff_context(report, repo_path, analyzed_commit),
             )
+        await _persist_neighbour_plans(session, repo_id, report, analyzed_commit, repo_path)
         # Facts for the files this run walked; roles and nearest tests for every
         # stored row, written only where they moved. No rows means no graph to
         # key them on: the stored ones stay. Before the finalizers, which read
@@ -616,8 +645,6 @@ async def persist_partial_health(
                     plan_policy=getattr(report, "performance_plan_policy", None),
                     execution_roles=getattr(report, "execution_roles", None),
                 )
-            if dependents is not None:
-                await recount_plan_callers(session, repo_id, dependents)
             # Repository-wide, like the queue above and for the same reason: an
             # opportunity folds a file's plans, and a file this run did not touch
             # can still lose one when a cross-file plan elsewhere resolves.
