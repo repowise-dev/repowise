@@ -33,7 +33,7 @@ import type {
 
 import { Skeleton } from "../ui/skeleton";
 import { ApiError } from "../shared/api-error";
-import { toFriendlyMessage } from "../lib/errors";
+import { isNotFound, toFriendlyMessage } from "../lib/errors";
 
 import { CodeHealthLede } from "./code-health-lede";
 import type { CodeHealthMapFile, CodeHealthOverlay, MapScope } from "./code-health-map";
@@ -233,7 +233,11 @@ export function TriageView({
   ) : error ? (
     <ApiError
       title="Couldn't load health data"
-      message={`${toFriendlyMessage(error)} Index this repo if it has not been indexed yet.`}
+      message={
+        isNotFound(error)
+          ? `${toFriendlyMessage(error)} Index this repo if it has not been indexed yet.`
+          : toFriendlyMessage(error)
+      }
       onRetry={() => void mutate()}
     />
   ) : overview ? (
