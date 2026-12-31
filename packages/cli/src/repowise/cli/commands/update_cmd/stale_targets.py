@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from repowise.core.docs_mode import resolve_docs_mode
 from repowise.core.settings.model import flag
 
 from .options import UpdateOptions, UpdateRun
+
+if TYPE_CHECKING:
+    from repowise.core.ingestion.change_detector import AffectedPages
 
 
 def can_regenerate_pages(run: UpdateRun, opts: UpdateOptions) -> bool:
@@ -24,6 +27,56 @@ def can_regenerate_pages(run: UpdateRun, opts: UpdateOptions) -> bool:
     from repowise.core.providers.llm.registry import provider_available_for_repo
 
     return provider_available_for_repo(run.repo_path)
+
+
+def pages_of_moved_links(
+    run: UpdateRun, opts: UpdateOptions, file_diffs: list
+) -> AffectedPages | None:
+    """The file pages of a wiki built from code whose text this change can move.
+
+    Those of the changed files and of both files of every link the change added or
+    dropped: a page lists the files its file uses and the ones that use it, never
+    what they contain. Rendering is free, so nothing is left stale unless
+    ``--cascade-budget`` asks for it, or only uncommitted files changed: that run
+    keeps the knowledge graph, and a page rendered without it loses its layer.
+
+    ``None`` when a model writes the wiki, or when nothing tells which links moved:
+    the caller then takes the importers of the changed files, within the budget.
+    """
+    from repowise.core.ingestion.change_detector import AffectedPages
+    from repowise.core.pipeline.incremental.changes import (
+        GraphDelta,
+        files_with_moved_links,
+        files_with_unstored_links,
+    )
+    from repowise.core.pipeline.incremental.graph import persisted_paths
+
+    from .deterministic import load_stored_file_links
+
+    # Also when this run defers its pages: they are then owed to the next one, and
+    # the graph it stores no longer tells which links moved.
+    if not (run.index_only and resolve_docs_mode(run.state) == "deterministic"):
+        return None
+    delta = getattr(run.graph_builder, "graph_delta", None)
+    if isinstance(delta, GraphDelta):
+        moved = files_with_moved_links(delta)
+    elif (stored := load_stored_file_links(run.repo_path)) is not None:
+        moved = files_with_unstored_links(run.graph_builder.graph(), stored)
+    else:
+        return None
+    changed = dict.fromkeys(persisted_paths(file_diffs, run.graph_builder))
+    indexed = {pf.file_info.path for pf in run.parsed_files}
+    linked = sorted(moved & indexed - changed.keys())
+    pages = [*changed, *linked]
+    budget = len(pages) if opts.cascade_budget is None else max(opts.cascade_budget, 0)
+    if run.working_tree_only:
+        budget = min(budget, len(changed))
+    return AffectedPages(
+        regenerate=pages[:budget],
+        rename_patch=[],
+        decay_only=pages[budget:],
+        stale_due_to_budget=len(pages[budget:]),
+    )
 
 
 def load_actionable_stale_targets(run: UpdateRun, opts: UpdateOptions) -> int:

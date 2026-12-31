@@ -1031,6 +1031,11 @@ decay_only = sorted_by_pagerank[cascade_budget:] ∪ two_hop ∪ co_change
 
 Hard cap at 50. Users can override with `--cascade-budget N`.
 
+**A wiki built from code skips this step.** `pages_of_moved_links` reads the links the
+change added or dropped (`graph_delta`, or the stored edges when that is unknown) and
+renders the pages of the changed files and of both ends of each link. An importer's page
+does not say what the imported file contains, so it is neither rendered nor marked stale.
+
 ### Worked example
 
 ```
