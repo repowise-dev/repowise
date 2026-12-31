@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json as _json
 import logging
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -312,7 +314,12 @@ async def _incremental_repo_update(
         timings=timings,
     )
 
-    partial_health_report, dead_code_report, doc_drift_report = await _partial_analysis(
+    (
+        partial_health_report,
+        dead_code_report,
+        doc_drift_report,
+        changed_health,
+    ) = await _partial_analysis(
         repo_path,
         base_ref,
         file_diffs,
@@ -331,6 +338,7 @@ async def _incremental_repo_update(
             base_ref,
             transient_git_signals(git_meta_map),
             await load_departed_functions(repo_path, file_diffs, log=_log.info),
+            changed_health,
         )
         if rescore_health
         else None
@@ -454,10 +462,10 @@ async def _rescore_repo_health(
 ) -> Any:
     """Every file's health re-scored against the just-persisted history, or ``None``.
 
-    Best-effort, like the CLI's periodic re-score: on failure the stored
-    scores stand and the result says health was not re-scored.
+    Best-effort, like the CLI's periodic re-score: on failure the changed
+    files get their own pass and the result says health was not re-scored.
     """
-    from ...pipeline.incremental.rescore import rescore_health_from_store
+    from ...pipeline.incremental.rescore import rescore_health_from_store, score_left_out
 
     try:
         return await rescore_health_from_store(
@@ -473,6 +481,10 @@ async def _rescore_repo_health(
         )
     except Exception:
         _log.warning("Health re-score failed for %s", repo_path, exc_info=True)
+    try:
+        await score_left_out(repo_path, left_out)
+    except Exception:
+        _log.warning("Changed files not scored for %s", repo_path, exc_info=True)
     return None
 
 
@@ -585,11 +597,12 @@ async def _partial_analysis(
     git_decay_map: dict[str, dict] | None = None,
     health: bool = True,
     timings: Any = None,
-) -> tuple[Any, Any, Any]:
+) -> tuple[Any, Any, Any, Callable[[], Any]]:
     """Partial health, dead-code and doc-drift reports over the changed files.
 
-    Returns ``(partial_health_report, dead_code_report, doc_drift_report)``;
-    ``health=False`` skips the health pass and returns ``None`` for it.
+    Returns ``(partial_health_report, dead_code_report, doc_drift_report, changed_health)``;
+    ``health=False`` skips the health pass, returns ``None`` for it, and
+    ``changed_health`` runs it later over the same inputs.
     """
     from ...pipeline.incremental import (
         DocDriftUpdate,
@@ -627,12 +640,12 @@ async def _partial_analysis(
             log=_log.info,
         )
 
-    partial_health_report, dead_code_report = run_partial_analysis(
+    analyze = functools.partial(
+        run_partial_analysis,
         repo_path,
         graph_builder,
-        git_meta_map,
-        parsed_files,
-        file_diffs,
+        parsed_files=parsed_files,
+        file_diffs=file_diffs,
         source_map=source_map,
         stored_git_meta=stored_git_meta,
         git_decay_map=git_decay_map,
@@ -643,10 +656,10 @@ async def _partial_analysis(
         coverage_map=stored_coverage_map,
         coverage_moved=coverage_moved,
         log=_log.info,
-        health=health,
         timings=timings,
         base_ref=base_ref,
     )
+    partial_health_report, dead_code_report = analyze(git_meta_map=git_meta_map, health=health)
     doc_drift_report = run_doc_drift_partial(
         graph_builder,
         source_map,
@@ -655,7 +668,14 @@ async def _partial_analysis(
         timings=timings,
         update=DocDriftUpdate.from_file_diffs(base_ref, file_diffs),
     )
-    return partial_health_report, dead_code_report, doc_drift_report
+    # The caller strips the blame from the rows before it stores them.
+    rows = {} if health else {path: dict(row) for path, row in git_meta_map.items()}
+    return (
+        partial_health_report,
+        dead_code_report,
+        doc_drift_report,
+        lambda: analyze(git_meta_map=rows, dead_code=False)[0],
+    )
 
 
 def _export_kg_state(repo_path: Path, alias: str, kg: Any) -> dict[str, Any] | None:

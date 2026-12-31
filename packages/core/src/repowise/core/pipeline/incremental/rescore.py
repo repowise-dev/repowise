@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import asyncio
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -31,14 +32,15 @@ class RescoreCoverage:
 @dataclass(frozen=True)
 class LeftOutPass:
     """The changed files' own health pass, which an update leaves out when it re-scores
-    every file: what the re-score needs of the change."""
+    every file: what the re-score needs of the change, and the pass, should that fail."""
 
     file_diffs: Sequence[Any]
     base_ref: str | None
     #: This update's blame of the changed files (``transient_git_signals``).
     blame: Mapping[str, dict[str, Any]]
     #: ``load_departed_functions``, read before the prune.
-    departed: Sequence[Any] = ()
+    departed: Sequence[Any]
+    analyze: Callable[[], Any]
 
 
 async def coverage_for_rescore(
@@ -230,6 +232,45 @@ async def rescore_health_from_store(
         # Judged by the graph this update just saved; another caller's may not be the stored one.
         save_health_usage(repo_path, report)
     return report
+
+
+async def score_left_out(
+    repo_path: Any, left_out: LeftOutPass, *, rewrite_since: datetime | None = None
+) -> bool:
+    """Run and store the pass *left_out* for a re-score that failed; whether it read all.
+
+    The stored rows are then those of an update without a re-score. ``rewrite_since`` is
+    :func:`rescore_health_from_store`'s.
+    """
+    from repowise.core.persistence import (
+        create_engine,
+        create_session_factory,
+        get_session,
+        init_db,
+        upsert_repository,
+    )
+    from repowise.core.persistence.database import resolve_db_url
+    from repowise.core.pipeline.persist import snapshot_health_from_store
+
+    from .graph_seed import save_health_usage
+    from .health import persist_partial_health
+
+    # In a thread of its own: the command line's pass runs an event loop for its reads.
+    if (report := await asyncio.to_thread(left_out.analyze)) is None:
+        return False
+    # Their rows are pruned by now.
+    report.departed_functions = left_out.departed
+    engine = create_engine(resolve_db_url(Path(repo_path)))
+    try:
+        await init_db(engine)
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await upsert_repository(session, name=repo_path.name, local_path=str(repo_path))
+            await persist_partial_health(session, repo.id, report, repo_path)
+            await snapshot_health_from_store(session, repo.id, rewrite_since=rewrite_since)
+    finally:
+        await engine.dispose()
+    save_health_usage(repo_path, report)
+    return not report.incomplete
 
 
 def _drop_outdated(blame: Mapping[str, Any], *stored: dict[str, Any]) -> None:
