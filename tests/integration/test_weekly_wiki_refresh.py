@@ -254,13 +254,28 @@ def test_deferred_docs_leave_the_refresh_owed(repo, monkeypatch) -> None:
 
 
 def test_health_that_keeps_failing_does_not_render_the_wiki_each_time(repo, monkeypatch) -> None:
-    score = persistence.run_decay_health_rescore
-    monkeypatch.setattr(persistence, "run_decay_health_rescore", lambda *_a, **_k: False)
-    assert _REFRESHED in _update(repo, monkeypatch, due=True, money="A = 1\n")
-    assert _REFRESHED not in _update(repo, monkeypatch, due=True, money="A = 2\n")
+    """The changed files are scored without it, which does not count as health succeeding."""
 
-    monkeypatch.setattr(persistence, "run_decay_health_rescore", score)
-    assert _REFRESHED not in _update(repo, monkeypatch, due=True, money="A = 3\n")
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("no memory")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(persistence, "rescore_health_from_store", broken)
+        first = _update(repo, failing, due=True, money="def first():\n    return 1\n")
+        assert _REFRESHED in first
+        assert "re-score skipped: no memory" in first
+        assert _state(repo)["wiki_refresh"] == "written"
+        assert _state(repo)["health_analyzer_version"] == 0  # owed, whatever the week says
+        # Not due by the week now, yet health tries again; the wiki was written already.
+        second = _update(repo, failing, money="def second():\n    return 1\n")
+        assert "re-score skipped: no memory" in second
+        assert _REFRESHED not in second
+        assert _state(repo)["wiki_refresh"] == "written"
+
+    third = _update(repo, monkeypatch, money="def third():\n    return 1\n")
+    assert _REFRESHED not in third
+    assert "wiki_refresh" not in _state(repo)
+    assert _state(repo)["health_analyzer_version"] > 0
     assert _REFRESHED in _update(repo, monkeypatch, due=True, money="A = 4\n")
 
 
