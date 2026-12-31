@@ -11,12 +11,15 @@ the changed files, whose history and blame this run holds.
 from __future__ import annotations
 
 import dataclasses
+from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from ...ingestion.symbol_identity import file_of_symbol
+from ..function_test_map import MappedTest
 from .biomarkers.base import FileContext
 from .biomarkers.brain_method import BIOMARKER as BRAIN_METHOD
 from .biomarkers.dry_violation import BIOMARKER as DRY_VIOLATION
@@ -32,6 +35,8 @@ if TYPE_CHECKING:
 
 #: Markers whose verdict turns on ``has_test_file``.
 TEST_MARKERS: frozenset[str] = frozenset({"untested_hotspot", "untested_complexity"})
+#: Markers that read each function's nearest test.
+NEAREST_TEST_MARKERS: frozenset[str] = frozenset({"untested_complexity"})
 #: Markers read off the file's clone pairs.
 CLONE_MARKERS: frozenset[str] = frozenset({DRY_VIOLATION.name, ASSERTION_BLOCK.name})
 #: Detectors with a ``gate``: the file's place in the repository, which its own text does
@@ -58,6 +63,11 @@ class StoredFile:
     gated: Mapping[str, tuple[Mapping[str, Any], ...]] = field(default_factory=dict)
     #: It has an open finding that stands only in a hot function (``RANKED_MARKERS``).
     ranked: bool = False
+    #: The nearest test each of its functions was judged by, by symbol, and the functions
+    #: that were never mapped. One too small for ``NEAREST_TEST_MARKERS`` whatever
+    #: tests it is in neither.
+    nearest_tests: Mapping[str, MappedTest | None] = field(default_factory=dict)
+    unmapped: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -131,6 +141,7 @@ def evaluate_neighbours(
         git_meta=stored.git_meta,
     )
     standing = Standing(analyzer.file_dependents(), evaluator.dependents_p80, stored.git_meta)
+    nearest = _nearest_by_file(evaluator)
     out = []
     for pf in analyzer._target_files(None):
         was = stored.files.get(pf.file_info.path)
@@ -139,6 +150,8 @@ def evaluate_neighbours(
         try:
             markers = _moved_markers(evaluator, stored, pf, was, compared)
             markers |= _moved_gates(standing, stored, pf, was)
+            if nearest is not None and _nearest_moved(nearest.get(pf.file_info.path, {}), was):
+                markers |= NEAREST_TEST_MARKERS
             if not markers:
                 continue
             walk = analyzer._walk_file(pf, run.vocab)
@@ -213,6 +226,29 @@ def _test_moved(evaluator: FileEvaluator, pf: Any, was: StoredFile) -> bool:
     # Tests inside the file itself: nothing another file does takes them away.
     source = evaluator.analyzer.read_source(info.abs_path) if info.language == "rust" else None
     return now or not detect_inline_tests(source or b"", info.language)
+
+
+def _nearest_by_file(evaluator: FileEvaluator) -> dict[str, dict[str, MappedTest | None]] | None:
+    """Each mapped function's nearest test now, by file. ``None`` without a call graph."""
+    if evaluator.function_tests is None:
+        return None
+    out: dict[str, dict[str, MappedTest | None]] = defaultdict(dict)
+    for symbol, tests in evaluator.function_tests.items():
+        out[file_of_symbol(symbol)][symbol] = tests[0] if tests else None
+    return out
+
+
+def _nearest_moved(now: Mapping[str, MappedTest | None], was: StoredFile) -> bool:
+    """Whether a function that can carry the finding has another nearest test, or is mapped
+    now and was not before."""
+
+    def judged(test: MappedTest | None) -> tuple[int, str] | None:
+        # Another test of the same file, as near, reads the same.
+        return None if test is None else (test.hops, file_of_symbol(test.selector))
+
+    return not was.unmapped.isdisjoint(now) or any(
+        judged(now.get(symbol)) != judged(test) for symbol, test in was.nearest_tests.items()
+    )
 
 
 def _assertions_moved(stored: StoredSignals, pf: Any, was: StoredFile, pairs: list) -> bool:

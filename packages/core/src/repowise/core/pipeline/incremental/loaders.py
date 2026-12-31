@@ -261,6 +261,38 @@ async def load_stored_performance_callers(
         return None
 
 
+async def _stored_nearest_tests(
+    session: Any, repo_id: str
+) -> tuple[dict[str, dict[str, Any]], dict[str, set[str]]]:
+    """By file: the nearest test of each function that untested could be a finding, and
+    those never mapped. A function too small for one is in neither."""
+    from sqlalchemy import select
+
+    from repowise.core.analysis.function_test_map import MappedTest, decode_tests
+    from repowise.core.analysis.health.crap import CRAP_THRESHOLD, crap_score
+    from repowise.core.ingestion.symbol_identity import file_of_symbol
+    from repowise.core.persistence.models import FunctionFact
+
+    nearest: dict[str, dict[str, Any]] = {}
+    unmapped: dict[str, set[str]] = {}
+    rows = await session.execute(
+        select(FunctionFact.symbol_id, FunctionFact.ccn, FunctionFact.tests_json).where(
+            FunctionFact.repository_id == repo_id
+        )
+    )
+    for symbol, ccn, tests_json in rows:
+        if ccn is not None and crap_score(ccn, 0.0) < CRAP_THRESHOLD:
+            continue
+        path, tests = file_of_symbol(symbol), decode_tests(tests_json)
+        if tests_json is None:
+            unmapped.setdefault(path, set()).add(symbol)
+        elif tests is None:  # unreadable, so it equals no answer of now
+            nearest.setdefault(path, {})[symbol] = MappedTest("", -1)
+        else:
+            nearest.setdefault(path, {})[symbol] = tests[0] if tests else None
+    return nearest, unmapped
+
+
 async def load_stored_file_signals(
     repo_path: Any, *, log: LogFn | None = None
 ) -> dict[str, Any] | None:
@@ -331,6 +363,7 @@ async def load_stored_file_signals(
                         continue
                     lines = {"line_start": row.line_start, "line_end": row.line_end}
                     dry[row.file_path] = ({**details, **lines}, row.status != "open")
+                nearest, unmapped = await _stored_nearest_tests(session, repo.id)
                 files = await session.execute(
                     select(
                         HealthFileMetric.file_path,
@@ -346,6 +379,8 @@ async def load_stored_file_signals(
                         frozenset(partners.get(path, ())),
                         gated.get(path, {}),
                         path in ranked,
+                        nearest.get(path, {}),
+                        frozenset(unmapped.get(path, ())),
                     )
                     for path, tested, pct in files
                 }
