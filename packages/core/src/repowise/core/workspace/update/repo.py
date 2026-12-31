@@ -442,7 +442,7 @@ async def _incremental_repo_update(
 
     report = None if rescore_health or rescan_security else partial_health_report
     kg_state = _export_kg_state(repo_path, alias, kg)
-    marker: dict[str, Any] = {}
+    marker: dict[str, Any] = {"last_sync_commit": get_head_commit(repo_path)}
     record_repair_marker(marker, state, failed_steps)
     timings.stop("run")
     return RepoUpdateResult(
