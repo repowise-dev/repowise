@@ -135,7 +135,7 @@ def _file_of(node: str) -> str:
 
 
 def _scan(
-    edges: Iterable[tuple[str, str, Mapping[str, Any]]],
+    edges: Collection[tuple[str, str, Mapping[str, Any]]],
     attrs_of: Callable[[str], Mapping[str, Any]],
 ) -> _Scan:
     scan = _Scan({}, {}, lambda: _uses(edges, attrs_of))
@@ -150,7 +150,7 @@ def _scan(
 
 
 def _uses(
-    edges: Iterable[tuple[str, str, Mapping[str, Any]]],
+    edges: Collection[tuple[str, str, Mapping[str, Any]]],
     attrs_of: Callable[[str], Mapping[str, Any]],
 ) -> _Uses:
     found = _Uses({}, {}, {})
