@@ -82,6 +82,51 @@ def tombstone_candidates(file_diffs: list[Any]) -> list[tuple[str, list[str]]]:
     return out
 
 
+def gone_file_paths(file_diffs: list[Any]) -> set[str]:
+    from pathlib import PurePosixPath
+
+    return {
+        path
+        for path, _ in tombstone_candidates(file_diffs)
+        if "/" in path or PurePosixPath(path).suffix
+    }
+
+
+async def mark_pages_naming_gone_files(
+    session: Any, repo_id: str, gone: set[str], *, dry_run: bool = False
+) -> list[str]:
+    import re
+
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import Page
+
+    if not gone:
+        return []
+
+    def names_gone(text: str) -> bool:
+        spans = re.findall(r"`([^`\n]+)`", text)
+        return any(span.partition(":")[0] in gone for span in spans)
+
+    rows = await session.stream(
+        select(Page.id, Page.page_type, Page.target_path, Page.content)
+        .where(
+            Page.repository_id == repo_id,
+            Page.freshness_status != "tombstone",
+            Page.page_type != "document_section",
+        )
+        .execution_options(yield_per=500)
+    )
+    naming = [
+        (page_id, page_type, target)
+        async for page_id, page_type, target, text in rows
+        if target not in gone and names_gone(text or "")
+    ]
+    if not dry_run:
+        await mark_page_ids_stale(session, repo_id, [page_id for page_id, *_ in naming])
+    return [target for _, page_type, target in naming if page_type == "file_page"]
+
+
 async def outside_link_candidates(
     session: Any, repo_id: str, outside_links: set[str]
 ) -> list[tuple[str, list[str]]]:
