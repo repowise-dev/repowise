@@ -39,9 +39,17 @@ def _complexity(repo: Path, name: str) -> object:
     return _one(repo, f"SELECT complexity_estimate FROM wiki_symbols WHERE name = '{name}'")
 
 
-@pytest.mark.parametrize("fails", [None, "re-score", "measuring"], ids="fails: {}".format)
+def _snapshots(repo: Path) -> object:
+    return _one(repo, "SELECT count(*) FROM health_snapshots")
+
+
+@pytest.mark.parametrize(
+    "fails",
+    [(), ("re-score",), ("measuring",), ("re-score", "measuring")],
+    ids=lambda fails: f"fails: {' and '.join(fails) or 'nothing'}",
+)
 def test_functions_whose_file_was_renamed_or_deleted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: tuple[str, ...]
 ) -> None:
     repo = tmp_path / "repo"
     _seed(repo)
@@ -49,6 +57,7 @@ def test_functions_whose_file_was_renamed_or_deleted(
     _commit(repo, "feat: busy")
     monkeypatch.setenv("REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
     _invoke(CliRunner(), repo, *_INIT)
+    taken = _snapshots(repo)
     lineage, complexity = [_lineage(repo, n) for n in ("busy", "leaves")], _complexity(repo, "busy")
     assert all(lineage)
     assert complexity > 5
@@ -66,20 +75,43 @@ def test_functions_whose_file_was_renamed_or_deleted(
     def _fails(*_a, **_k):
         raise RuntimeError("no memory")
 
-    if fails == "re-score":
+    if "re-score" in fails:
         monkeypatch.setattr(rescore, "rescore_health_from_store", _fails)
-    elif fails == "measuring":
-        # The symbol rows are then written without it, and the re-score puts it right.
+    if "measuring" in fails:
+        # The symbol rows are then written without it, and the pass that scores puts it right.
         monkeypatch.setattr(HealthAnalyzer, "measure_complexity", _fails)
     result = asyncio.run(update_single_repo_index(repo, rescore_health=True))
 
-    assert (result.error, result.health_rescored) == (None, fails != "re-score")
+    assert (result.error, result.health_rescored) == (None, "re-score" not in fails)
     assert [_complexity(repo, n) for n in ("busy", "run")] == [complexity, complexity]
+    # One point in the trend, though the prune of the deleted file takes one of its own.
+    assert _snapshots(repo) == taken + 1
     # A failed re-score gives the changed files their own pass, so both hold either way.
     assert [_lineage(repo, n) for n in ("busy", "leaves")] == lineage
     # The next update can tell what this one judged the files by.
     kept = load_sealed_pickle(repo / ".repowise" / _CACHE_NAME, domain=_CACHE_NAME)
     assert kept["health_usage"]
+
+
+def test_a_change_no_pass_could_score_owes_its_range(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    _seed(repo)
+    monkeypatch.setenv("REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
+    _invoke(CliRunner(), repo, *_INIT)
+    _write(repo, {"src/app/caller.py": _branchy("run")})
+    _commit(repo, "feat: run")
+
+    async def _fails(*_a, **_k):
+        raise RuntimeError("no memory")
+
+    monkeypatch.setattr(rescore, "rescore_health_from_store", _fails)
+    monkeypatch.setattr(rescore, "_store_left_out", _fails)
+    result = asyncio.run(update_single_repo_index(repo, rescore_health=True))
+
+    assert (result.error, result.health_owed) == (None, True)
+    assert result.pending_repair["steps"] == ["Health analysis"]
 
 
 def test_functions_of_removed_files_that_cannot_be_read_do_not_stop_the_update(
@@ -99,3 +131,18 @@ def test_functions_of_removed_files_that_cannot_be_read_do_not_stop_the_update(
     said: list[str] = []
     assert asyncio.run(load_departed_functions(repo, gone, log=said.append)) == []
     assert "database is locked" in said[0]
+
+
+def test_run_evidence_is_checked_when_no_file_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checked: list[Path] = []
+
+    async def _check(repo_path: Path, _log: object) -> None:
+        checked.append(repo_path)
+
+    monkeypatch.setattr(rescore, "_check_run_evidence", _check)
+    unused = {"base_ref": None, "blame": {}, "measured": set(), "departed": []}
+    left_out = rescore.LeftOutPass(file_diffs=[], analyze=lambda: None, **unused)
+    asyncio.run(rescore.score_left_out(tmp_path, left_out, []))
+    assert checked == [tmp_path]
