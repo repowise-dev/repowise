@@ -208,11 +208,6 @@ TO_FIX = (
         when=_only_the_order_differs,
     ),
     Known(
-        "a function keeps its recent commits after they leave the window",
-        ("git_function_blame.recent_mod_count",),
-        ("cool_untouched_hotspots",),
-    ),
-    Known(
         "the age of dead code stands still on a commit without code",
         ("dead_code_findings.age_days",),
         ("edit_docs_only",),
