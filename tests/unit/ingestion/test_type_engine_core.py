@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 from unittest.mock import patch
+
+import pytest
 
 from repowise.core.ingestion.type_engine.evaluate import Evaluator
 from repowise.core.ingestion.type_engine.facts import (
@@ -19,6 +22,9 @@ from repowise.core.ingestion.type_engine.facts import (
 from repowise.core.ingestion.type_engine.frontend import Place
 from repowise.core.ingestion.type_engine.index import Index, TypeInfo
 from repowise.core.ingestion.type_engine.languages.csharp import CSharp
+from repowise.core.ingestion.type_engine.languages.kotlin.frontend import Kotlin
+from repowise.core.ingestion.type_engine.languages.php.frontend import Php
+from repowise.core.ingestion.type_engine.languages.python.frontend import Python
 from repowise.core.ingestion.type_engine.reads import ReadLog
 from repowise.core.ingestion.type_engine.relate import Relations
 from repowise.core.ingestion.type_engine.types import NULL, Type, agrees, is_open, parts, union
@@ -288,8 +294,45 @@ def test_what_extends_a_type_is_found_by_the_name_it_writes() -> None:
 
 def test_the_names_the_repo_can_call_are_those_a_call_writes() -> None:
     index = _index(members=(Member("Save()", "function"),))
-    index.lang.called = lambda name: name.removesuffix("()").lower()  # type: ignore[method-assign]
+    index.lang.called = lambda names: {n.removesuffix("()").lower() for n in names}  # type: ignore[method-assign]
     assert index.own_names() == {"save"}
+
+
+def test_the_names_the_repo_can_call_are_read_without_a_python_call_for_each() -> None:
+    """Such a call costs a system call at some stack depths, for every member of the repo."""
+
+    def python_calls(members: int) -> int:
+        functions = tuple(Member(f"tool{i}", "function") for i in range(members))
+        index = _index(_type("Order", *functions), _type("Bill", *functions), members=functions)
+        calls = 0
+
+        def count(_frame: Any, event: str, _arg: Any) -> None:
+            nonlocal calls
+            calls += event == "call"
+
+        before = sys.getprofile()
+        sys.setprofile(count)
+        try:
+            names = index.own_names()
+        finally:
+            sys.setprofile(before)
+        assert len(names) == members + 2
+        return calls
+
+    assert python_calls(300) == python_calls(3)
+
+
+@pytest.mark.parametrize(
+    ("frontend", "names"),
+    [
+        (Python, {"save()": "save", "save#1()": "save", "Order": "Order"}),
+        (Php, {"Save()": "save", "Order": "order"}),
+        (Kotlin, {"`is ok`": "is ok", "Order": "Order"}),
+    ],
+)
+def test_a_language_gives_the_names_as_a_call_writes_them(frontend: Any, names: dict[str, str]) -> None:
+    lang = frontend.__new__(frontend)
+    assert set(lang.called(set(names))) == set(names.values())
 
 
 def test_a_function_whose_parameters_are_not_known_goes_by_what_it_gives() -> None:

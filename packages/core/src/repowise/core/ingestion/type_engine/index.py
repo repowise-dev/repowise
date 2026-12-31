@@ -96,7 +96,7 @@ class MemberInfo:
 
     @property
     def is_function(self) -> bool:
-        return self.decl.kind in ("method", "function", "local")
+        return self.decl.kind in _FUNCTIONS
 
     @property
     def extends_type(self) -> bool:
@@ -148,6 +148,7 @@ class Members(NamedTuple):
 #: Where an expression that stands for a type (a base in Python) has its last name, and
 #: where the expression it only wraps.
 _LAST_NAME = {"global": 1, "class": 1, "attr": 2, "import": 2}
+_FUNCTIONS = ("method", "function", "local")
 _WRAPPED = {"item": 1, "quoted": 1, "decorated": 1}
 
 
@@ -448,10 +449,15 @@ class Index:
     def own_names(self) -> frozenset[str]:
         """The names of what the repo's own code can call, as a call writes them."""
         own = [info for info in self.types.values() if not info.library]
-        tables = [*(info.members for info in own), *self._modules.values()]
-        firsts = ((name, held[0]) for table in tables for name, held in table.each())
-        functions = {name for name, first in firsts if first.is_function and not first.library}
-        return frozenset(map(self.lang.called, functions | {info.name for info in own}))
+        names = {info.name for info in own}
+        # No Python call per member: at a stack depth where the next frame needs new memory,
+        # CPython takes and frees that memory for each call, many times the work itself.
+        for table in (*(info.members for info in own), *self._modules.values()):
+            for name, held in table.items():
+                first = held[0] if type(held) is list else held
+                if first.decl.kind in _FUNCTIONS and not first.library:
+                    names.add(name)
+        return frozenset(self.lang.called(names))
 
     def exported(self, path: str, name: str) -> Sequence[MemberInfo]:
         """What the file *path* declares as *name* outside any type, in source order. A
