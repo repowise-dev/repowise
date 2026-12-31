@@ -53,6 +53,8 @@ def _print_repo_result(result: Any) -> None:
             f"    [green]✓[/green] {result.alias}: "
             f"{result.file_count} files, {result.symbol_count:,} symbols"
         )
+        if result.repair_dropped:
+            console.print(f"    {result.repair_dropped}", style="yellow", markup=False)
 
 
 def _workspace_update(

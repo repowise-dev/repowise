@@ -1223,6 +1223,7 @@ def _raise_no_sync_base(run: UpdateRun) -> NoReturn:
 
 def _widen_to_pending_repair(run: UpdateRun) -> None:
     from repowise.core.pipeline.incremental.repair import (
+        dropped_repair_line,
         resolve_repair_base,
         unchecked_repair_marker,
     )
@@ -1234,10 +1235,7 @@ def _widen_to_pending_repair(run: UpdateRun) -> None:
     if give_up is not None:
         if PRUNE_REFUSED_AT in run.state:
             return  # Keep the repair reasons; use the existing base for this retry.
-        console.print(
-            f"[yellow]Dropping the pending repair of an earlier update: {give_up}. "
-            "Run [bold]repowise init --force[/bold] to rebuild the index.[/yellow]"
-        )
+        console.print(dropped_repair_line(give_up, run.repo_path), style="yellow", markup=False)
         # Dropped in memory only: every save_state past the lock builds on this dict.
         run.state.pop("pending_repair", None)
         run.repair_dropped = True

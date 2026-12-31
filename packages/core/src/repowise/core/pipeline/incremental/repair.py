@@ -6,6 +6,7 @@ Shared by ``repowise update`` and the workspace update, which write the same
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from repowise.core.git_sha import is_sha_prefix
@@ -87,7 +88,9 @@ def repair_is_owed(state: dict) -> bool:
 
 
 def owed_repair_line(state: dict, alias: str | None = None) -> str | None:
-    """What an update failed to store and the command that redoes it, or None.
+    """What an update failed to store and the command that settles it, or None.
+
+    That update redoes the range, or says why it cannot (``dropped_repair_line``).
 
     *alias* names a workspace member. ``--index-only``: at an unmoved HEAD a
     documentation update leaves the marker as it is.
@@ -107,7 +110,19 @@ def owed_repair_line(state: dict, alias: str | None = None) -> str | None:
     failed = f" ({named})" if named else ""
     return (
         f"An earlier update could not store everything{failed}. "
-        f"`repowise update{repo} --index-only` finishes it."
+        f"`repowise update{repo} --index-only` settles it."
+    )
+
+
+def dropped_repair_line(reason: str, repo_path: Path) -> str:
+    """What an update that gave a repair up tells the user: why, and the full re-index."""
+    from repowise.core.workspace.members import quoted_path
+
+    here = repo_path.resolve() == Path.cwd().resolve()
+    target = "" if here else f" {quoted_path(repo_path)}"
+    return (
+        f"Dropping the pending repair of an earlier update: {reason}. "
+        f"Run `repowise init{target} --force` to rebuild the index."
     )
 
 

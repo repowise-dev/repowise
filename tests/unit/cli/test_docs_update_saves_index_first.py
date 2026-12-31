@@ -701,7 +701,7 @@ def test_status_and_doctor_name_a_repair_until_their_command_ran(repo, monkeypat
     command = "repowise update --index-only"
     line = (
         "An earlier update could not store everything (Symbol persist). "
-        f"`{command}` finishes it."
+        f"`{command}` settles it."
     )
     assert _unfinished(root) == [line, ("warn", line, command)]
     table = CliRunner().invoke(cli, ["status", str(root), "--no-workspace"], terminal_width=400)
@@ -759,6 +759,31 @@ def test_the_workspace_command_status_names_repairs_the_member(repo, monkeypatch
     release_update_lock(root)
     assert done.exit_code == 0, done.output
     assert "gamma" in _symbols(root)
+    assert "pending_repair" not in _state(root)
+
+
+def test_the_workspace_update_says_which_repair_it_gave_up(repo, monkeypatch) -> None:
+    from repowise.core.workspace import RepoEntry, WorkspaceConfig
+
+    root, _first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch)
+    # A rebase leaves the recorded commit outside the history of the new HEAD.
+    _git(root, "checkout", "-q", "--orphan", "rebased")
+    _commit(root, "rewritten")
+    state = _state(root)
+    state["last_sync_commit"] = _git(root, "rev-parse", "HEAD").strip()
+    (root / ".repowise" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    entry = RepoEntry(path=root.name, alias="api", is_primary=True)
+    WorkspaceConfig(repos=[entry], default_repo="api").save(root.parent)
+    monkeypatch.chdir(root.parent)
+    done = CliRunner().invoke(cli, ["update", "--repo", "api", "--index-only"])
+    release_update_lock(root)
+    assert done.exit_code == 0, done.output
+    said = "".join(done.output.split())
+    assert "isnotanancestor" in said
+    assert f"{root}--force`torebuildtheindex" in said
     assert "pending_repair" not in _state(root)
 
 
