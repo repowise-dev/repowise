@@ -394,6 +394,31 @@ async def load_stored_file_signals(
         return None
 
 
+async def load_stored_model_reads(
+    repo_path: Any, *, log: LogFn | None = None
+) -> dict[str, Any] | None:
+    """What each file's loops asked of the models when its stored findings were judged
+    (:mod:`~repowise.core.analysis.health.perf.model_reads`). ``None`` when unknown."""
+    if not _has_store(repo_path):
+        return None
+    try:
+        from repowise.core.persistence import create_engine, create_session_factory, get_session
+        from repowise.core.persistence.crud import get_repository_by_path
+        from repowise.core.persistence.crud.analysis.health import load_model_reads
+        from repowise.core.persistence.database import resolve_db_url
+
+        engine = create_engine(resolve_db_url(repo_path))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                repo = await get_repository_by_path(session, str(repo_path))
+                return None if repo is None else await load_model_reads(session, repo.id)
+        finally:
+            await engine.dispose()
+    except Exception as exc:
+        (log or _noop_log)(f"[yellow]Stored model reads unavailable: {exc}[/yellow]")
+        return None
+
+
 async def load_stored_function_mod_p80(repo_path: Any, *, log: LogFn | None = None) -> int | None:
     """Load the repo-wide p80 of per-function modification counts
     (``crud.get_repo_function_mod_p80``).
