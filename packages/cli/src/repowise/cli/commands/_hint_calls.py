@@ -8,6 +8,7 @@ The tools end a message with the next call to make, such as
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from collections.abc import Iterator
@@ -57,8 +58,11 @@ _TOKEN = re.compile(
 _ESCAPED = re.compile(r"""\\([\\"'])""")
 #: Read as one word by a POSIX shell, PowerShell and cmd alike.
 _PLAIN_WORD = re.compile(r"[\w./:=+-]+")
-#: Not literal inside double quotes in one of them.
+#: Not literal inside double quotes in a POSIX shell.
 _NEEDS_SINGLE_QUOTES = re.compile(r'["$`!]|\\\\|\\$')
+#: The same for PowerShell.
+_NEEDS_POWERSHELL_QUOTES = re.compile(r'["$`]')
+_ON_WINDOWS = os.name == "nt"
 
 
 class _UnreadableCallError(Exception):
@@ -146,4 +150,18 @@ def _scalar(kind: str, value: str) -> str:
 def _shell_word(value: str) -> str:
     if _PLAIN_WORD.fullmatch(value):
         return value
+    if _ON_WINDOWS:
+        return _windows_word(value)
     return shlex.quote(value) if _NEEDS_SINGLE_QUOTES.search(value) else f'"{value}"'
+
+
+def _windows_word(value: str) -> str:
+    """*value* in double quotes, which cmd and PowerShell both read; cmd has no others.
+
+    No spelling of ``$``, a backtick or ``"`` is literal in both, so a value with
+    one of those takes PowerShell's own quotes: it is the default shell there.
+    """
+    if _NEEDS_POWERSHELL_QUOTES.search(value):
+        return "'" + value.replace("'", "''") + "'"
+    # The program would read a ``\"`` at the end as a quote in the value.
+    return '"' + re.sub(r"(\\+)$", r"\1\1", value) + '"'

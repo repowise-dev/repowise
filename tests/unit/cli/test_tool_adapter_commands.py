@@ -755,7 +755,6 @@ def test_a_tool_error_is_rewritten_into_commands_a_cli_user_can_run(monkeypatch,
         ('get_answer(question="how?", scope="src/")', 'repowise ask "how?" --scope src/'),
         # The regex is written as it is, not as a Python literal.
         (r'search_codebase(query="\bfoo\b", limit=5)', r'repowise search "\bfoo\b" --limit 5'),
-        ("get_symbol('a.py::it\\'s $x')", "repowise symbol 'a.py::it'\"'\"'s $x'"),
         ('get_context(targets=["a.py"], compact=False)', "repowise context a.py --no-compact"),
         # Only ``search`` reads every repo of a workspace.
         ('search_codebase(query="x", repo="all")', "repowise search x --all"),
@@ -777,6 +776,31 @@ def test_a_tool_error_is_rewritten_into_commands_a_cli_user_can_run(monkeypatch,
 )
 def test_a_tool_call_in_a_hint_becomes_the_command_to_type(text, expected):
     assert _ta.as_cli_prose(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "posix", "windows"),
+    [
+        # cmd passes single quotes on as part of the value.
+        ("what!", "'what!'", '"what!"'),
+        ("my dir/b.py", '"my dir/b.py"', '"my dir/b.py"'),
+        (r"src\cli", r'"src\cli"', r'"src\cli"'),
+        # Not ``"my dir\"``, whose last quote would belong to the value.
+        ("my dir\\", "'my dir\\'", '"my dir\\\\"'),
+        ("a.php::it's $x", "'a.php::it'\"'\"'s $x'", "'a.php::it''s $x'"),
+        ('say "hi"', "'say \"hi\"'", "'say \"hi\"'"),
+    ],
+)
+def test_a_value_in_a_hint_is_quoted_for_the_shells_of_the_system(
+    monkeypatch, value, posix, windows
+):
+    from repowise.cli.commands import _hint_calls
+
+    call = f"get_answer(question={value!r})"
+    monkeypatch.setattr(_hint_calls, "_ON_WINDOWS", False)
+    assert _ta.as_cli_prose(call) == f"repowise ask {posix}"
+    monkeypatch.setattr(_hint_calls, "_ON_WINDOWS", True)
+    assert _ta.as_cli_prose(call) == f"repowise ask {windows}"
 
 
 def test_every_flag_a_hint_can_name_is_an_option_of_its_command():
