@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import gc
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
+from repowise.core.gc_pause import cyclic_gc_paused
 from repowise.core.pipeline.phase_timing import PhaseTimings, timed
 
 from ._common import LogFn, _noop_log, logger
@@ -810,6 +810,8 @@ def _new_update_graph_builder(
     return builder
 
 
+# Nodes, edges and resolver indexes outlive the build: a collection finds no cycle to free.
+@cyclic_gc_paused()
 def _build_update_graph(
     repo_path: Any,
     graph_builder: Any,
@@ -841,14 +843,6 @@ def _build_update_graph(
     """
     if timings is not None:
         timings.start("rebuild.graph")
-    # The cyclic collector is off for the build. What it allocates (nodes,
-    # edges, resolver indexes) lives past it, and every full collection its
-    # allocations trigger walks the seed snapshot and every parse again: 13-15 s
-    # of a 60-75 s patch on a 62k-file repository, with no cycle to free.
-    # Ceiling: cyclic garbage made during the build waits for the next
-    # collection after it; reference counting still frees everything else.
-    collecting = gc.isenabled()
-    gc.disable()
     try:
         parsed_files, source_map, unparsed = _add_parsed_files(
             graph_builder, file_bytes, merged, collect_sources
@@ -905,8 +899,6 @@ def _build_update_graph(
         )
         return parsed_files, source_map, unparsed, verdict
     finally:
-        if collecting:
-            gc.enable()
         if timings is not None:
             timings.stop("rebuild.graph")
 

@@ -246,6 +246,17 @@ class _Module:
     _importing: frozenset[ast.AST] | None = None
     _reached_into: frozenset[str] | None = None
     _top_classes: Counter[str] | None = None
+    _line_calls: Counter[tuple[int, str | None]] | None = None
+
+    def calls_on(self, line: int, name: str | None) -> int:
+        """How many calls of *name* start on *line*."""
+        if self._line_calls is None:
+            self._line_calls = Counter(
+                (node.lineno, _callee_name(node))
+                for node in self.nodes
+                if isinstance(node, ast.Call)
+            )
+        return self._line_calls[line, name]
 
     def top_classes(self) -> Counter[str]:
         """How many top-level classes of each name the module defines."""
@@ -559,15 +570,6 @@ def _string_names(value: str, by_name: bool) -> list[str]:
     return []
 
 
-def _same_line_calls(mod: _Module, call: ast.Call, name: str | None) -> int:
-    """How many calls of *name* start on *call*'s line."""
-    return sum(
-        1
-        for node in mod.nodes
-        if isinstance(node, ast.Call) and node.lineno == call.lineno and _callee_name(node) == name
-    )
-
-
 def _callee_name(call: ast.Call) -> str | None:
     func = call.func
     if isinstance(func, ast.Name):
@@ -757,7 +759,7 @@ class _Repo:
         found = [
             t for t in self.graph.get((mod.path, call.lineno), ()) if t.rsplit("::", 1)[-1] == name
         ]
-        if len(found) != 1 or _same_line_calls(mod, call, name) != 1:
+        if len(found) != 1 or mod.calls_on(call.lineno, name) != 1:
             return None  # two calls of the name on the line: which one the edge is, unknown
         path, _, qualname = found[0].partition("::")
         other = self.module(path)

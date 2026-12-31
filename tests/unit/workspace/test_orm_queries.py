@@ -1143,3 +1143,43 @@ def test_a_change_of_a_file_that_only_stores_a_method_reads_the_sites_again(
     (tmp_path / "app").mkdir()
     (tmp_path / "app/other.py").write_text("def ship(crate, make):\n    return make\n")
     assert _touches(tmp_path, ["app/other.py"], inputs)
+
+
+def test_one_call_reached_with_different_queries_sends_each_of_them() -> None:
+    """Where ``finish`` goes is answered once; what it is given is read for each caller."""
+    texts = {
+        "app/sends.py": (
+            "def finish(db, stmt):\n    return db.execute(stmt).all()\n\n\n"
+            "def page(db, stmt):\n    return finish(db, stmt)\n"
+        ),
+        "app/views.py": (
+            "from sqlalchemy import select\nfrom app.models import Offer, Shop\n"
+            "from app.sends import page\n\n\n"
+            "def offers(db):\n    return page(db, select(Offer.id, Offer.price))\n\n\n"
+            "def shops(db):\n    return page(db, select(Shop.name))\n"
+        ),
+    }
+    assert _issuer(texts, OFFER_ID_PRICE_ONLY) == ("function", "app/sends.py::finish")
+    shops = "SELECT shops.name FROM shops"
+    assert _issuer(texts, shops) == ("function", "app/sends.py::finish")
+
+
+def test_a_call_of_a_parameter_is_not_the_function_of_that_name() -> None:
+    """``build`` in ``run`` is what each caller passes, whatever the module defines."""
+    texts = {
+        "app/views.py": (
+            "from sqlalchemy import select\nfrom app.models import Offer, Shop\n\n\n"
+            "def build():\n    return select(Offer.id, Offer.price)\n\n\n"
+            "def names():\n    return select(Shop.name)\n\n\n"
+            "def run(db, build):\n    return db.execute(build()).all()\n\n\n"
+            "def offers(db):\n    return run(db, build)\n\n\n"
+            "def shops(db):\n    return run(db, names)\n\n\n"
+            "def direct(db):\n    return db.execute(build()).all()\n"
+        )
+    }
+    found = {
+        (s.line, s.via, s.name)
+        for s in _sites({"app/models.py": MODELS, **texts})
+        if s.file_path == "app/views.py"
+    }
+    assert found == {(6, "open", "offers"), (10, "open", "shops"), (26, "model", "offers")}
