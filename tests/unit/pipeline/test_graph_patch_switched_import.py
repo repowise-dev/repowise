@@ -178,6 +178,19 @@ class _Counted(list):
         return super().__iter__()
 
 
+def test_the_importers_of_a_plan_are_read_off_the_edges_once() -> None:
+    imports, calls = {"edge_type": "imports"}, {"edge_type": "calls"}
+    edges = [("a", "z", imports), ("b", "z", imports), ("b", "y", imports), ("c", "y", calls), ("d", "z", imports)]
+    _Counted.walks = 0
+    importers_of = affected._importer_lookup({"edges": _Counted(edges)}, {"a": "a", "b": "b", "c": "c"})
+    assert importers_of([]) == set()
+    assert _Counted.walks == 0
+    importers_of(["z"]).clear()
+    answers = [importers_of(["z"]), importers_of(["y"]), importers_of(["z", "y"]), importers_of(["nobody"])]
+    assert answers == [{"a", "b"}, {"b"}, {"a", "b"}, set()]
+    assert _Counted.walks == 1
+
+
 def test_a_longer_chain_of_re_exports_walks_the_edges_no_more_often(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
