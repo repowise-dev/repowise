@@ -75,6 +75,20 @@ _answer = answer
 def answer(value):
     return _answer(value)
 """
+# Documented on its first signature, as TypeScript code is: that one is the page.
+_TYPED = """/** Reject a change past draft. Callers run it before they write. */
+export function guard(value: number): number;
+export function guard(value: string): string;
+export function guard(value: any): any {
+  if (value === null) {
+    return 0;
+  }
+  if (value === 1 && value) {
+    return 1;
+  }
+  return value;
+}
+"""
 _USE = (
     "from app.over import clean\nfrom app.twice import pick\nfrom app.wrapped import answer\n\n\n"
     "def use(v):\n    return answer(clean(pick(v)))\n"
@@ -83,6 +97,9 @@ _FILES = {
     "src/app/over.py": _OVERLOADED,
     "src/app/twice.py": _TWICE,
     "src/app/wrapped.py": _WRAPPED,
+    "src/web/guard.ts": _TYPED,
+    "src/web/save.ts": "import { guard } from './guard';\n\n"
+    "export function save(v: any) {\n  return guard(v);\n}\n",
     "src/app/use.py": _USE,
     "src/app/again.py": _USE,
     "src/app/lone.py": "def lone(x):\n    return x\n",
@@ -136,10 +153,16 @@ def test_shared_ids_read_as_in_a_fresh_index(
     pages = {row[0]: row for row in _read(repo, _PAGES)}
     expected = {row[0]: row for row in _read(fresh, _PAGES)}
     shared = {
-        f"symbol_spotlight:src/app/{name}"
-        for name in ("over.py::clean", "twice.py::pick", "wrapped.py::answer")
+        f"symbol_spotlight:src/{name}"
+        for name in (
+            "app/over.py::clean",
+            "app/twice.py::pick",
+            "app/wrapped.py::answer",
+            "web/guard.ts::guard",
+        )
     }
     assert shared <= expected.keys()
     assert {i: pages.get(i) for i in shared} == {i: expected[i] for i in shared}
+    assert "Reject a change past draft" in expected["symbol_spotlight:src/web/guard.ts::guard"][2]
     if not workspace:
         assert pages == expected
