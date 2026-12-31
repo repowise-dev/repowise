@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 
 import pytest
 from click.testing import CliRunner
@@ -901,6 +902,43 @@ def test_context_renders_a_symbol_target(monkeypatch, repo):
     result = _invoke(monkeypatch, context_command, ["a.py::Login"], repo, payload)
     assert "class Login(Base)" in result.stdout
     assert "Session start." in result.stdout
+    rows = _table_rows(result.stdout)
+    assert ["Signature", "class Login(Base)"] in rows
+    assert ["Docstring", "Session start."] in rows
+    assert ["Used By", "b.py"] in rows
+
+
+def _table_rows(printed: str) -> list[list[str]]:
+    """The cells of each printed line of a table."""
+    lines = [line for line in printed.splitlines() if line.startswith(("│", "|"))]
+    return [[cell.strip() for cell in re.split(r"[│|]", line)[1:-1]] for line in lines]
+
+
+def test_context_prints_one_record_per_line(monkeypatch, repo):
+    symbols = [
+        {"name": "total", "signature": "def total(cart: list[int])", "line": 10, "kind": "function"},
+        {"name": "count", "signature": "def count(\n    cart,\n)", "line": 0, "docstring": None},
+    ]
+    card = {
+        "target": "app/[id]/cart.py",
+        "type": "file",
+        "docs": {"symbols": symbols},
+        "callers": [{"symbol_id": "b.py::g", "call_line": 3}, {"symbol_id": "c.py::h"}],
+        "health": {"score": 7.5, "findings": [{"title": "Deep nesting", "lines": [4, 9]}]},
+    }
+    payload = {"targets": {"app/[id]/cart.py": card}, "_meta": {}}
+    result = _invoke(monkeypatch, context_command, ["app/[id]/cart.py"], repo, payload)
+    assert "app/[id]/cart.py" in result.stdout
+    assert _table_rows(result.stdout) == [
+        ["Type", "file"],
+        ["Symbols", "total  def total(cart: list[int])  line 10  kind function"],
+        ["", "count  def count( cart, )  line 0"],
+        ["Callers", "symbol id b.py::g  call line 3"],
+        ["", "symbol id c.py::h"],
+        ["Health", "score: 7.5"],
+        ["", "findings:"],
+        ["", "Deep nesting  lines 4, 9"],
+    ]
 
 
 def test_context_does_not_let_rich_eat_a_bracket_in_tool_text(monkeypatch, repo):
