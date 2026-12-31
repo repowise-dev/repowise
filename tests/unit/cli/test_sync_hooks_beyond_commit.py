@@ -227,9 +227,10 @@ def test_an_unreadable_sibling_is_named_not_raised(repo: Path) -> None:
 
 
 def test_uninstall_inventory_lists_a_sibling_left_without_post_commit(repo: Path) -> None:
-    from repowise.cli.uninstall.inventory import _hook_item
+    from repowise.cli.uninstall.inventory import _hook_items
 
     hooks.install(repo)
     _hook(repo, "post-commit").unlink()
-    item = _hook_item(repo)
-    assert item is not None and item.exists
+    items = _hook_items(repo)
+    assert items and all(item.exists for item in items)
+    assert {Path(item.path).name for item in items} == set(SIBLINGS)

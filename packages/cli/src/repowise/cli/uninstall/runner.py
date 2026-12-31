@@ -196,8 +196,14 @@ def _remove_hook(repo_path: Path, item: Item) -> Result:
         return Result(
             group=Group.REPO_FILES, path=item.path, action=FileAction.NOT_FOUND, label=item.label
         )
-    is_security = Path(item.path).name == hooks.SECURITY_HOOK_NAME
-    outcome = (hooks.uninstall_security if is_security else hooks.uninstall)(repo_path)
+    name = Path(item.path).name
+    if name == hooks.SECURITY_HOOK_NAME:
+        outcome = hooks.uninstall_security(repo_path)
+    else:
+        # One plan row per sync hook file, so remove that file's block only.
+        # ``hooks.uninstall`` would strip every SYNC_HOOK_NAMES sibling on the
+        # first row and report the rest as failed.
+        outcome = hooks._remove_block(repo_path, name, hooks._HOOK_MARKER, hooks._HOOK_MARKER_END)
     if outcome.startswith("removed"):
         reason = "other hook content preserved" if "preserved" in outcome else None
         return Result(

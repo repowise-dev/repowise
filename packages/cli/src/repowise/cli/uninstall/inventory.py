@@ -346,48 +346,66 @@ def _repo_file_items(repo_path: Path) -> list[Item]:
     return items
 
 
-def _hook_item(repo_path: Path) -> Item | None:
-    """The auto-sync hooks (post-commit and its siblings), as one row in ``REPO_FILES``.
+def _hook_items(repo_path: Path) -> list[Item]:
+    """Each auto-sync hook file, as its own row in ``REPO_FILES``.
 
     Grouped with the generated blocks rather than given its own group, per
     repo instructions: the hook only runs ``repowise update``, which is
     useless once the index is gone, so there is no real case for keeping the
-    hook while removing the index. ``None`` when there is no repository to
-    look in, the same as every other group falls silent rather than raising.
+    hook while removing the index. Empty when there is no repository to look
+    in, the same as every other group falls silent rather than raising.
+
+    One row per file that holds the block, not one row for post-commit that
+    stands in for the others. ``init`` writes all three of
+    :data:`hooks.SYNC_HOOK_NAMES`, and a leftover post-merge still runs
+    ``repowise update`` after post-commit is gone.
     """
     from repowise.cli import hooks
 
     hooks_dir = hooks._hooks_dir(repo_path)
     if hooks_dir is None:
-        return None
-    hook_path = hooks_dir / "post-commit"
-    outcome = hooks.status(repo_path)
-    if outcome == "unreadable":
+        return []
+
+    items: list[Item] = []
+    post_commit = hooks_dir / "post-commit"
+    if hooks.status(repo_path) == "unreadable":
         # The hook file is there but not one this command can safely parse
         # (binary, wrong encoding). Listed and refused, not skipped: silently
         # reporting "not found" would hide the fact that something is at this
         # path, and guessing at its content to decide removal is worse.
-        return Item(
-            group=Group.REPO_FILES,
-            path=hook_path,
-            label="post-commit auto-sync hook",
-            exists=True,
-            size=_size_of(hook_path),
-            blocked="the hook file could not be read (binary or non-UTF-8 content)",
+        items.append(
+            Item(
+                group=Group.REPO_FILES,
+                path=post_commit,
+                label="post-commit auto-sync hook",
+                exists=True,
+                size=_size_of(post_commit),
+                blocked="the hook file could not be read (binary or non-UTF-8 content)",
+            )
         )
-    # A post-merge or post-rewrite block left after the post-commit one went
-    # still runs `repowise update`, so it counts as installed here too.
-    installed = outcome.startswith("installed") or any(
-        hooks._has_sync_block(hooks_dir / name) for name in hooks.SYNC_HOOK_NAMES
-    )
-    return Item(
-        group=Group.REPO_FILES,
-        path=hook_path,
-        label="post-commit auto-sync hook",
-        exists=installed,
-        size=_size_of(hook_path) if installed else None,
-        blocked=hooks.removal_blocked_reason(repo_path, hooks_dir) if installed else None,
-    )
+
+    blocked = hooks.removal_blocked_reason(repo_path, hooks_dir)
+    for path in hooks.sync_hook_files(repo_path):
+        items.append(
+            Item(
+                group=Group.REPO_FILES,
+                path=path,
+                label=f"{path.name} auto-sync hook",
+                exists=True,
+                size=_size_of(path),
+                blocked=blocked,
+            )
+        )
+    if items:
+        return items
+    return [
+        Item(
+            group=Group.REPO_FILES,
+            path=post_commit,
+            label="post-commit auto-sync hook",
+            exists=False,
+        )
+    ]
 
 
 def _security_hook_item(repo_path: Path) -> Item | None:
@@ -551,9 +569,10 @@ def build_plan(repo_path: Path) -> Plan:
     plan = Plan(repo_path=repo_path)
     plan.items.extend(_agent_items(repo_path))
     plan.items.extend(_repo_file_items(repo_path))
-    for hook_item in (_hook_item(repo_path), _security_hook_item(repo_path)):
-        if hook_item is not None:
-            plan.items.append(hook_item)
+    plan.items.extend(_hook_items(repo_path))
+    security_item = _security_hook_item(repo_path)
+    if security_item is not None:
+        plan.items.append(security_item)
     plan.items.append(
         Item(
             group=Group.INDEX,
