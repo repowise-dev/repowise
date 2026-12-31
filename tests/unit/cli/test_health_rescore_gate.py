@@ -269,3 +269,12 @@ class TestHistoryRewalk:
         }
         assert full_rescore_due(state, head_ts) is True
         assert full_rescore_due({**state, GIT_HISTORY_VERSION_KEY: GIT_HISTORY_VERSION}, head_ts) is False
+
+
+@pytest.mark.parametrize(("days", "due"), [(2, False), (4, True)])
+def test_the_shared_rule_reads_the_interval_setting(monkeypatch, days, due):
+    """A workspace update passes no interval, so the rule reads the registered one."""
+    from repowise.core.analysis.health.rescore_due import full_rescore_due as shared_rule
+
+    monkeypatch.setenv("REPOWISE_FULL_RESCORE_INTERVAL_DAYS", "3")
+    assert shared_rule({"last_full_rescore_at": 0.0}, days * 86400.0) is due

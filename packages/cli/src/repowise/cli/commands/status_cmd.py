@@ -697,10 +697,8 @@ def _latency_table(repo_path: Path) -> Table | None:
 
 def _rescore_pending(state: dict) -> list[str]:
     """Which stored results the next ``repowise update`` redoes for a newer analyzer."""
-    from repowise.cli.commands.update_cmd.persistence import (
-        health_analyzer_changed,
-        security_scanner_changed,
-    )
+    from repowise.core.analysis.health import health_analyzer_changed
+    from repowise.core.analysis.security.patterns import security_scanner_changed
 
     pending = ["health"] if health_analyzer_changed(state) else []
     return pending + (["security"] if security_scanner_changed(state) else [])
