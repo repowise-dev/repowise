@@ -125,7 +125,7 @@ def _run_index_for_repo(
     """
     from repowise.cli.commands._index_outcome import refresh_read_snapshots
     from repowise.cli.commands.init_cmd.workspace import _save_repo_config
-    from repowise.cli.helpers import ensure_repowise_dir, load_config
+    from repowise.cli.helpers import ensure_repowise_dir, load_config, save_config_partial
     from repowise.core.pipeline.held_files import tree_of_result
 
     console.print(f"  Indexing [cyan]{alias}[/cyan]…")
@@ -157,6 +157,13 @@ def _run_index_for_repo(
         repo_path,
         replace(ctx, embedder_name_resolved=primary_cfg.get("embedder", "mock")),
         replace(docs, det_embedder=load_config(repo_path).get("embedder") or docs.det_embedder),
+    )
+    # Whatever became of the pages: the next update must read the files this index read.
+    save_config_partial(
+        repo_path,
+        exclude_patterns=ctx.exclude_patterns or None,
+        commit_limit=ctx.resolved_commit_limit,
+        follow_renames=ctx.follow_renames or None,
     )
     state = _save_added_repo_state(repo_path, ctx, index, docs, warnings)
     _record_in_workspace(ws_root, ws_config, alias, index.indexed_commit, repo_path)
@@ -273,8 +280,8 @@ def _added_repo_ctx(
 ) -> Any:
     """Workspace init's run settings for this one repo, so its state is init's.
 
-    Exclude patterns, reasoning and the commit limit come from the primary repo,
-    style and language from the added repo's own config when it has one.
+    What the added repo's own config sets wins; excludes, commit limit and rename
+    following it does not set come from the primary repo, as the reasoning does.
     """
     from repowise.cli.commands.init_cmd.workspace import _WorkspaceCtx
     from repowise.cli.helpers import load_config
@@ -283,6 +290,7 @@ def _added_repo_ctx(
     from repowise.core.settings.model import flag
 
     repo_cfg = load_config(repo_path)
+    indexing = {**primary_cfg, **repo_cfg}
     return _WorkspaceCtx(
         provider=provider,
         ws_config=ws_config,
@@ -290,9 +298,9 @@ def _added_repo_ctx(
         index_only=provider is None,
         dry_run=False,
         force=False,
-        follow_renames=flag(primary_cfg.get("follow_renames"), False),
+        follow_renames=flag(indexing.get("follow_renames"), False),
         include_submodules=False,
-        exclude_patterns=list(primary_cfg.get("exclude_patterns") or []),
+        exclude_patterns=list(indexing.get("exclude_patterns") or []),
         skip_tests=False,
         skip_infra=False,
         concurrency=concurrency,
@@ -306,7 +314,7 @@ def _added_repo_ctx(
         # Pages go to full-text search only; none are embedded.
         embedder_name_resolved="mock",
         embedder_was_requested=False,
-        resolved_commit_limit=clamp_commit_limit(primary_cfg.get("commit_limit")),
+        resolved_commit_limit=clamp_commit_limit(indexing.get("commit_limit")),
         save_key=save_key,
         # --docs or --provider asked for the model.
         approve_spend=True,

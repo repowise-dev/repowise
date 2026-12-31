@@ -279,7 +279,8 @@ def test_pages_a_model_wrote_earlier_are_kept(ws, monkeypatch):
     assert state["last_sync_commit"] == "abc123"
 
 
-def test_the_next_update_reads_the_settings_the_index_was_built_with(ws, monkeypatch):
+@pytest.mark.parametrize("docs_mode", ["deterministic", "none"])
+def test_the_next_update_reads_the_settings_the_index_was_built_with(ws, monkeypatch, docs_mode):
     from repowise.cli.helpers import load_config, save_config_partial
 
     ws_root, cfg, _calls = ws
@@ -288,13 +289,13 @@ def test_the_next_update_reads_the_settings_the_index_was_built_with(ws, monkeyp
         ws_root / "primary", exclude_patterns=["vendor/"], commit_limit=40, follow_renames=True
     )
     (ws_root / "added" / ".repowise").mkdir()
-    save_config_partial(ws_root / "added", embedder="openai")
+    save_config_partial(ws_root / "added", embedder="openai", commit_limit=70)
     monkeypatch.setattr(init_workspace, "run_repo_generation", lambda **_k: _pages(2))
-    _run(ws_root, cfg, docs_mode="deterministic")
+    _run(ws_root, cfg, docs_mode=docs_mode)
 
     saved = load_config(ws_root / "added")
     assert saved["exclude_patterns"] == ["vendor/"]
-    assert saved["commit_limit"] == 40
+    assert saved["commit_limit"] == 70, "the repo's own setting wins"
     assert saved["follow_renames"] is True
     assert saved["embedder"] == "openai"
 
@@ -314,7 +315,7 @@ def test_a_failed_model_run_does_not_leave_the_wiki_empty_for_good(ws, monkeypat
     state = load_state(ws_root / "added")
     assert (resolve_docs_mode(state), state["total_pages"]) == ("deterministic", 3)
 
-    # Written pages a second model could not replace keep their own model's settings.
+    # Written pages stay when a second model fails.
     monkeypatch.setattr(init_workspace, "_run_workspace_generation", lambda **_k: _pages(5))
     _run(ws_root, cfg, docs_mode="llm")
     calls["save_config"].clear()
