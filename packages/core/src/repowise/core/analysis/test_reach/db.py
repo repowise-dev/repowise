@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Collection, Mapping
+from io import BytesIO, TextIOWrapper
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
 
@@ -245,7 +246,11 @@ def _masks_snapshot_key(stamp: tuple[Any, ...]) -> str:
 
 
 async def cached_test_masks(
-    session: AsyncSession, repo_id: str, *, store: bool = True
+    session: AsyncSession,
+    repo_id: str,
+    *,
+    store: bool = True,
+    held: Mapping[str, bytes | None] | None = None,
 ) -> dict[str, frozenset[str]]:
     """:func:`~.mocks.replaced_files` for the stored test files, read from the checkout.
 
@@ -265,6 +270,9 @@ async def cached_test_masks(
     for a writer: ``store=False``, or a session inside a savepoint, which is
     an index run writing its own views (a second connection committing under
     its open read would fail its later flush).
+
+    *held* is what an index run still holds of the checkout (``None`` for a file
+    it does not), read in place of the disk.
     """
     key = await _cache.key(session, repo_id, "masks")
     if key in _cache:
@@ -274,13 +282,13 @@ async def cached_test_masks(
     if isinstance(stored, dict):
         return _cache.remember(key, _masks_from_json(stored))
     if not store or session.in_nested_transaction():
-        masks, _complete = await _build_test_masks(session, repo_id)
+        masks, _complete = await _build_test_masks(session, repo_id, held)
         return _cache.remember(key, masks)
 
     built: list[dict[str, frozenset[str]]] = []
 
     async def build(on: AsyncSession) -> dict[str, list[str]] | None:
-        masks, complete = await _build_test_masks(on, repo_id)
+        masks, complete = await _build_test_masks(on, repo_id, held)
         built.append(masks)
         # A null payload reads as a miss, so the next reader builds again.
         return _masks_to_json(masks) if complete else None
@@ -308,7 +316,7 @@ async def write_test_masks_snapshot(session: AsyncSession, repo_id: str) -> bool
 
 
 async def _build_test_masks(
-    session: AsyncSession, repo_id: str
+    session: AsyncSession, repo_id: str, held: Mapping[str, bytes | None] | None = None
 ) -> tuple[dict[str, frozenset[str]], bool]:
     """The masks, and whether the checkout they are read from was there.
 
@@ -322,7 +330,7 @@ async def _build_test_masks(
         await session.execute(select(Repository.local_path).where(Repository.id == repo_id))
     ).scalar_one_or_none()
     tests = [t for t in await cached_test_files(session, repo_id) if t.endswith(MASKABLE_SUFFIXES)]
-    texts = await asyncio.to_thread(_read_texts, root, tests) if root else None
+    texts = await asyncio.to_thread(_read_texts, root, tests, held or {}) if root else None
     if texts is None or (tests and not texts):
         return {}, False
     # No test at all goes on: the last one's reading leaves the store.
@@ -341,15 +349,24 @@ def _masks_from_texts(
     return masks
 
 
-def _read_texts(root: str, paths: list[str]) -> dict[str, str] | None:
-    """``{path: text}`` for the files under *root* that read; ``None`` when *root* is gone."""
+def _read_texts(
+    root: str, paths: list[str], held: Mapping[str, bytes | None]
+) -> dict[str, str] | None:
+    """``{path: text}`` for the files under *root* that read; ``None`` when *root* is gone.
+
+    A file in *held* is not opened: thousands of small reads take seconds on Windows.
+    """
     base = Path(root)
     if not base.is_dir():
         return None
     out: dict[str, str] = {}
     for path in paths:
         try:
-            out[path] = (base / path).read_text(encoding="utf-8", errors="replace")
+            body = held.get(path)
+            file = (base / path).open("rb") if body is None else BytesIO(body)
+            # One decoder, so a held file and a read one give the same text.
+            with TextIOWrapper(file, encoding="utf-8", errors="replace") as text:
+                out[path] = text.read()
         except OSError:
             continue
     return out
