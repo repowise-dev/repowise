@@ -88,18 +88,15 @@ async def refresh_unchanged_history(
         for r in refreshed
         if _numbers_moved(r, stored[r.file_path])
     ]
-    finding_writes = [
-        r
-        for r in refreshed
-        if _history_findings_moved(r, findings_by_path.get(r.file_path, []), markers)
-    ]
-    rewritten = {r.file_path for r in finding_writes}
-    says = [
-        moved
-        for r in refreshed
-        if r.file_path not in rewritten
-        for moved in _moved_says(r, findings_by_path.get(r.file_path, []), markers)
-    ]
+    finding_writes = []
+    says: list[tuple[Any, Any]] = []
+    for r in refreshed:
+        held = findings_by_path.get(r.file_path, [])
+        moved = None if _history_findings_moved(r, held, markers) else _moved_says(r, held, markers)
+        if moved is None:
+            finding_writes.append(r)
+        else:
+            says += moved
     if not metric_writes and not finding_writes and not says:
         return 0
 
@@ -119,13 +116,14 @@ async def refresh_unchanged_history(
             )
         if metric_writes:
             await upsert_health_metrics(session, repo_id, metric_writes)
-        for held, now in says:
-            held.reason, held.details_json = now
+        for row, now in says:
+            row.reason, row.details_json = now.reason, json.dumps(now.details)
     logger.debug(
         "health_history_refreshed",
         repo_id=repo_id,
         metric_rows=len(metric_writes),
         finding_rows=len(finding_writes),
+        text_rows=len(says),
         markers=len(markers),
     )
     return len(finding_writes)
@@ -241,42 +239,26 @@ def _history_findings_moved(
 
 def _moved_says(
     refreshed: Any, stored_findings: list[Any], markers: frozenset[str]
-) -> list[tuple[Any, tuple[str, str]]]:
-    """The stored findings that stand but quote an old rank, with the reason and details now.
+) -> list[tuple[Any, Any]] | None:
+    """The stored findings that stand but quote an old rank, each with the finding of now.
 
-    Another file's commit moves the ranks, so a rewrite here would give a new id to a finding
-    nobody touched. One of several of a marker is left out: nothing says which is which.
+    Another file's commit moves the ranks, and a rewrite would give a new id to a finding
+    nobody touched. ``None`` when one came or went, as for another partner: that is a rewrite.
     """
-    from repowise.core.analysis.health.file_evaluator import _FUNCTION_FACTS
-    from repowise.core.analysis.health.finding_identity import (
-        SYMBOL_INDEX_KEY,
-        SYMBOL_KEY,
-        SYMBOL_LINE_KEY,
-    )
-    from repowise.core.analysis.health.history_refresh import detail_map
+    from repowise.core.analysis.health.finding_identity import finding_public_id
+    from repowise.core.analysis.health.rows import detail_map
 
-    # A refresh does not walk the file, so what the walk stamped stays.
-    from_walk = {SYMBOL_LINE_KEY, SYMBOL_KEY, SYMBOL_INDEX_KEY, *_FUNCTION_FACTS}
+    def says(finding: Any) -> tuple:
+        return finding.biomarker_type, finding.function_name, finding.reason, detail_map(finding)
 
-    def single(findings: Any) -> dict[tuple, Any]:
-        by_key: dict[tuple, list[Any]] = {}
-        for f in findings:
-            if f.biomarker_type in markers:
-                key = (f.biomarker_type, getattr(f, "function_name", None))
-                by_key.setdefault(key, []).append(f)
-        return {key: found[0] for key, found in by_key.items() if len(found) == 1}
-
-    now = single(refreshed.findings)
-    out = []
-    for key, held in single(stored_findings).items():
-        if key not in now:
-            continue
-        was = detail_map(held)
-        kept = {k: v for k, v in was.items() if k in from_walk}
-        details = kept | (now[key].details or {})
-        if held.reason != now[key].reason or details != was:
-            out.append((held, (now[key].reason, json.dumps(details))))
-    return out
+    was = [f for f in stored_findings if f.biomarker_type in markers]
+    now = [f for f in refreshed.findings if f.biomarker_type in markers]
+    held, found = [says(f) for f in was], [says(f) for f in now]
+    old = [f for f, said in zip(was, held, strict=True) if said not in found]
+    new = {finding_public_id(f): f for f, said in zip(now, found, strict=True) if said not in held}
+    if len(was) != len(now) or sorted(map(finding_public_id, old)) != sorted(new):
+        return None
+    return [(f, new[finding_public_id(f)]) for f in old]
 
 
 def _any_resolved(findings: list[Any], markers: frozenset[str]) -> bool:
