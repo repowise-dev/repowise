@@ -51,6 +51,7 @@ import structlog
 
 from ..heritage_resolver import heritage_ancestors
 from ..language_data import get_builtin_types
+from ..source_text import source_bytes
 from ..symbol_identity import make_symbol_id
 from ..type_names import bare_type_name, type_qualifier
 
@@ -544,10 +545,11 @@ def _reaches(
 
 
 def resolve_go_interface_satisfaction(
-    graph: nx.DiGraph, parsed_files: dict[str, Any]
+    graph: nx.DiGraph, parsed_files: dict[str, Any], source_map: dict[str, bytes] | None = None
 ) -> int:
     """Emit ``method_implements`` edges for structural Go interface satisfaction.
 
+    A file is read from *source_map*, or from disk when the map lacks it.
     Returns the number of edges added.
     """
     go_files = {
@@ -581,12 +583,7 @@ def resolve_go_interface_satisfaction(
     clause: dict[str, str | None] = {}
 
     for path, parsed in go_files.items():
-        try:
-            src = parsed.file_info.abs_path
-            with open(src, "rb") as fh:
-                data = fh.read()
-        except OSError:
-            continue
+        data = source_bytes(path, parsed.file_info.abs_path, source_map)
         root = _parse_go(data)
         if root is None:
             continue

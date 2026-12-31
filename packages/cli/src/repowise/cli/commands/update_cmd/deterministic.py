@@ -764,7 +764,9 @@ def hydrate_symbol_complexity(repo_path: Path, parsed_files: list, paths: set[st
     from repowise.core.pipeline.persist import apply_stored_complexity
 
     stored = run_async(_load_symbol_complexity(repo_path))
-    apply_stored_complexity([pf for pf in parsed_files if pf.file_info.path in paths], stored)
+    apply_stored_complexity(
+        [pf for pf in parsed_files if pf.file_info.path in paths], stored, repo_path=repo_path
+    )
 
 
 async def _load_symbol_complexity(repo_path: Path) -> dict[str, int]:
