@@ -14,7 +14,6 @@ starts without records (:func:`drop_records`).
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import sys
 import time
@@ -34,10 +33,13 @@ _CACHE_FILENAME = "file_records.pkl"
 _NO_TIME = datetime.min
 
 
-def drop_records(index_dir: Path) -> None:
-    """Have the next walk read every file. Records only save time: a failure keeps them."""
-    with contextlib.suppress(OSError):
+def drop_records(index_dir: Path) -> bool:
+    """Have the next walk read every file. False when the records are still there."""
+    try:
         (index_dir / _CACHE_FILENAME).unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
 
 
 class FileRecords:

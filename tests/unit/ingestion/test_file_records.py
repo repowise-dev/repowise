@@ -221,7 +221,7 @@ def test_a_walk_told_to_keep_more_files_leaves_no_record(repo: Path, opened) -> 
     assert len(_same_as_a_full_read(repo, opened)) == len(_FILES)
 
 
-async def test_a_full_index_trusts_no_record(repo: Path, opened) -> None:
+def _full_index_walk(repo: Path):
     from repowise.core.pipeline.phases import ingestion
 
     options = ingestion._WalkOptions(
@@ -232,11 +232,41 @@ async def test_a_full_index_trusts_no_record(repo: Path, opened) -> None:
         skip_infra=False,
         derive_environment_facts=False,
     )
+    return ingestion._traverse_stage(repo, options, None)
+
+
+async def test_a_full_index_trusts_no_record(repo: Path, opened) -> None:
     for _ in range(2):
         opened.clear()
-        await ingestion._traverse_stage(repo, options, None)
+        await _full_index_walk(repo)
         assert len(opened) == len(_FILES)
     assert _same_as_a_full_read(repo, opened) == _ALWAYS_READ
+
+
+async def test_a_full_index_does_not_use_records_it_cannot_delete(
+    repo: Path, opened, monkeypatch
+) -> None:
+    _walk(repo, keep=True)
+    records = repo / ".repowise" / "file_records.pkl"
+    before = records.read_bytes()
+    real = Path.unlink
+
+    def locked(self, *args, **kwargs):
+        if self == records:
+            raise PermissionError(self)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    # An edit git cannot see: the size and the time are the old ones.
+    contract = repo / "api/openapi.yaml"
+    stat = contract.stat()
+    contract.write_bytes(b"xxxxxxx: 3.1.0\n")
+    os.utime(contract, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    opened.clear()
+    _, infos, _, _ = await _full_index_walk(repo)
+    assert len(opened) == len(_FILES)
+    assert not next(i for i in infos if i.path == "api/openapi.yaml").is_api_contract
+    assert records.read_bytes() == before
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
