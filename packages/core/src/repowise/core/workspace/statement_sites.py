@@ -3286,9 +3286,10 @@ _LEFT_OUT: ContextVar[bool] = ContextVar("statement_sites_left_out", default=Fal
 def without_statement_sites() -> Iterator[None]:
     """Leave the table empty in the indexes and updates run inside: nothing is read for it.
 
-    For a caller with no reader for the table: ``get_flows`` and ``repowise
-    evidence`` are its readers. The rows and their stamp go together, so the table
-    reads as never read, and the next update that runs outside fills it.
+    For a caller that uses none of its readers: ``get_flows``, production statements
+    (``repowise evidence add``, and the performance causes they rank) and the setup
+    hint for a Postgres source. The rows and their stamp go together, so the table
+    reads as never read, and the next update outside that has a commit to index fills it.
     """
     reset = _LEFT_OUT.set(True)
     try:
