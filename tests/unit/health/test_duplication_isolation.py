@@ -267,10 +267,10 @@ def test_an_update_without_a_spliceable_index_still_isolates(
     assert _key(report) == _key(detect_clones(parsed, window_tokens=20, min_lines=4))
 
 
-def test_a_token_cache_past_the_bound_splices_in_the_worker(
+def test_an_update_of_many_files_splices_in_the_worker(
     tmp_path: Path, monkeypatch, shared_cache_key
 ):
-    """Past the size bound the load's retained pages cost more than the spawn."""
+    """Past the bound the pages the splice leaves committed cost more than the spawn."""
     import repowise.core.analysis.health.duplication.isolation as isolation
 
     parsed = _two_clones(tmp_path)
@@ -279,7 +279,7 @@ def test_a_token_cache_past_the_bound_splices_in_the_worker(
         parsed, window_tokens=20, min_lines=4, cache_dir=cache_dir, isolation_file_threshold=0
     )
     spawns = _record_spawns(isolation, monkeypatch)
-    monkeypatch.setattr(isolation, "_IN_PROCESS_SPLICE_MAX_CACHE_BYTES", 0)
+    monkeypatch.setattr(isolation, "_IN_PROCESS_SPLICE_MAX_CHANGED", 0)
 
     report = isolation.detect_clones_with_isolation(
         parsed,
@@ -291,3 +291,64 @@ def test_a_token_cache_past_the_bound_splices_in_the_worker(
     )
     assert spawns == [True]
     assert report.diagnostics.get("incremental") is True
+
+
+def test_an_edit_shared_by_too_many_files_runs_the_full_scan(
+    tmp_path: Path, monkeypatch, shared_cache_key
+):
+    import repowise.core.analysis.health.duplication.isolation as isolation
+
+    parsed = _two_clones(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    isolation.detect_clones_with_isolation(
+        parsed, window_tokens=20, min_lines=4, cache_dir=cache_dir, isolation_file_threshold=0
+    )
+    spawns = _record_spawns(isolation, monkeypatch)
+    monkeypatch.setattr(isolation, "_IN_PROCESS_SPLICE_MAX_READ", 0)
+
+    report = isolation.detect_clones_with_isolation(
+        parsed,
+        window_tokens=20,
+        min_lines=4,
+        cache_dir=cache_dir,
+        changed_files={"a.py"},
+        isolation_file_threshold=0,
+    )
+    assert spawns == [False]
+    assert "incremental" not in report.diagnostics
+    assert _key(report) == _key(detect_clones(parsed, window_tokens=20, min_lines=4))
+
+
+def test_deleted_files_count_against_the_in_process_bounds(
+    tmp_path: Path, monkeypatch, shared_cache_key
+):
+    """Their old entries are loaded to take their windows out."""
+    import repowise.core.analysis.health.duplication.isolation as isolation
+    from repowise.core.analysis.health.duplication.detector import splice_clones
+
+    parsed = _two_clones(tmp_path)
+    gone = [tmp_path / name for name in ("c.py", "d.py")]
+    for number, path in enumerate(gone):
+        path.write_text("".join(f"total_{number}_{i} += weight_{i}\n" for i in range(30)))
+    cache_dir = tmp_path / ".repowise"
+    isolation.detect_clones_with_isolation(
+        [*parsed, *map(_parsed, gone)],
+        window_tokens=20,
+        min_lines=4,
+        cache_dir=cache_dir,
+        isolation_file_threshold=0,
+    )
+    for path in gone:
+        path.unlink()
+    update = dict(window_tokens=20, min_lines=4, changed_files={"c.py", "d.py"})
+
+    assert splice_clones(parsed, None, cache_dir, max_entries_read=1, **update) is None
+
+    spawns = _record_spawns(isolation, monkeypatch)
+    monkeypatch.setattr(isolation, "_IN_PROCESS_SPLICE_MAX_CHANGED", 1)
+    report = isolation.detect_clones_with_isolation(
+        parsed, cache_dir=cache_dir, isolation_file_threshold=0, **update
+    )
+    assert spawns == [True]
+    assert report.diagnostics.get("incremental") is True
+    assert _key(report) == _key(detect_clones(parsed, window_tokens=20, min_lines=4))
