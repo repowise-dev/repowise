@@ -6,8 +6,7 @@ pass — and an incremental ``repowise update`` re-pays it for the whole
 repo when a single file changed. Both outputs are pure functions of the
 file *bytes* and the grammar it is read with (given fixed window size and
 pinned hash constants), so they cache safely by the key the detector builds
-from the two. The grammar is a second term only for a file whose extension
-picks a grammar its language tag does not, which today means ``.tsx``.
+from the two, so one file's bytes read with another grammar are another entry.
 
 Cached per file: the normalized token-kind sequence and the parallel raw
 identifier names (all the verifier ever compares), the non-blank line

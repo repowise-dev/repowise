@@ -126,17 +126,15 @@ def _read_source(abs_path: str, read_source: Any | None = None) -> bytes | None:
         return None
 
 
-def _content_key(source: bytes, grammar: str, language: str) -> str:
+def _content_key(source: bytes, grammar: str) -> str:
     """The token cache and pair index key for a file's bytes.
 
-    The grammar joins the key where it is not the language tag: a .tsx file and
-    a byte-identical .ts file tokenize differently. Every other file keys on
-    its hash alone.
+    The grammar is part of it: the same bytes tokenize differently as .ts and
+    .tsx, or after a rename from .js to .py.
     """
     from repowise.core.ingestion import compute_content_hash
 
-    digest = compute_content_hash(source)
-    return f"{grammar}:{digest}" if grammar != language else digest
+    return f"{grammar}:{compute_content_hash(source)}"
 
 
 def _moved_since_index(
@@ -157,7 +155,7 @@ def _moved_since_index(
         check_cancelled()
         path, language = pf.file_info.path, pf.file_info.language
         source = _read_source(pf.file_info.abs_path, read_source)
-        key = "" if source is None else _content_key(source, grammar_tag_for(language, path), language)
+        key = "" if source is None else _content_key(source, grammar_tag_for(language, path))
         if known.get(path) != key:
             moved.add(path)
     return moved
@@ -583,7 +581,7 @@ def _collect_windows(
         grammar = grammar_tag_for(language, path)
         content_hash = ""
         if cache is not None or content_keys is not None:
-            content_hash = _content_key(source, grammar, language)
+            content_hash = _content_key(source, grammar)
         if content_keys is not None:
             content_keys[path] = content_hash
         if looks_minified(source, limits):

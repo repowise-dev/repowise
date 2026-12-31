@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -44,7 +45,7 @@ _FAR = "while queue.pop().ready(timeout=None):\n    yield await self.flush(*batc
 
 
 def _digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return "python:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _cache(cache_dir: Path) -> DuplicationTokenCache:
@@ -256,6 +257,34 @@ def test_a_save_over_another_writers_base_never_drops_entries(tmp_path: Path, mo
 
     assert (cache_dir / _CACHE_FILENAME).read_bytes() == published
     assert not list(cache_dir.glob("*.pkltmp"))
+
+
+def test_a_rename_to_another_language_reads_the_bytes_again(tmp_path: Path):
+    """``//`` starts a comment in JavaScript and divides in Python, so the
+    cached stream of the old name must not serve the new one."""
+
+    def parsed() -> list[SimpleNamespace]:
+        languages = {".js": "javascript", ".py": "python"}
+        return [
+            SimpleNamespace(
+                file_info=SimpleNamespace(
+                    path=p.name, abs_path=str(p), language=languages[p.suffix]
+                ),
+                symbols=[],
+            )
+            for p in sorted(tmp_path.glob("[ab].*"))
+        ]
+
+    body = "".join(f"value_{i} = source_{i} // divisor + offset_{i}\n" for i in range(8))
+    cache_dir = tmp_path / ".repowise"
+    (tmp_path / "a.js").write_text(body)
+    _incremental(parsed(), cache_dir, set())
+    (tmp_path / "a.js").rename(tmp_path / "a.py")
+    (tmp_path / "b.py").write_text(body.replace(" + ", "  +  "))
+
+    report = _incremental(parsed(), cache_dir, {"a.py", "b.py"})
+    assert report.pairs
+    assert _key(report) == _key(_full(parsed()))
 
 
 @pytest.mark.parametrize("changed", ["version", "tokenizer"])

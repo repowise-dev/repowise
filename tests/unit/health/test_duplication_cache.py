@@ -83,14 +83,14 @@ def test_second_run_hits_cache_and_edit_misses(tmp_path: Path):
     import hashlib
 
     for pf in parsed:
-        digest = hashlib.sha256(Path(pf.file_info.abs_path).read_bytes()).hexdigest()
+        digest = "python:" + hashlib.sha256(Path(pf.file_info.abs_path).read_bytes()).hexdigest()
         assert cache.get(digest) is not None
 
     # Edit one file -> its hash misses; the others still hit.
     (tmp_path / "a.py").write_text(_BODY.replace("doit", "changed"))
     fresh = DuplicationTokenCache(cache_dir, 20)
     fresh.load()
-    a_digest = hashlib.sha256((tmp_path / "a.py").read_bytes()).hexdigest()
+    a_digest = "python:" + hashlib.sha256((tmp_path / "a.py").read_bytes()).hexdigest()
     assert fresh.get(a_digest) is None
 
     # And the changed-file run still produces the right pairs.
@@ -101,7 +101,7 @@ def test_second_run_hits_cache_and_edit_misses(tmp_path: Path):
 def _digest(tmp_path: Path) -> str:
     import hashlib
 
-    return hashlib.sha256((tmp_path / "a.py").read_bytes()).hexdigest()
+    return "python:" + hashlib.sha256((tmp_path / "a.py").read_bytes()).hexdigest()
 
 
 def test_window_size_mismatch_invalidates(tmp_path: Path):
@@ -202,5 +202,5 @@ def test_a_file_whose_grammar_failed_is_not_cached(tmp_path: Path, monkeypatch):
 
     cache = DuplicationTokenCache(cache_dir, 20)
     cache.load()
-    digest = hashlib.sha256((tmp_path / "a.py").read_bytes()).hexdigest()
+    digest = "python:" + hashlib.sha256((tmp_path / "a.py").read_bytes()).hexdigest()
     assert cache.get(digest) is None
