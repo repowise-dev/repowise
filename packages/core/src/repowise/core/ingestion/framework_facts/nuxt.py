@@ -87,6 +87,14 @@ _EXTENDS_ARRAY_RE = re.compile(r"""\bextends\s*:\s*\[([^\]]+)\]""", re.DOTALL)
 _EXTENDS_STRING_RE = re.compile(r"""\bextends\s*:\s*["'`]([^"'`\n]+)["'`]""")
 _STR_LITERAL_RE = re.compile(r"""["'`]([^"'`\n]+)["'`]""")
 
+#: Everything a reader here looks for in the text of a ``nuxt.config``.
+_CONFIG_READS = (_LANG_DIR_RE, _SRC_DIR_RE, _COMPAT_V4_RE, _DIR_BLOCK_RE, _SERVER_DIR_RE, _EXTENDS_ARRAY_RE, _EXTENDS_STRING_RE)
+
+
+def nuxt_config_reads(config: str) -> list[list[str]]:
+    """What the readers of a ``nuxt.config`` can find in its text, comments and all."""
+    return [pattern.findall(config) for pattern in _CONFIG_READS]
+
 
 def _nuxt_dirs(config: str) -> dict[str, str]:
     m = _DIR_BLOCK_RE.search(config)

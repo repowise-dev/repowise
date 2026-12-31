@@ -169,6 +169,27 @@ def test_a_new_order_in_a_component_patches_to_the_full_graph(
         assert not wrong, "\n".join(wrong)
 
 
+@pytest.mark.parametrize(
+    ("ext", "script"),
+    [("svelte", "<script>\n%s</script>\n"), ("astro", "---\n%s---\n"), ("ts", "%s")],
+)
+def test_a_method_between_underscores_is_a_name_like_any_other(
+    ext: str, script: str, tmp_path: Path
+) -> None:
+    """Python alone calls ``__probe__`` with no call that writes the name."""
+    files = {
+        f"src/Helpers.{ext}": script % "export function __probe__() { return 1; }\n",
+        f"src/Page.{ext}": script % "const value = __probe__();\n",
+        f"src/Other.{ext}": script % "export class Rival {}\n",
+    }
+    rival = {f"src/Other.{ext}": script % "export class Rival { __probe__() { return 2; } }\n"}
+    repo = PatchedRepo(tmp_path, files)
+    for step in ({**files, **rival}, files):
+        plan, wrong, _ = repo.update(step)
+        assert plan.eligible, plan.reason
+        assert not wrong, "\n".join(wrong)
+
+
 def test_a_word_of_the_markup_reaches_nothing(tmp_path: Path) -> None:
     """``track`` stands in the text and in a comment of the page, and names nothing there."""
     page = {"src/routes/notes/+page.svelte": "<!-- track --><p class='track'>track the stores</p>\n"}

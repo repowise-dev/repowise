@@ -123,14 +123,9 @@ def _swapped(path: str, old: str, new: str) -> dict[str, str]:
             {"src/scripts/menu.ts": None}, {"src/layouts/Base.astro"}, id="a-bundled-script-is-removed"
         ),
         pytest.param(
-            {"astro.config.mjs": _CONFIG % "publicDir: './static'"},
-            {"src/layouts/Base.astro"},
-            id="the-public-directory-moves",
-        ),
-        pytest.param(
-            {"astro.config.mjs": _CONFIG % "publicDir: './public', srcDir: './site'"},
-            {"src/layouts/Base.astro"},
-            id="the-source-directory-moves",
+            {"astro.config.mjs": _CONFIG % "publicDir: './public', site: 'https://example.com'"},
+            set(),
+            id="a-config-value-the-build-does-not-read",
         ),
         pytest.param(
             {
@@ -155,6 +150,28 @@ def test_a_component_edit_patches_to_the_full_graph(
         assert plan.eligible, plan.reason
         assert not wrong, "\n".join(wrong)
         assert moved <= found
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        pytest.param(_CONFIG % "publicDir: './static'", id="the-public-directory-moves"),
+        pytest.param(
+            _CONFIG % "publicDir: './public', srcDir: './site'", id="the-source-directory-moves"
+        ),
+        # The build reads the config as text, so a comment above the value wins.
+        pytest.param(
+            "// publicDir: './static',\n" + _APP["astro.config.mjs"], id="a-comment-names-another"
+        ),
+    ],
+)
+def test_a_config_edit_the_build_reads_rebuilds(config: str, tmp_path: Path) -> None:
+    repo = PatchedRepo(tmp_path, _APP)
+    for text in (config, _APP["astro.config.mjs"]):
+        plan, wrong, moved = repo.update({**_APP, "astro.config.mjs": text})
+        assert plan.reason == "astro.config.mjs: a field the graph build reads changed"
+        assert not wrong, "\n".join(wrong)
+        assert "src/layouts/Base.astro" in moved
 
 
 def test_a_component_only_mdx_imports_is_kept_alive(tmp_path: Path) -> None:
