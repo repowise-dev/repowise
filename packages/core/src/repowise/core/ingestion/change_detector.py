@@ -303,6 +303,26 @@ class ChangeDetector:
                 )
         return stale
 
+    def with_undone_commits(
+        self, file_diffs: list[FileDiff], base_ref: str, synced: str | None, head: str
+    ) -> list[FileDiff]:
+        """*file_diffs* plus the files the index holds as of *synced* that went back since.
+
+        A run may diff from an older commit than the one the index was written at, to repair
+        a failed update or to catch the pages up. A file changed between the two and reverted
+        after is in no such diff, yet the index holds its rows.
+        """
+        if not synced or synced in (base_ref, head):
+            return file_diffs
+        known = {path for diff in file_diffs for path in (diff.path, diff.old_path) if path}
+        moved = {
+            path
+            for diff in self.get_changed_files(synced, head)
+            for path in (diff.path, diff.old_path)
+            if path
+        }
+        return file_diffs + self.stale_working_tree_diffs(sorted(moved), known)
+
     def unsettled_working_tree_paths(
         self, previous_paths: Iterable[str], file_diffs: list[FileDiff]
     ) -> list[str]:

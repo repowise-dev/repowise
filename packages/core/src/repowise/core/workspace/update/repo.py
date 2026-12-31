@@ -543,9 +543,11 @@ def _changed_file_diffs(
         )
         working_tree_paths = sorted(dirty)
 
-    file_diffs = merge_file_diffs(
-        detector.get_changed_files(base_ref, head),
-        working_tree_diffs,
+    file_diffs = detector.with_undone_commits(
+        merge_file_diffs(detector.get_changed_files(base_ref, head), working_tree_diffs),
+        base_ref,
+        state.get("last_sync_commit"),
+        head,
     )
     file_diffs = with_undone(file_diffs, undone_reads(state, detector))
     file_diffs = detector.with_claim_changes(file_diffs, claim_changes)
@@ -580,6 +582,7 @@ async def _partial_analysis(
         load_stored_file_signals,
         load_stored_function_mod_p80,
         load_stored_git_meta,
+        load_stored_model_reads,
         load_stored_performance_callers,
         run_doc_drift_partial,
         run_partial_analysis,
@@ -593,6 +596,7 @@ async def _partial_analysis(
         # Repo-wide p80, so the Function Hotspot gate scores against the full repo.
         stored_function_mod_p80 = await load_stored_function_mod_p80(repo_path, log=_log.info)
         stored_file_signals = await load_stored_file_signals(repo_path, log=_log.info)
+        stored_model_reads = await load_stored_model_reads(repo_path, log=_log.info)
         performance_changed_paths = {diff.path for diff in file_diffs}
         performance_changed_paths.update(
             diff.old_path for diff in file_diffs if getattr(diff, "old_path", None)
@@ -620,6 +624,7 @@ async def _partial_analysis(
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=stored_function_mod_p80,
         stored_file_signals=stored_file_signals,
+        stored_model_reads=stored_model_reads,
         coverage_map=stored_coverage_map,
         coverage_moved=coverage_moved,
         log=_log.info,

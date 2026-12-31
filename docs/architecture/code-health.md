@@ -863,6 +863,14 @@ edited. The update compares each file's coverage with what it was scored with an
 four markers that read it again where they differ. At the same commit, `coverage add` makes the
 next update score every file once.
 
+`lazy_load_in_loop` and the size of the tables a loop reads (`small_tables`) depend on models
+in other files, and no graph edge from the loop shows which. The index keeps what each file's
+loops asked of the models and the answers: a name, where the file takes it from, and what each
+attribute they read is on the model it ends at, or that it ends nowhere (`perf/model_reads.py`; the
+`model_reads` row of `read_snapshots`, written with the findings or not at all). The update asks
+the same questions of the models as they are now, whatever the commit changed, and judges a file
+with another answer again. Without that row it judges the loops of every Python file once.
+
 An update whose pass failed, could not read or parse a file or could not look for clones leaves
 `health_analyzer_version` 0 in `state.json`, and the next update scores every file again. A
 range of commits would not do: a revert takes a file out of it whose rows the incomplete pass
