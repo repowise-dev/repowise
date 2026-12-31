@@ -2564,7 +2564,7 @@ class _TemplatePages:
 
     docs_mode: str
     pages: list = field(default_factory=list)
-    render_stats: dict[str, int] = field(default_factory=dict)
+    render_stats: dict[str, Any] = field(default_factory=dict)
     # False after a failed renderer-driven render: keep the old stamp and pages.
     renderer_render_ok: bool = True
     docs_deferred: bool = False
@@ -2619,6 +2619,7 @@ def _index_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
 def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePages) -> None:
     from .deterministic import (
         load_prior_page_ids,
+        model_wrote_pages,
         persist_deterministic_pages,
     )
 
@@ -2633,8 +2634,15 @@ def _render_template_pages(opts: UpdateOptions, run: UpdateRun, out: _TemplatePa
 
     degraded = run.degraded
     degraded_before_render = len(degraded)
+    unread = False
+    if full_scope and not prior_ids and not run.config.generation_changed:
+        # Unread is not empty: a page a model wrote would be replaced.
+        unread = run_async(model_wrote_pages(run.repo_path)) is not False
+        if unread:
+            degraded.append("The stored pages could not be read; the next update writes the wiki.")
     with timed(run.timings, "render"):
-        out.pages = _render_template_page_set(opts, run, out, prior_ids, full_scope)
+        if not unread:
+            out.pages = _render_template_page_set(opts, run, out, prior_ids, full_scope)
         if not out.pages and run.wiki_refresh:
             # The changed files' pages must not wait for a wiki that cannot be rendered.
             give_up_wiki_refresh(run)
@@ -2700,12 +2708,20 @@ def _render_template_page_set(
     opts: UpdateOptions, run: UpdateRun, out: _TemplatePages, prior_ids, full_scope: bool
 ) -> list:
     from .deterministic import (
+        pages_to_keep,
         regenerate_deterministic_page_ids,
         regenerate_deterministic_pages,
+        whole_render_prior,
     )
 
     assert run.config is not None
     kg_data = run.kg_data
+    kept: set[str] = set()
+    if full_scope:
+        if not run.config.generation_changed:
+            # Our release asks for this render, not the user's configuration.
+            kept = pages_to_keep(prior_ids, (fd.path for fd in run.file_diffs))
+        prior_ids = whole_render_prior(prior_ids, kept)
     pages = regenerate_deterministic_pages(
         repo_path=run.repo_path,
         parsed_files=run.parsed_files,
@@ -2721,6 +2737,7 @@ def _render_template_page_set(
         dead_code_report=None if full_scope else run.dead_code_report,
         prior_page_ids=prior_ids,
         full_scope=full_scope,
+        kept_page_ids=kept,
         kg_data=kg_data,
         stats_out=out.render_stats,
         # Config persistence embeds the finalized pages (_embed_config_pages),
@@ -2899,7 +2916,8 @@ def _full_generation_page_ids(
     if pages.render_stats.get("failed_pages"):
         return None
     if template_wiki and full_render and not pages.docs_deferred:
-        return {page.page_id for page in pages.pages}
+        kept = pages.render_stats.get("kept_page_ids", set())
+        return {page.page_id for page in pages.pages} | kept
     return None
 
 

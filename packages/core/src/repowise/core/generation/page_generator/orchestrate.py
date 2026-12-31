@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -115,6 +115,7 @@ class _GenerationRun:
         timings: Any | None = None,
         on_warning: Callable[[str], None] | None = None,
         persisted_page_ids: set[str] | None = None,
+        kept_page_ids: Collection[str] = (),
         on_embed: Callable[[int, bool], None] | None = None,
     ) -> None:
         self.gen = gen
@@ -213,7 +214,7 @@ class _GenerationRun:
         self.completed_page_summaries: dict[str, str] = {}
         # Module pages written this run, by target, for the map pages above them.
         self.module_page_content: dict[str, str] = {}
-        self.completed_ids: set[str] = set()
+        self.completed_ids: set[str] = set(kept_page_ids)
         self.job_id: str | None = None
         self.file_page_contexts: dict[str, FilePageContext] = {}
 
