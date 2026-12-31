@@ -344,9 +344,11 @@ def test_the_graph_reads_the_supplied_revision_not_the_checkout(tmp_path, monkey
     """The base side is scored on its own bytes while the checkout already holds the edit."""
     base = (
         "package shop\n\ntype Loader interface{ Load() int }\n\ntype Store struct{}\n\n"
-        "func (s Store) Load() int { return 1 }\n\nfunc run() int {\n\ts := Store{}\n\treturn s.Load()\n}\n"
+        "func (s Store) Load() int { return 1 }\n\ntype Other struct{}\n\n"
+        "func (o Other) Load() int { return 2 }\n\nfunc run() int {\n\ts := Store{}\n\treturn s.Load()\n}\n"
     )
-    (tmp_path / "shop.go").write_text(base.replace("Load", "Fetch"), encoding="utf-8")
+    edited = base.replace("s := Store{}", "s := Other{}").replace("(s Store) Load", "(s Store) Fetch")
+    (tmp_path / "shop.go").write_text(edited, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     analyzer = RevisionHealthAnalyzer()
     sources = {"shop.go": base.encode()}
