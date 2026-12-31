@@ -417,7 +417,7 @@ def test_unchanged_token_cache_entries_survive_splice(tmp_path: Path):
     cache = DuplicationTokenCache(cache_dir, WINDOW)
     cache.load()
     for rel in ("a.py", "b.py", "c.py"):
-        digest = hashlib.sha256((tmp_path / rel).read_bytes()).hexdigest()
+        digest = "python:" + hashlib.sha256((tmp_path / rel).read_bytes()).hexdigest()
         assert cache.get(digest) is not None, rel
 
 

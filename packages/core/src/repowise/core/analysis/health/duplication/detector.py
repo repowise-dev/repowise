@@ -26,6 +26,7 @@ import posixpath
 import time
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from contextlib import closing, nullcontext
 from dataclasses import dataclass, field, replace
 from operator import itemgetter
 from pathlib import Path
@@ -125,17 +126,15 @@ def _read_source(abs_path: str, read_source: Any | None = None) -> bytes | None:
         return None
 
 
-def _content_key(source: bytes, grammar: str, language: str) -> str:
+def _content_key(source: bytes, grammar: str) -> str:
     """The token cache and pair index key for a file's bytes.
 
-    The grammar joins the key where it is not the language tag: a .tsx file and
-    a byte-identical .ts file tokenize differently. Every other file keys on
-    its hash alone.
+    The grammar is part of it: the same bytes tokenize differently as .ts and
+    .tsx, or after a rename from .js to .py.
     """
     from repowise.core.ingestion import compute_content_hash
 
-    digest = compute_content_hash(source)
-    return f"{grammar}:{digest}" if grammar != language else digest
+    return f"{grammar}:{compute_content_hash(source)}"
 
 
 def _moved_since_index(
@@ -156,7 +155,7 @@ def _moved_since_index(
         check_cancelled()
         path, language = pf.file_info.path, pf.file_info.language
         source = _read_source(pf.file_info.abs_path, read_source)
-        key = "" if source is None else _content_key(source, grammar_tag_for(language, path), language)
+        key = "" if source is None else _content_key(source, grammar_tag_for(language, path))
         if known.get(path) != key:
             moved.add(path)
     return moved
@@ -319,9 +318,10 @@ def detect_clones(
         # Fall through to the full pipeline; it refreshes the artifact.
 
     content_keys: dict[str, str] = {}
-    per_file_streams, per_file_nloc, windows_by_grammar, per_file_hash = _collect_windows(
-        parsed_list, window_tokens, lim, diag, cache, source_reader, content_keys
-    )
+    with closing(cache) if cache is not None else nullcontext():  # also when cancelled
+        per_file_streams, per_file_nloc, windows_by_grammar, per_file_hash = _collect_windows(
+            parsed_list, window_tokens, lim, diag, cache, source_reader, content_keys
+        )
     if cache is not None:
         cache.save()
         # The persisted form holds another representation of every token
@@ -396,12 +396,14 @@ def splice_clones(
     limits: DuplicationLimits | None = None,
     changed_files: set[str] | None = None,
     source_reader: Any | None = None,
+    max_entries_read: int | None = None,
 ) -> DuplicationReport | None:
     """The incremental splice of :func:`detect_clones` alone.
 
     The report :func:`detect_clones` returns when its splice succeeds, with
     the same writes to *cache_dir*; ``None`` when only the full pipeline can
-    answer, with nothing written.
+    answer, with nothing written. It also is when more than *max_entries_read*
+    cached files would have to be read.
     """
     return _splice_from_index(
         list(parsed_files),
@@ -413,6 +415,7 @@ def splice_clones(
         None,
         cache_dir,
         source_reader,
+        max_entries_read,
     )
 
 
@@ -444,6 +447,7 @@ def _splice_from_index(
     cache: Any | None,
     cache_dir: Path,
     source_reader: Any | None,
+    max_entries_read: int | None = None,
 ) -> DuplicationReport | None:
     """Splice the persisted pair index, or ``None`` when it cannot be.
 
@@ -464,19 +468,22 @@ def _splice_from_index(
         return None
     if moved is None:
         return None
-    return _detect_clones_incremental(
-        parsed_list,
-        meta_map,
-        moved,
-        window_tokens,
-        min_lines,
-        lim,
-        DuplicationDiagnostics(),
-        cache if cache is not None else _load_token_cache(cache_dir, window_tokens),
-        index,
-        cache_dir,
-        source_reader,
-    )
+    cache = cache if cache is not None else _load_token_cache(cache_dir, window_tokens)
+    with closing(cache):
+        return _detect_clones_incremental(
+            parsed_list,
+            meta_map,
+            moved,
+            window_tokens,
+            min_lines,
+            lim,
+            DuplicationDiagnostics(),
+            cache,
+            index,
+            cache_dir,
+            source_reader,
+            max_entries_read=max_entries_read,
+        )
 
 
 def clones_against_index(
@@ -509,20 +516,21 @@ def clones_against_index(
         return None  # checked before the token cache, the expensive load
     cache = _load_token_cache(cache_dir, window_tokens)
     parsed_list = list(parsed_files)
-    return _detect_clones_incremental(
-        parsed_list,
-        git_meta_map or {},
-        {pf.file_info.path for pf in parsed_list},
-        window_tokens,
-        min_lines,
-        lim,
-        DuplicationDiagnostics(),
-        cache,
-        index,
-        cache_dir,
-        source_reader,
-        persist=False,
-    )
+    with closing(cache):
+        return _detect_clones_incremental(
+            parsed_list,
+            git_meta_map or {},
+            {pf.file_info.path for pf in parsed_list},
+            window_tokens,
+            min_lines,
+            lim,
+            DuplicationDiagnostics(),
+            cache,
+            index,
+            cache_dir,
+            source_reader,
+            persist=False,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -578,7 +586,7 @@ def _collect_windows(
         grammar = grammar_tag_for(language, path)
         content_hash = ""
         if cache is not None or content_keys is not None:
-            content_hash = _content_key(source, grammar, language)
+            content_hash = _content_key(source, grammar)
         if content_keys is not None:
             content_keys[path] = content_hash
         if looks_minified(source, limits):
@@ -778,6 +786,7 @@ def _detect_clones_incremental(
     read_source: Any | None = None,
     *,
     persist: bool = True,
+    max_entries_read: int | None = None,
 ) -> DuplicationReport | None:
     """Splice the persisted raw-pair multiset instead of recomputing it.
 
@@ -824,6 +833,11 @@ def _detect_clones_incremental(
     # Paths whose OLD windows leave the state (modified or deleted).
     affected_old = (changed | deleted) & set(old_files)
     unchanged = set(old_files) - affected_old - deleted
+    # Old entries of deleted and edited files are read too, so they count.
+    if max_entries_read is not None:
+        max_entries_read -= len(affected_old)
+        if max_entries_read < 0:
+            return None
 
     # 1. Collect the changed files live (read, gates, tokenize, windows).
     #    Sorted for deterministic window-budget behaviour.
@@ -881,26 +895,21 @@ def _detect_clones_incremental(
     old_streams_map: dict[str, _Stream] = {}
     new_streams_map: dict[str, _Stream] = dict(new_streams)
     per_file_nloc: dict[str, int] = dict(new_nloc)
-    for p in unchanged:
-        check_cancelled()
-        h = old_files[p]
-        entry = cache.entry(h)
-        if entry is None:
-            return None
-        kinds, names, nloc, window_tuples = entry
-        per_file_nloc[p] = nloc
-        hit = False
+    others = {p: old_files[p] for p in unchanged}
+    found = _cached_unchanged(cache, others, touched, max_entries_read)
+    if found is None:
+        return None
+    unchanged_nloc, sharing = found
+    per_file_nloc.update(unchanged_nloc)
+    for p, (kinds, names, _nloc, window_tuples) in sharing.items():
         g = path_grammar[p]
         for row in window_tuples:
             key = (g, row[0])
             if key in touched:
                 old_rows[key].append((p, row))
                 new_rows[key].append((p, row))
-                hit = True
-        if hit:
-            old_streams_map[p] = (kinds, names)
-            new_streams_map[p] = (kinds, names)
-        cache.retain(h)
+                # Streams of another grammar's hit are never looked at.
+                old_streams_map[p] = new_streams_map[p] = (kinds, names)
     # A full run reads gated files too and keeps their entries (a file too
     # short to window still tokenizes); keep them here so a splice saves the
     # entries a full run would, and the token cache's delta stays small.
@@ -1056,6 +1065,35 @@ def _detect_clones_incremental(
         pairs_by_file=pairs_by_file,
         diagnostics=diagnostics,
     )
+
+
+def _cached_unchanged(
+    cache: Any, files: dict[str, str], touched: set[_BucketKey], max_read: int | None
+) -> tuple[dict[str, int], dict[str, Any]] | None:
+    """Every unchanged file's line count, and the entry of each sharing a touched hash.
+
+    Only those are read; all of *files* (path -> content hash) stay cached.
+    ``None`` when the cache cannot answer for one of them, or more than
+    *max_read* of them would be read.
+    """
+    nloc: dict[str, int] = {}
+    sharing: dict[str, Any] = {}
+    surveyed = cache.survey(list(files.values()), {h for _grammar, h in touched})
+    if max_read is not None and sum(f is not None and f[1] for f in surveyed) > max_read:
+        return None
+    for (path, content_hash), found in zip(files.items(), surveyed, strict=True):
+        check_cancelled()
+        if found is None:
+            return None
+        nloc[path], shares = found
+        cache.retain(content_hash)
+        if not shares:
+            continue
+        entry = cache.entry(content_hash)
+        if entry is None:
+            return None
+        sharing[path] = entry
+    return nloc, sharing
 
 
 def _budget_allows(
