@@ -1596,6 +1596,13 @@ def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
         try:
             with timed(run.timings, "detect_changes"):
                 changed = run.detector.get_changed_files(run.base_ref, run.head or "HEAD")
+                if opts.since is None:
+                    changed = run.detector.with_undone_commits(
+                        changed,
+                        run.base_ref,
+                        run.state.get("last_sync_commit"),
+                        run.head or "HEAD",
+                    )
         except Exception as exc:
             release_update_lock(run.repo_path)
             _raise_git_diff_failed(run, exc)

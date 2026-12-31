@@ -693,6 +693,8 @@ async def persist_incremental_edges(
     graph_builder: Any,
     parsed_files: list[Any] | None,
     changed_paths: list[str],
+    *,
+    symbols_written: bool = True,
 ) -> None:
     """Make ``graph_edges`` match the rebuilt graph on an incremental update.
 
@@ -754,8 +756,9 @@ async def persist_incremental_edges(
     # caller before the commit) leaves the old stamp, so the next update retries
     # rather than stranding the files it never reached.
     # A short graph skipped the files outside the change set, so they still
-    # hold the old parser's edges.
-    if parser_changed and _graph_is_complete(graph_builder, parsed_files):
+    # hold the old parser's edges. Nor when the symbols, which read the same stamp,
+    # were not written.
+    if parser_changed and symbols_written and _graph_is_complete(graph_builder, parsed_files):
         await stamp_edges_parser_fingerprint(session, repo_id, fingerprint)
 
 
