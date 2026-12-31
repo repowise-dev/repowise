@@ -281,16 +281,7 @@ def packages_vulns(min_tier: str | None, fail_on: str, repo: str | None, fmt: st
     if fmt == "json":
         emit_json({"advisories": [r.as_dict() for r in rows], "fail_on": fail_on, "failed": failing})
     elif fmt == "sarif":
-        # Code scanning needs a location; an advisory without one is only counted.
-        located = [r for r in rows if r.shown_sites]
-        skipped = len(rows) - len(located)
-        emit_json(_vulns_sarif(located, skipped))
-        if skipped:
-            click.echo(
-                f"{skipped} advisory(ies) with no import site left out of the SARIF output; "
-                "`--format json` lists them.",
-                err=True,
-            )
+        _emit_vulns_sarif(rows)
     else:
         _print_vulns(rows, hidden=total - len(rows))
     if failing:
@@ -332,6 +323,20 @@ def _print_vulns(rows: list[Any], hidden: int = 0) -> None:
 
 
 _SARIF_LEVEL = {"package_called": "warning"}
+
+
+def _emit_vulns_sarif(rows: list[Any]) -> None:
+    """Print the SARIF document, and on stderr how many advisories it leaves out."""
+    # Code scanning needs a location; an advisory without one is only counted.
+    located = [r for r in rows if r.shown_sites]
+    skipped = len(rows) - len(located)
+    emit_json(_vulns_sarif(located, skipped))
+    if skipped:
+        click.echo(
+            f"{skipped} advisory(ies) with no import site left out of the SARIF output; "
+            "`--format json` lists them.",
+            err=True,
+        )
 
 
 def _vulns_sarif(rows: list[Any], skipped: int) -> dict[str, Any]:
