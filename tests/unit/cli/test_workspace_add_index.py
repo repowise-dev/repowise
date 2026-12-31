@@ -290,6 +290,8 @@ def test_the_next_update_reads_the_settings_the_index_was_built_with(ws, monkeyp
     )
     (ws_root / "added" / ".repowise").mkdir()
     save_config_partial(ws_root / "added", embedder="openai", commit_limit=70)
+    with (ws_root / "added" / ".repowise" / "config.yaml").open("a") as config:
+        config.write("exclude_patterns:\n")  # set to nothing: the primary's apply
     monkeypatch.setattr(init_workspace, "run_repo_generation", lambda **_k: _pages(2))
     _run(ws_root, cfg, docs_mode=docs_mode)
 
@@ -298,6 +300,7 @@ def test_the_next_update_reads_the_settings_the_index_was_built_with(ws, monkeyp
     assert saved["commit_limit"] == 70, "the repo's own setting wins"
     assert saved["follow_renames"] is True
     assert saved["embedder"] == "openai"
+    assert "embedding_model" not in saved
 
 
 def test_a_failed_model_run_does_not_leave_the_wiki_empty_for_good(ws, monkeypatch):

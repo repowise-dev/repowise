@@ -125,7 +125,7 @@ def _run_index_for_repo(
     """
     from repowise.cli.commands._index_outcome import refresh_read_snapshots
     from repowise.cli.commands.init_cmd.workspace import _save_repo_config
-    from repowise.cli.helpers import ensure_repowise_dir, load_config, save_config_partial
+    from repowise.cli.helpers import ensure_repowise_dir, save_config_partial
     from repowise.core.pipeline.held_files import tree_of_result
 
     console.print(f"  Indexing [cyan]{alias}[/cyan]…")
@@ -151,13 +151,10 @@ def _run_index_for_repo(
     index, docs, warnings = indexed
     docs.skip_reason = docs.skip_reason or docs_skip_reason
     refresh_read_snapshots(repo_path, tree_of_result(index.result))
-    # Pages are not embedded here, so the config names what `update` embeds with: the
-    # primary's embedder for a model run, else the one the repo already had.
-    _save_repo_config(
-        repo_path,
-        replace(ctx, embedder_name_resolved=primary_cfg.get("embedder", "mock")),
-        replace(docs, det_embedder=load_config(repo_path).get("embedder") or docs.det_embedder),
-    )
+    if docs.by_model:
+        # Pages are not embedded here; `update` embeds with the primary's embedder.
+        embedder = primary_cfg.get("embedder", "mock")
+        _save_repo_config(repo_path, replace(ctx, embedder_name_resolved=embedder), docs)
     # Whatever became of the pages: the next update must read the files this index read.
     save_config_partial(
         repo_path,
@@ -280,8 +277,8 @@ def _added_repo_ctx(
 ) -> Any:
     """Workspace init's run settings for this one repo, so its state is init's.
 
-    What the added repo's own config sets wins; excludes, commit limit and rename
-    following it does not set come from the primary repo, as the reasoning does.
+    Excludes, commit limit and rename following come from the added repo's own config,
+    else from the primary repo; style and language from its own; reasoning from the primary.
     """
     from repowise.cli.commands.init_cmd.workspace import _WorkspaceCtx
     from repowise.cli.helpers import load_config
@@ -290,7 +287,7 @@ def _added_repo_ctx(
     from repowise.core.settings.model import flag
 
     repo_cfg = load_config(repo_path)
-    indexing = {**primary_cfg, **repo_cfg}
+    indexing = {**primary_cfg, **{k: v for k, v in repo_cfg.items() if v is not None}}
     return _WorkspaceCtx(
         provider=provider,
         ws_config=ws_config,
