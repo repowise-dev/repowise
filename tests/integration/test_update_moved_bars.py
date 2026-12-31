@@ -7,6 +7,7 @@ commit here the health rows of the update equal those of a fresh index.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sqlite3
@@ -23,6 +24,7 @@ from repowise.cli.helpers import release_update_lock
 from repowise.cli.main import cli
 from repowise.core.analysis.health import engine
 from repowise.core.cache_seal import dump_sealed_pickle, load_sealed_pickle
+from repowise.core.pipeline.incremental import graph, persist_index
 from repowise.core.pipeline.incremental.graph_seed import _CACHE_NAME
 
 from .update_parity.store_compare import Difference, compare
@@ -380,10 +382,32 @@ def test_a_revert_after_a_failed_read_brings_the_findings_back(
     assert not different, _shown(different)
 
 
-def test_a_file_that_never_reads_costs_one_re_score(tmp_path, monkeypatch) -> None:
+def _does_not_parse(monkeypatch, path: str) -> None:
+    add = graph._add_parsed_files
+
+    def without(builder, files, parsed, *args):
+        kept = {i: p for i, p in parsed.items() if files[i][0].path != path}
+        return add(builder, files, kept, *args)
+
+    monkeypatch.setattr(graph, "_add_parsed_files", without)
+
+
+def test_a_file_that_did_not_parse_is_judged_by_the_next_update(tmp_path, monkeypatch) -> None:
     repo = _Repo(tmp_path, monkeypatch)
     repo.commit(_BASE)
     repo.init()
+    path = "rules/billing.py"
+    with monkeypatch.context() as patched:
+        _does_not_parse(patched, path)
+        repo.commit({path: "def bill(row):\n    return row\n"})
+        repo.run(repo.path, _UPDATE)
+
+    different, findings = repo.follow({"rules/bootstrap.py": "READY = False\n"})
+    assert (_BRAIN, path) not in findings
+    assert not different, _shown(different)
+
+
+def _re_scores(monkeypatch) -> list[int]:
     scored: list[int] = []
     rescore = persistence._rescore_health_from_db
 
@@ -392,13 +416,46 @@ def test_a_file_that_never_reads_costs_one_re_score(tmp_path, monkeypatch) -> No
         await rescore(*args, **kwargs)
 
     monkeypatch.setattr(persistence, "_rescore_health_from_db", counted)
-    _cannot_read(monkeypatch, "rules/billing.py")
+    return scored
+
+
+@pytest.mark.parametrize("fails", [_cannot_read, _does_not_parse], ids=["read", "parse"])
+def test_a_file_that_never_reads_costs_one_re_score(tmp_path, monkeypatch, fails) -> None:
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+    scored = _re_scores(monkeypatch)
+    fails(monkeypatch, "rules/billing.py")
     counts = []
     for n, path in enumerate(["billing", "bootstrap", "bootstrap"]):
         repo.commit({f"rules/{path}.py": _BASE[f"rules/{path}.py"] + f"\nDONE = {n}\n"})
         repo.run(repo.path, _UPDATE)
         counts.append(len(scored))
     assert counts == [0, 1, 1]
+
+
+def test_a_re_score_makes_up_for_a_failed_health_write(tmp_path, monkeypatch) -> None:
+    """Of the same run, so the next one owes nothing."""
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_BASE)
+    repo.init()
+    state = repo.path / ".repowise" / "state.json"
+    state.write_text(
+        json.dumps({**json.loads(state.read_text("utf-8")), "health_analyzer_version": 1}), "utf-8"
+    )
+    scored = _re_scores(monkeypatch)
+
+    async def fails(*_args, **_kwargs):
+        raise OSError("locked")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(persist_index, "persist_partial_health", fails)
+        repo.commit({"rules/bootstrap.py": "READY = False\n"})
+        repo.run(repo.path, _UPDATE)
+    assert scored == [1]
+    different, _ = repo.follow({"rules/bootstrap.py": "READY = None\n"})
+    assert scored == [1]
+    assert not different, _shown(different)
 
 
 def _table(rows: int, n: int) -> str:

@@ -858,7 +858,7 @@ last health pass judged by. The update compares them with the new ones and judge
 (`neighbours.py` for the first two, the performance closure for the others). Without stored
 counts, as after a pass that failed or could not read a file, it judges every file that is over the bar or has such a finding.
 
-An update whose pass failed, could not read a file or could not look for clones leaves
+An update whose pass failed, could not read or parse a file or could not look for clones leaves
 `health_analyzer_version` 0 in `state.json`, and the next update scores every file again. A
 range of commits would not do: a revert takes a file out of it whose rows the incomplete pass
 wrote. A pass over every file is owed again only when it raised. What it could not read waits

@@ -22,10 +22,9 @@ _HEALTH_STEPS = frozenset({"Health analysis", "Health persist"})
 
 
 def settle_health(failed_steps: list[str]) -> None:
-    """Drop the owed analysis after a re-score of every file in the same run: a file that
-    fails there too would make each update owe the next one another."""
-    if "Health analysis" in failed_steps:
-        failed_steps.remove("Health analysis")
+    """Drop what health owes after a stored re-score of every file in the same run: a step
+    that fails each time would make each update owe the next one another."""
+    failed_steps[:] = [step for step in failed_steps if step not in _HEALTH_STEPS]
 
 
 def record_repair_marker(new_state: dict, prior_state: dict, failed_steps: list[str]) -> None:
