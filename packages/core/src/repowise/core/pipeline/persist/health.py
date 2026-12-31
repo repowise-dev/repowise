@@ -117,39 +117,40 @@ async def snapshot_health_from_store(
     from repowise.core.persistence.models import HealthFileMetric, HealthFinding
 
     try:
-        metrics = list(
-            (
-                await session.execute(
-                    select(HealthFileMetric).where(HealthFileMetric.repository_id == repo_id)
-                )
-            )
-            .scalars()
-            .all()
-        )
-        if not metrics:
-            return True
-        findings = list(
-            (
-                await session.execute(
-                    select(HealthFinding).where(
-                        HealthFinding.repository_id == repo_id,
-                        HealthFinding.status == "open",
+        async with session.begin_nested():
+            metrics = list(
+                (
+                    await session.execute(
+                        select(HealthFileMetric).where(HealthFileMetric.repository_id == repo_id)
                     )
                 )
+                .scalars()
+                .all()
             )
-            .scalars()
-            .all()
-        )
-        kpis = compute_kpis(
-            metrics,
-            await get_hotspot_file_paths(session, repo_id),
-            deductions=deduction_by_path(findings),
-        )
-        fields = snapshot_fields(kpis, metrics, findings)
-        if fields is not None:
-            await save_health_snapshot(
-                session, repo_id, **fields, rewrite_since=rewrite_since
+            if not metrics:
+                return True
+            findings = list(
+                (
+                    await session.execute(
+                        select(HealthFinding).where(
+                            HealthFinding.repository_id == repo_id,
+                            HealthFinding.status == "open",
+                        )
+                    )
+                )
+                .scalars()
+                .all()
             )
+            kpis = compute_kpis(
+                metrics,
+                await get_hotspot_file_paths(session, repo_id),
+                deductions=deduction_by_path(findings),
+            )
+            fields = snapshot_fields(kpis, metrics, findings)
+            if fields is not None:
+                await save_health_snapshot(
+                    session, repo_id, **fields, rewrite_since=rewrite_since
+                )
     except Exception as exc:
         logger.warning("health_snapshot_skipped", error=str(exc))
         return False

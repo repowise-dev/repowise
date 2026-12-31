@@ -29,6 +29,7 @@ SITE_READS_FILENAME = "site_reads.pkl"
 SITE_SOURCES = (
     "evidence/statement_join.py",
     "file_facts.py",
+    "gc_pause.py",
     "ingestion/parser/grammars.py",
     "workspace/kept_sites.py",
     "workspace/prisma_models.py",

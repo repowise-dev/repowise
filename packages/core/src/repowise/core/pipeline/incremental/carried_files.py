@@ -44,6 +44,7 @@ from repowise.core.persistence.database import (
 from repowise.core.persistence.vector_store.numpy_store import KEYLESS_MARKER
 from repowise.core.pipeline.cleanup_debt import CLEANUP_DEBT_FILENAME
 from repowise.core.pipeline.incremental.graph_seed import _CACHE_NAME as _GRAPH_SEED
+from repowise.core.pipeline.incremental.graph_seed import _VOID_NAME as _GRAPH_SEED_VOID
 from repowise.core.pipeline.incremental.resolution_cache import _FILENAME as _RESOLVED_IMPORTS
 from repowise.core.precedent.store import EPISODES_DIRNAME
 from repowise.core.workspace.extractors.http.file_reads import (
@@ -93,6 +94,8 @@ CARRIED_FILES: tuple[str, ...] = (
     _FIX_WALK,
     _FIX_SHAPE,
     _DYNAMIC_HINT_SCANS,
+    # Says that the graph snapshot beside it is not the stored graph.
+    _GRAPH_SEED_VOID,
     *SEALED_FILES,
 )
 

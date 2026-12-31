@@ -169,11 +169,15 @@ def test_snapshot_score_map_skips_unscored_files() -> None:
 
 def test_an_update_clears_a_stored_ten_for_an_unscored_file() -> None:
     """A store written before this kept 10.0; the history refresh replaces it."""
-    stored = SimpleNamespace(score=10.0, structure_deduction=0.0, history_deduction=0.0)
-    refreshed = SimpleNamespace(score=None, structure_deduction=None, history_deduction=None)
-    assert _numbers_moved(refreshed, stored)
-    stored_none = SimpleNamespace(score=None, structure_deduction=None, history_deduction=None)
-    assert not _numbers_moved(refreshed, stored_none)
+    scores = ("score", "defect_score", "maintainability_score", "performance_score")
+    deductions = ("structure_deduction", "history_deduction")
+    stored = SimpleNamespace(**dict.fromkeys(scores, 10.0), **dict.fromkeys(deductions, 0.0))
+    unscored = SimpleNamespace(**dict.fromkeys((*scores, *deductions)))
+    assert _numbers_moved(unscored, stored)
+    assert not _numbers_moved(unscored, unscored)
+    # A performance finding moves no other number.
+    slower = SimpleNamespace(**{**vars(stored), "performance_score": 9.8})
+    assert _numbers_moved(slower, stored)
 
 
 def test_walk_of_an_unsupported_language_is_empty() -> None:

@@ -31,7 +31,8 @@ from typing import Any
 
 from repowise.core.analysis.public_api import forwards
 from repowise.core.ingestion.lang_helpers import swift
-from repowise.core.ingestion.models import Symbol
+from repowise.core.ingestion.languages.families import calling_family
+from repowise.core.ingestion.models import TS_JS_LANGUAGES, Symbol
 from repowise.core.ingestion.nested_identity import members_of_shared_names
 from repowise.core.ingestion.type_engine.facts import Header, unpack_header, visible_digest
 from repowise.core.ingestion.type_engine.reads import PAIRED
@@ -45,7 +46,8 @@ from .moved_types import MovedTypes, moved_types
 # Shell and Dockerfile resolve through no language pass of their own: their
 # imports (``source``, ``FROM``) and calls go through the shared resolvers,
 # and every other file sees only their surface (functions, ENTRYPOINT/EXPOSE,
-# imports), so an edit that leaves it unchanged re-resolves just the file.
+# imports), so an edit that leaves it unchanged re-resolves just the file, and one
+# that changes a shell file's reaches the files that spell its names.
 # Objective-C resolves through the shared tiers plus its includes, which the
 # include-reach check covers like C/C++; a surface change to it still rebuilds.
 # HTML gives other files only its path: its ``<script src>``/``<link href>``
@@ -54,7 +56,7 @@ from .moved_types import MovedTypes, moved_types
 # which the patch clears and re-derives. Template dialects (``{% extends %}``)
 # are not parsed, so no file resolves through one. SQL gives other files its
 # declared names, and to dbt models its path, both through the shared resolvers.
-PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "go", "csharp", "kotlin", "rust", "ruby", "php", "scala", "swift", "c", "cpp", "objectivec", "shell", "dockerfile", "html", "sql"})
+PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "go", "csharp", "kotlin", "rust", "ruby", "php", "scala", "swift", "c", "cpp", "objectivec", "shell", "dockerfile", "html", "sql", "svelte"})
 
 # Prose no parser extracts from. Its only edges are ``documents`` links, which
 # the builder re-derives for every doc on every build and no resolver reads
@@ -72,7 +74,7 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 # the build checks afterwards that no file's include reach moved
 # (:mod:`.include_reach`). Data files come and go too, by :func:`_gives_its_path`.
 SURFACE_PATCH_LANGUAGES = frozenset(
-    {"python", "typescript", "javascript", "c", "cpp", "go", "rust", "html", "sql"}
+    {"python", "typescript", "javascript", "c", "cpp", "go", "rust", "html", "shell", "sql", "svelte"}
 )
 
 
@@ -114,6 +116,8 @@ class PatchPlan:
     or re-filed (``counted_names``, the types among them ``counted_types``).
     ``moved_types`` are the types a base or a type reference of an unedited file finds
     differently (:mod:`.moved_types`).
+    ``without_engine`` are the edited files whose names changed and whose language has no
+    type engine (a component file): a typed call finds such a name only through an import.
     ``engine_reads`` is what the last build saved of the typed calls, for the check on
     moved includes (:mod:`.include_reach`).
     ``unindexed_moved`` says a file outside the index was added or removed: an
@@ -139,6 +143,7 @@ class PatchPlan:
     switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
     roots_changed: frozenset[str] = frozenset()
     declarations: frozenset[tuple[Any, ...]] = frozenset()
+    without_engine: frozenset[str] = frozenset()
     retyped: frozenset[str] = frozenset()
     engine_reads: bytes | None = None
     value_members: frozenset[str] = frozenset()
@@ -199,6 +204,22 @@ def _symbol_key(sym: Any) -> tuple:
     return tuple(tuple(v) if isinstance(v, list) else v for v in values)
 
 
+def lookup_orders(parsed: Any) -> dict[str, list[Any]]:
+    """The orders in *parsed* another file's lookup depends on.
+
+    A lookup by file and name keeps one of what the file declares or passes on under that
+    name: the ids and modules, by name. Under ``*`` are the files of its ``export *``.
+    """
+    orders: dict[str, list[Any]] = {}
+    for sym in parsed.symbols:
+        orders.setdefault(sym.name, []).append(sym.id)
+    if parsed.file_info.language in TS_JS_LANGUAGES:
+        for imp in parsed.imports:
+            for name in imp.imported_names if forwards(imp, parsed) else ():
+                orders.setdefault(name, []).append(imp.module_path)
+    return {name: found for name, found in orders.items() if len(found) > 1}
+
+
 def surface_fingerprint(parsed: Any) -> str:
     """Hash of everything other files can observe about *parsed*.
 
@@ -247,6 +268,7 @@ def surface_fingerprint(parsed: Any) -> str:
             ),
             key=repr,
         ),
+        sorted(lookup_orders(parsed).items()),
         # Calls tell two classes of one name in a file apart by their lines.
         members_of_shared_names(parsed.symbols),
         # What the type engine reads of a file: more than its symbols (operators,
@@ -418,8 +440,15 @@ def _edit_plan(
         return None, False, f"{path}: parser grammar unavailable"
     if before is None:
         return None, False, f"{path}: new file or no earlier parse to compare"
-    if surface_fingerprint(before) == surface_fingerprint(parsed):
+    # A use of a function that a registering decorator registers takes the place of
+    # their registration edge, which only the refreshing patch draws again.
+    registers = before.registrars or parsed.registrars
+    if surface_fingerprint(before) == surface_fingerprint(parsed) and not registers:
         return before, False, None
+    # A script whose first line names another interpreter now: files that could call into
+    # it no longer can, by the language they are in and not by a name.
+    if calling_family(before.file_info.language) != calling_family(parsed.file_info.language):
+        return None, False, f"{path}: its language changed"
     if not (_surface_patchable(before) and _surface_patchable(parsed)):
         return None, False, f"{path}: its dependency surface changed"
     return before, True, None
@@ -577,6 +606,7 @@ def plan_patch(
         cross_names=keys.cross_names,
         import_names=keys.import_names,
         switched=keys.switched,
+        without_engine=keys.without_engine,
         retyped=keys.retyped,
         value_members=keys.value_members,
         languages=keys.languages,

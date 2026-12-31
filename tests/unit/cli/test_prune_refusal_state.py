@@ -204,7 +204,7 @@ def test_docs_update_refusal_keeps_both_pointers_and_other_repair_steps(repo):
         file_diffs=[], persisted_git_meta={}, partial_health_report=None, dead_code_report=None,
         graph_builder=builder, knowledge_graph_result=None, degraded=[], doc_drift_report=None,
         affected=SimpleNamespace(decay_only=[], regenerate=[]), parsed_files=parsed, source_map={}, git_decay_map={},
-        full_git_summaries=[], full_generation=False, dead_code_failed=False,
+        full_git_summaries=[], full_generation=False, dead_code_failed=False, health_failed=False,
     )
     with pytest.raises(PruneHoldError) as raised:
         command._save_index(run)

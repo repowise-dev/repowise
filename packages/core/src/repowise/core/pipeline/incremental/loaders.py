@@ -274,8 +274,10 @@ async def load_stored_file_signals(
         from repowise.core.analysis.health.neighbours import (
             CLONE_MARKERS,
             DRY_VIOLATION,
+            GATED_MARKERS,
             StoredFile,
         )
+        from repowise.core.analysis.health.perf.ranking import RANKED_MARKERS
         from repowise.core.analysis.health.rows import detail_map
         from repowise.core.persistence import create_engine, create_session_factory, get_session
         from repowise.core.persistence.crud import get_repository_by_path
@@ -299,16 +301,29 @@ async def load_stored_file_signals(
                         HealthFinding.updated_at,
                     ).where(
                         HealthFinding.repository_id == repo.id,
-                        HealthFinding.biomarker_type.in_(CLONE_MARKERS),
+                        HealthFinding.biomarker_type.in_(
+                            CLONE_MARKERS | GATED_MARKERS | RANKED_MARKERS
+                        ),
                         # Marked as fixed: finding it again reopens it.
                         HealthFinding.status != "resolved",
                     )
                 )
                 dry: dict[str, tuple[dict[str, Any], bool]] = {}
                 partners: dict[str, set[str]] = {}
+                gated: dict[str, dict[str, tuple[dict[str, Any], ...]]] = {}
+                ranked: set[str] = set()
                 # The open row last, then the latest: it says what stands now.
                 for row in sorted(rows, key=lambda row: (row.status == "open", row.updated_at)):
                     details = detail_map(row)
+                    if row.biomarker_type in RANKED_MARKERS:
+                        if row.status == "open":
+                            ranked.add(row.file_path)
+                        continue
+                    if row.biomarker_type in GATED_MARKERS:
+                        if row.status == "open":
+                            held = gated.setdefault(row.file_path, {})
+                            held[row.biomarker_type] = (*held.get(row.biomarker_type, ()), details)
+                        continue
                     if row.biomarker_type != DRY_VIOLATION.name:
                         # A triaged row outlives its clone, and would name a file long gone.
                         if row.status == "open" and (partner := details.get("partner_file")):
@@ -329,6 +344,8 @@ async def load_stored_file_signals(
                         pct,
                         *dry.get(path, (None, False)),
                         frozenset(partners.get(path, ())),
+                        gated.get(path, {}),
+                        path in ranked,
                     )
                     for path, tested, pct in files
                 }

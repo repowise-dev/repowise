@@ -128,6 +128,8 @@ class UpdateRun:
     dead_code_report: Any = None
     # The dead-code pass was asked for and raised.
     dead_code_failed: bool = False
+    # The health pass raised.
+    health_failed: bool = False
     doc_drift_report: Any = None
     persisted_git_meta: Any = None
     knowledge_graph_result: Any = None

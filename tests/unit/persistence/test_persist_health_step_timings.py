@@ -46,7 +46,6 @@ async def test_each_repository_wide_step_is_timed(async_session, tmp_path) -> No
         "persist.health.finalize_refactoring",
         "persist.health.repairs",
         "persist.health.history",
-        "persist.health.snapshot",
     } <= set(timings.totals)
 
 

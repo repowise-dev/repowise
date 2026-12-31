@@ -38,7 +38,7 @@ from ...ingestion.package_roots import module_for as _module_for  # noqa: F401 (
 from ...ingestion.package_roots import package_roots_from_paths as _package_roots
 from ...ingestion.package_roots import scan_package_roots as _scan_package_roots
 from ...installed_components import is_installed_component
-from ...pipeline.parse_pool import PENDING, run_with_deadline
+from ...pipeline.parse_pool import PENDING, ParseWorkerCrashError, run_with_deadline
 from ...stats import percentile
 from ..dead_code.file_reachability import file_dependency_neighbors
 from ..execution_roles import ExecutionRoles
@@ -58,7 +58,7 @@ from .file_evaluator import _mark_deepest_block as _mark_deepest_block
 from .file_evaluator import _mark_function_facts as _mark_function_facts
 from .file_evaluator import walked_functions as walked_functions
 from .function_churn import FileChurn, as_rows, function_mod_p80, measure, remeasure
-from .models import HealthFileMetricData, HealthFindingData, HealthReport
+from .models import HealthFileMetricData, HealthFindingData, HealthReport, Usage
 from .neighbours import NeighbourFile, StoredSignals, evaluate_neighbours
 from .perf import (
     CallGraphIndex,
@@ -159,7 +159,7 @@ def _dependents_count(graph: Any, path: str) -> int:
     return len(set(file_dependency_neighbors(graph, path, incoming=True, uses_only=True)))
 
 
-def _compute_repo_dependents_p80(dependents: dict[str, int]) -> int | None:
+def repo_dependents_p80(dependents: dict[str, int]) -> int | None:
     """Repo-wide 80th percentile of file-level in-degree (dependents).
 
     Restricted to files that actually have ≥1 dependent — this is the
@@ -208,8 +208,8 @@ def _walk_request(
     path = pf.file_info.abs_path
     language = pf.file_info.language
     source = analyzer.read_source(path)
-    if source is None:
-        return FileComplexity(functions=[], classes=[])
+    if source is None:  # parsed a moment ago, so in use or gone
+        raise OSError("no longer readable")
     origin = analyzer._origins[pf.file_info.path] = analyzer._origin(pf, source)
     sql_dialect = configured_sql_dialect(pf.file_info)
     sql_statements = language != "sql" or walks_statements(origin)
@@ -238,8 +238,7 @@ def _walk_request_or_empty(
     try:
         return _walk_request(analyzer, pf, vocab)
     except Exception as exc:
-        log.debug("health_walk_failed", path=pf.file_info.path, error=str(exc))
-        return FileComplexity(functions=[], classes=[])
+        return analyzer.walk_failed(pf, exc)
 
 
 def _cache_walk(
@@ -340,11 +339,15 @@ class HealthAnalyzer:
         # revision comparison passes the other side's, so a file crossing a
         # centrality gate inside a partial graph is not read as a code change.
         self._file_dependents_override = file_dependents
+        self._file_dependents: dict[str, int] | None = None
         # Files the index records as tested (paired or reached), for a pass holding no tests.
         self._tested_files = frozenset(tested_files or ())
         # Supplied by a caller that already knows the roots its files sit under.
         self._package_roots_cache: set[str] | None = package_roots
         self._execution_graph_cache: CallGraphIndex | None = None
+        #: What failed in this pass, though it may not in another: files (:meth:`note_failed`)
+        #: and the clone detection.
+        self.incomplete: set[str] = set()
         self.test_index = RepoTestIndex(self.graph, self.parsed_files, self._execution_graph)
         self.perf_stage = CrossFunctionPerfStage(
             self.graph, self._execution_graph, self._origins, self.parsed_files, self.read_source
@@ -354,13 +357,17 @@ class HealthAnalyzer:
         """Each analysed file's dependents count, as the centrality gates read it."""
         if self._file_dependents_override is not None:
             return dict(self._file_dependents_override)
-        if self.graph is None:
-            return {}
-        return {
-            pf.file_info.path: _dependents_count(self.graph, pf.file_info.path)
-            for pf in self.parsed_files
-            if pf.file_info.path in self.graph
-        }
+        if self._file_dependents is None:
+            self._file_dependents = (
+                {}
+                if self.graph is None
+                else {
+                    pf.file_info.path: _dependents_count(self.graph, pf.file_info.path)
+                    for pf in self.parsed_files
+                    if pf.file_info.path in self.graph
+                }
+            )
+        return dict(self._file_dependents)
 
     def _dependents(self, path: str) -> int:
         override = self._file_dependents_override
@@ -576,6 +583,7 @@ class HealthAnalyzer:
             return report
         except Exception as exc:
             log.warning("health_duplication_failed", error=str(exc))
+            self.incomplete.add("clone detection")
             return DuplicationReport()
 
     def _duplication_off(self, run: _RunConfig) -> bool:
@@ -732,9 +740,7 @@ class HealthAnalyzer:
             i = pending[j]
             pf = targets[i]
             if isinstance(result, BaseException):
-                # Like a failed walk in a thread: empty for this pass, never cached.
-                log.debug("health_walk_failed", path=pf.file_info.path, error=str(result))
-                results[i] = FileComplexity(functions=[], classes=[])
+                results[i] = self.walk_failed(pf, result)
             else:
                 results[i] = _cache_walk(self._walk_cache, requests[i][0], result)
             tick(pf)
@@ -764,8 +770,25 @@ class HealthAnalyzer:
         try:
             return _cache_walk(self._walk_cache, key, run_walk_job(job))
         except Exception as exc:
-            log.debug("health_walk_failed", path=pf.file_info.path, error=str(exc))
-            return FileComplexity(functions=[], classes=[])
+            return self.walk_failed(pf, exc)
+
+    def walk_failed(self, pf: Any, error: BaseException) -> FileComplexity:
+        """An empty walk for this pass, never cached."""
+        log.debug("health_walk_failed", path=pf.file_info.path, error=str(error))
+        self.note_failed(pf, error)
+        return FileComplexity(functions=[], classes=[])
+
+    def note_failed(self, pf: Any, error: BaseException) -> None:
+        """Remember a file another run can read. Any other error comes again with the same
+        text, and a fresh index has it too."""
+        if isinstance(error, OSError | MemoryError | ParseWorkerCrashError):
+            self.incomplete.add(pf.file_info.path)
+
+    def _usage(self) -> Usage | None:
+        index = self._execution_graph()
+        if self.incomplete or index is None:
+            return None
+        return Usage(self.file_dependents(), dict(index.in_degree))
 
     def _score(
         self,
@@ -832,6 +855,9 @@ class HealthAnalyzer:
             neighbours=neighbours,
             function_facts=self._function_fact_rows(walked),
             function_tests=function_tests,
+            # A partial pass that had no stored answers to compare judged only its own files.
+            usage=self._usage() if changed_files is None or stored is not None else None,
+            incomplete=frozenset(self.incomplete),
             repo_function_mod_p80=full_repo_fn_mod_p80,
             function_churn=function_churn,
             refactoring_suggestions=suggestions,
@@ -862,7 +888,7 @@ class HealthAnalyzer:
             graph_view=ImportEdgeView(self.graph) if self.graph is not None else None,
             function_mod_p80=fn_mod_p80,
             function_churn=function_churn or {},
-            dependents_p80=_compute_repo_dependents_p80(self.file_dependents()),
+            dependents_p80=repo_dependents_p80(self.file_dependents()),
             active_contributors=_compute_repo_active_contributors(self.git_meta_map),
             file_scc_index=build_file_scc_index(self.graph),
             methods_by_file=build_methods_by_file(self.graph),

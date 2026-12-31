@@ -32,7 +32,7 @@ from repowise.core.ingestion.type_engine.stored_reads import READS_KEPT
 
 from .written_imports import switched_bindings
 
-_WORD = re.compile(r"[A-Za-z_$][\w$]*")
+_WORD = re.compile(r"[\w$]+")
 
 # Members no call site spells: constructors run through the class name. A
 # change to one is a change to its class, so the class name stands for it.
@@ -66,6 +66,7 @@ class SurfaceKeys:
     cross_names: frozenset[str] = frozenset()
     import_names: tuple[tuple[str, frozenset[str]], ...] = ()
     switched: tuple[tuple[str, tuple[tuple, tuple]], ...] = ()
+    without_engine: frozenset[str] = frozenset()
     retyped: frozenset[str] = frozenset()
     value_members: frozenset[str] = frozenset()
     languages: frozenset[str] = frozenset()
@@ -76,7 +77,7 @@ class SurfaceKeys:
 def _words(*values: Any) -> Iterator[str]:
     for value in values:
         if isinstance(value, str) and value:
-            yield from _WORD.findall(value)
+            yield from (word for word in _WORD.findall(value) if not word.isdigit())
 
 
 def _name_facts(parsed: Any) -> set[tuple]:
@@ -152,7 +153,8 @@ def _fact_names(fact: tuple) -> tuple[set[str], bool]:
         _, name, parent, language, _key = fact
         if parent and _unspelled(name, language):
             return set(_words(parent)), False
-        return set(_words(name, parent)), _unspelled(name, language)
+        # A shell function may be called ``..``: no word, so the whole name is looked for.
+        return set(_words(name, parent)) or {name}, _unspelled(name, language)
     if kind == "import":
         names = set(_words(*fact[2]))
         for local, exported in fact[3]:
@@ -212,7 +214,7 @@ def _hierarchy(classes: Iterable[str], bases: Mapping[str, set[str]]) -> set[str
 def _stem_words(path: str) -> set[str]:
     """Lowercased words of *path*'s file name, plus the package a dunder-init names."""
     p = PurePosixPath(path)
-    words = {part.lower() for part in p.name.split(".")[:-1] if part}
+    words = {part.lower() for part in p.stem.split(".") if part}
     if p.stem in ("__init__", "index"):
         words.add(p.parent.name.lower())
     return {w for w in words if w}
@@ -274,6 +276,35 @@ def _go_clause_names(path: str, before: Any | None, after: Any | None, parses: C
     return names
 
 
+def _reordered(before: Any, after: Any) -> set[str]:
+    """The keys of :func:`~.surface.lookup_orders` whose entries on both sides changed places.
+
+    An entry that comes or goes is a changed fact of its own.
+    """
+    from .surface import lookup_orders
+
+    old, new = lookup_orders(before), lookup_orders(after)
+    moved: set[str] = set()
+    for key in old.keys() & new.keys():
+        both = set(old[key]) & set(new[key])
+        # The last of an entry's places counts, so an overload more is no new order.
+        was, now = ([e for e in dict.fromkeys(reversed(side[key])) if e in both] for side in (old, new))
+        if was != now:
+            moved.add(key)
+    return moved
+
+
+def _overtaken(before: Any, after: Any) -> set[str]:
+    """The module-level names a lookup by file and name now ends at another symbol for.
+
+    A member of the same name can take the place: a constructor that comes is no name an
+    edit is followed by, while an exported function called ``constructor`` is.
+    """
+    last = [{sym.name: sym.id for sym in parsed.symbols} for parsed in (before, after)]
+    outside = {sym.name for parsed in (before, after) for sym in parsed.symbols if not sym.parent_name}
+    return {name for name in outside if last[0].get(name) != last[1].get(name)}
+
+
 def _edit_names(before: Any | None, after: Any | None) -> tuple[set[str], bool, bool, set[str]]:
     """``(identifiers, via_importers, module_import_changed, import names)`` for one file's edit.
 
@@ -309,6 +340,10 @@ def _edit_names(before: Any | None, after: Any | None) -> tuple[set[str], bool, 
         fact_names, through_importers = _fact_names(fact)
         (import_names if fact[0] == "import" else names).update(fact_names)
         via_importers = via_importers or through_importers
+    if not moved:
+        reordered = _reordered(before, after)
+        module_import_changed = module_import_changed or "*" in reordered
+        names |= (reordered | _overtaken(before, after)) - {"*", "default"}
     return names, via_importers, module_import_changed, import_names - names
 
 
@@ -329,6 +364,7 @@ def surface_keys(
     module_imports_changed: set[str] = set()
     import_names: dict[str, frozenset[str]] = {}
     switched: dict[str, tuple[tuple, tuple]] = {}
+    without_engine: set[str] = set()
     retyped: set[str] = set()
     value_members: set[str] = set()
     counted: set[str] = set()
@@ -338,6 +374,8 @@ def surface_keys(
         if (after or before).file_info.language == "go":
             edit_names |= _go_clause_names(path, before, after, parsed_files)
             retyped |= _go_retyped(before, after)
+        if (after or before).file_info.language not in READS_KEPT and (edit_names or via_importers):
+            without_engine.add(path)
         if imported:
             import_names[path] = frozenset(imported)
         if before is not None and after is not None and any(bindings := switched_bindings(before, after)):
@@ -374,6 +412,7 @@ def surface_keys(
         cross_names=frozenset(cross_names - names),
         import_names=tuple(sorted(import_names.items())),
         switched=tuple(switched.items()),
+        without_engine=frozenset(without_engine),
         retyped=frozenset(_hierarchy(retyped, _class_index(parses)[1]) if retyped else ()),
         value_members=frozenset(value_members),
         languages=frozenset(
