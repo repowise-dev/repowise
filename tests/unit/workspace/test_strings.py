@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from repowise.core.workspace.extractors.strings import (
@@ -20,6 +18,7 @@ from repowise.core.workspace.extractors.strings import (
     string_constants,
     syntax_for_suffix,
 )
+from tests.unit._timing import assert_linear_growth
 
 
 class TestSelectArgument:
@@ -127,12 +126,15 @@ class TestJsConstants:
         assert _js("const PORT = process.env.PORT;\n", "`${api.base()}/u`") == "${api.base()}/u"
 
     def test_the_settings_of_a_file_are_counted_once_not_for_each_template(self) -> None:
-        src = "".join(f"const S{i} = process.env.V{i};\n" for i in range(3000))
-        constants = string_constants(src, JS_SYNTAX)
-        start = time.perf_counter()
-        for i in range(3000):
-            assert resolve_string(f"`/a/${{x{i}()}}`", JS_SYNTAX, constants) == f"/a/${{x{i}()}}"
-        assert time.perf_counter() - start < 1
+        def constants(count: int) -> dict[str, str]:
+            src = "".join(f"const S{i} = process.env.V{i};\n" for i in range(count))
+            return string_constants(src, JS_SYNTAX)
+
+        def resolve(held: dict[str, str]) -> None:
+            for i in range(len(held)):
+                assert resolve_string(f"`/a/${{x{i}()}}`", JS_SYNTAX, held) == f"/a/${{x{i}()}}"
+
+        assert_linear_growth(resolve, constants(750), constants(3000))
 
     @pytest.mark.parametrize(
         "rhs",
