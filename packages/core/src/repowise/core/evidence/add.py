@@ -994,6 +994,7 @@ async def store_evidence(
     # A group cut before the join counts as one a cap cut after it would.
     joined.matched += cut
     _recount_changed(joined.skipped, code)
+    sites_unread = await _recount_unread_sites(session, repo.id, doc, joined)
     # A benchmark or test keeps its row without its function, and a route or
     # statement names none, so only the kinds that need the join can be
     # mostly unmapped.
@@ -1016,6 +1017,8 @@ async def store_evidence(
     summary["input_format"] = prepared.format
     summary["profiles"] = prepared.profiles
     warnings: list[dict[str, Any]] = []
+    if sites_unread:
+        warnings.append(_SITES_NOT_READ)
     warnings += _commit_check(summary, doc.kind, code)
     if conversion is not None:
         summary["conversion"] = conversion.summary()
@@ -1638,6 +1641,33 @@ def _recount_changed(skipped: Any, code: _CodeState) -> None:
     commit under *code*'s reason, not as an uncommitted ``dirty_file``."""
     if code.reason is not None and skipped.get("dirty_file"):
         skipped[code.reason] += skipped.pop("dirty_file")
+
+
+async def _recount_unread_sites(session: Any, repo_id: str, doc: Any, joined: Any) -> bool:
+    """Count a statement no site matched under ``sites_not_read`` when the index has
+    no finished read of the sites: nobody looked, so none may be said to be missing.
+    Whether one was counted."""
+    from repowise.core.persistence.crud.statement_sites import stored_sites_fingerprint
+
+    missed = [c for c in (joined.skipped, joined.unlinked) if c.get("no_statement_site")]
+    if not missed or not _joins_sites(doc):
+        return False
+    if await stored_sites_fingerprint(session, repo_id) is not None:
+        return False
+    for counts in missed:
+        counts["sites_not_read"] += counts.pop("no_statement_site")
+    return True
+
+
+#: The warning a statement gets when the index holds no read of the statement sites.
+_SITES_NOT_READ = {
+    "code": "statement_sites_not_read",
+    "message": (
+        "The index has not read where this repository's code sends its statements, so "
+        "the statements counted as sites_not_read could not be matched to a function."
+    ),
+    "remedy": "Run `repowise update`, then add the file again.",
+}
 
 
 def _commit_check(summary: dict[str, Any], kind: str, code: _CodeState) -> list[dict[str, Any]]:
