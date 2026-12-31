@@ -889,17 +889,21 @@ def validate_base_url(value: str | None) -> str | None:
     text = _clean(value)
     if text is None:
         return None
-    parsed = urlparse(text)
+    try:
+        parsed = urlparse(text)
+    except ValueError as exc:
+        # urlparse can quote the address, a password or key included.
+        reason = "Base URL could not be read" if "@" in text else redact_secrets(str(exc))
+        raise ValueError(reason) from None
     if parsed.username or parsed.password:
         raise ValueError(
             "Base URL must not contain a user name or password. "
             "Save the API key in Settings or .repowise/.env instead."
         )
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError(
-            "Base URL must start with http:// or https:// and name a host, "
-            f"got {without_credentials(text)!r}"
-        )
+        # With no "//", urlparse finds no user name, so one can still be in here.
+        got = "" if "@" in text else f", got {redact_secrets(text)!r}"
+        raise ValueError(f"Base URL must start with http:// or https:// and name a host{got}")
     return text
 
 
