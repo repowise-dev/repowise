@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...analysis.health.signals import HISTORY_MIN_COMMITS as _HISTORY_MIN_COMMITS
 from ...analysis.health.signals import history_basis as _history_basis
 from ...co_change import CoChangePartner, parse_partners
+from ..batches import chunked
 from ..models import (
     Change,
     FixEvent,
@@ -1176,28 +1177,32 @@ async def get_git_function_mod_counts(session: AsyncSession, repository_id: str)
 
 
 async def get_function_commit_shas(
-    session: AsyncSession, repository_id: str
+    session: AsyncSession, repository_id: str, *, file_paths: Sequence[str] | None = None
 ) -> dict[str, list[tuple[str, int, int, list[str]]]]:
     """Each file's stored ``(name, start_line, end_line, shas)`` commit sets.
 
-    One query for the repository. Rows written before the column existed carry
+    One query for the repository, or one for each batch of *file_paths*. Rows written before the column existed carry
     no set and are left out.
     """
-    result = await session.execute(
-        select(
-            GitFunctionBlame.file_path,
-            GitFunctionBlame.function_name,
-            GitFunctionBlame.start_line,
-            GitFunctionBlame.end_line,
-            GitFunctionBlame.commit_shas_json,
-        ).where(
-            GitFunctionBlame.repository_id == repository_id,
-            GitFunctionBlame.commit_shas_json.isnot(None),
-            GitFunctionBlame.history_only.is_(False),
-        )
+    query = select(
+        GitFunctionBlame.file_path,
+        GitFunctionBlame.function_name,
+        GitFunctionBlame.start_line,
+        GitFunctionBlame.end_line,
+        GitFunctionBlame.commit_shas_json,
+    ).where(
+        GitFunctionBlame.repository_id == repository_id,
+        GitFunctionBlame.commit_shas_json.isnot(None),
+        GitFunctionBlame.history_only.is_(False),
     )
+    queries = (
+        [query]
+        if file_paths is None
+        else [query.where(GitFunctionBlame.file_path.in_(batch)) for batch in chunked(file_paths)]
+    )
+    rows = [row for query in queries for row in await session.execute(query)]
     out: dict[str, list[tuple[str, int, int, list[str]]]] = {}
-    for path, name, start, end, raw in result.all():
+    for path, name, start, end, raw in rows:
         try:
             shas = json.loads(raw)
         except (TypeError, ValueError):

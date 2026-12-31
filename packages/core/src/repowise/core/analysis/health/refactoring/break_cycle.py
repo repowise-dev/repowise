@@ -45,6 +45,9 @@ _MAX_NAMES_SHOWN = 3
 _MAX_EQUAL_CUTS = 3
 _INSIDE_LABEL = "inside one folder"
 
+#: The kind of plan made from the repository's import cycles.
+CYCLE_PLANS = "break_cycle"
+
 
 def _greedy_mfas(members: tuple[str, ...], edges: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """Approximate the minimum feedback arc set with the greedy ordering heuristic.
@@ -166,7 +169,7 @@ def _lightest_cuts(
 
 @register
 class BreakCycleDetector(RefactoringDetector):
-    name = "break_cycle"
+    name = CYCLE_PLANS
 
     def detect(self, ctx: RefactoringContext) -> list[RefactoringSuggestion]:
         members = ctx.file_scc
