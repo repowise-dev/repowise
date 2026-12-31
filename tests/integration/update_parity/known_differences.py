@@ -61,10 +61,6 @@ def _of(prefix: str, *columns: str) -> tuple[str, ...]:
     return tuple(prefix + column for column in columns)
 
 
-_MOVED = ("delete_a_file", "rename_a_file")
-_COUNT_CHANGED = ("add_files", *_MOVED)
-_RANK_CHANGED = (*_COUNT_CHANGED, "add_a_conftest_above_untouched_tests")
-
 BY_DESIGN = (
     Known(
         "the commit a row was computed at, which an update leaves on the rows it keeps",
@@ -220,32 +216,6 @@ TO_FIX = (
         ("delete_a_file", "edit_docs_only"),
     ),
     Known(
-        "a finding of an untouched file keeps the share of files below it",
-        (
-            "health_findings[churn_risk].details_json/churn_percentile",
-            "health_findings[churn_risk].reason",
-            "health_findings[prior_defect].details_json/prior_defect_pct",
-        ),
-        _RANK_CHANGED,
-    ),
-    Known(
-        "the same, where the rounded share in the text moves too",
-        ("health_findings[prior_defect].reason",),
-        ("add_files", "add_a_conftest_above_untouched_tests"),
-    ),
-    Known(
-        "a finding of an untouched file keeps its change entropy",
-        ("health_findings[change_entropy].details_json/change_entropy",),
-    ),
-    Known(
-        "the same, for the counts and shares in the finding",
-        (
-            "health_findings[change_entropy].details_json/change_entropy_pct",
-            "health_findings[change_entropy].reason",
-        ),
-        _COUNT_CHANGED,
-    ),
-    Known(
         "an import that moves without changing the number of nodes, edges or communities "
         "does not rebuild the knowledge graph",
         (
@@ -366,7 +336,6 @@ _SUMMARY = _of(
     "opportunities_total",
     *(f"summary_json/{key}" for key in ("actionability", "boundary", "context", "proof")),
 )
-_PRIOR_DEFECT = _of("health_findings[prior_defect].", "details_json/prior_defect_pct", "reason")
 _REACHED = "reliable_entry_reachability"
 
 FINDINGS = (
@@ -408,21 +377,6 @@ FINDINGS = (
         "tour-hotspot: the tour misses a file that is a hotspot again",
         _of("knowledge_graph_tour_steps[file_page].", "depth", "reason", "target_path", "title"),
         ("drop_the_busier_files",),
-    ),
-    Known(
-        "prior-defect-share: a finding of an untouched file keeps the share of files below it",
-        (*_at("shop/stock.py|", *_PRIOR_DEFECT), *_at("shop/tables.py|", *_PRIOR_DEFECT)),
-        (
-            "add_a_module_others_import",
-            "outrank_untouched_hotspots",
-            "delete_and_rename",
-            "force_push",
-        ),
-    ),
-    Known(
-        "prior-defect-share: the same, for the file whose fix a force push drops",
-        _at("web/src/format.ts|", *_PRIOR_DEFECT),
-        ("add_a_module_others_import", "outrank_untouched_hotspots", "delete_and_rename"),
     ),
     Known(
         "layer-order: the files of a layer keep the order they were added in",
