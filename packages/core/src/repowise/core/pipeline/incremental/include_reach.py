@@ -321,15 +321,13 @@ def _context_candidates(
     """The headers reached by a unit whose reach moved: a unit reaching a moved file, or one itself."""
     from repowise.core.ingestion.call_resolver import is_cpp_header
 
-    units = set(moved)
-    for path in moved:
-        units |= {u for contexts in graphs for u in _reach(path, contexts.includers)}
+    units = set(moved).union(*(_reach_of(moved, contexts.includers) for contexts in graphs))
+    # One walk for all: a moved import can have most of the repository above it.
     return sorted(
         {
             header
-            for unit in units
             for contexts in graphs
-            for header in _reach(unit, contexts.scan.reach)
+            for header in _reach_of(units, contexts.scan.reach)
             if header in parsed_files
             and is_cpp_header(header, parsed_files[header].file_info.language)
         }
@@ -374,8 +372,7 @@ def _sharing_headers(
 
     candidates = {
         header
-        for unit in reaching
-        for header in _reach(unit, contexts.scan.reach)
+        for header in _reach_of(reaching, contexts.scan.reach)
         if header != node
         and header in parsed_files
         and is_cpp_header(header, parsed_files[header].file_info.language)
