@@ -174,6 +174,7 @@ from .refactoring import (
     store_plan_ranks,
     summarize_open_plans,
     update_refactoring_suggestion_status,
+    upsert_moved_plans,
     upsert_refactoring_suggestions,
 )
 from .refactoring_opportunities import (
@@ -332,6 +333,7 @@ __all__ = [
     "update_refactoring_suggestion_status",
     "upsert_health_findings",
     "upsert_health_metrics",
+    "upsert_moved_plans",
     "upsert_refactoring_suggestions",
     "withhold_ran_findings",
     "write_function_facts",

@@ -120,3 +120,18 @@ async def test_a_stale_spotlight_is_rendered_again(repo: Path) -> None:
 
     after = await _render(repo, prior=stored, changed={"lib_13.py"})
     assert set(_spotlights(after)) == {page_id}
+
+
+async def test_an_overload_set_is_spotlit_by_its_implementation(repo: Path) -> None:
+    """The stubs share its id, and the index stores nothing of their own."""
+    (repo / "lib_0.py").write_text(
+        "from typing import overload\n\n\n"
+        "@overload\ndef work_0(x: int) -> int: ...\n\n\n"
+        "@overload\ndef work_0(x: str) -> str: ...\n\n\n"
+        'def work_0(x, factor=2):\n    """Do step 0."""\n    y = x * factor\n    return y\n'
+    )
+
+    page = _spotlights(await _render(repo))["symbol_spotlight:lib_0.py::work_0"]
+
+    assert "factor=2" in page.content
+    assert "x: int" not in page.content

@@ -60,7 +60,13 @@ from .file_evaluator import _mark_function_facts as _mark_function_facts
 from .file_evaluator import walked_functions as walked_functions
 from .function_churn import FileChurn, as_rows, function_mod_p80, measure, remeasure
 from .models import HealthFileMetricData, HealthFindingData, HealthReport, Usage
-from .neighbours import NeighbourFile, StoredSignals, evaluate_neighbours
+from .neighbours import (
+    NeighbourFile,
+    NeighbourPlans,
+    StoredSignals,
+    evaluate_neighbours,
+    neighbour_plans,
+)
 from .perf import (
     CallGraphIndex,
     build_performance_opportunities,
@@ -856,9 +862,12 @@ class HealthAnalyzer:
         with timed(timings, "analysis.health.evaluate"):
             metrics, findings, suggestions = self._evaluate_all(evaluator, walked, on_step)
         neighbours: list[NeighbourFile] = []
+        other_plans: list[NeighbourPlans] = []
         if stored is not None:
             with timed(timings, "analysis.health.neighbours"):
                 neighbours = evaluate_neighbours(self, evaluator, stored)
+            with timed(timings, "analysis.health.neighbour_plans"):
+                other_plans = neighbour_plans(self, evaluator, stored)
         # KPIs are repo-wide; on an incremental run they would be biased
         # by the changed-files subset. Skip them in that case — the
         # ``persist`` step recomputes KPIs from the merged DB rows.
@@ -877,6 +886,7 @@ class HealthAnalyzer:
             function_blame_files=blame_files,
             execution_roles=execution_roles,
             neighbours=neighbours,
+            neighbour_plans=other_plans,
             function_facts=self._function_fact_rows(walked),
             function_tests=function_tests,
             # A partial pass that had no stored answers to compare judged only its own files.

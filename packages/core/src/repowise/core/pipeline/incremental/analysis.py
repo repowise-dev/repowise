@@ -57,6 +57,26 @@ def _current_rows(
     }
 
 
+def _co_change_known(
+    repo_path: Any,
+    idle: Iterable[str],
+    stored_git_meta: dict[str, dict],
+    git_decay_map: dict[str, dict] | None,
+    git_meta_map: dict[str, dict],
+) -> bool:
+    """Whether this run knows who the *idle* files change with: it read their history, all of
+    it or the part that ages, or there is none, as in a fast index and a folder without git."""
+    from repowise.core.ingestion.git_indexer.tiers import GitIndexTier
+    from repowise.core.workspace.state import read_repo_state
+
+    return (
+        bool(git_decay_map)
+        or not (stored_git_meta or git_meta_map)
+        or git_meta_map.keys() >= set(idle)
+        or read_repo_state(Path(repo_path)).get("git_tier") == GitIndexTier.ESSENTIAL
+    )
+
+
 def _files_of_moved_hot_functions(
     usage: Usage | None,
     callers: Mapping[str, int],
@@ -389,7 +409,9 @@ def run_partial_analysis(
                         git_meta=_current_rows(
                             _idle, stored_git_meta, git_decay_map, git_meta_map
                         ),
-                        co_change_known=bool(git_decay_map),
+                        co_change_known=_co_change_known(
+                            repo_path, _idle, stored_git_meta, git_decay_map, git_meta_map
+                        ),
                         config=_analyzer_config,
                         coverage_moved=coverage_moved,
                         standing=None

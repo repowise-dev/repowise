@@ -6,12 +6,16 @@ the last build are the only way to them (``ingestion/type_engine/stored_reads.py
 
 from __future__ import annotations
 
+import pickle
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
-from repowise.core.ingestion.type_engine.facts import Header, TypeDecl
+from repowise.core.ingestion.type_engine import engine, facts
+from repowise.core.ingestion.type_engine.facts import Header, TypeDecl, unpack_header
 from repowise.core.ingestion.type_engine.reads import ReadLog
 from repowise.core.ingestion.type_engine.stored_reads import (
     READS_KEPT,
@@ -622,6 +626,38 @@ def test_a_function_of_an_object_reaches_its_callers_and_not_who_spells_its_name
     table = _OBJECTS["src/table.ts"].replace("};", "    second() { return 2; },\n    add() {},\n};")
     redone = _check(tmp_path, _OBJECTS, {"src/table.ts": table}, moves="src/chain.ts")
     assert "src/apart.ts" not in redone
+
+
+@pytest.mark.parametrize("limit", [100, 1])
+def test_only_a_patch_of_few_files_holds_headers_that_share_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    shared: list[bool] = []
+
+    def unpack(packed: bytes, known: dict[Any, Any] | None = None) -> Header:
+        shared.append(known is not None)
+        return unpack_header(packed, known)
+
+    monkeypatch.setattr(engine, "unpack_header", unpack)
+    monkeypatch.setattr(facts, "_APART_FILES", limit)
+    repo = PatchedRepo(tmp_path, _OBJECTS)
+    assert shared and all(shared), "a whole build shares"
+    shared.clear()
+    _, wrong, _ = repo.update({**_OBJECTS, "src/chain.ts": _OBJECTS["src/chain.ts"] + "\nchain();\n"})
+    assert not wrong, "\n".join(wrong)
+    # The patch comes first, then the full build it is compared with.
+    count = len(_OBJECTS)
+    assert shared == [limit < count] * count + [True] * count
+
+
+def test_saved_rows_are_no_larger_when_their_names_were_read_apart() -> None:
+    def rows(name: Callable[[], str]) -> dict[str, tuple[Any, ...]]:
+        return {"use.py": tuple(("member", f"T{n}", name()) for n in range(500))}
+
+    one = "a_long_name_that_many_types_declare"
+    apart = rows(lambda: "".join(one))
+    assert len(pickle.dumps(apart)) > 2 * len(pickle.dumps(rows(lambda: one)))
+    assert len(pack_rows(apart)) == len(pack_rows(rows(lambda: one)))
 
 
 def test_an_added_file_does_not_move_the_other_imports_of_an_edited_one(tmp_path: Path) -> None:

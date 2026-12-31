@@ -319,12 +319,15 @@ class ContextAssembler:
         decision_records: list[dict] | None = None,
         kg_context: Any | None = None,
         symbol_index: dict[str, list[tuple[Any, dict]]] | None = None,
+        own_page: bool = True,
     ) -> FilePageContext:
         """Assemble context for the file_page template.
 
         *symbol_index* (see :func:`build_symbol_index`) makes the call-graph /
         heritage extraction a dict lookup instead of a full graph-node scan —
         pass it when assembling context for many files against one graph.
+        *own_page* False leaves out the search vocabulary and the call graph,
+        most of the cost: a module page reads neither of its members.
         """
         path = parsed.file_info.path
         budget = self._config.token_budget
@@ -418,7 +421,7 @@ class ContextAssembler:
         ][:_MAX_CO_CHANGE_PARTNERS]
 
         # Graph intelligence: call graph, heritage, community metadata
-        call_graph_entries = extract_call_graph(path, graph, symbol_index)
+        call_graph_entries = extract_call_graph(path, graph, symbol_index) if own_page else []
         heritage_entries = extract_heritage(path, graph, symbol_index)
         community_label, community_cohesion = extract_community_meta(path, graph)
 
@@ -469,7 +472,7 @@ class ContextAssembler:
             # vocabulary. This section carries its own cap and is not charged
             # against the prompt budget because it is page content rather than
             # model input.
-            file_vocabulary=file_vocabulary(source_text),
+            file_vocabulary=file_vocabulary(source_text) if own_page else "",
         )
 
     # ------------------------------------------------------------------
