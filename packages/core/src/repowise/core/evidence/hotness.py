@@ -43,7 +43,8 @@ Per run (thresholds from the ``evidence.*`` settings, :class:`HotnessRules`):
   (``analysis.health.worth.lead_reason``).
 - A deterministic tracer (a run whose rows carry call counts) orders
   functions within the run only: rank, never a share, never a lead.
-- *Freshness*: ``current`` at the indexed commit; ``body_unchanged`` from an
+- *Freshness*: ``current`` at the indexed commit, unless an uncommitted change
+  moved the body since; ``body_unchanged`` from an
   older commit whose function body is unchanged since (the digest stored at
   ingest equals the indexed one); otherwise ``stale``: kept, flagged, not
   ranked. A row measured under another symbol id follows its lineage to the
@@ -664,12 +665,13 @@ def _takes_place(row: _Row) -> bool:
 
 
 def _freshness(at_head: bool, measured_digest: str | None, current_digest: str | None) -> str:
-    """Not at the indexed commit (or either commit unknown): the stored body decides."""
+    """The stored body decides; a run at the indexed commit that stored none is current."""
+    if measured_digest and measured_digest != current_digest:
+        # At the indexed commit too: the index holds uncommitted changes.
+        return "stale"
     if at_head:
         return "current"
-    if measured_digest and measured_digest == current_digest:
-        return "body_unchanged"
-    return "stale"
+    return "body_unchanged" if measured_digest else "stale"
 
 
 def _samples(run: RunFacts, cost: CostFacts) -> int | None:
