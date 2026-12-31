@@ -144,6 +144,22 @@ def test_an_edit_that_stays_is_not_judged_on_each_update(tmp_path: Path) -> None
     assert load_state(repo)[UNCOMMITTED_READS] == []
 
 
+def test_an_edit_indexed_by_a_working_tree_run_is_judged_again(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "repo", _LOOP)
+    _index(repo)
+    committed = _edges(repo)
+    (repo / "reader.py").write_text("A = 1\n", encoding="utf-8")
+    _update(repo, "--working-tree")
+    assert _edges(repo) != committed
+    assert "Already up to date" in _update(repo)
+    _git(repo, "checkout", "reader.py")
+    _update(repo)
+    assert _edges(repo) == committed
+    assert _in_loop(repo)
+    assert load_state(repo)["working_tree_paths"] == []
+    assert "Already up to date" in _update(repo)
+
+
 def test_an_untracked_file_that_is_deleted_again_leaves_the_store(tmp_path: Path) -> None:
     repo = _repo(tmp_path / "repo", _NO_LOOP)
     _index(repo)

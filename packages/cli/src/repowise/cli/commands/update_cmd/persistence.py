@@ -843,7 +843,7 @@ def _persist_index_only_update(
     retain_config_fingerprint: bool = False,
     timings: PhaseTimings | None = None,
     unchecked_repair: dict | None = None,
-    record_reads: Callable[[list[str]], None] | None = None,
+    record_reads: Callable[[list[str]], None] = lambda _failed: None,
     content_snapshot: dict[str, str] | None = None,
     content_docs_pending: bool = False,
     dead_code_failed: bool = False,
@@ -956,8 +956,7 @@ def _persist_index_only_update(
             write_began=write_began,
         )
     )
-    if record_reads is not None:
-        record_reads([*failed_steps, *prune_refusals])  # on *state*, by what was stored
+    record_reads([*failed_steps, *prune_refusals])  # on *state*, by what was stored
     stored_dependency_fps = state.get("config_dependency_fingerprints")
     stamped_dependency_fps = retain_stale_buckets(
         stored_dependency_fps,

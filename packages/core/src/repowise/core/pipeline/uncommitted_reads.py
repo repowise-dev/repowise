@@ -5,7 +5,7 @@ can hold an edit that is in no commit. Undo the edit, and no commit range names 
 file again: its findings and edges would stay as they were read. ``state.json`` keeps
 these paths until they match ``HEAD`` again, and the next update reads them once more.
 
-``working_tree_paths`` is another list: the files a ``--working-tree`` run indexed whole.
+``working_tree_paths``, the files a ``--working-tree`` run indexed whole, are owed the same.
 """
 
 from __future__ import annotations
@@ -18,10 +18,10 @@ UNCOMMITTED_READS = "uncommitted_reads"
 
 def undone_reads(state: dict[str, Any], detector: Any) -> list[Any]:
     """A diff for each recorded file that is as committed again, or gone."""
-    recorded = state.get(UNCOMMITTED_READS)
+    recorded = {p for key in (UNCOMMITTED_READS, "working_tree_paths") for p in state.get(key) or ()}
     # Asks git nothing where nothing is recorded.
     uncommitted = detector.uncommitted_paths() if recorded else None
-    return [] if uncommitted is None else detector.stale_working_tree_diffs(recorded, uncommitted)
+    return [] if uncommitted is None else detector.stale_working_tree_diffs(sorted(recorded), uncommitted)
 
 
 def with_undone(file_diffs: list[Any], undone: list[Any]) -> list[Any]:

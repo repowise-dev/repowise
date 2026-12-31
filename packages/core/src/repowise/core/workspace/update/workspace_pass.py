@@ -378,7 +378,7 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
                 if result.redone_paths is not None:
                     result.uncommitted_reads = await asyncio.to_thread(
                         uncommitted_reads,
-                        repo_state,
+                        read_repo_state(path),
                         ChangeDetector(path),
                         result.redone_paths,
                         failed=result.pending_repair is not None,
