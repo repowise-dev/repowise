@@ -321,11 +321,17 @@ async def load_stored_file_signals(
             StoredFile,
         )
         from repowise.core.analysis.health.perf.ranking import RANKED_MARKERS
+        from repowise.core.analysis.health.refactoring.extract_class import CLASS_MARKERS
+        from repowise.core.analysis.health.refactoring.graph_reads import GRAPH_PLANS
         from repowise.core.analysis.health.rows import detail_map
         from repowise.core.persistence import create_engine, create_session_factory, get_session
         from repowise.core.persistence.crud import get_repository_by_path
         from repowise.core.persistence.database import resolve_db_url
-        from repowise.core.persistence.models import HealthFileMetric, HealthFinding
+        from repowise.core.persistence.models import (
+            HealthFileMetric,
+            HealthFinding,
+            RefactoringSuggestion,
+        )
 
         engine = create_engine(resolve_db_url(repo_path))
         try:
@@ -390,6 +396,23 @@ async def load_stored_file_signals(
                     lines = {"line_start": row.line_start, "line_end": row.line_end}
                     dry[row.file_path] = ({**details, **lines}, row.status != "open")
                 nearest, unmapped = await _stored_nearest_tests(session, repo.id)
+                planned = set(
+                    await session.scalars(
+                        select(RefactoringSuggestion.file_path).where(
+                            RefactoringSuggestion.repository_id == repo.id,
+                            RefactoringSuggestion.refactoring_type.in_(GRAPH_PLANS),
+                            RefactoringSuggestion.status.in_(("open", "acknowledged")),
+                        )
+                    )
+                )
+                planned |= set(
+                    await session.scalars(
+                        select(HealthFinding.file_path).where(
+                            HealthFinding.repository_id == repo.id,
+                            HealthFinding.biomarker_type.in_(CLASS_MARKERS),
+                        )
+                    )
+                )
                 files = await session.execute(
                     select(
                         HealthFileMetric.file_path,
@@ -397,6 +420,7 @@ async def load_stored_file_signals(
                         HealthFileMetric.duplication_pct,
                         HealthFileMetric.line_coverage_pct,
                         HealthFileMetric.branch_coverage_pct,
+                        HealthFileMetric.nloc,
                     ).where(HealthFileMetric.repository_id == repo.id)
                 )
                 return {
@@ -412,8 +436,10 @@ async def load_stored_file_signals(
                         (lines, branches),
                         named.get(path, {}),
                         path in silent,
+                        nloc=nloc or 0,
+                        graph_planned=path in planned,
                     )
-                    for path, tested, pct, lines, branches in files
+                    for path, tested, pct, lines, branches, nloc in files
                 }
         finally:
             await engine.dispose()
@@ -445,6 +471,22 @@ async def load_stored_model_reads(
     except Exception as exc:
         (log or _noop_log)(f"[yellow]Stored model reads unavailable: {exc}[/yellow]")
         return None
+
+
+async def load_function_commits(repo_path: Any, paths: list[str]) -> dict[str, list]:
+    """The stored commit sets of each function of *paths* (``crud.get_function_commit_shas``).
+    Raises when the store cannot be read: no commits would read as no shared history."""
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_function_commit_shas, get_repository_by_path
+    from repowise.core.persistence.database import resolve_db_url
+
+    engine = create_engine(resolve_db_url(repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(repo_path))
+            return await get_function_commit_shas(session, repo.id, file_paths=paths)
+    finally:
+        await engine.dispose()
 
 
 async def load_stored_function_mod_p80(repo_path: Any, *, log: LogFn | None = None) -> int | None:

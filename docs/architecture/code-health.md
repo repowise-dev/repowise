@@ -889,6 +889,14 @@ moved (`asserts/oracle_reach.py`). When the graphs could not be compared it judg
 
 Every run, full or update, counts the users a refactoring plan states and prices its gain from
 the findings its file has now: both move under a file nobody edited.
+A clone plan quotes the lines of every file with the block and is kept in one of them, so an
+update makes all clone plans again and writes the files whose plans say something new. It does
+the same with cycle plans.
+
+Split File, Move Method and Extract Class read the graph around their file: calls, imports,
+subclasses, module labels. The graph snapshot keeps a digest of that for each file
+(`refactoring/graph_reads.py`), and an update judges the files whose digest moved. Extract
+Method is judged again where the `brain_method` gate moved.
 
 ---
 

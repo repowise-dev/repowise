@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -32,7 +32,10 @@ from .biomarkers.registry import registered_biomarkers
 from .biomarkers.untested_hotspot import BIOMARKER as UNTESTED_HOTSPOT
 from .complexity.walker import detect_inline_tests
 from .file_evaluator import FileEvaluator, _RunConfig
-from .models import HealthFindingData
+from .models import HealthFindingData, Usage
+from .refactoring import CLONE_PLANS, CYCLE_PLANS, RefactoringSuggestion
+from .refactoring.extract_method import REFUSED_DETAIL, STAGE_REFUSED_DETAIL
+from .refactoring.graph_reads import GRAPH_PLANS, UNREAD
 
 if TYPE_CHECKING:
     from ..execution_graph import ExecutionGraphIndex
@@ -88,6 +91,9 @@ class StoredFile:
     named_tests: Mapping[tuple[int | None, int | None], str | None] = field(default_factory=dict)
     #: Whether it has a test that was found to assert nothing, whatever became of the finding.
     silent_test: bool = False
+    nloc: int = 0
+    #: It holds a live plan of the ``GRAPH_PLANS`` kinds, or a finding one can answer.
+    graph_planned: bool = False
 
 
 @dataclass(frozen=True)
@@ -148,6 +154,19 @@ class StoredSignals:
     coverage_moved: frozenset[str] = frozenset()
     #: ``None`` when it is not known: every test file is then read.
     oracle_moves: OracleMoves | None = None
+    #: The graph lacks a file or a pass this time. The next update that has it whole judges
+    #: every plan that reads it.
+    graph_short: bool = False
+    #: What the plans of each file read of the graph when they were made; ``None`` when that
+    #: is not known, and every file that reads something is then judged.
+    graph_reads: Mapping[str, str] | None = None
+    #: The graph those read is this run's, but for where things stand in their files, and
+    #: the digest of what they read beside it (``Usage.beside_graph``).
+    graph_held: bool = False
+    beside_graph: str | None = None
+    #: Reads the stored ``(name, start, end, commits)`` of each function of some files: an
+    #: unchanged file has no blame in this run.
+    function_commits: Callable[[list[str]], Mapping[str, list]] | None = None
 
 
 @dataclass(frozen=True)
@@ -162,15 +181,163 @@ class NeighbourFile:
     findings: list[HealthFindingData] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class NeighbourPlans:
+    """Every plan of one kind in the untouched files of *file_paths*."""
+
+    refactoring_type: str
+    file_paths: list[str]
+    plans: list[RefactoringSuggestion]
+
+
+def neighbour_plans(
+    analyzer: HealthAnalyzer,
+    evaluator: FileEvaluator,
+    stored: StoredSignals,
+    usage: Usage | None,
+    neighbours: list[NeighbourFile],
+) -> list[NeighbourPlans]:
+    """The plans of the unchanged files that other files can move.
+
+    *usage* is this pass's own, and *neighbours* the files whose findings moved.
+    """
+    evaluator = dataclasses.replace(
+        evaluator, run=_RunConfig.read(stored.config), git_meta=stored.git_meta
+    )
+    if not evaluator.run.refactoring_enabled:
+        return []
+    idle = [pf for pf in analyzer._target_files(None) if pf.file_info.path in stored.files]
+    # A clone plan quotes the lines, history and source of every file with the block, and a
+    # cycle plan the imports of every file in it. Both live in one of those files. Making them
+    # all again is cheaper than telling which moved.
+    out = []
+    if not stored.graph_short:
+        out.append(_all_plans(analyzer, idle, CYCLE_PLANS, evaluator.cycle_plans))
+    # Without the co-change history the clones of two unchanged files read as dormant.
+    if stored.co_change_known and not stored.graph_short and _compared(evaluator):
+        out.append(_all_plans(analyzer, idle, CLONE_PLANS, evaluator.clone_plans))
+
+    said = {neighbour.file_path: neighbour.findings for neighbour in neighbours}
+    kinds = _kinds_moved(stored, usage, neighbours)
+    return out + _judged_again(analyzer, evaluator, stored, idle, kinds, said)
+
+
+def _kinds_moved(
+    stored: StoredSignals, usage: Usage | None, neighbours: list[NeighbourFile]
+) -> dict[str, set[str]]:
+    """The kinds of plan to judge again in each unchanged file, from a walk of it."""
+    kinds: dict[str, set[str]] = defaultdict(set)
+    if not stored.graph_short and usage is not None and usage.graph_reads is not None:
+        was = stored.graph_reads
+        if was is None:  # also the files with a plan that read nothing now
+            was = {path: "" for path, file in stored.files.items() if file.graph_planned}
+        for path in was.keys() | usage.graph_reads.keys():
+            if (now := usage.graph_reads.get(path)) == UNREAD or was.get(path) != now:
+                kinds[path].update(GRAPH_PLANS)
+    for neighbour in neighbours:
+        if BRAIN_METHOD.name in neighbour.markers:
+            kinds[neighbour.file_path].add("extract_method")
+    return kinds
+
+
+def _all_plans(
+    analyzer: HealthAnalyzer, files: list[Any], kind: str, make: Callable[[Any], list | None]
+) -> NeighbourPlans:
+    """Every plan of *kind* in *files*. One that cannot be judged keeps its stored plans."""
+    paths, plans = [], []
+    for pf in files:
+        try:
+            found = make(pf)
+        except Exception as exc:
+            log.warning("neighbour_plans_failed", path=pf.file_info.path, error=repr(exc))
+            analyzer.note_failed(pf, exc)
+            continue
+        if found is not None:
+            paths.append(pf.file_info.path)
+            plans += found
+    return NeighbourPlans(kind, paths, plans)
+
+
+def _judged_again(
+    analyzer: HealthAnalyzer,
+    evaluator: FileEvaluator,
+    stored: StoredSignals,
+    idle: list[Any],
+    kinds: Mapping[str, set[str]],
+    said: Mapping[str, list[HealthFindingData]],
+) -> list[NeighbourPlans]:
+    """The plans of the *kinds* named for each file, from a walk of it. A finding of *said*
+    gets the reason its function has no plan."""
+    files = [pf for pf in idle if pf.file_info.path in kinds]
+    if not files:
+        return []
+    paths = [pf.file_info.path for pf in files]
+    try:
+        shas = stored.function_commits(paths) if stored.function_commits is not None else {}
+    except Exception as exc:  # the stored plans stay, and the next update judges the files
+        log.warning("function_commits_unreadable", error=repr(exc))
+        analyzer.incomplete.update(paths)
+        return []
+    evaluator = dataclasses.replace(
+        evaluator,
+        git_meta={
+            path: {**(stored.git_meta.get(path) or {}), "function_commit_shas": shas.get(path)}
+            for path in paths
+        },
+    )
+
+    walks = {
+        pf.file_info.path: walk for pf, walk in analyzer._walk_more(files, evaluator.run.vocab)
+    }
+
+    def make(pf: Any) -> list[RefactoringSuggestion] | None:
+        path = pf.file_info.path
+        walk = walks[path]
+        if path in analyzer.incomplete:  # an empty walk answers nothing
+            return None
+        try:
+            _, findings, assessed = evaluator.assess(pf, walk)
+            plans = evaluator.suggest(pf, walk, findings, assessed, only=kinds[path])
+        finally:
+            evaluator.dataflow_cache.release(pf.file_info.abs_path)
+        if path in analyzer.unjudged:
+            return None
+        judged = {_place(finding): finding.details for finding in findings}
+        for finding in said.get(path, ()):
+            details = judged.get(_place(finding), {})
+            for reason in (REFUSED_DETAIL, STAGE_REFUSED_DETAIL):
+                if reason in details:
+                    finding.details[reason] = details[reason]
+        return plans
+
+    made = _all_plans(analyzer, files, "", make)
+    return [
+        NeighbourPlans(
+            kind,
+            [path for path in made.file_paths if kind in kinds[path]],
+            [plan for plan in made.plans if plan.refactoring_type == kind],
+        )
+        for kind in sorted(set().union(*kinds.values()))
+    ]
+
+
+def _place(finding: HealthFindingData) -> tuple[str, str | None, int | None]:
+    return finding.biomarker_type, finding.function_name, finding.line_start
+
+
+def _compared(evaluator: FileEvaluator) -> bool:
+    """Whether this pass has an answer on clones. One that found none says so in its
+    diagnostics; one that did not look, failed or ran out of time has nothing to compare."""
+    diagnostics = evaluator.dup_report.diagnostics
+    return bool(diagnostics) and not diagnostics.get("timed_out")
+
+
 def evaluate_neighbours(
     analyzer: HealthAnalyzer, evaluator: FileEvaluator, stored: StoredSignals
 ) -> list[NeighbourFile]:
     """The unchanged files whose *stored* signals another file moved, evaluated again."""
     run = _RunConfig.read(stored.config)
-    # A pass that found no clones says so in its diagnostics; one that did not
-    # look, failed or ran out of time has no answer to compare.
-    diagnostics = evaluator.dup_report.diagnostics
-    compared = bool(diagnostics) and not diagnostics.get("timed_out")
+    compared = _compared(evaluator)
     readable = TEST_MARKERS | CLONE_MARKERS | GATED_MARKERS | COVERAGE_MARKERS | ORACLE_MARKERS
     others = [b.name for b in registered_biomarkers() if b.name not in readable]
     evaluator = dataclasses.replace(

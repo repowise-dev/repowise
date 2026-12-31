@@ -8,8 +8,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from repowise.core.co_change import parse_partners
 from repowise.core.ingestion.git_indexer import GitIndexer
-from repowise.core.ingestion.git_indexer.co_change import compute_co_changes_and_entropy
+from repowise.core.ingestion.git_indexer.co_change import (
+    _partner_records,
+    _strongest_partners,
+    _WalkTally,
+    compute_co_changes_and_entropy,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1400,6 +1406,48 @@ class TestCoChangeCommitWidth:
         )
 
         assert len(result.partners["hub.py"]) == MAX_PARTNERS_PER_FILE
+
+    def test_partners_equal_after_rounding_come_strongest_first(self) -> None:
+        """1.994018 and 1.994010 are both stored as 1.994: the exact weight orders them."""
+        import time
+
+        mock_repo = MagicMock()
+        mock_repo.git.log.return_value = self._log(
+            int(time.time()),
+            ("hub.py", "stronger.py"),
+            ("hub.py", "a_weaker.py"),
+            ("hub.py", "a_weaker.py"),
+            ("hub.py", "stronger.py"),
+        )
+
+        result = compute_co_changes_and_entropy(
+            mock_repo, {"hub.py", "stronger.py", "a_weaker.py"}, commit_limit=500
+        )
+
+        hub = result.partners["hub.py"]
+        assert {p["co_change_count"] for p in hub} == {1.994}
+        assert [p["file_path"] for p in hub] == ["stronger.py", "a_weaker.py"]
+        # The one reader sorts by the stored weight and keeps this order.
+        assert [p.file_path for p in parse_partners(hub)] == ["stronger.py", "a_weaker.py"]
+
+    def test_equal_weights_go_by_path_whatever_order_the_walk_met_them(self) -> None:
+        import itertools
+
+        paths = ["a.py", "b.py", "c.py", "d.py"]
+        for met in itertools.permutations(paths):
+            tally = _WalkTally(now_ts=0.0)
+            for path in met:
+                for ordinal in range(2):
+                    tally.add_commit({"hub.py", path}, 0, ordinal)
+            kept, _, _ = _strongest_partners(tally, max_partners=25)
+            records = _partner_records(
+                kept,
+                tally.pair_support,
+                tally.pair_focused,
+                tally.pair_last_date,
+                tally.file_commits,
+            )
+            assert [p["file_path"] for p in records["hub.py"]] == paths
 
     def test_partner_records_carry_each_side_own_commit_total(self) -> None:
         """The two totals differ, which is what makes confidence directional."""

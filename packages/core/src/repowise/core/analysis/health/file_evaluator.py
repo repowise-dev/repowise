@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -33,7 +33,14 @@ from .marks import is_detected
 from .models import HealthFileMetricData, HealthFindingData, Severity
 from .pool_jobs import ExtractMethodJob, extract_method_units
 from .reexport_only import is_reexport_only
-from .refactoring import RefactoringContext, RefactoringSuggestion, detect_refactorings
+from .refactoring import (
+    CLONE_PLANS,
+    CYCLE_PLANS,
+    RefactoringContext,
+    RefactoringSuggestion,
+    detect_refactorings,
+)
+from .refactoring.graph_reads import GRAPH_PLANS
 from .scoring import attach_impacts, file_score_fields, remap_severities, score_file
 from .source_reader import SourceReader
 
@@ -297,14 +304,72 @@ class FileEvaluator:
         findings: list[HealthFindingData],
         assessed: _Assessed,
         extract_method: list[RefactoringSuggestion] | None = None,
+        only: Collection[str] | None = None,
     ) -> list[RefactoringSuggestion]:
-        """The file's refactorings; *extract_method* is that detector's output
-        when an :class:`ExtractMethodJob` already computed it."""
+        """The file's refactorings, or those of the *only* kinds; *extract_method* is that
+        detector's output when an :class:`ExtractMethodJob` already computed it."""
         # A copied library or generated file is refactored upstream, not here.
         if not self.run.refactoring_enabled or assessed.ctx.code_origin in UNMAINTAINED_ORIGINS:
             return []
         return self._suggestions(
-            pf, fcx, assessed.ctx, findings, assessed.source_lines, extract_method
+            pf, fcx, assessed.ctx, findings, assessed.source_lines, extract_method, only
+        )
+
+    def clone_plans(self, pf: Any) -> list[RefactoringSuggestion] | None:
+        """The file's Extract Helper plans, which need its clones and no walk. ``None``
+        when it cannot be read.
+
+        Their gain is the finalizer's to price: this reads none of the file's findings.
+        """
+        path = pf.file_info.path
+        clones, _ = self.clones(path)
+        # A block belongs to its smallest path, so the rest of the files hold none.
+        if not any(path == min(pair.file_a, pair.file_b) for pair in clones):
+            return []
+        source = self.analyzer.read_source(pf.file_info.abs_path)
+        if source is None:
+            return None
+        if self.analyzer._origin(pf, source) in UNMAINTAINED_ORIGINS:
+            return []
+        return detect_refactorings(
+            RefactoringContext(
+                file_path=path,
+                language=pf.file_info.language,
+                nloc=0,
+                clones=clones,
+                graph=self.analyzer.graph,
+                source_lines=_read_source_lines(pf.file_info.abs_path, lambda _path: source),
+                read_lines=self.analyzer._repo_lines,
+            ),
+            only=(CLONE_PLANS,),
+            disabled=self.run.disabled_refactorings,
+            min_confidence=self.run.refactoring_min_confidence,
+        )
+
+    def cycle_plans(self, pf: Any) -> list[RefactoringSuggestion] | None:
+        """The file's Break Cycle plan, which needs its import cycle and no walk. ``None``
+        when it cannot be read."""
+        path = pf.file_info.path
+        members = (self.file_scc_index or {}).get(path)
+        # A cycle belongs to its smallest path, so the rest of its files hold no plan.
+        if not members or path != members[0]:
+            return []
+        source = self.analyzer.read_source(pf.file_info.abs_path)
+        if source is None:
+            return None
+        if self.analyzer._origin(pf, source) in UNMAINTAINED_ORIGINS:
+            return []
+        return detect_refactorings(
+            RefactoringContext(
+                file_path=path,
+                language=pf.file_info.language,
+                nloc=0,
+                graph=self.analyzer.graph,
+                file_scc=members,
+            ),
+            only=(CYCLE_PLANS,),
+            disabled=self.run.disabled_refactorings,
+            min_confidence=self.run.refactoring_min_confidence,
         )
 
     def evaluate(
@@ -523,6 +588,7 @@ class FileEvaluator:
         findings: list[HealthFindingData],
         source_lines: list[str] | None,
         extract_method: list[RefactoringSuggestion] | None = None,
+        only: Collection[str] | None = None,
     ) -> list[RefactoringSuggestion]:
         file_path = ctx.file_path
         analyzer = self.analyzer
@@ -543,18 +609,24 @@ class FileEvaluator:
                 else None
             ),
             function_analyses=(
-                self._extract_method_analyses(pf, findings) if extract_method is None else []
+                self._extract_method_analyses(pf, findings)
+                if extract_method is None and (only is None or "extract_method" in only)
+                else []
             ),
             commit_spans=commit_spans(fcx.functions, _commit_entries(fcx, ctx.git_meta)),
             source_lines=source_lines,
             read_lines=analyzer._repo_lines,
         )
-        return detect_refactorings(
+        plans = detect_refactorings(
             rctx,
             disabled=self.run.disabled_refactorings or (),
+            only=only,
             min_confidence=self.run.refactoring_min_confidence,
             precomputed=None if extract_method is None else {"extract_method": extract_method},
         )
+        if not rctx.failed.isdisjoint(GRAPH_PLANS):
+            analyzer.unjudged.add(file_path)
+        return plans
 
     def _extract_method_analyses(self, pf: Any, findings: list[HealthFindingData]) -> list[Any]:
         """Dataflow analyses for Extract Method, built only for files with a method-level smell."""

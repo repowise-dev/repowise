@@ -341,16 +341,23 @@ async def stored_symbol_complexity(session: Any, repo_id: str) -> dict[str, int]
 
 
 def apply_stored_complexity(
-    parsed_files: list[Any] | None, stored: dict[str, int], skip_paths: set[str] | frozenset = frozenset()
+    parsed_files: list[Any] | None,
+    stored: dict[str, int],
+    skip_paths: set[str] | frozenset = frozenset(),
+    *,
+    repo_path: Any | None = None,
 ) -> None:
     """Set each symbol's ``complexity_estimate`` from *stored*, outside *skip_paths*.
 
     A parse leaves every symbol at the parser default and only health analysis
     measures complexity. An update analyses the changed files alone, so they go
-    in *skip_paths* and keep the values this run measured.
+    in *skip_paths* and keep the values this run measured. With *repo_path*, files
+    where symbols share an id are measured instead: *stored* has one value for them all.
     """
-    for pf in parsed_files or []:
-        if pf.file_info.path in skip_paths:
+    files = [pf for pf in parsed_files or [] if pf.file_info.path not in skip_paths]
+    measured = _measure_shared_ids(repo_path, files) if repo_path is not None else set()
+    for pf in files:
+        if pf.file_info.path in measured:
             continue
         for sym in pf.symbols:
             sid = getattr(sym, "id", None) or make_symbol_id(pf.file_info.path, sym.name)
@@ -358,8 +365,39 @@ def apply_stored_complexity(
                 sym.complexity_estimate = value
 
 
+def _measure_shared_ids(repo_path: Any, files: list[Any]) -> set[str]:
+    """Measure the *files* where symbols share an id (an overload set, a function defined
+    twice); returns those measured. Best effort: the others read the stored value."""
+    shared = [pf for pf in files if len({s.id for s in pf.symbols}) < len(pf.symbols)]
+    if not shared:
+        return set()
+    from pathlib import Path
+
+    import networkx as nx
+
+    from repowise.core.analysis.health import HealthAnalyzer
+    from repowise.core.analysis.health.config import HealthConfig
+
+    paths = [pf.file_info.path for pf in shared]
+    try:
+        return HealthAnalyzer(
+            nx.DiGraph(),
+            parsed_files=shared,
+            duplication_cache_dir=Path(repo_path) / ".repowise",
+            repo_root=repo_path,
+        ).measure_complexity(HealthConfig.analyzer_config(repo_path, paths), set(paths))
+    except Exception as exc:
+        logger.debug("shared_id_complexity_not_measured", error=str(exc))
+        return set()
+
+
 async def restore_stored_complexity(
-    session: Any, repo_id: str, parsed_files: list[Any] | None, measured_paths: list[str]
+    session: Any,
+    repo_id: str,
+    parsed_files: list[Any] | None,
+    measured_paths: list[str],
+    *,
+    repo_path: Any | None = None,
 ) -> None:
     """Give the symbols outside *measured_paths* the complexity their last health run measured.
 
@@ -370,7 +408,9 @@ async def restore_stored_complexity(
     """
     if parsed_files:
         stored = await stored_symbol_complexity(session, repo_id)
-        apply_stored_complexity(parsed_files, stored, set(measured_paths or ()))
+        apply_stored_complexity(
+            parsed_files, stored, set(measured_paths or ()), repo_path=repo_path
+        )
 
 
 async def persist_symbol_analysis(

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from repowise.core.pipeline.phase_timing import PhaseTimings, timed
 
 from ._common import LogFn, _noop_log
+from .loaders import load_function_commits
 
 if TYPE_CHECKING:
     from repowise.core.analysis.health.models import Usage
@@ -55,6 +56,26 @@ def _current_rows(
         path: {**stored_git_meta.get(path, {}), **aged.get(path, {}), **git_meta_map.get(path, {})}
         for path in paths
     }
+
+
+def _co_change_known(
+    repo_path: Any,
+    idle: Iterable[str],
+    stored_git_meta: dict[str, dict],
+    git_decay_map: dict[str, dict] | None,
+    git_meta_map: dict[str, dict],
+) -> bool:
+    """Whether this run knows who the *idle* files change with: it read their history, all of
+    it or the part that ages, or there is none, as in a fast index and a folder without git."""
+    from repowise.core.ingestion.git_indexer.tiers import GitIndexTier
+    from repowise.core.workspace.state import read_repo_state
+
+    return (
+        bool(git_decay_map)
+        or not (stored_git_meta or git_meta_map)
+        or git_meta_map.keys() >= set(idle)
+        or read_repo_state(Path(repo_path)).get("git_tier") == GitIndexTier.ESSENTIAL
+    )
 
 
 def _files_of_moved_hot_functions(
@@ -274,8 +295,9 @@ def run_partial_analysis(
             from repowise.core.analysis.health.perf.orm_models import build_model_index
             from repowise.core.analysis.health.scope import scores_language
             from repowise.core.analysis.health.source_reader import disk_source_reader
+            from repowise.core.persistence.crud._shared import run_sync
 
-            from .changes import SHORT_GRAPH, GraphDelta, Unknown
+            from .changes import SHORT_GRAPH, GraphDelta, Unknown, only_places_moved
 
             _health_changed = {
                 fd.path for fd in file_diffs if fd.status in ("added", "modified", "renamed")
@@ -290,9 +312,8 @@ def run_partial_analysis(
                 )
             # A caller elsewhere, or the bar all callers set, makes a function hot or not
             # without an edge between its file and a changed one.
-            _judged_by = (getattr(graph_builder, "previous_seed_edges", None) or {}).get(
-                "health_usage"
-            )
+            _snapshot = getattr(graph_builder, "previous_seed_edges", None) or {}
+            _judged_by = _snapshot.get("health_usage")
             _usage = Usage(**_judged_by) if _judged_by else None
             _moved_callers = _callers_of_moved_calls(
                 graph_builder,
@@ -340,12 +361,17 @@ def run_partial_analysis(
             }
             _delta = getattr(graph_builder, "graph_delta", None)
             _oracle_moves = None
-            if isinstance(_delta, Unknown) and _delta.reason == SHORT_GRAPH:
+            _short = isinstance(_delta, Unknown) and _delta.reason == SHORT_GRAPH
+            if _short:
                 # A helper may be what is missing. The next update judges every test.
                 _oracle_moves = OracleMoves()
-            # Without the usage no health pass followed the last graph (``--working-tree``),
-            # so what moved since is not what moved since the findings.
-            elif _usage is not None and isinstance(_delta, GraphDelta):
+            # When no health pass followed the last graph (``--working-tree``), what moved
+            # since is not what moved since the findings.
+            elif (
+                _usage is not None
+                and not _snapshot.get("health_behind")
+                and isinstance(_delta, GraphDelta)
+            ):
                 _tests = {pf.file_info.path for pf in parsed_files if pf.file_info.is_test}
                 _before = {
                     node.node_id: bool(node.before.get("is_test"))
@@ -389,9 +415,19 @@ def run_partial_analysis(
                         git_meta=_current_rows(
                             _idle, stored_git_meta, git_decay_map, git_meta_map
                         ),
-                        co_change_known=bool(git_decay_map),
+                        co_change_known=_co_change_known(
+                            repo_path, _idle, stored_git_meta, git_decay_map, git_meta_map
+                        ),
                         config=_analyzer_config,
                         coverage_moved=coverage_moved,
+                        graph_reads=_usage.graph_reads if _usage else None,
+                        graph_held=not _snapshot.get("health_behind")
+                        and isinstance(_delta, GraphDelta)
+                        and only_places_moved(_delta),
+                        beside_graph=_usage.beside_graph if _usage else None,
+                        function_commits=lambda paths: run_sync(
+                            lambda: load_function_commits(repo_path, paths)
+                        ),
                         standing=None
                         if _usage is None
                         else Standing(
@@ -400,6 +436,7 @@ def run_partial_analysis(
                             stored_git_meta,
                         ),
                         oracle_moves=_oracle_moves,
+                        graph_short=_short,
                     )
                 _analyzer_config = _performance_only_config(
                     _analyzer_config, (_performance_changed | _sink_files) - _health_changed
@@ -420,7 +457,7 @@ def run_partial_analysis(
                     stored=_stored,
                 )
                 # The users of a file it is short of are not counted.
-                if isinstance(_delta, Unknown) and _delta.reason == SHORT_GRAPH:
+                if _short:
                     partial_health_report.usage = None
                 # The rows are written all the same, so no later run would see what moved.
                 if _stored is None:

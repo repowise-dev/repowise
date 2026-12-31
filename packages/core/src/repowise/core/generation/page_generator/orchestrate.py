@@ -967,8 +967,8 @@ class _GenerationRun:
             )
             all_pages.extend(pages)
 
-        # Level 4 is the last reader of the per-file contexts, and there is one
-        # per code file. Dropping them here rather than at the end of the run
+        # Level 4 is the last reader of the per-file contexts, and a full run
+        # has one per code file. Dropping them here rather than at the end of the run
         # keeps them out of levels 6-8 and out of _finalize, whose interlinking
         # and related-pages passes are themselves the memory-heaviest part of a
         # large run (issue #1394). Every later level works off pages, the graph

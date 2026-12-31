@@ -48,6 +48,9 @@ from __future__ import annotations
 import hashlib
 import pickle
 import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from typing import Any, NamedTuple
 
@@ -282,6 +285,28 @@ def _held_type(row: tuple[Any, ...], known: dict[Any, Any]) -> TypeDecl:
     members, parts[_MEMBERS] = parts[_MEMBERS], ()
     made = _type_of(_once(tuple(parts), known))
     return made._replace(members=tuple([_held_member(m, known) for m in members]))
+
+
+#: Sharing costs four times what unpacking does, and saves about 15 KB of memory a file.
+#: A patch reads few calls, so there it is most of the work: up to this many files, 75 MB,
+#: it does without.
+_APART_FILES = 5_000
+_patching: ContextVar[bool] = ContextVar("type_engine_patching", default=False)
+
+
+@contextmanager
+def for_patch(patch: bool) -> Iterator[None]:
+    """Engines made in here are for the few files of a patch, or for a whole build."""
+    token = _patching.set(patch)
+    try:
+        yield
+    finally:
+        _patching.reset(token)
+
+
+def shared_parts(files: int) -> dict[Any, Any] | None:
+    """The *known* for the headers of so many files that are held at once."""
+    return None if _patching.get() and files <= _APART_FILES else {}
 
 
 def unpack_header(packed: bytes, known: dict[Any, Any] | None = None) -> Header:

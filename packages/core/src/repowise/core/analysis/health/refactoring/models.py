@@ -221,6 +221,8 @@ class RefactoringContext:
     # A clone partner's lines by repo path (None: unreadable), for Extract
     # Helper's reuse check. ``None``: not provided, no plan reuses a function.
     read_lines: Callable[[str], list[str] | None] | None = None
+    # The detectors that raised on this file, whose plans are then not known.
+    failed: set[str] = field(default_factory=set)
 
 
 @dataclass
