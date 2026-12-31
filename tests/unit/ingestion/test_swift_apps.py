@@ -657,3 +657,19 @@ def test_swift_package_without_attributes_keeps_app_swift_as_entry(tmp_path: Pat
     )
     assert graph.nodes["Sources/App/App.swift"]["is_entry_point"] is True
     assert graph.nodes["Sources/App/App.swift"]["is_application_main"] is False
+
+
+def test_swift_two_targets_scopes_app_swift_fallback_to_owning_target(tmp_path: Path) -> None:
+    graph, _ = _swift_entry_graph(
+        tmp_path,
+        {
+            "Sources/One/Start.swift": "@main struct OneApp {}\n",
+            "Sources/One/App.swift": "enum OneConfig {}\n",
+            "Sources/Two/App.swift": "enum TwoConfig {}\n",
+        },
+    )
+    assert graph.nodes["Sources/One/Start.swift"]["is_entry_point"] is True
+    assert graph.nodes["Sources/One/Start.swift"]["is_application_main"] is True
+    assert graph.nodes["Sources/One/App.swift"]["is_entry_point"] is False
+    assert graph.nodes["Sources/Two/App.swift"]["is_entry_point"] is True
+    assert graph.nodes["Sources/Two/App.swift"]["is_application_main"] is False

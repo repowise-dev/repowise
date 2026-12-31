@@ -440,6 +440,25 @@ def _mark_cpp_entry_point_files(
 _SWIFT_ENTRY_RE = None  # compiled lazily inside _warmup_swift
 
 
+def _swift_owning_target(path: str, target_dirs: list[tuple[str, str]]) -> str:
+    """Return an identifier for the Swift target owning *path*."""
+    best = ""
+    best_len = -1
+    for name, prefix in target_dirs:
+        if path.startswith(prefix) and len(prefix) > best_len:
+            best = f"spm:{name}"
+            best_len = len(prefix)
+    if best:
+        return best
+
+    before, sep, inside = f"/{path}".rpartition("/Sources/")
+    if sep:
+        target_name, _, rest = inside.partition("/")
+        if rest:
+            return f"sources:{before.strip('/')}/{target_name}"
+    return ""
+
+
 def _warmup_swift(ctx: ResolverContext) -> None:
     """Stamp ``is_entry_point`` on Swift files carrying an entry attribute, and
     ``build_listed`` on the bridging headers Xcode projects name.
@@ -487,10 +506,27 @@ def _warmup_swift(ctx: ResolverContext) -> None:
     if attributed_paths:
         from pathlib import PurePosixPath
 
+        from .resolvers.swift_spm import get_or_build_swift_targets
+
+        swift_targets = (
+            get_or_build_swift_targets(ctx)
+            if getattr(ctx, "repo_path", None) is not None
+            else {}
+        )
+        target_dirs = [
+            (name, d.rstrip("/") + "/") for name, d in sorted(swift_targets.items())
+        ]
+        attributed_targets = {
+            _swift_owning_target(path, target_dirs) for path in attributed_paths
+        }
+
         for path in swift_paths:
             if path in attributed_paths:
                 continue
-            if PurePosixPath(path).name == "App.swift":
+            if (
+                PurePosixPath(path).name == "App.swift"
+                and _swift_owning_target(path, target_dirs) in attributed_targets
+            ):
                 parsed_files[path].file_info.is_entry_point = False
                 node = graph.nodes.get(path)
                 if node is not None:
