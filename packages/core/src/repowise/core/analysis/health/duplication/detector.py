@@ -403,7 +403,7 @@ def splice_clones(
     The report :func:`detect_clones` returns when its splice succeeds, with
     the same writes to *cache_dir*; ``None`` when only the full pipeline can
     answer, with nothing written. It also is when more than *max_entries_read*
-    unchanged files would have to be read.
+    cached files would have to be read.
     """
     return _splice_from_index(
         list(parsed_files),
@@ -833,6 +833,11 @@ def _detect_clones_incremental(
     # Paths whose OLD windows leave the state (modified or deleted).
     affected_old = (changed | deleted) & set(old_files)
     unchanged = set(old_files) - affected_old - deleted
+    # Old entries of deleted and edited files are read too, so they count.
+    if max_entries_read is not None:
+        max_entries_read -= len(affected_old)
+        if max_entries_read < 0:
+            return None
 
     # 1. Collect the changed files live (read, gates, tokenize, windows).
     #    Sorted for deterministic window-budget behaviour.

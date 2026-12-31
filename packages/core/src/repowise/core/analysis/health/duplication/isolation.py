@@ -133,8 +133,10 @@ def _splices_in_process(
     if changed_files is None:
         return False
     paths = {pf.file_info.path for pf in parsed_files}
-    changed = len(changed_files & paths)
-    if changed > _IN_PROCESS_SPLICE_MAX_CHANGED or not splice_may_apply(changed, len(paths)):
+    # A deleted file is not among *paths*, and its cached entry is read all the same.
+    if len(changed_files) > _IN_PROCESS_SPLICE_MAX_CHANGED:
+        return False
+    if not splice_may_apply(len(changed_files & paths), len(paths)):
         return False
     # Without a cache to splice against, a full scan follows.
     return (Path(cache_dir) / _CACHE_FILENAME).exists()
