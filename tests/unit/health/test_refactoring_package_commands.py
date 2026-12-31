@@ -300,6 +300,7 @@ def test_python_tests_in_one_run_keep_their_own_packages(tmp_path: Path) -> None
         {
             "pyproject.toml": config,
             "libs/core/pyproject.toml": config,
+            "libs/core/plugins/extra/pyproject.toml": "[project]\nname = 'extra'\n",
             "libs/core/plugins/extra/pytest.ini": "[pytest]\n",
             "libs/docs/pyproject.toml": "[project]\nname = 'docs'\n",
         },

@@ -1495,7 +1495,7 @@ async def test_one_lookup_reads_the_callers_once_and_answers_the_same(async_sess
     )
     # Two edges no walk follows: a type-only one of a Python file, and the old conftest hint.
     for source, target, edge_type, extra in (
-        ("tests/test_b.py::test_it", "src/c.py::run", "calls", {"type_only": True}),
+        ("tests/test_b.py", "src/c.py::run", "calls", {"type_only": True}),
         (
             "tests/test_b.py::test_it",
             "src/a.py::run",
