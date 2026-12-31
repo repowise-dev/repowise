@@ -84,7 +84,7 @@ Two read models come out of one derivation (:class:`Hotness`):
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -800,6 +800,7 @@ async def rebuild_symbol_hotness(
     *,
     head_commit: str | None,
     rules: HotnessRules,
+    gone: Collection[str] = (),
 ) -> int | None:
     """Rebuild the repository's ``symbol_hotness`` and ``workload_hotness``
     from its stored profile runs.
@@ -808,7 +809,8 @@ async def rebuild_symbol_hotness(
     run is stored: then nothing is read past one indexed lookup and one delete
     per table on the key prefix clears any rows left, so an index without
     evidence pays next to nothing.
-    Partial runs are not a basis.
+    Partial runs are not a basis. *gone* names files whose functions are still stored
+    but left the code: an update rebuilds before it prunes them.
     """
     from repowise.core.persistence.crud import (
         hotness_inputs,
@@ -826,8 +828,9 @@ async def rebuild_symbol_hotness(
         await replace_workload_hotness(session, repository_id, [])
         return None
     runs, costs = inputs
+    bodies = await stored_bodies(session, repository_id, None, indexed=True)
     current = CurrentFunctions.from_bodies(
-        await stored_bodies(session, repository_id, None, indexed=True)
+        body for body in bodies if file_of_symbol(body.symbol_id) not in gone
     )
     paths = {
         file_of_symbol(current.current_id(cost)) for rows in costs.values() for cost in rows
@@ -840,7 +843,12 @@ async def rebuild_symbol_hotness(
 
 
 async def refresh_symbol_hotness(
-    session: Any, repository_id: str, *, head_commit: str | None, repo_path: Any
+    session: Any,
+    repository_id: str,
+    *,
+    head_commit: str | None,
+    repo_path: Any,
+    gone: Collection[str] = (),
 ) -> None:
     """:func:`rebuild_symbol_hotness` for an index or update run, with the repo's rules.
 
@@ -855,7 +863,7 @@ async def refresh_symbol_hotness(
         rules = hotness_rules(load_repo_config(repo_path) if repo_path is not None else None)
         async with session.begin_nested():
             await rebuild_symbol_hotness(
-                session, repository_id, head_commit=head_commit, rules=rules
+                session, repository_id, head_commit=head_commit, rules=rules, gone=gone
             )
     except Exception as exc:
         structlog.get_logger(__name__).warning("symbol_hotness_skipped", error=str(exc))

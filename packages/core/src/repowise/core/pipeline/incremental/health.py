@@ -524,6 +524,9 @@ async def persist_partial_health(
     performance_paths = sorted(
         set(getattr(report, "performance_authoritative_paths", None) or ()) - set(changed_paths)
     )
+    renames = getattr(report, "renamed_paths", None) or {}
+    departed = {*renames, *(getattr(report, "deleted_paths", None) or ())}
+    gone = departed.difference(changed_paths)
     # Nothing scored and no finding moved in another file.
     if not changed_paths and not performance_paths and not getattr(report, "neighbours", None):
         # A deleted test or caller still leaves the rows of the functions it reached.
@@ -544,6 +547,7 @@ async def persist_partial_health(
                 repo_id,
                 head_commit=await _analyzed_commit(session, repo_id),
                 repo_path=repo_path,
+                gone=gone,
             )
         # A deleted file still moves the plans that named it or that it used.
         async with session.begin_nested():
@@ -605,7 +609,6 @@ async def persist_partial_health(
         # each plan's nearest tests off these rows.
         fact_rows = getattr(report, "function_facts", None)
         if fact_rows is not None:
-            renames = getattr(report, "renamed_paths", None) or {}
             with timed(timings, "persist.health.facts"):
                 await write_function_facts(
                     session,
@@ -615,7 +618,7 @@ async def persist_partial_health(
                     roles=getattr(report, "execution_roles", None),
                     tests=getattr(report, "function_tests", None),
                     # Where a moved function came from: its file was deleted or renamed away.
-                    departed={*renames, *(getattr(report, "deleted_paths", None) or ())},
+                    departed=departed,
                     renames=renames,
                     commit=analyzed_commit,
                     similar=similar_by_source(repo_path, getattr(report, "base_commit", None)),
@@ -624,7 +627,7 @@ async def persist_partial_health(
         # and bodies. Nothing is read past one lookup without stored evidence.
         with timed(timings, "persist.health.hotness"):
             await refresh_symbol_hotness(
-                session, repo_id, head_commit=analyzed_commit, repo_path=repo_path
+                session, repo_id, head_commit=analyzed_commit, repo_path=repo_path, gone=gone
             )
         # Before the finalizers: both read the findings and scores this settles, and a
         # finding it rewrites gets a new id, which the plans name.
