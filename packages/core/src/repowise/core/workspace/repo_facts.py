@@ -42,7 +42,8 @@ class RepoFacts:
         self._answers: dict[str, Any] = {}
         #: Per fact asked for, what each file adds to it. Kept as JSON in the sites' stamp.
         self.noted: dict[str, dict[str, Any]] = {}
-        #: Per file, what an answer rests on: a kind and the name it is about.
+        #: Per file, what an answer rests on: a kind and the name it is about, and the
+        #: file's origin, which may decide whether the file is asked at all.
         self.witnesses: dict[str, set[tuple[str, str]]] = {}
 
     def get(self, fact: RepoFact) -> Any:
@@ -58,7 +59,9 @@ class RepoFacts:
         return self._answers[fact.name]
 
     def rests_on(self, path: str, kind: str, name: str) -> None:
-        self.witnesses.setdefault(path, set()).add((kind, name))
+        if path not in self.witnesses:
+            self.witnesses[path] = {("origin", code_origin(path, self._texts[path]))}
+        self.witnesses[path].add((kind, name))
 
 
 def facts_moved(
@@ -95,9 +98,9 @@ def witness_gone(
     says: Mapping[str, Callable[[str, str], bool]],
 ) -> bool:
     """Whether a changed file no longer says what the read noted it for (*says*: per kind,
-    whether a text says it of a name)."""
+    whether a text says it of a name), or has another origin."""
     return any(
-        not says[kind](text, name)
+        code_origin(path, text) != name if kind == "origin" else not says[kind](text, name)
         for path, text in texts.items()
         for kind, name in witnesses.get(path, ())
     )
