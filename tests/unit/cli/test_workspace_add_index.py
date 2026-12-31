@@ -13,10 +13,26 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from repowise.cli.commands.init_cmd import workspace as init_workspace
 from repowise.cli.commands.workspace_cmd import _index
 from repowise.cli.helpers import load_state
 from repowise.core.docs_mode import resolve_docs_mode
+from repowise.core.pipeline import PhaseTimingRecorder
 from repowise.core.workspace.config import WorkspaceConfig
+
+
+def _indexed(**result):
+    """Init's index step, with *result* on what it returns."""
+
+    def index_repo(_repo, _ctx, _provider):
+        found = SimpleNamespace(file_count=3, symbol_count=1234, generated_pages=None, **result)
+        return init_workspace._RepoIndex(found, PhaseTimingRecorder(), None, "abc123")
+
+    return index_repo
+
+
+def _pages(count):
+    return [SimpleNamespace(metadata={}, page_type="file_page")] * count
 
 
 @pytest.fixture
@@ -38,15 +54,12 @@ def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     calls: dict[str, list] = {"save_config": [], "hooks": [], "warn": []}
 
-    async def fake_index(repo_path, **_kwargs):
-        return SimpleNamespace(file_count=3, symbol_count=1234)
-
     async def fake_hooks(_cfg, _root, aliases):
         calls["hooks"].append(aliases)
 
-    monkeypatch.setattr("repowise.core.pipeline.full_index.index_repo_full", fake_index)
+    monkeypatch.setattr(init_workspace, "_index_repo", _indexed())
+    monkeypatch.setattr(init_workspace, "_persist_repo_index", lambda *_a: [])
     monkeypatch.setattr("repowise.core.workspace.update.run_cross_repo_hooks", fake_hooks)
-    monkeypatch.setattr("repowise.cli.helpers.get_head_commit", lambda _p: "abc123")
     monkeypatch.setattr(
         "repowise.cli.helpers.save_config", lambda *a, **k: calls["save_config"].append((a, k))
     )
@@ -77,14 +90,13 @@ def test_docs_off_writes_state_and_stamps_the_entry(ws, capsys):
     assert reloaded.last_commit_at_index == "abc123"
     assert reloaded.indexed_at
     out = capsys.readouterr().out
-    assert "3 files, 1,234 symbols" in out
     assert "indexed without docs (no provider configured)" in out
 
 
 def test_docs_on_records_the_provider(ws, monkeypatch, capsys):
     ws_root, cfg, calls = ws
     monkeypatch.setattr("repowise.cli.helpers.resolve_provider", lambda *a, **k: _provider())
-    monkeypatch.setattr(_index, "_generate_docs_for_added_repo", lambda **_k: [object()] * 5)
+    monkeypatch.setattr(init_workspace, "_run_workspace_generation", lambda **_k: _pages(5))
     _run(ws_root, cfg, docs_mode="llm", save_key=False)
 
     state = load_state(ws_root / "added")
@@ -104,7 +116,7 @@ def test_docs_on_records_the_provider(ws, monkeypatch, capsys):
     assert args[1:3] == ("fake", "fake-1")
     assert kwargs["save_key"] is False
     out = capsys.readouterr().out
-    assert "Documentation: 5 pages, written by fake-1" in out
+    assert "Wrote 5 pages with the model" in out
     assert "indexed without docs" not in out
 
 
@@ -118,20 +130,21 @@ def test_provider_failure_falls_back_to_built_from_code(ws, monkeypatch, capsys)
 
     def fake_generate(**kwargs):
         seen.update(kwargs)
-        return [object()] * 4
+        return _pages(4)
 
     monkeypatch.setattr("repowise.cli.helpers.resolve_provider", boom)
-    monkeypatch.setattr(_index, "_generate_docs_for_added_repo", fake_generate)
+    monkeypatch.setattr(init_workspace, "run_repo_generation", fake_generate)
     _run(ws_root, cfg, docs_mode="llm")
 
-    assert seen["provider"] is None
+    assert seen["gen_config"].deterministic
+    assert seen["embedder_name_resolved"] == "mock"
     state = load_state(ws_root / "added")
     assert resolve_docs_mode(state) == "deterministic"
     assert "provider" not in state
     assert calls["save_config"] == []
     out = capsys.readouterr().out
     assert "Provider unavailable (no key); building documentation from code" in out
-    assert "Documentation: 4 pages, built from code" in out
+    assert "Built 4 pages from code" in out
 
 
 def test_default_builds_from_code_without_a_model(ws, monkeypatch, capsys):
@@ -144,19 +157,20 @@ def test_default_builds_from_code_without_a_model(ws, monkeypatch, capsys):
 
     def fake_generate(**kwargs):
         seen.update(kwargs)
-        return [object()] * 7
+        return _pages(7)
 
     monkeypatch.setattr("repowise.cli.helpers.resolve_provider", no_model)
-    monkeypatch.setattr(_index, "_generate_docs_for_added_repo", fake_generate)
+    monkeypatch.setattr(init_workspace, "run_repo_generation", fake_generate)
     _run(ws_root, cfg, docs_mode="deterministic")
 
-    assert seen["provider"] is None
+    assert seen["gen_config"].deterministic
+    assert seen["embedder_name_resolved"] == "mock"
     state = load_state(ws_root / "added")
     assert state["total_pages"] == 7
     assert resolve_docs_mode(state) == "deterministic"
     assert calls["save_config"] == []
     out = capsys.readouterr().out
-    assert "Documentation: 7 pages, built from code" in out
+    assert "Built 7 pages from code" in out
     assert "indexed without docs" not in out
 
 
@@ -167,23 +181,23 @@ def test_generation_error_keeps_the_provider_state(ws, monkeypatch, capsys):
     def boom(**_k):
         raise RuntimeError("rate limited")
 
-    monkeypatch.setattr(_index, "_generate_docs_for_added_repo", boom)
+    monkeypatch.setattr(init_workspace, "_run_workspace_generation", boom)
     _run(ws_root, cfg, docs_mode="llm")
 
     state = load_state(ws_root / "added")
     assert state["provider"] == "fake"
     assert state["total_pages"] == 0
     assert len(calls["save_config"]) == 1
-    assert "Documentation failed: rate limited" in capsys.readouterr().out
+    assert "Generation failed: rate limited" in capsys.readouterr().out
 
 
 def test_index_failure_stops_before_any_state(ws, monkeypatch):
     ws_root, cfg, calls = ws
 
-    async def boom(*_a, **_k):
+    def boom(*_a, **_k):
         raise RuntimeError("parse crash")
 
-    monkeypatch.setattr("repowise.core.pipeline.full_index.index_repo_full", boom)
+    monkeypatch.setattr(init_workspace, "_index_repo", boom)
     _run(ws_root, cfg)
 
     assert calls["warn"] == ["Indexing failed for 'added': parse crash"]
@@ -202,16 +216,11 @@ def test_state_matches_what_workspace_init_writes(ws, monkeypatch):
     ws_root, cfg, _calls = ws
     coverage = SimpleNamespace(to_dict=lambda: {"mode": "full", "commits": 12})
 
-    async def fake_index(repo_path, **_kwargs):
-        return SimpleNamespace(
-            file_count=3,
-            symbol_count=1234,
-            git_summary=SimpleNamespace(history_coverage=coverage),
-            health_report=object(),
-        )
-
-    monkeypatch.setattr("repowise.core.pipeline.full_index.index_repo_full", fake_index)
-    monkeypatch.setattr(_index, "_generate_docs_for_added_repo", lambda **_k: [object()] * 2)
+    index_repo = _indexed(
+        git_summary=SimpleNamespace(history_coverage=coverage), health_report=object()
+    )
+    monkeypatch.setattr(init_workspace, "_index_repo", index_repo)
+    monkeypatch.setattr(init_workspace, "run_repo_generation", lambda **_k: _pages(2))
     _run(ws_root, cfg, docs_mode="deterministic")
 
     repo = ws_root / "added"
@@ -226,3 +235,41 @@ def test_state_matches_what_workspace_init_writes(ws, monkeypatch):
     assert scope["git_tier"] == "full"
     assert scope["content_provenance"] == "template"
     assert scope["search"]["full_text"] == "available"
+
+
+def test_a_failed_render_is_named_and_the_index_stays(ws, monkeypatch, capsys):
+    ws_root, cfg, _calls = ws
+
+    def boom(**_k):
+        raise RuntimeError("bad template")
+
+    monkeypatch.setattr(init_workspace, "run_repo_generation", boom)
+    _run(ws_root, cfg, docs_mode="deterministic")
+
+    state = load_state(ws_root / "added")
+    assert state["last_sync_commit"] == "abc123"
+    assert resolve_docs_mode(state) == "none"
+    out = capsys.readouterr().out
+    assert "Documentation failed: bad template" in out
+    assert "generation error: bad template" in out
+
+
+def test_pages_a_model_wrote_earlier_are_kept(ws, monkeypatch):
+    """Adding a removed repo again has init's rule: only a model replaces them."""
+    from repowise.cli.helpers import save_state
+
+    ws_root, cfg, _calls = ws
+    repo = ws_root / "added"
+    (repo / ".repowise").mkdir()
+    save_state(repo, {"docs_mode": "llm", "docs_enabled": True, "total_pages": 9})
+
+    def no_render(**_k):
+        raise AssertionError("the written pages must stay")
+
+    monkeypatch.setattr(init_workspace, "run_repo_generation", no_render)
+    _run(ws_root, cfg, docs_mode="deterministic")
+
+    state = load_state(repo)
+    assert resolve_docs_mode(state) == "llm"
+    assert state["total_pages"] == 9
+    assert state["last_sync_commit"] == "abc123"

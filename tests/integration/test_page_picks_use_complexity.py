@@ -40,10 +40,19 @@ def _spotlights(repo: Path) -> dict[str, str]:
         )
 
 
+def _pages(repo: Path) -> dict[str, tuple[str, str]]:
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
+        rows = conn.execute("SELECT id, title, content FROM wiki_pages").fetchall()
+    return {page_id: (title, content) for page_id, title, content in rows}
+
+
 def _repo(path: Path) -> Path:
     _seed(path)
     _write(path, _FILES)
     _commit(path, "feat: library")
+    for i in range(4):  # two files that change together
+        _write(path, {p: f"{_FILES[p]}# {i}\n" for p in ("src/lib/use.py", "src/lib/plain00.py")})
+        _commit(path, f"fix: round {i}")
     return path
 
 
@@ -69,7 +78,7 @@ def test_a_restyle_keeps_the_picked_symbols(tmp_path: Path) -> None:
     assert _spotlights(repo) == before
 
 
-def test_an_added_workspace_repo_gets_the_symbols_init_picks(tmp_path: Path) -> None:
+def test_an_added_workspace_repo_gets_the_pages_init_writes(tmp_path: Path) -> None:
     from repowise.cli.commands.workspace_cmd import _run_index_for_repo
 
     fresh = _repo(tmp_path / "fresh" / "added")
@@ -83,3 +92,6 @@ def test_an_added_workspace_repo_gets_the_symbols_init_picks(tmp_path: Path) -> 
     expected = _spotlights(fresh)
     _assert_picks_by_complexity(expected)
     assert _spotlights(added) == expected
+    written, added_pages = _pages(fresh), _pages(added)
+    assert added_pages.keys() == written.keys()
+    assert [i for i in written if added_pages[i] != written[i]] == []
