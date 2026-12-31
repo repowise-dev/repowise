@@ -1486,6 +1486,32 @@ class TestUpdateWorkspace:
         assert all(owner is not None for owner in owners.values()), owners
         assert try_acquire_update_lock(repo, None) is None, "the pass released its lock"
 
+    def test_a_commit_indexed_after_the_repo_was_selected_is_not_taken_back(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+
+        from repowise.core.workspace.update import workspace_pass
+
+        repo = _make_git_repo(tmp_path, "web")
+        _write_state(repo, get_head_commit(repo))
+        _add_commit(repo, "new.txt")
+
+        def another_update(_alias: str) -> None:
+            _add_commit(repo, "newer.txt")
+            _write_state(repo, get_head_commit(repo))
+
+        async def fake_update(path, **_):
+            return RepoUpdateResult(alias="", updated=True)
+
+        monkeypatch.setattr(workspace_pass, "update_single_repo_index", fake_update)
+        monkeypatch.setattr(workspace_pass, "reconcile_repo_head_commit", AsyncMock())
+        ws_config = WorkspaceConfig(repos=[RepoEntry(path="web", alias="web")])
+        asyncio.run(update_workspace(
+            tmp_path, ws_config, run_hooks=False, on_repo_start=another_update,
+        ))
+        assert workspace_pass.read_repo_state(repo)["last_sync_commit"] == get_head_commit(repo)
+
     def test_cancelling_workspace_task_releases_all_member_locks(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

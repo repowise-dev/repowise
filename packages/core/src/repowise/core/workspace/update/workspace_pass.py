@@ -56,6 +56,7 @@ from .state import (
     check_repo_staleness,
     clear_stale_update_pending,
     commit_ts,
+    get_head_commit,
     member_error,
     owe_rescore,
     read_repo_state,
@@ -348,6 +349,8 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
 
             try:
                 update_started = time.monotonic()
+                # Another update may have indexed a newer commit since this repo was selected.
+                new_head = get_head_commit(path) or new_head
                 repo_state = read_repo_state(path)
                 # A graph other code built is rebuilt, and moves every score.
                 rebuild = graph_outdated(path)
