@@ -14,7 +14,7 @@ Every rewrite also carries each function's lineage from the rows it replaces
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import ColumnElement, and_, delete, exists, insert, or_, select, update
@@ -127,6 +127,30 @@ async def delete_file_rows(session: AsyncSession, repository_id: str, paths: Ite
     """Delete the rows of *paths*, a chunk of key ranges per statement."""
     for clause in _file_range_chunks(repository_id, paths):
         await session.execute(delete(FunctionFact).where(clause))
+
+
+async def settle_gone_rows(
+    session: AsyncSession, repository_id: str, gone: set[str], waiting: Collection[str]
+) -> None:
+    """After a complete write: delete the rows of the *gone* files, but for the *waiting*
+    ones, where only a function whose lineage went on elsewhere has nothing to wait for."""
+    await delete_file_rows(session, repository_id, gone.difference(waiting))
+    if not waiting:
+        return
+    held = {b.symbol_id: b.lineage_id for b in await stored_bodies(session, repository_id, waiting)}
+    carried = {
+        body.lineage_id
+        for body in await stored_bodies(session, repository_id, None)
+        if body.lineage_id and body.symbol_id not in held
+    }
+    done = [symbol_id for symbol_id, lineage in held.items() if lineage in carried]
+    for i in range(0, len(done), _CHUNK):
+        await session.execute(
+            delete(FunctionFact).where(
+                FunctionFact.repository_id == repository_id,
+                FunctionFact.symbol_id.in_(done[i : i + _CHUNK]),
+            )
+        )
 
 
 async def get_file_facts(

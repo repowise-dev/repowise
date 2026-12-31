@@ -593,7 +593,7 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
     # After every step that upserts rows by path on purpose: the git step
     # indexes the changed *paths*, deleted ones included, so the prune has to
     # have the final say on what the store claims.
-    from repowise.core.persistence.crud.analysis.function_facts import delete_file_rows
+    from repowise.core.persistence.crud.analysis.function_facts import settle_gone_rows
 
     from ..persist import HeldPrune, _FileLiveness
 
@@ -628,7 +628,7 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
     if paired:
         # Also those an earlier run left waiting: their graph nodes went then, so the
         # prune does not see them.
-        await delete_file_rows(ctx.session, ctx.repo_id, gone - waiting)
+        await settle_gone_rows(ctx.session, ctx.repo_id, gone, waiting)
     if ctx.prune_refusals:
         raise PruneHoldError(ctx.failed_steps or (), held=held)
 

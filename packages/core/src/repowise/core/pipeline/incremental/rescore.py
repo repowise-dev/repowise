@@ -304,7 +304,7 @@ async def _store_left_out(
         init_db,
         upsert_repository,
     )
-    from repowise.core.persistence.crud.analysis.function_facts import delete_file_rows
+    from repowise.core.persistence.crud.analysis.function_facts import settle_gone_rows
     from repowise.core.persistence.database import resolve_db_url
     from repowise.core.pipeline.index_persistence import (
         IndexWrite,
@@ -338,7 +338,7 @@ async def _store_left_out(
                 # The prune kept them for the write above to read. One not committed waits on.
                 gone = gone_files(left_out.file_diffs, parsed_files)
                 waiting = _FileLiveness(repo_path).named_again(gone, owed=False)
-                await delete_file_rows(session, repo_id, gone - waiting)
+                await settle_gone_rows(session, repo_id, gone, waiting)
             await snapshot_health_from_store(session, repo_id, rewrite_since=rewrite_since)
             # Both read the health rows, and ran before these were there.
             await refresh_governance_findings(session, repo_id)

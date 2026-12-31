@@ -227,6 +227,19 @@ def test_an_uncommitted_deletion_waits_for_the_commit_that_says_what_became_of_i
         assert _lineage(repo, "busy") == lineage
 
 
+def test_a_function_that_moved_on_leaves_no_row_waiting(tmp_path: Path) -> None:
+    repo, lineage = _repo_with_a_rename(tmp_path, "repo")
+    asyncio.run(update_single_repo_index(repo))
+    _mark_indexed(repo, get_head_commit(repo))
+    (repo / "hectic.py").rename(repo / "frantic.py")
+
+    result = asyncio.run(update_single_repo_index(repo, include_working_tree=True))
+
+    assert (result.error, _lineage(repo, "busy")) == (None, lineage)
+    # Its row could hand the lineage to a second function, a copy added later.
+    assert _facts_of(repo, "hectic.py") == []
+
+
 def test_an_update_stopped_before_its_rescore_keeps_the_lineage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
