@@ -268,7 +268,7 @@ class InstanceModels:
                     continue
                 for name in set(_DOTTED_RE.findall(text)):
                     self._dotted.setdefault(name, []).append(path)
-                if _BY_NAME_RE.search(text):
+                if "attr" in text and _BY_NAME_RE.search(text):
                     self._dotted.setdefault("", []).append(path)
         return self._dotted
 
@@ -602,22 +602,30 @@ def _class_of(fn: _Function) -> _Class | None:
 
 
 def _reads_self(fn: _Function) -> bool:
-    from .statement_sites import _own_nodes
-
-    return not _rebinds_self(fn) and any(
-        isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "self"
-        for n in _own_nodes(fn)
-    )
+    reading, rebinding = _self_uses(fn.module)
+    return fn.node in reading and fn.node not in rebinding
 
 
 def _rebinds_self(fn: _Function) -> bool:
     """``self = ...`` (or ``del self``) in *fn*: ``self`` is then another object."""
-    from .statement_sites import _own_nodes
+    return fn.node in _self_uses(fn.module)[1]
 
-    return any(
-        isinstance(n, ast.Name) and n.id == "self" and not isinstance(n.ctx, ast.Load)
-        for n in _own_nodes(fn)
-    )
+
+def _self_uses(mod: _Module) -> tuple[set[ast.AST], set[ast.AST]]:
+    """The functions of *mod* that take an attribute of ``self``, and those that rebind it."""
+    from .statement_sites import _owners
+
+    if mod.self_uses is None:
+        reading: set[ast.AST] = set()
+        rebinding: set[ast.AST] = set()
+        for node in mod.nodes:
+            if isinstance(node, ast.Name) and node.id == "self":
+                if not isinstance(node.ctx, ast.Load):
+                    rebinding.update(_owners(mod, node))
+                elif isinstance(holder := mod.parents[node], ast.Attribute):
+                    reading.update(_owners(mod, holder))
+        mod.self_uses = reading, rebinding
+    return mod.self_uses
 
 
 def _builds_on(repo: _Repo, cls: _Class, attr: str) -> bool:

@@ -25,7 +25,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-from repowise.core.pyparse import parse_python
+from repowise.core.pyparse import child_nodes, parse_python
 
 if TYPE_CHECKING:
     from .statement_sites import _Function, _Module, _Repo
@@ -357,9 +357,11 @@ class Models:
             tree = self._tree(path, text) if pattern.search(text) else None
             if tree is None:
                 continue
-            shared |= _declared_elsewhere(tree, names)
+            declared, reads = _attribute_uses(tree, names)
+            shared |= declared
             if self.repo.origin(path) == "production":
-                _attribute_reads(tree, path, found)
+                for attr, line in reads:
+                    found[attr].append((path, line))
         return {a: tuple(sorted(set(lines))) for a, lines in found.items() if a not in shared}
 
     def _own_relationship_names(self) -> dict[str, str]:
@@ -1040,49 +1042,46 @@ def _metadata(arg: ast.expr) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _attribute_reads(tree: ast.AST, path: str, found: dict[str, list[tuple[str, int]]]) -> None:
-    """Add each line of *tree* that reads an attribute named in *found* off an
-    object, not off a name the file imports or a class it defines."""
-    named = _bound_names(tree)
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.ctx, ast.Load)
-            and node.attr in found
-            and not (isinstance(node.value, ast.Name) and node.value.id in named)
-        ):
-            found[node.attr].append((path, node.lineno))
+def _attribute_uses(
+    tree: ast.AST, owners: Mapping[str, str]
+) -> tuple[set[str], list[tuple[str, int]]]:
+    """What *tree* does with the names of *owners* (attribute -> its model's class name).
 
-
-def _bound_names(tree: ast.AST) -> set[str]:
-    """The names *tree* imports or binds to a class: a read off one is a
-    class's or a module's attribute, not an instance's."""
-    out: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import | ast.ImportFrom):
-            out.update((a.asname or a.name).split(".")[0] for a in node.names)
+    The names a class other than that model declares: a class-level field (a
+    dataclass or Pydantic one), a method or property of that name, or
+    ``self.name = ...``. Then ``obj.name`` may be that class's, not the relationship.
+    And each (name, line) read off an object, not off a name the file imports or a
+    class it defines: that is a class's or a module's attribute, not an instance's.
+    """
+    declared: set[str] = set()
+    named: set[str] = set()
+    reads: list[tuple[str, int, str | None]] = []
+    # Each node with the names of the classes around it.
+    todo: list[tuple[ast.AST, tuple[str, ...]]] = [(tree, ())]
+    while todo:
+        node, classes = todo.pop()
+        if isinstance(node, ast.Name | ast.Constant):
+            continue
+        if isinstance(node, ast.Attribute):
+            if node.attr in owners:
+                holder = node.value.id if isinstance(node.value, ast.Name) else None
+                if isinstance(node.ctx, ast.Load):
+                    reads.append((node.attr, node.lineno, holder))
+                elif isinstance(node.ctx, ast.Store) and holder == "self":
+                    declared.update(node.attr for c in classes if owners[node.attr] != c)
         elif isinstance(node, ast.ClassDef):
-            out.add(node.name)
-    return out
-
-
-def _declared_elsewhere(tree: ast.AST, owners: Mapping[str, str]) -> set[str]:
-    """The names of *owners* (attribute -> its model's class name) that a class
-    other than that model declares: a class-level field (a dataclass or
-    Pydantic one), a method or property of that name, or ``self.name = ...``.
-    Then ``obj.name`` may be that class's, not the relationship."""
-    return {
-        name
-        for cls in ast.walk(tree)
-        if isinstance(cls, ast.ClassDef)
-        for name in _members(cls)
-        if owners.get(name, cls.name) != cls.name
-    }
+            named.add(node.name)
+            classes = (*classes, node.name)
+            declared.update(n for n in _members(node) if owners.get(n, node.name) != node.name)
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            named.update((a.asname or a.name).split(".")[0] for a in node.names)
+            continue
+        todo += [(child, classes) for child in child_nodes(node)]
+    return declared, [(attr, line) for attr, line, holder in reads if holder not in named]
 
 
 def _members(cls: ast.ClassDef) -> Iterator[str]:
-    """The attribute names *cls* declares: body fields and methods, and what
-    its methods set on ``self``."""
+    """The names of *cls*'s body fields and methods."""
     for stmt in cls.body:
         if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
             yield stmt.name
@@ -1091,22 +1090,11 @@ def _members(cls: ast.ClassDef) -> Iterator[str]:
         elif isinstance(stmt, ast.Assign):
             for target in stmt.targets:
                 yield from _target_names(target)
-    for node in ast.walk(cls):
-        if (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.ctx, ast.Store)
-            and _is_self(node.value)
-        ):
-            yield node.attr
 
 
 def _target_names(target: ast.expr) -> Iterator[str]:
     if isinstance(target, ast.Name):
         yield target.id
-
-
-def _is_self(node: ast.expr) -> bool:
-    return isinstance(node, ast.Name) and node.id == "self"
 
 
 __all__ = ["Model", "Models", "Relationship", "declared_tables", "read_models", "tablename"]

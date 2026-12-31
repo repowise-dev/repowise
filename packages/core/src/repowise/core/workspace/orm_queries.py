@@ -123,10 +123,11 @@ _COLUMN_OPS = frozenset(
 #: installs such a hook): every filter set stays open. Ceiling: a dependency
 #: that installs a hook while nothing in the repo's text names it is not seen;
 #: upgrade path: read the dependency manifest for known ones.
-_CRITERIA_RE = re.compile(
-    r"\b(?:with_loader_criteria|do_orm_execute|before_compile|query_class|query_cls"
-    r"|sqlalchemy_easy_softdelete|sqlalchemy_softdelete)\b"
-)
+_CRITERIA = (
+    "with_loader_criteria", "do_orm_execute", "before_compile", "query_class", "query_cls",
+    "sqlalchemy_easy_softdelete", "sqlalchemy_softdelete",
+)  # fmt: skip
+_CRITERIA_RE = re.compile(rf"\b(?:{'|'.join(_CRITERIA)})\b")
 #: Builder methods that reshape a query (its columns, FROM, or into a subquery).
 _SHAPING = frozenset(
     {
@@ -849,6 +850,62 @@ def _params(fn: _Function) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+#: A parameter not known yet: (function node id, name).
+_Hole = tuple[int, str]
+
+
+@dataclass
+class _Trail:
+    """What one read of a function did besides its returned value."""
+
+    #: The functions it read, itself and those below.
+    reached: set[int] = field(default_factory=set)
+    #: How many calls deep it went.
+    height: int = 0
+    #: See :meth:`_Reader.note`. The rest is not kept once it is set.
+    noted: bool = False
+
+    def follow(self, below: _Trail) -> None:
+        """This read went through *below*."""
+        self.noted = self.noted or below.noted
+        if not self.noted:
+            self.reached |= below.reached
+            self.height = max(self.height, below.height + 1)
+
+    def fits(self, budget: int, running: Iterable[int]) -> bool:
+        """Whether the same read would now end as it did: no deeper than *budget*,
+        through none of the functions *running*."""
+        return self.height <= budget and self.reached.isdisjoint(running)
+
+
+def _shape(
+    binding: Mapping[str, _Value | None],
+) -> tuple[tuple[tuple[str, _Value], ...], tuple[_Hole, ...]] | None:
+    """*binding* with its parameters not known yet numbered in order, and those
+    parameters; None when a value holds several, which have no order."""
+    numbers: dict[_Hole, _Hole] = {}
+    out: list[tuple[str, _Value]] = []
+    for name, value in sorted((k, v) for k, v in binding.items() if v is not None):
+        holes = value.every_hole()
+        if len(holes) > 1:
+            return None
+        for hole in holes:
+            numbers.setdefault(hole, (len(numbers), ""))
+        out.append((name, _renamed(value, numbers)))
+    return tuple(out), tuple(numbers)
+
+
+def _renamed(value: _Value | None, names: Mapping[_Hole, _Hole]) -> Any:
+    """*value* with each parameter it waits on under its name in *names*."""
+    if value is None or not value.every_hole():
+        return value
+    return replace(
+        value,
+        holes=frozenset(names[hole] for hole in value.holes),
+        elements=tuple(_renamed(element, names) for element in value.elements),
+    )
+
+
 class _Reader:
     """Every function's queries, followed across the repo (see the module docstring)."""
 
@@ -881,6 +938,12 @@ class _Reader:
         #: Each read: (returned value, depth budget it had, whether it gave up below).
         self._memo: dict[tuple[Any, ...], tuple[_Value | None, int, bool]] = {}
         self._cuts = 0
+        #: Reads that left nothing naming the parameters they were handed, by what they were
+        #: handed (:func:`_shape`): the returned value, those parameters, and the trail.
+        self._quiet: dict[tuple[Any, ...], tuple[_Value | None, tuple[_Hole, ...], _Trail]] = {}
+        #: What each kept read did, and the reads going on, the innermost last.
+        self._trails: dict[tuple[Any, ...], _Trail] = {}
+        self._open: list[_Trail] = [_Trail()]
         #: Per call node, :meth:`_Walker.target`'s answer. It rests on the node, its module,
         #: the repo's texts and the stored graph, never on what a read binds.
         self.targets: dict[ast.Call, _Function | None] = {}
@@ -963,7 +1026,17 @@ class _Reader:
         budget = _MAX_DEPTH - depth
         cached = self._memo.get(key)
         if cached is not None and (not cached[2] or cached[1] >= budget):
+            self._open[-1].follow(self._trails[key])
             return cached[0]
+        shape = _shape(binding)
+        quiet = self._quiet.get((fid, shape[0])) if shape is not None else None
+        if shape is not None and quiet is not None and quiet[2].fits(budget, self._stack):
+            # Another caller's unknown values, and nothing here says whose they are.
+            value = _renamed(quiet[0], dict(zip(quiet[1], shape[1], strict=True)))
+            self._memo[key] = (value, budget, False)
+            self._trails[key] = quiet[2]
+            self._open[-1].follow(quiet[2])
+            return value
         if depth > _MAX_DEPTH or fid in self._stack:
             self.cut.add(fid)
             self._cuts += 1
@@ -973,14 +1046,27 @@ class _Reader:
         cuts = self._cuts
         self._stack.append(fid)
         self._running.append(fn)
+        trail = _Trail({fid})
+        self._open.append(trail)
         try:
             walker = _Walker(self, fn, dict(binding), depth)
             walker.body(fn.node.body)
         finally:
             self._stack.pop()
             self._running.pop()
+            self._open.pop()
         self._memo[key] = (walker.returns, budget, self._cuts != cuts)
+        trail.noted = trail.noted or self._cuts != cuts
+        self._trails[key] = trail
+        self._open[-1].follow(trail)
+        if shape is not None and not trail.noted:
+            self._quiet[(fid, shape[0])] = (walker.returns, shape[1], trail)
         return walker.returns
+
+    def note(self) -> None:
+        """The read going on leaves something behind that names its own parameters, or
+        that writes over what another read left: it stands for no other caller's."""
+        self._open[-1].noted = True
 
     def escape(self, value: _Value | None, fn: _Function | None = None) -> None:
         """*value*'s builders go where the reader does not follow (from *fn*, else
@@ -1006,6 +1092,7 @@ class _Reader:
         """A send built (in part) from a caller's value: each caller's read sends
         it whole, so it counts only when every caller is read (see :meth:`read`)."""
         if value.every_origin():
+            self.note()
             for fid in {fid for fid, _name in value.every_hole()}:
                 self.waiting.append((fid, value))
 
@@ -1104,9 +1191,11 @@ class _Reader:
         # A ``column_property`` set after the class (``Offer.n = column_property(...)``)
         # adds an expression the model reader never sees: no load is then said plain.
         late = any(
-            _LATE_PROPERTY_RE.search(text)
+            any(name in text for name in _LATE_PROPERTIES)
+            and path.endswith(".py")
+            and self.repo.origin(path) not in ("test", "docs_example")
+            and _LATE_PROPERTY_RE.search(text)
             for path, text in self.repo.texts.items()
-            if path.endswith(".py") and self.repo.origin(path) not in ("test", "docs_example")
         )
         for model, rel in self.models.relationships():
             for target in self.models.targets(rel.path, rel.target):
@@ -1172,7 +1261,12 @@ class _Reader:
         class. None when a class may be mapped where no model is read
         (``map_imperatively``, ``mapper(...)``, a ``__table__`` class): then any
         relationship may have a twin the reader never sees."""
-        if any(_IMPERATIVE_RE.search(t) for p, t in self.repo.texts.items() if p.endswith(".py")):
+        if any(
+            ("mapper" in text or "map_imperatively" in text)
+            and path.endswith(".py")
+            and _IMPERATIVE_RE.search(text)
+            for path, text in self.repo.texts.items()
+        ):
             return None
         out: set[str] = set()
         for model, rel in self.models.relationships():
@@ -1205,6 +1299,8 @@ def _subquery_options(text: str) -> set[str]:
     """The attribute names a module's ``subqueryload(...)`` options name;
     :data:`_ANY_ATTRIBUTE` when one may name any (``"*"``, a variable, the
     option under another name or passed on, a call inside its arguments)."""
+    if "subqueryload" not in text:
+        return set()
     if _SUBQUERY_ALIAS_RE.search(text) or _SUBQUERY_UNCALLED_RE.search(_IMPORT_RE.sub(" ", text)):
         return {_ANY_ATTRIBUTE}
     options = _SUBQUERY_OPTION_RE.findall(text)
@@ -1218,6 +1314,8 @@ def _subquery_options(text: str) -> set[str]:
     return names
 
 
+#: What :data:`_LATE_PROPERTY_RE` cannot match without.
+_LATE_PROPERTIES = ("column_property", "query_expression", ".add_propert")
 #: An expression property added to a mapped class outside its body.
 _LATE_PROPERTY_RE = re.compile(
     r"^\s*\w+\.\w+\s*=\s*(?:\w+\.)*(?:column_property|query_expression)\s*\("
@@ -1248,7 +1346,8 @@ def _assigned_relationships(mod: _Module) -> set[str]:
     }
 
 
-_WRAPPER_RE = re.compile(rf"\bdef\s+({'|'.join(sorted(_SEND | {_PAGINATE, 'get'}))})\s*\(")
+# ``def(?<!\wdef)`` is ``\bdef``: a pattern that opens with plain text is far quicker to search.
+_WRAPPER_RE = re.compile(rf"def(?<!\wdef)\s+({'|'.join(sorted(_SEND | {_PAGINATE, 'get'}))})\s*\(")
 
 
 def _wrappers(repo: _Repo) -> dict[str, tuple[int, bool]]:
@@ -1359,7 +1458,8 @@ def _global_criteria(repo: _Repo) -> bool:
     """Whether production code may add a condition to statements no query shows
     (``with_loader_criteria``, a ``do_orm_execute`` hook, a custom ``Query``)."""
     return any(
-        path.endswith(".py")
+        any(name in text for name in _CRITERIA)
+        and path.endswith(".py")
         and repo.origin(path) not in ("test", "docs_example")
         and _CRITERIA_RE.search(text) is not None
         for path, text in repo.texts.items()
@@ -1542,6 +1642,8 @@ class _Walker:
 
     def value(self, node: ast.expr) -> _Value | None:
         """The query value *node* holds, else None."""
+        if isinstance(node, ast.Constant):
+            return None
         if isinstance(node, ast.Name):
             return self.env.get(node.id) if isinstance(node.ctx, ast.Load) else None
         if isinstance(node, ast.Call):
@@ -1640,6 +1742,7 @@ class _Walker:
 
     def build(self, node: ast.AST, kind: str, variant: _Variant, acc: _Acc | None = None) -> _Value:
         value = _Value(kind, frozenset({variant}), frozenset({node}))
+        self.r.note()
         earlier = self.r.built.get(node)
         if earlier is not None and any(k.startswith("self.") for k in self.env):
             # A read per held model: the builder may hold any of them.
