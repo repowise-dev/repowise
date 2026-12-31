@@ -14,7 +14,7 @@ from click.testing import CliRunner
 from repowise.cli.main import cli
 
 _COMMON = ("--no-workspace", "--no-agents")
-_INIT = ("init", "-y", "--embedder", "mock", "--no-editor-setup", "--no-hook", *_COMMON)
+_INIT = ("-y", "--embedder", "mock", "--no-editor-setup", "--no-hook", *_COMMON)
 # The way each kind of wiki is written: (init, update).
 _WIKIS = {
     "code": (("--no-prose",), ("--index-only",)),
@@ -38,6 +38,14 @@ def _run(command: str, repo: Path, *args: str) -> None:
     assert result.exit_code == 0, result.output
 
 
+def _stale_above(repo: Path) -> set[str]:
+    with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db:
+        rows = db.execute(
+            "SELECT id FROM wiki_pages WHERE freshness_status = 'stale' AND page_type != 'file_page'"
+        )
+        return {page_id for (page_id,) in rows}
+
+
 def _names_caller(repo: Path, path: str) -> tuple[str, bool]:
     """The mark of the page of *path*, and whether the page names caller.py."""
     with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db:
@@ -47,12 +55,8 @@ def _names_caller(repo: Path, path: str) -> tuple[str, bool]:
     return status, "caller.py" in content
 
 
-@pytest.mark.parametrize("uncommitted_first", [False, True], ids=["commit", "uncommitted_first"])
-@pytest.mark.parametrize("wiki", _WIKIS)
-def test_the_files_an_import_moves_between_are_right_or_stale(
-    tmp_path: Path, wiki: str, uncommitted_first: bool
-) -> None:
-    init, update = _WIKIS[wiki]
+def _repo(tmp_path: Path, init: tuple[str, ...]) -> Path:
+    """An indexed repository where caller.py imports old.py."""
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")
@@ -66,20 +70,51 @@ def test_the_files_an_import_moves_between_are_right_or_stale(
         (repo / path).write_text(text, encoding="utf-8")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "start")
-    _run(*_INIT[:1], repo, *_INIT[1:], *init)
-    written = {"old.py": ("fresh", True), "new.py": ("fresh", False)}
-    assert {path: _names_caller(repo, path) for path in written} == written
+    _run("init", repo, *_INIT, *init)
+    assert _pages(repo) == {"old.py": ("fresh", True), "new.py": ("fresh", False)}
+    return repo
 
+
+def _pages(repo: Path) -> dict[str, tuple[str, bool]]:
+    return {path: _names_caller(repo, path) for path in ("old.py", "new.py")}
+
+
+def _import_new(repo: Path) -> None:
     caller = repo / "caller.py"
     caller.write_text(caller.read_text("utf-8").replace("from old", "from new"), encoding="utf-8")
+
+
+@pytest.mark.parametrize("uncommitted_first", [False, True], ids=["commit", "uncommitted_first"])
+@pytest.mark.parametrize("wiki", _WIKIS)
+def test_the_files_an_import_moves_between_are_right_or_stale(
+    tmp_path: Path, wiki: str, uncommitted_first: bool
+) -> None:
+    init, update = _WIKIS[wiki]
+    repo = _repo(tmp_path, init)
+
+    _import_new(repo)
     left_stale = {"old.py": ("stale", True), "new.py": ("stale", False)}
     if uncommitted_first:
         _run("update", repo, *update, *_COMMON, "--working-tree")
-        assert {path: _names_caller(repo, path) for path in written} == left_stale
+        assert _pages(repo) == left_stale
     _git(repo, "commit", "-qam", "use the new helper")
     _run("update", repo, *update, *_COMMON)
 
     # A wiki a model writes renders the page of an unchanged file with the next commit.
     waits = wiki == "model" and not uncommitted_first
     right = {"old.py": ("fresh", False), "new.py": ("fresh", True)}
-    assert {path: _names_caller(repo, path) for path in written} == (left_stale if waits else right)
+    assert _pages(repo) == (left_stale if waits else right)
+
+
+def test_an_index_only_update_of_a_model_wiki_keeps_the_mark(tmp_path: Path) -> None:
+    init, update = _WIKIS["model"]
+    repo = _repo(tmp_path, init)
+    above = _stale_above(repo)
+    _import_new(repo)
+    _git(repo, "commit", "-qam", "use the new helper")
+    _run("update", repo, "--index-only", *_COMMON)
+    assert _pages(repo) == {"old.py": ("stale", True), "new.py": ("stale", False)}
+    assert _stale_above(repo) == above
+
+    _run("update", repo, *update, *_COMMON)
+    assert _pages(repo) == {"old.py": ("fresh", False), "new.py": ("fresh", True)}

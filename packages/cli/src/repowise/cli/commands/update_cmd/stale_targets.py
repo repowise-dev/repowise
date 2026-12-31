@@ -67,21 +67,45 @@ def pages_of_moved_links(
 
 
 def leave_moved_links_stale(run: UpdateRun) -> None:
-    """Mark the pages of a wiki a model writes whose links this change moved and nothing renders.
+    """Mark the file pages of a wiki a model writes whose links moved and this plan leaves out.
 
     The cascade follows the importers in the graph as it is now, so it misses the file
-    a change starts or stops importing. The mark costs no model call.
+    a change starts or stops importing. No model writes a file page: a later update
+    renders it. Marked here, not through ``decay_only``: a run over the index alone
+    drops that list, and it reaches the pages a model writes above the file.
     """
+    from repowise.cli.helpers import run_async
+
     # With the index lost the store has no links to compare with: all would look moved.
     moved = None if run.index_lost else _files_of_moved_links(run)
-    if moved:
-        planned = {*run.affected.regenerate, *run.affected.decay_only}
-        run.affected.decay_only.extend(sorted(moved - planned))
+    if not moved or not (left := moved.difference(run.affected.regenerate)):
+        return
+    try:
+        run_async(_mark_file_pages(run, left))
+    except Exception as exc:
+        run.degraded.append(f"Pages of moved imports: {exc}")
+
+
+async def _mark_file_pages(run: UpdateRun, paths: set[str]) -> None:
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.pipeline.persist import mark_stale_pages
+
+    engine = create_engine(get_db_url_for_repo(run.repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(run.repo_path))
+            if repo is not None:
+                await mark_stale_pages(session, repo.id, sorted(paths))
+    finally:
+        await engine.dispose()
 
 
 def _files_of_moved_links(run: UpdateRun) -> set[str] | None:
     """The indexed files at either end of a link that moved; ``None`` when nothing tells."""
     from repowise.core.pipeline.incremental.changes import (
+        SHORT_GRAPH,
         GraphDelta,
         files_with_moved_links,
         files_with_unstored_links,
@@ -92,6 +116,8 @@ def _files_of_moved_links(run: UpdateRun) -> set[str] | None:
     delta = getattr(run.graph_builder, "graph_delta", None)
     if isinstance(delta, GraphDelta):
         moved = files_with_moved_links(delta)
+    elif getattr(delta, "reason", None) == SHORT_GRAPH:
+        return None  # The links the graph lacks would look dropped.
     elif (stored := load_stored_file_links(run.repo_path)) is not None:
         moved = files_with_unstored_links(run.graph_builder.graph(), stored)
     else:

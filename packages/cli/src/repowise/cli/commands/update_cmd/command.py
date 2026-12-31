@@ -2147,7 +2147,8 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
             pagerank=run.graph_builder.pagerank(),
             stale_pages=load_stale_file_page_ages(run.repo_path),
         )
-        leave_moved_links_stale(run)
+        if not opts.dry_run:
+            leave_moved_links_stale(run)
     from .stale_targets import (
         stale_flow_pages,
         stale_front_pages,
