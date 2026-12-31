@@ -117,6 +117,7 @@ def scan_file(
     io_bound: dict[str, str] = {}
     io_rebound: set[str] = set()
 
+    return_chains: dict[int, set[int]] = {}
     eh_kinds = _eh_node_kinds(language, lmap)
     class_kinds = lmap.class_kinds
     extra_unit_kinds = lmap.extra_unit_kinds
@@ -133,7 +134,7 @@ def scan_file(
         if io_names:
             _io_visit(node, t, language, io_bound, io_rebound)
         if t in eh_kinds:
-            _eh_visit(node, language, lmap, hits)
+            _eh_visit(node, language, lmap, hits, return_chains)
         if t in branching:
             branches.append(node)
         if class_kinds and t in class_kinds and node.is_named:

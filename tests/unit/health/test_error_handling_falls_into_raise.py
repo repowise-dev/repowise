@@ -16,6 +16,39 @@ def _kinds(language: str, source: str) -> list[str]:
 
 
 _RAISES = {
+    "two return attempts": """
+        def parse(s):
+            try:
+                return int(s)
+            except ValueError:
+                pass
+            try:
+                return float(s)
+            except ValueError:
+                pass
+            raise TypeError("not a number")
+        """,
+    "three attempts with empty handlers and cleanup": """
+        def parse(s):
+            try:
+                return first(s)
+            except TypeError:
+                pass
+            except ValueError:
+                ...
+            try:
+                value = decode(s)
+                return second(value)
+            except ValueError:
+                pass
+            finally:
+                done()
+            try:
+                return third(s)
+            except ValueError:
+                pass
+            raise ValueError(s)
+        """,
     "next statement": """
         def size(s):
             try:
@@ -77,6 +110,68 @@ _RAISES = {
 }
 
 _STILL_SWALLOWS = {
+    "cleanup is not an attempt": """
+        def parse(s):
+            try:
+                cleanup()
+            except ValueError:
+                pass
+            try:
+                return load(s)
+            except ValueError:
+                pass
+            raise ValueError(s)
+        """,
+    "work between attempts": """
+        def parse(s):
+            try:
+                return int(s)
+            except ValueError:
+                pass
+            report(s)
+            try:
+                return float(s)
+            except ValueError:
+                pass
+            raise ValueError(s)
+        """,
+    "the next body can fall through": """
+        def parse(s):
+            try:
+                return int(s)
+            except ValueError:
+                pass
+            try:
+                if s:
+                    return float(s)
+            except ValueError:
+                pass
+            raise ValueError(s)
+        """,
+    "the next try has no handler": """
+        def parse(s):
+            try:
+                return int(s)
+            except ValueError:
+                pass
+            try:
+                return float(s)
+            finally:
+                done()
+            raise ValueError(s)
+        """,
+    "the next handler returns a default": """
+        def parse(s):
+            try:
+                return int(s)
+            except ValueError:
+                pass
+            try:
+                return float(s)
+            except ValueError:
+                return None
+            raise ValueError(s)
+        """,
     "raise behind an if": """
         def size(s):
             try:
@@ -144,6 +239,59 @@ def test_an_empty_handler_that_falls_into_a_raise_is_no_finding(source: str) -> 
 @pytest.mark.parametrize("source", _STILL_SWALLOWS.values(), ids=_STILL_SWALLOWS)
 def test_a_raise_the_handler_may_miss_does_not_count(source: str) -> None:
     assert _kinds("python", source) == ["swallowed_catch"]
+
+
+@pytest.mark.parametrize("first, last", [("Exception", "ValueError"), ("ValueError", "Exception")])
+def test_broad_catches_remain_visible_in_return_chains(first: str, last: str) -> None:
+    source = f"""
+        def parse(s):
+            try:
+                return int(s)
+            except {first}:
+                pass
+            try:
+                return float(s)
+            except {last}:
+                pass
+            raise ValueError(s)
+        """
+    assert _kinds("python", source) == ["broad_except"]
+
+
+@pytest.mark.parametrize("end", ["if strict: raise ValueError(s)", "return None", ""])
+def test_attempts_need_an_unconditional_raise(end: str) -> None:
+    source = f"""
+        def parse(s):
+            try:
+                return int(s)
+            except ValueError:
+                pass
+            try:
+                return float(s)
+            except ValueError:
+                pass
+            {end}
+        """
+    assert _kinds("python", source) == ["swallowed_catch"] * 2
+
+
+def test_a_finally_that_can_leave_breaks_the_chain() -> None:
+    source = """
+        def parse(s):
+            try:
+                return int(s)
+            except ValueError:
+                pass
+            try:
+                return float(s)
+            except ValueError:
+                pass
+            finally:
+                if fallback:
+                    return None
+            raise ValueError(s)
+        """
+    assert _kinds("python", source) == ["swallowed_catch"] * 2
 
 
 def test_a_handler_that_leaves_never_reaches_the_raise() -> None:

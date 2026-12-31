@@ -48,4 +48,4 @@ from __future__ import annotations
 #
 # Earlier bumps and their reasons: ``git log -S"HEALTH_ANALYZER_VERSION =" -p``
 # on this file, and before v51 on ``engine.py``.
-HEALTH_ANALYZER_VERSION = 50
+HEALTH_ANALYZER_VERSION = 51
