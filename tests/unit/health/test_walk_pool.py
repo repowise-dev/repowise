@@ -128,3 +128,52 @@ def test_a_walk_that_fails_in_a_worker_is_empty_and_never_cached(tmp_path: Path,
     assert not any(f.biomarker_type.startswith("sql_") for f in report.findings)
     assert analyzer._walk_cache.misses == len(parsed)
     assert analyzer._walk_cache._fresh == {}
+
+
+@pytest.mark.parametrize("short", [False, True], ids=["whole_graph", "short_graph"])
+def test_files_judged_again_for_their_plans_are_walked_in_the_pool(
+    tmp_path: Path, monkeypatch, short: bool
+) -> None:
+    from repowise.core.analysis.health.neighbours import StoredFile, StoredSignals
+
+    parsed = _repo(tmp_path)
+    pooled: list[int] = []
+
+    def counting_pool(_fn, items, *_args, **_kwargs):
+        pooled.append(len(items))
+        raise OSError("cannot spawn")
+
+    monkeypatch.setattr(engine_mod, "run_with_deadline", counting_pool)
+    monkeypatch.setattr(engine_mod, "_POOL_MIN_JOBS", 1)
+    planned = {pf.file_info.path: StoredFile(True, graph_planned=True) for pf in parsed}
+    analyzer = engine_mod.HealthAnalyzer(
+        nx.DiGraph(), git_meta_map={}, parsed_files=parsed, repo_root=tmp_path
+    )
+    report = analyzer.analyze(
+        None, changed_files=set(), stored=StoredSignals(planned, graph_short=short)
+    )
+    # A plan that reads the graph waits for a whole one.
+    assert pooled == ([] if short else [len(parsed)])
+    assert bool(report.neighbour_plans) is not short
+
+
+def test_a_file_judged_again_for_its_plans_is_walked_once_for_the_next_updates(
+    tmp_path: Path,
+) -> None:
+    from repowise.core.analysis.health.neighbours import StoredFile, StoredSignals
+
+    parsed = _repo(tmp_path)
+    (tmp_path / ".repowise").mkdir()
+    planned = {pf.file_info.path: StoredFile(True, graph_planned=True) for pf in parsed}
+    misses = []
+    for _update in range(2):
+        analyzer = engine_mod.HealthAnalyzer(
+            nx.DiGraph(),
+            git_meta_map={},
+            parsed_files=parsed,
+            duplication_cache_dir=tmp_path / ".repowise",
+            repo_root=tmp_path,
+        )
+        analyzer.analyze(None, changed_files=set(), stored=StoredSignals(planned))
+        misses.append(analyzer._walk_cache.misses)
+    assert misses == [len(parsed), 0]

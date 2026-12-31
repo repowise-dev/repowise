@@ -603,6 +603,29 @@ def _weighted_graph(
     return wg, {"cochange_edges": cochange_edges, "import_edges": import_edges}
 
 
+def read_of_graph(ctx: RefactoringContext) -> tuple | None:
+    """What the detector reads of the graph for a file it could split, in a fixed order."""
+    graph = ctx.graph
+    if ctx.nloc < _MIN_FILE_NLOC or _is_skippable_path(ctx.file_path, ctx.language):
+        return None
+    detector = SplitFileDetector()
+    # Without the prefix scan over every node: a file the graph holds has these edges.
+    defined = _defined_by_edges(graph, ctx.file_path)
+    owner_of = {sid: detector._resolve_owner(ctx.file_path, sid, defined) for sid in defined}
+    node_ids = _top_level_nodes(defined, owner_of)
+    if len(node_ids) < _MIN_SYMBOLS:
+        return None
+    signals = detector._intra_file_signals(ctx, owner_of, set(node_ids))
+    return (
+        sorted(signals.local_pairs),
+        sorted((owner, sorted(labels)) for owner, labels in signals.foreign_of.items()),
+        sorted((owner, sorted(names)) for owner, names in signals.imports_of.items()),
+        sorted(
+            _calling_files(graph, ctx.file_path, defined) | _importing_files(graph, ctx.file_path)
+        ),
+    )
+
+
 @dataclass(frozen=True)
 class _Partition:
     """A weighted symbol graph whose community partition passed the decomposability gate."""

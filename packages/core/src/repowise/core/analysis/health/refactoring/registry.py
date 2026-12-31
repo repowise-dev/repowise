@@ -86,6 +86,7 @@ def detect_refactorings(
             # One bad detector must not break the health pass; degrade to
             # "no suggestion" for this file.
             log.debug("refactoring_detector_failed", detector=detector.name, error=str(exc))
+            ctx.failed.add(detector.name)
     return out
 
 

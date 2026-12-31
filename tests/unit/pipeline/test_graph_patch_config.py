@@ -674,6 +674,7 @@ _UNINDEXED_TREE = {
     ".repowise/config.yaml": "sql_dialect: postgres\n",
     # Gitignored (dist/) and oversized files.
     "dist/gen.py": "def made():\n    return 1\n",
+    "dist/gen.rb": "def made\n  1\nend\n",
     "dist/notes.md": "# Notes\n",
     "dist/App/Resources/Localizable.xcstrings": '{"strings": {}}\n',
     "CHANGELOG.md": _BIG_MARKDOWN,
@@ -709,6 +710,7 @@ def unindexed(tmp_path: Path) -> tuple[Path, dict[str, list]]:
             {"api/openapi.json": json.dumps({**_BIG_SPEC, "info": {"title": "x"}}) + "\n"}, id="oversized-openapi"
         ),
         pytest.param({"dist/notes.md": "# Notes\n\nMore.\n"}, id="gitignored-markdown"),
+        pytest.param({"dist/gen.py": "def made():\n    return 2\n"}, id="gitignored-python"),
         pytest.param(
             {"dist/App/Resources/Localizable.xcstrings": '{"strings": {"hi": {}}}\n'}, id="strings-under-resources"
         ),
@@ -746,9 +748,9 @@ def test_unindexed_edits_no_step_opens_are_patched(
             ".repowise/config.yaml: the graph build reads",
             id="repowise-config",
         ),
-        # No rule clears unindexed Python source.
+        # Resolvers walk the disk for Ruby source.
         pytest.param(
-            {"dist/gen.py": "def made():\n    return 2\n"}, "dist/gen.py: the graph build reads", id="unindexed-source"
+            {"dist/gen.rb": "def made\n  2\nend\n"}, "dist/gen.rb: the graph build reads", id="unindexed-source"
         ),
         pytest.param(
             {"native/CMakeLists.txt": _CMAKE.replace("core.c)", "core.c extra.c)")},
@@ -794,6 +796,13 @@ _SKIPPED_SOURCE = {
     "gen/user.proto": 'syntax = "proto3";\nmessage User { string id = 1; }\n',
     "gen/store/queries.go": "package store\n\nfunc Query() int { return 1 }\n",
     "gen/store/queries_linux.go": "//go:build linux\n\npackage store\n\nfunc Extra() int { return 1 }\n",
+    "gen/api_pb2.py": "from tool.util import helper\n\ndef made():\n    return helper() + 1\n",
+    # The walk never enters a folder of this name.
+    "tests/fixtures/__init__.py": "from .orders import order\nCOUNT = 1\n",
+    "tests/fixtures/orders.py": (
+        "import pytest\nfrom tool.util import helper\n\n"
+        "@pytest.fixture\ndef order():\n    return helper() + 1\n"
+    ),
 }
 _SKIPPED_SOURCE_TREE = {
     **_TREE,
@@ -811,6 +820,9 @@ _SKIPPED_SOURCE_TREE = {
         "//go:generate protoc --go_out=gen gen/user.proto\n"
         "func load() int { return store.Query() }\n"
     ),
+    "tool/api.py": "from gen.api_pb2 import made\nfrom gen import api_pb2\n\ndef call():\n    return made() + api_pb2.made()\n",
+    "tests/conftest.py": "pytest_plugins = ['tests.fixtures.orders']\nfrom tests.fixtures.orders import order\n",
+    "tests/test_order.py": "from tests.fixtures import order\n\ndef test_order(order):\n    assert order\n",
 }
 _opened: list[str] | None = None
 
@@ -914,6 +926,46 @@ def test_source_that_enters_or_leaves_the_index_by_an_edit(
     path = next(iter(edits))
     assert (path in first._parsed_files) != (path in patched._parsed_files)
     assert patched.patch_plan.eligible is patches, patched.patch_plan.reason
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
+# Each calls a method on a value, so the build asks for the file's text.
+_LEAVING_SOURCE = {
+    "cmd/rows.go": (
+        "package main\n\ntype Store struct{}\n\nfunc (s *Store) Load() int { return 1 }\n\n"
+        "func rows() int {\n\ts := Store{}\n\treturn s.Load()\n}\n"
+    ),
+    "src/rows.ts": (
+        "class Store { load() { return 1; } }\n"
+        "export function rows() { const s = new Store(); return s.load(); }\n"
+    ),
+}
+
+
+def test_the_build_opens_no_indexed_go_or_ts_source(tmp_path: Path) -> None:
+    """Their text is in memory; an open would record them as files the build reads as config."""
+    tree = tmp_path / "repo"
+    _write(tree, {**_TREE, **_LEAVING_SOURCE})
+
+    built = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+
+    assert set(_LEAVING_SOURCE) <= set(built._parsed_files)
+    assert not [p for p in built.build_reads if p.endswith((".go", ".ts"))]
+
+
+@pytest.mark.parametrize("path", _LEAVING_SOURCE)
+def test_an_edit_to_a_file_that_left_the_index_is_patched(tmp_path: Path, path: str) -> None:
+    """Indexed once, then generated: no later edit to it can reach the graph."""
+    tree = tmp_path / "repo"
+    _write(tree, {**_TREE, **_LEAVING_SOURCE})
+    first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+    generated = _GENERATED_MARK + _LEAVING_SOURCE[path]
+    left = _update(tree, _snapshot(first), {path: generated})
+    assert path in first._parsed_files and path not in left._parsed_files
+
+    patched = _update(tree, _snapshot(left), {path: generated.replace("return 1", "return 2")})
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
     _assert_equals_full(tree, patched, tmp_path / "full")
 
 

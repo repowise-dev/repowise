@@ -14,8 +14,8 @@ from repowise.core.persistence.crud import (
     get_commit_experience_inputs,
     get_commit_risk_history,
     get_git_commit,
+    get_git_commit_shas,
     get_git_commits,
-    get_latest_commit_committed_at,
     upsert_git_commits_bulk,
 )
 from tests.unit.persistence.helpers import insert_repo
@@ -122,25 +122,12 @@ async def test_get_commit_risk_history(async_session) -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_latest_commit_committed_at(async_session) -> None:
+async def test_get_git_commit_shas(async_session) -> None:
     repo = await insert_repo(async_session)
-    assert await get_latest_commit_committed_at(async_session, repo.id) is None
-    base = 1_700_000_000
-    await upsert_git_commits_bulk(
-        async_session,
-        repo.id,
-        [
-            _row("aaa", risk=2.0, ts=base + 300),
-            _row("bbb", risk=8.5, ts=base + 100),
-            _row("ccc", risk=5.0, ts=base + 200),
-        ],
-    )
-    await async_session.commit()
-    latest = await get_latest_commit_committed_at(async_session, repo.id)
-    assert latest is not None
-    # SQLite may return naive; interpret as UTC for the comparison.
-    dt = latest if latest.tzinfo is not None else latest.replace(tzinfo=UTC)
-    assert int(dt.timestamp()) == base + 300
+    assert await get_git_commit_shas(async_session, repo.id) == set()
+    rows = [_row("aaa", risk=2.0, ts=1_700_000_000), _row("bbb", risk=8.5, ts=1_700_000_100)]
+    await upsert_git_commits_bulk(async_session, repo.id, rows)
+    assert await get_git_commit_shas(async_session, repo.id) == {"aaa", "bbb"}
 
 
 @pytest.mark.asyncio

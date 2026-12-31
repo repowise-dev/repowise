@@ -1211,21 +1211,18 @@ class GitIndexer:
     def capture_new_commit_rows(
         self,
         *,
-        since_ts: int | None = None,
         file_rows_sink: list[dict] | None = None,
         known_shas: set[str] | None = None,
     ) -> list[dict]:
-        """Build ``git_commits`` rows for commits newer than *since_ts*.
+        """Build ``git_commits`` rows for the window's commits *known_shas* lacks.
 
         *file_rows_sink*, when given, is extended with the matching
         ``git_commit_files`` rows from the same walk.
-        When *known_shas* is supplied, commits sharing *since_ts* whose shas
-        are not in *known_shas* are retained (#6150).
 
         The incremental counterpart to the ``commit_sink`` capture on
         ``index_repo``: walks the repo-wide commit index (one ``git log`` pass,
-        bounded to commits newer than the newest already-persisted one) and
-        turns the sunk commits into rows via :func:`build_commit_rows`. Empty in
+        bounded to the deepest commit not persisted yet) and turns the sunk
+        commits into rows via :func:`build_commit_rows`. Empty in
         rename-tracking mode (no batched commit index — same limitation as the
         full index). Failure-isolated: returns ``[]`` on any error.
         """
@@ -1249,8 +1246,9 @@ class GitIndexer:
                 self.commit_limit,
                 set(),
                 commit_sink=sink,
-                since_ts=since_ts,
                 known_shas=known_shas,
+                cache_dir=self._window_cache_dir(),
+                cache_writable=not self.read_only,
                 provenance_classifier=self._provenance_classifier(),
             )
             rows = build_commit_rows(sink, self._risk_excludes())
@@ -1266,13 +1264,14 @@ class GitIndexer:
         finally:
             repo.close()
 
-    def list_reachable_shas(self) -> set[str] | None:
-        """Shas reachable from HEAD, or ``None`` when that cannot be trusted.
+    def list_reachable_shas(self) -> list[str] | None:
+        """Non-merge shas reachable from HEAD, or ``None`` when that cannot be trusted.
 
-        The commit walk is ``git log --no-merges`` from HEAD, so this is exactly
-        the set a full index would produce. An update run on a feature branch
-        captures that branch's commits; once the branch is squash-merged or
-        rebased those shas stop being reachable, and nothing else prunes them.
+        In the order of the commit walk (``git log --no-merges`` from HEAD), so
+        the first ``commit_limit`` are exactly the set a full index would
+        produce. An update run on a feature branch captures that branch's
+        commits; once the branch is squash-merged or rebased those shas stop
+        being reachable, and nothing else prunes them.
 
         ``None`` means "do not prune": a shallow clone only knows part of its
         history, so every commit below the graft point would look unreachable
@@ -1292,7 +1291,7 @@ class GitIndexer:
         finally:
             with contextlib.suppress(Exception):
                 repo.close()
-        shas = {line.strip() for line in out.split("\n") if line.strip()}
+        shas = out.split()
         # An empty result on a repo that has rows is far more likely to be a
         # broken call than a genuinely empty history.
         return shas or None

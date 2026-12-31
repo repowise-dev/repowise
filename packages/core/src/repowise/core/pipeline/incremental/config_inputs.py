@@ -496,7 +496,7 @@ def _unread_unindexed(path: str) -> bool:
     Live walks read unindexed files of some source extensions (an oversized
     ``.cs``, a gitignored ``.rb``), so only files the language registry cannot
     name, languages no step opens by extension
-    (:data:`_UNWALKED_LANGUAGES`), lockfiles, and manifests the build only
+    (:data:`_UNWALKED_LANGUAGES`), Python, lockfiles, and manifests the build only
     looks for, qualify. The update has checked that the walk indexes the file
     neither now nor before, so readers of indexed files never see it.
     """
@@ -511,7 +511,8 @@ def _unread_unindexed(path: str) -> bool:
         return False
     if name in _LOCKFILE_NAMES or name.endswith(".lock"):
         return True
-    return language in (None, "unknown") or language in _UNWALKED_LANGUAGES
+    # Python only when edited in place: one that comes or goes may make a package.
+    return language in (None, "unknown", "python") or language in _UNWALKED_LANGUAGES
 
 
 def _looked_for(path: str) -> bool:

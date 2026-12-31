@@ -99,6 +99,22 @@ def compare_graphs(graph: Any, previous: Mapping[str, list]) -> GraphDelta:
     return GraphDelta(tuple(nodes), tuple(edges))
 
 
+#: Where things stand in a file. An edit of a body moves these and nothing else.
+_PLACES = frozenset({"start_line", "end_line", "docstring", "local_refs", "call_lines"})
+
+
+def only_places_moved(delta: GraphDelta) -> bool:
+    """Whether *delta* holds the same nodes and edges, saying the same but for ``_PLACES``."""
+
+    def rest(attrs: Mapping[str, Any]) -> dict[str, Any]:
+        return {name: value for name, value in attrs.items() if name not in _PLACES}
+
+    return all(
+        moved.before is not None and moved.after is not None and rest(moved.before) == rest(moved.after)
+        for moved in (*delta.nodes, *delta.edges)
+    )
+
+
 def files_with_moved_links(delta: GraphDelta) -> set[str]:
     """Both files of every edge between two files that *delta* added, dropped or rewrote.
 
