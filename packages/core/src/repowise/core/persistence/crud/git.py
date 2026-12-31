@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ...analysis.health.signals import HISTORY_MIN_COMMITS as _HISTORY_MIN_COMMITS
 from ...analysis.health.signals import history_basis as _history_basis
 from ...co_change import CoChangePartner, parse_partners
+from ...git_row import MEASURED_KEY
 from ..batches import chunked
 from ..models import (
     Change,
@@ -285,6 +286,7 @@ async def get_ranked_git_fields(session: AsyncSession, repository_id: str) -> di
 # not run the walk — ESSENTIAL tier, or an incremental update without the
 # tracked-file set — reports the empty default for these; overwriting blindly
 # wiped the init-computed values for exactly the files that change most.
+# A row lists the fields its pass did read (``MEASURED_KEY``): those are written, empty too.
 _WALK_FIELD_EMPTIES: dict[str, tuple] = {
     "co_change_partners_json": ("[]", "", None),
     "co_change_partner_count": (0, None),
@@ -310,11 +312,13 @@ _GIT_METADATA_COLUMNS = tuple(
 def _git_metadata_values(stored: Mapping[str, Any], meta: dict) -> dict[str, Any]:
     """The fields of *meta* to write over the row that holds *stored*."""
     values: dict[str, Any] = {}
+    # A history-tier row is whole, and never has these signals.
+    measured = _WALK_FIELD_EMPTIES if meta.get("history_only") else meta.get(MEASURED_KEY, ())
     for key, val in meta.items():
         if key not in stored:
             continue
         current = stored[key]
-        empties = _WALK_FIELD_EMPTIES.get(key)
+        empties = None if key in measured else _WALK_FIELD_EMPTIES.get(key)
         if empties is not None and val in empties and current not in (None, *empties):
             continue  # keep the previously computed signal
         if isinstance(val, datetime) and _as_aware_utc(current) == _as_aware_utc(val):
