@@ -734,6 +734,21 @@ _KOTLIN_CLASS_LINE = re.compile(
 )
 
 
+def _kotlin_class_line(line: bytearray) -> re.Match[bytes] | None:
+    """Skip annotation arguments and constructor defaults before looking for the body."""
+    openings: list[int] = []
+    for token in re.finditer(rb"[(){}]", line):
+        if token[0] == b"(":
+            openings.append(token.start())
+        elif token[0] == b")" and openings:
+            start = openings.pop()
+            if not openings:
+                line[start : token.end()] = b" " * (token.end() - start)
+        elif not openings:
+            return _KOTLIN_CLASS_LINE.match(bytes(line))
+    return None
+
+
 def _kotlin_member_separator(body: bytes) -> int | None:
     """Find a spare byte just before the class closes, past any nested blocks."""
     depth = 1
@@ -780,8 +795,10 @@ def _kotlin_class_separators(source: bytes, errors: list[tuple[int, int]]) -> It
     for row, line in enumerate(_kotlin_class_code(source).split(b"\n")):
         start = next_start
         next_start += len(line) + 1
-        match = _KOTLIN_CLASS_LINE.match(line)
-        if not match or not any(lo <= row <= hi for lo, hi in errors):
+        if b"{" not in line or not any(lo <= row <= hi for lo, hi in errors):
+            continue
+        match = _kotlin_class_line(line)
+        if not match:
             continue
         offset = _kotlin_member_separator(match["body"])
         if offset is None:

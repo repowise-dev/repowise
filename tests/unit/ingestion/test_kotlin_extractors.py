@@ -405,6 +405,26 @@ object Matcher {{
             assert by_name[owner].start_line == by_name[name].start_line == line
             assert by_name[name].parent_name == owner
 
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "class A(val callback: () -> Unit = {})",
+            "class A(val callback: () -> Unit = { start() })",
+            '@Deprecated("legacy") class A',
+            '@Deprecated("use B", ReplaceWith("B()")) internal class A',
+        ],
+    )
+    def test_one_line_class_header_arguments(self, parser: ASTParser, header: str) -> None:
+        src = (
+            "class B { fun g() {} }\n" + header + " { fun f() {} }\nclass C { fun h() {} }\n"
+        ).encode()
+        result = self._parse(parser, src)
+        assert result.parse_errors == []
+        methods = {
+            (s.name, s.parent_name, s.start_line) for s in result.symbols if s.kind == "method"
+        }
+        assert methods == {("g", "B", 1), ("f", "A", 2), ("h", "C", 3)}
+
     def test_one_line_members_and_initializers(self, parser: ASTParser) -> None:
         src = b"""interface Reader { fun read(): Int }
 internal object Defaults { val count = 42 }
@@ -461,6 +481,7 @@ class Last { fun nested() = items.map { it.trim() } }
         ("src", "has_error"),
         [
             (b"class Ready { fun f() {}; }\nclass Empty { }\n", False),
+            (b'@Deprecated("legacy") class A { fun f() {} }\n', False),
             (b"class Broken { val x = }\n", True),
         ],
     )
