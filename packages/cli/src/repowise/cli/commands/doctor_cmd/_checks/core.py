@@ -378,11 +378,11 @@ def _update_lock_row(repo_path: _DoctorPath) -> DoctorCheck | None:
     return _check("Update lock", True, detail, check_id="update-lock", warn=True)
 
 
-def _owed_repair_row(state: dict) -> DoctorCheck | None:
+def _owed_repair_row(repo_path: _DoctorPath, state: dict) -> DoctorCheck | None:
     """A commit range an update could not store whole, which HEAD alone does not show."""
     from repowise.core.pipeline.incremental.repair import owed_repair_line
 
-    detail = owed_repair_line(state)
+    detail = owed_repair_line(state, repo_path)
     if detail is None:
         return None
     # The table prints no fix, so the command is in the detail too.
@@ -598,7 +598,7 @@ def core_checks(ctx: CheckContext) -> list[DoctorCheck]:
         if freshness is not None:
             ctx.index_behind = freshness.level == "warn"
             checks.append(freshness)
-        owed = _owed_repair_row(ctx.state)
+        owed = _owed_repair_row(ctx.repo_path, ctx.state)
         if owed is not None:
             checks.append(owed)
         checks.append(_store_format_row(ctx.repo_path))

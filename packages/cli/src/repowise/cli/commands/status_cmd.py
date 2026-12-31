@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import click
+from rich.markup import escape
 from rich.table import Table
 
 from repowise.cli.commands.config_cmd import suggested_for, suggested_line
@@ -799,8 +800,6 @@ def _next_actions_lines(view: dict | None) -> list[str]:
     """The "Next" block: where things stand and the first thing worth doing."""
     if view is None:
         return []
-    from rich.markup import escape
-
     from repowise.cli.commands.next_cmd import default_horizon, render_title, sentence
 
     # The week's sentence names both windows when the week is quiet; the row
@@ -935,7 +934,7 @@ def _workspace_rows(target: CommandTarget) -> list[dict]:
         )
         repo_state = load_state(abs_path)
         mapping_valid, damage = _member_mapping(abs_path)
-        unfinished_update = owed_repair_line(repo_state, entry.alias)
+        unfinished_update = owed_repair_line(repo_state, abs_path)
         row.update(
             files=file_count,
             symbols=symbol_count,
@@ -1092,8 +1091,6 @@ def _workspace_status(target: CommandTarget, fmt: str = "table") -> None:
         summary += f". [yellow]{total_stale} stale[/yellow]"
     damaged = [r for r in rows if r["damage"]]
     if damaged:
-        from rich.markup import escape
-
         summary += f". [red]{len(damaged)} with a damaged index[/red]"
     broken = [r for r in rows if r.get("mapping_valid") is False and not r["damage"]]
     if broken:
@@ -1105,7 +1102,7 @@ def _workspace_status(target: CommandTarget, fmt: str = "table") -> None:
 
     for r in rows:
         if r["unfinished_update"]:
-            console.print(f"  [yellow]{r['alias']}[/yellow]: {r['unfinished_update']}")
+            console.print(f"  [yellow]{r['alias']}[/yellow]: {escape(r['unfinished_update'])}")
 
     # A count that disagrees with the checkout is the cheap preflight #1748 asks
     # for, and it is invisible in the row above: both numbers look fine on their
@@ -1227,7 +1224,7 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
     from repowise.cli.commands._page_freshness import stale_page_count
     from repowise.core.pipeline.incremental.repair import owed_repair_line
 
-    unfinished_update = owed_repair_line(state)
+    unfinished_update = owed_repair_line(state, repo_path)
     stale_pages = run_async(stale_page_count(repo_path))
     from repowise.cli.providers.vector_store import legacy_store_notice
     from repowise.core.persistence.vector_store.numpy_store import vectors_dir
@@ -1308,7 +1305,7 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
     if stuck_update is not None:
         state_table.add_row("Update lock", f"[yellow]{stuck_update}[/yellow]")
     if unfinished_update is not None:
-        state_table.add_row("Unfinished update", f"[yellow]{unfinished_update}[/yellow]")
+        state_table.add_row("Unfinished update", f"[yellow]{escape(unfinished_update)}[/yellow]")
     state_table.add_row("Total pages", str(total_pages))
     state_table.add_row("Stale pages", str(stale_pages) if stale_pages is not None else "Unknown")
     state_table.add_row("Provider", state.get("provider", "—") or "—")
@@ -1453,8 +1450,6 @@ def _agent_line(repo_path: Path, view: dict | None) -> str | None:
     """The agent rung: its calls once one has called, else connect one or restart it and ask."""
     if view is None:
         return None
-    from rich.markup import escape
-
     from repowise.core.analysis.actions.setup import view_onboarding
 
     setup = view.get("setup") or {}
@@ -1472,8 +1467,6 @@ def _agent_line(repo_path: Path, view: dict | None) -> str | None:
 
 def _running_line(view: dict | None) -> str | None:
     """The running-system rung: connected, or its first step as ``repowise next`` lists it."""
-    from rich.markup import escape
-
     from repowise.core.analysis.actions.model import RUNGS
 
     rung = RUNGS["running_system"]

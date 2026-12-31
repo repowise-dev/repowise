@@ -212,5 +212,5 @@ def test_a_widened_given_up_or_junk_marker_is_not_kept():
     ids=["clean", "unreadable", "no-commit-id", "at-head", "no-steps", "steps", "held-deletion"],
 )
 def test_the_owed_line_names_a_command_only_when_it_repairs_something(state, says) -> None:
-    line = owed_repair_line({"last_sync_commit": _HEAD, **state})
+    line = owed_repair_line({"last_sync_commit": _HEAD, **state}, Path.cwd())
     assert line is None if says is None else says in line

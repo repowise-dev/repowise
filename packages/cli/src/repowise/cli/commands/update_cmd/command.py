@@ -1239,7 +1239,8 @@ def _widen_to_pending_repair(run: UpdateRun) -> None:
         # Dropped in memory only: every save_state past the lock builds on this dict.
         run.state.pop("pending_repair", None)
         run.repair_dropped = True
-    elif repaired_ref != base:
+    # A marker at HEAD follows a reset: the diff from the synced commit is that range.
+    elif repaired_ref not in (base, run.head):
         console.print(
             f"[dim]Re-covering commits an earlier update did not finish "
             f"persisting (from {repaired_ref[:8]}).[/dim]"

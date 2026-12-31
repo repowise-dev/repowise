@@ -87,21 +87,28 @@ def repair_is_owed(state: dict) -> bool:
     return readable and base != state.get("last_sync_commit")
 
 
-def owed_repair_line(state: dict, alias: str | None = None) -> str | None:
+def _path_argument(repo_path: Path) -> str:
+    """*repo_path* as a command names it: nothing when the command runs there."""
+    from repowise.core.workspace.members import quoted_path
+
+    here = repo_path.resolve() == Path.cwd().resolve()
+    return "" if here else f" {quoted_path(repo_path)}"
+
+
+def owed_repair_line(state: dict, repo_path: Path) -> str | None:
     """What an update failed to store and the command that settles it, or None.
 
     That update redoes the range, or says why it cannot (``dropped_repair_line``).
 
-    *alias* names a workspace member. ``--index-only``: at an unmoved HEAD a
+    ``--index-only``: at an unmoved HEAD a
     documentation update leaves the marker as it is.
     """
     from .prune import PRUNE_REFUSED_AT
 
-    repo = f" --repo {alias}" if alias else ""
     if PRUNE_REFUSED_AT in state:
         return (
             "The last update is on hold: many indexed files are missing from this checkout. "
-            f"`repowise update{repo}` says how to settle it."
+            f"`repowise update{_path_argument(repo_path)}` says how to settle it."
         )
     if not repair_is_owed(state):
         return None
@@ -110,19 +117,15 @@ def owed_repair_line(state: dict, alias: str | None = None) -> str | None:
     failed = f" ({named})" if named else ""
     return (
         f"An earlier update could not store everything{failed}. "
-        f"`repowise update{repo} --index-only` settles it."
+        f"`repowise update{_path_argument(repo_path)} --index-only` settles it."
     )
 
 
 def dropped_repair_line(reason: str, repo_path: Path) -> str:
     """What an update that gave a repair up tells the user: why, and the full re-index."""
-    from repowise.core.workspace.members import quoted_path
-
-    here = repo_path.resolve() == Path.cwd().resolve()
-    target = "" if here else f" {quoted_path(repo_path)}"
     return (
         f"Dropping the pending repair of an earlier update: {reason}. "
-        f"Run `repowise init{target} --force` to rebuild the index."
+        f"Run `repowise init{_path_argument(repo_path)} --force` to rebuild the index."
     )
 
 

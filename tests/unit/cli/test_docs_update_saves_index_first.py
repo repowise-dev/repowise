@@ -698,6 +698,7 @@ def test_status_and_doctor_name_a_repair_until_their_command_ran(repo, monkeypat
     _add_function(root)
     _commit(root, "c1")
     _failed_symbols(root, monkeypatch)
+    monkeypatch.chdir(root)
     command = "repowise update --index-only"
     line = (
         "An earlier update could not store everything (Symbol persist). "
@@ -740,8 +741,21 @@ def test_an_init_leaves_no_earlier_repair(repo, monkeypatch) -> None:
     assert "pending_repair" not in _state(root)
 
 
-def test_the_workspace_command_status_names_repairs_the_member(repo, monkeypatch) -> None:
+def test_the_owed_repair_is_settled_after_a_reset_to_its_commit(repo, monkeypatch) -> None:
+    root, _first = repo
+    _add_function(root)
+    _commit(root, "c1")
+    _failed_symbols(root, monkeypatch)
+    _git(root, "reset", "-q", "--hard", "HEAD~1")
+    done = _update(root, "--index-only")
+    assert done.exit_code == 0, done.output
+    assert "gamma" not in _symbols(root)
+    assert _unfinished(root) == [None, None]
+
+
+def test_the_command_status_names_is_for_that_repo(repo, monkeypatch) -> None:
     from repowise.core.workspace import RepoEntry, WorkspaceConfig
+    from repowise.core.workspace.members import quoted_path
 
     root, _first = repo
     _add_function(root)
@@ -754,8 +768,11 @@ def test_the_workspace_command_status_names_repairs_the_member(repo, monkeypatch
     assert status.exit_code == 0, status.output
     [member] = json.loads(status.output[status.output.index("{") :])["repos"]
     command = member["unfinished_update"].split("`")[1]
-    assert command == "repowise update --repo api --index-only"
-    done = CliRunner().invoke(cli, command.split()[1:])
+    assert command == f"repowise update {quoted_path(root)} --index-only"
+    doctor = CliRunner().invoke(cli, ["doctor", "--workspace", "--format", "json"])
+    checks = json.loads(doctor.output[doctor.output.index("{") :])["checks"]
+    assert [c["fix"] for c in checks if c["id"] == "unfinished-update"] == [command]
+    done = CliRunner().invoke(cli, ["update", "--repo", "api", "--index-only"])
     release_update_lock(root)
     assert done.exit_code == 0, done.output
     assert "gamma" in _symbols(root)

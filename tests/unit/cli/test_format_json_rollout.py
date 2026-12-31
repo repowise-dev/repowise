@@ -340,6 +340,7 @@ def test_workspace_status_names_an_update_that_could_not_finish(tmp_path, capsys
     from types import SimpleNamespace
 
     from repowise.cli.commands import status_cmd
+    from repowise.core.workspace.members import quoted_path
 
     (tmp_path / "api" / ".repowise").mkdir(parents=True)
     marker = {"from_commit": "a" * 40, "steps": ["Git persist"]}
@@ -350,7 +351,8 @@ def test_workspace_status_names_an_update_that_could_not_finish(tmp_path, capsys
     target = SimpleNamespace(ws_root=tmp_path, ws_config=ws_config)
     [row] = status_cmd._workspace_rows(target)
     assert row["stale"] is True
-    assert "`repowise update --repo api --index-only`" in row["unfinished_update"]
+    api = quoted_path(tmp_path / "api")
+    assert f"`repowise update {api} --index-only`" in row["unfinished_update"]
     status_cmd._workspace_status(target)
     assert "api: An earlier update could not store everything" in capsys.readouterr().out
 
