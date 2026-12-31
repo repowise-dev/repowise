@@ -114,9 +114,9 @@ def pair_lineage(
     _record_broken(base, head, paired_old, old_by_id, renames, similar is not None, lineage, events)
     carried = set(lineage.values())
     for body in added:
-        fresh = mint_lineage(body.symbol_id, commit)
-        if fresh in carried:  # minted for this id before, and its function moved on
-            fresh = mint_lineage(body.symbol_id, f"{commit}+")
+        seed = commit
+        while (fresh := mint_lineage(body.symbol_id, seed)) in carried:
+            seed = f"{seed}+"  # minted for this id before, and its function moved on
         lineage.setdefault(body.symbol_id, fresh)
     return LineagePlan(lineage, events)
 
