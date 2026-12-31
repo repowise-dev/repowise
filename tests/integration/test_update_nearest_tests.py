@@ -8,6 +8,7 @@ from contextlib import closing
 import pytest
 
 from repowise.cli.commands.update_cmd import command
+from tests.integration.test_update_moved_bars import _BASE as _MANY
 from tests.integration.test_update_moved_bars import _UPDATE, _cannot_read, _long, _Repo, _shown
 from tests.integration.update_parity.store_compare import compare
 
@@ -58,10 +59,11 @@ def test_a_test_of_a_function_comes_and_goes(tmp_path, monkeypatch) -> None:
 
 
 def test_a_deleted_test_leaves_the_functions_it_reached(tmp_path, monkeypatch) -> None:
-    """The finding stands, for another test is nearer, and the list of tests is shorter."""
+    """The finding stands, for another test is nearer, and the list of tests is shorter.
+    In a repository of a few files each would be judged again for its performance."""
     also = "tests/test_more.py"
     repo = _Repo(tmp_path, monkeypatch)
-    repo.commit({**_BASE, also: _test_of("first").replace("test_first", "test_more")})
+    repo.commit({**_MANY, **_BASE, also: _test_of("first").replace("test_first", "test_more")})
     repo.init()
     repo.commit({also: None})
     found = compare(repo.run(repo.path, _UPDATE), repo.fresh())[0]
