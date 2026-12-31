@@ -304,6 +304,41 @@ public static class CatalogExtensions {
 
         assert graph.has_edge("tools/Seed/Program.cs", "src/Web/OrdersController.cs")
 
+    def test_controller_project_resolved_once_across_multiple_hosts(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        for i in range(1, 4):
+            (tmp_path / f"Host{i}").mkdir(parents=True)
+            (tmp_path / f"Host{i}" / f"Host{i}.csproj").write_text("<Project Sdk=\"Microsoft.NET.Sdk.Web\" />\n")
+            (tmp_path / f"Host{i}" / "Program.cs").write_text('var builder = WebApplication.CreateBuilder(args);\n')
+        (tmp_path / "Host1" / "Controllers").mkdir()
+        for j in range(1, 5):
+            (tmp_path / "Host1" / "Controllers" / f"C{j}Controller.cs").write_text(
+                f"using Microsoft.AspNetCore.Mvc;\n[ApiController]\npublic class C{j}Controller : ControllerBase {{}}\n"
+            )
+
+        parsed = _build_parsed_files(tmp_path)
+        graph = nx.DiGraph()
+        for p in parsed:
+            graph.add_node(p)
+        ctx = _ctx(tmp_path, parsed)
+
+        from repowise.core.ingestion.framework_edges import aspnet
+
+        calls: list[str] = []
+        orig = aspnet._ProjectScope.project_of
+
+        def spy(self_scope: object, rel_path: str) -> Path | None:
+            calls.append(rel_path)
+            return orig(self_scope, rel_path)
+
+        monkeypatch.setattr(aspnet._ProjectScope, "project_of", spy)
+        add_framework_edges(graph, parsed, ctx, tech_stack=[])
+
+        ctrl_calls = [p for p in calls if p.endswith("Controller.cs")]
+        assert len(ctrl_calls) == 4
+
+
 
 # ---------------------------------------------------------------------------
 # Dynamic hints

@@ -152,13 +152,14 @@ def _add_aspnet_edges(
 
     # ---- 2. Entry point → controllers (MapControllers / UseEndpoints) ----
     project_scope = _project_scope(ctx, parsed_files)
+    controller_projects = {ctrl: project_scope.project_of(ctrl) for ctrl in controllers}
     for entry in entry_points:
         allowed_projects = project_scope(entry)
         for ctrl in controllers:
             if ctrl == entry:
                 continue
             if allowed_projects is not None:
-                ctrl_proj = project_scope.project_of(ctrl)
+                ctrl_proj = controller_projects[ctrl]
                 if ctrl_proj is not None and ctrl_proj not in allowed_projects:
                     continue
             if _add_edge_if_new(graph, entry, ctrl):
