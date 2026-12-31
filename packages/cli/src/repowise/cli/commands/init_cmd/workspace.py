@@ -83,6 +83,7 @@ from repowise.core.decision_lanes import record_decision_lanes, record_decisions
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.index_scope import MODEL_COMMAND
+from repowise.core.pipeline.held_files import tree_of_result
 from repowise.core.redaction import redact_secrets
 from repowise.core.source_sync import LEDGER_KEY
 from repowise.core.update_lock import init_in_progress, release_update_lock, try_acquire_update_lock
@@ -500,7 +501,7 @@ def _run_workspace_member(repo: Any, idx: int, total: int, ctx: _WorkspaceCtx) -
     # As single-repo init does, before the editor files that quote Fix first:
     # the Fix first queue writes each plan's and finding's judgement here, and
     # without it every surface that counts the queue reads "not judged".
-    refresh_read_snapshots(repo.path)
+    refresh_read_snapshots(repo.path, tree_of_result(result))
     ctx.files_written += write_editor_project_files(
         console,
         repo.path,
