@@ -208,22 +208,34 @@ def _dependents_of_vanishing_nodes(
     }
 
 
-def _importers(
-    seed: dict[str, Any], owners: dict[str, str], files: Collection[str]
-) -> set[str]:
-    """Files with an ``imports`` edge into one of *files*."""
-    wanted = set(files)
-    if not wanted:
-        return set()
-    return {
-        owners[source]
-        for source, target, attrs in seed.get("edges", ())
-        if target in wanted and source in owners and attrs.get("edge_type") == "imports"
-    }
+_Importers = Callable[[Iterable[str]], set[str]]
+
+
+def _importer_lookup(seed: dict[str, Any], owners: dict[str, str]) -> _Importers:
+    """The files with an ``imports`` edge into one of the files it is asked for.
+
+    The edges are read once, at the first question: a walk along the imports asks for
+    thousands of files, and a repository can have millions of edges.
+    """
+    importers: dict[str, set[str]] | None = None
+
+    def importers_of(files: Iterable[str]) -> set[str]:
+        nonlocal importers
+        wanted = set(files)
+        if not wanted:
+            return set()
+        if importers is None:
+            importers = defaultdict(set)
+            for source, target, attrs in seed.get("edges", ()):
+                if source in owners and attrs.get("edge_type") == "imports":
+                    importers[target].add(owners[source])
+        return set().union(*(importers.get(path, ()) for path in wanted))
+
+    return importers_of
 
 
 def _imported_names_seen(
-    seed: dict[str, Any], owners: dict[str, str], import_names: Iterable[tuple[str, Collection[str]]]
+    importers_of: _Importers, import_names: Iterable[tuple[str, Collection[str]]]
 ) -> set[str]:
     """The names an edited file's own imports touched, when another file imports it.
 
@@ -231,7 +243,7 @@ def _imported_names_seen(
     """
     names: set[str] = set()
     for path, touched in import_names:
-        if _importers(seed, owners, [path]):
+        if importers_of([path]):
             names |= set(touched)
     return names
 
@@ -257,8 +269,7 @@ def _rebound_by(
 
 
 def _names_typed_through(
-    seed: dict[str, Any],
-    owners: dict[str, str],
+    importers_of: _Importers,
     graph_builder: Any,
     edited: Collection[str],
     resolutions: dict[str, tuple],
@@ -294,7 +305,7 @@ def _names_typed_through(
         if fields is None:
             return None
         names |= declared_through(local, (), parsed_files[path], fields)
-        for importer in _importers(seed, owners, [path]):
+        for importer in importers_of([path]):
             bindings = [b for imp in parsed_files[importer].imports for b in imp.bindings]
             theirs = {b.local_name for b in bindings if b.exported_name in local}
             if any(b.local_name == "*" for b in bindings):
@@ -913,17 +924,18 @@ def expand_scope(
     scope |= _dependents_of_vanishing_nodes(
         seed, owners, graph_builder._graph, plan.removed, plan.scope
     )
-    scope |= _importers(seed, owners, plan.importers_of)
+    importers_of = _importer_lookup(seed, owners)
+    scope |= importers_of(plan.importers_of)
     targets_of = _import_lookup(graph_builder, resolutions)
     rerouted, carried = _rerouted_files(
         parsed_files, targets_of, set(plan.scope), resolutions, plan.unindexed_moved
     )
     scope |= rerouted
     # What a file passes on through its imports reaches only its importers.
-    passing = [p for p in plan.module_imports_changed if _importers(seed, owners, [p])]
+    passing = [p for p in plan.module_imports_changed if importers_of([p])]
     carried |= _passed_on_names(parsed_files, resolutions, targets_of, passing)
     rebound = _rebound_by(plan, parsed_files, resolutions, targets_of)
-    typed = _names_typed_through(seed, owners, graph_builder, set(plan.scope), resolutions, rebound)
+    typed = _names_typed_through(importers_of, graph_builder, set(plan.scope), resolutions, rebound)
     if typed is None:
         return PatchPlan(False, reason="a file a switched import passes through has no field record")
     if GO_CONTAINER_FIELD in typed:
@@ -931,7 +943,7 @@ def expand_scope(
     embedded = _hierarchy(typed, _class_index(parsed_files.values())[1]) if typed else set()
     carried |= _fields_of(resolutions, plan.retyped | embedded)
     carried |= _with_inherited_members(typed, parsed_files.values()) if typed else typed
-    names = set(plan.names) | carried | _imported_names_seen(seed, owners, plan.import_names)
+    names = set(plan.names) | carried | _imported_names_seen(importers_of, plan.import_names)
     # A changed default export travels under whatever name a re-export gives
     # it; ``default`` itself is spelled by syntax, not by the code reaching it.
     seeds = names | {"default"} if plan.importers_of else names
