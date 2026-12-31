@@ -57,10 +57,12 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from itertools import chain
 from typing import TYPE_CHECKING, Any
 
+from repowise.core.code_origin import CODE_ORIGINS
 from repowise.core.evidence.statement_join import (
     Clauses,
     Columns,
@@ -70,6 +72,7 @@ from repowise.core.evidence.statement_join import (
 from repowise.core.pyparse import parse_python
 
 from .instance_models import InstanceModels, _rebinds_self
+from .repo_facts import RepoFact
 from .sqlalchemy_models import (
     _RELATIONSHIP_CALLS,
     Model,
@@ -918,8 +921,6 @@ class _Reader:
         self.instances = InstanceModels(repo, self.models)
         #: Association tables by table name: whether code builds on them (:meth:`_unbuilt`).
         self._built_tables: dict[str, bool] = {}
-        #: Attribute names a ``subqueryload`` option names (:meth:`_subquery_loaded`).
-        self._subquery_names: frozenset[str] | None = None
         self.sites: set[StatementSite] = set()
         #: Builder nodes the reader read, with the module holding each.
         self.built: dict[ast.AST, tuple[_Module, _Value]] = {}
@@ -954,9 +955,7 @@ class _Reader:
         self._running: list[_Function] = []
         self._stack: list[int] = []
         self._mentioned: dict[tuple[str, int], frozenset[str]] = {}
-        #: The send names a production function of the repo defines, with its widest arity.
-        self._defined: dict[str, tuple[int, bool]] | None = None
-        self.criteria = _global_criteria(repo)
+        self.criteria: bool = repo.facts.get(_CRITERIA_FACT)
 
     def read(self, mods: Iterable[_Module]) -> None:
         pending = list(mods)
@@ -1139,10 +1138,8 @@ class _Reader:
         """Whether a repo function of the send's name may be the one called (a
         wrapper that forwards); for ``get``, only one taking two arguments or more.
         On a receiver named like a session (``session``, ``db.session``) only a
-        wrapper that may wrap a session's send (:func:`_wrappers`) may be."""
-        if self._defined is None:
-            self._defined = _wrappers(self.repo)
-        found = self._defined.get(name)
+        wrapper that may wrap a session's send (:func:`_wraps`) may be."""
+        found = self.repo.facts.get(_WRAPPERS).get(name)
         if found is None:
             return False
         width, on_session = found
@@ -1209,13 +1206,7 @@ class _Reader:
         hidden = self._hidden_relationships()
         # A ``column_property`` set after the class (``Offer.n = column_property(...)``)
         # adds an expression the model reader never sees: no load is then said plain.
-        late = any(
-            any(name in text for name in _LATE_PROPERTIES)
-            and path.endswith(".py")
-            and self.repo.origin(path) not in ("test", "docs_example")
-            and _LATE_PROPERTY_RE.search(text)
-            for path, text in self.repo.texts.items()
-        )
+        late = self.repo.facts.get(_LATE)
         for model, rel in self.models.relationships():
             for target in self.models.targets(rel.path, rel.target):
                 keyed = hidden is not None and not {model.name, target.name} & hidden
@@ -1237,13 +1228,7 @@ class _Reader:
         names (``subqueryload(A.b)``, ``subqueryload("b")``): such a
         relationship's statements may be its subquery-eager loads, not loads
         on access."""
-        if self._subquery_names is None:
-            names: set[str] = set()
-            for path, text in self.repo.texts.items():
-                if path.endswith(".py") and self.repo.origin(path) == "production":
-                    names |= _subquery_options(text)
-            self._subquery_names = frozenset(names)
-        return self._subquery_names
+        return self.repo.facts.get(_SUBQUERY_LOADED)
 
     def _unbuilt(self, table: Model | None) -> Model | None:
         """*table* (a ``secondary=`` association table) when only the ORM's own
@@ -1261,17 +1246,19 @@ class _Reader:
     def _names_table(self, table: Model) -> bool:
         """Whether production code names *table* beyond its declaration and
         ``secondary=``, or calls ``with_parent``."""
-        name, spelled = re.escape(table.name), re.escape(table.table)
-        declared = re.compile(
-            rf"\b{name}\s*=\s*[\w.]*Table\s*\(\s*[\"']{spelled}[\"']"
-            rf"|\bsecondary\s*=\s*(?:{name}\b|[\"']{spelled}[\"'])"
-        )
-        named = re.compile(rf"\b{name}\b|[\"']{spelled}[\"']|\bwith_parent\b")
-        return any(
-            named.search(declared.sub(" ", text))
-            for path, text in self.repo.texts.items()
-            if path.endswith(".py") and self.repo.origin(path) == "production"
-        )
+        if self.repo.facts.get(_WITH_PARENT):
+            return True
+        self.repo.consulted.add(table.table)
+        both = f"{table.name}.{table.table}"
+        for path, text in self.repo.texts.items():
+            if (
+                path.endswith(".py")
+                and self.repo.origin(path) == "production"
+                and names_table(text, both)
+            ):
+                self.repo.facts.rests_on(path, "table", both)
+                return True
+        return False
 
     def _hidden_relationships(self) -> set[str] | None:
         """The model class names a relationship the reader cannot place may
@@ -1280,12 +1267,7 @@ class _Reader:
         class. None when a class may be mapped where no model is read
         (``map_imperatively``, ``mapper(...)``, a ``__table__`` class): then any
         relationship may have a twin the reader never sees."""
-        if any(
-            ("mapper" in text or "map_imperatively" in text)
-            and path.endswith(".py")
-            and _IMPERATIVE_RE.search(text)
-            for path, text in self.repo.texts.items()
-        ):
+        if self.repo.facts.get(_IMPERATIVE):
             return None
         out: set[str] = set()
         for model, rel in self.models.relationships():
@@ -1369,36 +1351,37 @@ def _assigned_relationships(mod: _Module) -> set[str]:
 _WRAPPER_RE = re.compile(rf"def(?<!\wdef)\s+({'|'.join(sorted(_SEND | {_PAGINATE, 'get'}))})\s*\(")
 
 
-def _wrappers(repo: _Repo) -> dict[str, tuple[int, bool]]:
-    """Each send name (``execute``, ``get``, ...) a function of the repo's
-    production code defines: the most arguments one takes (besides ``self`` /
-    ``cls``; ``*args`` counts two), and whether one may wrap a session's send:
+def _wraps(text: str) -> dict[str, list[int]]:
+    """Each send name (``execute``, ``get``, ...) a function of a file defines: the
+    most arguments one takes (besides ``self`` / ``cls``; ``*args`` counts two),
+    and whether one may wrap a session's send (1) or not (0):
     a method of a ``Session`` subclass (through the file's own classes too), or
     one that passes its own parameter on as a send's statement or model
-    (:func:`_forwards`, a session held by composition). Every Python
-    file is read, not only the parsed ones: a wrapper's file need not name
-    SQL. A test double never runs in production, so tests and doc examples
-    are left out."""
-    out: dict[str, tuple[int, bool]] = {}
+    (:func:`_forwards`, a session held by composition). Asked
+    of every Python file, not only the parsed ones: a wrapper's file need not
+    name SQL. A test double never runs in production."""
+    names = set(_WRAPPER_RE.findall(text))
+    if not names:
+        return {}
+    try:
+        tree = parse_python(text)
+    except (SyntaxError, ValueError):
+        return {name: [99, 1] for name in names}  # unread: may take anything
+    in_session = {id(item) for cls in _session_classes(tree) for item in cls.body}
+    return _widest(
+        {node.name: [_arity(node), int(id(node) in in_session or _forwards(node))]}
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name in names
+    )
 
-    def add(name: str, width: int, on_session: bool) -> None:
-        old_width, old_session = out.get(name, (0, False))
-        out[name] = (max(old_width, width), old_session or on_session)
 
-    for path, text in repo.texts.items():
-        found = set(_WRAPPER_RE.findall(text)) if path.endswith(".py") else set()
-        if not found or repo.origin(path) in ("test", "docs_example"):
-            continue
-        try:
-            tree = parse_python(text)
-        except (SyntaxError, ValueError):
-            for name in found:
-                add(name, 99, True)  # unread: may take anything
-            continue
-        in_session = {id(item) for cls in _session_classes(tree) for item in cls.body}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name in found:
-                add(node.name, _arity(node), id(node) in in_session or _forwards(node))
+def _widest(found: Iterable[Mapping[str, list[int]]]) -> dict[str, list[int]]:
+    """The wrappers of several files or functions as one (:func:`_wraps`)."""
+    out: dict[str, list[int]] = {}
+    for wraps in found:
+        for name, (width, on_session) in wraps.items():
+            old_width, old_session = out.get(name, (0, 0))
+            out[name] = [max(old_width, width), old_session | on_session]
     return out
 
 
@@ -1473,16 +1456,47 @@ def _session_named(node: ast.expr) -> bool:
     return name is not None and name.lower().endswith("session")
 
 
-def _global_criteria(repo: _Repo) -> bool:
-    """Whether production code may add a condition to statements no query shows
-    (``with_loader_criteria``, a ``do_orm_execute`` hook, a custom ``Query``)."""
-    return any(
-        any(name in text for name in _CRITERIA)
-        and path.endswith(".py")
-        and repo.origin(path) not in ("test", "docs_example")
-        and _CRITERIA_RE.search(text) is not None
-        for path, text in repo.texts.items()
+def names_table(text: str, name: str) -> bool:
+    """Whether *text* names an association table (*name*: its Python name, a dot, its
+    table name) beyond its declaration and ``secondary=``."""
+    python_name, _, table = name.partition(".")
+    if python_name not in text and table not in text:
+        return False
+    name, spelled = re.escape(python_name), re.escape(table)
+    declared = re.compile(
+        rf"\b{name}\s*=\s*[\w.]*Table\s*\(\s*[\"']{spelled}[\"']"
+        rf"|\bsecondary\s*=\s*(?:{name}\b|[\"']{spelled}[\"'])"
     )
+    return re.search(rf"\b{name}\b|[\"']{spelled}[\"']", declared.sub(" ", text)) is not None
+
+
+def _says(words: Iterable[str], pattern: re.Pattern[str]) -> Callable[[str], bool]:
+    """Whether a text matches *pattern*, which needs one of *words* (quicker to look for)."""
+    return lambda text: any(w in text for w in words) and pattern.search(text) is not None
+
+
+#: Production code may add a condition to statements no query shows
+#: (``with_loader_criteria``, a ``do_orm_execute`` hook, a custom ``Query``).
+_CRITERIA_FACT = RepoFact("criteria", _says(_CRITERIA, _CRITERIA_RE), any)
+_LATE = RepoFact("late", _says(_LATE_PROPERTIES, _LATE_PROPERTY_RE), any)
+_IMPERATIVE = RepoFact(
+    "imperative", _says(("mapper", "map_imperatively"), _IMPERATIVE_RE), any, without=()
+)
+_NOT_PRODUCTION = frozenset(CODE_ORIGINS) - {"production"}
+_SUBQUERY_LOADED = RepoFact(
+    "subquery_loaded",
+    lambda text: sorted(_subquery_options(text)),
+    lambda found: frozenset(chain.from_iterable(found)),
+    without=_NOT_PRODUCTION,
+)
+_WITH_PARENT = RepoFact(
+    "with_parent",
+    _says(("with_parent",), re.compile(r"\bwith_parent\b")),
+    any,
+    without=_NOT_PRODUCTION,
+)
+_WRAPPERS = RepoFact("wrappers", _wraps, _widest)
+FACTS = (_CRITERIA_FACT, _LATE, _IMPERATIVE, _SUBQUERY_LOADED, _WITH_PARENT, _WRAPPERS)
 
 
 def _arity(node: ast.FunctionDef | ast.AsyncFunctionDef) -> int:

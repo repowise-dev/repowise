@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
@@ -352,13 +352,15 @@ class Models:
             return {}
         found: dict[str, list[tuple[str, int]]] = {a: [] for a in names}
         shared: set[str] = set()
-        pattern = re.compile(rf"\.\s*({'|'.join(sorted(map(re.escape, names)))})\b")
+        pattern = _attribute_re(names)
         for path, text in self.repo.texts.items():
             tree = self._tree(path, text) if pattern.search(text) else None
             if tree is None:
                 continue
             declared, reads = _attribute_uses(tree, names)
             shared |= declared
+            for attr in declared:
+                self.repo.facts.rests_on(path, "declares", f"{names[attr]}.{attr}")
             if self.repo.origin(path) == "production":
                 for attr, line in reads:
                     found[attr].append((path, line))
@@ -1080,6 +1082,23 @@ def _attribute_uses(
             continue
         todo += [(child, classes) for child in child_nodes(node)]
     return declared, [(attr, line) for attr, line, holder in reads if holder not in named]
+
+
+def declares_attribute(text: str, name: str) -> bool:
+    """Whether *text* takes ``Model.attribute`` *name* off an object, and a class of its own
+    other than that model declares it."""
+    model, _, attr = name.partition(".")
+    if _attribute_re([attr]).search(text) is None:
+        return False
+    try:
+        return bool(_attribute_uses(parse_python(text), {attr: model})[0])
+    except (SyntaxError, ValueError):
+        return False
+
+
+def _attribute_re(names: Iterable[str]) -> re.Pattern[str]:
+    """Any of *names* taken off an object."""
+    return re.compile(rf"\.\s*({'|'.join(sorted(map(re.escape, names)))})\b")
 
 
 def _members(cls: ast.ClassDef) -> Iterator[str]:
