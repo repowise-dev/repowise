@@ -304,7 +304,7 @@ def _finish_outcome(
         with timed(timings, "decisions_shared"):
             keep_decisions_current(repo_path)
         with timed(timings, "read_snapshots"):
-            refresh_read_snapshots(repo_path)
+            refresh_read_snapshots(repo_path, walked)
         with timed(timings, "routes"):
             refresh_stale_tables(repo_path)
         with timed(timings, "contracts"):

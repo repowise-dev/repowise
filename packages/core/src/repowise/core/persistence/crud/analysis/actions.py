@@ -17,7 +17,7 @@ builds it and stores it for the next one.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -68,6 +68,7 @@ from repowise.core.analysis.finding_registry import excluded_types
 from repowise.core.analysis.health.perf.actionability import MEASURED_HOTSPOT
 from repowise.core.analysis.test_reachability import (
     any_tests_reaching,
+    cached_test_masks,
     write_test_masks_snapshot,
 )
 from repowise.core.setup_state import record_setup
@@ -693,7 +694,7 @@ async def write_actions_snapshot(session: AsyncSession, repo_id: str) -> bool:
 
 
 async def write_read_snapshots(
-    session: AsyncSession, repo_id: str
+    session: AsyncSession, repo_id: str, held: Mapping[str, bytes | None] | None = None
 ) -> list[tuple[str, Exception]]:
     """Store the Fix first queue, then the actions view that quotes its head,
     then the test masks that view's build read, then the run's component
@@ -703,8 +704,14 @@ async def write_read_snapshots(
     wrote them or a later one. Best-effort, each in its own savepoint: a view
     that fails to build is built live on read instead. Returns
     ``(snapshot, error)`` per snapshot not written, for a caller whose output
-    the core log level hides.
+    the core log level hides. *held* is the files the run has in memory.
     """
+    if held:
+        # Every view below asks for the masks; this answer is the one they get.
+        try:
+            await cached_test_masks(session, repo_id, store=False, held=held)
+        except Exception as exc:  # each view reads them itself, and reports its own failure
+            logger.debug("test masks not read ahead: %s", exc)
     failed: list[tuple[str, Exception]] = []
     writers = (
         ("fix_first", write_fix_first_snapshot),

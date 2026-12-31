@@ -84,7 +84,7 @@ def test_the_up_to_date_outcome_refreshes_the_views(tmp_path: Path, monkeypatch)
     _install_recorders(monkeypatch, calls)
     monkeypatch.setattr(upd_cmd, "try_acquire_update_lock", lambda *_: None)
     monkeypatch.setattr(
-        upd_cmd, "refresh_read_snapshots", lambda _p: calls.update(views=calls.get("views", 0) + 1)
+        upd_cmd, "refresh_read_snapshots", lambda *_: calls.update(views=calls.get("views", 0) + 1)
     )
     _invoke_update(repo)
     assert calls.get("views") == 1
@@ -101,7 +101,7 @@ def test_a_snapshot_not_written_is_named_with_its_error(tmp_path: Path, monkeypa
     async def opened(_root):
         yield (object(), "r1")
 
-    async def failing(_session, _repo_id):
+    async def failing(_session, _repo_id, _held):
         return [("component", TypeError("key must be bytes [red]x[/red]\n  long traceback"))]
 
     monkeypatch.setattr(helpers, "repo_index_session", opened)

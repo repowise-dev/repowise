@@ -60,7 +60,7 @@ def record_index_outcome(
         return
 
 
-def refresh_read_snapshots(repo_path: Any) -> bool:
+def refresh_read_snapshots(repo_path: Any, walked: WalkedTree | None = None) -> bool:
     """Store the Fix first queue and the next-actions view for the next reader.
 
     A named step at every outcome of ``repowise update`` and at the end of
@@ -74,13 +74,15 @@ def refresh_read_snapshots(repo_path: Any) -> bool:
     the core log, which an update keeps at ERROR. Returns whether the views
     were written: ``False`` on a failure and when the store could not be opened
     or holds no repository row, so a caller that skips unchanged repos retries.
+    *walked* is the files the run read, for a view that needs their text.
     """
     from repowise.cli.helpers import repo_index_session
     from repowise.core.persistence.crud.analysis.actions import write_read_snapshots
 
     async def _run() -> list[tuple[str, Exception]] | None:
         async with repo_index_session(Path(repo_path)) as opened:
-            return None if opened is None else await write_read_snapshots(*opened)
+            held = walked.files if walked else None
+            return None if opened is None else await write_read_snapshots(*opened, held)
 
     try:
         failed = run_async(_run())
