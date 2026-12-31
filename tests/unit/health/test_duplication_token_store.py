@@ -321,6 +321,53 @@ def test_a_damaged_block_nothing_reads_does_not_stop_the_rewrite(tmp_path: Path,
     assert report.diagnostics.get("incremental") is True
 
 
+@pytest.mark.parametrize("meanwhile", ["replaced", "unreadable"])
+def test_a_base_lost_before_the_rewrite_copies_it_costs_only_the_save(
+    tmp_path: Path, monkeypatch, meanwhile: str
+):
+    """The update succeeds and writes nothing over the file. The next one finds no
+    entry for the last ``a.py``, scans in full, and the one after splices."""
+    monkeypatch.setattr(token_cache_mod, "_COMPACT_SHARE", 0.0)
+    cache_dir = _seed(tmp_path, {**_FILES, "c.py": _FAR})
+    base = cache_dir / _CACHE_FILENAME
+    other = _cache(cache_dir)
+    # Theirs goes first, so every offset this cache holds is wrong in their file.
+    other.put("theirs", ["ID"] * 30, [""] * 30, 1, [(7, 0, 1, 1)])
+    for name in [*_FILES, "c.py"]:
+        other.retain(_digest(tmp_path / name))
+    write, path_open = token_cache_mod.write_base, Path.open
+    left: list[bytes] = []
+
+    def interrupted(*args, before_replace, **kwargs):
+        before_replace()  # this cache's handle, so the next copy reopens the file
+        monkeypatch.setattr(token_cache_mod, "write_base", write)
+        if meanwhile == "replaced":
+            other.save()
+        left.append(base.read_bytes())
+
+        def refuse(self, *a, **k):
+            if self == base:
+                raise PermissionError(self)
+            return path_open(self, *a, **k)
+
+        with monkeypatch.context() as patch:
+            if meanwhile == "unreadable":
+                patch.setattr(Path, "open", refuse)
+            return write(*args, before_replace=before_replace, **kwargs)
+
+    monkeypatch.setattr(token_cache_mod, "write_base", interrupted)
+    (tmp_path / "a.py").write_text(_BODY.replace("doit", "edited"))
+    report = _incremental(_parsed(tmp_path), cache_dir, {"a.py"})
+
+    assert _key(report) == _key(_full(_parsed(tmp_path)))
+    assert base.read_bytes() == left[0]
+    assert not list(cache_dir.glob("*.pkltmp"))
+    (tmp_path / "a.py").write_text(_BODY.replace("doit", "again"))
+    assert "incremental" not in _update_matches_fresh(tmp_path, cache_dir, {"a.py"}).diagnostics
+    (tmp_path / "a.py").write_text(_BODY.replace("doit", "third"))
+    assert _update_matches_fresh(tmp_path, cache_dir, {"a.py"}).diagnostics.get("incremental")
+
+
 @pytest.mark.parametrize("changed", ["version", "tokenizer"])
 def test_a_base_of_another_version_runs_the_full_pipeline(
     tmp_path: Path, monkeypatch, changed: str
