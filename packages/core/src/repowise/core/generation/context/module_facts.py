@@ -29,6 +29,7 @@ from typing import Any, NamedTuple
 
 from repowise.core.analysis.execution_flows import rank_by_importance
 from repowise.core.fsutils import strip_dir_prefix as relative_to
+from repowise.core.ids import is_external
 from repowise.core.ingestion.skipped_files import read_skipped_files
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
@@ -449,7 +450,7 @@ def build_module_facts(
             if pair[0] != pair[1]:
                 part_edges[pair] += 1
                 edge_names[pair].update(data.get("imported_names") or ())
-        elif "::" not in target:
+        elif "::" not in target and not is_external(target):
             depends_on[_area(target)] += 1
             depends_names[_area(target)].update(data.get("imported_names") or ())
     used_by, used_names = _importers(graph, members)
