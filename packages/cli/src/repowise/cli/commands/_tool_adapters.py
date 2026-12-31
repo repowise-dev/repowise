@@ -8,6 +8,7 @@ nothing to say. This module owns those three so the four commands stay thin.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any, NoReturn
@@ -203,16 +204,29 @@ TOOL_TO_COMMAND = {
 }
 
 
+_TOOL_NAME = re.compile("|".join(_TOOL_TO_COMMAND))
+
+
 def as_cli_prose(text: str) -> str:
-    """Rewrite MCP tool names in a message meant for a human at a terminal.
+    """Rewrite MCP tool names and calls in a message meant for a human at a terminal.
+
+    A call with arguments becomes the command to type (``_hint_calls``); a name
+    on its own, or a call that cannot be read, becomes the bare command.
 
     Applied only on the table path. A JSON consumer is reading the tool's own
     projection and is better served by the tool's own vocabulary, so the
     payload keeps the names it was given.
     """
-    for tool, command in _TOOL_TO_COMMAND.items():
-        text = text.replace(tool, command)
-    return text
+    from repowise.cli.commands._hint_calls import command_for_call
+
+    out, at = [], 0
+    while match := _TOOL_NAME.search(text, at):
+        command = _TOOL_TO_COMMAND[match[0]]
+        call = command_for_call(match[0], command, text, match.end())
+        rewritten, end = call or (command, match.end())
+        out += [text[at : match.start()], rewritten]
+        at = end
+    return "".join([*out, text[at:]])
 
 
 #: Keys the tools attach *beside* ``error`` to make it recoverable.

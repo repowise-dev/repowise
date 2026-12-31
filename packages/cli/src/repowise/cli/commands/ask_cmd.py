@@ -181,11 +181,16 @@ def ask_command(
     if fmt == "json":
         emit_json(projected)
         return
+    if payload.get("degraded") == "no-llm-provider" and projected["confidence"] == "low":
+        # No model wrote this answer: it is the tool's own next step.
+        projected["answer"] = _ta.as_cli_prose(projected["answer"])
     _render(projected)
     _ta.print_index_note(payload, fmt)
 
 
 def _render(projected: dict) -> None:
+    from rich.markup import escape
+
     from repowise.cli.helpers import console
 
     answer = projected.get("answer") or ""
@@ -215,7 +220,7 @@ def _render(projected: dict) -> None:
         # The value-grounding gate ("the numbers may be synthesised, read X
         # before citing one") and the degraded-retrieval reason live only
         # here, so a table path that skips it drops the caveat on the answer.
-        console.print(f"[dim]{_ta.as_cli_prose(str(projected['note']))}[/dim]")
+        console.print(f"[dim]{escape(_ta.as_cli_prose(str(projected['note'])))}[/dim]")
     if projected.get("unused_key"):
         click.echo(projected["unused_key"])
     if projected.get("dropped_blocks"):
@@ -227,8 +232,6 @@ def _render(projected: dict) -> None:
         # Printed as-is and escaped: the marker carries its own "restore:
         # repowise expand <ref>" instruction, and it opens with a bracket,
         # which rich would parse as a style tag and delete outright.
-        from rich.markup import escape
-
         console.print(escape(str(projected["omission_marker"])), style="cyan")
 
     guesses = projected.get("best_guesses") or []
@@ -242,7 +245,7 @@ def _render(projected: dict) -> None:
     if projected.get("next_action_hint"):
         # The tools write their hints for an agent holding the MCP surface, so
         # names like get_context land in front of someone who cannot run one.
-        console.print(f"\n[bold]Next[/bold] {_ta.as_cli_prose(projected['next_action_hint'])}")
+        console.print(f"\n[bold]Next[/bold] {escape(_ta.as_cli_prose(projected['next_action_hint']))}")
 
     for label, key in (
         ("Citations", "citations"),

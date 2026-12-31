@@ -721,12 +721,98 @@ def test_a_tool_error_is_rewritten_into_commands_a_cli_user_can_run(monkeypatch,
         symbol_command,
         ["a.py::Nope"],
         repo,
-        {"error": "Symbol not found. Use get_context to list available symbols."},
+        {
+            "error": "Symbol not found. Use get_context to list available symbols.",
+            "remedy": 'Or run get_context(targets=["a.py", "b.py"], include=["symbols"]).',
+        },
         expect_exit=1,
     )
     printed = result.stdout + (result.stderr or "")
-    assert "repowise context" in printed
+    assert "Use repowise context to list" in printed
+    assert "Or run repowise context a.py b.py --include symbols." in printed
     assert "get_context" not in printed
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # A name on its own stays the bare command.
+        ("Use get_context to list symbols.", "Use repowise context to list symbols."),
+        (
+            'Whole file: get_context(targets=["shop/cart.py"], include=["skeleton"]).',
+            "Whole file: repowise context shop/cart.py --include skeleton.",
+        ),
+        (
+            'One symbol: get_symbol("shop/cart.py::<name>").',
+            'One symbol: repowise symbol "shop/cart.py::<name>".',
+        ),
+        (
+            "get_context(targets=['a.py', 'my dir/b.py'], include=['callers', 'callees'])",
+            'repowise context a.py "my dir/b.py" --include callers --include callees',
+        ),
+        ('get_why(query="why JWT?", targets=["a.py", "b.py"])',
+         'repowise why "why JWT?" --target a.py --target b.py'),
+        ('get_answer(question="how?", scope="src/")', 'repowise ask "how?" --scope src/'),
+        # The regex is written as it is, not as a Python literal.
+        (r'search_codebase(query="\bfoo\b", limit=5)', r'repowise search "\bfoo\b" --limit 5'),
+        ("get_symbol('a.py::it\\'s $x')", "repowise symbol 'a.py::it'\"'\"'s $x'"),
+        ('get_context(targets=["a.py"], compact=False)', "repowise context a.py --no-compact"),
+        # Only ``search`` reads every repo of a workspace.
+        ('search_codebase(query="x", repo="all")', "repowise search x --all"),
+        ('get_context(targets=["a.py"], repo="all")', "repowise context a.py"),
+        ('get_context(targets=["a.py"], repo="api")', "repowise context a.py --repo api"),
+        # No option for it on the command, so no flag.
+        ("get_symbol('a.py:4-40', depth=2)", "repowise symbol a.py:4-40"),
+        ('get_context(targets=["a.py"], rename_to="b", repo=None)', "repowise context a.py"),
+        # What the reader has to fill in.
+        ("get_why(targets=[file]) first.", 'repowise why --target "<file>" first.'),
+        ("get_why(targets=[...]) says why.", "repowise why --target ... says why."),
+        # A symbol that is named like a tool.
+        ('get_symbol("answer.py::get_answer")', "repowise symbol answer.py::get_answer"),
+        # Not a call that can be read: only the name, as for any prose.
+        ("get_symbol (one) or get_context", "repowise symbol (one) or repowise context"),
+        ('get_context(targets=["a.py"', 'repowise context(targets=["a.py"'),
+        ('get_symbol(reference={"a": 1})', 'repowise symbol(reference={"a": 1})'),
+    ],
+)
+def test_a_tool_call_in_a_hint_becomes_the_command_to_type(text, expected):
+    assert _ta.as_cli_prose(text) == expected
+
+
+def test_every_flag_a_hint_can_name_is_an_option_of_its_command():
+    from repowise.cli.commands._hint_calls import CALL_FORMS
+    from repowise.cli.main import cli
+
+    assert set(CALL_FORMS) == set(_ta._TOOL_TO_COMMAND)
+    for tool, form in CALL_FORMS.items():
+        command = cli.get_command(None, _ta._TOOL_TO_COMMAND[tool].split()[1])
+        options = {opt for param in command.params for opt in param.opts}
+        named = {*form.flags.values(), *(flag for _, flag in form.switches.values())}
+        assert named <= options, tool
+
+
+def test_a_hint_for_a_bracketed_path_keeps_the_path(monkeypatch, repo):
+    """Rich reads ``[id]`` as a style tag and would drop it from the command."""
+    note = 'Whole file: get_context(targets=["app/[id]/page.tsx"], include=["skeleton"]).'
+    command = 'repowise context "app/[id]/page.tsx" --include skeleton'
+    file_listing = {"symbol_id": "p", "file": "p", "kind": "file", "symbols": [], "note": note}
+    result = _invoke(monkeypatch, symbol_command, ["p"], repo, file_listing)
+    assert command in result.stdout
+    result = _invoke(
+        monkeypatch, ask_command, ["q"], repo, {**ANSWER_PAYLOAD, "next_action_hint": note}
+    )
+    assert command in result.stdout
+
+
+def test_the_answer_is_rewritten_only_when_no_model_wrote_it(monkeypatch, repo):
+    answer = 'Read a.py, or call get_context(targets=["a.py"], include=["skeleton"]).'
+    keyless = {"answer": answer, "confidence": "low", "degraded": "no-llm-provider"}
+    result = _invoke(monkeypatch, ask_command, ["q"], repo, keyless)
+    assert "or call repowise context a.py --include skeleton." in result.stdout
+    result = _invoke(monkeypatch, ask_command, ["q", "--format", "json"], repo, keyless)
+    assert json.loads(result.stdout)["answer"] == answer
+    result = _invoke(monkeypatch, ask_command, ["q"], repo, {"answer": answer, "confidence": "low"})
+    assert answer in result.stdout
 
 
 def test_a_bare_file_path_prints_its_symbol_names(monkeypatch, repo):
