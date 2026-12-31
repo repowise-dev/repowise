@@ -169,6 +169,42 @@ async def test_update_path_keeps_non_code_co_change_partner(tmp_path) -> None:
     assert "t.html" in partners
 
 
+@pytest.mark.parametrize("changed", ["hub.py", "stronger.py"])
+async def test_update_and_fresh_index_order_partners_alike(tmp_path, changed) -> None:
+    """Two weights that round to one value keep their exact order on both paths,
+    whether the update re-indexes the file or refreshes it as an idle one."""
+    import json
+
+    import git as gitpython
+
+    repo = gitpython.Repo.init(tmp_path)
+    with repo.config_writer() as cw:
+        cw.set_value("user", "name", "Alice")
+        cw.set_value("user", "email", "alice@example.com")
+    for n, partner in enumerate(["stronger.py", "a_weaker.py", "a_weaker.py", "stronger.py"]):
+        _commit_dated(
+            repo,
+            tmp_path,
+            {"hub.py": f"x = {n}\n", partner: f"y = {n}\n"},
+            f"feat: joint change {n}",
+            f"2024-01-0{n + 1}T00:00:00",
+        )
+    repo.close()
+
+    _summary, full = await GitIndexer(tmp_path, tier=GitIndexTier.FULL).index_repo("repo1")
+    fresh = next(m for m in full if m["file_path"] == "hub.py")
+    sink: dict[str, dict] = {}
+    rows = await GitIndexer(tmp_path, tier=GitIndexTier.FULL).index_changed_files(
+        [changed], all_files={"hub.py", "stronger.py", "a_weaker.py"}, idle_decay_sink=sink
+    )
+    updated = {**sink, **{m["file_path"]: m for m in rows}}["hub.py"]
+
+    assert updated["co_change_partners_json"] == fresh["co_change_partners_json"]
+    partners = json.loads(fresh["co_change_partners_json"])
+    assert len({p["co_change_count"] for p in partners}) == 1
+    assert [p["file_path"] for p in partners] == ["stronger.py", "a_weaker.py"]
+
+
 async def test_update_path_essential_tier_skips_co_change_walk(tmp_path) -> None:
     _build_repo_with_cochange(tmp_path)
 
