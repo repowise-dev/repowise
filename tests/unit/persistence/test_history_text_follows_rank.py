@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
+from repowise.core.analysis.health.models import HealthFindingData, Severity
 from repowise.core.co_change import STRUCTURAL_UNEXPLAINED
 from repowise.core.persistence import crud
 from repowise.core.persistence.models import GitMetadata, HealthFinding
-from repowise.core.pipeline.incremental.health import refresh_unchanged_history
+from repowise.core.pipeline.incremental.health import _moved_says, refresh_unchanged_history
 from tests.unit.persistence.test_plans_follow_history import _IDLE, _seed
 
 
@@ -108,3 +110,41 @@ async def test_one_of_two_findings_of_a_marker_moves(async_session, tmp_path) ->
     assert second.keys() == first.keys()
     moved = [json.loads(second[key][1]) for key in first if second[key] != first[key]]
     assert [(m["partner"], m["partner_commits"]) for m in moved] == [("src/c.py", 14)]
+
+
+def _judged(rows: dict[str, HealthFinding]) -> dict[str, tuple[str, float, str]]:
+    return {
+        json.loads(row.details_json)["partner"]: (row.severity, row.health_impact, row.reason)
+        for row in rows.values()
+    }
+
+
+async def test_a_severity_that_moves_among_equal_ones_is_stored(async_session, tmp_path) -> None:
+    """High, high, medium to high, medium, medium: the same severities, on other findings."""
+    paths = {_IDLE: 1, "src/b.py": 0, "src/c.py": 0, "src/d.py": 0}
+    repo = await _seed(async_session, tmp_path, paths)
+    await _couple(async_session, b=13, c=14, d=18)
+    first = _judged(await _found(async_session, repo, tmp_path, "hidden_coupling"))
+    assert [first[f"src/{n}.py"][0] for n in "bcd"] == ["high", "high", "medium"]
+
+    await _couple(async_session, b=13, c=16, d=18)
+    updated = _judged(await _found(async_session, repo, tmp_path, "hidden_coupling"))
+    assert [updated[f"src/{n}.py"][0] for n in "bcd"] == ["high", "medium", "medium"]
+
+    # As a store without any finding of the file judges it.
+    await async_session.execute(delete(HealthFinding).where(HealthFinding.file_path == _IDLE))
+    assert _judged(await _found(async_session, repo, tmp_path, "hidden_coupling")) == updated
+
+
+def test_a_finding_that_stands_twice_does_not_stand_for_another() -> None:
+    def coupling(partner: str) -> HealthFindingData:
+        return HealthFindingData(
+            biomarker_type="hidden_coupling", severity=Severity.HIGH, file_path=_IDLE,
+            function_name=None, line_start=None, line_end=None, details={"partner": partner},
+            health_impact=0.5, reason=partner,
+        )  # fmt: skip
+
+    b, c = coupling("src/b.py"), coupling("src/c.py")
+    markers = frozenset({"hidden_coupling"})
+    assert _moved_says(SimpleNamespace(findings=[b, c, c]), [b, b, c], markers) is None
+    assert _moved_says(SimpleNamespace(findings=[c, b, b]), [b, b, c], markers) == []

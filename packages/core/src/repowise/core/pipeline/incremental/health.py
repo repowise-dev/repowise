@@ -243,22 +243,37 @@ def _moved_says(
     """The stored findings that stand but quote an old rank, each with the finding of now.
 
     Another file's commit moves the ranks, and a rewrite would give a new id to a finding
-    nobody touched. ``None`` when one came or went, as for another partner: that is a rewrite.
+    nobody touched. ``None`` when one came, went or weighs another amount: that is a rewrite.
     """
     from repowise.core.analysis.health.finding_identity import finding_public_id
     from repowise.core.analysis.health.rows import detail_map
 
-    def says(finding: Any) -> tuple:
-        return finding.biomarker_type, finding.function_name, finding.reason, detail_map(finding)
+    def weighs(finding: Any) -> tuple[str, float]:
+        return str(finding.severity), round(float(finding.health_impact or 0.0), 3)
 
-    was = [f for f in stored_findings if f.biomarker_type in markers]
-    now = [f for f in refreshed.findings if f.biomarker_type in markers]
-    held, found = [says(f) for f in was], [says(f) for f in now]
-    old = [f for f, said in zip(was, held, strict=True) if said not in found]
-    new = {finding_public_id(f): f for f, said in zip(now, found, strict=True) if said not in held}
-    if len(was) != len(now) or sorted(map(finding_public_id, old)) != sorted(new):
+    def says(finding: Any) -> tuple:
+        kind = finding.biomarker_type, finding.function_name
+        return *kind, *weighs(finding), finding.reason, detail_map(finding)
+
+    # One for one, so two equal findings do not stand for a single one.
+    new = [(says(f), f) for f in refreshed.findings if f.biomarker_type in markers]
+    old = []
+    for held in (f for f in stored_findings if f.biomarker_type in markers):
+        said = says(held)
+        same = next((i for i, (now, _) in enumerate(new) if now == said), None)
+        if same is None:
+            old.append(held)
+        else:
+            del new[same]
+
+    def by_identity(findings: list[Any]) -> list[tuple]:
+        keyed = [((finding_public_id(f), *weighs(f)), f) for f in findings]
+        return sorted(keyed, key=lambda pair: pair[0])
+
+    was, now = by_identity(old), by_identity([f for _, f in new])
+    if [key for key, _ in was] != [key for key, _ in now]:
         return None
-    return [(f, new[finding_public_id(f)]) for f in old]
+    return [(held, f) for (_, held), (_, f) in zip(was, now, strict=True)]
 
 
 def _any_resolved(findings: list[Any], markers: frozenset[str]) -> bool:
