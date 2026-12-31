@@ -338,7 +338,10 @@ class CallResolver(
         rails_index: Any | None = None,
         jvm_index: Any | None = None,
         source_map: dict[str, bytes] | None = None,
+        patch: bool = False,
     ) -> None:
+        # Whether only the calls of a few files are asked, as an update does.
+        self._patch = patch
         # {repo path: bytes} of the revision under analysis, when it is not the
         # working tree; a file it lacks is read from disk.
         self._source_map = source_map
