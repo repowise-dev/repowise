@@ -379,6 +379,7 @@ async def _incremental_repo_update(
         dead_code_failed=dead_code_report is None,
         # A re-score of every file follows when it did not run here.
         health_failed=bool(file_diffs) and partial_health_report is None and not rescore_health,
+        health_left_out=rescore_health,
         doc_drift_report=doc_drift_report,
         current_graph_file_paths={pf.file_info.path for pf in parsed_files},
         # Tombstones pages for deleted/renamed paths.

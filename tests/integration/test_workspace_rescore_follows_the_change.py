@@ -35,8 +35,8 @@ def _lineage(repo: Path, name: str) -> object:
     return _one(repo, f"SELECT lineage_id FROM function_facts WHERE symbol_id LIKE '%::{name}'")
 
 
-def _complexity(repo: Path) -> object:
-    return _one(repo, "SELECT complexity_estimate FROM wiki_symbols WHERE name = 'busy'")
+def _complexity(repo: Path, name: str) -> object:
+    return _one(repo, f"SELECT complexity_estimate FROM wiki_symbols WHERE name = '{name}'")
 
 
 @pytest.mark.parametrize("fails", [None, "re-score", "measuring"], ids="fails: {}".format)
@@ -49,7 +49,7 @@ def test_functions_whose_file_was_renamed_or_deleted(
     _commit(repo, "feat: busy")
     monkeypatch.setenv("REPOWISE_DB_URL", f"sqlite+aiosqlite:///{repo / '.repowise' / 'wiki.db'}")
     _invoke(CliRunner(), repo, *_INIT)
-    lineage, complexity = [_lineage(repo, n) for n in ("busy", "leaves")], _complexity(repo)
+    lineage, complexity = [_lineage(repo, n) for n in ("busy", "leaves")], _complexity(repo, "busy")
     assert all(lineage)
     assert complexity > 5
 
@@ -58,7 +58,8 @@ def test_functions_whose_file_was_renamed_or_deleted(
     # The other function moves into a file that already is there; its own is deleted.
     _git(repo, "rm", "-q", "src/app/gone.py")
     caller = (repo / "src/app/caller.py").read_text(encoding="utf-8")
-    moved = f"{caller}\n\n{_branchy('leaves')}"
+    # `run` stays where it is and gets as many branches as `busy` has.
+    moved = f"{caller.split('def run')[0]}{_branchy('run')}\n\n{_branchy('leaves')}"
     _write(repo, {"src/app/hectic.py": edited, "src/app/caller.py": moved})
     _commit(repo, "refactor: rename busy")
 
@@ -73,7 +74,7 @@ def test_functions_whose_file_was_renamed_or_deleted(
     result = asyncio.run(update_single_repo_index(repo, rescore_health=True))
 
     assert (result.error, result.health_rescored) == (None, fails != "re-score")
-    assert _complexity(repo) == complexity
+    assert [_complexity(repo, n) for n in ("busy", "run")] == [complexity, complexity]
     # A failed re-score gives the changed files their own pass, so both hold either way.
     assert [_lineage(repo, n) for n in ("busy", "leaves")] == lineage
     # The next update can tell what this one judged the files by.

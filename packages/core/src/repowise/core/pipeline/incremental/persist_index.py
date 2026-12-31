@@ -60,6 +60,8 @@ class IncrementalPersist(PersistRun):
     partial_health_report: Any = None
     # The same for health.
     health_failed: bool = False
+    # It was left out for the re-score of every file that follows (``LeftOutPass``).
+    health_left_out: bool = False
     changed_paths: list[str] = field(default_factory=list)
     doc_drift_report: Any | None = None
     current_graph_file_paths: set[str] | None = None
@@ -156,8 +158,9 @@ async def restore_complexity(ctx: IncrementalPersist) -> None:
     # wider (a traversal change persists every file).
     from repowise.core.pipeline.persist import restore_stored_complexity
 
-    # Without a health report nothing was measured: a run over uncommitted files.
-    measured = [fd.path for fd in ctx.file_diffs or []] if ctx.partial_health_report else []
+    # Neither: nothing was measured, as in a run over uncommitted files.
+    was_measured = ctx.health_left_out or ctx.partial_health_report
+    measured = [fd.path for fd in ctx.file_diffs or []] if was_measured else []
     await restore_stored_complexity(ctx.session, ctx.repo_id, ctx.parsed_files, measured)
 
 
@@ -994,6 +997,7 @@ async def persist_incremental_index(
     *,
     dead_code_failed: bool = False,
     health_failed: bool = False,
+    health_left_out: bool = False,
     doc_drift_report: Any | None = None,
     current_graph_file_paths: set[str] | None = None,
     file_diffs: list[Any] | None = None,
@@ -1053,6 +1057,7 @@ async def persist_incremental_index(
         dead_code_report=dead_code_report,
         dead_code_failed=dead_code_failed,
         health_failed=health_failed,
+        health_left_out=health_left_out,
         partial_health_report=partial_health_report,
         changed_paths=changed_paths,
         doc_drift_report=doc_drift_report,
