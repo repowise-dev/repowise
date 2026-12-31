@@ -814,19 +814,17 @@ def _widest_kind(
     changed: Collection[tuple],
     scope: Collection[str],
 ) -> str:
-    """What brought in most of *scope*, by its kind and count: the reason names nothing from the code.
+    """What brought in most of *scope*, by its kind and files: the reason names nothing from the code.
 
-    For a typed read, the count of the one key most files read. Of two kinds with one count, the
-    first by alphabet.
+    Of two kinds with one count, the first by alphabet.
     """
     from repowise.core.ingestion.type_engine.stored_reads import unpack_rows
 
     rows = unpack_rows(packed) if packed and changed else {}
-    keys = Counter(key for path in scope for key in set(changed).intersection(rows.get(path, ())))
-    counts = {kind: len(set(files).intersection(scope)) for kind, files in reached.items()}
-    for key, n in keys.items():
-        kind = _READ_KINDS.get(key[0], "other lookup")
-        counts[kind] = max(n, counts.get(kind, 0))
+    counts = Counter({kind: len(set(files).intersection(scope)) for kind, files in reached.items()})
+    for path in scope:
+        read = set(changed).intersection(rows.get(path, ()))
+        counts.update({_READ_KINDS.get(key[0], "other lookup") for key in read})
     kind = min(counts, key=lambda kind: (-counts[kind], kind))
     return f", widest: {kind}, {counts[kind]}"
 

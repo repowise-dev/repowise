@@ -947,6 +947,10 @@ def test_a_refused_edit_says_which_kind_of_read_widened_it() -> None:
 
     assert said == ", widest: type name, 8"
     assert _widest_kind({"importers": {"src/f1.ts"}}, None, {secret}, scope) == ", widest: importers, 1"
+    # Two types, each read by other files, count together.
+    rows = {f"src/f{i}.ts": [secret if i < 5 else ("type", "OtherPlan")] for i in range(8)}
+    kinds = {"importers": {f"src/f{i}.ts" for i in range(6)}}
+    assert _widest_kind(kinds, pack_rows(rows), {secret, ("type", "OtherPlan")}, scope) == ", widest: type name, 8"
     # A tie goes by alphabet, whatever order the kinds come in.
     for kinds in (["spelled names", "importers"], ["importers", "spelled names"]):
         tied = {kind: {"src/f1.ts"} for kind in kinds}
