@@ -936,12 +936,26 @@ def test_an_update_follows_a_link_to_the_file_that_changed(tmp_path: Path, monke
         found = conn.execute(
             "SELECT count(*) FROM graph_nodes WHERE node_id = 'src/app/linked.py::priced'"
         ).fetchone()
+        commits = dict(conn.execute("SELECT file_path, commit_count_total FROM git_metadata"))
     assert found == (1,)
+    # A commit to the target is not one of the link.
+    assert {path: commits[path] for path in (*edits[0], *edits[1], "CLAUDE.md", "src/app/linked.py")} == {
+        "AGENTS.md": 2,
+        "src/app/util.py": 2,
+        "CLAUDE.md": 1,
+        "src/app/linked.py": 1,
+    }
 
     (incremental / "src/app/util.py").unlink()
     _commit(incremental, "chore: drop util")
     _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
     _assert_store_matches_init(tmp_path, monkeypatch, incremental, "control-gone")
+    scored = []
+    for repo in (incremental, tmp_path / "control-gone" / "repo"):
+        with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
+            scored.append(_rows(conn, "SELECT file_path FROM health_file_metrics"))
+    assert scored[0] == scored[1]
+    assert ("src/app/linked.py",) not in scored[0]
 
 
 def _timings(repo: Path) -> dict[str, float]:

@@ -219,8 +219,9 @@ class ChangeDetector:
                     continue
                 results.append(self._file_diff_from_item(item))
                 counted.append(item)
-            results += self._link_diffs(counted, {diff.path for diff in results})
             untracked = self._untracked_files(repo)
+            known = {diff.path for diff in results}
+            results += self._link_diffs(counted, known, created=untracked)
         except Exception as exc:
             from .document_extractors import DocumentExtractionError
 
@@ -499,11 +500,13 @@ class ChangeDetector:
             item.change_type, self._within(item.a_path), self._within(item.b_path)
         )
 
-    def _link_diffs(self, items: Iterable[object], known: set[str]) -> list[FileDiff]:
+    def _link_diffs(
+        self, items: Iterable[object], known: set[str], created: Iterable[str] = ()
+    ) -> list[FileDiff]:
         """A diff for each tracked link to a changed file, less the *known* paths.
 
         The index holds what a link points to under the link's own path, while git
-        reports only the target.
+        reports only the target. *created* are untracked files.
         """
         changed: dict[str, tuple[object, _ChangeStatus]] = {}
         for item in items:
@@ -512,6 +515,7 @@ class ChangeDetector:
                 changed[new] = (item, "modified" if old == new else "added")
             if old and old != new:
                 changed.setdefault(old, (item, "deleted"))
+        changed.update((path, (None, "added")) for path in created)
         if not changed:
             return []
         diffs: list[FileDiff] = []

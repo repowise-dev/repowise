@@ -662,9 +662,8 @@ class TestLinksToChangedFiles:
         self._commit(repo)
         diffs = ChangeDetector(repo).get_changed_files()
         assert len({d.path for d in diffs}) == len(diffs)
-        committed = {d.path: d.status for d in diffs}
-        assert dirty.keys() <= committed.keys() | {"new.py", "late.py"}
-        return committed
+        assert dirty == {d.path: d.status for d in diffs}
+        return dirty
 
     def test_an_edited_file_brings_every_link_to_it(self, linked: Path) -> None:
         (linked / "util.py").write_text(
@@ -688,9 +687,17 @@ class TestLinksToChangedFiles:
 
     def test_a_link_git_reports_itself_is_named_once(self, linked: Path) -> None:
         (linked / "util.py").write_text("def helper():\n    return 5\n", encoding="utf-8")
-        (linked / "pkg/link.py").unlink()
-        (linked / "pkg/link.py").symlink_to("other.py")
-        assert self._statuses(linked) == {"util.py": "modified", "pkg/link.py": "modified"}
+        (linked / "second.py").unlink()
+        (linked / "second.py").symlink_to("pkg/other.py")
+        assert self._statuses(linked) == dict.fromkeys(
+            ["util.py", "pkg/link.py", "second.py"], "modified"
+        )
+
+    def test_a_new_file_fills_the_link_that_waited_for_it(self, linked: Path) -> None:
+        (linked / "new.py").write_text("def new():\n    return 7\n", encoding="utf-8")
+        assert self._statuses(linked) == {"new.py": "added", "late.py": "added"}
+        diff = _by_path(ChangeDetector(linked).get_changed_files())["late.py"]
+        assert [s.name for s in diff.symbol_diff.added] == ["new"]
 
     def test_a_folder_link_is_not_a_file(self, linked: Path) -> None:
         (linked / "pkg/other.py").write_text("def other():\n    return 6\n", encoding="utf-8")

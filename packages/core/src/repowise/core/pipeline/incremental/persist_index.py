@@ -570,9 +570,16 @@ def _files_came_or_went(ctx: IncrementalPersist) -> bool:
 
 
 def _outside_links(ctx: IncrementalPersist) -> set[str]:
-    """The links this run's walk left out for leading out of the repository."""
+    """The links this run's walk left out: they lead out of the repository, or to a deleted file."""
     stats = getattr(ctx.graph_builder, "traversal_stats", None)
-    return set(getattr(stats, "outside_links", None) or ())
+    dangling = {
+        fd.path
+        for fd in ctx.file_diffs or []
+        if fd.status == "deleted"
+        and (link := Path(ctx.repo_path) / fd.path).is_symlink()
+        and not link.exists()
+    }
+    return dangling.union(getattr(stats, "outside_links", None) or ())
 
 
 def _left_index(ctx: IncrementalPersist) -> set[str]:
