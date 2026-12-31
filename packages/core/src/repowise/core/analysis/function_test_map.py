@@ -256,16 +256,16 @@ def decode_tests(value: str | None) -> tuple[MappedTest, ...] | None:
         rows = json.loads(value)
     except (TypeError, ValueError):
         return None
-    if not isinstance(rows, list):
-        return None
-    return tuple(
-        MappedTest(row[0], row[1])
-        for row in rows
-        if isinstance(row, list)
+    # One row of another shape makes the whole list unknown, not shorter.
+    if not isinstance(rows, list) or not all(
+        isinstance(row, list)
         and len(row) == 2
         and isinstance(row[0], str)
         and isinstance(row[1], int)
-    )
+        for row in rows
+    ):
+        return None
+    return tuple(MappedTest(*row) for row in rows)
 
 
 def encoded_map(tests: Mapping[str, tuple[MappedTest, ...]]) -> dict[str, str]:

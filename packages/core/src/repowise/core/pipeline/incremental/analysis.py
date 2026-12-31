@@ -276,6 +276,9 @@ def run_partial_analysis(
                     | _gone,
                     stored=_stored,
                 )
+                # The rows are written all the same, so no later run would see what moved.
+                if _stored is None:
+                    partial_health_report.incomplete |= {"the unchanged files"}
                 if lost := _lost_files(
                     file_diffs, _health_changed - parsed_paths, graph_builder, stored_file_signals
                 ):

@@ -7,6 +7,7 @@ from contextlib import closing
 
 import pytest
 
+from repowise.cli.commands.update_cmd import command
 from tests.integration.test_update_moved_bars import _UPDATE, _cannot_read, _long, _Repo, _shown
 from tests.integration.update_parity.store_compare import compare
 
@@ -67,14 +68,18 @@ def test_a_deleted_test_leaves_the_functions_it_reached(tmp_path, monkeypatch) -
     assert not (moved := [d for d in found if d.label.startswith("function_facts")]), _shown(moved)
 
 
-def test_a_test_that_came_while_the_file_could_not_be_read(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("unread", ["the-file", "the-stored-tests"])
+def test_a_test_that_came_during_a_failed_read(tmp_path, monkeypatch, unread) -> None:
     """That update stores the new test and leaves the finding: the next one sees no difference."""
     repo = _Repo(tmp_path, monkeypatch)
     repo.commit(_BASE)
     repo.init()
     untested = _tiers(repo)
     with monkeypatch.context() as patched:
-        _cannot_read(patched, _CALC)
+        if unread == "the-file":
+            _cannot_read(patched, _CALC)
+        else:
+            patched.setattr(command, "_load_stored_file_signals", lambda _path: None)
         repo.commit({_SECOND: _test_of("second")})
         repo.run(repo.path, _UPDATE)
     assert _tiers(repo) == untested
@@ -84,10 +89,22 @@ def test_a_test_that_came_while_the_file_could_not_be_read(tmp_path, monkeypatch
     assert _tiers(repo) != untested
 
 
-@pytest.mark.parametrize("stored", [None, "{not json"], ids=["never-mapped", "unreadable"])
-def test_a_function_without_a_stored_answer_is_judged(tmp_path, monkeypatch, stored) -> None:
+# Only a call maps a function. One without is never mapped, so NULL is a full answer there.
+_CALLED = {
+    "rules/user.py": "from rules.calc import second\n\n\ndef use(rows):\n    return second(*rows)\n"
+}
+
+
+@pytest.mark.parametrize(
+    ("stored", "called"),
+    [(None, _CALLED), ("{not json", _CALLED), ("{not json", {})],
+    ids=["never-mapped", "unreadable", "unreadable-without-a-caller"],
+)
+def test_a_function_without_a_stored_answer_is_judged(
+    tmp_path, monkeypatch, stored, called
+) -> None:
     repo = _Repo(tmp_path, monkeypatch)
-    repo.commit(_BASE)
+    repo.commit({**_BASE, **called})
     repo.init()
     with closing(sqlite3.connect(repo.path / ".repowise" / "wiki.db")) as db, db:
         # ``second`` has no test, so an answer read as "no test" would say nothing moved.

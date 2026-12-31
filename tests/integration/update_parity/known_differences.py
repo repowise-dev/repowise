@@ -246,11 +246,6 @@ TO_FIX = (
         ("dead_code_findings.age_days",),
         ("edit_docs_only",),
     ),
-    Known(
-        "a function whose last caller is gone keeps an empty list of tests",
-        ("function_facts.tests_json",),
-        ("delete_a_file",),
-    ),
 )
 
 KNOWN = (*BY_DESIGN, *TO_FIX)

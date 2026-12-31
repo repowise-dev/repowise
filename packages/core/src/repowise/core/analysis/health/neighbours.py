@@ -64,7 +64,7 @@ class StoredFile:
     #: It has an open finding that stands only in a hot function (``RANKED_MARKERS``).
     ranked: bool = False
     #: The nearest test each of its functions was judged by, by symbol, and the functions
-    #: whose stored tests say nothing. One too small for ``NEAREST_TEST_MARKERS`` whatever
+    #: that were never mapped. One too small for ``NEAREST_TEST_MARKERS`` whatever
     #: tests it is in neither.
     nearest_tests: Mapping[str, MappedTest | None] = field(default_factory=dict)
     unmapped: frozenset[str] = frozenset()
@@ -239,8 +239,8 @@ def _nearest_by_file(evaluator: FileEvaluator) -> dict[str, dict[str, MappedTest
 
 
 def _nearest_moved(now: Mapping[str, MappedTest | None], was: StoredFile) -> bool:
-    """Whether a function that can carry the finding has another nearest test, or one now
-    and an unknown one before."""
+    """Whether a function that can carry the finding has another nearest test, or is mapped
+    now and was not before."""
 
     def judged(test: MappedTest | None) -> tuple[int, str] | None:
         # Another test of the same file, as near, reads the same.
