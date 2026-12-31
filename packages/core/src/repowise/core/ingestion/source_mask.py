@@ -37,7 +37,6 @@ _PREFIX_KEYWORDS = frozenset(
         "else",
         "in",
         "instanceof",
-        "of",
         "return",
         "throw",
         "typeof",
@@ -136,6 +135,21 @@ def _ends_in_keyword(text: str, end: int, keywords: frozenset[str]) -> bool:
     return text[max(k - 1, 0) : k] != "." or text[max(k - 3, 0) : k] == "..."
 
 
+def _ends_in_loop_of(text: str, end: int) -> bool:
+    """Whether the code before *end* ends in the ``of`` of a ``for`` loop, not in a name ``of``.
+
+    The keyword follows the loop's target: a name, or a pattern or member that ends in a bracket.
+    """
+    if not _ends_in_keyword(text, end, frozenset({"of"})):
+        return False
+    k = end - 2
+    while k and text[k - 1].isspace():
+        k -= 1
+    if not k or _ends_in_keyword(text, k, _PREFIX_KEYWORDS):
+        return False
+    return text[k - 1] in "]}$" or f"_{text[k - 1]}".isidentifier()
+
+
 def _operand_end(text: str, end: int, spans: list[tuple[int, int]]) -> int:
     """Where the code before *end* ends, without blanks, comments and ``!``; 0 for a line break.
 
@@ -179,7 +193,10 @@ def _ends_postfix(text: str, last: int, spans: list[tuple[int, int]]) -> bool:
         return True
     # ``isidentifier`` also takes a combining mark, which ``isalnum`` does not.
     named = bool(operand) and (operand == "$" or f"_{operand}".isidentifier())
-    return named and not _ends_in_keyword(text, end, _PREFIX_KEYWORDS)
+    if not named or _ends_in_keyword(text, end, _PREFIX_KEYWORDS):
+        return False
+    # Nothing can be counted up or down right after the ``of`` of a loop, so there it is a name.
+    return text[last] != "!" or not _ends_in_loop_of(text, end)
 
 
 def _opens_regex(

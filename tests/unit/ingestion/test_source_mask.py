@@ -117,6 +117,10 @@ _CALL = '; fetch("/api/x");\n'
         "a = o\n  .return! / 2",
         "a = o.#in! / 2",
         "a = $! / 2",
+        "let of = 2; const n = of++ / 2",
+        "a = of-- / 2",
+        "a = of! / 2",
+        "return of! / 2",
         "a = e\u0301++ / 2",
         'a = "x"! / 2',
         "a = `x`! / 2",
@@ -164,6 +168,9 @@ def test_a_comment_beside_a_postfix_operator_does_not_hide_it(strings: bool) -> 
         "if(a)!",
         "if (a) ++",
         "if (a) {} !",
+        "for (const a of !",
+        "for (const [a] of!",
+        "for (a.of of !",
     ],
 )
 def test_a_slash_after_a_prefix_or_binary_operator_still_opens_a_regex(head: str) -> None:
