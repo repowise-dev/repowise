@@ -568,6 +568,19 @@ def test_a_comment_in_the_nuxt_config_that_moves_the_source_directory_rebuilds(t
     _assert_equals_full(tree, patched, tmp_path / "full")
 
 
+def test_a_nuxt_directory_no_step_reads_keeps_the_patch(tmp_path: Path) -> None:
+    config = "export default defineNuxtConfig({ dir: { pages: 'views', public: 'static' } });\n"
+    tree = tmp_path / "repo"
+    files = {"views/index.vue": "<template><Bar /></template>\n", "components/Bar.vue": "<template><b /></template>\n"}
+    _write(tree, {**files, "package.json": _package(devDependencies={"nuxt": "3"}), "nuxt.config.ts": config})
+    first = build_repo_graph(tree, [], collect_sources=True, cache_resolutions=True)[2]
+
+    patched = _update(tree, _snapshot(first), {"nuxt.config.ts": config.replace("'static'", "'assets'")})
+
+    assert patched.patch_plan.eligible, patched.patch_plan.reason
+    _assert_equals_full(tree, patched, tmp_path / "full")
+
+
 @pytest.mark.parametrize("line", ["// pathPrefix: false\n", "/*\ncomponents: [],\n*/\n"])
 def test_a_comment_in_the_nuxt_config_that_renames_a_component_rebuilds(tmp_path: Path, line: str) -> None:
     config = "export default defineNuxtConfig({});\n"
