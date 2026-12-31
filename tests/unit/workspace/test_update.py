@@ -27,6 +27,7 @@ from repowise.core.workspace.update import (
     sync_workspace_state_from_disk,
     update_workspace,
 )
+from repowise.core.workspace.update.state import commit_ts
 
 from ._repo_index import store_units
 
@@ -240,6 +241,14 @@ class _QuietMember:
         (self.repo / name).write_text(text)
         self.head = _add_commit(self.repo, "notes.txt", f"edit {name}")
 
+    def state(self) -> dict:
+        return json.loads((self.repo / ".repowise" / "state.json").read_text(encoding="utf-8"))
+
+    def last_rescore_days_ago(self, days: int) -> None:
+        at = commit_ts(self.repo, self.head) - days * 86400
+        state = {**self.state(), "last_full_rescore_at": at}
+        (self.repo / ".repowise" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
     def update(self) -> RepoUpdateResult:
         import asyncio
 
@@ -402,6 +411,26 @@ class TestCountCommitsBetween:
         repo = _make_git_repo(tmp_path, "myrepo")
         head = get_head_commit(repo)
         assert count_commits_between(repo, head, head) == 0
+
+
+def test_the_time_of_a_signed_commit_is_read_with_signatures_shown(tmp_path: Path) -> None:
+    repo = _make_git_repo(tmp_path, "myrepo")
+
+    def git(*args: str, given: str = "") -> str:
+        done = subprocess.run(
+            ["git", *args], cwd=repo, input=given.encode(), capture_output=True, check=True
+        )
+        return done.stdout.decode()
+
+    head, _, message = git("cat-file", "commit", "HEAD").partition("\n\n")
+    signature = "-----BEGIN SSH SIGNATURE-----\n AAAA\n -----END SSH SIGNATURE-----"
+    raw = f"{head}\ngpgsig {signature}\n\n{message}"
+    signed = git("hash-object", "-t", "commit", "-w", "--stdin", given=raw).strip()
+    git("config", "log.showSignature", "true")
+    git("config", "gpg.ssh.allowedSignersFile", "signers")
+
+    assert git("log", "-1", "--format=%ct", signed).count("\n") > 1
+    assert commit_ts(repo, signed) == commit_ts(repo, "HEAD")
 
 
 # ---------------------------------------------------------------------------
@@ -641,6 +670,47 @@ class TestUpdateWorkspace:
         assert calls > failures
         assert nodes() == without_failure
         assert member.update().skipped_reason == "up_to_date"
+
+    def test_a_touched_member_is_scored_whole_once_a_week(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        member = _QuietMember(tmp_path)
+        assert "last_full_rescore_at" in member.state()
+        member.commit("d.py", "D = 1\n")
+        assert member.update().health_rescored is False
+
+        member.last_rescore_days_ago(8)
+        # Nothing new in the member: its turn waits for a commit.
+        assert member.update().skipped_reason == "up_to_date"
+        member.commit("e.py", "E = 1\n")
+
+        async def _fails(*_a, **_k):
+            raise RuntimeError("no memory")
+
+        with monkeypatch.context() as failing:
+            failing.setattr(
+                "repowise.core.pipeline.incremental.rescore.rescore_health_from_store", _fails
+            )
+            stamp = member.state()["last_full_rescore_at"]
+            assert member.update().health_rescored is False
+            assert member.state()["last_full_rescore_at"] == stamp
+
+        assert member.update().health_rescored is True
+        assert member.state()["last_full_rescore_at"] == commit_ts(member.repo, member.head)
+        member.commit("f.py", "F = 1\n")
+        assert member.update().health_rescored is False
+
+    def test_a_saved_file_does_not_start_the_weekly_pass(self, tmp_path: Path) -> None:
+        import asyncio
+
+        member = _QuietMember(tmp_path)
+        member.last_rescore_days_ago(8)
+        (member.repo / "a.py").write_text("def alpha():\n    return 3\n")
+
+        (saved,) = asyncio.run(
+            update_workspace(tmp_path, member.config, run_hooks=False, include_working_tree=True)
+        )
+        assert (saved.updated, saved.health_rescored) == (True, False)
 
     def test_a_store_without_a_newer_column_is_asked_all_the_same(self, tmp_path: Path) -> None:
         member = _QuietMember(tmp_path)
