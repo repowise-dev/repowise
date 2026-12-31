@@ -917,10 +917,10 @@ def _scan_tree(repo_root: Path) -> tuple[list[tuple[str, str]], frozenset[str]]:
         # filtered later so a large stash costs no walk: the capability table
         # was citing ``local-stash/`` harnesses as where a capability is
         # written, and those files are absent from every other surface.
+        folder = repo_relative(dirpath, repo_root)
+        base = "" if folder in (None, ".") else f"{folder}/"
         dirnames[:] = [
-            d
-            for d in dirnames
-            if not d.startswith(".") and not is_excluded(_rel(dirpath / d, repo_root) + "/", spec)
+            d for d in dirnames if not d.startswith(".") and not is_excluded(f"{base}{d}/", spec)
         ]
         for name in dirnames:
             dir_names.add(_singular(name.lower()))
@@ -942,7 +942,7 @@ def _scan_tree(repo_root: Path) -> tuple[list[tuple[str, str]], frozenset[str]]:
                 truncated = True
                 break
             path = dirpath / name
-            rel = _rel(path, repo_root)
+            rel = base + name
             if is_excluded(rel, spec) or link_leaves(path, repo_root):
                 continue
             try:
@@ -1098,7 +1098,7 @@ def extract_house_terms(
         return []
 
     patterns = {c.term.lower(): phrase_pattern(c.term) for c in candidates}
-    # Every match of a term's pattern contains that term's first word, so a
+    # Every match of a term's pattern contains every word of that term, so a
     # substring test on the lowercased prose rejects most (file, term) pairs
     # before the regex engine is started. It is a necessary condition and
     # nothing else, so the terms that survive are exactly the ones that
@@ -1106,14 +1106,14 @@ def extract_house_terms(
     # pairs. It is worth the two lines: the corpus is every source file in the
     # repository and the pattern set is up to two hundred, so the product is
     # where the whole cost of mining sits.
-    first_words = {c.term.lower(): term_words(c.term)[0].lower() for c in candidates}
+    words = {c.term.lower(): [w.lower() for w in term_words(c.term)] for c in candidates}
     code_files: dict[str, list[str]] = {c.term.lower(): [] for c in candidates}
     code_definitions: dict[str, tuple[str, str]] = {}
     prose_corpus, dir_names = _scan_tree(repo_root)
     for rel, prose in prose_corpus:
         folded = prose.lower()
         for key, pattern in patterns.items():
-            if first_words[key] not in folded:
+            if not all(word in folded for word in words[key]):
                 continue
             if not pattern.search(prose):
                 continue
