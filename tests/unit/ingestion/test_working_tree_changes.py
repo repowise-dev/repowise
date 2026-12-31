@@ -22,6 +22,7 @@ from repowise.core.ingestion.change_detector import (
     _diff_items,
     has_working_tree_changes,
     merge_file_diffs,
+    working_tree_paths,
 )
 from repowise.core.ingestion.traverser import is_candidate_source_path
 
@@ -43,6 +44,16 @@ def repo(tmp_path: Path) -> Path:
 
 def _by_path(diffs: list[FileDiff]) -> dict[str, FileDiff]:
     return {d.path: d for d in diffs}
+
+
+def test_index_inputs_include_both_sides_of_a_rename_and_local_sources(repo: Path) -> None:
+    assert working_tree_paths(repo) == []
+    subprocess.run(["git", "mv", "main.py", "renamed.py"], cwd=repo, check=True)
+    (repo / "util.py").unlink()
+    (repo / "extra.py").write_text("value = 1\n")
+    (repo / ".repowise").mkdir()
+    (repo / ".repowise/generated.py").write_text("value = 2\n")
+    assert working_tree_paths(repo) == ["extra.py", "main.py", "renamed.py", "util.py"]
 
 
 class TestGetWorkingTreeChanges:
@@ -143,6 +154,11 @@ class TestGetWorkingTreeChanges:
 
 
 class TestHasWorkingTreeChanges:
+    def test_missing_gitpython_leaves_both_checks_empty(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.setitem(sys.modules, "git.exc", None)
+        assert has_working_tree_changes(tmp_path) is False
+        assert working_tree_paths(tmp_path) == []
+
     def test_false_on_a_clean_tree(self, repo: Path) -> None:
         assert has_working_tree_changes(repo) is False
 

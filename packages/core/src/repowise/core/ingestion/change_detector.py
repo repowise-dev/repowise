@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import difflib
 import re
-from collections.abc import Iterable
+from collections.abc import Generator, Iterable
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Literal
@@ -391,9 +392,7 @@ class ChangeDetector:
             if _detect_language(abs_path) != "unknown":
                 return None  # a script read as code, never by the extractor
             return FileDiff(path, "deleted", path, None, None, None, unindexable=True)
-        status: Literal["added", "modified"] = (
-            "added" if suffix in changes.claimed else "modified"
-        )
+        status: Literal["added", "modified"] = "added" if suffix in changes.claimed else "modified"
         diff = self._unindexable_as_deleted(self._added_from_disk(path, abs_path, status=status))
         if diff.status == "added" and diff.new_parsed is None:
             return None  # excluded, over its ceiling or code: a fresh index skips it too
@@ -961,30 +960,41 @@ def has_working_tree_changes(repo_path: Path) -> bool:
 
     False on a non-git directory or a repo with no commits yet.
     """
-    try:
-        from repowise.core.git_repo import Repo
+    with closing(_working_tree_paths(repo_path)) as paths:
+        return next(paths, None) is not None
 
-        repo = Repo(repo_path, search_parent_directories=True)
-    except Exception:
-        return False
+
+def working_tree_paths(repo_path: Path) -> list[str]:
+    """Source paths whose on-disk versions a fresh index reads outside HEAD."""
+    return sorted(set(_working_tree_paths(repo_path)))
+
+
+def _working_tree_paths(repo_path: Path) -> Generator[str, None, None]:
     try:
-        detector = ChangeDetector(repo_path)
-        detector._repo = repo
-        detector._prefix = _prefix_in_repo(repo, repo_path)
+        from git.exc import GitError
+    except ImportError:
+        return
+
+    detector = ChangeDetector(repo_path)
+    repo = detector._get_repo()
+    if repo is None:
+        return
+    try:
         output_dirs: dict[Path, bool] = {}
         for item in _diff_items(repo, detector._prefix, repo.head.commit.hexsha):
-            if not detector._item_in_scope(item):
-                continue
-            path = detector._within(item.b_path) or detector._within(item.a_path)
-            if path and _counts_as_change(path, repo_path, output_dirs, item):
-                return True
-        return any(
-            _counts_as_change(p.replace("\\", "/"), repo_path, output_dirs)
-            for p in detector._untracked_files(repo)
+            paths = dict.fromkeys((detector._within(item.b_path), detector._within(item.a_path)))
+            yield from (
+                path
+                for path in paths
+                if path and _counts_as_change(path, repo_path, output_dirs, item)
+            )
+        yield from (
+            path
+            for path in detector._untracked_files(repo)
+            if _counts_as_change(path, repo_path, output_dirs)
         )
-    except Exception as exc:
+    except (GitError, OSError, ValueError) as exc:
         log.warning("working tree check failed", path=str(repo_path), error=str(exc))
-        return False
     finally:
         repo.close()
 

@@ -227,9 +227,7 @@ class Plan(NamedTuple):
     project_dirs: frozenset[str] | None = None
 
 
-def plan_scopes(
-    change, config, checkout: Checkout, cancelled: Callable[[], bool] = _never
-) -> Plan:
+def plan_scopes(change, config, checkout: Checkout, cancelled: Callable[[], bool] = _never) -> Plan:
     """The change's scopes, reading the sources once and only when a file needs its namers.
 
     *cancelled* is polled between file reads, so an abandoned selection stops
@@ -616,9 +614,7 @@ async def collect(
     # Changed files with lines whose covering tests were matched by file all the same.
     covered = {f for row in out["covered"].values() for f in row["source_files"]}
     out["matched_by_file"] = sorted(
-        p
-        for p, diff in change.files.items()
-        if diff.hunks and lines[p] is None and p in covered
+        p for p, diff in change.files.items() if diff.hunks and lines[p] is None and p in covered
     )
     await _place_tests(session, repo_id, out)
     if explain:
@@ -807,13 +803,38 @@ async def _gap_routes(
             }
             seeds = [*change.files, *change.deleted, *scope_routes]
             rewired, unreached = split_rewired(
-                plan, rewired, rewirings, (imports.importers, calls.importers), seeds, indexed, tests, added
+                plan,
+                rewired,
+                rewirings,
+                (imports.importers, calls.importers),
+                seeds,
+                indexed,
+                tests,
+                added,
             )
         except Exception as exc:  # unsplit: every rewired file is walked
             log.debug("gap_split_skipped", error=str(exc))
     plan = with_rewired(plan, rewired, repo_keys, unreached)
     out["gap"] = plan
     return list(plan.targets)
+
+
+def _local_index_problem(repo_path, change, config, project_dirs) -> str | None:
+    """A Git diff cannot reconstruct edges from an uncommitted version of a file."""
+    from ..workspace.state import read_repo_state
+    from .test_selection import plan_gap
+
+    state = read_repo_state(Path(repo_path))
+    local = set(state.get("working_tree_paths") or ()).difference(change.files, change.deleted)
+    if not local:
+        return None
+    plan = plan_gap(local, config, project_dirs=project_dirs)
+    if not plan.reasons and not plan.candidates:
+        return None
+    return (
+        "The index includes working tree changes outside this diff. "
+        "Refresh the index with `repowise update --working-tree` after restoring files."
+    )
 
 
 def _rewired_gap(
@@ -838,6 +859,9 @@ def _rewired_gap(
     from .import_drift import edges_may_differ
     from .test_selection import plan_gap
 
+    out["index_problem"] = out.get("index_problem") or _local_index_problem(
+        repo_path, change, config, project_dirs
+    )
     out["index_gap"] = gap = index_gap(str(repo_path), out["indexed_commit"], change)
     if gap is None:
         return None
