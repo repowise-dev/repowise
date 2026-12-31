@@ -40,6 +40,8 @@ from .routes import refresh_routes, refresh_sites
 if TYPE_CHECKING:
     from .rescore import LeftOutPass
 
+ABSENT_ROWS_STEP = "Absent graph rows"
+
 #: The steps that write or delete ``graph_nodes`` and ``graph_edges`` rows.
 GRAPH_ROW_STEPS = frozenset({
     "Config scope reconciliation",
@@ -47,6 +49,7 @@ GRAPH_ROW_STEPS = frozenset({
     "Graph edges persist",
     PRUNE_FAILURE_STEP,
     SYNTHETIC_PRUNE_STEP,
+    ABSENT_ROWS_STEP,
 })
 
 
@@ -621,6 +624,15 @@ async def prune_deleted(ctx: IncrementalPersist) -> None:
         raise PruneHoldError(ctx.failed_steps or (), held=held)
 
 
+async def prune_absent_rows(ctx: IncrementalPersist) -> None:
+    from repowise.core.pipeline.persist import prune_graph_rows_without_snapshot
+
+    with timed(ctx.timings, "persist.prune"):
+        await prune_graph_rows_without_snapshot(
+            ctx.session, ctx.repo_id, ctx.graph_builder, ctx.parsed_files or []
+        )
+
+
 def _health_rows_moved(ctx: IncrementalPersist) -> bool:
     """Whether the stored scores changed as this run meant them to.
 
@@ -799,6 +811,12 @@ INDEX_STEPS: tuple[Step, ...] = (
     ),
     # Reports its own failures, one sub-step at a time.
     Step("Deleted-file prune", prune_deleted, guarded=False),
+    # After that prune, which stops the update when too many files are missing.
+    Step(
+        ABSENT_ROWS_STEP,
+        prune_absent_rows,
+        when=lambda ctx: getattr(ctx.graph_builder, "rebuilt_without_snapshot", False) is True,
+    ),
     # After the prune, or the trend would count files that are gone.
     Step("Health snapshot", snapshot_health, when=_health_rows_moved),
     # After the prune, so a handler never binds to a deleted file's symbol.
