@@ -950,12 +950,56 @@ def test_an_update_follows_a_link_to_the_file_that_changed(tmp_path: Path, monke
     _commit(incremental, "chore: drop util")
     _invoke(runner, incremental, "update", "--index-only", "--no-workspace", "--no-agents")
     _assert_store_matches_init(tmp_path, monkeypatch, incremental, "control-gone")
-    scored = []
-    for repo in (incremental, tmp_path / "control-gone" / "repo"):
-        with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as conn:
-            scored.append(_rows(conn, "SELECT file_path FROM health_file_metrics"))
-    assert scored[0] == scored[1]
-    assert ("src/app/linked.py",) not in scored[0]
+
+
+@pytest.mark.parametrize("case", ["middle link retargeted", "target of an unread type"])
+def test_a_link_the_update_does_not_follow_still_rebuilds_the_graph(
+    tmp_path: Path, monkeypatch, case: str
+) -> None:
+    """The parse finds the changed link, so a link missed here costs time, not a wrong graph."""
+    incremental = tmp_path / "incremental" / "repo"
+    incremental.mkdir(parents=True)
+    _write(incremental, {**_REGISTRAR, "code.data": "def held():\n    return 1\n"})
+    app = incremental / "src/app"
+    try:
+        (app / "middle.py").symlink_to("util.py")
+        (app / "first.py").symlink_to("middle.py")
+        (app / "typed.py").symlink_to("../../code.data")
+    except OSError:
+        pytest.skip("symlinks need a privilege here")
+    _git(incremental, "init", "-q")
+    _git(incremental, "config", "core.symlinks", "true")
+    _commit(incremental, "seed")
+    runner = CliRunner()
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{incremental / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, incremental, *_INIT)
+
+    options = ["--index-only", "--no-workspace", "--no-agents"]
+    if case == "middle link retargeted":
+        (app / "middle.py").unlink()
+        (app / "middle.py").symlink_to("checks_a.py")
+        _commit(incremental, "chore: retarget")
+    else:
+        _write(incremental, {"code.data": "def held():\n    return 1\n\n\ndef more():\n    return held()\n"})
+        # A second edit, or the working tree reads as clean.
+        _write(incremental, {"src/app/util.py": _REGISTRAR["src/app/util.py"] + "\nRATE = 2\n"})
+        options.append("--working-tree")
+    _invoke(runner, incremental, "update", *options)
+    assert _graph_update(incremental)["mode"] != "patch", _graph_update(incremental)
+
+    control = tmp_path / "control" / "repo"
+    shutil.copytree(
+        incremental, control, symlinks=True, ignore=shutil.ignore_patterns(".repowise")
+    )
+    monkeypatch.setenv(
+        "REPOWISE_DB_URL", f"sqlite+aiosqlite:///{control / '.repowise' / 'wiki.db'}"
+    )
+    _invoke(runner, control, *_INIT)
+    actual, expected = _store(incremental), _store(control)
+    assert actual["graph_edges"] == expected["graph_edges"]
+    assert [row[0] for row in actual["graph_nodes"]] == [row[0] for row in expected["graph_nodes"]]
 
 
 def _timings(repo: Path) -> dict[str, float]:

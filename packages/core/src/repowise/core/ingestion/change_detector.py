@@ -145,6 +145,7 @@ class ChangeDetector:
         # root). Git reports root-relative paths; the index is keyed relative
         # to repo_path, so every path is translated through this prefix.
         self._prefix: str = ""
+        self._links: dict[str, str | None] | None = None  # see _tracked_links
 
     # ------------------------------------------------------------------
     # Public API
@@ -519,17 +520,25 @@ class ChangeDetector:
         if not changed:
             return []
         diffs: list[FileDiff] = []
-        scope = ("--", self._prefix) if self._prefix else ()
-        for entry in self._get_repo().git.ls_files("-s", "-z", *scope).split("\0"):
-            link = self._within(entry.partition("\t")[2]) if entry.startswith("120000 ") else None
-            if not link or link in known:
-                continue
-            target = repo_relative(self.repo_path / link, self.repo_path, resolve=True)
-            if target in changed:
+        for link, target in self._tracked_links().items():
+            if link not in known and target in changed:
                 item, status = changed[target]
                 old, new = (None if status == gone else link for gone in ("added", "deleted"))
                 diffs.append(self._file_diff(item, status, old, new))
         return diffs
+
+    def _tracked_links(self) -> dict[str, str | None]:
+        """Each tracked link and the file it leads to in the repository, listed once a run."""
+        if self._links is None:
+            scope = ("--", self._prefix) if self._prefix else ()
+            listing = self._get_repo().git.ls_files("-s", "-z", *scope).split("\0")
+            entries = (entry.partition("\t")[2] for entry in listing if entry.startswith("120000 "))
+            self._links = {
+                link: repo_relative(self.repo_path / link, self.repo_path, resolve=True)
+                for link in map(self._within, entries)
+                if link
+            }
+        return self._links
 
     def _file_diff(
         self, item: object, status: _ChangeStatus, old_path: str | None, new_path: str | None
