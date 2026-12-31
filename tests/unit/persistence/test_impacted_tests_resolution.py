@@ -941,6 +941,28 @@ async def test_narrow_scopes_resolves_a_reached_conftest_as_the_selection_does(
     assert len(reads) == 3
 
 
+async def test_one_lookup_answers_when_the_indexed_paths_cannot_be_read(
+    async_session, tmp_path, monkeypatch
+) -> None:
+    from repowise.core.analysis import test_reachability
+    from repowise.core.analysis.test_collection import narrow_scopes, one_test_lookup
+
+    repo = await insert_repo(async_session, local_path=str(tmp_path))
+    await _conftest_graph(async_session, repo.id, stamped=True)
+    test_files = {"tests/conftest.py", "tests/test_a.py", "tests/test_b.py", "tests/test_c.py"}
+
+    async def _locked(session, repo_id):
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(test_reachability, "cached_file_paths", _locked)
+    with one_test_lookup(async_session):
+        out = await narrow_scopes(
+            async_session, repo.id, {"src/app/util.py": ["tests/conftest.py"]}, test_files
+        )
+
+    assert out == {"src/app/util.py": ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]}
+
+
 async def test_narrow_scopes_keeps_every_test_under_a_conftest_it_cannot_read(
     async_session, tmp_path
 ) -> None:

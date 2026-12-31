@@ -1664,7 +1664,12 @@ async def narrow_scopes(
         # A target outside the index can decide which plugins count as local for its
         # whole batch, so such a batch is neither split nor kept.
         files = {t.split("::", 1)[0] for t in scoped}
-        if not files <= await cached_file_paths(session, repo_id):
+        try:
+            known = files <= await cached_file_paths(session, repo_id)
+        except Exception as exc:  # `_narrowed` has the fallback for a failed read
+            log.debug("narrow_scopes_paths_failed", error=str(exc))
+            known = False
+        if not known:
             fresh, lookup = scoped, _Lookup(lookup.checkouts)
     if fresh:
         narrowed, complete = await _narrowed(session, repo_id, fresh, test_files, lookup.checkouts)
