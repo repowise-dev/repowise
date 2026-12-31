@@ -566,7 +566,7 @@ _NAME_WORD = re.compile(r"[\w$]+")
 
 #: Languages whose files are resolved from their parse: a word of the markup or a comment
 #: binds nothing. The text only tells whether a function calls itself.
-_READ_BY_SITES = frozenset({"svelte"})
+_READ_BY_SITES = frozenset({"svelte", "astro"})
 
 # What may stand on either side of a spelled word for it to be the whole word.
 _WORD_BYTES = frozenset(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")

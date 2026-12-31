@@ -56,7 +56,7 @@ from .moved_types import MovedTypes, moved_types
 # which the patch clears and re-derives. Template dialects (``{% extends %}``)
 # are not parsed, so no file resolves through one. SQL gives other files its
 # declared names, and to dbt models its path, both through the shared resolvers.
-PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "go", "csharp", "kotlin", "rust", "ruby", "php", "scala", "swift", "c", "cpp", "objectivec", "shell", "dockerfile", "html", "sql", "svelte"})
+PATCHABLE_LANGUAGES = frozenset({"java", "python", "typescript", "javascript", "go", "csharp", "kotlin", "rust", "ruby", "php", "scala", "swift", "c", "cpp", "objectivec", "shell", "dockerfile", "html", "sql", "svelte", "astro"})
 
 # Prose no parser extracts from. Its only edges are ``documents`` links, which
 # the builder re-derives for every doc on every build and no resolver reads
@@ -74,7 +74,7 @@ _INERT_LANGUAGES = frozenset({"markdown", "asciidoc"})
 # the build checks afterwards that no file's include reach moved
 # (:mod:`.include_reach`). Data files come and go too, by :func:`_gives_its_path`.
 SURFACE_PATCH_LANGUAGES = frozenset(
-    {"python", "typescript", "javascript", "c", "cpp", "go", "rust", "html", "shell", "sql", "svelte"}
+    {"python", "typescript", "javascript", "c", "cpp", "go", "rust", "html", "shell", "sql", "svelte", "astro"}
 )
 
 
