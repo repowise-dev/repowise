@@ -301,6 +301,26 @@ def test_a_damaged_block_is_rewritten_once_not_carried_in_the_delta(tmp_path: Pa
     assert report.diagnostics.get("incremental") is True
 
 
+def test_a_damaged_block_nothing_reads_does_not_stop_the_rewrite(tmp_path: Path, monkeypatch):
+    """``c.py`` shares no window, so only the rewrite meets its damaged block."""
+    monkeypatch.setattr(token_cache_mod, "_COMPACT_SHARE", 0.0)
+    cache_dir = _seed(tmp_path, {**_FILES, "c.py": _FAR})
+    _first, _count, offset, length, _sha, _nloc = _record(cache_dir, _digest(tmp_path / "c.py"))
+    _flip(cache_dir / _CACHE_FILENAME, offset + length // 2)
+    (tmp_path / "a.py").write_text(_BODY.replace("doit", "edited"))
+
+    assert _incremental(_parsed(tmp_path), cache_dir, {"a.py"}).diagnostics.get("incremental")
+    records = _cache(cache_dir)._base.records
+    assert _digest(tmp_path / "a.py") in records
+    assert _digest(tmp_path / "c.py") not in records
+    # The next update finds it missing, reads it again, and splices after that.
+    (tmp_path / "a.py").write_text(_BODY.replace("doit", "again"))
+    assert "incremental" not in _update_matches_fresh(tmp_path, cache_dir, {"a.py"}).diagnostics
+    (tmp_path / "a.py").write_text(_BODY.replace("doit", "third"))
+    report = _update_matches_fresh(tmp_path, cache_dir, {"a.py"})
+    assert report.diagnostics.get("incremental") is True
+
+
 @pytest.mark.parametrize("changed", ["version", "tokenizer"])
 def test_a_base_of_another_version_runs_the_full_pipeline(
     tmp_path: Path, monkeypatch, changed: str
