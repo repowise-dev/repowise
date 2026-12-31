@@ -740,6 +740,15 @@ class TestUpdateWorkspace:
         shown = CliRunner().invoke(cli, ["status", str(tmp_path)], env={"COLUMNS": "220"})
         assert "coverage waits" not in shown.output
 
+        # Beside a new commit, that update reads it for the files the commit left alone too.
+        report.write_text(report.read_text(encoding="utf-8").replace("DA:2,0", "DA:2,1"))
+        args = ["coverage", "add", str(report), "--path", str(member.repo)]
+        assert CliRunner().invoke(cli, args).exit_code == 0
+        member.commit("d.py", "D = 1\n")
+        result = member.update()
+        assert (result.error, result.health_rescored) == (None, False)
+        assert member.update().skipped_reason == "up_to_date"
+
     def test_a_saved_file_does_not_start_the_weekly_pass(self, tmp_path: Path) -> None:
         import asyncio
 

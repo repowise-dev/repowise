@@ -292,7 +292,7 @@ async def _repo_is_stale(abs_path: Path, include_working_tree: bool) -> tuple[bo
     if not is_stale and await asyncio.to_thread(undone_reads, state, ChangeDetector(abs_path)):
         is_stale = True
     # Not in check_repo_staleness: its readers call an index stale, and this one is current.
-    if not is_stale and current_head and coverage_unread(abs_path):
+    if not is_stale and current_head and await asyncio.to_thread(coverage_unread, abs_path):
         is_stale = True
     # A held prune re-tries every pass until a clean prune or a fresh init clears it.
     return is_stale or PRUNE_REFUSED_AT in state, current_head
@@ -358,7 +358,8 @@ async def _update_stale_repo(update_pass: _RepoUpdatePass, repo: _StaleRepo) -> 
                 # A graph other code built is rebuilt, and moves every score.
                 rebuild = graph_outdated(path)
                 # With a new commit the update judges those files itself.
-                unread = new_head == repo_state.get("last_sync_commit") and coverage_unread(path)
+                same_head = new_head == repo_state.get("last_sync_commit")
+                unread = same_head and await asyncio.to_thread(coverage_unread, path)
                 if rebuild or unread:
                     owe_rescore(path)
                 rescore = (
