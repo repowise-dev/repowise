@@ -112,7 +112,7 @@ from .incremental import (
     _waits_for_another_model,
 )
 from .mode import _resolve_index_only_mode
-from .options import DocsPass, UpdateOptions, UpdateRun, rework_pending
+from .options import DocsPass, UpdateOptions, UpdateRun, own_diffs, rework_pending
 from .page_generation import generate_pages, render_stale_structure
 from .persistence import (
     _ladder_step,
@@ -1118,9 +1118,9 @@ def _load_sync_base(opts: UpdateOptions, run: UpdateRun) -> None:
         _raise_no_sync_base(run)
     run.base_ref = base_ref
 
-    # Re-cover a range an earlier update failed to persist. Index-only only: the
-    # repair marker is written against ``last_sync_commit``, and --since wins.
-    if opts.since is None and run.index_only:
+    # Re-cover a range an earlier update failed to persist; --since wins. A docs update
+    # with no new commit asks no model and re-reads nothing, so it leaves the marker.
+    if opts.since is None and (run.index_only or run.head != run.base_ref):
         _widen_to_pending_repair(run)
     else:
         from repowise.core.pipeline.incremental.repair import unchecked_repair_marker
@@ -1214,7 +1214,9 @@ def _widen_to_pending_repair(run: UpdateRun) -> None:
         unchecked_repair_marker,
     )
 
-    repaired_ref, give_up = resolve_repair_base(run.repo_path, run.state, run.base_ref, run.head)
+    # A docs update keeps its base, which may be older or newer than the marker's commit.
+    base = run.base_ref if run.index_only else run.head
+    repaired_ref, give_up = resolve_repair_base(run.repo_path, run.state, base, run.head)
     run.unchecked_repair = unchecked_repair_marker(run.state, repaired_ref, give_up)
     if give_up is not None:
         if PRUNE_REFUSED_AT in run.state:
@@ -1225,12 +1227,15 @@ def _widen_to_pending_repair(run: UpdateRun) -> None:
         )
         # Dropped in memory only: every save_state past the lock builds on this dict.
         run.state.pop("pending_repair", None)
-    elif repaired_ref != run.base_ref:
+    elif repaired_ref != base:
         console.print(
             f"[dim]Re-covering commits an earlier update did not finish "
             f"persisting (from {repaired_ref[:8]}).[/dim]"
         )
-        run.base_ref = repaired_ref
+        if run.index_only:
+            run.base_ref = repaired_ref
+        else:
+            run.repair_from = repaired_ref
 
 
 def _check_config_and_renderer(run: UpdateRun) -> None:
@@ -1611,6 +1616,15 @@ def _detect_changes(opts: UpdateOptions, run: UpdateRun) -> None:
         known = {path for diff in changed for path in (diff.path, diff.old_path) if path}
         changed = changed + run.detector.stale_working_tree_diffs(run.index_ahead.paths, known)
     run.file_diffs = run.detector.with_claim_changes(changed, run.claim_changes)
+    if run.repair_from is not None:
+        known = {path for diff in run.file_diffs for path in (diff.path, diff.old_path) if path}
+        repaired = [
+            diff
+            for diff in run.detector.get_changed_files(run.repair_from, run.head or "HEAD")
+            if diff.path not in known
+        ]
+        run.repair_only = frozenset(diff.path for diff in repaired)
+        run.file_diffs = [*run.file_diffs, *repaired]
     if run.claim_changes:
         console.print(
             "[yellow]Document extractors changed since this index was built; "
@@ -1868,8 +1882,9 @@ def _nothing_to_do(run: UpdateRun) -> bool:
     # file changes) is not nothing to do: the page generation the deferred run
     # skipped is still pending, so the run must fall through to the full path
     # that finishes it instead of stamping every bucket as current (#5944).
+    # A repair alone waits for a commit with a file: the full path may ask a model.
     return not (
-        run.file_diffs
+        own_diffs(run)
         or run.index_ahead is not None
         or run.config.changed
         or run.config.generation_changed
@@ -1900,7 +1915,11 @@ def _no_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     # The widened range held nothing, so the repair is done. Gated as the widening
     # is: another base says nothing about the marker's range, and a marker git
     # could not check widened nothing.
-    if opts.since is None and run.index_only and run.unchecked_repair is None:
+    if (
+        opts.since is None
+        and run.unchecked_repair is None
+        and not (run.file_diffs or opts.dry_run)
+    ):
         persisted.pop("pending_repair", None)
     if not run.index_only and head:
         persisted["last_docs_commit"] = head
@@ -1932,7 +1951,7 @@ def _config_change_only(run: UpdateRun) -> bool:
     """
     config = run.config
     return config.changed and not (
-        run.file_diffs
+        own_diffs(run)
         or run.index_ahead is not None
         or config.git_changed
         or run.full_generation
@@ -2084,7 +2103,7 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
     run.timings.start("plan_pages")
     # Pages an older renderer wrote: the cascade only reaches changed files.
     stale_renderer_paths = _stale_renderer_paths(run.repo_path, run.parsed_files)
-    file_diffs = run.file_diffs
+    file_diffs = own_diffs(run)
     if run.index_lost or run.docs_base_lost:
         from .lost_base import changed_since_written
 
@@ -2165,7 +2184,7 @@ def _may_lack_file_pages(run: UpdateRun) -> bool:
         return True
     rendered = set(run.affected.regenerate)
     return any(
-        fd.status in ("added", "renamed") and fd.path not in rendered for fd in run.file_diffs
+        fd.status in ("added", "renamed") and fd.path not in rendered for fd in own_diffs(run)
     )
 
 
@@ -2405,7 +2424,7 @@ def _dead_code_unchanged(run: UpdateRun) -> bool:
     from repowise.core.analysis.dead_code.constants import is_prose
 
     config = run.config
-    if rework_pending(run) or config.changed:
+    if rework_pending(run) or config.changed or run.repair_only:
         return False
     changed = [path for fd in run.file_diffs for path in (fd.path, fd.old_path) if path]
     if not all(map(is_prose, changed)):
@@ -2852,6 +2871,8 @@ def _docs_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         # With the first save below, whose ``graph_update`` record says the graph was
         # built: what reads the state next must see that it was not all stored.
         record_repair_marker(run.state, prior, docs.failed_steps)
+    elif opts.since is None and run.unchecked_repair is None:
+        run.state.pop("pending_repair", None)
     # Saved before the editor files quote it.
     _stamp_scope(repo_path, run.state, docs.failed_steps)
     stamp_file_page_scope(
@@ -2935,7 +2956,8 @@ def _save_index(run: UpdateRun) -> IndexSave:
     # On the stored state now, and on the run's for every later save of it.
     stored = load_state(run.repo_path)
     for state in (stored, run.state):
-        record_index_ahead(state, run.file_diffs, run.config.curr_dependency_fps)
+        # A repair's own files stay with its marker: here they would ask for pages.
+        record_index_ahead(state, own_diffs(run), run.config.curr_dependency_fps)
     save_state(run.repo_path, stored)
     write_began = datetime.now(UTC)
     with _errors_reported(run):
@@ -3154,8 +3176,7 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
     if run.knowledge_graph_result is not None:
         _export_knowledge_graph(run)
 
-    # ``_docs_update`` recorded the marker, before the pointer moves here. A clean run
-    # leaves an earlier one for the index-only update that widens to it.
+    # ``_docs_update`` recorded or cleared the marker, before the pointer moves here.
     clear_prune_refusal(state, repo_path)
     if docs.failed_steps:
         # A failed render retries at this commit.

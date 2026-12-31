@@ -40,6 +40,7 @@ def _run_and_docs(root: Path, changed: dict[str, str]):
     run = SimpleNamespace(
         repo_path=root,
         file_diffs=[SimpleNamespace(path=p, status=s) for p, s in changed.items()],
+        repair_only=frozenset(),
         graph_builder=SimpleNamespace(graph=lambda: None),
         git_meta_map={},
         parsed_files=[],

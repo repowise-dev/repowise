@@ -77,6 +77,11 @@ class UpdateRun:
     # The repair marker this run could not check, so it keeps it (see
     # ``unchecked_repair_marker``).
     unchecked_repair: dict | None = None
+    # A docs update keeps its base and also reads the files changed since this, the
+    # marker's commit.
+    repair_from: str | None = None
+    # The files only that repair brings: for the steps that ask no model.
+    repair_only: frozenset[str] = frozenset()
     config: ConfigChanges = field(init=False, repr=False)
     prev_renderer_fp: str | None = None
     curr_renderer_fp: str = ""
@@ -159,6 +164,11 @@ class UpdateRun:
         """Whether this run regenerates the whole page set, every level included."""
         config = getattr(self, "config", None)
         return bool(config and config.generation_changed) or self.wiki_rebuild
+
+
+def own_diffs(run: UpdateRun) -> list:
+    """``file_diffs`` without a repair's: all that pages and decisions may ask a model about."""
+    return [fd for fd in run.file_diffs if fd.path not in run.repair_only]
 
 
 def rework_pending(run: UpdateRun, *, defer_renderer: bool = False) -> bool:

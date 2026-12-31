@@ -58,6 +58,7 @@ def test_plan_renders_unpaged_files_past_the_budget(monkeypatch) -> None:
         affected=affected,
         # Added in this run and cut by the budget: the case the lookup is for.
         file_diffs=[SimpleNamespace(path="new.py", status="added")],
+        repair_only=frozenset(),
         stale_db_paths=[],
         stale_deterministic_ids=set(),
     )
@@ -75,6 +76,7 @@ def _scope_run(file_pages: dict, **state) -> SimpleNamespace:
         cfg={},
         head="h1",
         sync_point="h1",
+        repair_only=frozenset(),
     )
 
 
