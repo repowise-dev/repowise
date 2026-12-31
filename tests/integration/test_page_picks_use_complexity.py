@@ -94,4 +94,5 @@ def test_an_added_workspace_repo_gets_the_pages_init_writes(tmp_path: Path) -> N
     assert _spotlights(added) == expected
     written, added_pages = _pages(fresh), _pages(added)
     assert added_pages.keys() == written.keys()
+    assert (added / ".repowise" / "knowledge-graph.json").is_file()
     assert [i for i in written if added_pages[i] != written[i]] == []

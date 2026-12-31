@@ -124,7 +124,8 @@ def _run_index_for_repo(
     and re-runs cross-repo hooks so contracts/co-changes are fresh.
     """
     from repowise.cli.commands._index_outcome import refresh_read_snapshots
-    from repowise.cli.helpers import ensure_repowise_dir
+    from repowise.cli.commands.init_cmd.workspace import _save_repo_config
+    from repowise.cli.helpers import ensure_repowise_dir, load_config
     from repowise.core.pipeline.held_files import tree_of_result
 
     console.print(f"  Indexing [cyan]{alias}[/cyan]…")
@@ -150,7 +151,13 @@ def _run_index_for_repo(
     index, docs, warnings = indexed
     docs.skip_reason = docs.skip_reason or docs_skip_reason
     refresh_read_snapshots(repo_path, tree_of_result(index.result))
-    _save_added_repo_config(repo_path, ctx, primary_cfg)
+    # Pages are not embedded here, so the config names what `update` embeds with: the
+    # primary's embedder for a model run, else the one the repo already had.
+    _save_repo_config(
+        repo_path,
+        replace(ctx, embedder_name_resolved=primary_cfg.get("embedder", "mock")),
+        replace(docs, det_embedder=load_config(repo_path).get("embedder") or docs.det_embedder),
+    )
     state = _save_added_repo_state(repo_path, ctx, index, docs, warnings)
     _record_in_workspace(ws_root, ws_config, alias, index.indexed_commit, repo_path)
     _note_missing_docs(alias, state, docs.skip_reason)
@@ -172,27 +179,6 @@ def _document_added_repo(repo: Any, ctx: Any, index: Any, docs_mode: DocsMode) -
         # A model run keeps its provider state so `update --docs` retries it.
         docs.docs_mode = "llm"
     return docs
-
-
-def _save_added_repo_config(repo_path: Path, ctx: Any, primary_cfg: dict) -> None:
-    """Save the model settings into config.yaml when a model ran, so `update` need not ask."""
-    if ctx.provider is None:
-        return
-    from repowise.cli.helpers import save_config
-    from repowise.core.ingestion.git_indexer._constants import clamp_commit_limit
-
-    commit_limit = primary_cfg.get("commit_limit")
-    save_config(
-        repo_path,
-        ctx.provider.provider_name,
-        ctx.provider.model_name,
-        primary_cfg.get("embedder", "mock"),
-        exclude_patterns=ctx.exclude_patterns or None,
-        # Copied as update will read it: held to the range, never a crash.
-        commit_limit=clamp_commit_limit(commit_limit) if commit_limit is not None else None,
-        reasoning=ctx.resolved_reasoning,
-        save_key=ctx.save_key,
-    )
 
 
 def _note_missing_docs(alias: str, state: dict, skip_reason: str | None) -> None:

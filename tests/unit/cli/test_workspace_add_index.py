@@ -61,7 +61,7 @@ def ws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(init_workspace, "_persist_repo_index", lambda *_a: [])
     monkeypatch.setattr("repowise.core.workspace.update.run_cross_repo_hooks", fake_hooks)
     monkeypatch.setattr(
-        "repowise.cli.helpers.save_config", lambda *a, **k: calls["save_config"].append((a, k))
+        init_workspace, "save_config", lambda *a, **k: calls["save_config"].append((a, k))
     )
     monkeypatch.setattr(_index, "warn", lambda msg: calls["warn"].append(msg))
     return tmp_path, WorkspaceConfig.load(tmp_path), calls
@@ -96,9 +96,13 @@ def test_docs_off_writes_state_and_stamps_the_entry(ws, capsys):
 def test_docs_on_records_the_provider(ws, monkeypatch, capsys):
     ws_root, cfg, calls = ws
     monkeypatch.setattr("repowise.cli.helpers.resolve_provider", lambda *a, **k: _provider())
-    monkeypatch.setattr(init_workspace, "_run_workspace_generation", lambda **_k: _pages(5))
+    seen = {}
+    monkeypatch.setattr(
+        init_workspace, "_run_workspace_generation", lambda **k: seen.update(k) or _pages(5)
+    )
     _run(ws_root, cfg, docs_mode="llm", save_key=False)
 
+    assert seen["yes"] is True, "--docs asked for the model, so no question follows"
     state = load_state(ws_root / "added")
     assert state["total_pages"] == 5
     assert state["provider"] == "fake"
@@ -273,3 +277,48 @@ def test_pages_a_model_wrote_earlier_are_kept(ws, monkeypatch):
     assert resolve_docs_mode(state) == "llm"
     assert state["total_pages"] == 9
     assert state["last_sync_commit"] == "abc123"
+
+
+def test_the_next_update_reads_the_settings_the_index_was_built_with(ws, monkeypatch):
+    from repowise.cli.helpers import load_config, save_config_partial
+
+    ws_root, cfg, _calls = ws
+    (ws_root / "primary" / ".repowise").mkdir()
+    save_config_partial(
+        ws_root / "primary", exclude_patterns=["vendor/"], commit_limit=40, follow_renames=True
+    )
+    (ws_root / "added" / ".repowise").mkdir()
+    save_config_partial(ws_root / "added", embedder="openai")
+    monkeypatch.setattr(init_workspace, "run_repo_generation", lambda **_k: _pages(2))
+    _run(ws_root, cfg, docs_mode="deterministic")
+
+    saved = load_config(ws_root / "added")
+    assert saved["exclude_patterns"] == ["vendor/"]
+    assert saved["commit_limit"] == 40
+    assert saved["follow_renames"] is True
+    assert saved["embedder"] == "openai"
+
+
+def test_a_failed_model_run_does_not_leave_the_wiki_empty_for_good(ws, monkeypatch):
+    ws_root, cfg, calls = ws
+    monkeypatch.setattr("repowise.cli.helpers.resolve_provider", lambda *a, **k: _provider())
+
+    def boom(**_k):
+        raise RuntimeError("rate limited")
+
+    monkeypatch.setattr(init_workspace, "_run_workspace_generation", boom)
+    _run(ws_root, cfg, docs_mode="llm")
+    monkeypatch.setattr(init_workspace, "run_repo_generation", lambda **_k: _pages(3))
+    _run(ws_root, cfg, docs_mode="deterministic")
+
+    state = load_state(ws_root / "added")
+    assert (resolve_docs_mode(state), state["total_pages"]) == ("deterministic", 3)
+
+    # Written pages a second model could not replace keep their own model's settings.
+    monkeypatch.setattr(init_workspace, "_run_workspace_generation", lambda **_k: _pages(5))
+    _run(ws_root, cfg, docs_mode="llm")
+    calls["save_config"].clear()
+    monkeypatch.setattr(init_workspace, "_run_workspace_generation", boom)
+    _run(ws_root, cfg, docs_mode="llm")
+    assert calls["save_config"] == []
+    assert load_state(ws_root / "added")["total_pages"] == 5
