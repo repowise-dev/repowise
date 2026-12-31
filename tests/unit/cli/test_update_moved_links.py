@@ -9,11 +9,18 @@ from types import SimpleNamespace
 import networkx as nx
 import pytest
 
+from repowise.cli.commands.update_cmd import stale_targets
 from repowise.cli.commands.update_cmd.stale_targets import pages_of_moved_links
+from repowise.core.ingestion.change_detector import AffectedPages
 from repowise.core.persistence import create_engine, create_session_factory, get_session
 from repowise.core.persistence.crud import batch_upsert_graph_edges, upsert_repository
 from repowise.core.persistence.database import init_db, resolve_db_url
-from repowise.core.pipeline.incremental.changes import NO_SNAPSHOT, Unknown, compare_graphs
+from repowise.core.pipeline.incremental.changes import (
+    NO_SNAPSHOT,
+    SHORT_GRAPH,
+    Unknown,
+    compare_graphs,
+)
 
 FILES = ("app.py", "lib.py", "other.py", "user.py")
 
@@ -190,3 +197,42 @@ def test_without_a_delta_or_stored_links_the_importers_are_planned(tmp_path: Pat
 def test_a_store_that_cannot_be_opened_plans_the_importers(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("REPOWISE_DB_URL", "no-such-database://x")
     assert _plan(_graph(), _graph(), repo=tmp_path, delta=Unknown(NO_SNAPSHOT)) is None
+
+
+
+def test_a_graph_short_of_a_file_is_not_compared(tmp_path: Path) -> None:
+    linked = _graph(("app.py", "lib.py"))
+    _store_edges(tmp_path, linked)
+    assert _plan(linked, _graph(), repo=tmp_path, delta=Unknown(SHORT_GRAPH)) is None
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["delta", "stored"])
+@pytest.mark.parametrize("index_lost", [False, True], ids=["", "index_lost"])
+def test_a_model_run_marks_the_moved_links_it_does_not_render(
+    monkeypatch, tmp_path: Path, known: bool, index_lost: bool
+) -> None:
+    before, after = _graph(("app.py", "lib.py")), _graph()
+    _store_edges(tmp_path, before)
+    marked: list[set[str]] = []
+
+    async def mark(_run, paths):
+        marked.append(paths)
+
+    monkeypatch.setattr(stale_targets, "_mark_file_pages", mark)
+    affected = AffectedPages(regenerate=["app.py"], rename_patch=[], decay_only=[])
+    stale_targets.leave_moved_links_stale(
+        SimpleNamespace(
+            repo_path=tmp_path,
+            index_only=False,
+            index_lost=index_lost,
+            affected=affected,
+            graph_builder=SimpleNamespace(
+                graph=lambda: after,
+                graph_delta=_delta(before, after) if known else Unknown(NO_SNAPSHOT),
+            ),
+            parsed_files=[SimpleNamespace(file_info=SimpleNamespace(path=p)) for p in FILES],
+        )
+    )
+    assert marked == ([] if index_lost else [{"lib.py"}])
+    # The pages a model writes above the file, and what the run renders, are as before.
+    assert (affected.regenerate, affected.decay_only) == (["app.py"], [])

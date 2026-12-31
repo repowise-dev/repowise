@@ -2136,17 +2136,19 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
         run.state[STALE_PAGES_PLANNED_KEY] = run.sync_point
     # The builder's cached pagerank spares a full-graph pass.
     from .deterministic import load_stale_file_page_ages
-    from .stale_targets import pages_of_moved_links
+    from .stale_targets import leave_moved_links_stale, pages_of_moved_links
 
-    run.affected = pages_of_moved_links(
-        run, opts, file_diffs
-    ) or run.detector.get_affected_pages(
-        file_diffs,
-        run.graph_builder.graph(),
-        run.cascade_budget,
-        pagerank=run.graph_builder.pagerank(),
-        stale_pages=load_stale_file_page_ages(run.repo_path),
-    )
+    run.affected = pages_of_moved_links(run, opts, file_diffs)
+    if run.affected is None:
+        run.affected = run.detector.get_affected_pages(
+            file_diffs,
+            run.graph_builder.graph(),
+            run.cascade_budget,
+            pagerank=run.graph_builder.pagerank(),
+            stale_pages=load_stale_file_page_ages(run.repo_path),
+        )
+        if not opts.dry_run:
+            leave_moved_links_stale(run)
     from .stale_targets import (
         stale_flow_pages,
         stale_front_pages,
