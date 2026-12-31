@@ -175,8 +175,8 @@ freshness shares leave tombstones out.
 
 `--cascade-budget N` caps how many pages a single update may regenerate from
 cascading changes. Unset, it is adaptive in a wiki a model writes, which is what
-you want except on a very large refactor commit, and a wiki built from code has no
-cap. The pages it leaves stale are listed in the warning;
+you want except on a very large refactor commit. A wiki built from code normally
+needs no cap: only pages whose text can move are rendered. The pages it leaves stale are listed in the warning;
 `repowise update --full` refreshes all of them.
 
 Pages also carry a freshness status of `fresh`, `stale`, `expired` or `unknown`.

@@ -42,17 +42,29 @@ def _delta(before: nx.DiGraph, after: nx.DiGraph):
     )
 
 
-def _plan(before, after, *, repo=Path("."), delta=None, budget=None, docs_mode="deterministic"):
+def _plan(
+    before,
+    after,
+    *,
+    repo=Path("."),
+    delta=None,
+    budget=None,
+    docs_mode="deterministic",
+    defer=False,
+    reparsed=(),
+):
     run = SimpleNamespace(
         index_only=True,
         state={"docs_mode": docs_mode},
         repo_path=repo,
         graph_builder=SimpleNamespace(
-            graph=lambda: after, graph_delta=delta or _delta(before, after)
+            graph=lambda: after,
+            graph_delta=delta or _delta(before, after),
+            macro_reparsed_paths=frozenset(reparsed),
         ),
         parsed_files=[SimpleNamespace(file_info=SimpleNamespace(path=p)) for p in FILES],
     )
-    opts = SimpleNamespace(defer_docs=False, cascade_budget=budget)
+    opts = SimpleNamespace(defer_docs=defer, cascade_budget=budget)
     diffs = [SimpleNamespace(path="app.py", new_parsed=None)]
     return pages_of_moved_links(run, opts, diffs)
 
@@ -82,6 +94,16 @@ def test_a_call_added_between_linked_files_plans_the_called_file() -> None:
     moved_line = after.copy()
     moved_line.edges["app.py::f", "lib.py::f"]["call_lines"] = [4]
     assert _plan(after, moved_line).regenerate == ["app.py"]
+
+
+def test_a_file_read_again_for_new_macros_is_planned() -> None:
+    # A header it includes defines another branch of it: no link moves, its symbols do.
+    assert _plan(_graph(), _graph(), reparsed={"other.py"}).regenerate == ["app.py", "other.py"]
+
+
+def test_a_run_that_defers_its_pages_owes_the_same_ones() -> None:
+    plan = _plan(_graph(), _graph(("app.py", "lib.py")), defer=True)
+    assert plan.regenerate == ["app.py", "lib.py"]
 
 
 def test_an_explicit_budget_leaves_the_rest_stale() -> None:

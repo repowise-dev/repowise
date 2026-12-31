@@ -48,10 +48,13 @@ def pages_of_moved_links(
         files_with_moved_links,
         files_with_unstored_links,
     )
+    from repowise.core.pipeline.incremental.graph import persisted_paths
 
     from .deterministic import load_stored_file_links
 
-    if not (run.index_only and can_regenerate_pages(run, opts)):
+    # Also when this run defers its pages: they are then owed to the next one, and
+    # the graph it stores no longer tells which links moved.
+    if not (run.index_only and resolve_docs_mode(run.state) == "deterministic"):
         return None
     delta = getattr(run.graph_builder, "graph_delta", None)
     if isinstance(delta, GraphDelta):
@@ -60,9 +63,7 @@ def pages_of_moved_links(
         moved = files_with_unstored_links(run.graph_builder.graph(), stored)
     else:
         return None
-    changed = dict.fromkeys(
-        fd.new_parsed.file_info.path if fd.new_parsed else fd.path for fd in file_diffs
-    )
+    changed = dict.fromkeys(persisted_paths(file_diffs, run.graph_builder))
     indexed = {pf.file_info.path for pf in run.parsed_files}
     linked = sorted(moved & indexed - changed.keys())
     budget = len(changed) + len(linked) if opts.cascade_budget is None else opts.cascade_budget
