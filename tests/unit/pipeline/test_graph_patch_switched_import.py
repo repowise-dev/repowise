@@ -7,12 +7,14 @@ neither the class nor the import, yet that call moves. Each switch is also undon
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
-from repowise.core.pipeline.incremental import resolution_cache
+from repowise.core.pipeline.incremental import affected, resolution_cache
 from repowise.core.pipeline.incremental.written_imports import declared_through
 from tests.unit._graph_parity import PatchedRepo, parse_in_process
 
@@ -102,6 +104,15 @@ _CASES: dict[str, tuple[dict[str, str], str, str]] = {
         "pkg/v1/__init__.py",
         "from pkg.v2.util import Item\n",
     ),
+    "re-export through packages that import each other": (
+        {
+            "pkg/__init__.py": "from .v1 import Item\n",
+            "pkg/v1/__init__.py": "import pkg\nfrom pkg import *\nfrom .util import Item\n",
+            "hold.py": _hold("from pkg import Item"),
+        },
+        "pkg/v1/__init__.py",
+        "import pkg\nfrom pkg import *\nfrom pkg.v2.util import Item\n",
+    ),
 }
 
 _TS_REPO = {
@@ -147,6 +158,52 @@ def test_a_switched_typescript_import_patches_to_the_full_graph(
         assert not wrong, (plan.scope, wrong)
         assert "use.ts" in moved
         assert plan.eligible, plan.reason
+
+
+def test_a_switched_import_of_a_file_nobody_imports_patches_to_the_full_graph(
+    tmp_path: Path,
+) -> None:
+    alone = "from pkg.v1.util import Item\n\ndef use(a: Item):\n    a.run()\n"
+    repo = PatchedRepo(tmp_path, {**_REPO, "use.py": "", "alone.py": alone})
+    plan, wrong, _ = repo.update({**_REPO, "use.py": "", "alone.py": alone.replace("v1", "v2")})
+    assert not wrong
+    assert plan.scope == ("alone.py",)
+
+
+class _Counted(list):
+    walks = 0
+
+    def __iter__(self) -> Iterator[Any]:
+        type(self).walks += 1
+        return super().__iter__()
+
+
+def test_a_longer_chain_of_re_exports_walks_the_edges_no_more_often(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    expand = affected.expand_scope
+
+    def counted(graph_builder: Any, plan: Any, *, seed: dict[str, Any], **rest: Any) -> Any:
+        return expand(graph_builder, plan, seed={**seed, "edges": _Counted(seed["edges"])}, **rest)
+
+    monkeypatch.setattr(affected, "expand_scope", counted)
+    walks = []
+    for length in (1, 8):
+        chain = {f"step{i}.py": f"from step{i - 1} import Item\n" for i in range(1, length)}
+        before = {
+            **_REPO,
+            "step0.py": "from pkg.v1.util import Item\n",
+            **chain,
+            "hold.py": _hold(f"from step{length - 1} import Item"),
+        }
+        repo = PatchedRepo(tmp_path / str(length), before)
+        _Counted.walks = 0
+        plan, wrong, moved = repo.update({**before, "step0.py": "from pkg.v2.util import Item\n"})
+        assert not wrong
+        assert "use.py" in moved
+        assert plan.eligible, plan.reason
+        walks.append(_Counted.walks)
+    assert 0 < walks[0] == walks[1]
 
 
 _PLAIN = _hold("from pkg.v1.util import Item")
