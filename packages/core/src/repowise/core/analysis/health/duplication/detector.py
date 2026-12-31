@@ -396,12 +396,14 @@ def splice_clones(
     limits: DuplicationLimits | None = None,
     changed_files: set[str] | None = None,
     source_reader: Any | None = None,
+    max_entries_read: int | None = None,
 ) -> DuplicationReport | None:
     """The incremental splice of :func:`detect_clones` alone.
 
     The report :func:`detect_clones` returns when its splice succeeds, with
     the same writes to *cache_dir*; ``None`` when only the full pipeline can
-    answer, with nothing written.
+    answer, with nothing written. It also is when more than *max_entries_read*
+    unchanged files would have to be read.
     """
     return _splice_from_index(
         list(parsed_files),
@@ -413,6 +415,7 @@ def splice_clones(
         None,
         cache_dir,
         source_reader,
+        max_entries_read,
     )
 
 
@@ -444,6 +447,7 @@ def _splice_from_index(
     cache: Any | None,
     cache_dir: Path,
     source_reader: Any | None,
+    max_entries_read: int | None = None,
 ) -> DuplicationReport | None:
     """Splice the persisted pair index, or ``None`` when it cannot be.
 
@@ -478,6 +482,7 @@ def _splice_from_index(
             index,
             cache_dir,
             source_reader,
+            max_entries_read=max_entries_read,
         )
 
 
@@ -781,6 +786,7 @@ def _detect_clones_incremental(
     read_source: Any | None = None,
     *,
     persist: bool = True,
+    max_entries_read: int | None = None,
 ) -> DuplicationReport | None:
     """Splice the persisted raw-pair multiset instead of recomputing it.
 
@@ -884,7 +890,8 @@ def _detect_clones_incremental(
     old_streams_map: dict[str, _Stream] = {}
     new_streams_map: dict[str, _Stream] = dict(new_streams)
     per_file_nloc: dict[str, int] = dict(new_nloc)
-    found = _cached_unchanged(cache, {p: old_files[p] for p in unchanged}, touched)
+    others = {p: old_files[p] for p in unchanged}
+    found = _cached_unchanged(cache, others, touched, max_entries_read)
     if found is None:
         return None
     unchanged_nloc, sharing = found
@@ -1056,16 +1063,19 @@ def _detect_clones_incremental(
 
 
 def _cached_unchanged(
-    cache: Any, files: dict[str, str], touched: set[_BucketKey]
+    cache: Any, files: dict[str, str], touched: set[_BucketKey], max_read: int | None
 ) -> tuple[dict[str, int], dict[str, Any]] | None:
     """Every unchanged file's line count, and the entry of each sharing a touched hash.
 
     Only those are read; all of *files* (path -> content hash) stay cached.
-    ``None`` when the cache cannot answer for one of them.
+    ``None`` when the cache cannot answer for one of them, or more than
+    *max_read* of them would be read.
     """
     nloc: dict[str, int] = {}
     sharing: dict[str, Any] = {}
     surveyed = cache.survey(list(files.values()), {h for _grammar, h in touched})
+    if max_read is not None and sum(f is not None and f[1] for f in surveyed) > max_read:
+        return None
     for (path, content_hash), found in zip(files.items(), surveyed, strict=True):
         check_cancelled()
         if found is None:

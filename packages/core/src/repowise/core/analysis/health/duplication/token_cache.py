@@ -143,7 +143,7 @@ class DuplicationTokenCache:
         otherwise rewrites the base and drops the delta.
         """
         try:
-            if self._base is not None:
+            if self._base is not None and not self._base.damaged:
                 records = self._base.records
                 added = frozenset(k for k in self._fresh if k not in records)
                 removed = frozenset(k for k in records if k not in self._fresh)

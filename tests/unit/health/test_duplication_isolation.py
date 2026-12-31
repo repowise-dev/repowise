@@ -291,3 +291,29 @@ def test_an_update_of_many_files_splices_in_the_worker(
     )
     assert spawns == [True]
     assert report.diagnostics.get("incremental") is True
+
+
+def test_an_edit_shared_by_too_many_files_runs_the_full_scan(
+    tmp_path: Path, monkeypatch, shared_cache_key
+):
+    import repowise.core.analysis.health.duplication.isolation as isolation
+
+    parsed = _two_clones(tmp_path)
+    cache_dir = tmp_path / ".repowise"
+    isolation.detect_clones_with_isolation(
+        parsed, window_tokens=20, min_lines=4, cache_dir=cache_dir, isolation_file_threshold=0
+    )
+    spawns = _record_spawns(isolation, monkeypatch)
+    monkeypatch.setattr(isolation, "_IN_PROCESS_SPLICE_MAX_READ", 0)
+
+    report = isolation.detect_clones_with_isolation(
+        parsed,
+        window_tokens=20,
+        min_lines=4,
+        cache_dir=cache_dir,
+        changed_files={"a.py"},
+        isolation_file_threshold=0,
+    )
+    assert spawns == [False]
+    assert "incremental" not in report.diagnostics
+    assert _key(report) == _key(detect_clones(parsed, window_tokens=20, min_lines=4))

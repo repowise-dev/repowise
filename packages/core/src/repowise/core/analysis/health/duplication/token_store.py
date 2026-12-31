@@ -21,14 +21,16 @@ import struct
 from collections.abc import Callable, Iterable
 from itertools import chain
 from pathlib import Path
-from typing import Any, BinaryIO
-
-import numpy as np
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 from repowise.core.cache_seal import seal, unseal
 from repowise.core.fsutils import make_temp_file
 
 from .token_entry import TokenEntry
+
+# numpy is imported where it is used: this package loads at server start.
+if TYPE_CHECKING:
+    import numpy as np
 
 _MAGIC = b"RWDT1"
 _HEADER_AT = struct.Struct("<Q")
@@ -43,6 +45,8 @@ _Record = tuple[int, int, int, int, bytes, int]
 
 
 def pack(entry: TokenEntry) -> Packed:
+    import numpy as np
+
     kinds, names, nloc, windows = entry
     rows = np.fromiter(chain.from_iterable(windows), _HASH, 4 * len(windows)).reshape(-1, 4)
     block = pickle.dumps(
@@ -66,10 +70,14 @@ class TokenBase:
         self.records = records
         self._hashes = hashes
         self._handle: BinaryIO | None = None
+        #: A block failed verification, so the file wants a rewrite.
+        self.damaged = False
 
     @classmethod
     def open(cls, path: Path, *, domain: str) -> tuple[dict[str, Any], TokenBase]:
         """The header and reader of *path*; raises on anything that does not verify."""
+        import numpy as np
+
         with path.open("rb") as fh:
             prefix = fh.read(_PREFIX_LEN)
             if len(prefix) != _PREFIX_LEN or not prefix.startswith(_MAGIC):
@@ -78,7 +86,9 @@ class TokenBase:
             if not _PREFIX_LEN <= header_at < os.fstat(fh.fileno()).st_size:
                 raise ValueError("truncated token cache")
             fh.seek(header_at)
-            header = pickle.loads(unseal(fh.read(), domain=domain))
+            sealed = unseal(fh.read(), domain=domain)
+            # Verified against the machine's key just above.
+            header = pickle.loads(sealed)  # repowise-security-ignore: pickle_loads
             fh.seek(header["hashes_at"])
             raw = fh.read(header_at - header["hashes_at"])
         if hashlib.sha256(raw).digest() != header["hashes_digest"]:
@@ -102,21 +112,27 @@ class TokenBase:
             block = self._handle.read(length)
         if _digest(hashes, block) != digest:
             del self.records[key]
+            self.damaged = True
             return None
         return hashes, block
 
     def read(self, key: str) -> TokenEntry | None:
+        import numpy as np
+
         packed = self.packed(key)
         if packed is None:
             return None
         hashes, block = packed
-        kinds, names, nloc, places = pickle.loads(block)
+        # Its digest matched the one in the sealed header, on these same bytes.
+        kinds, names, nloc, places = pickle.loads(block)  # repowise-security-ignore: pickle_loads
         columns = np.frombuffer(places, _PLACE).reshape(-1, 3).T.tolist()
         windows = list(zip(np.frombuffer(hashes, _HASH).tolist(), *columns, strict=True))
         return kinds, names, nloc, windows
 
     def sharing(self, keys: Iterable[str], wanted: set[int]) -> dict[str, tuple[int, bool]]:
         """``key -> (nloc, has a window hash in *wanted*)`` without reading a block."""
+        import numpy as np
+
         if wanted and len(self._hashes):
             targets = np.sort(np.fromiter(wanted, _HASH, len(wanted)))
             nearest = np.minimum(np.searchsorted(targets, self._hashes), len(targets) - 1)
@@ -144,6 +160,8 @@ def write_base(
     *before_replace* closes the reader *entries* may copy from: Windows cannot
     replace an open file.
     """
+    import numpy as np
+
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = make_temp_file(path.parent, prefix=path.name, suffix=".pkltmp")
     try:

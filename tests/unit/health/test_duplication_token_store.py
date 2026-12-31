@@ -287,6 +287,20 @@ def test_a_rename_to_another_language_reads_the_bytes_again(tmp_path: Path):
     assert _key(report) == _key(_full(parsed()))
 
 
+def test_a_damaged_block_is_rewritten_once_not_carried_in_the_delta(tmp_path: Path, monkeypatch):
+    """A delta write would heal it only until the next one, the base still listing it."""
+    monkeypatch.setattr(token_cache_mod, "_COMPACT_SHARE", 10.0)
+    cache_dir = _seed(tmp_path, {**_FILES, "c.py": _FAR})
+    _damage_block(cache_dir, tmp_path)
+    (tmp_path / "a.py").write_text(_BODY.replace("doit", "edited"))
+    assert "incremental" not in _update_matches_fresh(tmp_path, cache_dir, {"a.py"}).diagnostics
+    (tmp_path / "c.py").write_text(_FAR.replace("flush", "drain"))
+    _update_matches_fresh(tmp_path, cache_dir, {"c.py"})
+    (tmp_path / "a.py").write_text(_BODY.replace("doit", "again"))
+    report = _update_matches_fresh(tmp_path, cache_dir, {"a.py"})
+    assert report.diagnostics.get("incremental") is True
+
+
 @pytest.mark.parametrize("changed", ["version", "tokenizer"])
 def test_a_base_of_another_version_runs_the_full_pipeline(
     tmp_path: Path, monkeypatch, changed: str

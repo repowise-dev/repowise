@@ -44,6 +44,9 @@ _ISOLATION_FILE_THRESHOLD = 1_000
 # the cache entries its changed windows can pair with; more changes tokenize and
 # read enough that the pages they leave committed outweigh a spawn.
 _IN_PROCESS_SPLICE_MAX_CHANGED = 256
+# The same bound for what a changed block pulls in: a few changed files can
+# share windows with thousands. A typical edit reads a handful.
+_IN_PROCESS_SPLICE_MAX_READ = 512
 
 
 def runs_apart(file_count: int, threshold: int = _ISOLATION_FILE_THRESHOLD) -> bool:
@@ -195,6 +198,7 @@ def detect_clones_with_isolation(
             limits=limits,
             changed_files=changed_files,
             source_reader=source_reader,
+            max_entries_read=_IN_PROCESS_SPLICE_MAX_READ,
         )
         if report is not None:
             return report
