@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import pytest
+
 from repowise.core.ingestion import ASTParser, GraphBuilder
 from repowise.core.ingestion.graph._centrality_cache import (
     CentralityCache,
@@ -679,3 +681,32 @@ def test_a_full_rescore_detects_afresh_and_an_unchanged_graph_still_reuses(tmp_p
         same.fresh_communities = True
         assert same.symbol_communities() == near.symbol_communities()
     assert scored
+
+
+def test_a_metrics_run_writes_the_cache_once_and_keeps_every_kind(tmp_path, monkeypatch):
+    import asyncio
+
+    saves = []
+    save = CentralityCache._save_locked
+    monkeypatch.setattr(CentralityCache, "_save_locked", lambda self: saves.append(1) or save(self))
+    asyncio.run(_build(tmp_path, _FILES).compute_metrics_parallel())
+    # Both betweenness kinds are written as they come, the rest together.
+    assert len(saves) == 3
+
+    kept = CentralityCache(tmp_path)
+    kept._ensure_loaded()
+    assert kept._entries.keys() == kept._pagerank.keys() == {"file", "symbol"}
+    assert kept._communities.keys() == {"file", "file_production", "symbol"}
+    assert kept._flows is not None
+
+    saves.clear()
+    asyncio.run(_build(tmp_path, _FILES).compute_metrics_parallel())
+    assert not saves
+
+
+def test_what_a_failed_run_found_is_still_written(tmp_path):
+    cache = CentralityCache(tmp_path)
+    with pytest.raises(RuntimeError), cache.one_save():
+        cache.put_pagerank("file", signature="s", alpha=0.85, values={"a.py": 1.0})
+        raise RuntimeError
+    assert CentralityCache(tmp_path).lookup_pagerank("file", signature="s", alpha=0.85) == {"a.py": 1.0}

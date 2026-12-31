@@ -15,6 +15,7 @@ snapshot. The structural graph stays available for traversal.
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import nullcontext
 from functools import cached_property
 from typing import Any, NamedTuple
 
@@ -863,16 +864,18 @@ class MetricsMixin:
         """
         import asyncio as _asyncio
 
-        await _asyncio.gather(
-            _asyncio.to_thread(self.pagerank),
-            _asyncio.to_thread(self.betweenness_centrality),
-            _asyncio.to_thread(self.symbol_pagerank),
-            _asyncio.to_thread(self.symbol_betweenness_centrality),
-            _asyncio.to_thread(self.community_detection),
-            _asyncio.to_thread(self.symbol_communities),
-        )
-        # execution_flows reads from the community caches just primed above.
-        await _asyncio.to_thread(self.execution_flows)
+        cache = getattr(self, "_centrality_cache", None)
+        with cache.one_save() if cache is not None else nullcontext():
+            await _asyncio.gather(
+                _asyncio.to_thread(self.pagerank),
+                _asyncio.to_thread(self.betweenness_centrality),
+                _asyncio.to_thread(self.symbol_pagerank),
+                _asyncio.to_thread(self.symbol_betweenness_centrality),
+                _asyncio.to_thread(self.community_detection),
+                _asyncio.to_thread(self.symbol_communities),
+            )
+            # execution_flows reads from the community caches just primed above.
+            await _asyncio.to_thread(self.execution_flows)
 
     def node_membership_snapshot(self) -> dict[str, dict[str, Any]]:
         """Materialize SCC + symbol-community memberships as a ``node_id → {...}`` map.
