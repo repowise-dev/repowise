@@ -573,6 +573,30 @@ def test_the_noted_answer_is_of_the_text_handed_over(tmp_path: Path) -> None:
     assert asked.disk != later.disk
     assert World(tmp_path, None).still_says(later, "all")
     assert not World(tmp_path, None).still_says(asked, "all")
+    # One file's rows read from both versions rest on neither.
+    assert (_Path(world, asked) / "a.rb").read_text() == "new"
+    assert asked.lost
+
+
+def test_a_path_is_spelled_as_the_platform_does(tmp_path: Path) -> None:
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a/b.rb").write_bytes(b"x")
+    spelled = "a\\b.rb"
+    noted = _Path(World(tmp_path, None), _Asked(False)) / spelled
+    assert noted.is_file() == (tmp_path / spelled).is_file()
+
+
+def test_a_grammar_release_drops_the_store(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from repowise.core.ingestion.parser import grammars
+    from repowise.core.workspace.extractors.http import file_reads
+
+    before = file_reads._fingerprint()
+    monkeypatch.setattr(grammars, "parser_dependency_versions", lambda: "another release")
+    file_reads._fingerprint.cache_clear()
+    try:
+        assert file_reads._fingerprint() != before
+    finally:
+        file_reads._fingerprint.cache_clear()
 
 
 @pytest.mark.parametrize(
@@ -849,11 +873,11 @@ def test_a_new_service_moves_no_route_read(repo: Path, monkeypatch: pytest.Monke
 def test_only_a_repo_that_reads_its_contracts_keeps_routes(repo: Path) -> None:
     assert repo_routes._reads_for_contracts(repo, reuse=False) is not None
     assert repo_routes._calls_for_contracts(repo) is not None
-    assert None not in repo_routes.shared_mounts(repo, None)
+    assert all(reads._lender for reads in repo_routes.map_reads(repo, None))
     (repo / ".repowise/config.yaml").write_text("contracts:\n  in_repo: false\n", encoding="utf-8")
     assert repo_routes._reads_for_contracts(repo, reuse=False) is None
     assert repo_routes._calls_for_contracts(repo) is None
-    assert repo_routes.shared_mounts(repo, None) == (None, None)
+    assert not any(reads._lender for reads in repo_routes.map_reads(repo, None))
 
 
 def test_calls_an_earlier_run_kept_are_not_replaced_by_mounts(repo: Path) -> None:

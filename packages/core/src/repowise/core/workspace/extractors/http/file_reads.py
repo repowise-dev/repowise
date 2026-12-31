@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import copy
 import io
+import os
 import sys
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
@@ -172,7 +173,7 @@ class _Path:
         self._rel = PurePosixPath() if rel is None else rel
 
     def __truediv__(self, other: Any) -> _Path:
-        rel = self._rel / str(other).replace("\\", "/")
+        rel = self._rel / str(other).replace(os.sep, "/")  # elsewhere a backslash is a name's
         if rel.is_absolute() or Path(str(other)).is_absolute():
             self._asked.lost = True
         return _Path(self._world, self._asked, rel)
@@ -189,10 +190,15 @@ class _Path:
         try:
             raw = self._real().read_bytes()
         except OSError:
-            self._asked.disk[key] = None
+            self._note(key, None)
             raise
-        self._asked.disk[key] = text_digest(raw)
+        self._note(key, text_digest(raw))
         return io.TextIOWrapper(io.BytesIO(raw), encoding=encoding, errors=errors).read()
+
+    def _note(self, key: tuple[str, str], answer: bytes | None) -> None:
+        # Written between two reads: the rows rest on both versions, so none can stand for them.
+        if self._asked.disk.setdefault(key, answer) != answer:
+            self._asked.lost = True
 
     def _real(self) -> Path:
         return self._world.root / self._rel
@@ -321,7 +327,11 @@ class World:
 
 @lru_cache(maxsize=1)
 def _fingerprint() -> str | None:
-    return fact_fingerprint(*ROUTE_SOURCES)
+    from repowise.core.ingestion.parser.grammars import parser_dependency_versions
+
+    sources = fact_fingerprint(*ROUTE_SOURCES)
+    # Imported constants are read from the syntax tree, which a grammar release changes.
+    return None if sources is None else f"{parser_dependency_versions()}|{sources}"
 
 
 class FileReads(FileFacts[FileRead]):
