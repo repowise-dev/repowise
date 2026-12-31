@@ -182,6 +182,21 @@ class TestDeselectedSpotlights:
         assert await _sweep(async_session, repo_id) == [replaced]
         assert await _ids(async_session) == (stored | new) - {replaced}
 
+    async def test_the_picks_this_run_rendered_are_not_ranked_again(
+        self, async_session, repo_id
+    ) -> None:
+        kept = await _add(async_session, repo_id, "symbol_spotlight", "src/f30.py::fn30")
+        old = await _add(async_session, repo_id, "symbol_spotlight", "src/f00.py::fn0")
+        builder = _builder()
+        builder.spotlight_picks = {("src/f30.py", "fn30"): "src/f30.py::fn30"}
+
+        swept = await sweep_deselected_pages(
+            async_session, repo_id, _parsed(), builder, GenerationConfig()
+        )
+
+        assert swept == [old]
+        assert await _ids(async_session) == {kept}
+
     async def test_near_clone_loser_is_retired(self, async_session, repo_id) -> None:
         # Three same-shaped files in one directory: generation keeps the top one.
         clones = [_Parsed(_FileInfo(f"gen/c{i}.py"), [_Symbol("run")]) for i in range(3)]

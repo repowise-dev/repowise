@@ -469,6 +469,7 @@ class _GenerationRun:
         from ..selection.selector import select_spotlights
 
         chosen = select_spotlights(self.graph_builder, self.repo_files.values(), self.config)
+        self.graph_builder.spotlight_picks = chosen
         moved = {
             target: symbol_id
             for target, symbol_id in chosen.items()

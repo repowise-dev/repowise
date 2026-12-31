@@ -326,7 +326,9 @@ async def sweep_deselected_pages(
         ]
 
     if spot_rows:
-        kept = select_spotlights(graph_builder, parsed_by_path.values(), config)
+        kept = getattr(graph_builder, "spotlight_picks", None)
+        if kept is None:  # this run rendered no page
+            kept = select_spotlights(graph_builder, parsed_by_path.values(), config)
         # A run that writes no page leaves the new picks unwritten: retiring the
         # old ones then would only shrink the wiki.
         written = {tuple((t or "").partition("::")[::2]) for _, kind, t, _ in rows if kind == "symbol_spotlight"}
