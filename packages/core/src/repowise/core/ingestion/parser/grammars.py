@@ -728,6 +728,69 @@ _KOTLIN_MISPARSED_SPANS = re.compile(
 )
 
 
+_KOTLIN_CLASS_LINE = re.compile(
+    rb"^[ \t]*(?:(?:@[\w.]+|" + _KOTLIN_MODIFIER_WORDS.encode() + rb")[ \t]+)*"
+    rb"(?:class|interface|object)\b[^{}\r\n]*\{(?P<body>[^\r\n]*)"
+)
+
+
+def _kotlin_member_separator(body: bytes) -> int | None:
+    """Find a spare byte just before the class closes, past any nested blocks."""
+    depth = 1
+    for brace in re.finditer(rb"[{}]", body):
+        depth += 1 if brace[0] == b"{" else -1
+        if depth == 0:
+            before = body[: brace.start()]
+            if (
+                before.endswith((b" ", b"\t"))
+                and before.strip()
+                and not before.rstrip().endswith(b";")
+            ):
+                return brace.start() - 1
+            break
+    return None
+
+
+def _kotlin_comment_end(source: bytes, start: int) -> int:
+    depth = 1
+    for marker in re.compile(rb"/\*|\*/").finditer(source, start + 2):
+        depth += 1 if marker[0] == b"/*" else -1
+        if depth == 0:
+            return marker.end()
+    return len(source)
+
+
+def _kotlin_class_code(source: bytes) -> bytearray:
+    """Hide literals and comments, including nested block comments, at their byte offsets."""
+    from ..lang_helpers.source_prep import _KOTLIN_STRING_OR_COMMENT_RE
+
+    code = bytearray(source)
+    end = 0
+    while token := _KOTLIN_STRING_OR_COMMENT_RE.search(source, end):
+        start, end = token.span()
+        if token[0].startswith(b"/*"):
+            end = _kotlin_comment_end(source, start)
+        fill = b" " if token[0].startswith(b"/") else b"x"
+        code[start:end] = re.sub(rb"[^\r\n]", fill, source[start:end])
+    return code
+
+
+def _kotlin_class_separators(source: bytes, errors: list[tuple[int, int]]) -> Iterable[int]:
+    next_start = 0
+    for row, line in enumerate(_kotlin_class_code(source).split(b"\n")):
+        start = next_start
+        next_start += len(line) + 1
+        match = _KOTLIN_CLASS_LINE.match(line)
+        if not match or not any(lo <= row <= hi for lo, hi in errors):
+            continue
+        offset = _kotlin_member_separator(match["body"])
+        if offset is None:
+            continue
+        pos = start + match.start("body") + offset
+        if source[pos] in b" \t":
+            yield pos
+
+
 def _recover_kotlin_misparsed_spans(
     language: Language, root: Node, source: bytes
 ) -> tuple[Node, bytes]:
@@ -738,6 +801,8 @@ def _recover_kotlin_misparsed_spans(
     # its text. Lines, since the ERROR may open just past the span that caused it.
     errors = _error_rows(root)
     rewritten = bytearray(source)
+    for pos in _kotlin_class_separators(source, errors):
+        rewritten[pos] = ord(";")
     for m in _KOTLIN_MISPARSED_SPANS.finditer(source):
         start, end = m.span(m.lastgroup)
         row = source.count(b"\n", 0, start)
