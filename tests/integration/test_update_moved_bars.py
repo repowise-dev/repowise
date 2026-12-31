@@ -388,7 +388,7 @@ def test_a_revert_after_a_failed_read_brings_the_findings_back(
 def test_a_revert_after_a_failed_queue_brings_the_findings_back(
     tmp_path, monkeypatch, gone
 ) -> None:
-    """The health rows of the failed run are stored, so the range alone cannot repair them."""
+    """The failed run stored its health rows beside the old queue: the next one settles both."""
     repo = _Repo(tmp_path, monkeypatch)
     repo.commit(_BASE)
     repo.init()

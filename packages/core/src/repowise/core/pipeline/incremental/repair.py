@@ -17,8 +17,7 @@ from repowise.core.git_sha import is_sha_prefix
 _REPAIR_MAX_COMMITS = 500
 
 
-#: The steps whose failure leaves health rows a fresh index has not. The queue's is one:
-#: the health rows of this run are stored without it.
+#: The steps whose failure leaves health rows a fresh index has not, or a queue without them.
 _HEALTH_STEPS = frozenset({"Health analysis", "Health persist", "Refactoring queue"})
 
 
