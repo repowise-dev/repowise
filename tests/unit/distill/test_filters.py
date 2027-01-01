@@ -425,6 +425,30 @@ def test_ruff_concise_groups_by_rule(load_fixture) -> None:
     assert _pct(raw, distilled) >= 70.0
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "a.py:1:8: F401 [*] `os` imported but unused\n"
+        "a.py:2:8: F401 [*] `sys` imported but unused\n"
+        "a.py:7:5: ASYNC251 Async functions should not call `time.sleep`\n"
+        "b.py:2:7: invalid-syntax: Expected a parameter or the end of the parameter list\n"
+        "Found 4 errors.",
+        "F401 [*] `os` imported but unused\n --> a.py:1:8\n\n"
+        "F401 [*] `sys` imported but unused\n --> a.py:2:8\n\n"
+        "ASYNC251 Async functions should not call `time.sleep`\n --> a.py:7:5\n\n"
+        "invalid-syntax: Expected a parameter or the end of the parameter list\n --> b.py:2:7\n\n"
+        "Found 4 errors.",
+    ],
+    ids=["concise", "full"],
+)
+def test_ruff_keeps_async_rules_and_syntax_errors(raw) -> None:
+    distilled = filter_registry.get("lint_output").distill(raw, command="ruff check")
+    assert "lint: 4 findings" in distilled
+    assert re.search(r"ASYNC251 ×1 .*\[a\.py:7\]", distilled)
+    assert "Expected a parameter or the end of the parameter list" in distilled
+    assert "b.py:2" in distilled
+
+
 def test_eslint_errors_verbatim_warnings_grouped(load_fixture) -> None:
     raw, distilled = _distill(load_fixture, "eslint_fail.txt", "lint_output", "npm run lint")
     # Every error row survives verbatim (the hooks error among them).

@@ -34,11 +34,13 @@ _ESLINT_SUMMARY_RE = re.compile(r"^[✖✗x] \d+ problems?|potentially fixable")
 # ruff/flake8/pylint concise: path:line:col: CODE [*] message
 _CONCISE_RE = re.compile(
     r"^(?P<file>.+?):(?P<line>\d+):(?P<col>\d+):\s"
-    r"(?P<rule>[A-Z]{1,4}\d{2,5})(?P<fix> \[\*\])?\s(?P<msg>.+)$"
+    r"(?P<rule>[A-Z]{1,5}\d{2,5}|invalid-syntax)(?:(?<=syntax):)?(?P<fix> \[\*\])?\s(?P<msg>.+)$"
 )
 
 # ruff full (rustc-style): "CODE [*] message" head + "--> path:line:col" frame.
-_RUFF_BLOCK_RE = re.compile(r"^(?P<rule>[A-Z]{1,4}\d{2,5})(?P<fix> \[\*\])? (?P<msg>.+)$")
+_RUFF_BLOCK_RE = re.compile(
+    r"^(?P<rule>[A-Z]{1,5}\d{2,5}|invalid-syntax)(?:(?<=syntax):)?(?P<fix> \[\*\])? (?P<msg>.+)$"
+)
 
 # clippy / rustc: "warning: message" or "error[E0308]: message" head + frame.
 _CLIPPY_BLOCK_RE = re.compile(r"^(?P<sev>warning|error)(?:\[(?P<code>E\d{4})\])?: (?P<msg>.+)$")
