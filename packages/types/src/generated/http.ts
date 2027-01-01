@@ -1855,6 +1855,7 @@ export interface DeadCodeFindingResponse {
   start_line: number | null;
   end_line: number | null;
   safe_to_delete: boolean;
+  review_reason?: string | null;
   risk_factors: string[];
   evidence: string[];
   primary_owner: string | null;

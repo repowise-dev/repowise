@@ -465,7 +465,10 @@ async def test_non_production_code_never_becomes_a_unit(ctx) -> None:
     assert set(dead) == {"src/dead.py", "src/legacy/Old.java"}
     assert dead["src/dead.py"]["safe_to_delete"] is True
     assert dead["src/dead.py"]["title"].startswith("Delete ")
-    assert dead["src/legacy/Old.java"]["title"] == "Verify, then delete Old in src/legacy/Old.java"
+    old = dead["src/legacy/Old.java"]
+    assert old["title"] == "Check whether anything uses Old in src/legacy/Old.java"
+    assert old["safe_to_delete"] is False and old["first_step"].startswith("For review: ")
+    assert dead["src/dead.py"]["first_step"] is None
 
 
 async def test_a_cleared_plan_type_attaches_its_plan(ctx) -> None:
