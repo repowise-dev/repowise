@@ -39,7 +39,65 @@ CAPABILITY_TABLE_HEADING = "## What it does"
 # terminator too. Without it a section that is last on the page runs to the end
 # and the replacement eats the footer — which is what happened the moment the
 # deterministic overview stopped rendering a path table below its packages.
-_SECTION_END = r"(?=^#{1,2}[ \t]|^---[ \t]*$|\Z)"
+_HEADING_LINE_RE = re.compile(r"^#{1,2}[ \t]")
+_RULE_LINE_RE = re.compile(r"^---[ \t]*$")
+_FENCE_LINE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+
+
+def _fence_after(line: str, fence: str | None) -> str | None:
+    """The open fence after *line*: closes a matching fence, opens one outside."""
+    match = _FENCE_LINE_RE.match(line)
+    if match is None:
+        return fence
+    marker, rest = match.group(1), match.group(2)
+    if fence is None:
+        return marker
+    # A closing fence carries no info string; `````python`` inside a block is content.
+    if marker[0] == fence[0] and len(marker) >= len(fence) and not rest.strip():
+        return None
+    return fence
+
+
+def _fence_closes_later(lines: Sequence[str], index: int, fence: str) -> bool:
+    """Whether the open *fence* closes in *lines* after *index*."""
+    return any(_fence_after(line, fence) is None for line in lines[index + 1 :])
+
+
+def _section_span(content: str, heading: str) -> tuple[int, int] | None:
+    """``(start, end)`` of a ``## heading`` section, ignoring headings inside code fences."""
+    lines = content.split("\n")
+    offsets: list[int] = []
+    pos = 0
+    for line in lines:
+        offsets.append(pos)
+        pos += len(line) + 1
+    heading_line = re.compile(r"^##[ \t]+" + re.escape(heading) + r"[ \t]*$")
+    fence: str | None = None
+    start_index: int | None = None
+    for index, line in enumerate(lines):
+        if fence is None and heading_line.match(line):
+            start_index = index
+            break
+        if (
+            fence is not None
+            and heading_line.match(line)
+            and not _fence_closes_later(lines, index, fence)
+        ):
+            # A fence that never closes cannot hide a later heading from the document.
+            start_index = index
+            break
+        fence = _fence_after(line, fence)
+    if start_index is None:
+        return None
+    start = offsets[start_index]
+    fence = None
+    for index in range(start_index + 1, len(lines)):
+        line = lines[index]
+        boundary = _HEADING_LINE_RE.match(line) or _RULE_LINE_RE.match(line)
+        if boundary and (fence is None or not _fence_closes_later(lines, index, fence)):
+            return start, offsets[index]
+        fence = _fence_after(line, fence)
+    return start, len(content)
 
 
 def embed_section(content: str, heading: str, body: str | None) -> str:
@@ -51,17 +109,14 @@ def embed_section(content: str, heading: str, body: str | None) -> str:
     the section is removed: the reused page still carries what that run
     embedded, and the current facts have nothing to say there.
     """
-    pattern = re.compile(
-        r"^##[ \t]+" + re.escape(heading) + r"[ \t]*\n(?:.*?)" + _SECTION_END,
-        re.MULTILINE | re.DOTALL,
-    )
+    span = _section_span(content, heading)
     if not body:
-        return pattern.sub("", content, count=1)
+        if span is None:
+            return content
+        return content[: span[0]] + content[span[1] :]
     section = f"## {heading}\n\n{body}\n\n"
-    if pattern.search(content):
-        # Function replacement: table cells carry backslashes and backticks
-        # that re.sub would otherwise read as group references.
-        return pattern.sub(lambda _m: section, content, count=1)
+    if span is not None:
+        return content[: span[0]] + section + content[span[1] :]
     sep = "" if content.endswith("\n") else "\n"
     return f"{content}{sep}\n{section}"
 
