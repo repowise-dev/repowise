@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 # those routes invisible entirely. The empty path contributes nothing on its own,
 # so ``build_provider_contract`` still drops it when no prefix stitches on.
 _FASTAPI_RE = re.compile(
-    rf"""@(\w+)\.({METHODS})\s*\(\s*['"]([^'"]*)['"]""",
+    rf"""@(\w+)\.({METHODS})\s*\(\s*(?:path\s*=\s*)?['"]([^'"]*)['"]""",
     re.IGNORECASE,
 )
 
