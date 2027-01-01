@@ -71,13 +71,26 @@ FROM_BASE = "from shop.base import Base\n" + USED + "class Target(Base):\n    pa
         (
             "from sqlalchemy.orm import declarative_base\n\nBase = declarative_base()\n",
             FROM_BASE,
-            "`Base` is not defined as a class here",
+            "`Base` was not found as a class",
         ),
         (
             "class Model:\n    pass\n",
             "from django.db import models\n" + USED + "class Target(models.Model):\n    pass\n",
-            "`models.Model` is not defined as a class here",
+            "`models.Model` was not found as a class",
         ),
+        (  # a function's own import does not rename the module's
+            HOOK,
+            FROM_BASE + "\n\ndef helper():\n    from abc import ABC as Base\n    return Base\n",
+            "__init_subclass__",
+        ),
+        (  # the class has one of two bodies
+            f"if REGISTRY:\n    class Base:\n        pass\nelse:\n    {HOOK}".replace(
+                "\n    def", "\n        def"
+            ).replace("\n        REG", "\n            REG"),
+            FROM_BASE,
+            "__init_subclass__",
+        ),
+        ("class Base:\n    __init_subclass__ = classmethod(add)\n", FROM_BASE, "__init_subclass__"),
     ],
 )
 def test_a_class_its_base_may_know_is_for_review(tmp_path, base, formats, says):
@@ -112,3 +125,32 @@ def test_a_base_this_python_cannot_parse_is_for_review(tmp_path):
     finding = _found(tmp_path, "class Base:\n    print 'old'\n", FROM_BASE)
 
     assert finding.safe_to_delete is False
+
+
+def test_a_renamed_re_export_is_followed_past_a_class_of_the_same_name(tmp_path):
+    extra = {
+        "shop/api.py": "from .registry import Registering as Base\n",
+        "shop/registry.py": HOOK.replace("class Base", "class Registering"),
+    }
+    formats = "from .api import Base\n" + USED + "class Target(Base):\n    pass\n"
+
+    finding = _found(tmp_path, "class Base:\n    pass\n", formats, extra)
+
+    assert finding.safe_to_delete is False
+    assert "`Registering`" in finding.evidence[-1]
+
+
+def test_a_comment_about_subclasses_withholds_nothing(tmp_path):
+    base = "# Never call __subclasses__ here.\nclass Base:\n    pass\n"
+
+    assert _found(tmp_path, base, FROM_BASE).safe_to_delete is True
+
+
+def test_a_very_deep_chain_of_bases_is_for_review(tmp_path):
+    chain = "class B0:\n    pass\n" + "".join(
+        f"class B{n}(B{n - 1}):\n    pass\n" for n in range(1, 600)
+    )
+
+    assert _found(tmp_path, f"{chain}Base = B599\n", FROM_BASE).safe_to_delete is False
+    deep = FROM_BASE.replace("Base", "B599")
+    assert _found(tmp_path, chain, deep).safe_to_delete is False
