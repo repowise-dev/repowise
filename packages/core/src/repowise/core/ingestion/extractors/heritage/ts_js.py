@@ -5,7 +5,7 @@ from __future__ import annotations
 from tree_sitter import Node
 
 from ...models import HeritageRelation
-from ...type_names import bare_type_name
+from ...type_names import bare_type_name, qualified_spelling
 from ..helpers import node_text
 
 
@@ -22,9 +22,9 @@ def _type_clause(
     for type_node in clause.children:
         if type_node.type in (keyword, ","):
             continue
-        parent = bare_type_name(node_text(type_node, src))
-        if parent:
-            out.append(HeritageRelation(child_name=name, parent_name=parent, kind=kind, line=line))
+        text = node_text(type_node, src)
+        if parent := bare_type_name(text):
+            out.append(HeritageRelation(name, parent, kind, line, qualified_spelling(text)))
 
 
 _CLAUSE_KINDS = {"extends_clause": "extends", "implements_clause": "implements"}
@@ -51,11 +51,9 @@ def _class_heritage(
     for child in heritage.children:
         if child.type not in _UNWRAPPED_BASE_TYPES:
             continue
-        parent = bare_type_name(node_text(child, src))
-        if parent:
-            out.append(
-                HeritageRelation(child_name=name, parent_name=parent, kind="extends", line=line)
-            )
+        text = node_text(child, src)
+        if parent := bare_type_name(text):
+            out.append(HeritageRelation(name, parent, "extends", line, qualified_spelling(text)))
 
 
 def _extract_ts_js_heritage(

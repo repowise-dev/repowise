@@ -98,6 +98,12 @@ def bare_type_name(raw: str) -> str:
     return text.strip()
 
 
+def qualified_spelling(raw: str) -> str:
+    """*raw* without its type arguments where a qualifier is written, else ``""``."""
+    text = strip_type_arguments(raw.strip()).strip()
+    return text if any(separator in text for separator in _QUALIFIER_SEPARATORS) else ""
+
+
 def written_type_key(name: str, raw: str, language: str) -> str:
     """*name*, the bare type *raw* spells, as receiver lookups key it.
 
