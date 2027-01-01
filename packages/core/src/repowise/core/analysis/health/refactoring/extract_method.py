@@ -120,7 +120,6 @@ from ..complexity.nloc import is_string_stmt
 from ..dataflow import Extraction, find_extractions, get_defuse_dialect
 from ..dataflow.dialects.cpp import sizeof_arrays
 from ..dataflow.dialects.csharp import CSHARP_TAGS, TiedLocals, awaits_context_free, tied_locals
-from ..dataflow.dialects.java import patterns_named_like_fields
 from ..dataflow.dialects.rust import mut_borrow_roots
 from ..dataflow.span import FunctionSpans
 from ..dataflow.stages import STAGE_MAX_CCN, StagePlan, find_stages
@@ -962,12 +961,12 @@ BY_REF_LOST = "by_ref_lost"
 #: Why a span was refused: it awaits, and its C# helper would take or return a
 #: ``Span<T>``, which no async method may.
 ASYNC_STACK_ONLY = "async_stack_only"
-#: Why a span was refused: its Java helper would take or return a name that is
-#: a pattern's in one place and a field's in another, so its type is unsure.
-PATTERN_OR_FIELD = "pattern_or_field"
 #: Why a span was refused: it takes ``sizeof`` of a C / C++ local array its
 #: helper would take as a parameter, where the array is only a pointer.
 ARRAY_DECAYS = "array_decays"
+#: Why a span was refused: its Java helper would take or return a name that is
+#: a pattern's in one place and a field's in another, so its type is unsure.
+PATTERN_OR_FIELD = "pattern_or_field"
 
 
 def _writable_spans(
@@ -984,7 +983,8 @@ def _writable_spans(
     borrows = mut_borrow_roots(analysis.fn_node) if language == "rust" else {}
     tied = tied_locals(analysis.fn_node) if language in CSHARP_TAGS else None
     sized = sizeof_arrays(analysis.fn_node) if language in ("c", "cpp") else []
-    shadowing = patterns_named_like_fields(analysis.fn_node) if language == "java" else frozenset()
+    dialect = get_defuse_dialect(language or "")
+    shadowing = dialect.patterns_named_like_fields(analysis.fn_node) if dialect else frozenset()
     narrows = language in _NARROWING_LANGUAGES
     fn_spans = FunctionSpans(analysis.fn_node, get_language_map(language)) if narrows else None
     kept = []

@@ -113,7 +113,7 @@ def _fields(typ: Node) -> set[str]:
     return found
 
 
-def patterns_named_like_fields(fn_node: Node) -> frozenset[str]:
+def _patterns_named_like_fields(fn_node: Node) -> frozenset[str]:
     """Names a pattern in *fn_node* declares that are also a field of a type
     around it: a read where the pattern did not match is the field. Ceiling: an
     inherited field is not in the file."""
@@ -209,6 +209,9 @@ class JavaDefUseDialect(BaseDefUseDialect):
                 out.append(self._occ(first))
             return
         super().collect_reads(node, out)
+
+    def patterns_named_like_fields(self, fn_node: Node) -> frozenset[str]:
+        return _patterns_named_like_fields(fn_node)
 
     # -- public contract ------------------------------------------------------
 
