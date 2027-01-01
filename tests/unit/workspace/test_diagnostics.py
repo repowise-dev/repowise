@@ -189,6 +189,22 @@ def test_orphan_provider_detected():
     assert diag.orphan_providers[0].contract_id == "http::GET::/unused"
 
 
+def test_same_service_table_read_not_orphan():
+    contracts = [
+        _provider("api", "data::orders", service="x", ctype="data"),
+        _provider("api", "data::audit_log", service="x", ctype="data"),
+
+        _consumer("api", "data::orders", service="x", ctype="data"),     # api repo is consumer for the same table that it provides
+    ]
+
+    diag = build_diagnostics(contracts, [])
+
+    assert len(diag.orphan_providers) == 1      # to check that only 1 orphan provider exists
+    assert diag.orphan_providers[0].contract_id == "data::audit_log"    # to check that only the audit_log is considered orphan
+    assert len(diag.in_service_consumers) == 1
+    assert diag.in_service_consumers[0].contract_id == "data::orders"    # to check that only the order is consumed in the same service
+
+
 def test_orphan_declared_in_two_files_is_one_orphan():
     """A table in its model and its migration is one endpoint nobody reads."""
     contracts = [
