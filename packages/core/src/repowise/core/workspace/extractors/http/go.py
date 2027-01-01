@@ -32,6 +32,7 @@ from repowise.core.ingestion.framework_routes import (
     go_routes,
 )
 from repowise.core.ingestion.framework_routes_chi import route_scopes, title_case_routes
+from repowise.core.ingestion.framework_routes_go import go_serving_argument
 from repowise.core.ingestion.framework_routes_gorilla import gorilla_groups, gorilla_routes
 
 from ..base import line_at
@@ -54,15 +55,6 @@ if TYPE_CHECKING:
     from ..base import ScanContext
 
 
-#: Which argument serves a route given several handlers, by the router the file imports.
-#: gin, Hertz and fiber run them in order, middleware first (``GET(path, handlers ...)``);
-#: echo takes its handler, then the middleware (``GET(path, h, m ...)``).
-_SERVING_ARGUMENT = {
-    "github.com/gin-gonic/gin": -1,
-    "github.com/cloudwego/hertz": -1,
-    "github.com/gofiber/fiber": -1,
-    "github.com/labstack/echo": 0,
-}
 #: What follows a handler that is a call; anything else (``.Handle``) is called after it.
 _ENDS_RE = re.compile(r"\s*(?:\.\.\.\s*)?[,)]")
 _HANDLER_RE = re.compile(r"(?!(?:func|struct)\b)(?P<name>[A-Za-z_][\w.]*)\s*(?P<after>[({]|$)")
@@ -77,10 +69,10 @@ def _handler(ctx: ScanContext, route: RouteMatch) -> tuple[str | None, tuple[str
         return None, ()  # the call's end is not found, so neither is its last argument
     handlers = [a for a in arguments[1:] if a]
     if len(handlers) > 1:
-        serving = {at for router, at in _SERVING_ARGUMENT.items() if router in ctx.content}
-        if len(serving) != 1:
+        serving = go_serving_argument(ctx.content)
+        if serving is None:
             return None, ()
-        written = handlers[serving.pop()]
+        written = handlers[serving]
         m = _HANDLER_RE.match(written)
         if m is None:
             return None, ()  # written in the call
