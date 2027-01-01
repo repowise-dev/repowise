@@ -184,7 +184,9 @@ def test_an_unknown_delta_compares_with_the_stored_links(tmp_path: Path, added: 
 
 
 def test_the_first_link_of_a_repository_is_seen_without_a_delta(tmp_path: Path) -> None:
-    before, after = nx.DiGraph(), nx.DiGraph([("app.py", "lib.py", {"edge_type": "imports"})])
+    defines = ("app.py", "app.py::run", {"edge_type": "defines"})
+    before = nx.DiGraph([defines])
+    after = nx.DiGraph([defines, ("app.py", "lib.py", {"edge_type": "imports"})])
     _store_edges(tmp_path, before)
     plan = _plan(before, after, repo=tmp_path, delta=Unknown(NO_SNAPSHOT))
     assert plan.regenerate == ["app.py", "lib.py"]

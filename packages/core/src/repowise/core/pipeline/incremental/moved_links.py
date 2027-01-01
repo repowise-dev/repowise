@@ -71,7 +71,7 @@ async def _stored_file_links(repo_path: Any) -> set[FileLink] | None:
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.persistence.database import resolve_db_url
-    from repowise.core.persistence.models import GraphEdge, GraphNode
+    from repowise.core.persistence.models import GraphEdge
 
     engine = None
     try:
@@ -82,9 +82,6 @@ async def _stored_file_links(repo_path: Any) -> set[FileLink] | None:
             repo = await get_repository_by_path(session, str(repo_path))
             if repo is None:
                 return None
-            node = select(GraphNode.id).where(GraphNode.repository_id == repo.id).limit(1)
-            if await session.scalar(node) is None:
-                return None  # Lost: every link of the build would look new.
             rows = await session.execute(
                 select(
                     GraphEdge.source_node_id,
@@ -98,7 +95,13 @@ async def _stored_file_links(repo_path: Any) -> set[FileLink] | None:
                     GraphEdge.target_node_id.not_like("%::%"),
                 )
             )
-            return {tuple(row) for row in rows}
+            links = {tuple(row) for row in rows}
+            # A file is linked to what it defines too, so a store without any edge lost them,
+            # and every link of the build would look new.
+            any_edge = select(GraphEdge.id).where(GraphEdge.repository_id == repo.id).limit(1)
+            if not links and await session.scalar(any_edge) is None:
+                return None
+            return links
     except Exception as exc:
         logger.debug("stored_links_unread", error=str(exc))
         return None
