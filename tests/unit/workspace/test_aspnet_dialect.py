@@ -46,6 +46,23 @@ public class OrdersController : ApiController
     assert len(contracts) == 3
 
 
+def test_minimal_api_map_methods():
+    """MapMethods takes its verbs as a list, and serves the path for each."""
+    content = """\
+var orders = app.MapGroup("/orders");
+orders.MapMethods("/{id}", new[] { "PATCH", "PUT" }, UpdateOrder);
+app.MapMethods("/ping", [HttpMethods.Get, "HEAD"], () => "ok");
+app.MapMethods("/any", verbs, Any);
+app.MapMethods("/fast", new[] { "GET-FAST" }, Fast);
+"""
+    contracts = _extract(content, "Program.cs")
+    assert set(contracts) == {
+        "http::GET::/ping",
+        "http::PATCH::/orders/{param}",
+        "http::PUT::/orders/{param}",
+    }
+
+
 def test_route_above_http_verb():
     """Action-level [Route] placed above [HttpGet]."""
     content = """\

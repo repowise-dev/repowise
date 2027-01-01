@@ -109,6 +109,14 @@ _ASPNET_MAP_RE = re.compile(
     re.IGNORECASE,
 )
 
+# app.MapMethods("/users/{id}", new[] { "PATCH" }, UpdateUser), its verbs a list.
+_ASPNET_MAP_METHODS_RE = re.compile(
+    r"(?P<receiver>\w*)\s*\.\s*MapMethods\s*(?P<paren>\()"
+    rf"\s*{_cs_str('path')}\s*,\s*(?:new\s*(?:string\s*)?\[\s*\]\s*\{{|\[)(?P<verbs>[^\]}}]*)[\]}}]"
+    r"(?:\s*,\s*(?P<handler>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)\s*(?=[,)]))?"
+)
+_ASPNET_VERB_RE = re.compile(r"(?:\"(?=\w+\")|\bHttpMethods\s*\.\s*)(\w+)")
+
 # var admin = app.MapGroup("/admin") — groups nest, so the parent is captured for
 # transitive composition by `mounts.group_prefixes`.
 _ASPNET_GROUP_RE = re.compile(
@@ -118,11 +126,16 @@ _ASPNET_GROUP_RE = re.compile(
 
 
 def aspnet_routes(content: str) -> Iterator[RouteMatch]:
-    """Minimal-API ``.MapGet("/path", Handler)`` calls in *content*."""
-    for m in _ASPNET_MAP_RE.finditer(content):
+    """Minimal-API ``.MapGet("/path", Handler)`` and ``.MapMethods`` calls in *content*."""
+    calls = [(m, m.group("verb")) for m in _ASPNET_MAP_RE.finditer(content)]
+    for m in _ASPNET_MAP_METHODS_RE.finditer(content):
+        calls.extend((m, verb) for verb in _ASPNET_VERB_RE.findall(m.group("verbs")))
+    for m, verb in calls:
+        if verb.upper() not in HTTP_METHODS:
+            continue
         handler = m.group("handler")
         yield RouteMatch(
-            verb=m.group("verb").upper(),
+            verb=verb.upper(),
             path=m.group("path"),
             receiver=_opt(m.group("receiver")),
             handler=re.sub(r"\s+", "", handler) if handler else None,
