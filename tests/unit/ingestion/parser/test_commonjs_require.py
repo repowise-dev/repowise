@@ -302,6 +302,8 @@ def test_a_covered_require_does_not_hide_a_later_one(parser: ASTParser) -> None:
         "// Before: const require = customLoader;\n",
         "const note = 'function require() {}';\n",
         "function own() { const require = (k) => all[k]; return require('./a'); }\n",
+        "function own() { if (a) { var require = custom; } }\n",
+        "if (cached) { const require = custom; }\n",
         "import { require as custom } from 'loader';\n",
         "const { load = require } = {};\n",
     ],
@@ -322,6 +324,7 @@ def test_a_require_made_by_node_is_a_require(parser: ASTParser, declared: str) -
         "const { require } = custom;\n",
         "const { load: require } = custom;\n",
         "function require(k) { return all[k]; }\n",
+        "if (cached) { var require = custom; }\n",
     ],
 )
 def test_a_require_of_the_file_itself_loads_nothing(parser: ASTParser, declared: str) -> None:

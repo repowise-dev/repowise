@@ -34,7 +34,15 @@ _PATTERN_TYPES = (
     "assignment_pattern",
     "object_assignment_pattern",
 )
-_SCOPE_TYPES = ("statement_block", "program")
+_BLOCK_TYPES = ("statement_block", "program")
+_FUNCTION_TYPES = (
+    "function_declaration",
+    "function_expression",
+    "generator_function_declaration",
+    "generator_function",
+    "arrow_function",
+    "method_definition",
+)
 
 
 def _is_dynamic_esm_import(stmt_node: Node) -> bool:
@@ -296,11 +304,20 @@ def _scope_declaring(name: Node) -> Node | None:
         return owner
     elif owner.type not in ("function_declaration", "import_clause"):
         return None
-    while owner is not None and owner.type not in _SCOPE_TYPES:
+    of_function = owner.parent is not None and owner.parent.type == "variable_declaration"
+    while owner is not None and not _ends_scope(owner, of_function):
         if owner.type == "ambient_declaration":
             return None
         owner = owner.parent
     return owner
+
+
+def _ends_scope(block: Node, of_function: bool) -> bool:
+    """Whether a name declared in *block* ends with it; a ``var`` lives on to the function's end."""
+    if block.type not in _BLOCK_TYPES:
+        return False
+    holder = block.parent
+    return not of_function or holder is None or holder.type in _FUNCTION_TYPES
 
 
 def _is_own_require(call: Node) -> bool:
