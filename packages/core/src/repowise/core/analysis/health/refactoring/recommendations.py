@@ -376,8 +376,9 @@ class ValidationEvidence:
     ``symbols`` is each file's symbol ids with their line spans, ``symbol_reach``
     how close each test gets to a symbol, and ``imports`` the names each test
     imports from a file. Empty, the order falls back to name and directory.
-    ``import_kinds`` is how a test's code refers to a file, for the words of a
-    reason only: a test in ``imports`` and not here has just a framework link.
+    ``import_kinds`` is how a test's code refers to each of those names, and to
+    the file under ``""``, for the words of a reason only: a test in ``imports``
+    and not here has just a framework link.
     ``function_tests`` is each mapped function's nearest test functions
     (``function_facts.tests_json``); an absent id was never mapped.
     ``hubs`` are the files no reach walk passes through (:func:`hub_files`), and
@@ -390,7 +391,9 @@ class ValidationEvidence:
     symbols: Mapping[str, Sequence[SymbolSpan]] = field(default_factory=dict)
     symbol_reach: Mapping[str, Mapping[str, ReachDistance]] = field(default_factory=dict)
     imports: Mapping[str, Mapping[str, frozenset[str]]] = field(default_factory=dict)
-    import_kinds: Mapping[str, Mapping[str, ReferenceKind]] = field(default_factory=dict)
+    import_kinds: Mapping[str, Mapping[str, Mapping[str, ReferenceKind]]] = field(
+        default_factory=dict
+    )
     function_tests: Mapping[str, tuple[MappedTest, ...]] = field(default_factory=dict)
     hubs: frozenset[str] = frozenset()
     siblings: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -557,7 +560,7 @@ def _test_reason(
     named_import: str | None,
     reach: ReachDistance | None,
     imported: frozenset[str] | None,
-    import_kind: ReferenceKind | None,
+    kinds: Mapping[str, ReferenceKind],
     named: bool,
     shared: list[str],
 ) -> str:
@@ -573,15 +576,17 @@ def _test_reason(
         callers = -nearest[1]
         suffix = f" from {callers} test functions" if callers > 1 else ""
         return f"calls {_symbol_label(nearest[2])}{suffix}"
-    if named_import is not None and import_kind is not None:
+    if named_import is not None:
         # An import names the class, never its method.
-        return f"{import_kind} {_symbol_label(named_import).split('.', 1)[0]}"
+        owner = _symbol_label(named_import).split(".", 1)[0]
+        if owner in kinds:
+            return f"{kinds[owner]} {owner}"
     if nearest is not None:
         return f"reaches {_symbol_label(nearest[2])} in {nearest[0]} calls"
     if reach is not None:
         return f"calls into {name}" if reach.hops == 1 else f"reaches {name} in {reach.hops} calls"
-    if import_kind is not None:
-        return f"{import_kind} {name.rsplit('.', 1)[0]}"
+    if "" in kinds:
+        return f"{kinds['']} {name.rsplit('.', 1)[0]}"
     if named:
         return f"named for {name}"
     if imported is not None:
@@ -675,7 +680,7 @@ def _rank_target_tests(
                 named_import=named_import,
                 reach=reach,
                 imported=imported,
-                import_kind=import_kinds.get(path),
+                kinds=import_kinds.get(path, {}),
                 named=named,
                 shared=shared,
             ),

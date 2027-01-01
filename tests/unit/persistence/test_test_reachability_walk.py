@@ -16,6 +16,7 @@ from __future__ import annotations
 from itertools import pairwise
 
 import networkx as nx
+import pytest
 
 from repowise.core.analysis.test_reachability import (
     ReachDistance,
@@ -334,7 +335,9 @@ async def test_imported_names_are_read_per_test_and_file(async_session):
     found = await imports_by_test(async_session, repo.id, ["src/walk.py"], {"tests/test_walk.py"})
     # A production importer is not a test, so it never appears.
     assert found.names == {"src/walk.py": {"tests/test_walk.py": frozenset({"walk"})}}
-    assert found.kinds == {"src/walk.py": {"tests/test_walk.py": "imports"}}
+    assert found.kinds == {
+        "src/walk.py": {"tests/test_walk.py": {"": "imports", "walk": "imports"}}
+    }
 
 
 async def test_a_link_says_imports_only_where_an_import_statement_makes_it(async_session):
@@ -350,12 +353,14 @@ async def test_a_link_says_imports_only_where_an_import_statement_makes_it(async
         ("guessed.ts", "type_use", "inferred_name"),
         ("startup.cs", "framework", None),
         ("registered.cs", "dynamic_uses", "dotnet:di_register"),
+        ("settings.py", "dynamic_imports", "django_settings"),
         ("mirror_spec.rb", "imports", "spec_mirror"),
         # Two links to one file: the import statement wins, in either order.
         ("both.cs", "imports", None),
         ("both.cs", "type_use", None),
         ("both.cs", "framework", None),
     ]
+    named = {("both.cs", "imports"): '["Core", "Helper"]', ("both.cs", "type_use"): '["Core", "Own"]'}
     for source, edge_type, hint in links:
         target = "src/core.go" if source.endswith(".go") else "src/core.cs"
         async_session.add(
@@ -365,7 +370,7 @@ async def test_a_link_says_imports_only_where_an_import_statement_makes_it(async
                 target_node_id=target,
                 edge_type=edge_type,
                 hint_source=hint,
-                imported_names_json='["Core"]',
+                imported_names_json=named.get((source, edge_type), '["Core"]'),
             )
         )
     await async_session.flush()
@@ -374,13 +379,47 @@ async def test_a_link_says_imports_only_where_an_import_statement_makes_it(async
     assert {test for by_test in found.names.values() for test in by_test} == tests
     assert found.kinds == {
         "src/core.cs": {
-            "imports.cs": "imports",
-            "qualified.cs": "uses",
-            "neighbour.java": "uses",
-            "typed.cs": "uses",
-            "both.cs": "imports",
+            "imports.cs": {"": "imports", "Core": "imports"},
+            "qualified.cs": {"": "uses", "Core": "uses"},
+            "neighbour.java": {"": "uses", "Core": "uses"},
+            "typed.cs": {"": "uses", "Core": "uses"},
+            # Each name keeps its own link: ``Own`` is used, not imported.
+            "both.cs": {"": "imports", "Core": "imports", "Helper": "imports", "Own": "uses"},
         }
     }
+
+
+@pytest.mark.parametrize(
+    ("edge_type", "hint", "kinds"),
+    [
+        ("imports", None, {"": "imports", "Foo": "imports"}),
+        ("type_use", None, {"": "uses", "Foo": "uses"}),
+        ("type_use", "inferred_name", None),
+    ],
+)
+async def test_a_barrel_passes_an_import_on_only_when_it_imports_the_file(
+    async_session, edge_type, hint, kinds
+):
+    repo = await insert_repo(async_session)
+    test = "tests/foo.test.ts"
+    for source, target, kind, why in (
+        (test, "src/index.ts", "imports", None),
+        ("src/index.ts", "src/Foo.ts", edge_type, hint),
+    ):
+        async_session.add(
+            GraphEdge(
+                repository_id=repo.id,
+                source_node_id=source,
+                target_node_id=target,
+                edge_type=kind,
+                hint_source=why,
+                imported_names_json='["Foo"]',
+            )
+        )
+    await async_session.flush()
+    found = await imports_by_test(async_session, repo.id, ["src/Foo.ts"], {test})
+    assert found.names == {"src/Foo.ts": {test: frozenset({"Foo"})}}
+    assert found.kinds == ({"src/Foo.ts": {test: kinds}} if kinds else {})
 
 
 async def test_hydration_orders_a_plans_tests_by_the_symbol_they_call(async_session):
@@ -552,7 +591,10 @@ async def test_a_test_importing_a_file_through_a_barrel_imports_it(async_session
         "src/util.ts": {"tests/a.test.ts": frozenset({"walk"}), "tests/c.test.ts": frozenset()}
     }
     assert found.kinds == {
-        "src/util.ts": {"tests/a.test.ts": "imports", "tests/c.test.ts": "imports"}
+        "src/util.ts": {
+            "tests/a.test.ts": {"": "imports", "walk": "imports"},
+            "tests/c.test.ts": {"": "imports"},
+        }
     }
 
 

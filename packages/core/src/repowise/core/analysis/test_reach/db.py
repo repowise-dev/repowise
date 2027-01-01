@@ -877,28 +877,34 @@ async def reach_into_symbols(
     return await drive(walk, session, repo_id)
 
 
+#: Each barrel's files, with the names it passes on and how it refers to the file.
+_Barrels = dict[str, dict[str, tuple[frozenset[str], ReferenceKind | None]]]
+
+
 @dataclass(frozen=True, slots=True)
 class ImportsByTest:
     """What each test takes from a file, keyed by file then test.
 
     ``names`` holds the names it imports; an empty set is an import of the
-    module itself. ``kinds`` says how the test's code refers to the file: a test
-    linked only by a framework is in ``names`` and not in ``kinds``.
+    module itself. ``kinds`` says how the test's code refers to each name, and to
+    the file under ``""``: a test linked only by a framework has none.
     """
 
     names: dict[str, dict[str, frozenset[str]]] = field(default_factory=dict)
-    kinds: dict[str, dict[str, ReferenceKind]] = field(default_factory=dict)
+    kinds: dict[str, dict[str, dict[str, ReferenceKind]]] = field(default_factory=dict)
 
     def add(
         self, target: str, test: str, names: frozenset[str], kind: ReferenceKind | None
     ) -> None:
         by_test = self.names.setdefault(target, {})
         by_test[test] = by_test.get(test, frozenset()) | names
-        if kind is not None:
-            kinds = self.kinds.setdefault(target, {})
-            # An import statement says more than another use of the same file.
-            if kind == "imports" or test not in kinds:
-                kinds[test] = kind
+        if kind is None:
+            return
+        kinds = self.kinds.setdefault(target, {}).setdefault(test, {})
+        for name in ("", *names):
+            # An import statement says more than another use of the same name.
+            if kind == "imports" or name not in kinds:
+                kinds[name] = kind
 
 
 async def imports_by_test(
@@ -914,12 +920,12 @@ async def imports_by_test(
     targets = sorted({path for path in files if path})
     if not targets or not test_files:
         return out
-    barrels: dict[str, dict[str, frozenset[str]]] = {}
+    barrels: _Barrels = {}
     for source, target, names, kind in await _import_rows(session, repo_id, targets):
         if source in test_files:
             out.add(target, source, names, kind)
         elif PurePosixPath(source).name in BARREL_FILENAMES:
-            barrels.setdefault(source, {})[target] = names
+            barrels.setdefault(source, {})[target] = (names, kind)
     if barrels:
         await _add_barrel_imports(session, repo_id, barrels, test_files, out)
     return out
@@ -928,7 +934,7 @@ async def imports_by_test(
 async def _add_barrel_imports(
     session: AsyncSession,
     repo_id: str,
-    barrels: dict[str, dict[str, frozenset[str]]],
+    barrels: _Barrels,
     test_files: set[str],
     out: ImportsByTest,
 ) -> None:
@@ -936,11 +942,13 @@ async def _add_barrel_imports(
     for source, barrel, names, kind in await _import_rows(session, repo_id, sorted(barrels)):
         if source not in test_files:
             continue
-        for target, exported in barrels[barrel].items():
+        for target, (exported, link) in barrels[barrel].items():
             # ``export *`` passes every name on; otherwise only the ones it re-exports.
             passed = names if not exported or "*" in exported else names & exported
             if passed or not names:
-                out.add(target, source, passed, kind)
+                # Only as strong as the weaker of the two links.
+                both = kind if link == "imports" else link and kind and "uses"
+                out.add(target, source, passed, both)
 
 
 async def imported_names(

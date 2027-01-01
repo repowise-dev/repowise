@@ -591,7 +591,7 @@ def _walker_evidence() -> ValidationEvidence:
             }
         },
         imports={_WALKER: {"tests/health/test_imports_it.py": frozenset({"walk_file"})}},
-        import_kinds={_WALKER: {"tests/health/test_imports_it.py": "imports"}},
+        import_kinds={_WALKER: {"tests/health/test_imports_it.py": {"walk_file": "imports"}}},
     )
 
 
@@ -637,20 +637,26 @@ def test_tests_that_call_the_changed_symbol_lead_the_list_with_reasons() -> None
 
 
 @pytest.mark.parametrize(
-    ("names", "kind", "reason"),
+    ("names", "kinds", "reason"),
     [
         # An import names the class, never the method the plan changes.
-        ({"OrderService"}, "imports", "imports OrderService"),
-        ({"OrderService"}, "uses", "uses OrderService"),
+        ({"OrderService"}, {"": "imports", "OrderService": "imports"}, "imports OrderService"),
+        ({"OrderService"}, {"": "uses", "OrderService": "uses"}, "uses OrderService"),
+        # It imports a neighbour and only uses the class.
+        (
+            {"OrderHelper", "OrderService"},
+            {"": "imports", "OrderHelper": "imports", "OrderService": "uses"},
+            "uses OrderService",
+        ),
         # It names something else of the file, or the module whole.
-        ({"OrderHelper"}, "imports", "imports Orders"),
-        (set(), "uses", "uses Orders"),
+        ({"OrderHelper"}, {"": "imports", "OrderHelper": "imports"}, "imports Orders"),
+        (set(), {"": "uses"}, "uses Orders"),
         # Only a framework links the two: no reason, and the test stays listed.
-        (set(), None, None),
-        ({"OrderService"}, None, None),
+        (set(), {}, None),
+        ({"OrderService"}, {}, None),
     ],
 )
-def test_an_import_reason_says_only_what_the_test_writes(names, kind, reason) -> None:
+def test_an_import_reason_says_only_what_the_test_writes(names, kinds, reason) -> None:
     source, test = "src/Orders.cs", "src/specs/Startup.cs"
     plan = dataclasses.replace(
         _walker_plan(),
@@ -663,7 +669,7 @@ def test_an_import_reason_says_only_what_the_test_writes(names, kind, reason) ->
     evidence = ValidationEvidence(
         symbols={source: [(f"{source}::OrderService::Place", 5, 40)]},
         imports={source: {test: frozenset(names)}},
-        import_kinds={source: {test: kind}} if kind else {},
+        import_kinds={source: {test: kinds}},
     )
     validation = build_validation_plan(plan, {}, reached, evidence=evidence)
     assert validation.tests == [test]

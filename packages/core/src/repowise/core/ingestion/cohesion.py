@@ -172,7 +172,7 @@ def reference_kind(
 ) -> ReferenceKind | None:
     """How the code of *source* refers to *target*, ``None`` when the link does not
     show that it does: a framework or configuration link, a guess, or no use."""
-    if edge_type in ("framework", "dynamic_uses") or hint in _GUESSED_HINTS:
+    if edge_type not in ("imports", "type_use", "reads") or hint in _GUESSED_HINTS:
         return None
     if records_no_use({"hint_source": hint}, source, target):
         return None
