@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from starlette.requests import Request
 
+from repowise.core.paste import paste_word
 from repowise.server.mcp_server._tool_selection import (
     describe_tool_surface,
     set_tool_override,
@@ -210,7 +211,7 @@ def test_surface_command_reproduces_the_override(tmp_path):
 
     set_tool_override(str(tmp_path), ["core", "+get_health"])
     assert describe_tool_surface(str(tmp_path))["command"] == (
-        "repowise config set mcp.tools core,+get_health"
+        f"repowise config set mcp.tools {paste_word('core,+get_health')}"
     )
 
     # A value starting with "-" would read as an option without the separator.

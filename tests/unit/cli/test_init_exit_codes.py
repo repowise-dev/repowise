@@ -19,6 +19,7 @@ from repowise.core.cancellation import (
     PipelineCancelled,
     set_active_token,
 )
+from repowise.core.paste import paste_word
 
 _KEYS = (
     "ANTHROPIC_API_KEY",
@@ -238,7 +239,7 @@ def test_failed_pages_gap_names_the_command_that_writes_them():
     )
     assert two.startswith("2 pages failed")
     spaced = failed_pages_gap(["module_page:my docs"])
-    assert spaced.endswith("--page 'module_page:my docs'")
+    assert spaced.endswith(f"--page {paste_word('module_page:my docs')}")
     many = failed_pages_gap([f"module_page:m{i}" for i in range(5)])
     assert many == "5 pages failed to generate; write them with: repowise generate --unwritten"
     structural = failed_pages_gap(["file_page:src/a.py"])

@@ -8,11 +8,11 @@ rule; :meth:`WorkspaceConfig.load` applies it, so every reader has the same list
 from __future__ import annotations
 
 import os
-import re
-import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from repowise.core.paste import paste_path
 
 if TYPE_CHECKING:
     from repowise.core.workspace.config import RepoEntry
@@ -87,6 +87,4 @@ def _is_git_folder(folder: Path) -> bool:
 
 def quoted_path(path: Path) -> str:
     """*path* as one argument in the shell of this system."""
-    if os.name == "nt":  # a Windows path cannot hold a double quote
-        return str(path) if re.fullmatch(r"[\w:.\\-]+", str(path)) else f'"{path}"'
-    return shlex.quote(str(path))
+    return paste_path(str(path))

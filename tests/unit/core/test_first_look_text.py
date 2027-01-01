@@ -9,6 +9,7 @@ import pytest
 
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
 from repowise.core.analysis.health.fix_first.model import FixKind
+from repowise.core.paste import paste_word
 from repowise.core.report.first_look import rank
 from repowise.core.report.first_look.model import (
     FirstLookReport,
@@ -402,7 +403,7 @@ def test_a_low_scoring_file_names_the_command_that_lists_its_findings() -> None:
     text = item_text(_item("health", "lowest_health_file", "src/big.py"))
     assert "`repowise health --file src/big.py`" in text
     spaced = item_text(_item("health", "lowest_health_file", "src/my page.py"))
-    assert "`repowise health --file 'src/my page.py'`" in spaced
+    assert f"`repowise health --file {paste_word('src/my page.py')}`" in spaced
 
 
 def test_the_report_prompt_lists_tasks_with_their_text_and_says_what_it_cut() -> None:

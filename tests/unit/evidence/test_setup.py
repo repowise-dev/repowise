@@ -16,6 +16,7 @@ from repowise.core.evidence.setup import (
     coverage_ingest_line,
     evidence_setup,
 )
+from repowise.core.paste import paste_word
 
 
 def _python(root: Path) -> None:
@@ -545,8 +546,8 @@ def test_an_error_tracker_is_the_last_call_once_nothing_runnable_is_left(tmp_pat
     errors = plan["next_call"]
     assert [s["run"] for s in errors["steps"]] == [
         "repowise plugins add sentry",
-        "repowise config set plugins.sentry.org '<value>'",
-        "repowise config set plugins.sentry.projects '<value>'",
+        f"repowise config set plugins.sentry.org {paste_word('<value>')}",
+        f"repowise config set plugins.sentry.projects {paste_word('<value>')}",
         "repowise sources sync --source sentry",
     ]
     # The token comes from .repowise/.env: a placeholder in the step would win over it.

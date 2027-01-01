@@ -16,7 +16,6 @@ have one, so a new rule is a visible gap rather than a silent placeholder.
 
 from __future__ import annotations
 
-import shlex
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -27,6 +26,7 @@ from repowise.core.analysis.health.biomarker_labels import biomarker_phrase
 from repowise.core.analysis.health.fix_first.text import basename, uses_it
 from repowise.core.analysis.health.grading import format_score
 from repowise.core.analysis.security.paths import is_provider_key
+from repowise.core.paste import paste_word
 
 from .model import FirstLookReport, Item, SectionBlock, section_cap
 
@@ -184,7 +184,10 @@ def _lowest(item: Item) -> str:
     head = f"Health {f.get('score')}/10{lines}, one of the lowest-scoring production files."
     if not item.locations:
         return head
-    command = code(f"repowise health --file {shlex.quote(item.locations[0].path)}")
+    path = paste_word(item.locations[0].path)
+    if path is None:
+        return head
+    command = code(f"repowise health --file {path}")
     return f"{head} {command} lists the findings behind the score."
 
 
