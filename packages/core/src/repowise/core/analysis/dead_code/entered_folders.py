@@ -115,21 +115,30 @@ def _written_folders(text: str, image: bool) -> Iterator[str]:
 
 
 def _command_folders(line: str) -> Iterator[str]:
-    """Each folder a command of *line* enters or picks. Linear: a minified file is one line."""
+    """Each folder a command of *line* enters or picks. In one pass: a minified file is one line."""
     comment = _NO_COMMAND.search(line)
     end = comment.end() if comment is not None else len(line) + 1
-    starts, states = [0], [(False, False)]
+    # From each start on: whether the command prints, and where its last package manager is.
+    starts, states = [0], [(False, 0)]
     for part in _PARTS.finditer(line):
         ends, printer = part.groups()
-        prints, manages = (False, False) if ends else states[-1]
+        prints, manager = (False, 0) if ends else states[-1]
         starts.append(part.end())
         # A manager that is only printed runs nothing; ``npm run echo`` still does.
-        states.append((prints or bool(printer), manages or not (ends or printer or prints)))
-    for pattern in (_ENTERS, _PICKS):
-        for match in pattern.finditer(line):
-            prints, manages = states[bisect_right(starts, match.start()) - 1]
-            if match.start() < end and (manages if pattern is _PICKS else not prints):
-                yield _unquoted(match)
+        if not (ends or printer or prints):
+            manager = part.end()
+        states.append((prints or bool(printer), manager))
+    for match in _ENTERS.finditer(line):
+        if match.start() < end and not states[bisect_right(starts, match.start()) - 1][0]:
+            yield _unquoted(match)
+    picked = 0
+    for match in _PICKS.finditer(line):
+        manager = states[bisect_right(starts, match.start()) - 1][1]
+        # A later ``--filter`` may be for the tool that the manager runs.
+        again = picked and not line[picked : match.start()].strip()
+        if match.start() < end and (manager > picked or (manager and again)):
+            picked = match.end()
+            yield _unquoted(match)
 
 
 def _copied_folders(text: str) -> Iterator[str]:

@@ -137,6 +137,8 @@ def test_a_manifest_that_holds_no_scripts_enters_nothing(text: str) -> None:
     [
         ("npm run echo -- --workspace web", {"web"}),
         ("pnpm --filter ./api --filter ./web build", {"api", "web"}),
+        ("pnpm --filter ./api exec dotnet test --filter web", {"api"}),
+        ("pnpm --filter api build && dotnet test --filter web", {"api"}),
         ("echo npm --workspace web", set()),
         ("echo done; npm --workspace web test", {"web"}),
         ("npm ci; tool --workspace web", set()),
