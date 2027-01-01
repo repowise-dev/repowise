@@ -480,6 +480,8 @@ export interface RefactoringOpportunity {
   file_nloc?: number;
   /** Files importing the lead file. Absent when the store predates the figure. */
   dependents?: number;
+  /** "package" or "module" where an import names that and not the file: `dependents` is then its. */
+  dependents_of?: string;
   steps?: OpportunityStep[];
   /** Why it still leaves a function above the break-up bar, so it ranks after
    *  the rest. Absent when it does not. */

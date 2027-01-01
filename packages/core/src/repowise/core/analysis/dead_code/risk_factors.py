@@ -88,6 +88,7 @@ class Doubt(Enum):
     IMPORTED_BY_UNREAD_FILE = auto()
     UNREAD_USES = auto()
     PUBLISHED_API = auto()
+    PUBLISHED_APP = auto()  # its build publishes the application it is part of
     UNCOMPILED = auto()  # no build unit compiles its language there, so it may be data
     # Private symbols and methods
     OWN_FILE_UNCHECKED = auto()
@@ -104,6 +105,7 @@ DOUBT_CONFIDENCE: dict[Doubt, float] = {
     Doubt.RUNTIME_FOLDER: WEAK_DOUBT_CONFIDENCE,
     Doubt.RUNTIME_PATH: WEAK_DOUBT_CONFIDENCE,
     Doubt.MARKS_UNREAD: WEAK_DOUBT_CONFIDENCE,
+    Doubt.PUBLISHED_APP: WEAK_DOUBT_CONFIDENCE,
     Doubt.WEAK_LANGUAGE: RISK_CAP_CONFIDENCE,
     Doubt.UNCOMPILED: RISK_CAP_CONFIDENCE,
     Doubt.UNKNOWN_MARK: RISK_CAP_CONFIDENCE,

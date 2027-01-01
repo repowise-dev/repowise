@@ -17,6 +17,7 @@ the TypeScript file from this registry.
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 from collections.abc import Iterable
 
@@ -118,6 +119,11 @@ class LanguageRegistry:
     def from_extension(self, ext: str) -> str:
         """Return the language tag for a file extension, or ``'unknown'``."""
         return self._ext_map.get(ext, "unknown")
+
+    def import_unit(self, path: str) -> str:
+        """What an import of *path* names instead of the file, or ``""``."""
+        spec = self.get(self.from_extension(os.path.splitext(path)[1].lower()))
+        return spec.import_unit if spec is not None else ""
 
     def from_filename(self, name: str) -> str | None:
         """Return the language tag for a special filename, or None."""

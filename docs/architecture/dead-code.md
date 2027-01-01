@@ -25,7 +25,7 @@ a path says otherwise.
 | `dynamic_markers.py` | Source-text runtime-loader markers per file extension, plus `dynamic_*` graph edges. |
 | `mentions.py` | Which files write a name, exactly or in any casing, or name a path, answered for the whole run by one walk over the indexed texts. |
 | `name_occurrences.py` | What such a mention means for a finding: dropped, capped or left. |
-| `published_api.py` | Packaged .NET projects: public symbols held at `0.30`. |
+| `published_api.py` | Published packages: public symbols held at `0.30`. Published applications: listed, for review. |
 | `c_name_uses.py`, `cpp_reachability.py` | C/C++ name uses outside declarations; directory-granular reachability. |
 | `contract_methods.py` | COM and runtime contract method names (`QueryInterface`, `AddRef`, `Release`, `IFACEMETHODIMP` / `STDMETHODIMP` implementations). |
 | `godot_scripts.py` | Functions the engine calls on a script that is run (`SceneTree`, `EditorScript`), and Godot projects that load a computed path. |
@@ -559,6 +559,9 @@ The code decides. Read the named modules when a list here disagrees.
   A project script named for its project (`web/acme-web.gradle`) is read as its
   build file. A JVM type marked internal (`@Internal`, `@ApiStatus.Internal`,
   `@API(status = INTERNAL)`) is never held.
+  A Spring Boot or `application` module that publishes its jar as well stays
+  listed at `0.60`, never deletion-ready (`PUBLISHED_APP`): its evidence asks to
+  check that no other project uses it.
 - **Name-occurrence cap.** The "is the name written elsewhere" search counts
   production writers by `code_origin`. A test or doc naming a file does not
   lift the unreachable-file cap.

@@ -63,6 +63,16 @@ _CALIBRATION_REFERENCE_KEYS = frozenset(
 )
 
 
+def dependents_clause(count: int, unit: str = "") -> str:
+    """``7 direct dependents``; where an import names the file's *unit* (its
+    package or module) and not the file, whose dependents those are."""
+    if not unit:
+        return f"{count} direct dependents"
+    if not count:
+        return f"own users not known (an import names its {unit}, not the file)"
+    return f"its {unit} has {count} direct dependent{'' if count == 1 else 's'}"
+
+
 def compact_scale(row: dict[str, Any]) -> dict[str, Any]:
     """Project one scale row onto the facts that prevent a misreading."""
     compact = {key: value for key, value in row.items() if key not in _REFERENCE_KEYS}

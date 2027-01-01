@@ -43,6 +43,17 @@ async def test_persists_entry_points_from_project(async_session, repo):
     assert json.loads(meta.entry_points_json) == ["src/main.py"]
 
 
+async def test_an_empty_list_replaces_the_stored_entry_points(async_session, repo):
+    async def stored(**project) -> list[str]:
+        await persist_generation(_result(project=project), async_session, repo.id)
+        meta = await get_kg_project_meta(async_session, repo.id)
+        return json.loads(meta.entry_points_json)
+
+    assert await stored(entry_points=["bootstrap.py"]) == ["bootstrap.py"]
+    assert await stored(name="a graph that lists none") == ["bootstrap.py"]
+    assert await stored(entry_points=[]) == []
+
+
 async def test_persists_file_node_meta_with_prefix_stripped(async_session, repo):
     result = _result(
         nodes=[

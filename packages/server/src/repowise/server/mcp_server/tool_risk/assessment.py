@@ -18,6 +18,7 @@ from repowise.core.co_change import confidence_ratio, parse_partners
 from repowise.core.code_origin import path_origin
 from repowise.core.ids import framework_asset_path
 from repowise.core.ingestion.git_indexer.co_change import windowed_partners
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.persistence.crud.issue_links import fix_issue_quotes
 from repowise.core.persistence.models import (
     GitMetadata,
@@ -43,6 +44,7 @@ from repowise.server.mcp_server.tool_risk.history import (  # noqa: F401  re-exp
     _load_commit_categories,
     _owner_clause,
     _top_fix_symbols,
+    coupling_count,
     fix_annotation,
     history_fields,
     risk_summary,
@@ -435,6 +437,9 @@ def _dependency_card(
         "cross_repo_links_truncated": False,
         "relationship_analysis": _relationship_analysis(),
     }
+    if unit := REGISTRY.import_unit(lookup_path):
+        # The counts and rows above are this unit's users, not the file's own.
+        card["dependents_of"] = unit
     cap_collection(
         card,
         "dependents",
@@ -500,7 +505,9 @@ async def _no_metadata_card(
             "primary_owner": None,
             "owner_pct": None,
             "trend": "unknown",
-            "risk_type": "high-coupling" if dep_count >= 5 else "unknown",
+            "risk_type": (
+                "high-coupling" if coupling_count(lookup_path, dep_count) >= 5 else "unknown"
+            ),
         }
     )
     card["test_gap"] = await _check_test_gap(session, repo_id, lookup_path)
@@ -686,7 +693,7 @@ async def _assess_one_target(
     )
     if window_note is not None:
         result_data["co_change_window"] = window_note
-    result_data.update(history_fields(meta, dep_count, team_size))
+    result_data.update(history_fields(target, meta, dep_count, team_size))
     defect_profile = _defect_profile(meta, now=as_of_ts)
     if defect_profile is not None:
         quotes = await fix_issue_quotes(session, repo_id, [lookup_path])

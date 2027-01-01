@@ -427,6 +427,20 @@ class TestOpening:
         assert "It is imported by `pkg/cli/main.py`." in page
         assert "It imports `pkg/resolvers/go.py` and `pkg/resolvers/ruby.py`." in page
 
+    @pytest.mark.parametrize(
+        ("path", "unit"), [("model/user.go", "package"), ("Models/User.swift", "module")]
+    )
+    def test_importers_of_a_package_or_module_are_not_the_files(self, generator, path, unit):
+        """An import there names the unit, so every file of it gets the same importers."""
+        many = [f"app/f{i}.go" for i in range(13)]
+        page = render(generator, _context(file_path=path, docstring=None, dependents=many))
+        assert f"It is in a {unit} imported by 13 files." in page
+        assert f"## Its {unit} is used by" in page
+        assert "It is imported by" not in page
+
+        page = render(generator, _context(file_path=path, docstring=None, dependents=many[:1]))
+        assert f"It is in a {unit} imported by `app/f0.go`." in page
+
     def test_the_docstring_leads_and_the_facts_follow_it(self, generator):
         page = render(generator, _context(dependents=["pkg/cli/main.py"]))
         overview = page.split("## Overview\n\n", 1)[1].split("\n\n## ", 1)[0]

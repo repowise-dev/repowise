@@ -2,6 +2,7 @@
 
 import type { FileSignals } from "@repowise-dev/types/health";
 import { formatRelativeTimeOrNull, ordinal } from "../lib/format";
+import { usersUnknownText } from "../files/dependents-text";
 import { SHORT_HISTORY_DETAIL, SHORT_HISTORY_LABEL } from "./score-split";
 
 export interface FileSignalsPanelProps {
@@ -111,7 +112,7 @@ export function FileSignalsPanel({
             value={
               signals.in_degree == null
                 ? null
-                : `${signals.in_degree} ${plural(signals.in_degree, "file")} depend on this`
+                : inboundText(signals.in_degree, signals.import_unit)
             }
             caption="inbound dependents"
             present={signals.in_degree != null}
@@ -194,6 +195,11 @@ function formatAge(days: number): string {
   }
   if (days >= 30) return `${Math.round(days / 30)}mo`;
   return `${days}d`;
+}
+
+function inboundText(count: number, unit: string | null | undefined): string {
+  if (unit && count === 0) return usersUnknownText(unit);
+  return `${count} ${plural(count, "file")} depend on ${unit ? `its ${unit}` : "this"}`;
 }
 
 function plural(n: number, word: string): string {

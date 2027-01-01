@@ -11,7 +11,7 @@ from repowise.core.analysis.dead_code.published_api import (
     BuildFacts,
     demote_published_api,
 )
-from repowise.core.analysis.dead_code.risk_factors import DOUBT_CONFIDENCE, Doubt
+from repowise.core.analysis.dead_code.risk_factors import DOUBT_CONFIDENCE, LIST_FLOOR, Doubt
 from repowise.core.analysis.published_packages import _python_package_dirs, jvm_published
 from repowise.core.ingestion.resolvers.dotnet.index import build_index
 
@@ -1271,6 +1271,63 @@ def test_an_app_that_signs_its_own_jar_releases_no_sibling(tmp_path: Path) -> No
     assert _demoted(tmp_path, "java", _RELEASED[0]) == [False]
     _write(tmp_path, {"settings.gradle": "includeBuild('tools')\ninclude 'core', 'app'\n"})
     assert _demoted(tmp_path, "java", _RELEASED[0]) == [True]
+
+
+def _app_reasons(root: Path, *paths: str) -> list[str | None]:
+    """The reason each finding is for review because its application is published, or None."""
+    findings = [_export(p, "Thing") for p in paths]
+    for finding in findings:
+        finding.confidence, finding.safe_to_delete = 1.0, True
+    demote_published_api(findings, dict.fromkeys(paths, "java"), BuildFacts(repo_root=root))
+    for finding in findings:
+        held = (DOUBT_CONFIDENCE[Doubt.PUBLISHED_APP], False)
+        assert (finding.confidence, finding.safe_to_delete) == (held if finding.evidence else (1.0, True))
+        assert finding.confidence >= LIST_FLOOR
+    return [f.evidence[0] if f.evidence else None for f in findings]
+
+
+def test_a_gradle_application_that_publishes_its_jar_is_listed_for_review(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "build.gradle": "",
+            "own/build.gradle": "plugins { id 'application'\n id 'maven-publish' }\n",
+            "boot/build.gradle.kts": 'plugins { id("org.springframework.boot")\n id("acme.published") }\n',
+            "buildSrc/src/main/groovy/acme.published.gradle": "plugins { id 'maven-publish' }\n",
+            "plain/build.gradle": "plugins { id 'application' }\n",
+            "site/build.gradle": "plugins { id 'war'\n id 'maven-publish' }\n",
+        },
+    )
+    own, boot, plain, site = _app_reasons(
+        tmp_path, *(f"{m}/src/main/java/A.java" for m in ("own", "boot", "plain", "site"))
+    )
+    assert own == (
+        "The build publishes this module ('own'): check that no other project uses it"
+    )
+    assert boot is not None and "'boot'" in boot
+    assert plain is None and site is None
+
+
+def test_a_maven_application_that_deploys_its_jar_is_listed_for_review(tmp_path: Path) -> None:
+    boot = f"<artifactId>app</artifactId>{_build('', 'spring-boot-maven-plugin')}"
+    _write(
+        tmp_path,
+        {
+            "pom.xml": "<project><artifactId>root</artifactId><packaging>pom</packaging>"
+            "<distributionManagement></distributionManagement></project>",
+            "app/pom.xml": f"<project>{boot}</project>",
+            "off/pom.xml": f"<project>{boot}{_property('true')}</project>",
+            "web/pom.xml": f"<project>{boot}<packaging>war</packaging></project>",
+            "local/pom.xml": f"<project>{boot}{_profile(_property('true'))}</project>",
+        },
+    )
+    app, off, web, local = _app_reasons(
+        tmp_path, *(f"{m}/src/main/java/A.java" for m in ("app", "off", "web", "local"))
+    )
+    assert app is not None and "'app'" in app
+    assert off is None and web is None
+    # Skipped only in a profile, so the plain build deploys it.
+    assert local is not None
 
 
 def test_a_releasing_build_never_holds_its_apps(tmp_path: Path) -> None:
