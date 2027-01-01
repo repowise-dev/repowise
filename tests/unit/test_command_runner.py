@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 import sys
 import time
@@ -9,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from repowise.core.command_runner import render_command, run_command
+from repowise.core.command_runner import UnrenderableCommandError, render_command, run_command
 from repowise.core.procutils import pid_alive
 
 
@@ -236,3 +238,53 @@ def test_a_stop_reaches_a_program_even_when_the_runner_ignores_sigint() -> None:
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
 
     assert done.stdout.split() == ["True", "False", "True"], done.stderr
+
+
+_VALUE = "RW_RUNNER_VALUE"
+_PERCENT_ARGUMENTS = [
+    f"%{_VALUE}%",
+    f"--grep=%{_VALUE}:~0,1%",
+    f"%{_VALUE}:a=b%",
+    f'"%{_VALUE}%"',
+    f"^%{_VALUE}%",
+    f"%%{_VALUE}%%",
+    "%CD%",
+    "%CMDCMDLINE:~0,1%",
+    "%TIME%",
+    "%=C:%",
+    "--format=%cd%n%s",
+    "--format=%h%n%s",
+    "100%",
+    "%&%",
+]
+
+
+@pytest.mark.parametrize("argument", _PERCENT_ARGUMENTS)
+def test_an_argument_rendered_for_cmd_names_no_variable(monkeypatch, argument: str) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv(_VALUE, "x&y")
+    line = render_command(("tool", argument))
+    # ``%^NAME%`` is a name no environment has.
+    assert not re.search(r"%[^^%][^%]*%", line)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="runs cmd.exe")
+@pytest.mark.parametrize("argument", _PERCENT_ARGUMENTS)
+def test_an_argument_with_percent_signs_arrives_as_typed(monkeypatch, argument: str) -> None:
+    monkeypatch.setenv(_VALUE, "x&y")
+    code = "import json, sys; print(json.dumps(sys.argv[1:]))"
+    run = run_command(render_command((sys.executable, "-c", code, argument, "&", argument)))
+    assert json.loads(run.output_tail) == [argument, "&", argument]
+
+
+@pytest.mark.parametrize("name", [_VALUE, f"{_VALUE}:~0,1", "CD", "cmdcmdline:~0,1", "=C:"])
+def test_a_program_path_cmd_would_expand_is_refused(monkeypatch, name: str) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv(_VALUE, "x&y")
+    with pytest.raises(UnrenderableCommandError, match="would expand"):
+        render_command((rf"C:\a %{name}%\tool.exe", "arg"))
+
+
+def test_a_program_path_with_an_unknown_percent_pair_is_kept(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert render_command((r"C:\50%rw_none% off\tool.exe", "arg")) == r'"C:\50%rw_none% off\tool.exe" arg'

@@ -97,7 +97,7 @@ def distill_command(
     # A POSIX command line on Windows runs in the POSIX shell that sent it.
     # A multi-token argv is not the same command in cmd.exe: cmd keeps no
     # quotes, so `find . -name "*.py"` reaches MSYS `find` with `*.py` unquoted
-    # and it globs, and `%NAME%` cannot be carried at all. Only the single
+    # and it globs, and a newline cannot be carried at all. Only the single
     # token the hook wraps a chain or pipeline in carries shell syntax cmd.exe
     # would misread outright, so only that shape refuses when no POSIX shell
     # can be found; a multi-token argv falls back to this host's shell.
