@@ -286,13 +286,20 @@ _DOTNET_CALLS = (
 # --- JS / Python / PHP -----------------------------------------------------
 _DYNAMIC_CALLS = (
     _call(r"\.\s*publish\s*\(", "provider", "redis.publish", JS_TS | PYTHON),
-    _call(r"\.\s*subscribe\s*\(", "consumer", "redis.subscribe", JS_TS | PYTHON),
+    _call(
+        r"\.\s*subscribe\s*\(",
+        "consumer",
+        "redis.subscribe",
+        JS_TS | PYTHON,
+        name=Arg(pos=0, variadic=True),
+    ),
     _call(
         r"\.\s*p[sS]ubscribe\s*\(",
         "consumer",
         "redis.psubscribe",
         JS_TS | PYTHON,
         pattern=TOPIC_PATTERN_GLOB,
+        name=Arg(pos=0, variadic=True),
     ),
     _call(r"\bRedis::publish\s*\(", "provider", "Redis::publish", PHP, _FACADE),
     _call(r"\bRedis::subscribe\s*\(", "consumer", "Redis::subscribe", PHP, _FACADE),
