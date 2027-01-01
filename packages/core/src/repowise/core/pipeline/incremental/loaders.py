@@ -128,19 +128,34 @@ def gone_files(file_diffs: Iterable[Any] | None, parsed_files: Iterable[Any] | N
 
 
 def gone_git_paths(repo_path: Any, file_diffs: Iterable[Any] | None) -> set[str]:
-    """Paths this range deleted or renamed away that are gone from disk and git.
-
-    Keyed like ``git_metadata``: relative to the git root, which is not the
-    indexed directory when the index covers a subdirectory.
-    """
+    """Paths this range deleted or renamed away that are gone from disk and git."""
     from repowise.core.pipeline.persist import _FileLiveness
 
     removed = _removed_paths(file_diffs)
     if not repo_path or not removed:
         return set()
-    liveness = _FileLiveness(repo_path, git_root_keyed=True)
-    candidates = {key for path in removed if (key := liveness.key(path))}
-    return {path for path in candidates if not liveness.is_live(path)}
+    liveness = _FileLiveness(repo_path)
+    return {path for path in removed if not liveness.is_live(path)}
+
+
+async def request_folder_rewalk(repo_path: Any, state: MutableMapping[str, Any]) -> None:
+    """Have this update read git again when a subfolder's stored rows carry the repository's paths.
+
+    New rows are keyed by the index's paths. Beside them the old ones would stay for
+    every file the update does not touch, so *state* says the history is stale.
+    """
+    from repowise.core.ingestion.git_indexer import (
+        GIT_HISTORY_FOLDER_REWALK,
+        GIT_HISTORY_VERSION_KEY,
+    )
+    from repowise.core.ingestion.git_indexer.index_paths import folder_prefix, keyed_by_git_root
+    from repowise.core.persistence.crud import get_ranked_git_fields
+
+    if not folder_prefix(repo_path):
+        return
+    stored = await _read_git(repo_path, get_ranked_git_fields)
+    if stored and keyed_by_git_root(repo_path, stored):
+        state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_FOLDER_REWALK
 
 
 async def rank_fresh_git_rows(

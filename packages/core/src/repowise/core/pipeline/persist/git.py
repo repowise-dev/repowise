@@ -124,6 +124,26 @@ async def _rebuild_changes(session: Any, repo_id: str, commit_limit: int | None)
         )
 
 
+async def git_rows_keyed_by_root(session: Any, repo_id: str) -> bool:
+    """Whether this index of a subfolder stored its git rows under the repository's paths.
+
+    Rows written beside them would leave every commit file and fix twice, so they
+    are replaced whole.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.ingestion.git_indexer.index_paths import folder_prefix, keyed_by_git_root
+    from repowise.core.persistence.models import GitMetadata, Repository
+
+    repo = await session.get(Repository, repo_id)
+    if repo is None or not repo.local_path or not folder_prefix(repo.local_path):
+        return False
+    paths = await session.scalars(
+        select(GitMetadata.file_path).where(GitMetadata.repository_id == repo_id)
+    )
+    return keyed_by_git_root(repo.local_path, paths)
+
+
 async def replace_git_history(
     session: Any,
     repo_id: str,

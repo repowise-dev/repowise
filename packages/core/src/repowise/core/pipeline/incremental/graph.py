@@ -1092,6 +1092,7 @@ async def _index_git_metadata(
 ) -> dict[str, dict]:
     """Reindex changed-file history and restore complete co-change graph edges."""
     from repowise.core.ingestion.git_indexer import GitIndexer
+    from repowise.core.ingestion.git_indexer.index_paths import folder_prefix
     from repowise.core.ingestion.git_indexer.tiers import GitIndexTier
     from repowise.core.issues.sync import stored_tracker_fixes
     from repowise.core.pipeline.phases.git import label_co_change_structure
@@ -1111,6 +1112,9 @@ async def _index_git_metadata(
             exclude_patterns=exclude_patterns or None,
             tier=tier,
             tracker_fixes=await stored_tracker_fixes(repo_path),
+            # A full walk of a subfolder also re-keys the episodes stored under
+            # the repository's paths; elsewhere the commit capture writes them.
+            record_episodes=force_full_git and bool(folder_prefix(repo_path)),
         )
         if force_full_git:
             summary, updated_meta = await git_indexer.index_repo(

@@ -433,7 +433,7 @@ def files_by_ref(repo_path: str, base: str, refs: Sequence[str]) -> dict[str, fr
 
 
 def commit_file_sets(repo_path: str, revspec: str | None) -> list[frozenset[str]]:
-    """The files each commit of a range touched, oldest first.
+    """The files below *repo_path* each commit of a range touched, oldest first.
 
     Only a range carries the information: a single revision names one commit,
     and one commit says nothing about what moves with what.
@@ -443,7 +443,10 @@ def commit_file_sets(repo_path: str, revspec: str | None) -> list[frozenset[str]
         return []
     # The commits of "a...b" are "a..b"; three dots is diff syntax, not a range.
     base, _sep, head = parts
-    out = _read(repo_path, ["log", "--reverse", "--format=%x00%H", "--name-only", f"{base}..{head}"])
+    out = _read(
+        repo_path,
+        ["log", "--reverse", "--format=%x00%H", "--name-only", "--relative", f"{base}..{head}"],
+    )
     sets: list[frozenset[str]] = []
     for block in out.split("\x00"):
         paths = {line.strip() for line in block.split("\n")[1:] if line.strip()}

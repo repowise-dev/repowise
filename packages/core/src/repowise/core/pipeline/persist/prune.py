@@ -243,15 +243,9 @@ class _FileLiveness:
     so an update with no deletions never pays for it.
     """
 
-    def __init__(self, repo_path: Any, *, git_root_keyed: bool = False) -> None:
+    def __init__(self, repo_path: Any) -> None:
         self._root = Path(repo_path)
         self._tracked: frozenset[str] | None = None
-        # Rows written by the git indexer are keyed relative to the git root,
-        # which is not ``_root`` when the index covers a subdirectory. Every
-        # other table is keyed relative to ``_root``, so only a git-keyed
-        # instance resolves paths against the toplevel.
-        self._git_root_keyed = git_root_keyed
-        self._toplevel: Path | bool | None = False
         # The same path is asked about once per table it has rows in, and a
         # stat under an antivirus scanner is not free.
         self._memo: dict[str, bool] = {}
@@ -266,15 +260,6 @@ class _FileLiveness:
             self._memo[path] = answer
         return answer
 
-    def _git_toplevel(self) -> Path | None:
-        if self._toplevel is False:
-            from repowise.core.git_refs import toplevel
-
-            top = toplevel(str(self._root))
-            resolved = Path(top).resolve() if top else None
-            self._toplevel = resolved if resolved and resolved != self._root.resolve() else None
-        return self._toplevel  # type: ignore[return-value]
-
     def deleted_by_commit(self, paths: Collection[str]) -> frozenset[str]:
         """Those of *paths* that a commit removed, asked of git's commits alone.
 
@@ -288,7 +273,7 @@ class _FileLiveness:
         new = [path for path in paths if path not in self._committed]
         if new:
             base = read_state_commit(self._root)
-            found, complete = committed_deletions(str(self.base), new, base)
+            found, complete = committed_deletions(str(self._root), new, base)
             self.git_answered = self.git_answered and complete
             self._committed.update((path, path in found) for path in new)
         return frozenset(path for path in paths if self._committed[path])
@@ -303,29 +288,16 @@ class _FileLiveness:
         from repowise.core.git_refs import held_by_commit
         from repowise.core.workspace.state import read_state_commit
 
-        away = {path for path in removed if not (self.base / path).exists()}
+        away = {path for path in removed if not (self._root / path).exists()}
         if not away:
             return frozenset()
         named: set[str] = set()
         for commit in filter(None, ("HEAD", read_state_commit(self._root) if owed else None)):
-            named |= held_by_commit(str(self.base), commit, away) or frozenset()
+            named |= held_by_commit(str(self._root), commit, away) or frozenset()
         return frozenset(named)
 
-    def key(self, path: str) -> str | None:
-        """An index-relative *path* as this instance's rows spell it; None when they cannot."""
-        try:
-            prefix = self._root.resolve().relative_to(self.base.resolve()).as_posix()
-        except ValueError:
-            return None
-        return path if prefix == "." else f"{prefix}/{path}"
-
-    @property
-    def base(self) -> Path:
-        """The folder this instance's paths are relative to."""
-        return (self._git_toplevel() or self._root) if self._git_root_keyed else self._root
-
     def _is_live(self, path: str) -> bool:
-        root = self.base
+        root = self._root
         if (root / path).exists():
             return True
         if self._tracked is None:
@@ -457,23 +429,20 @@ async def prune_deleted_file_rows(
     hint = live_hint or set()
     gone = (left_index or set()) | (outside_links or set())
     liveness = _FileLiveness(repo_path)
-    git_liveness = _FileLiveness(repo_path, git_root_keyed=True)
-    git_gone = {key for path in left_index or () if (key := git_liveness.key(path))}
     refusals: list[str] = []
     deleted: set[str] = set()
 
-    def _dead(persisted: set[str], label: str, live: _FileLiveness = liveness) -> list[str]:
+    def _dead(persisted: set[str], label: str) -> list[str]:
         """Paths in *persisted* that no longer exist, or [] if the floor fired."""
         persisted = {p for p in persisted if not _is_synthetic_node(p)}
-        left = git_gone if live is git_liveness else gone
-        dead = [p for p in persisted if p not in hint and (p in left or not live.is_live(p))]
+        dead = [p for p in persisted if p not in hint and (p in gone or not liveness.is_live(p))]
 
-        missing = [p for p in dead if p not in left]
+        missing = [p for p in dead if p not in gone]
         # Files known to have left count on neither side: a large deletion must
         # not make room for files that are missing for no known reason.
         total = len(persisted) - (len(dead) - len(missing))
         if _reads_as_broken(len(missing), total):
-            committed = live.deleted_by_commit(missing)
+            committed = liveness.deleted_by_commit(missing)
             missing = sorted(p for p in missing if p not in committed)
             total -= len(committed)
             if _reads_as_broken(len(missing), total):
@@ -483,26 +452,21 @@ async def prune_deleted_file_rows(
                     f"(for example {missing[0]})."
                 )
                 if held is not None:
-                    # Git's own rows can be keyed from another folder: no path of
-                    # theirs can then say that a file came back.
-                    same_keys = live.base == liveness.base
-                    held.missing.update(missing if same_keys else ())
+                    held.missing.update(missing)
                     room = ceil(len(missing) / _PRUNE_MAX_FRACTION) - total
                     held.room = room if held.room is None else min(held.room, room)
-                    held.certain = held.certain and live.git_answered and same_keys
+                    held.certain = held.certain and liveness.git_answered
                 return []
         deleted.update(dead)
         return dead
 
-    async def _prune_table(
-        model: Any, column: Any, label: str, *where: Any, live: _FileLiveness = liveness
-    ) -> None:
+    async def _prune_table(model: Any, column: Any, label: str, *where: Any) -> None:
         mine = (model.repository_id == repo_id, *where)
         persisted = set(
             (await session.execute(select(column).where(*mine).distinct())).scalars().all()
         )
         persisted.discard(None)
-        dead = _dead(persisted, label, live)
+        dead = _dead(persisted, label)
         for i in range(0, len(dead), _PRUNE_CHUNK):
             await session.execute(
                 delete(model).where(*mine, column.in_(dead[i : i + _PRUNE_CHUNK]))
@@ -579,7 +543,7 @@ async def prune_deleted_file_rows(
     # git_metadata is keyed off the git indexer on a full run, but an
     # incremental run only indexes the changed files, so the same liveness
     # question is the only authority available here too.
-    await _prune_table(GitMetadata, GitMetadata.file_path, "git_metadata", live=git_liveness)
+    await _prune_table(GitMetadata, GitMetadata.file_path, "git_metadata")
     await _prune_table(GitFunctionBlame, GitFunctionBlame.file_path, "git_function_blame")
 
     if pruned is not None:
