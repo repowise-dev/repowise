@@ -192,6 +192,9 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
             "arrow_function": "function",
             "class_declaration": "class",
             "method_definition": "method",
+            # A class field holding a function; see typescript's
+            # public_field_definition.
+            "field_definition": "method",
             "lexical_declaration": "function",
             "variable_declarator": "constant",
             "assignment_expression": "constant",  # see typescript

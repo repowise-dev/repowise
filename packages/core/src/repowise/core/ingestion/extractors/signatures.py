@@ -220,7 +220,12 @@ def build_signature(
         return " ".join(written[word.start_byte : def_node.end_byte].decode("utf-8", "replace").split())
     if node_type == "init_declaration":
         return _swift_init_signature(def_node, src, written)
-    if node_type in ("lexical_declaration", "assignment_expression", "public_field_definition"):
+    if node_type in (
+        "lexical_declaration",
+        "assignment_expression",
+        "public_field_definition",
+        "field_definition",
+    ):
         # Arrow function assigned to const/let, a function assigned to a
         # property (``obj.f = (a) => ...``), or a TS class field holding one.
         # params_text is either "(a, b)" (formal_parameters) or a bare
