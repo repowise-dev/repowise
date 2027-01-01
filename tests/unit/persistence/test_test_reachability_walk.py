@@ -390,21 +390,24 @@ async def test_a_link_says_imports_only_where_an_import_statement_makes_it(async
 
 
 @pytest.mark.parametrize(
-    ("edge_type", "hint", "kinds"),
+    ("links", "kinds"),
     [
-        ("imports", None, {"": "imports", "Foo": "imports"}),
-        ("type_use", None, {"": "uses", "Foo": "uses"}),
-        ("type_use", "inferred_name", None),
+        ([("imports", None)], {"": "imports", "Foo": "imports"}),
+        ([("type_use", None)], {"": "uses", "Foo": "uses"}),
+        ([("type_use", "inferred_name")], None),
+        # The import statement wins, whichever link is read last.
+        ([("imports", None), ("type_use", None)], {"": "imports", "Foo": "imports"}),
+        ([("type_use", None), ("imports", None)], {"": "imports", "Foo": "imports"}),
     ],
 )
 async def test_a_barrel_passes_an_import_on_only_when_it_imports_the_file(
-    async_session, edge_type, hint, kinds
+    async_session, links, kinds
 ):
     repo = await insert_repo(async_session)
     test = "tests/foo.test.ts"
     for source, target, kind, why in (
         (test, "src/index.ts", "imports", None),
-        ("src/index.ts", "src/Foo.ts", edge_type, hint),
+        *(("src/index.ts", "src/Foo.ts", edge_type, hint) for edge_type, hint in links),
     ):
         async_session.add(
             GraphEdge(
