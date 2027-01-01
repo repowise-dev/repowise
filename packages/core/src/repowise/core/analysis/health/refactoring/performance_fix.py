@@ -353,7 +353,8 @@ def _suggestion(
     in_anchor_file = target_file == anchor["file_path"]
     locations = _site_locations(evidence)
     left_out = len(_site_locations(opportunity.evidence)) - len(locations)
-    total = opportunity.affected_call_sites_total - left_out
+    # Ceiling: a left-out call past the evidence cap is still counted.
+    total = max(opportunity.affected_call_sites_total - left_out, len(locations))
     files = {item["file_path"] for item in evidence}
     files_left_out = len({item["file_path"] for item in opportunity.evidence} - files)
     # A bulk form belongs on the per-key callee: the shared helper, else the one
@@ -419,7 +420,7 @@ def _suggestion(
         or edit_effort(sites + (len(intro) + per_site > len(locations))),
         blast_radius={
             "files": sorted(files),
-            "file_count": opportunity.affected_files_total - files_left_out,
+            "file_count": max(opportunity.affected_files_total - files_left_out, len(files)),
             "call_sites": total,
         },
         confidence=confidence,

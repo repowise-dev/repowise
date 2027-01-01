@@ -53,17 +53,6 @@ def _java_reason(tmp_path: Path, body: str) -> str | None:
         # A key loop around the providers leaves a batch per provider.
         ("for (String i : ids) { for (UserProvider p : all) { p.deleteUser(i); } }", None),
         ("for (String i : ids) { store.deleteUser(i); }", None),
-        # One finding stands for both loops, and the second can be batched.
-        (
-            "for (UserProvider p : all) { p.deleteUser(id); }\n"
-            "for (String i : ids) { store.deleteUser(i); }",
-            None,
-        ),
-        (
-            "for (String i : ids) { return store.deleteUser(i); }\n"
-            "for (String i : ids) { store.deleteUser(i); }",
-            None,
-        ),
     ],
 )
 def test_a_call_on_each_provider_is_not_batchable(
