@@ -174,7 +174,9 @@ def reference_kind(
     show that it does: a framework or configuration link, a guess, or no use."""
     if edge_type not in ("imports", "type_use", "reads") or hint in _GUESSED_HINTS:
         return None
-    if records_no_use({"hint_source": hint}, source, target):
+    # Files of one Go package are joined without a use, but a type link names the type used.
+    named = edge_type == "type_use" and hint == SAME_PACKAGE_HINT
+    if not named and records_no_use({"hint_source": hint}, source, target):
         return None
     return "imports" if is_written_import(edge_type, hint) else "uses"
 
