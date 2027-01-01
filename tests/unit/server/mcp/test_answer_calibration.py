@@ -1295,7 +1295,7 @@ async def test_non_dominant_best_guesses_carry_candidate_excerpts(setup_mcp, mon
             h["page_type"] = "file_page"
         return hits
 
-    async def _fake_excerpts(hits, ctx=None):
+    async def _fake_excerpts(hits, ctx=None, question=""):
         for h in hits:
             h["excerpt"] = f"Page content for {h['target_path']}: chunking rationale..."
         return 0
