@@ -140,7 +140,8 @@ def test_a_workspace_update_marks_the_pages_of_a_moved_import(tmp_path: Path) ->
     (repo / "new.py").write_text("def helper():\n    return 3\n", encoding="utf-8")
     _git(repo, "commit", "-qam", "another value")
     _run("update", tmp_path, "--index-only", "--no-agents")
-    assert _names_caller(repo, "old.py")[0] == "fresh"
+    files = ("old.py", "new.py", "caller.py", "main.py")
+    assert {_names_caller(repo, path)[0] for path in files} == {"fresh"}
 
     # Nor does a store that lost its edges: it has no links to compare with.
     with closing(sqlite3.connect(repo / ".repowise" / "wiki.db")) as db, db:
@@ -148,4 +149,4 @@ def test_a_workspace_update_marks_the_pages_of_a_moved_import(tmp_path: Path) ->
     (repo / "new.py").write_text("def helper():\n    return 4\n", encoding="utf-8")
     _git(repo, "commit", "-qam", "a third value")
     _run("update", tmp_path, "--index-only", "--no-agents")
-    assert _names_caller(repo, "main.py")[0] == "fresh"
+    assert {_names_caller(repo, path)[0] for path in files} == {"fresh"}
