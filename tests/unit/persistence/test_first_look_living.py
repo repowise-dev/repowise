@@ -339,7 +339,8 @@ async def _seed_dispatch(session) -> str:
     session.add_all([
         _dispatch_finding(rid, "complex_method", "hf_ccn", health_impact=2.0),
         _dispatch_finding(rid, "nested_complexity", "hf_nest"),
-        _dispatch_finding(rid, "large_method", "hf_size"),
+        _dispatch_finding(rid, "large_method", "hf_size", queue_reason="not_file_lead"),
+        _dispatch_finding(rid, "primitive_obsession", "hf_never", queue_reason="low_value_kind"),
         _dispatch_finding(
             rid, "nested_complexity", "hf_other", health_impact=0.2, line_start=200, line_end=260,
             details_json=json.dumps({"ccn": 12, "nloc": 50, "max_nesting": 5, "symbol_index": 1,
@@ -383,6 +384,7 @@ async def test_an_answer_covers_every_finding_the_item_can_lead_with(
     assert out["store"] == "health_finding"
     assert await _rows(async_session) == {
         "hf_ccn": row, "hf_nest": row, "hf_size": row, "hf_other": "open",
+        "hf_never": "open",
     }
     await async_session.execute(
         delete(HealthFinding).where(HealthFinding.public_id == "hf_other")
@@ -407,6 +409,7 @@ async def test_a_false_positive_labels_one_detector_and_answers_the_item(
 
     assert await _rows(async_session) == {
         "hf_ccn": "false_positive", "hf_nest": "open", "hf_size": "open", "hf_other": "open",
+        "hf_never": "open",
     }
     after = await _big(async_session, rid, tmp_path)
     assert (after["id"], after["status"], after["status_reason"]) == (

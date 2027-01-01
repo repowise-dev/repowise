@@ -184,6 +184,7 @@ async def _leads_next(session: Any, repo_id: str, shown: Any) -> list[Any]:
     which is named by file and function, would lead with next."""
     from repowise.core.analysis.health.finding_identity import SYMBOL_INDEX_KEY
     from repowise.core.analysis.health.models import primary_finding, split_by_origin
+    from repowise.core.analysis.health.queue.counts import NOT_FILE_LEAD
     from repowise.core.analysis.health.rows import detail_map
     from repowise.core.persistence.crud.analysis.health.findings import get_health_findings
 
@@ -192,13 +193,14 @@ async def _leads_next(session: Any, repo_id: str, shown: Any) -> list[Any]:
         index = detail_map(f).get(SYMBOL_INDEX_KEY, 0) if f.function_name else 0
         return f.function_name, index
 
+    def can_lead(f: Any) -> bool:
+        # The index run stored why the queue passes on a finding; none is stored
+        # for the lead itself or before the first run judged it.
+        return f.queue_reason in (None, NOT_FILE_LEAD) and primary_finding([f]) is not None
+
     found = await get_health_findings(session, repo_id, file_path=shown.file_path)
     shape, _history = split_by_origin(found)
-    return [
-        f
-        for f in shape
-        if f.id != shown.id and function(f) == function(shown) and primary_finding([f]) is not None
-    ]
+    return [f for f in shape if f.id != shown.id and function(f) == function(shown) and can_lead(f)]
 
 
 async def _write_fix_finding(
