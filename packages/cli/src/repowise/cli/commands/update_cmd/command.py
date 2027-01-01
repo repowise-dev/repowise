@@ -2464,15 +2464,22 @@ def _left_out_health(
 
 def _prose_names_moved(run: UpdateRun) -> bool:
     """Whether the changed prose names a file, or a symbol with a finding, it did not before."""
+    from repowise.core.analysis.dead_code.mentions import split_words
+    from repowise.core.ingestion.languages.text_loads import asciidoc_loads
+
     if not run.file_diffs:
         return False
     texts = _prose_before_and_now(run)
     if texts is None:
         return True
     names: set[bytes] = set()
-    for moved, then, now in texts:
+    for moved, before, after in texts:
+        then, now = split_words(before, is_js=False), split_words(after, is_js=False)
         # A relative path means another file once its writer has moved.
         if _paths_written(then) != (paths := _paths_written(now)) or (paths and moved):
+            return True
+        # The same path can turn from an include into plain text, and back.
+        if asciidoc_loads(before) != asciidoc_loads(after):
             return True
         # A finding also says which document writes its name.
         names |= then.names | now.names if moved else then.names ^ now.names
@@ -2482,11 +2489,10 @@ def _prose_names_moved(run: UpdateRun) -> bool:
     return judged is None or not names.isdisjoint(judged) or _names_a_computed_script(run, names)
 
 
-def _prose_before_and_now(run: UpdateRun) -> list[tuple[bool, Words, Words]] | None:
-    """``(moved, words at the last index, words now)`` of each changed document;
+def _prose_before_and_now(run: UpdateRun) -> list[tuple[bool, bytes, bytes]] | None:
+    """``(moved, text at the last index, text now)`` of each changed document;
     ``None`` when the last index's text cannot be read."""
     from repowise.core.analysis.change_health.sources import read_blobs
-    from repowise.core.analysis.dead_code.mentions import split_words
 
     was = {fd.path: fd.old_path or fd.path for fd in run.file_diffs}
     base = run.base_ref or ""
@@ -2494,11 +2500,7 @@ def _prose_before_and_now(run: UpdateRun) -> list[tuple[bool, Words, Words]] | N
     if before is None:
         return None
     return [
-        (
-            path != old,
-            split_words(before.get((base, old)) or b"", is_js=False),
-            split_words(run.source_map.get(path) or b"", is_js=False),
-        )
+        (path != old, before.get((base, old)) or b"", run.source_map.get(path) or b"")
         for path, old in was.items()
     ]
 
