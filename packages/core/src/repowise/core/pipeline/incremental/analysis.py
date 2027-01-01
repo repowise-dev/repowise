@@ -528,6 +528,8 @@ def run_partial_analysis(
                     f"[cyan]{len(_performance_changed)} performance-affected[/cyan], "
                     f"[yellow]{len(partial_health_report.findings)} findings[/yellow]"
                 )
+                if partial_health_report.clone_note:
+                    log(f"[yellow]{partial_health_report.clone_note}[/yellow]")
         except Exception as exc:
             log(f"[yellow]Health analysis skipped: {exc}[/yellow]")
             partial_health_report = None  # half prepared, it must not pass for a whole one

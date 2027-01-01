@@ -52,6 +52,7 @@ from .crossfn_perf import CrossFunctionPerfStage
 from .dataflow import FileDataflowCache
 from .duplication import ClonePair, DuplicationReport, drop_clone_caches
 from .duplication.detector import clone_ranges, clones_against_index, union_line_count
+from .duplication.fallback import SEARCH_CUT, SEARCH_FAILED, SEARCH_FAILED_KEPT, last_search
 from .duplication.isolation import CloneScanAhead
 from .duplication.isolation import detect_clones_with_isolation as detect_clones
 from .file_evaluator import FileEvaluator, _read_source_lines, _RunConfig, _stamp_symbol_lines
@@ -362,6 +363,8 @@ class HealthAnalyzer:
         #: What failed in this pass, though it may not in another: files (:meth:`note_failed`)
         #: and the clone detection.
         self.incomplete: set[str] = set()
+        #: Why the duplicate findings of this pass are not a whole search's, or "".
+        self.clone_note = ""
         #: Files where a detector of the ``GRAPH_PLANS`` failed: judged at the next update too.
         self.unjudged: set[str] = set()
         self.test_index = RepoTestIndex(self.graph, self.parsed_files, self._execution_graph)
@@ -596,6 +599,7 @@ class HealthAnalyzer:
 
         self.clone_source = None
         self.clone_coverage = None
+        self.clone_note = ""
         # An empty splice set: no file whose clone list a biomarker reads changed.
         if self._duplication_off(run) or changed == set():
             return DuplicationReport()
@@ -619,11 +623,32 @@ class HealthAnalyzer:
                         changed_files=changed,
                     )
             _log_duplication_diagnostics(report)
+            # Not in ``incomplete``: a repository too large for the limit would owe a
+            # re-score of every file after each update.
+            if report.diagnostics.get("timed_out"):
+                self.clone_note = SEARCH_CUT
             return report
         except Exception as exc:
             log.warning("health_duplication_failed", error=str(exc))
             self.incomplete.add("clone detection")
-            return DuplicationReport()
+            return self._last_clones(idle_git_meta)
+
+    def _last_clones(self, idle_git_meta: Mapping[str, dict] | None) -> DuplicationReport:
+        """The last search's pairs for a run whose own search failed, so the findings
+        they made stay; empty when there are none to read."""
+        report = None
+        if self.duplication_cache_dir is not None:
+            try:
+                report = last_search(
+                    self.parsed_files,
+                    {**(idle_git_meta or {}), **self.git_meta_map},
+                    Path(self.duplication_cache_dir),
+                    source_reader=self.read_source,
+                )
+            except Exception as exc:
+                log.warning("health_last_clones_failed", error=repr(exc))
+        self.clone_note = SEARCH_FAILED if report is None else SEARCH_FAILED_KEPT
+        return report or DuplicationReport()
 
     def _duplication_off(self, run: _RunConfig) -> bool:
         """Whether the pass skips clone detection, and with the switch off, drop its caches.
@@ -969,6 +994,7 @@ class HealthAnalyzer:
             function_tests=function_tests,
             usage=usage if not self.incomplete else None,
             incomplete=frozenset(self.incomplete),
+            clone_note=self.clone_note,
             repo_function_mod_p80=full_repo_fn_mod_p80,
             function_churn=function_churn,
             model_reads=model_reads(self.perf_stage.model_index),

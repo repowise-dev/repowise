@@ -387,6 +387,10 @@ async def _run_health_analysis(
 
         if progress:
             progress.on_message("info", _health_summary(report, git_meta_map))
+            if report.clone_note:
+                # A search cut at its limit is cut on every run: no reason to exit as incomplete.
+                failed = "clone detection" in report.incomplete
+                progress.on_message("warning" if failed else "notice", report.clone_note)
 
         _phase_done(progress, "health")
         return report

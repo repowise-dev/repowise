@@ -328,6 +328,9 @@ class HealthReport:
     # Files it could not read, and "clone detection", when another pass may do better: a
     # partial one then owes a re-score of every file.
     incomplete: frozenset[str] = frozenset()
+    # Why the duplicate findings are not those of a whole search of this run, for the
+    # person who ran it (``duplication.fallback``); empty when they are.
+    clone_note: str = ""
 
     def follow_change(self, file_diffs: Iterable[Any], base_commit: str | None) -> None:
         """Record what the update diffed, for the writer that carries each function's lineage."""
