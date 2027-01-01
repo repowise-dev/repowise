@@ -51,8 +51,9 @@ _GO_MAX_BUFFERED_TEST_LINES = 20
 _GO_MAX_BUILD_ERROR_LINES = 20
 
 # cargo test ----------------------------------------------------------------
-_CARGO_OK_RE = re.compile(r"^test \S+ \.\.\. ok$")
+_CARGO_OK_RE = re.compile(r"^test .+ \.\.\. ok$")
 _CARGO_RESULT_RE = re.compile(r"^test result:")
+_CARGO_CAPTURED_RE = re.compile(r"^---- .+ stdout ----$")
 
 # jest / vitest -------------------------------------------------------------
 # jest counts "N total" in its summary, vitest "3 failed | 30 passed (33)"; prose
@@ -391,20 +392,22 @@ def _distill_cargo(lines: list[str]) -> str:
     out: list[str] = []
     ok_count = 0
     in_failures = False
+    in_captured = False  # a failed test's own output, which can look like a result
     for line in lines:
-        if _CARGO_OK_RE.match(line):
+        if not in_captured and _CARGO_OK_RE.match(line):
             ok_count += 1
         elif line.strip() == "failures:":
             in_failures = True
             out.append(line)
         elif _CARGO_RESULT_RE.match(line):
-            in_failures = False
+            in_failures = in_captured = False
             out.append(line)
         elif (
             (line.startswith("running ") and line.endswith(("tests", "test")))
             or in_failures
             or is_error_line(line)
         ):
+            in_captured = in_captured or (in_failures and bool(_CARGO_CAPTURED_RE.match(line)))
             out.append(line)
     if ok_count:
         out.insert(0, f"({ok_count} passing tests omitted)")
