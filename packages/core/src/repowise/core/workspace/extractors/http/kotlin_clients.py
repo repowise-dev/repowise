@@ -57,7 +57,7 @@ _REQUEST_RE = re.compile(r"\.request\s*(\(|\{)")
 _URL_CALL_RE = re.compile(r"\burl\s*\(")
 # url { takeFrom("...") }: the URL built through a nested builder block.
 _URL_BLOCK_RE = re.compile(r"\burl\s*\{")
-_URL_BUILDER_CALL_RE = re.compile(r"\b(?:path|takeFrom)\s*\(")
+_URL_BUILDER_CALL_RE = re.compile(r"\b(path|takeFrom)\s*\(")
 # method = HttpMethod.Post, the verb a `request` block carries.
 _METHOD_ASSIGN_RE = re.compile(r"\bmethod\s*=\s*([\w.]+)")
 
@@ -128,6 +128,10 @@ def _block_url(content: str, block_start: int, block_end: int) -> str | None:
     if call is None:
         return None
     args = call_arguments(content, call.end() - 1)
+    if args and call.group(1) == "path" and args[0].startswith('"'):
+        # path("api", "users", id) takes one segment per argument.
+        segments = [a[1:-1] if a.startswith('"') else f"${{{a}}}" for a in args]
+        return '"/' + "/".join(segments).lstrip("/") + '"'
     return args[0] if args and len(args) == 1 else None
 
 
