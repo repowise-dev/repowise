@@ -140,13 +140,7 @@ export default async function ConformancePage() {
         label={t("ledeLabel")}
         value={fixed(metrics?.score, 1)}
         unit={metrics?.score != null ? t("ledeUnit") : undefined}
-        {...(metrics?.architecture_type
-          ? {
-              band: {
-                label: undetermined ? notDetermined : metrics.architecture_type,
-              },
-            }
-          : {})}
+        {...(undetermined ? { band: { label: notDetermined } } : {})}
         layout="beside"
         action={
           <LedeLink href="/workspace/system-map" LinkComponent={Link}>
