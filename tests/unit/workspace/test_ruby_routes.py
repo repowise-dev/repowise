@@ -405,6 +405,29 @@ end
         assert "http::DELETE::/profile" not in ids
         assert "http::GET::/profile/status" in ids
 
+    def test_a_namespace_path_option_names_the_url_segment(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  namespace :admin, path: 'backoffice' do
+    resources :users, only: :index
+  end
+  namespace :internal, path: '/' do
+    get 'status', to: 'status#show'
+  end
+  namespace :api do
+    get 'ping', to: 'health#ping'
+  end
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {
+            "http::GET::/backoffice/users",
+            "http::GET::/status",
+            "http::GET::/api/ping",
+        }
+
 
 class TestSinatraRoutes:
     def test_basic_and_modular_sinatra(self, tmp_path: Path) -> None:
