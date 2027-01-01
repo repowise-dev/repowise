@@ -552,6 +552,10 @@ The code decides. Read the named modules when a list here disagrees.
   than `publishToMavenLocal`, or its root script, `buildSrc` or an included
   build applies `signing` or names a Nexus, Vanniktech, JReleaser or NMCP publishing plugin)
   publishes every production project of its root build that is not an app.
+  A Maven build CI runs `deploy` or `release:perform` on publishes the modules that
+  do not skip it, also when only a parent pom from elsewhere names the repository.
+  CI is read from GitHub workflows and composite actions, CircleCI, GitLab, Travis,
+  Azure, AppVeyor, a `Jenkinsfile`, and the scripts they run by path.
   A project script named for its project (`web/acme-web.gradle`) is read as its
   build file. A JVM type marked internal (`@Internal`, `@ApiStatus.Internal`,
   `@API(status = INTERNAL)`) is never held.
