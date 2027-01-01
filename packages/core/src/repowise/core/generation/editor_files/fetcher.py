@@ -11,7 +11,7 @@ import json
 import re
 from collections.abc import Iterable
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from sqlalchemy import func, select
@@ -34,6 +34,7 @@ from repowise.core.generation.entry_points import (
     rank_entry_points,
 )
 from repowise.core.index_scope import load_index_scope, resolve_index_scope
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.tech_stack import detect_build_commands, detect_tech_stack
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.fix_first import load_fix_first, without_sources
@@ -754,21 +755,27 @@ def overview_lead(page: Any, sentences: int = 1) -> str:
     )
 
 
-# One or more backticked `path:lines` in a row, as the page writer cites them.
-_CITE = r"`[^`\s]*[/.][^`\s]*?:\d+(?:-\d+)?`"
+# One or more backticked `path:lines` in a row, as the page writer cites them. Not the
+# text of a link, which a later pass unwraps.
+_CITE = r"`[^`\s]+:\d+(?:-\d+)?`"
 _CITE_RUN_RE = re.compile(
-    rf"[ \t]*(?P<open>[(\[])?(?P<cites>{_CITE}(?:[,;]?[ \t]?{_CITE})*)(?(open)[)\]])"
+    rf"[ \t]*(?P<open>[(\[])?(?P<cites>{_CITE}(?:[,;]?[ \t]?{_CITE})*)(?(open)[)\]](?!\())"
+    r"(?P<stop>\.(?=\s|$))?"
 )
 _CITE_PARTS_RE = re.compile(r"`([^`\s]+):(\d+(?:-\d+)?)`")
-# `db.internal:5432-5440`, `ghcr.io/acme/app.v2:18`: a host, or an image in a registry.
-_HOST_RE = re.compile(r"[\w-][\w.-]*\.(?:com|net|org|io|dev|local|internal)(?:/.*)?")
 
 
 def _cites_file(path: str, lines: str) -> bool:
     """Whether ``path:lines`` names a file's lines, not a host's port or an image's tag."""
-    if "://" in path or _HOST_RE.fullmatch(path) or not re.search(r"[A-Za-z]", path):
-        return False
-    return "-" in lines or ("/" in path and "." in path.rsplit("/", 1)[-1])
+    folder, _, name = path.rpartition("/")
+    if (
+        PurePosixPath(name).suffix.lower() in REGISTRY.all_extensions()
+        or name in REGISTRY.all_special_filenames()
+    ):
+        return "://" not in path
+    # A kind of file the registry does not list, in a folder. A dot in the first
+    # folder is a registry or a host: `ghcr.io/acme/app:18`.
+    return bool(folder) and "." not in folder.split("/")[0] and ("-" in lines or "." in name)
 
 
 def _without_citations(text: str) -> str:
@@ -782,10 +789,12 @@ def _without_citations(text: str) -> str:
         cited = _CITE_PARTS_RE.findall(run["cites"])
         if not all(_cites_file(path, lines) for path, lines in cited):
             return run[0]
+        if run["open"]:
+            return run["stop"] or ""
         before = text[: run.start()].rstrip()
         # A small letter after it goes on with the sentence that it opens.
         opens_sentence = text[run.end() :].lstrip()[:1].islower()
-        if run["open"] or ((not before or before[-1] in ".!?") and not opens_sentence):
+        if (not before or before[-1] in ".!?") and not opens_sentence:
             return ""
         return _CITE_PARTS_RE.sub(r"`\1`", run[0])
 

@@ -246,6 +246,16 @@ class TestExtractSentencesDropsCitations:
             ),
             ("Acme uses `db.internal:8000-8010`.", "Acme uses db.internal:8000-8010."),
             ("Acme runs `ghcr.io/acme/app.v2:18`.", "Acme runs ghcr.io/acme/app.v2:18."),
+            ("Acme uses `db.example.co.uk:8000-8010`.", "Acme uses db.example.co.uk:8000-8010."),
+            ("Acme runs `acme/app:18`.", "Acme runs acme/app:18."),
+            ("Acme is a parser. `README.md:12`", "Acme is a parser."),
+            ("Acme is a parser. `Makefile:3-9`", "Acme is a parser."),
+            ("Acme is a parser. `docs/guide.rst:12`", "Acme is a parser."),
+            (
+                "Acme is a parser. `src/a.py:3-9`. It runs on Linux.",
+                "Acme is a parser. It runs on Linux.",
+            ),
+            ("Acme is a parser, see [`src/a.py:3-9`](src/a.py).", "Acme is a parser, see src/a.py."),
         ],
     )
     def test_a_citation_never_ends_up_in_the_prose(self, text: str, want: str) -> None:
