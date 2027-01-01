@@ -2200,7 +2200,7 @@
         "toggleCommunity": "显示/隐藏社区「{label}」",
         "viewCaptions": {
           "dead": "显示不可达的文件",
-          "hotfiles": "近 30 天提交最多的文件",
+          "hotfiles": "近 30 天提交最多的文件及其依赖",
           "unified": "死代码与高频变更文件"
         }
       }
