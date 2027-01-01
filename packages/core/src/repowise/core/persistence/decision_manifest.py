@@ -613,6 +613,8 @@ def _committed_ids(repo_path: Path | str) -> set[str] | None:
 
     import yaml
 
+    from ..config_text import load_yaml
+
     try:
         out = subprocess.run(
             ["git", "show", f"HEAD:.repowise/{MANIFEST_FILENAME}"],
@@ -628,7 +630,7 @@ def _committed_ids(repo_path: Path | str) -> set[str] | None:
     if out.returncode != 0:
         return None
     try:
-        data = yaml.safe_load(out.stdout)
+        data = load_yaml(out.stdout, f".repowise/{MANIFEST_FILENAME}")
     except yaml.YAMLError:
         return None
     entries = data.get("decisions") if isinstance(data, dict) else None

@@ -28,6 +28,7 @@ from typing import Any
 
 import structlog
 
+from repowise.core.config_text import load_toml
 from repowise.core.distill.filters.base import (
     OutputFilter,
     cap_block,
@@ -154,7 +155,7 @@ def parse_toml_filters(path: Path) -> list[TomlFilter]:
     """
     filters: list[TomlFilter] = []
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        data = load_toml(path.read_text(encoding="utf-8"), path)
     except (OSError, tomllib.TOMLDecodeError) as exc:
         logger.warning("distill: skipping unreadable TOML filter", path=str(path), error=str(exc))
         return filters

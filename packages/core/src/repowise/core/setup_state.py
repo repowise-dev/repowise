@@ -88,7 +88,7 @@ def read_setup_state(root: str | Path) -> dict[str, Any]:
     """``.repowise/setup.json`` under *root*, or ``{}`` when absent or unreadable."""
     try:
         data = json.loads((Path(root) / STATE_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 

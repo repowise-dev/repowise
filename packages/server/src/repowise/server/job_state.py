@@ -13,6 +13,7 @@ from typing import Any
 
 import structlog
 
+from repowise.core.config_text import load_json
 from repowise.core.docs_mode import DocsMode, docs_mode_state_fields, resolve_docs_mode
 
 logger = structlog.get_logger(__name__)
@@ -36,9 +37,12 @@ def _read_head_sha(repo_path: Path) -> str | None:
 
 def _load_state(repo_path: Path) -> dict:
     state_path = repo_path / ".repowise" / "state.json"
-    if state_path.is_file():
-        return json.loads(state_path.read_text(encoding="utf-8"))
-    return {}
+    if not state_path.is_file():
+        return {}
+    try:
+        return load_json(state_path.read_text(encoding="utf-8"), state_path)
+    except ValueError as exc:
+        raise ValueError(f"Could not parse {state_path}: {exc}") from exc
 
 
 def _save_state(repo_path: Path, state: dict) -> None:

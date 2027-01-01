@@ -7,6 +7,7 @@ from pathlib import Path
 
 import click
 
+from repowise.cli._helpers.config import load_workspace_config
 from repowise.cli._setup import configure_cli_logging
 from repowise.cli.helpers import (
     console,
@@ -225,10 +226,7 @@ def _generate_workspace(
         WorkspaceEditorFileData,
         WorkspaceRepoSummary,
     )
-    from repowise.core.workspace.config import (
-        WORKSPACE_DATA_DIR,
-        WorkspaceConfig,
-    )
+    from repowise.core.workspace.config import WORKSPACE_DATA_DIR
     from repowise.core.workspace.contracts import CONTRACTS_FILENAME
     from repowise.core.workspace.cross_repo import co_change_order, load_overlay
 
@@ -238,7 +236,7 @@ def _generate_workspace(
             "No .repowise-workspace.yaml found. Run 'repowise init <workspace-dir>' first."
         )
 
-    ws_config = WorkspaceConfig.load(ws_root)
+    ws_config = load_workspace_config(ws_root)
     data_dir = ws_root / WORKSPACE_DATA_DIR
 
     # ------------------------------------------------------------------

@@ -18,6 +18,8 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
+from rich.markup import escape
+
 from repowise.cli.helpers import (
     UPDATE_LOCK_FILENAME,
     UPDATE_QUEUED_FILENAME,
@@ -256,7 +258,13 @@ def seed_index_from_base(
             success = False
             break
 
-        state_data = json.loads((src_repo / ".repowise" / "state.json").read_text(encoding="utf-8"))
+        state_path = src_repo / ".repowise" / "state.json"
+        try:
+            state_data = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError) as exc:
+            console.print(f"[yellow]Could not read {escape(str(state_path))}: {exc}[/yellow]")
+            success = False
+            break
         last_sync_commit = state_data.get("last_sync_commit")
         if not last_sync_commit:
             console.print(f"[yellow]Seed source {src_repo} has no last_sync_commit.[/yellow]")
