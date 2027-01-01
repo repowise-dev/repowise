@@ -387,6 +387,10 @@ class FileReads(FileFacts[FileRead]):
         key = _key(ctx)
         kept = self._stored.get(key)
         if kept is not None and world.still_says(kept.asked_for_mounts, self.listed):
+            if self._lender is not None and self._lender.held(ctx) is None:
+                self._lender._fresh[key] = FileRead(
+                    kept.mounts, asked_for_mounts=kept.asked_for_mounts
+                )
             return kept.mounts
         lent = self._borrowed(ctx, world, collect)
         if lent is not None:

@@ -507,6 +507,18 @@ def test_the_second_readers_kept_rows_follow_an_edit(
     assert _map_read(repo, kept=True) == (after, [0, 0])
 
 
+def test_kept_rows_still_fill_an_empty_lender(repo: Path) -> None:
+    """Contracts turned on after the map was first drawn find every file's mounts there."""
+    _map_read(repo, kept=True)
+    files = select_files(repo, HttpExtractor.source_extensions(), None, None)
+    lender = CallReads(repo / ".repowise", reuse=False)
+    reads = MapCallReads(repo / ".repowise", lender=lender)
+    HttpExtractor().extract(repo, "r", files=files, call_reads=reads)
+    assert reads.read == 0
+    assert lender._fresh.keys() == reads._fresh.keys()
+    assert not any(read.rows for read in lender._fresh.values())
+
+
 def test_a_file_that_leaves_the_second_readers_set_moves_what_asked_about_it(repo: Path) -> None:
     """A file can stop being production code with no change to its own text."""
     before, _ = _map_read(repo, kept=True)
