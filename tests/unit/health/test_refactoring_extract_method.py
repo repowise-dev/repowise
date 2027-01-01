@@ -768,6 +768,8 @@ def _uri_parts_in_try(opening: str, handlers: str, throws: str = "") -> str:
          "throws IOException, java.sql.SQLException"),
         ("try {", "} catch (SQLException e) { log(e); }", " throws IOException",
          "throws IOException, SQLException"),
+        ("try {", "} catch (IOException | /* db */ SQLException e) { log(e); }", "",
+         "throws IOException, SQLException"),
         # Nothing passes the inner handler, which catches everything and keeps it.
         ("try { try {", "} catch (Exception e) { log(e); } } catch (SQLException e) { log(e); }",
          " throws IOException", "throws IOException, Exception"),

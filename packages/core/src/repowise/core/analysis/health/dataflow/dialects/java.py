@@ -110,7 +110,9 @@ class JavaDefUseDialect(BaseDefUseDialect):
         if param is None:
             return (), None
         kinds = next((c for c in param.named_children if c.type == "catch_type"), None)
-        types = tuple(node_text(t) for t in kinds.named_children) if kinds else ()
+        types = tuple(
+            node_text(t) for t in (kinds.named_children if kinds else ()) if "comment" not in t.type
+        )
         name = param.child_by_field_name("name")
         return types, node_text(name) if name is not None else None
 
