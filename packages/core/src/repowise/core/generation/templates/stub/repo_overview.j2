@@ -1,8 +1,9 @@
 {#- Deterministic (no-LLM) repository overview.
 
     What the repository does, no template can derive from structure, so the page
-    opens with the README's own introduction, quoted. The summary below it
-    states what the repo is *made of* and points at the entry points to read.
+    opens with the README's own introduction, quoted, or with the description in
+    the root manifest when the README has none. The summary below it states what
+    the repo is *made of* and points at the entry points to read.
 
     The line figure is the traverser's size estimate over every indexed file,
     so it says so: the Overview's "lines of code" sums the measured code lines
@@ -17,6 +18,10 @@
 > {{ introduction.text | replace("\n", "\n> ") }}
 >
 > From the README, `{{ introduction.cite }}`
+{% elif ctx.description %}
+> {{ ctx.description | oneline(300) }}
+>
+> From the project's manifest
 {% endif %}
 
 {# Sort by share, do not take the first key: language_distribution is an
