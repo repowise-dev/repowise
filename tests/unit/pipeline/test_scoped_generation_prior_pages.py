@@ -152,12 +152,15 @@ async def test_scoped_generation_prior_load_failure_does_not_abort(engine_and_sf
         assert prior_pages == {}
         return []
 
-    with patch(
-        "repowise.core.pipeline.run_generation",
-        new=fake_run_generation,
-    ), patch(
-        "repowise.core.persistence.load_prior_pages",
-        side_effect=OperationalError("SELECT", {}, Exception("db down")),
+    with (
+        patch(
+            "repowise.core.pipeline.run_generation",
+            new=fake_run_generation,
+        ),
+        patch(
+            "repowise.core.persistence.load_prior_pages",
+            side_effect=OperationalError("SELECT", {}, Exception("db down")),
+        ),
     ):
         result = await execute_scoped_generation(
             session_factory=sf,
@@ -172,3 +175,79 @@ async def test_scoped_generation_prior_load_failure_does_not_abort(engine_and_sf
 
     assert ran
     assert isinstance(result, ScopedGenerationResult)
+
+
+async def test_interrupted_generation_keeps_finished_pages(engine_and_sf, tmp_path):
+    from repowise.core.generation.page_selection import PageSelectionIntent, resolve_page_selection
+    from repowise.core.generation.scope import load_page_records
+    from repowise.core.pipeline.scoped_generation import _load_page_rows
+
+    _, sf = engine_and_sf
+    async with get_session(sf) as session:
+        repo = await upsert_repository(session, name="demo", local_path=str(tmp_path))
+        repo_id = repo.id
+    ids = ["module_page:a", "module_page:b", "module_page:c"]
+    for page_id in ids:
+        template = _page(page_id)
+        template.provider_name = "template"
+        template.model_name = "template"
+        template.content = "Unwritten"
+        template.metadata = {"deterministic": True}
+        await _insert_page(sf, repo_id, template)
+
+    async def interrupted(*, on_page_ready, **kwargs):
+        for page_id in ids[:2]:
+            on_page_ready(_page(page_id))
+        raise RuntimeError("generation interrupted")
+
+    with (
+        patch("repowise.core.pipeline.run_generation", new=interrupted),
+        pytest.raises(RuntimeError, match="generation interrupted"),
+    ):
+        await execute_scoped_generation(
+            session_factory=sf,
+            repo_id=repo_id,
+            repo_path=tmp_path,
+            rehydrated=await _minimal_rehydrated(),
+            plan=SimpleNamespace(generate_ids=set(ids), stale_ids=set()),
+            provider=SimpleNamespace(),
+            generation_config=SimpleNamespace(),
+        )
+
+    async with get_session(sf) as session:
+        records = load_page_records(await _load_page_rows(session, repo_id))
+    assert {record.page_id for record in records} == set(ids)
+    assert resolve_page_selection(records, PageSelectionIntent(unwritten=True)).page_ids == {ids[2]}
+
+
+async def test_failed_checkpoint_leaves_final_write_in_place(engine_and_sf, tmp_path):
+    from repowise.core.persistence import load_prior_pages
+
+    _, sf = engine_and_sf
+    async with get_session(sf) as session:
+        repo = await upsert_repository(session, name="demo", local_path=str(tmp_path))
+        repo_id = repo.id
+    page = _page("module_page:a")
+
+    async def complete(*, on_page_ready, **kwargs):
+        on_page_ready(page)
+        return [page]
+
+    with (
+        patch("repowise.core.pipeline.run_generation", new=complete),
+        patch(
+            "repowise.core.persistence.upsert_page_from_generated", side_effect=OSError("busy")
+        ) as save,
+    ):
+        await execute_scoped_generation(
+            session_factory=sf,
+            repo_id=repo_id,
+            repo_path=tmp_path,
+            rehydrated=await _minimal_rehydrated(),
+            plan=SimpleNamespace(generate_ids={page.page_id}, stale_ids=set()),
+            provider=SimpleNamespace(),
+            generation_config=SimpleNamespace(),
+        )
+    save.assert_awaited_once()
+    async with get_session(sf) as session:
+        assert page.page_id in await load_prior_pages(session, repo_id)

@@ -53,6 +53,7 @@ from repowise.core.pipeline.incremental.rescore import (  # noqa: F401 (re-expor
 from repowise.core.pipeline.incremental.rescore import (
     coverage_for_rescore as _coverage_for_rescore,  # noqa: F401 (re-export)
 )
+from repowise.core.pipeline.page_checkpoint import PageCheckpointer as PageCheckpointer
 
 from .incremental import _build_repo_graph
 from .wiki_refresh import owe_wiki_refresh, settle_wiki_refresh
@@ -217,9 +218,7 @@ def prune_orphan_vectors(repo_path: Path) -> int:
         log.debug("orphan_vector_prune_failed", error=str(exc))
         return 0
     if pruned:
-        console.print(
-            f"[dim]Vector store: pruned [bold]{pruned}[/bold] orphaned vector(s)[/dim]"
-        )
+        console.print(f"[dim]Vector store: pruned [bold]{pruned}[/bold] orphaned vector(s)[/dim]")
     return pruned
 
 
@@ -1095,89 +1094,6 @@ def _ladder_step(repo_path: Path) -> tuple[str, str] | None:
     title = pointer["title"] or ""
     # A gloss beside a command, lower case like the serve row under it.
     return pointer["command"], title[:1].lower() + title[1:]
-
-
-class PageCheckpointer:
-    """Best-effort per-page persistence during update-time generation.
-
-    The final persist runs only after ALL pages are generated, so a crash
-    midway used to re-bill every already-generated page on the next run:
-    nothing durable recorded them. This sink upserts each page's DB row as
-    it lands; on the rerun the generator's prompt-hash skip sees the
-    persisted content and never re-calls the LLM for it.
-
-    Purely a checkpoint: the final persist re-upserts every page anyway
-    (idempotent), so any failure here flips the sink off, records one
-    degraded entry, and the run continues exactly as before. Writes are
-    serialized through a queue consumed by a single task, one short
-    transaction per page, on a dedicated engine — generation itself only
-    writes the vector store, so wiki.db is uncontended during this window.
-    """
-
-    def __init__(self, repo_path: Any, repo_name: str) -> None:
-        self.repo_path = repo_path
-        self.repo_name = repo_name
-        self.failure: str | None = None
-        self.persisted = 0
-        self._queue: Any | None = None
-        self._task: Any | None = None
-        self._engine: Any | None = None
-        self._session_factory: Any | None = None
-
-    async def start(self) -> None:
-        import asyncio
-
-        try:
-            from repowise.cli.helpers import get_db_url_for_repo
-            from repowise.core.persistence import create_engine, create_session_factory
-
-            self._engine = create_engine(get_db_url_for_repo(self.repo_path))
-            self._session_factory = create_session_factory(self._engine)
-            self._queue = asyncio.Queue()
-            self._task = asyncio.create_task(self._drain())
-        except Exception as exc:
-            self.failure = str(exc)
-
-    def on_page_ready(self, page: Any) -> None:
-        """Sync callback handed to ``generate_all`` — enqueue, never block."""
-        if self._queue is not None and self.failure is None:
-            self._queue.put_nowait(page)
-
-    async def _drain(self) -> None:
-        from repowise.core.persistence import (
-            get_session,
-            upsert_page_from_generated,
-            upsert_repository,
-        )
-
-        queue = self._queue
-        assert queue is not None  # start() creates the queue before scheduling this task.
-        repo_id: str | None = None
-        while True:
-            page = await queue.get()
-            if page is None:
-                return
-            if self.failure is not None:
-                continue  # keep consuming so close() never hangs
-            try:
-                async with get_session(self._session_factory) as session:
-                    if repo_id is None:
-                        repo = await upsert_repository(
-                            session, name=self.repo_name, local_path=str(self.repo_path)
-                        )
-                        repo_id = repo.id
-                    await upsert_page_from_generated(session, page, repo_id)
-                self.persisted += 1
-            except Exception as exc:
-                self.failure = str(exc)
-                log.warning("page_checkpoint_disabled", error=str(exc))
-
-    async def close(self) -> None:
-        if self._queue is not None and self._task is not None:
-            self._queue.put_nowait(None)
-            await self._task
-        if self._engine is not None:
-            await self._engine.dispose()
 
 
 #: What the index write settles; every other stamp of the run waits for the docs write.
