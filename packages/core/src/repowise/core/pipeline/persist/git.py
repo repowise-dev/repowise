@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from typing import Any
 
 import structlog
@@ -33,11 +34,10 @@ async def persist_git(
     )
     from repowise.core.pipeline.phase_timing import timed
 
-    if result.git_metadata_list:
-        await drop_rows_keyed_by_root(session, repo_id)
-        await upsert_git_metadata_bulk(session, repo_id, result.git_metadata_list)
-
     summary = getattr(result, "git_summary", None)
+    await drop_rows_keyed_by_root(session, repo_id, result.git_metadata_list, summary)
+    if result.git_metadata_list:
+        await upsert_git_metadata_bulk(session, repo_id, result.git_metadata_list)
 
     # Per-commit rows + change-risk ride on the git summary.
     commit_rows = getattr(summary, "commit_rows", None)
@@ -125,12 +125,17 @@ async def _rebuild_changes(session: Any, repo_id: str, commit_limit: int | None)
         )
 
 
-async def drop_rows_keyed_by_root(session: Any, repo_id: str) -> bool:
+async def drop_rows_keyed_by_root(
+    session: Any, repo_id: str, rows: Sequence[Any], summary: Any
+) -> bool:
     """Delete the history an index of a subfolder stored under the repository's paths.
 
-    For a caller about to write a whole walk: beside the old rows it would leave
-    every commit file and fix twice. Returns whether there was any.
+    For a caller about to write a whole walk, its *rows* and *summary*: beside the
+    old rows it would leave every commit file and fix twice. A walk that read nothing
+    deletes nothing. Returns whether any went.
     """
+    if not rows and not getattr(summary, "commit_rows", None):
+        return False
     from sqlalchemy import delete, select
 
     from repowise.core.ingestion.git_indexer.index_paths import folder_prefix, keyed_by_git_root

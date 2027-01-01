@@ -358,9 +358,8 @@ async def persist_pipeline_result(
         for gm in result.git_metadata_list
     }
     current_git_file_paths.discard("")
-    # Before the prune below drops the rows that tell. A walk that read nothing drops none.
-    if result.git_metadata_list:
-        await drop_rows_keyed_by_root(session, repo_id)
+    # Before the prune below drops the rows that tell.
+    await drop_rows_keyed_by_root(session, repo_id, result.git_metadata_list, result.git_summary)
     swept_page_ids = await reconcile_full_index_scope(
         session,
         repo_id,

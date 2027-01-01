@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.integration.test_update_moved_bars import _INIT, _UPDATE, _Repo, _shown
+from tests.integration.test_update_moved_bars import _INIT, _UPDATE, _git, _Repo, _shown
 from tests.integration.update_parity.store_compare import compare
 
 _FOLDER = "shop"
@@ -23,6 +23,10 @@ class _Below(_Repo):
     @property
     def folder(self) -> Path:
         return self.path / _FOLDER
+
+    def commit(self, files: dict[str, str | None]) -> None:
+        super().commit(files)
+        _git(self.path, "commit", "-q", "--amend", "-m", f"fix: day {self.day}", day=self.day)
 
     def fresh(self) -> Path:
         repo = self.root / f"fresh{self.day}" / "repo"
@@ -67,6 +71,7 @@ def test_rows_stored_under_git_s_paths_leave_with_the_next_run(repo: _Below, arg
     found = _paths(store)
     assert found["git_metadata"] == {"price.py", "tax.py", "total.py"}
     assert found["git_function_blame"] <= found["git_metadata"] and found["git_function_blame"]
+    assert found["fix_events"] and found["git_commit_files"]
     _key_by_git_root(store)
 
     # One file leaves and one changes; ``total.py`` is not touched.

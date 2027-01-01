@@ -212,7 +212,7 @@ async def _backfill_git(
                 "[dim]Found an interrupted git backfill — resuming (re-running FULL tier).[/dim]"
             )
         summary, git_results = await backfill_full_tier(indexer, repo_id, job_store=job_store)
-        if git_results and await drop_rows_keyed_by_root(session, repo_id):
+        if await drop_rows_keyed_by_root(session, repo_id, git_results, summary):
             # The commit files and fixes went too: store all the walk read.
             walked = SimpleNamespace(git_metadata_list=git_results, git_summary=summary)
             await persist_git(walked, session, repo_id)
