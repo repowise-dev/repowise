@@ -15,6 +15,8 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 
+from repowise.core.ingestion.source_mask import drop_jvm_comments
+
 from .base import Claim, ServiceNameSource, SourceFile, Workload, join_config_path
 
 _ADD_PROJECT_RE = re.compile(
@@ -53,7 +55,7 @@ def read(file: SourceFile) -> Iterable[Claim | Workload]:
 def _claims(file: SourceFile) -> Iterable[Claim]:
     apphost_dir = file.path.parent
     types: dict[str, Path] | None = None
-    for type_name, name, path in _ADD_PROJECT_RE.findall(file.text):
+    for type_name, name, path in _ADD_PROJECT_RE.findall(drop_jvm_comments(file.text)):
         # With a generated type, a second string is a launch profile ("https"), not a path.
         if path and (not type_name or path.lower().endswith(".csproj") or "/" in path.replace("\\", "/")):
             yield Claim(name=name.lower(), at=_project_dir(apphost_dir, path))
