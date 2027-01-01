@@ -31,6 +31,7 @@ from repowise.core.build_units.adapters import Found
 from repowise.core.build_units.adapters.manifest_roots import package_manifests
 from repowise.core.build_units.model import BuildUnit
 from repowise.core.ingestion.resolvers.context import ResolverContext
+from repowise.core.ingestion.source_mask import mask_source
 
 log = structlog.get_logger(__name__)
 
@@ -65,6 +66,7 @@ def _read_text(path: Path) -> str | None:
 
 def _parse(text: str) -> _Mix:
     """The app name, umbrella path and dep lists a ``mix.exs`` declares."""
+    text = mask_source(text, ".py")
     name = _APP_RE.search(text)
     apps_path = _APPS_PATH_RE.search(text)
     return _Mix(

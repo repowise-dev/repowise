@@ -2302,6 +2302,17 @@ def test_elixir_path_dep_links_in_repo_app(tmp_path):
     assert _deps(index) == {"elixir:app": ("elixir:shared",), "elixir:shared": ()}
 
 
+def test_elixir_comments_are_not_read(tmp_path):
+    index = _collect(tmp_path, {
+        "mix.exs": _MIX_UMBRELLA_ROOT,
+        "apps/web/mix.exs": _MIX_WEB.replace(
+            "      app: :web,\n", "      # app: :old_web,\n      app: :web,\n"
+        ).replace("{:core, in_umbrella", "# {:core, in_umbrella"),
+        "apps/core/mix.exs": _MIX_CORE,
+    })
+    assert _deps(index) == {"elixir:web": (), "elixir:core": ()}
+
+
 def test_elixir_path_dep_outside_repo_links_nothing(tmp_path):
     index = _collect(tmp_path, {
         "app/mix.exs": (
