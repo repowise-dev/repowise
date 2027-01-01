@@ -116,6 +116,11 @@ class LanguageRegistry:
         """Return the spec for a language tag, or None."""
         return self._specs.get(tag)
 
+    def display_name(self, tag: str) -> str:
+        """How a reader sees a language: ``csharp`` reads ``C#``. An unregistered tag stays as it is."""
+        spec = self._specs.get(tag)
+        return spec.display_name if spec is not None else tag
+
     def from_extension(self, ext: str) -> str:
         """Return the language tag for a file extension, or ``'unknown'``."""
         return self._ext_map.get(ext, "unknown")

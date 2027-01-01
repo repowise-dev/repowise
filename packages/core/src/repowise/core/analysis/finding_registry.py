@@ -399,8 +399,7 @@ def language_label(language: str) -> str:
     """The display name of a language tag (``csharp`` reads ``C#``)."""
     from repowise.core.ingestion.languages import REGISTRY
 
-    spec = REGISTRY.get(language)
-    return spec.display_name if spec is not None else language
+    return REGISTRY.display_name(language)
 
 
 def held_back_note(languages: Iterable[str]) -> str:

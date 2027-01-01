@@ -7,6 +7,7 @@ import { withInlineCode } from "../shared/inline-code";
 import { PageLede } from "../shared/page-lede";
 import { StatRibbon, type RibbonStat } from "../stats/stat-ribbon";
 import { healthBandColor, coverageTextColor } from "../health/tokens";
+import { techName } from "../zoom/tech-names";
 import { ScoreSplit } from "../health/score-split";
 import { formatLOC, formatNumber } from "../lib/format";
 import { isMarkdownPath } from "./file-page-tabs";
@@ -199,7 +200,7 @@ export function fileSummary(data: FileDetailResponse): string {
   const symbols = data.symbols.length;
   const name = data.file_path.split("/").pop() ?? data.file_path;
   if (!data.wiki_page && isMarkdownPath(data.file_path)) return `Markdown file ${name}.`;
-  const langPart = lang ? `${lang} ` : "";
+  const langPart = lang && lang !== "unknown" ? `${techName(lang)} ` : "";
   return `Undocumented ${langPart}file ${name}${
     symbols ? `, ${symbols} symbol${symbols === 1 ? "" : "s"}` : ""
   }.`;

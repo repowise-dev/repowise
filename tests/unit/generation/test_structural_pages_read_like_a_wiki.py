@@ -555,7 +555,7 @@ class TestOpening:
     def test_the_fallback_uses_the_right_article(self, generator):
         page = render(generator, _context(docstring=None, symbols=[], language="elixir"))
 
-        assert "`walk.py` is an elixir file." in page
+        assert "`walk.py` is an Elixir file." in page
 
     def test_a_directory_is_named_only_when_it_clearly_leads(self, generator):
         spread = ["a/one.py", "b/two.py", "c/three.py", "d/four.py"]
@@ -625,7 +625,9 @@ class TestOpening:
     def test_a_file_the_index_knows_nothing_about_still_gets_a_sentence(self, generator):
         page = render(generator, _context(docstring=None, symbols=[]))
 
-        assert "## Overview\n\n`walk.py` is a python file." in page
+        assert "## Overview\n\n`walk.py` is a Python file." in page
+        page = render(generator, _context(language="fsharp", docstring=None, symbols=[]))
+        assert "`walk.py` is an F# file." in page
 
 
 # A backslash at a line end joins it to the next: the page's paragraphs are

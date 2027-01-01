@@ -73,7 +73,8 @@
 {%- set _ = where.append(labels.file_entry_point.format(subject="{subject}")) -%}
 {%- endif -%}
 {%- if not (facts.purpose or about or where) -%}
-{%- set _ = about.append(labels.file_fallback.format(subject="{subject}", article=labels.article_an if ctx.language and ctx.language[0] in "aeiou" else labels.article_a, language=ctx.language)) -%}
+{%- set language = ctx.language | language_name -%}
+{%- set _ = about.append(labels.file_fallback.format(subject="{subject}", article=labels.article_an if language | takes_an else labels.article_a, language=language)) -%}
 {%- endif -%}
 {%- set sentences = (about + where) | with_subject(labels.it_subject if facts.purpose else facts.name, labels.it_subject) -%}
 {%- set paragraphs = [facts.purpose, sentences] if facts.purpose else [sentences[:about | length], sentences[about | length:]] -%}
