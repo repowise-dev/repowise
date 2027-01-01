@@ -55,11 +55,16 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
             "inventory",
             reason=(
                 f"{len(comps)} component(s); {packages['declared']} declared package(s), "
-                f"{packages['imported']} imported through the import graph"
+                f"{packages['imported']} imported through the import graph, "
+                f"{len(packages['import_not_decided'])} with no linked import and a name that "
+                "does not tell what code imports"
             ),
             details=capped(
                 [
-                    *(f"declared, no linked import: {k}" for k in packages["declared_not_imported"]),
+                    *(
+                        f"declared, no linked import: {k}"
+                        for k in packages["declared_not_imported"]
+                    ),
                     *(f"team directory: {issue}" for issue in inv["directory_issues"]),
                 ]
             ),

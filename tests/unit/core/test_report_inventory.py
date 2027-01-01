@@ -13,7 +13,9 @@ async def test_inventory_report_section(session, tmp_path):  # noqa: F811
     _entry, (section,) = await collect_repo(ReportContext(session, REPO, tmp_path), sections)
     checks = {c["name"]: c for c in section["checks"]}
     assert checks["inventory"]["basis"] == "measured"
-    assert "declared, no linked import: pypi:pyyaml" in checks["inventory"]["details"]
+    # ``yaml`` is PyYAML's module and is imported; what pytest is imported as is a guess.
+    assert not checks["inventory"]["details"]
+    assert "2 imported through the import graph, 1 with no" in checks["inventory"]["reason"]
 
     summary = checks["inventory:components"]
     assert summary["score"] is None  # descriptive, never scored

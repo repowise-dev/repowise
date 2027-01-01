@@ -403,6 +403,38 @@ def test_only_gated_files_make_health_and_dead_code_unavailable(monkeypatch):
     assert facts["dead_code"]["basis"] == "unavailable" and facts["dead_code"]["gated_files"] == 2
 
 
+def test_test_reach_counts_production_code_only():
+    row = {"nloc": 10, "has_test_file": False}
+    health_rows = {
+        "a.py": {**row, "has_test_file": True, "code_origin": "production"},
+        "b.py": {**row, "code_origin": "production"},
+        "lib/jquery.js": {**row, "code_origin": "vendored"},
+        "tools/gen.py": {**row, "has_test_file": True, "code_origin": "tooling"},
+        "schema.sql": {**row, "code_origin": "production"},
+    }
+
+    def reach(files: list[str], tests: set[str] = frozenset()) -> dict:
+        return rollup_component(
+            files, test_files=set(tests), git_rows={}, health_rows=health_rows,
+            dead_rows=[], dead_code_ran=True,
+        )["test_reach"]  # fmt: skip
+
+    whole = reach(list(health_rows))
+    assert (whole["reached_files"], whole["production_files"]) == (1, 2)
+    for files, tests in ((["lib/jquery.js", "schema.sql"], set()), (["t.py"], {"t.py"})):
+        assert reach(files, tests)["reason"] == "no production code file in this component"
+    assert "has not recorded" in reach(["new.py"])["reason"]
+
+
+def test_a_component_of_documents_is_not_said_to_have_no_history():
+    facts = rollup_component(
+        ["notes.sql"], test_files=set(), git_rows={}, health_rows={},
+        dead_rows=[], dead_code_ran=True,
+    )  # fmt: skip
+    for figure in ("hotspots", "bus_factor"):
+        assert facts[figure]["reason"].startswith("no source file here")
+
+
 def test_files_no_pass_judges_are_left_out_of_dead_code_not_counted_as_zero():
     # COBOL is the registry's dead-code-exempt language.
     only = rollup_component(

@@ -172,6 +172,11 @@ def _component_item(
     )
 
 
+def _by_health(scored: list[tuple[float, str]]) -> list[str]:
+    """Component names with their health, lowest first."""
+    return [f"{name} (health {score})" for score, name in sorted(scored)]
+
+
 async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
     from repowise.core.components.catalog import owner_group_name
     from repowise.core.components.store import component_ownership
@@ -193,8 +198,8 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
 
     figures: dict[str, dict[str, Any]] = {}
     outcomes = dict.fromkeys(_BUCKETS, 0)
-    quiet: list[str] = []
-    undeclared: list[str] = []
+    quiet: list[tuple[float, str]] = []
+    undeclared: list[tuple[float, str]] = []
     items: list[dict[str, Any]] = []
     unknown: dict[str, dict[str, Any]] = {}
     for comp, paths in comps:
@@ -213,9 +218,9 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
         outcome = _outcome(ownership, posture[0])
         outcomes[outcome] += 1
         if outcome == "nothing to note":
-            quiet.append(comp.name)
+            quiet.append((health["average"], comp.name))
         elif outcome == "no declared owner":
-            undeclared.append(comp.name)
+            undeclared.append((health["average"], comp.name))
         if ownership.get("findings") or posture[0] != "measured":
             items.append(_component_item(comp, paths, figures[comp.name], posture))
         if _unknown_owners(ownership):
@@ -224,8 +229,8 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
         component_summary(
             "components",
             outcomes=outcomes,
-            quiet=quiet,
-            named={"no declared owner": undeclared},
+            quiet=_by_health(quiet),
+            named={"no declared owner": _by_health(undeclared)},
             method=f"file health scores per component; ownership: {_OWNERSHIP_METHOD}",
             basis="measured",
             data={"components": figures},
@@ -238,7 +243,7 @@ report_sections.register(
     "components",
     Section(
         title="Component map and posture",
-        summary="Each component's health, catalog facts and ownership findings.",
+        summary="Component health, lowest first, with catalog facts and ownership findings.",
         collect=collect,
         order=10,
     ),

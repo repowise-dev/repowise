@@ -16,14 +16,37 @@ from typing import Any
 from sqlalchemy import select
 
 from repowise.core.analysis.external_systems import package_key
-from repowise.core.inventory.usage import load_usage_index, lookup_key
+from repowise.core.analysis.external_systems.pypi_imports import PYPI_IMPORT_NAMES, pypi_dist_key
+from repowise.core.inventory.usage import UsageIndex, load_usage_index, lookup_key
 
 INVENTORY_VERSION = 1
+
+#: Ecosystems whose imports spell the package's own name.
+_IMPORTED_BY_NAME = frozenset({"npm", "go"})
 
 
 def _key(decl: Any) -> str:
     """One key per package however its manifests spell it."""
     return package_key(decl.ecosystem, lookup_key(decl.ecosystem, decl.name))
+
+
+def _split_by_import(index: UsageIndex) -> tuple[set[str], set[str], set[str]]:
+    """The declared packages as ``(imported, not imported, not decided)``.
+
+    Not decided where no import is linked and the name does not tell what code imports:
+    NuGet's ``linq2db`` is ``LinqToDB``, and Maven coordinates name no Java package.
+    """
+    used: set[str] = set()
+    absent: set[str] = set()
+    unknown: set[str] = set()
+    for decl in index.declarations:
+        _found, nodes = index.match(decl.name, decl.ecosystem)
+        told = decl.ecosystem in _IMPORTED_BY_NAME or (
+            decl.ecosystem == "pypi" and pypi_dist_key(decl.name) in PYPI_IMPORT_NAMES
+        )
+        imported = any(index.by_target.get(node) for node in nodes)
+        (used if imported else absent if told else unknown).add(_key(decl))
+    return used, absent - used, unknown - used - absent
 
 
 async def component_inventory(
@@ -57,7 +80,6 @@ async def component_inventory(
             packages_of.setdefault(src, set()).add(_key(decl))
 
     components = []
-    imported: set[str] = set()
     for comp in found.resolved.components:
         files = found.resolved.files.get(comp.name, [])
         prod = [f for f in files if f not in found.test_files]
@@ -65,7 +87,6 @@ async def component_inventory(
         pkg_files: Counter[str] = Counter(k for f in prod for k in packages_of.get(f, ()))
         test_only = {k for f in files if f in found.test_files for k in packages_of.get(f, ())}
         test_only -= set(pkg_files)
-        imported |= set(pkg_files) | test_only
         row: dict[str, Any] = {
             "name": comp.name,
             "source": comp.source,
@@ -92,16 +113,17 @@ async def component_inventory(
                 row[key] = getattr(comp, key)
         components.append(row)
 
-    declared_keys = {_key(d) for d in index.declarations}
+    used, absent, unknown = _split_by_import(index)
     return {
         "kind": "repowise.inventory",
         "version": INVENTORY_VERSION,
         "components": components,
         "unassigned_files": len(found.resolved.unassigned),
         "packages": {
-            "declared": len(declared_keys),
-            "imported": len(imported),
-            "declared_not_imported": sorted(declared_keys - imported),
+            "declared": len(used | absent | unknown),
+            "imported": len(used),
+            "declared_not_imported": sorted(absent),
+            "import_not_decided": sorted(unknown),
         },
         "catalog_sources": list(found.catalog.sources),
         "directory_issues": list(declared.issues),
@@ -112,8 +134,10 @@ async def component_inventory(
             "entry_points": "files the index marks as entry points",
             "packages": "manifest-declared packages the component's production files import, "
             "with the number of importing files; test_only_packages are imported by tests only",
-            "declared_not_imported": "declared packages no import edge links to; the import "
-            "name may differ from the package name, so this is not proof of non-use",
+            "declared_not_imported": "declared packages no file imports by name, which is not "
+            "proof of non-use: a page, script or build can load one",
+            "import_not_decided": "declared packages with no linked import whose name does not "
+            "tell what code imports them as",
         },
     }
 
