@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from html import escape
 from pathlib import PurePosixPath
+from typing import Any, NamedTuple
 
 from .token_budget import estimate_tokens
 
@@ -216,38 +218,62 @@ def select_source_evidence(
 _ExactExcerpt = tuple[str, str, int, int, str]  # path, reference, start_line, end_line, framed body
 
 
+#: Files kept split into lines at once. A page's references come file by file.
+_OPEN_FILES = 8
+
+
+class _ReadFile(NamedTuple):
+    """One file, read once for all the references into it."""
+
+    symbols: Mapping[str, Any]
+    lines: list[str] | None
+
+
+def serving_symbols(parsed: object) -> dict[str, Any]:
+    """The symbols of a parsed file by id.
+
+    An overload's implementation shares its declarations' id and is the one served.
+    """
+    symbols = reversed(getattr(parsed, "symbols", ()))
+    return {
+        s.id: s for s in sorted(symbols, key=lambda s: not getattr(s, "is_declaration", False))
+    }
+
+
+def _read_file(raw: bytes, parsed: object) -> _ReadFile:
+    text = _decode_text(raw)
+    return _ReadFile(
+        serving_symbols(parsed),
+        None if text is None else text.splitlines(keepends=True),
+    )
+
+
 def _resolve_reference_excerpt(
     reference: str,
     source_map: Mapping[str, bytes],
     parsed_by_path: Mapping[str, object],
+    read_file: Callable[[str], _ReadFile],
     max_lines: int | None = None,
 ) -> tuple[_ExactExcerpt | None, str | None]:
     """Resolve a ``path::symbol`` reference to a framed excerpt, or return a skip reason."""
     if "::" not in reference:
         return None, "not_symbol_reference"
     path = reference.split("::", 1)[0]
-    raw = source_map.get(path)
-    if raw is None:
+    if source_map.get(path) is None:
         return None, "source_not_indexed"
-    parsed = parsed_by_path.get(path)
-    if parsed is None:
+    if parsed_by_path.get(path) is None:
         return None, "parsed_file_not_found"
+    symbols, lines = read_file(path)
     # References retain identity, not the physical declaration selected upstream.
-    symbol = min(
-        (candidate for candidate in getattr(parsed, "symbols", ()) if candidate.id == reference),
-        key=lambda candidate: getattr(candidate, "is_declaration", False),
-        default=None,
-    )
+    symbol = symbols.get(reference)
     if symbol is None:
         return None, "symbol_not_found"
     start_line = int(getattr(symbol, "start_line", 0))
     end_line = int(getattr(symbol, "end_line", 0))
     if start_line <= 0 or end_line < start_line:
         return None, "invalid_line_range"
-    text = _decode_text(raw)
-    if text is None:
+    if lines is None:
         return None, "binary_or_non_utf8"
-    lines = text.splitlines(keepends=True)
     end_line = min(end_line, len(lines))
     if end_line < start_line:
         return None, "invalid_line_range"
@@ -273,6 +299,11 @@ def _eligible_reference_excerpts(
     eligible: list[_ExactExcerpt] = []
     skipped: list[EvidenceSkip] = []
     seen: set[str] = set()
+
+    @lru_cache(maxsize=_OPEN_FILES)
+    def read_file(path: str) -> _ReadFile:
+        return _read_file(source_map[path], parsed_by_path[path])
+
     for raw_reference in references:
         reference = str(raw_reference).removeprefix("file:")
         if reference in seen:
@@ -280,7 +311,7 @@ def _eligible_reference_excerpts(
             continue
         seen.add(reference)
         excerpt, reason = _resolve_reference_excerpt(
-            reference, source_map, parsed_by_path, max_lines
+            reference, source_map, parsed_by_path, read_file, max_lines
         )
         if reason is not None:
             skipped.append(EvidenceSkip(reference, reason))

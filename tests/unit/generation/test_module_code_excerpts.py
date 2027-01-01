@@ -15,6 +15,8 @@ import networkx as nx
 import pytest
 
 from repowise.core.generation.context import assembler as assembler_mod
+from repowise.core.generation.context import evidence as evidence_mod
+from repowise.core.generation.context import module_excerpts as excerpts_mod
 from repowise.core.generation.context import module_facts as facts_mod
 from repowise.core.generation.context.evidence import select_symbol_evidence
 from repowise.core.generation.context.module_excerpts import excerpt_candidates, module_excerpts
@@ -270,6 +272,7 @@ def test_ranked_overloads_select_one_implementation_before_the_file_cap(tmp_path
     candidates = excerpt_candidates([], parsed, [path])
     assert [s.name for s in candidates] == ["encode", "first", "second"]
     assert not candidates[0].is_declaration
+    assert excerpt_candidates([], parsed, [path, path]) == candidates
     sources = _sources(tmp_path, parsed)
     for api in ([], [{"name": "encode", "id": candidates[0].id, "file": path}]):
         selection, *_ = module_excerpts(api, parsed, [path], sources, 10_000)
@@ -337,3 +340,23 @@ def test_names_past_the_budget_are_counted(tmp_path):
     *_, unshown, omitted = module_excerpts([], parsed, files, _sources(tmp_path, parsed), 10_000)
     assert unshown
     assert omitted == len(files) - len(unshown) > 0
+
+
+@pytest.mark.parametrize("exports", [1, 40])
+def test_a_file_is_read_once_however_much_it_exports(tmp_path, monkeypatch, exports):
+    parsed = _index(tmp_path, {"m.py": _many_functions(exports, 5)})
+    source = _sources(tmp_path, parsed)["m.py"]
+    api = [{"name": s.name, "id": s.id, "file": "m.py"} for s in parsed["m.py"].symbols]
+    whole: list[str] = []
+    decode, minified = evidence_mod._decode_text, excerpts_mod.looks_minified
+    monkeypatch.setattr(
+        evidence_mod, "_decode_text", lambda raw: whole.append("split") or decode(raw)
+    )
+    monkeypatch.setattr(
+        excerpts_mod,
+        "looks_minified",
+        lambda text, limits: whole.append("minified") or minified(text, limits),
+    )
+    selection, *_ = module_excerpts(api, parsed, ["m.py"], {"m.py": source}, 100_000)
+    assert len(selection.included) == exports
+    assert whole == ["minified", "split"]
