@@ -96,6 +96,12 @@ def verbs_of(content: str, value: str, start: int) -> list[str | None]:
     value = TS_CAST_RE.sub("", _BLOCK_COMMENT_RE.sub("", value)).strip()
     if _NAME_RE.fullmatch(value):
         value = js_local_value(content, value, start) or value
+    return _written_verbs(value)
+
+
+def _written_verbs(value: str) -> list[str | None]:
+    """The verbs the text of *value* spells, ``[""]`` when it does not."""
+    value = TS_CAST_RE.sub("", _BLOCK_COMMENT_RE.sub("", value)).strip()
     if "${" not in value:
         value = value.replace("`", "'")
     both = _TWO_WAY_RE.fullmatch(value)
@@ -108,14 +114,12 @@ def verb_of_name(callee: str) -> str | None:
     return (_VERB_NAME_RE.match(callee) and method_from_callee(callee, "")) or None
 
 
-def spelled_methods(content: str, args: list[str], start: int) -> list[str | None]:
-    """The verbs an object of *args* spells for ``method`` itself, not through a name or a spread."""
+def spelled_methods(args: list[str]) -> list[str | None]:
+    """The verbs an object of *args* spells for ``method`` itself, not through a local or a spread."""
     for arg in reversed(args):
         written = TS_CAST_RE.sub("", arg).strip()
         value = option_value([written], "method") if written.startswith("{") else None
-        if value is None or _NAME_RE.fullmatch(value.strip()):
-            continue
-        if (verbs := verbs_of(content, value, start)) != [""]:
+        if value is not None and (verbs := _written_verbs(value)) != [""]:
             return verbs
     return [None]
 
@@ -135,7 +139,7 @@ def argument_methods(
     (``apiPost(url, hook)``), only one spelled in the call says otherwise.
     """
     if verb_of_name(callee):
-        return spelled_methods(content, args, start)
+        return spelled_methods(args)
     for arg in reversed(args):
         options, _ = _held(content, arg, start)
         if not options.startswith("{") and _FUNCTION_RE.search(options):

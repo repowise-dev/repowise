@@ -509,7 +509,7 @@ def wrapper_calls(
             # The options may span lines: `apiRequest(url, {\n  method: 'POST',`.
             methods = _options_methods(content, callee, m.start(), uncommented)
         elif "method" in content:
-            methods = spelled_methods(content, call_arguments(content, m.start()) or [], m.start())
+            methods = spelled_methods(call_arguments(content, m.start()) or [])
         if not (http_name or (methods[0] and len(methods) == 1)):
             # When its own callee is the HTTP signal, the consumer is the outer
             # call's, and the outer call's options carry the verb.

@@ -113,9 +113,9 @@ CASES = [
     ),
     pytest.param(
         IMPORTED
-        + 'export function add(url) {\n  const method = "GET";\n  logger.info("/hooks", { method });\n'
-        '  return apiPost("/hooks", { url, method });\n}',
-        {"POST /hooks"},
+        + 'export function add(url) {\n  const method = "GET";\n  logger.info("/hooks", { method: method as Verb });\n'
+        '  apiPost("/more", { method: method as Verb });\n  return apiPost("/hooks", { url, method });\n}',
+        {"POST /hooks", "POST /more"},
         id="nor does a field of the body that a local fills",
     ),
     pytest.param(
@@ -129,8 +129,9 @@ CASES = [
     pytest.param(
         IMPORTED
         + 'export const add = () => apiPost("/add", { method: HttpMethod.PUT });\n'
-        'export const ask = () => apiPost("/ask", { method: "OPTIONS" });',
-        {"PUT /add", "OPTIONS /ask"},
+        'export const ask = () => apiPost("/ask", { method: "OPTIONS" });\n'
+        'export const drop = () => apiPost("/drop", { method: DELETE });',
+        {"PUT /add", "OPTIONS /ask", "DELETE /drop"},
         id="a constant of an enum and any verb are spelled out",
     ),
     pytest.param(
