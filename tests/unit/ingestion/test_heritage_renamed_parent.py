@@ -270,6 +270,105 @@ def test_an_import_that_does_not_settle_the_parent_adds_no_edge(
     assert _parents(tmp_path, files) == set()
 
 
+@pytest.mark.parametrize(
+    ("files", "linked"),
+    [
+        (
+            {
+                "a.py": "class Real: ...\n",
+                "child.py": "from a import Real as Port\n\n\nclass Child(Port): ...\n\n\n"
+                "class Port: ...\n",
+            },
+            "a.py::Real",
+        ),
+        (
+            {
+                "a.py": "class Real: ...\n",
+                "child.py": "from a import Real as Port\n\n\nclass Child(Port): ...\n\n\nPort = None\n",
+                "b.py": "class Port: ...\n",
+            },
+            "a.py::Real",
+        ),
+        (
+            {
+                "src/more.ts": "export class Real {}\n",
+                "src/a.ts": "class Real {}\nexport * from './more';\n",
+                "src/child.ts": "import { Real as Port } from './a';\nexport class Child extends Port {}\n",
+            },
+            None,
+        ),
+        (
+            {
+                "src/a.ts": "export class Real {}\n",
+                "src/child.ts": "import { Real as Port } from './a'; export class Other {}\n"
+                "export class Child extends Port {}\n",
+                "src/b.ts": "export class Port {}\n",
+            },
+            "src/a.ts::Real",
+        ),
+        (
+            {
+                "src/a.js": "export default class Real {}\n",
+                "src/child.js": "import { default as Port } from './a.js';\nexport class Child extends Port {}\n",
+                "src/b.js": "export class Port {}\n",
+            },
+            "src/a.js::Real",
+        ),
+        (
+            {
+                "src/A.cs": "namespace A;\npublic class Real {}\n",
+                "src/B.cs": "namespace X.A;\npublic class Real {}\n",
+                "src/Child.cs": "namespace X {\n  using Port = A.Real;\n  class Child : Port {}\n}\n",
+            },
+            None,
+        ),
+        (
+            {
+                "src/A.cs": "namespace A;\npublic class Real<T> {}\n",
+                "src/B.cs": "namespace A;\npublic class Real {}\n",
+                "src/Child.cs": "using Port = A.Real<System.Int32>;\nclass Child : Port {}\n",
+            },
+            "src/A.cs::Real",
+        ),
+        (
+            {
+                "a.php": "<?php\nclass Real {}\n",
+                "child.php": "<?php\nnamespace B;\nuse Real as Port;\nclass Child extends Port {}\n",
+                "b.php": "<?php\nnamespace Z;\nclass Port {}\n",
+            },
+            "a.php::Real",
+        ),
+        (
+            {
+                "a.php": "<?php\nnamespace A;\nclass Real {}\n",
+                "child.php": "<?php\nnamespace B {\n  use A\\Real as Port;\n  class Child extends Port {}\n}\n"
+                "namespace D {\n  class Other {}\n}\n",
+                "b.php": "<?php\nnamespace Z;\nclass Port {}\n",
+            },
+            None,
+        ),
+        (
+            {
+                "a.php": "<?php\nnamespace A;\nclass Real {}\n",
+                "child.php": "<?php\nnamespace B;\nuse A\\Real as Port;\nfunction Port() {}\n"
+                "class Child extends Port {}\n",
+                "b.php": "<?php\nnamespace Z;\nclass Port {}\n",
+            },
+            "a.php::Real",
+        ),
+    ],
+    ids=[
+        "own-type-below", "value-below", "export-star", "same-line", "default-as", "csharp-inner-namespace",
+        "csharp-generic", "php-global-class", "php-two-namespaces", "php-function-of-the-name",
+    ],
+)
+def test_where_the_alias_stands_decides(
+    tmp_path: Path, files: dict[str, str], linked: str | None
+) -> None:
+    parents = {parent for child, parent in _parents(tmp_path, files) if child.endswith("::Child")}
+    assert parents == ({linked} if linked else set())
+
+
 def test_a_second_declaration_in_the_tests_keeps_the_autoloaded_parent(tmp_path: Path) -> None:
     parents = _parents(
         tmp_path,

@@ -19,6 +19,7 @@ Resolution tiers (checked in order, first match wins):
         The parent name matches a class/interface/trait in the same file.
 
     A parent an import renames, and any a PHP ``use`` names (confidence 0.90)
+        Before a type of the same file that is declared further down.
         The type the import says, or no edge: the tiers below do not run. See
         :mod:`.heritage_imports`.
 
@@ -425,10 +426,12 @@ class HeritageResolver:
 
         # Tier 1: same-file, unless the function around the child imports the name.
         own = self._same_file_parent(file_path, rel)
-        if own is not None and (local is None or local[1]):
+        settled, renamed = self._imported_parents.parent(file_path, rel)
+        # A type declared below is not yet the one an imported name means, or is in another scope.
+        in_reach = own is not None and (not settled or self._starts_by(file_path, own, rel.line))
+        if in_reach and (local is None or local[1]):
             return own, 0.95
 
-        settled, renamed = self._imported_parents.parent(file_path, rel)
         if settled:
             return renamed, 0.90
 
@@ -453,6 +456,10 @@ class HeritageResolver:
         if caller_lang and callee_lang and caller_lang != callee_lang:
             return None, 0.0  # reject cross-language Tier 3 match
         return candidates[0], 0.50
+
+    def _starts_by(self, file_path: str, type_id: str, line: int) -> bool:
+        symbols = self._parsed_files[file_path].symbols
+        return any(s.id == type_id and s.start_line < line for s in symbols)
 
     def _same_file_parent(self, file_path: str, rel: HeritageRelation) -> str | None:
         """The type *file_path* declares as *rel*'s parent; in Java not one in the child's body.
