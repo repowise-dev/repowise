@@ -78,7 +78,11 @@ class RepoContracts:
             if lk.get("provider_repo") == self.repo and _is_http(lk)
         ]
         if symbol:
-            links = [lk for lk in links if lk.get("consumer_symbol_id") == target]
+            links = [
+                lk
+                for lk in links
+                if target in (lk.get("consumer_symbol_id"), *lk.get("more_consumer_symbol_ids", ()))
+            ]
         return links
 
 
@@ -164,15 +168,17 @@ def _sites(store: RepoContracts, links: list[dict], side: str) -> list[dict]:
     rows: dict[tuple[str, int | None, str], dict] = {}
     for lk in links:
         file = lk.get(f"{side}_file") or ""
-        lines: list[int | None] = list(store.enricher.link_lines(lk, side)) or [None]
-        for line in lines:
+        sites = store.enricher.link_sites(lk, side) or {None: None}
+        only = None if any(sites.values()) else lk.get(f"{side}_symbol_id")
+        for line, symbol_id in sites.items():
+            symbol_id = symbol_id or only
             key = (file, line, lk.get("contract_id") or "")
             if key in rows:
                 continue
             row: dict[str, Any] = {"route": _route(lk.get("contract_id") or ""), "file": file}
             if line:
                 row["line"] = line
-            if symbol_id := lk.get(f"{side}_symbol_id"):
+            if symbol_id:
                 row["symbol_id"] = symbol_id
             if lk.get("match_type") != _EXACT:
                 row["match_type"] = lk.get("match_type")

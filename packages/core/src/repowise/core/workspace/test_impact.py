@@ -228,6 +228,7 @@ async def _analyze_consumer(
 ) -> _ConsumerOutcome:
     """Resolve one consumer repo, sequentially on the one session it holds."""
     out = _ConsumerOutcome()
+    links = [one for link in links for one in link.per_caller()]
     by_file: dict[str, list[ContractLink]] = defaultdict(list)
     for link in links:
         by_file[_norm(link.consumer_file)].append(link)

@@ -41,6 +41,12 @@ def bind_places(contract: Contract, index: RepoIndex | None) -> None:
         contract.meta[PLACES_KEY] = kept
 
 
+def place_symbols(contract: Contract) -> list[str]:
+    """The functions of the further places of *contract*."""
+    places = contract.meta.get(PLACES_KEY, ())
+    return [symbol for place in places if (symbol := place.get("symbol_id"))]
+
+
 def rows_by_function(contract: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
     """The stored row *contract*, then one like it for each of its other places.
 

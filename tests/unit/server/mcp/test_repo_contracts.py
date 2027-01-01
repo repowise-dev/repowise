@@ -120,6 +120,25 @@ def test_handler_and_client_function_targets_count_only_their_own_route(repo: Pa
     )
 
 
+def test_each_function_making_the_same_call_is_a_caller(repo: Path) -> None:
+    store_path = repo / ".repowise" / "contracts.json"
+    data = json.loads(store_path.read_text(encoding="utf-8"))
+    first, second = f"{CLIENT_FILE}::getItem", f"{CLIENT_FILE}::peekItem"
+    (link,) = (lk for lk in data["contract_links"] if "GET" in lk["contract_id"])
+    link |= {"consumer_symbol_id": first, "more_consumer_symbol_ids": [second]}
+    (call,) = (
+        c for c in data["contracts"] if c["role"] == "consumer" and "GET" in c["contract_id"]
+    )
+    call["symbol_id"] = first
+    data["contracts"].append({**call, "line": 9, "symbol_id": second})
+    store_path.write_text(json.dumps(data), encoding="utf-8")
+
+    cards = _card(repo, ROUTES_FILE, second, include={"callers"})
+    assert cards[second]["in_repo_contracts"].startswith("calls 1 route served in this repo")
+    rows = [r for r in cards[ROUTES_FILE]["in_repo_callers"] if r["route"].startswith("GET")]
+    assert [(r["line"], r["symbol_id"]) for r in rows] == [(2, first), (9, second)]
+
+
 def test_a_function_that_registers_routes_says_so(repo: Path) -> None:
     """Two functions of the file register the same two routes, and neither handles them."""
     store_path = repo / ".repowise" / "contracts.json"

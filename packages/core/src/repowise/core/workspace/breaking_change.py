@@ -109,6 +109,8 @@ class ImpactedConsumer:
     symbol_id: str | None = None
     #: The two repos only name a table alike, which shows no use of the other's.
     same_name: bool = False
+    #: The other functions of ``file`` that make the call.
+    more_symbol_ids: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         d = {
@@ -122,6 +124,8 @@ class ImpactedConsumer:
         }
         if self.symbol_id is not None:
             d["symbol_id"] = self.symbol_id
+        if self.more_symbol_ids:
+            d["more_symbol_ids"] = self.more_symbol_ids
         if self.same_name:
             d["same_name"] = True
         return d
@@ -138,6 +142,7 @@ class ImpactedConsumer:
             confidence=data.get("confidence", 0.0),
             symbol_id=data.get("symbol_id"),
             same_name=data.get("same_name", False),
+            more_symbol_ids=list(data.get("more_symbol_ids") or ()),
         )
 
 
@@ -972,6 +977,7 @@ def _resolve_impacted(
             match_type=lk.match_type,
             confidence=lk.confidence,
             same_name=same_name,
+            more_symbol_ids=lk.more_consumer_symbol_ids,
         )
     return sorted(seen.values(), key=lambda c: (-c.confidence, c.node_id, c.file))
 

@@ -54,6 +54,7 @@ def _cross_repo_consumers(enricher: Any, alias: str, changed_files: list[str]) -
                     **enricher.link_provenance(link, "consumer"),
                     **_present("provider_symbol_id", link.get("provider_symbol_id")),
                     **_present("symbol_id", link.get("consumer_symbol_id")),
+                    **_present("more_symbol_ids", link.get("more_consumer_symbol_ids")),
                 }
             )
     return consumers

@@ -310,7 +310,7 @@ Not covered: remote or cross-file references, `oneOf`, `anyOf` and `not`, an `al
 The [test impact](../scale/WORKSPACES.md#cross-repo-test-impact) command, `GET /api/workspace/test-impact?repo=<alias>&file=<path>` (repeat `file` for several) and `--format json` return the same fields.
 
 - `recommendations`: each with its consumer repo, `consumer_files`, `consumer_symbol_ids`, `basis`, `via`, `confidence` and contract ids. For an `inferred` test, `entry` says whether the call graph (from the bound symbol) or the import graph (from the file) reached the call site.
-- `unresolved`: one row per link with its reason: no consumer index, the contract never bound to a symbol, the symbol left the index, or the lookup failed.
+- `unresolved`: one row per link and calling function with its reason: no consumer index, the contract never bound to a symbol, the symbol left the index, or the lookup failed.
 - `files_analyzed` with each file's state, and the `summary` counts.
 
 An empty answer's `summary.reason` is `no_contract_data` over REST or `no_contract_store` from the command (no contracts saved yet), `no_changed_files`, `no_contract_links` (nothing in the workspace is linked), `no_matching_links` (nothing links these files) or `lookup_failed`. Results are capped at 50 tests per consumer and provider pair, and the command prints how many it dropped. `--format list` writes explanations to stderr, so stdout holds only `repo:test-file` lines.

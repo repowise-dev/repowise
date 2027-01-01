@@ -15,7 +15,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -29,7 +29,7 @@ from repowise.core.workspace.config import (
     WorkspaceConfig,
     ensure_workspace_data_dir,
 )
-from repowise.core.workspace.contract_places import bind_places
+from repowise.core.workspace.contract_places import bind_places, place_symbols
 from repowise.core.workspace.contract_schema import ContractSchema
 from repowise.core.workspace.origins import (
     EXTRACTION_LAYER_KEY,
@@ -287,9 +287,26 @@ class ContractLink:
     consumer_contract_id: str | None = None
     #: The matching rule that made this link, a :class:`.origins.LinkStrategy`.
     strategy: str | None = None
+    #: The other functions of ``consumer_file`` that make the same call. A file has one
+    #: link per contract, and ``consumer_symbol_id`` names the first function only.
+    more_consumer_symbol_ids: list[str] = field(default_factory=list)
+
+    def add_callers(self, consumer: Contract) -> None:
+        """Name the functions of *consumer*, its further places included, as making this call."""
+        known = self.more_consumer_symbol_ids
+        for symbol_id in (consumer.symbol_id, *place_symbols(consumer)):
+            if symbol_id and symbol_id != self.consumer_symbol_id and symbol_id not in known:
+                known.append(symbol_id)
+
+    def per_caller(self) -> list[ContractLink]:
+        """This link once for each function that makes the call, each naming its own."""
+        callers = [self.consumer_symbol_id, *self.more_consumer_symbol_ids]
+        return [replace(self, consumer_symbol_id=c, more_consumer_symbol_ids=[]) for c in callers]
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
+        if not d["more_consumer_symbol_ids"]:
+            del d["more_consumer_symbol_ids"]
         if d["provider_service"] is None:
             del d["provider_service"]
         if d["consumer_service"] is None:
@@ -325,6 +342,7 @@ class ContractLink:
             consumer_contract_id=data.get("consumer_contract_id"),
             # A store written before strategies existed: read its match_type.
             strategy=data.get("strategy") or legacy_strategy(match_type),
+            more_consumer_symbol_ids=list(data.get("more_consumer_symbol_ids") or ()),
         )
 
 
