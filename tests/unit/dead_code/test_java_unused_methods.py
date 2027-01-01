@@ -156,8 +156,8 @@ def test_a_method_another_package_cannot_see_is_not_overridden(tmp_path: Path) -
         ("Kt.kt", "class Kt : Store {\n  override fun load() { }\n  override fun purge(key: String) { }\n}\n"),
         (
             "Other.java",
-            "interface Other {\n  void purge(String key);\n}\n"
-            "class Both implements Store, Other {\n  public void load() { }\n"
+            "interface Other {\n  void purge(String key);\n  void more();\n}\n"
+            "class Both implements Store, Other {\n  public void load() { }\n  public void more() { }\n"
             "  public void purge(String key) { }\n}\n",
         ),
         (
