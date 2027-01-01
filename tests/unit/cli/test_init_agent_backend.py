@@ -93,6 +93,10 @@ def test_signed_out_claude_is_not_the_default(monkeypatch: Any) -> None:
     )
     monkeypatch.setattr(ui, "_detect_ollama_status", lambda *_a: False)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    # Record the original state first: delenv(raising=False) on an
+    # unset name records nothing to restore, so a value set by the
+    # code under test would leak into later tests.
+    monkeypatch.setenv("OPENAI_BASE_URL", "sentinel")
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     detected = ui._detect_provider_status()
     assert "claude_cli" not in detected
