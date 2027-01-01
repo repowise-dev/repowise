@@ -335,7 +335,12 @@ _DEAD_FILE = {
     "evidence": ["no importers"],
     "safe_to_delete": False,
 }
-_DEAD_FILE_SYMBOL = {**_STORED_ONLY, "file_path": "gone/dead.py", "symbol_name": "dead_fn"}
+_DEAD_FILE_SYMBOL = {
+    **_STORED_ONLY,
+    "file_path": "gone/dead.py",
+    "symbol_name": "dead_fn",
+    "safe_to_delete": False,
+}
 
 
 def _dead_file_rows(findings: list[dict]) -> list[tuple[str, str | None]]:

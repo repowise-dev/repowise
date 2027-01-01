@@ -18,6 +18,7 @@ from repowise.core.analysis.dead_code.serving import (
     ServedFinding,
     coverage_line,
     finding_origins_from,
+    fold_dead_files,
     is_safe,
     judged_split,
     production_language_counts,
@@ -385,16 +386,13 @@ async def shown_production_findings(
         lookup=lookup,
         alias=alias,
         file_paths=file_paths,
-        kinds=_read_kinds(kinds),
+        kinds=kinds,
     )
-    listed = split_listed(production)[0]
-    return [f for f in listed if kinds is None or f.kind in kinds], outside
+    return split_listed(production)[0], outside
 
 
-def _read_kinds(kinds: Sequence[str] | None) -> list[str] | None:
+def _read_kinds(kinds: Sequence[str]) -> list[str]:
     """*kinds*, and the unreachable files that may cover a symbol among them."""
-    if kinds is None:
-        return None
     covered = {"unreachable_file"} if SYMBOL_KINDS & set(kinds) else set()
     return sorted({*kinds, *covered})
 
@@ -420,9 +418,11 @@ async def stored_production_findings(
         ),
     )
     if kinds is not None:
-        q = q.where(DeadCodeFinding.kind.in_(list(kinds)))
+        q = q.where(DeadCodeFinding.kind.in_(_read_kinds(kinds)))
     found = await scalars_in(session, q, DeadCodeFinding.file_path, file_paths)
     served = serve_findings(found, lookup, alias)
+    if kinds is not None:
+        served = [f for f in fold_dead_files(served) if f.kind in kinds]
     return split_production(served, await finding_origins(session, repository_id, served))
 
 
