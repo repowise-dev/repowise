@@ -8,17 +8,23 @@ from __future__ import annotations
 
 from typing import Any
 
-#: How many entries :func:`extract_heritage` returns.
+#: How many entries each extractor returns. Both were bare literals at the
+#: ``return``; naming them lets a caller and a test say which cut it means.
+MAX_CALL_ENTRIES = 15
 MAX_HERITAGE_ENTRIES = 10
 
 
 def build_symbol_index(graph: Any) -> dict[str, list[tuple[Any, dict]]]:
     """Bucket symbol nodes by ``file_path`` in one pass over the graph.
 
-    Callers that assemble context for many files build this index once and
-    pass it in, so each file costs a dict lookup, not a scan of every node.
-    Buckets keep the graph's node order: the ranking of ``extract_heritage``
-    ignores ``kind``, so ties fall back to input order.
+    ``extract_call_graph`` / ``extract_heritage`` historically scanned every
+    graph node per file — O(files x nodes) across a generation run. Callers
+    that assemble context for many files build this index once and pass it
+    in; per-file extraction becomes a dict lookup. Buckets preserve the
+    graph's node iteration order, so results are byte-identical to the scan —
+    and that is still the reason, not the ranking the extractors now apply:
+    neither sort key is total (heritage ignores ``kind``, the call dedup
+    collapses on names alone), so ties fall back to input order.
     """
     index: dict[str, list[tuple[Any, dict]]] = {}
     try:
@@ -44,6 +50,65 @@ def _file_symbol_nodes(
         for node, data in graph.nodes(data=True)
         if data.get("node_type") == "symbol" and data.get("file_path") == file_path
     )
+
+
+def extract_call_graph(
+    file_path: str,
+    graph: Any,
+    symbol_index: dict[str, list[tuple[Any, dict]]] | None = None,
+) -> list[dict]:
+    """Extract symbol-level call edges for symbols defined in this file."""
+    entries: list[dict] = []
+    try:
+        for node, data in _file_symbol_nodes(file_path, graph, symbol_index):
+            # Outgoing calls from this symbol
+            for _, target, edata in graph.out_edges(node, data=True):
+                if edata.get("edge_type") == "calls":
+                    tdata = graph.nodes.get(target, {})
+                    entries.append(
+                        {
+                            "caller": data.get("name", node),
+                            "callee": tdata.get("name", target),
+                            "callee_file": tdata.get("file_path", ""),
+                            "confidence": edata.get("confidence", 0.0),
+                        }
+                    )
+            # Incoming calls to this symbol
+            for source, _, edata in graph.in_edges(node, data=True):
+                if edata.get("edge_type") == "calls":
+                    sdata = graph.nodes.get(source, {})
+                    entries.append(
+                        {
+                            "caller": sdata.get("name", source),
+                            "callee": data.get("name", node),
+                            "callee_file": file_path,
+                            "caller_file": sdata.get("file_path", ""),
+                            "confidence": edata.get("confidence", 0.0),
+                        }
+                    )
+    except Exception:
+        pass
+    # Rank, then deduplicate, then cap. The cut used to keep whichever 15 the
+    # graph happened to yield first, so a file's most confident call edges
+    # could be dropped in favour of arbitrary ones. ``confidence`` is already
+    # on every entry — it is the resolver's own certainty that this call is
+    # real — so the entries it is least sure about are the ones to lose.
+    # Ranking before the dedup also means a pair kept once is kept at its
+    # highest confidence rather than at whichever copy came first.
+    #
+    # Worth knowing before this is quoted as a user-facing fix: the caller
+    # stores this on ``FilePageContext.call_graph``, and **no template, prompt
+    # or reader consumes that field**. This is one line on the module's public
+    # surface, not a change anyone can see today.
+    entries.sort(key=lambda e: (-float(e.get("confidence") or 0.0), e["caller"], e["callee"]))
+    seen: set[str] = set()
+    unique: list[dict] = []
+    for e in entries:
+        key = f"{e.get('caller')}→{e.get('callee')}"
+        if key not in seen:
+            seen.add(key)
+            unique.append(e)
+    return unique[:MAX_CALL_ENTRIES]
 
 
 def extract_heritage(
@@ -94,7 +159,7 @@ def extract_heritage(
                     scores.append(float(edata.get("confidence") or 0.0))
     except Exception:
         pass
-    # Ranked before the cut. The resolver
+    # Same cut as ``extract_call_graph``, same reason to rank it. The resolver
     # scores an inheritance edge it matched inside the file well above one it
     # guessed from a bare name — across the corpus ``extends`` carries 6,726
     # edges at 0.5 against 5,135 at 0.95 — so the guesses are what a full list

@@ -44,7 +44,8 @@ async def _module_page(tmp_path: Path, config, provider):
     graph.add_edge(
         "tests/test_client.py", "kit/kit/client.py", edge_type="imports", imported_names=["Client"]
     )
-    gen = PageGenerator(provider, ContextAssembler(config, repo_path=tmp_path), config)
+    assembler = ContextAssembler(config, repo_path=tmp_path)
+    gen = PageGenerator(provider, assembler, config, repo_path=tmp_path)
     return await gen.generate_module_page(
         "Kit",
         "python",
@@ -94,3 +95,15 @@ async def test_a_page_built_without_a_model_gathers_none_of_it(
         before.digest,
         before.metadata,
     )
+
+
+async def test_a_style_with_its_own_stub_can_print_it(tmp_path, sample_config):
+    style = tmp_path / ".repowise" / "styles" / "ours"
+    (style / "templates" / "stub").mkdir(parents=True)
+    (style / "style.yaml").write_text("name: ours\nsystem_note: Be brief.\n")
+    (style / "templates" / "stub" / "module_page.j2").write_text(
+        "{{ ctx.readmes | length }} readme, {{ ctx.tests | length }} test\n"
+    )
+    config = replace(sample_config, deterministic=True, wiki_style="ours")
+    page = await _module_page(tmp_path, config, _RecordingProvider())
+    assert "1 readme, 1 test" in page.content

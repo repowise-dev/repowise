@@ -44,6 +44,7 @@ from .contexts import (
 )
 from .file_vocabulary import file_vocabulary
 from .graph_intelligence import (
+    extract_call_graph,
     extract_community_meta,
     extract_heritage,
 )
@@ -319,14 +320,16 @@ class ContextAssembler:
         kg_context: Any | None = None,
         symbol_index: dict[str, list[tuple[Any, dict]]] | None = None,
         own_page: bool = True,
+        call_graph: bool = True,
     ) -> FilePageContext:
         """Assemble context for the file_page template.
 
-        *symbol_index* (see :func:`build_symbol_index`) makes the heritage
-        extraction a dict lookup instead of a full graph-node scan —
+        *symbol_index* (see :func:`build_symbol_index`) makes the call-graph /
+        heritage extraction a dict lookup instead of a full graph-node scan —
         pass it when assembling context for many files against one graph.
-        *own_page* False leaves out the search vocabulary, which a module page
-        does not read of its members.
+        *own_page* False leaves out the search vocabulary and the call graph,
+        most of the cost: a module page reads neither of its members.
+        *call_graph* False leaves that out alone: no built-in template reads it.
         """
         path = parsed.file_info.path
         budget = self._config.token_budget
@@ -419,7 +422,10 @@ class ContextAssembler:
             if partner.structural == STRUCTURAL_UNEXPLAINED and partner.support > 0
         ][:_MAX_CO_CHANGE_PARTNERS]
 
-        # Graph intelligence: heritage, community metadata
+        # Graph intelligence: call graph, heritage, community metadata
+        call_graph_entries = (
+            extract_call_graph(path, graph, symbol_index) if own_page and call_graph else []
+        )
         heritage_entries = extract_heritage(path, graph, symbol_index)
         community_label, community_cohesion = extract_community_meta(path, graph)
 
@@ -452,6 +458,7 @@ class ContextAssembler:
             dead_code_findings=dead_code_findings or [],
             depth=depth,
             dependency_summaries=dep_summaries,
+            call_graph=call_graph_entries,
             heritage=heritage_entries,
             community_label=community_label,
             community_cohesion=community_cohesion,
@@ -708,7 +715,7 @@ class ContextAssembler:
 
         Code excerpts take what the public API left of the budget, from the
         files no part page below this one covers. A page built without a model
-        prints none of this, so it is not gathered for one.
+        by a built-in template prints none of this, so it is not gathered for one.
         """
         files = ctx.files
         own = _not_under(files, ctx.child_pages)

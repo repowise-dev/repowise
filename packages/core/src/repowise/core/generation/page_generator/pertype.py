@@ -454,21 +454,23 @@ class PerTypeGenerationMixin:
             return page
 
 
+        # A style with templates of its own may print any of it in either of them.
+        if not self._config.deterministic or self._style.template_dir is not None:
+            self._assembler.add_writing_material(
+                ctx,
+                file_contexts,
+                graph,
+                public_api=public_api,
+                parsed_files=parsed_files,
+                source_map=source_map,
+                git_meta_map=git_meta_map,
+                execution_flows=execution_flows,
+                target_path=target_path,
+                symbol_index=symbol_index,
+            )
         if self._config.deterministic:
             page = self._stub_module_page(ctx, page_target, title)
             return _stamp_concept(_with_digest(page))
-        self._assembler.add_writing_material(
-            ctx,
-            file_contexts,
-            graph,
-            public_api=public_api,
-            parsed_files=parsed_files,
-            source_map=source_map,
-            git_meta_map=git_meta_map,
-            execution_flows=execution_flows,
-            target_path=target_path,
-            symbol_index=symbol_index,
-        )
         user_prompt = self._render("module_page.j2", ctx=ctx, word_budget=ctx.words)
         # The page's subject is its group: the membership ``structural_key``
         # hashes, plus each member file's bytes, so an unchanged group reuses
