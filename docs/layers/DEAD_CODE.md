@@ -110,8 +110,8 @@ evidence line.
 - **Its own file uses it**, so only the `export` is unneeded.
 - **It is part of an application whose build publishes its jar too** (Maven and
   Gradle), so another project may use it.
-- **A Python file that imports its module reads attributes by a computed name**
-  (`getattr(module, name)`), which may be this one.
+- **A Python file imports its module and hands it on as a value**
+  (`getattr(module, name)`, `dispatch(module)`), so any name in it may be read.
 - **It carries a mark we do not know to be harmless.** Something may look for an
   attribute, annotation or decorator on it or on one of its members, such as a
   route, a plugin or a serializer. Such a finding needs a look.

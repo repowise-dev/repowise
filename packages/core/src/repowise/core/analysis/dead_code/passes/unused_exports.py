@@ -79,7 +79,7 @@ class _ExportFile:
 
 # A module's attributes read by a computed name (``getattr(mod, "cmd_" + k)``,
 # ``vars(mod)``, ``mod.__dict__``): the importer never writes the names it uses.
-COMPUTED_ATTRIBUTE_RE = re.compile(rb"\b(?:getattr|vars|dir|getmembers)\s*\(|__dict__")
+_COMPUTED_ATTRIBUTE_RE = re.compile(rb"\b(?:getattr|vars|dir|getmembers)\s*\(|__dict__")
 
 # Module-level bindings (``const``/``let``), whose same-file reads are references.
 _MODULE_BINDING_KINDS = frozenset({"variable", "constant"})
@@ -283,7 +283,7 @@ class UnusedExportPass:
         tokens: set[bytes] = set()
         for path in paths:
             blob = self.ctx._source_map.get(path)
-            if blob is None or COMPUTED_ATTRIBUTE_RE.search(blob):
+            if blob is None or _COMPUTED_ATTRIBUTE_RE.search(blob):
                 return None
             tokens |= words(blob, path).names
         return frozenset(tokens)

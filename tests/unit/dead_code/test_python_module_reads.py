@@ -1,4 +1,4 @@
-"""A Python name an importer may read by a computed name is never safe to delete."""
+"""A Python name is not safe to delete when an importer hands its whole module on."""
 
 from __future__ import annotations
 
@@ -12,14 +12,13 @@ from repowise.core.pipeline.incremental import build_repo_graph
 ACTIONS = "def used(x):\n    return x\n\n\ndef do_export(x):\n    return x\n"
 
 
-def _found(root: Path, run: str, module: str = "shop/actions.py"):
-    dotted = module.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+def _found(root: Path, run: str):
     files = {
-        "main.py": f"from {dotted} import used\nfrom tools.run import run\n\nprint(used(1), run('x'))\n",
+        "main.py": "from shop.actions import used\nfrom tools.run import run\n\nprint(used(1), run('x'))\n",
         "shop/__init__.py": "",
         "tools/__init__.py": "",
         "tools/run.py": run,
-        module: ACTIONS,
+        "shop/actions.py": ACTIONS,
     }
     for rel, text in files.items():
         path = root / rel
@@ -38,37 +37,45 @@ def _found(root: Path, run: str, module: str = "shop/actions.py"):
     return [f for f in report.findings if f.symbol_name == "do_export"]
 
 
-def test_a_module_read_by_a_computed_name_under_an_alias(tmp_path):
-    run = "import shop.actions as acts\n\n\ndef run(name):\n    return getattr(acts, f'do_{name}')(1)\n"
+def _run(line: str, use: str) -> str:
+    return f"{line}\n\n\ndef run(name):\n    return {use}\n"
 
-    (finding,) = _found(tmp_path, run)
+
+@pytest.mark.parametrize(
+    ("line", "use"),
+    [
+        ("import shop.actions as acts", "getattr(acts, f'do_{name}')(1)"),
+        ("import os, shop.actions as acts", "getattr(acts, f'do_{name}')(1)"),
+        ("import shop.actions as acts", "dispatch(acts, name)"),
+        ("import shop.actions as acts", "attrgetter(f'do_{name}')(acts)(1)"),
+        ("import shop.actions as acts", "acts.__getattribute__(f'do_{name}')(1)"),
+        ("import shop.actions as acts", "acts.__dict__[f'do_{name}'](1)"),
+        ("import shop.actions", "dispatch(shop.actions, name)"),
+        ("from shop import actions", "dispatch(actions, name)"),
+        ("from shop import (\n    actions as acts,\n)", "dispatch(acts, name)"),
+    ],
+)
+def test_a_module_handed_on_keeps_its_names_for_review(tmp_path, line, use):
+    (finding,) = _found(tmp_path, _run(line, use))
 
     assert finding.safe_to_delete is False
     assert finding.confidence == 1.0
-    assert "`tools/run.py` imports this module" in finding.evidence[-1]
+    assert finding.evidence[-1] == (
+        "`tools/run.py` passes this whole module on, so it may read any name in it"
+    )
 
 
 @pytest.mark.parametrize(
-    ("line", "module"),
+    ("line", "use"),
     [
-        ("from shop import actions as acts", "shop/actions.py"),
-        ("from shop import (\n    actions as acts,\n)", "shop/actions.py"),
-        ("import shop as acts", "shop/__init__.py"),
-        ("import shop.plugins as acts", "shop/plugins/__init__.py"),
+        ("import shop.actions as acts", "acts.used(name)"),
+        ("import shop.actions as acts", "getattr(acts, 'used')(name)"),
+        ("import shop.actions as acts", "acts.used(getattr(name, name))"),
+        ("import shop.actions", "shop.actions.used(name)"),
+        ("from shop.actions import used", "dispatch(used, name)"),
+        ("from shop.actions import used\nimport other.actions as acts", "used(dispatch(acts))"),
+        ("from shop.actions import used", "used(1)  # dispatch(actions)"),
     ],
 )
-def test_every_way_to_import_the_module_leaves_it_out_of_safe(tmp_path, line, module):
-    run = f"{line}\n\n\ndef run(name):\n    return getattr(acts, f'do_{{name}}')(1)\n"
-
-    assert not any(f.safe_to_delete for f in _found(tmp_path, run, module))
-
-
-@pytest.mark.parametrize(
-    "run",
-    [
-        "import shop.actions as acts\n\n\ndef run(name):\n    return acts.used(name)\n",
-        "from shop.actions import used\n\n\ndef run(name):\n    return getattr(used, name)\n",
-    ],
-)
-def test_an_importer_that_cannot_reach_it_withholds_nothing(tmp_path, run):
-    assert [f.safe_to_delete for f in _found(tmp_path, run)] == [True]
+def test_an_importer_that_writes_the_names_it_uses_withholds_nothing(tmp_path, line, use):
+    assert [f.safe_to_delete for f in _found(tmp_path, _run(line, use))] == [True]
