@@ -208,6 +208,8 @@ async def prune_deleted_files(
     *left_index*, *outside_links*, *held* and *unpaired* are passed through: see prune_deleted_file_rows.
     """
     pruned_count = 0
+    # Each part in a savepoint: a failed one leaves no half-pruned tables, and on Postgres
+    # its failed statement does not fail every later one.
     try:
         from repowise.core.pipeline.persist import prune_deleted_file_rows
 
@@ -217,17 +219,18 @@ async def prune_deleted_files(
             if data.get("node_type", "file") == "file"
         }
         with timed(timings, "persist.prune"):
-            pruned_count, refusals = await prune_deleted_file_rows(
-                session,
-                repo_id,
-                repo_path,
-                live_hint=live_hint,
-                pruned=pruned,
-                left_index=left_index,
-                outside_links=outside_links,
-                held=held,
-                unpaired=unpaired,
-            )
+            async with session.begin_nested():
+                pruned_count, refusals = await prune_deleted_file_rows(
+                    session,
+                    repo_id,
+                    repo_path,
+                    live_hint=live_hint,
+                    pruned=pruned,
+                    left_index=left_index,
+                    outside_links=outside_links,
+                    held=held,
+                    unpaired=unpaired,
+                )
         if pruned_count:
             log(f"Pruned rows for [cyan]{pruned_count}[/cyan] deleted file(s)")
         for refusal in refusals:
@@ -249,7 +252,8 @@ async def prune_deleted_files(
         from repowise.core.pipeline.persist import prune_absent_synthetic_nodes
 
         with timed(timings, "persist.prune"):
-            await prune_absent_synthetic_nodes(session, repo_id, graph_builder)
+            async with session.begin_nested():
+                await prune_absent_synthetic_nodes(session, repo_id, graph_builder)
     except Exception as exc:
         skip(SYNTHETIC_PRUNE_STEP, exc)
 
@@ -258,7 +262,7 @@ async def prune_deleted_files(
     # The git step ranks the table without the files this range deleted; a row the
     # prune removed on other evidence moves the ranks again, and the
     # percentile-gated history markers with them. Both or neither, so the findings match
-    # the ranks; in a savepoint, or on Postgres a failed statement would take the prune down.
+    # the ranks.
     try:
         from repowise.core.persistence.crud import recompute_git_percentiles
 
