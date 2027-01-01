@@ -631,7 +631,9 @@ class EditorFileDataFetcher:
         that cannot build it."""
         try:
             async with self._session.begin_nested():
-                queue = await load_fix_first(self._session, self._repo_id, limit=None, part="queue")
+                queue = await load_fix_first(
+                    self._session, self._repo_id, limit=None, part="queue"
+                )
                 # No runtime evidence in agent files: see ``without_sources``.
                 hidden = await measured_hotspot_ids(self._session, self._repo_id)
         except Exception:  # an index from before the refactoring or perf tables

@@ -91,12 +91,15 @@ class TestExtractSentences:
 
     def test_joins_new_lines_into_spaces(self) -> None:
         text = (
-            "The accounts module manages\nauthentication and active user\nsessions across requests."
+            "The accounts module manages\n"
+            "authentication and active user\n"
+            "sessions across requests."
         )
         got = _extract_sentences(text, max_sentences=1)
         assert "\n" not in got
         assert got == (
-            "The accounts module manages authentication and active user sessions across requests."
+            "The accounts module manages authentication and active "
+            "user sessions across requests."
         )
 
     def test_keeps_a_single_bold_label_sentence(self) -> None:
