@@ -473,6 +473,30 @@ async def load_stored_model_reads(
         return None
 
 
+async def load_unanswered_doc_names(
+    repo_path: Any, *, log: LogFn | None = None
+) -> dict[str, int] | None:
+    """The names in documents the last run could not look up, for this one to ask
+    again (``crud.unanswered_doc_names``). ``None`` when the store cannot be read."""
+    if not _has_store(repo_path):
+        return {}
+    try:
+        from repowise.core.persistence import create_engine, create_session_factory, get_session
+        from repowise.core.persistence.crud import get_repository_by_path
+        from repowise.core.persistence.crud.repository import unanswered_doc_names
+        from repowise.core.persistence.database import resolve_db_url
+
+        engine = create_engine(resolve_db_url(repo_path))
+        try:
+            async with get_session(create_session_factory(engine)) as session:
+                return unanswered_doc_names(await get_repository_by_path(session, str(repo_path)))
+        finally:
+            await engine.dispose()
+    except Exception as exc:
+        (log or _noop_log)(f"[yellow]Stored document names unavailable: {exc}[/yellow]")
+        return None
+
+
 async def load_function_commits(repo_path: Any, paths: list[str]) -> dict[str, list]:
     """The stored commit sets of each function of *paths* (``crud.get_function_commit_shas``).
     Raises when the store cannot be read: no commits would read as no shared history."""

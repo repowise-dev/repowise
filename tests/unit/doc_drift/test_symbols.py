@@ -330,6 +330,76 @@ def test_a_changed_document_is_rechecked_whole(history: Path):
     assert len([f for f in report.findings if f.kind is DriftKind.SYMBOL]) == 2
 
 
+def _check(history: Path, recheck: SymbolRecheck | None = None):
+    return DocDriftAnalyzer(
+        source_map={"docs/guide.md": _DOC.encode()},
+        tracked_paths={"docs/guide.md", "src/app.py"},
+        repo_root=history,
+        symbols=SymbolOptions(_INDEXED, recheck),
+    ).analyze()
+
+
+#: Each git call the kind makes, as the function a failing one goes through.
+_GIT_CALLS = ("_head_mentions", "_blame", "_commit_mentions", "cat_file_batch")
+
+
+@git_required
+@pytest.mark.parametrize("call", _GIT_CALLS)
+def test_a_name_git_gave_no_answer_for_is_asked_again(history: Path, monkeypatch, call):
+    with monkeypatch.context() as failing:
+        failing.setattr(symbols_mod, call, lambda *_a, **_k: None)
+        first = _check(history)
+        # A first index has no stored row to keep, so the name has to be remembered.
+        assert ("docs/guide.md", "load_items") in first.unanswered
+        assert first.unanswered_names["load_items"] == 1
+    # The next update touches neither the document nor the name.
+    untouched = SymbolRecheck(frozenset(), frozenset(), first.unanswered_names)
+    second = _check(history, untouched)
+    assert {f.target for f in second.findings} == {f.target for f in _check(history).findings}
+    assert ("docs/guide.md", "load_items") in second.symbol_scope.references
+    assert (second.unanswered, second.unanswered_names) == (frozenset(), {})
+
+
+@git_required
+def test_the_time_limit_leaves_a_name_unanswered(history: Path, monkeypatch):
+    monkeypatch.setattr(symbols_mod, "_SAFETY_SECONDS", -1.0)
+    assert ("docs/guide.md", "load_items") in _check(history).unanswered
+
+
+@git_required
+def test_a_name_that_keeps_failing_is_asked_three_times(history: Path, monkeypatch):
+    monkeypatch.setattr(symbols_mod, "_head_mentions", lambda *_a: None)
+    names: dict[str, int] = {}
+    runs = 0
+    while runs == 0 or names:
+        report = _check(history, SymbolRecheck(frozenset(), frozenset({"load_items"}), names))
+        names, runs = report.unanswered_names, runs + 1
+        # The write keeps the stored finding, also after the last try.
+        assert report.unanswered == {("docs/guide.md", "load_items")}
+    assert runs == 3
+
+
+@git_required
+def test_a_change_to_a_name_gives_it_every_try_again(history: Path):
+    base = _git(history, "rev-list", "--max-parents=0", "HEAD")
+    recheck = symbol_recheck(history, base, ["src/app.py"], {"load_items": 2, "elsewhere": 2})
+    assert recheck.unanswered == {"elsewhere": 2}
+    assert recheck.wants("docs/b.md", "elsewhere")
+    assert symbol_recheck(history, base, [], None).whole("docs/b.md")
+
+
+@git_required
+def test_a_document_no_commit_holds_is_not_asked_again(history: Path):
+    (history / "new.md").write_text("Call `load_items` first.\n", encoding="utf-8")
+    report = DocDriftAnalyzer(
+        source_map={"new.md": (history / "new.md").read_bytes()},
+        repo_root=history,
+        symbols=SymbolOptions(_INDEXED),
+    ).analyze()
+    assert report.verdict_summary["uncheckable"] == 1
+    assert report.unanswered_names == {}
+
+
 # ---------------------------------------------------------------------------
 # Through the analyzer
 # ---------------------------------------------------------------------------

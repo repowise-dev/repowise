@@ -19,7 +19,9 @@ Process count does not grow with the number of names: one word search of the
 working tree, one blame per document (line ranges chunked), one word search over
 every blame commit (:mod:`.mentions`) and one ``cat-file --batch`` for every file
 read. Every limit is a count, so a
-run is deterministic; work past a limit is uncheckable as ``over-budget``.
+run is deterministic; work past a limit is uncheckable as ``over-budget``. Work
+git did not finish is ``git-failed``: a stored finding stays and the next
+updates ask again.
 """
 
 from __future__ import annotations
@@ -27,9 +29,10 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from repowise.core.analysis.git_cat_file import cat_file_batch
@@ -63,6 +66,10 @@ _WORD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _SOURCE_EXTS = REGISTRY.extensions_for(REGISTRY.code_languages())
 
 _OVER_BUDGET = "over-budget"
+#: Git did not finish, so the reference is asked again on a later update.
+UNANSWERED = "git-failed"
+#: Searches in a row that may fail for a name before updates stop asking again.
+_MAX_TRIES = 3
 #: Repowise's state directory in the working tree (``persistence.database.REPOWISE_DIRNAME``,
 #: not imported here to keep the database layer out of this module).
 _REPOWISE_DIR = ".repowise"
@@ -98,13 +105,16 @@ class SymbolRecheck:
     names: frozenset[str] | None
     """Identifiers the update added to or removed from a non-document file;
     ``None`` when the diff could not be read, which rechecks every document."""
+    unanswered: Mapping[str, int] = field(default_factory=dict)
+    """Names git gave no answer for, with how many runs in a row it has failed;
+    re-resolved though nothing touched them."""
 
     def whole(self, doc: str) -> bool:
         """Whether every reference in *doc* is re-resolved."""
         return self.names is None or doc in self.documents
 
     def wants(self, doc: str, name: str) -> bool:
-        return self.whole(doc) or name in (self.names or ())
+        return self.whole(doc) or name in (self.names or ()) or name in self.unanswered
 
 
 @dataclass(frozen=True)
@@ -119,20 +129,38 @@ class SymbolOptions:
 
 
 def symbol_recheck(
-    root: Path, base_ref: str | None, changed_paths: Iterable[str]
+    root: Path,
+    base_ref: str | None,
+    changed_paths: Iterable[str],
+    unanswered: Mapping[str, int] | None = MappingProxyType({}),
 ) -> SymbolRecheck:
-    """The :class:`SymbolRecheck` for an update from *base_ref* to the working tree."""
+    """The :class:`SymbolRecheck` for an update from *base_ref* to the working tree.
+
+    *unanswered* is what the last run stored; ``None``, when it could not be
+    read, rechecks every document.
+    """
     documents = frozenset(p for p in changed_paths if _is_document(p))
-    if not base_ref:
-        return SymbolRecheck(documents, None)
+    if not base_ref or unanswered is None:
+        return SymbolRecheck(documents, None, unanswered or {})
     ran = git_run(
         root, "diff", "-U0", "--no-color", "--no-ext-diff", "-M", base_ref, "--",
         timeout=_GIT_TIMEOUT_SECONDS,
     )
     if ran is None or ran[0] != 0:
-        return SymbolRecheck(documents, None)
-    diff = ran[1].decode("utf-8", errors="replace")
-    return SymbolRecheck(documents, frozenset(_names_entering_or_leaving(diff)))
+        return SymbolRecheck(documents, None, unanswered)
+    names = frozenset(_names_entering_or_leaving(ran[1].decode("utf-8", errors="replace")))
+    # A name that changed is a new question, with every try left.
+    return SymbolRecheck(
+        documents, names, {name: n for name, n in unanswered.items() if name not in names}
+    )
+
+
+def still_unanswered(names: Iterable[str], recheck: SymbolRecheck | None) -> dict[str, int]:
+    """*names* this run got no answer for that the next update asks again, with
+    their failed runs so far. One that failed too often waits for a change."""
+    before = recheck.unanswered if recheck is not None else {}
+    tries = {name: before.get(name, 0) + 1 for name in names}
+    return {name: n for name, n in tries.items() if n < _MAX_TRIES}
 
 
 def _names_entering_or_leaving(diff: str) -> set[str]:
@@ -262,7 +290,7 @@ class _Run:
         names = sorted({self.names[i] for i in pending})
         mentioned = _head_mentions(self.root, names, self.contents)
         if mentioned is None:
-            self.settle(pending, DriftVerdict.UNCHECKABLE, "git-failed")
+            self.settle(pending, DriftVerdict.UNCHECKABLE, UNANSWERED)
             return {}
         by_doc: dict[str, list[int]] = {}
         for i in pending:
@@ -274,12 +302,15 @@ class _Run:
         """References grouped by the commit that last wrote their line."""
         by_commit: dict[str, list[int]] = {}
         for n, (doc, idxs) in enumerate(sorted(by_doc.items())):
-            if n >= _MAX_DOCUMENTS or self.budget.timed_out():
+            if n >= _MAX_DOCUMENTS:
                 self.settle(idxs, DriftVerdict.UNCHECKABLE, _OVER_BUDGET)
+                continue
+            if self.budget.timed_out():
+                self.settle(idxs, DriftVerdict.UNCHECKABLE, UNANSWERED)
                 continue
             shas = _blame(self.root, doc, sorted({self.refs[i].line for i in idxs}))
             if shas is None:
-                self.settle(idxs, DriftVerdict.UNCHECKABLE, "git-failed")
+                self.settle(idxs, DriftVerdict.UNCHECKABLE, UNANSWERED)
                 continue
             for i in idxs:
                 sha = shas.get(self.refs[i].line, "")
@@ -301,7 +332,7 @@ class _Run:
         found = _definitions(self.root, self.detector, names, self.budget)
         if found is None:
             all_idxs = [i for idxs in by_commit.values() for i in idxs]
-            self.settle(all_idxs, DriftVerdict.UNCHECKABLE, "git-failed")
+            self.settle(all_idxs, DriftVerdict.UNCHECKABLE, UNANSWERED)
             return {}
         missing: dict[int, tuple[str, list[_Definition]]] = {}
         for sha, idxs in by_commit.items():
@@ -363,7 +394,7 @@ def _commit_mentions(
 
 
 def _blame(root: Path, doc: str, lines: Sequence[int]) -> dict[int, str] | None:
-    """The commit that last wrote each of *lines* of *doc*."""
+    """The commit that last wrote each of *lines* of *doc*; ``None`` when git did not finish."""
     shas: dict[int, str] = {}
     for start in range(0, len(lines), _LINES_PER_BLAME):
         chunk = lines[start : start + _LINES_PER_BLAME]
@@ -371,8 +402,10 @@ def _blame(root: Path, doc: str, lines: Sequence[int]) -> dict[int, str] | None:
         ran = git_run(
             root, "blame", "--porcelain", "-w", *ranges, "--", doc, timeout=_GIT_TIMEOUT_SECONDS
         )
-        if ran is None or ran[0] != 0:
+        if ran is None or ran[0] < 0:
             return None
+        if ran[0] != 0:  # no commit holds the document
+            return {}
         for line in ran[1].decode("utf-8", errors="replace").splitlines():
             parts = line.split(" ")
             if len(parts) in (3, 4) and is_full_sha(parts[0]) and parts[2].isdigit():

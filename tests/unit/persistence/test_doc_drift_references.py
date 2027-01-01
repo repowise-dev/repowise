@@ -8,22 +8,27 @@ an empty store being indistinguishable from a clean one.
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import select
 
 from repowise.core.analysis.doc_drift.models import (
     DocDriftFindingData,
     DriftKind,
     ResolvedDocReference,
+    SymbolScope,
 )
 from repowise.core.persistence.crud import (
     doc_drift_references_stored,
+    get_doc_drift_findings,
     get_doc_drift_references,
     replace_doc_drift_guarded,
     replace_doc_drift_references,
     serialize_doc_drift_reference_row,
 )
+from repowise.core.persistence.crud.repository import keep_analysis_ran, unanswered_doc_names
 from repowise.core.persistence.models import DocDriftReference
 from tests.unit.persistence.helpers import insert_repo
 
@@ -258,6 +263,66 @@ async def test_one_writer_keeps_findings_and_references_on_one_run(async_session
 
     assert written == 1
     assert len(await _rows(async_session, repo.id)) == 1
+
+
+def _symbol_report(*targets, unanswered=(), names=None, scope=None):
+    findings = [
+        DocDriftFindingData(
+            kind=DriftKind.SYMBOL,
+            file_path="docs/a.md",
+            line_number=line,
+            target=target,
+            confidence=0.9,
+            reason="gone",
+            origin="symbol_no_definition",
+            evidence=["seen"],
+            raw=f"{target}()",
+            context="a line",
+            suggestion="new_name()",
+            suggestion_basis="symbol_rename",
+        )
+        for line, target in enumerate(targets, 1)
+    ]
+    return SimpleNamespace(
+        findings=findings,
+        resolved_references=[],
+        authoritative_paths=None,
+        symbol_scope=scope,
+        unanswered=frozenset(("docs/a.md", t) for t in unanswered),
+        unanswered_names=names or {},
+    )
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        None,
+        SymbolScope(documents=frozenset({"docs/a.md"})),
+        SymbolScope(references=frozenset({("docs/a.md", "kept"), ("docs/a.md", "fixed")})),
+    ],
+)
+async def test_an_unanswered_reference_keeps_its_stored_finding(async_session, scope):
+    repo = await insert_repo(async_session)
+    await replace_doc_drift_guarded(async_session, repo.id, _symbol_report("kept", "fixed"))
+
+    def told(row):
+        skip = ("id", "detected_at")
+        return {c.key: getattr(row, c.key) for c in row.__table__.columns if c.key not in skip}
+
+    before = {row.target: told(row) for row in await get_doc_drift_findings(async_session, repo.id)}
+    report = _symbol_report(unanswered=["kept"], names={"kept": 1}, scope=scope)
+    await replace_doc_drift_guarded(async_session, repo.id, report)
+    (row,) = await get_doc_drift_findings(async_session, repo.id)
+    assert told(row) == before["kept"]
+    assert unanswered_doc_names(repo) == {"kept": 1}
+    # A settings save from outside cannot drop or set it.
+    assert keep_analysis_ran(repo.settings_json, {"unanswered_doc_names": {}}) == json.loads(
+        repo.settings_json
+    )
+
+    await replace_doc_drift_guarded(async_session, repo.id, _symbol_report(scope=scope))
+    assert await get_doc_drift_findings(async_session, repo.id) == []
+    assert "unanswered_doc_names" not in json.loads(repo.settings_json)
 
 
 async def test_serializer_omits_the_target_every_row_shares(async_session):

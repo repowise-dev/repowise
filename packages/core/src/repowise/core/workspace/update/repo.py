@@ -636,6 +636,7 @@ async def _partial_analysis(
         load_stored_git_meta,
         load_stored_model_reads,
         load_stored_performance_callers,
+        load_unanswered_doc_names,
         run_doc_drift_partial,
         run_partial_analysis,
     )
@@ -663,6 +664,7 @@ async def _partial_analysis(
             added=any(diff.status in ("added", "renamed") for diff in file_diffs),
             log=_log.info,
         )
+        unanswered_names = await load_unanswered_doc_names(repo_path, log=_log.info)
 
     analyze = functools.partial(
         run_partial_analysis,
@@ -693,7 +695,7 @@ async def _partial_analysis(
         repo_path=repo_path,
         log=_log.info,
         timings=timings,
-        update=DocDriftUpdate.from_file_diffs(base_ref, file_diffs),
+        update=DocDriftUpdate.from_file_diffs(base_ref, file_diffs, unanswered_names),
     )
     # The caller strips the blame from the rows before it stores them.
     rows = {} if health else {path: dict(row) for path, row in git_meta_map.items()}

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -634,11 +634,18 @@ class DocDriftUpdate:
     """Every path the update adds, edits, deletes or renames (both sides)."""
     symbol_names: frozenset[str] | None = None
     """The index's symbol names; ``None`` reads them from the graph."""
+    unanswered_names: Mapping[str, int] | None = field(default_factory=dict)
+    """What :func:`~.loaders.load_unanswered_doc_names` returned."""
 
     @classmethod
-    def from_file_diffs(cls, base_ref: str | None, file_diffs: Iterable[Any]) -> DocDriftUpdate:
+    def from_file_diffs(
+        cls,
+        base_ref: str | None,
+        file_diffs: Iterable[Any],
+        unanswered_names: Mapping[str, int] | None,
+    ) -> DocDriftUpdate:
         paths = tuple(p for fd in file_diffs for p in (fd.path, fd.old_path) if p)
-        return cls(base_ref=base_ref, changed_paths=paths)
+        return cls(base_ref, paths, unanswered_names=unanswered_names)
 
 
 def run_doc_drift_partial(
@@ -707,4 +714,7 @@ def _drift_symbol_options(graph_builder: Any, root: Path | None, update: DocDrif
     names = update.symbol_names
     if names is None:
         names = graph_symbol_names(graph_builder.graph())
-    return SymbolOptions(names, symbol_recheck(root, update.base_ref, update.changed_paths))
+    return SymbolOptions(
+        names,
+        symbol_recheck(root, update.base_ref, update.changed_paths, update.unanswered_names),
+    )
