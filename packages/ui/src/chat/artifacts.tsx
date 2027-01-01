@@ -1045,7 +1045,7 @@ function DeadCodeRow({
         </span>
       </div>
       <div className="text-xs text-[var(--color-text-tertiary)] mt-0.5">
-        {finding.kind}
+        {finding.kind.replace(/_/g, " ")}
         {showLines && typeof finding.lines === "number" && (
           <> · {finding.lines} lines</>
         )}

@@ -23,7 +23,7 @@ def _file(path: str, confidence: float = 1.0) -> DeadCodeFindingData:
         symbol_name=None,
         symbol_kind=None,
         confidence=confidence,
-        reason="File has no importers (in_degree=0)",
+        reason="No file was found that imports this one",
         last_commit_at=None,
         commit_count_90d=0,
         lines=1,

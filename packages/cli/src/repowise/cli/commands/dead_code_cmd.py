@@ -328,7 +328,7 @@ def _held_back_lines(below: int, min_confidence: float, kind: str | None, unseen
     "no_unreachable",
     is_flag=True,
     default=False,
-    help="Skip detection of unreachable files (in_degree=0).",
+    help="Skip detection of unreachable files (files nothing imports).",
 )
 @click.option(
     "--no-unused-exports",

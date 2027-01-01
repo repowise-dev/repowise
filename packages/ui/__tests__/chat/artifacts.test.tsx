@@ -341,6 +341,7 @@ describe("chat artifact renderers", () => {
     );
     expect(screen.getByText(/src\/legacy\.ts::oldFn/)).toBeInTheDocument();
     expect(screen.getByText(/30 lines/)).toBeInTheDocument();
+    expect(screen.getByText(/unused export · 30 lines/)).toBeTruthy();
   });
 
   it("DeadCodeRenderer names an id the lookup did not resolve", () => {
