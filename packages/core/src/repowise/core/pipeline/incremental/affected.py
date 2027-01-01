@@ -1015,7 +1015,9 @@ def expand_scope(
     edited = {*plan.scope, *rerouted}
     scope |= _without_other_languages(spelling, plan, edited, parsed_files, source_map)
     exact = {p: pf for p, pf in kept.items() if pf.file_info.language in EXACT_TYPE_LANGUAGES}
-    targets = _edited_targets(seed, resolutions, plan.moved_types.by_file)
+    targets = _edited_targets(
+        seed, resolutions, {*plan.moved_types.by_file, *plan.moved_types.renamed}
+    )
     scope |= files_led_elsewhere(exact, plan.moved_types, plan.stems, targets)
     by_name = {p: pf for p, pf in kept.items() if p not in exact}
     scope |= _files_typed_by_name(by_name, names, plan.stems)

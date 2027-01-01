@@ -247,6 +247,11 @@ _TS_BASE = {
             _TS_BASE, {"src/shelf.ts": "class Shelf { run() {} }\nexport { Shelf as Case };\n"}, id="typescript export renamed"
         ),
         pytest.param(
+            {**_TS_BASE, "src/shelf.ts": "class Shelf { run() {} }\nclass Case {}\nexport { Shelf };\n"},
+            {"src/shelf.ts": "class Shelf { run() {} }\nclass Case {}\nexport { Case as Shelf };\n"},
+            id="typescript export redirected",
+        ),
+        pytest.param(
             _TS_BASE,
             {"src/shelf.ts": "import { Shelf as S } from './x';\nexport class Shelf { run() {} }\n"},
             id="typescript other import",
