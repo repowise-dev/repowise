@@ -213,39 +213,46 @@ def _is_require_call(node: Node, src: str) -> bool:
     return fn is not None and fn.type == "identifier" and node_text(fn, src) == "require"
 
 
-def _inline_require_names(call: Node, src: str) -> list[str] | None:
-    """What a ``require()`` in an expression takes of its module; ``None`` if the
-    declaration, assignment or ``Object.assign`` around it is an import statement itself.
-
-    ``require('./x').init()`` takes ``init``. Anywhere else the module itself is called,
-    passed on or only run, which names nothing, as ``const x = require('./x')`` does not.
-    """
+def _has_its_own_statement(call: Node, src: str) -> bool:
+    """Whether the declaration, assignment or ``Object.assign`` around a ``require()``
+    is an import statement of its own."""
     parent = call.parent
-    picked = parent if parent is not None and parent.type == "member_expression" else None
-    holder = picked.parent if picked is not None else parent
+    holder = parent.parent if parent is not None and parent.type == "member_expression" else parent
     if holder is not None and holder.type == "variable_declarator":
-        return None
-    if picked is not None:
-        name = picked.child_by_field_name("property")
-        return [node_text(name, src)] if name is not None else []
+        return True
     if parent is not None and parent.type == "assignment_expression":
         left = parent.child_by_field_name("left")
-        return None if left is not None and left.type == "member_expression" else []
-    if parent is not None and parent.type == "arguments" and parent.parent is not None:
-        fn = parent.parent.child_by_field_name("function")
-        return None if fn is not None and node_text(fn, src) == "Object.assign" else []
-    return []
+        return left is not None and left.type == "member_expression"
+    # An ``Object.assign`` given a module collects every ``require()`` inside it.
+    while parent is not None and parent.type not in ("program", "statement_block"):
+        args = parent.child_by_field_name("arguments") if parent.type == "call_expression" else None
+        fn = parent.child_by_field_name("function")
+        if (
+            args is not None
+            and fn is not None
+            and node_text(fn, src) == "Object.assign"
+            and any(_is_require_call(arg, src) for arg in args.named_children)
+        ):
+            return True
+        parent = parent.parent
+    return False
 
 
-def _inline_require(call: Node, module_text: str, raw: str, src: str) -> list[Import]:
-    names = _inline_require_names(call, src)
-    if names is None:
+def _inline_require(
+    call: Node, module_text: str, raw: str, language: str, src: str
+) -> list[Import]:
+    """``require('./x')(app)``: the module is loaded and no name of it is bound here.
+
+    The picked name of ``require('./x').fetch()`` is not recorded, or a later plain
+    ``fetch()`` would be read as the module's.
+    """
+    if language not in _CJS_LANGUAGES or _has_its_own_statement(call, src):
         return []
     return [
         Import(
             raw_statement=raw,
             module_path=module_text,
-            imported_names=names,
+            imported_names=[],
             is_relative=module_text.startswith("."),
             resolved_file=None,
         )
@@ -274,7 +281,7 @@ def _ts_js_statement(
     if _is_dynamic_esm_import(stmt_node):
         return _dynamic_import(stmt_node, module_node, module_text, raw, src)
     if _is_require_call(stmt_node, src):
-        return _inline_require(stmt_node, module_text, raw, src) if language in _CJS_LANGUAGES else []
+        return _inline_require(stmt_node, module_text, raw, language, src)
     if language in _CJS_LANGUAGES and stmt_node.type in _CJS_STATEMENTS:
         return _cjs_imports(stmt_node, raw, src)
     return [_generic_import(stmt_node, module_text, raw, language, src)]
@@ -284,9 +291,9 @@ def _ts_js_dedup_key(stmt_node: Node, raw: str, src: str) -> str:
     # Two ``import('./m')`` calls share their text but not the names each one binds.
     if _is_dynamic_esm_import(stmt_node):
         return f"{raw}|at={stmt_node.start_byte}"
-    # And two ``require('./m')`` calls not what each one takes.
-    if _is_require_call(stmt_node, src):
-        return f"{raw}|takes={_inline_require_names(stmt_node, src)}"
+    # A ``require()`` that its declaration covers must not hide a later one of its text.
+    if _is_require_call(stmt_node, src) and _has_its_own_statement(stmt_node, src):
+        return f"{raw}|covered"
     return raw
 
 

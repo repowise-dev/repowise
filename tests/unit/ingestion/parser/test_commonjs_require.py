@@ -243,25 +243,27 @@ def test_method_call_named_require_is_still_a_symbol(parser: ASTParser) -> None:
 
 @pytest.mark.parametrize("language", ["javascript", "typescript"])
 @pytest.mark.parametrize(
-    ("source", "names"),
+    "source",
     [
-        ("require('./svc')(app);\n", []),
-        ("var out = require('./svc')(app);\n", []),
-        ("app.use(require('./svc')());\n", []),
-        ("require('./svc').init();\n", ["init"]),
-        ("var out = require('./svc').make(1);\n", ["make"]),
-        ("app.use(require('./svc'));\n", []),
-        ("module.exports = { svc: require('./svc') };\n", []),
-        ("require('./svc');\n", []),
-        ("function load() { return require('./svc'); }\n", []),
+        "require('./svc')(app);\n",
+        "var out = require('./svc')(app);\n",
+        "app.use(require('./svc')());\n",
+        "require('./svc').init();\n",
+        "var out = require('./svc').make(1);\n",
+        "(require('./svc')).init();\n",
+        "app.use(require('./svc'));\n",
+        "module.exports = { svc: require('./svc') };\n",
+        "Object.assign(app, { svc: require('./svc') });\n",
+        "require('./svc');\n",
+        "function load() { return require('./svc'); }\n",
     ],
 )
 def test_a_require_inside_an_expression_is_one_import(
-    parser: ASTParser, source: str, names: list[str], language: str
+    parser: ASTParser, source: str, language: str
 ) -> None:
     found = _parse(parser, source, language).imports
-    assert [(i.module_path, i.imported_names, i.is_reexport) for i in found] == [
-        ("./svc", names, False)
+    assert [(i.module_path, i.imported_names, i.bindings, i.is_reexport) for i in found] == [
+        ("./svc", [], [], False)
     ]
 
 
@@ -272,18 +274,20 @@ def test_a_require_inside_an_expression_is_one_import(
         "var pick = require('./svc').pick;\n",
         "module.exports = require('./svc');\n",
         "Object.assign(module.exports, require('./svc'));\n",
+        "Object.assign({}, { a: 1, svc: require('./svc').b }, require('./svc'));\n",
     ],
 )
 def test_a_require_with_its_own_statement_is_not_read_twice(
     parser: ASTParser, source: str
 ) -> None:
-    assert len(_parse(parser, source).imports) == 1
+    expected = 2 if "{ a: 1" in source else 1
+    assert len(_parse(parser, source).imports) == expected
 
 
-def test_each_inline_require_of_one_module_keeps_what_it_takes(parser: ASTParser) -> None:
-    source = "const svc = require('./svc');\nrequire('./svc').a();\nrequire('./svc').b();\n"
-    names = {n for i in _parse(parser, source).imports for n in i.imported_names}
-    assert names == {"svc", "a", "b"}
+def test_a_covered_require_does_not_hide_a_later_one(parser: ASTParser) -> None:
+    source = "function a() { const svc = require('./svc'); }\nrequire('./svc')(app);\n"
+    # Loaded on the first call by one and with the file by the other.
+    assert sorted(i.deferred for i in _parse(parser, source).imports) == [False, True]
 
 
 @pytest.mark.parametrize("source", ["loader.require('./svc')(app);\n", "require(name)(app);\n"])
