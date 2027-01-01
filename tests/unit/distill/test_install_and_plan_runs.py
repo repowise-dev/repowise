@@ -427,6 +427,7 @@ Error: AccessDenied
         "./bootstrap.sh",
         _SATISFIED + "\nResolved 3 packages in 14ms",
     ),
+    "only blank lines": ("pip install -q -r requirements.txt", (" " * 40 + "\n") * 40),
     "only download lines, so it is not known what changed": (
         "pip install -r requirements.txt",
         "\n".join(f"  Downloading package_{i}-2.0-py3-none-any.whl (4 kB)" for i in range(40)),

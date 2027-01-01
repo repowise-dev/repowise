@@ -45,6 +45,14 @@ _BUILTIN_DIR = Path(__file__).parent / "filters_toml"
 _HIDES_EXIT_CODE_RE = re.compile(r"[|;\n]")
 
 
+def _may_have_failed(lines: list[str], command: str, exit_code: int) -> bool:
+    return (
+        exit_code != 0
+        or bool(_HIDES_EXIT_CODE_RE.search(command.strip()))
+        or any(is_error_line(ln) for ln in lines)
+    )
+
+
 class TomlFilter(OutputFilter):
     """One filter defined entirely by a TOML mapping.
 
@@ -86,11 +94,7 @@ class TomlFilter(OutputFilter):
         lines = output.splitlines()
         # Asked of every line, before any is dropped: what a definition calls
         # noise must not hide an error.
-        if (
-            exit_code != 0
-            or _HIDES_EXIT_CODE_RE.search(command.strip())
-            or any(is_error_line(ln) for ln in lines)
-        ):
+        if _may_have_failed(lines, command, exit_code):
             raise ValueError(f"{self.name}: the run may have failed")
         if self._needs_content and not self.matches_content(output):
             raise ValueError(f"{self.name}: not the output this filter knows")
@@ -118,8 +122,9 @@ class TomlFilter(OutputFilter):
         return noise
 
     def _is_no_op(self, lines: list[str]) -> bool:
-        """True when every line is blank or a no-op line."""
-        return all(not ln.strip() or any(p.search(ln) for p in self._no_op) for ln in lines)
+        """True when the output is no-op lines, blank lines aside."""
+        printed = [ln for ln in lines if ln.strip()]
+        return bool(printed) and all(any(p.search(ln) for p in self._no_op) for ln in printed)
 
     def _truncate(self, line: str) -> str:
         if self._truncate_at and len(line) > int(self._truncate_at):

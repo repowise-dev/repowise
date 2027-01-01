@@ -42,7 +42,7 @@ Filter fields (all optional except a `match_*`):
 | `no_op_lines_matching` | list[regex] | Also dropped. An output of only these lines is rendered as `on_empty`. |
 | `truncate_lines_at` | int | Truncate long lines to this width with an ellipsis. |
 | `max_lines` / `tail_lines` | int | Cap head / tail line counts (lines with a location in the middle are retained). |
-| `on_empty` | str | Rendering when every line is blank or a no-op line (e.g. `install: every listed requirement was already satisfied`). When other dropped lines leave nothing, the full output is printed. |
+| `on_empty` | str | Rendering when the output is no-op lines, blank lines aside (e.g. `install: every listed requirement was already satisfied`). When other dropped lines leave nothing, the full output is printed. |
 
 ## Adding a filter
 
