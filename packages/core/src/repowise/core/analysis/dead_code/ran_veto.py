@@ -106,6 +106,11 @@ class RanIndex:
         return self.by_node.get((file_path, symbol_name, start_line))
 
 
+def current_words(line: str) -> str:
+    """A stored evidence line in today's words: an older index holds the earlier ones."""
+    return line.replace("not deletion-ready", "not safe to delete")
+
+
 def stored_ran_line(evidence_json: str | None) -> str | None:
     """The line a stored row's ``evidence_json`` carries from this rule, or None."""
     if not evidence_json or RAN_LINE_PREFIX not in evidence_json:
@@ -114,7 +119,10 @@ def stored_ran_line(evidence_json: str | None) -> str | None:
         lines = json.loads(evidence_json)
     except (TypeError, ValueError):
         return None
-    return next((x for x in lines if isinstance(x, str) and x.startswith(RAN_LINE_PREFIX)), None)
+    return next(
+        (current_words(x) for x in lines if isinstance(x, str) and x.startswith(RAN_LINE_PREFIX)),
+        None,
+    )
 
 
 def withheld(

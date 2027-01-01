@@ -353,8 +353,8 @@ def safe_only_note(total: int, safe: int) -> str | None:
     if safe or not total:
         return None
     return (
-        f"{total} finding(s), none safe to delete: all are for review, each with its "
-        "reason. Read them without the safe-only filter."
+        f"{total} finding(s), none safe to delete: all are for review. "
+        "Read them without the safe-only filter."
     )
 
 

@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select
 
+from repowise.core.analysis.dead_code.deletion_gate import deletion_verdict
 from repowise.core.analysis.dead_code.ran_veto import (
     RAN_FACTOR,
     RAN_LINE_PREFIX,
@@ -323,3 +324,12 @@ async def test_a_profile_rebuild_applies_the_rule(async_session):
         f"{RAN_LINE_PREFIX}in production over 2026-11-01 to 2026-11-30, deployed aaaaaaaaaaaa "
         "(profile of 'api'): not safe to delete"
     )
+
+
+def test_an_older_stored_line_reads_in_todays_words() -> None:
+    stored = json.dumps(["No importer", f"{RAN_LINE_PREFIX}in production (profile): not deletion-ready"])
+
+    line = f"{RAN_LINE_PREFIX}in production (profile): not safe to delete"
+    assert stored_ran_line(stored) == line
+    row = {"kind": "unused_export", "file_path": "a.py", "confidence": 0.3, "evidence_json": stored}
+    assert deletion_verdict(row).reasons[0] == line

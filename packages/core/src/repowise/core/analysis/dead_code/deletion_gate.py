@@ -27,7 +27,7 @@ from ...ingestion.symbol_identity import file_of_symbol
 from ..health.rows import field as read
 from .constants import _WEAK_RESOLVER_LANGUAGES
 from .models import _LINES_UNKNOWN
-from .ran_veto import RAN_LINE_PREFIX
+from .ran_veto import RAN_LINE_PREFIX, current_words
 from .risk_factors import (
     DELETABLE_KINDS,
     REVIEW_ONLY_REASONS,
@@ -303,12 +303,7 @@ def _evidence(finding: Any) -> list[str]:
             return []
     if not isinstance(lines, list):
         return []
-    # An index from an older version holds the earlier words.
-    return [
-        line.replace("not deletion-ready", "not safe to delete")
-        for line in lines
-        if isinstance(line, str)
-    ]
+    return [current_words(line) for line in lines if isinstance(line, str)]
 
 
 def weak_resolution_languages(graph: Any, languages: Iterable[str]) -> dict[str, str]:
