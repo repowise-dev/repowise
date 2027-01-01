@@ -569,3 +569,5 @@ def test_a_map_group_prefix_is_read_to_its_closing_quote():
     match = _MAP_GROUP_RE.match(r'app.MapGroup("/a\"b").MapGet("/c", Get)')
     assert match is not None
     assert match["prefix"] == r"/a\"b"
+    content = r'app.MapGroup("/a\"b/{id:regex(^\\d+$)}").MapGet("/c", Get);'
+    assert set(_extract(content)) == {'http::GET::/a"b/{param}/c'}

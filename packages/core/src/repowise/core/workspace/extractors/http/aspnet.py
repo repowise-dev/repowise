@@ -77,7 +77,7 @@ _ASPNET_ACTION_ROUTE_RE = re.compile(
 # A minimal-API group, and a call chained on another. The lookbehind keeps a long
 # word (an embedded base64 string) from being rescanned from each of its letters.
 _MAP_GROUP_RE = re.compile(
-    r"""(?<!\w)(?P<receiver>\w*)\s*\.\s*MapGroup\s*(?P<paren>\()\s*@?"(?P<prefix>(?:[^"\\]|\\.)*)\""""
+    r"""(?<!\w)(?P<receiver>\w*)\s*\.\s*MapGroup\s*(?P<paren>\()\s*(?P<verbatim>@?)"(?P<prefix>(?:[^"\\]|\\.)*)\""""
 )
 _CHAINED_CALL_RE = re.compile(r"\s*\.\s*(?P<name>\w+)\s*(?:<[^()]*>\s*)?(?P<paren>\()")
 
@@ -284,7 +284,10 @@ def _chained_groups(content: str, code: str, prefixes: Mapping[str, str]) -> dic
     for m in _MAP_GROUP_RE.finditer(content):
         paren = m.start("paren")
         outer = out.get(paren, prefixes.get(m.group("receiver"), ""))
-        prefix = compose_prefix(outer, m.group("prefix"))
+        literal = m.group("prefix")
+        if not m.group("verbatim"):
+            literal = re.sub(r"\\(.)", r"\1", literal)
+        prefix = compose_prefix(outer, literal)
         while (close := match_paren(code, paren)) != -1:
             link = _CHAINED_CALL_RE.match(code, close + 1)
             if link is None:
