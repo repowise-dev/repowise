@@ -176,6 +176,19 @@ class TestSequelize:
             "workitems",
         ]
 
+    def test_the_schema_option_qualifies_the_table(self, tmp_path: Path) -> None:
+        text = (
+            "const { Sequelize } = require('sequelize');\n"
+            "sequelize.define('User', {}, { schema: 'crm', tableName: 'app_users' });\n"
+            "sequelize.define('Order', {}, { schema: 'crm' });\n"
+            "sequelize.define('Item', {}, { schema: config.schema });\n"
+        )
+        assert _tables(_write(tmp_path, {"models.js": text}), "sequelize") == [
+            "crm.app_users",
+            "crm.orders",
+            "items",
+        ]
+
     def test_sequelize_typescript_tables(self, tmp_path: Path) -> None:
         text = (
             "import { Column, Model, Table } from 'sequelize-typescript';\n"
