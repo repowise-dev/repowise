@@ -122,20 +122,14 @@ def computed_script_named(
     unread_texts: Iterable[tuple[str, bytes, bool]],
 ) -> bool:
     """Whether a page loads a script by a computed name and one of *names* is that name."""
-    scripts = [
-        path
-        for path in source_map
-        if path.lower().endswith(BROWSER_SCRIPT_SUFFIXES)
-        and any(name in posixpath.basename(path).encode() for name in names)
-    ]
-    if not scripts:
+    loads = {
+        load for _, text in _page_texts(source_map, unread_texts) for load in page_loads(text).computed
+    }
+    if not loads:
         return False
-    return any(
-        (key := _computed_key(path, load)) is not None and key.encode() in names
-        for _, text in _page_texts(source_map, unread_texts)
-        for load in page_loads(text).computed
-        for path in scripts
-    )
+    scripts = [path for path in source_map if path.lower().endswith(BROWSER_SCRIPT_SUFFIXES)]
+    keys = (_computed_key(path, load) for load in loads for path in scripts)
+    return any(key is not None and key.encode() in names for key in keys)
 
 
 def _pages_loading(
