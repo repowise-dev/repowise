@@ -961,11 +961,18 @@ def _declared_types(
         row = d.line - 1
         # Tree points are byte columns.
         node = fn_node.descendant_for_point_range((row, d.column), (row, d.column + len(raw)))
-        if node is not None and node.text == raw:
-            typ = dialect.declared_types.of(node)
-            if typ:
+        types = dialect.declared_types
+        if (
+            node is not None
+            and node.text == raw
+            and types.reaches(node, extraction.start_line, extraction.end_line)
+        ):
+            typ = types.of(node)
+            # Empty: declared here with no type to write, so an earlier one of
+            # the same name is another variable.
+            if typ is not None:
                 found[d.var] = typ
-    return found
+    return {name: typ for name, typ in found.items() if typ}
 
 
 #: Why a span was refused: a test the span runs under narrows a value it reads
@@ -987,6 +994,9 @@ ASYNC_STACK_ONLY = "async_stack_only"
 #: Why a span was refused: it takes ``sizeof`` of a C / C++ local array its
 #: helper would take as a parameter, where the array is only a pointer.
 ARRAY_DECAYS = "array_decays"
+#: Why a span was refused: its Java helper would take or return a pattern's
+#: name, which elsewhere in the method can be a field, so its type is unsure.
+PATTERN_VARIABLE = "pattern_variable"
 
 
 def _writable_spans(
@@ -1003,12 +1013,14 @@ def _writable_spans(
     borrows = mut_borrow_roots(analysis.fn_node) if language == "rust" else {}
     tied = tied_locals(analysis.fn_node) if language in CSHARP_TAGS else None
     sized = sizeof_arrays(analysis.fn_node) if language in ("c", "cpp") else []
+    dialect = get_defuse_dialect(language or "")
+    patterns = dialect.pattern_names(analysis.fn_node) if dialect else frozenset()
     narrows = language in _NARROWING_LANGUAGES
     fn_spans = FunctionSpans(analysis.fn_node, get_language_map(language)) if narrows else None
     kept = []
     for x in spans:
         reason = _unwritable(analysis, x, fn_spans, def_lines, borrows) or _passing_refusal(
-            analysis, x, tied, sized
+            analysis, x, tied, sized, patterns
         )
         if reason is None:
             kept.append(x)
@@ -1040,11 +1052,14 @@ def _passing_refusal(
     x: Extraction,
     tied: TiedLocals | None,
     sized: list[tuple[int, str]],
+    patterns: frozenset[str],
 ) -> str | None:
     """Why a value cannot pass to *x*'s helper as planned: a C# local tied to
     its caller (*tied*), or a C / C++ local array whose ``sizeof`` the span
     takes (*sized*, from :func:`sizeof_arrays`), which the helper would see as
-    a pointer. None when every value can."""
+    a pointer, or a name a Java pattern declares (*patterns*). None when every value can."""
+    if patterns & {*x.params, *x.returns}:
+        return PATTERN_VARIABLE
     if tied is not None and (reason := _tied_to_caller(analysis, x, tied)):
         return reason
     if any(x.start_line <= line <= x.end_line and name in x.params for line, name in sized):

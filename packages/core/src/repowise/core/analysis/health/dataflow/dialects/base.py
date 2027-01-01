@@ -218,6 +218,11 @@ class DeclaredTypes:
             return None
         return self._type_prefix(node, typ) + text + suffix
 
+    def reaches(self, name: Node, start_line: int, end_line: int) -> bool:
+        """Whether the variable declared at *name* can be one that lines
+        *start_line*..*end_line* share with the code around them."""
+        return True
+
     def _declarator_token(self, node: Node) -> str:
         """What declarator *node* adds to the type (C++ ``*`` / ``&``)."""
         return ""
@@ -591,6 +596,12 @@ class BaseDefUseDialect:
         if outer is None or outer.implicit:
             return None if outer is None or outer.names else own
         return None if outer.names and mentions_receiver(fn_node, outer.names) else own
+
+    def pattern_names(self, fn_node: Node) -> frozenset[str]:
+        """Names a pattern in *fn_node* declares (Java). Outside the pattern's
+        reach the same name can be a field, an inherited one included.
+        Default: none."""
+        return frozenset()
 
     def _own_receiver(self, fn_node: Node, lmap: LanguageNodeMap) -> Receiver | None:
         """The receiver *fn_node* declares itself. Default: None (unknown)."""
