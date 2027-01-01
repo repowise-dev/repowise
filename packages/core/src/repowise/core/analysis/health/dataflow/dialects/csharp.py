@@ -28,6 +28,7 @@ import re
 from typing import TYPE_CHECKING, NamedTuple
 
 from .base import BaseDefUseDialect, HandlerHead, Occurrence, StatementDefUse, node_text
+from .csharp_scope import LocalFunctionUse, anonymous_locals, local_function_uses
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -408,13 +409,17 @@ DIALECT = CSharpDefUseDialect()
 
 
 class TiedLocals(NamedTuple):
-    """The names of a function that a helper cannot simply take by value."""
+    """What of a function a helper cannot simply take by value or name."""
 
     #: ``ref`` / ``out`` parameters and ``ref`` locals: a write through one
     #: lands in a variable outside the function.
     by_ref: frozenset[str]
     #: ``Span<T>`` / ``ReadOnlySpan<T>`` names, illegal in an async signature.
     stack_only: frozenset[str]
+    #: Locals of an anonymous type, which no signature can write.
+    anonymous: frozenset[str] = frozenset()
+    #: Uses of local functions, which only the method declaring them can call.
+    local_functions: tuple[LocalFunctionUse, ...] = ()
 
 
 def tied_locals(fn_node: Node) -> TiedLocals:
@@ -436,7 +441,12 @@ def tied_locals(fn_node: Node) -> TiedLocals:
             by_ref |= names
         if _STACK_ONLY.search(node_text(typ)):
             stack_only |= names
-    return TiedLocals(frozenset(by_ref), frozenset(stack_only))
+    return TiedLocals(
+        frozenset(by_ref),
+        frozenset(stack_only),
+        anonymous_locals(fn_node),
+        local_function_uses(fn_node),
+    )
 
 
 def _declared_names(node: Node) -> set[str]:

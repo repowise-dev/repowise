@@ -530,3 +530,90 @@ def test_csharp_tied_locals_by_declaration():
     tied = tied_locals(_functions("csharp", "cs", src)[0].fn_node)
     assert tied.by_ref == {"a", "b", "f", "g"}
     assert tied.stack_only == {"e"}
+
+
+def _cs_locals(before: str, use: str, after: str) -> str:
+    """``_CS_BY_REF`` with *before* ahead of its loops, *use* in both and *after* last."""
+    src = _CS_BY_REF.replace("var total = 0;", f"{before}\n        var total = 0;")
+    src = src.replace("return total + seen;", f"return total + seen;\n        {after}")
+    return src.replace("total -= 1;", use).replace("seen -= 1;", use)
+
+
+@pytest.mark.parametrize(
+    ("before", "use", "after", "reason"),
+    [
+        ("", "Add(r);", "void Add(R r) { Log(r); }", "local_function"),
+        ("", "rows.ForEach(Add);", "void Add(R r) { Log(r); }", "local_function"),
+        ("void Add(R r, int n = 1) { Log(r); }", "Add(r);", "", "local_function"),
+        ("var q = new { A = 1 };", "Log(q.A);", "", "anonymous_type"),
+        ("var q = rows.Select(r => new { r.Size }).ToList();", "Log(q.Count);", "", "anonymous_type"),
+    ],
+)
+def test_csharp_helper_out_of_reach_is_refused(before: str, use: str, after: str, reason: str):
+    """The same lines are offered without the use, so the refusal is its doing."""
+    plans, refused = _csharp_refusals(_cs_locals(before, "Log(1);", after))
+    assert plans and reason not in refused
+    plans, refused = _csharp_refusals(_cs_locals(before, use, after))
+    assert plans == [] and reason in refused
+
+
+def test_csharp_local_function_taken_as_a_delegate_is_offered():
+    plans, refused = _csharp_refusals(_cs_locals("void Add(R r) { Log(r); }", "Add(r);", ""))
+    assert "local_function" not in refused
+    assert ["Add" in p.plan["params"] for p in plans] == [True]
+
+
+def test_csharp_anonymous_locals():
+    src = """
+    class C { async Task F(IQueryable<Row> rows, Dictionary<int, Row> byId) {
+        var one = new { A = 1 };
+        var items = new[] { new { A = 1 } };
+        var query = from r in rows join o in byId on r.Id equals o.Key where r.Ok select new { r, o };
+        var groups = from x in query group x by x.r.Id into g select g;
+        var found = (await query.Where(x => x.r.Ok).ToListAsync())?.FirstOrDefault();
+        var lookup = query.ToDictionary(x => x.r.Id);
+        var body = rows.Select(r => { return new { r.Id }; });
+        var either = flag ? one : null;
+        foreach (var each in query) { }
+        var keys = rows.GroupBy(r => new { r.Id });
+
+        var count = query.Count();
+        var ids = query.Select(x => x.r.Id).ToList();
+        var typed = from Row x in query select x;
+        var names = query.ToDictionary(x => x.r.Id, x => x.r.Name);
+        var counts = from x in query group x by x.r.Id into g select new Total(g.Key);
+        var joined = rows.Join(byId, r => new { r.Id }, o => new { Id = o.Key }, (r, o) => r);
+        var url = Url.Action("List", new { id = 1 });
+        var text = one != null ? "a" : "b";
+        var row = one.A;
+        Func<int> nested = () => { var inner = new { A = 1 }; return inner.A; };
+    } }
+    """
+    tied = tied_locals(_functions("csharp", "cs", src)[0].fn_node)
+    assert tied.anonymous == {
+        *("one", "items", "query", "groups", "found"),
+        *("lookup", "body", "either", "each", "keys"),
+    }
+
+
+def test_csharp_local_function_uses():
+    src = """
+    class C { int F(Row row) {
+        Add(1);
+        this.Add(2);
+        rows.ForEach(r => Add(r.Id));
+        return Count(3, out var x);
+        void Add(int x) { Count(x, out var y); }
+        int Count(int n, out int m) => m = n == 0 ? 0 : Same<int>(n);
+        T Same<T>(T t) => Same(t);
+    } }
+    """
+    uses = tied_locals(_functions("csharp", "cs", src)[0].fn_node).local_functions
+    assert sorted((u.line, u.name, u.declared_at, u.delegable) for u in uses) == [
+        (3, "Add", 7, True),
+        (5, "Add", 7, True),
+        (6, "Count", 8, False),
+        (7, "Count", 8, False),
+        (8, "Same", 9, False),
+        (9, "Same", 9, False),
+    ]

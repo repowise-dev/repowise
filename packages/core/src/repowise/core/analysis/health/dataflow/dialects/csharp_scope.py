@@ -1,0 +1,232 @@
+"""What a C# method holds that code outside it cannot name.
+
+An anonymous type has no name to write in a parameter list or a return type,
+and a local function can be called only inside the method declaring it, or
+handed on as a delegate. Both are read from the method's own tree, which
+decides an anonymous type by the shape of the initializer: LINQ that hands its
+elements on keeps the type, ``Select`` takes its selector's. A call this does
+not know on a source of anonymous values is taken to hand them on, so a doubt
+refuses a helper.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, NamedTuple
+
+from .base import node_text
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from tree_sitter import Node
+
+_LAMBDA = "lambda_expression"
+_LOCAL_FUNCTION = "local_function_statement"
+_NESTED = frozenset({_LAMBDA, "anonymous_method_expression", _LOCAL_FUNCTION})
+#: Wrappers whose value is one of their children's.
+_TRANSPARENT = frozenset(
+    {
+        "parenthesized_expression",
+        "await_expression",
+        "postfix_unary_expression",  # ``x!``
+        "implicit_array_creation_expression",
+        "initializer_expression",
+    }
+)
+# LINQ calls whose result is what their last argument, a selector, returns.
+_SELECTS = frozenset({"Select", "SelectMany", "Join", "GroupJoin", "Zip", "Aggregate"})
+# Calls keyed by their first selector, holding the source's elements unless a
+# second selector replaces them.
+_GROUPS = frozenset({"GroupBy", "ToDictionary", "ToLookup"})
+# Calls whose result is no element of their source.
+_MEASURES = frozenset(
+    {
+        "All", "Any", "Average", "Contains", "ContainsKey", "Count", "Equals", "GetHashCode",
+        "IndexOf", "LongCount", "Max", "Min", "Remove", "SequenceEqual", "Sum", "ToString",
+        "TryGetValue",
+    }
+)  # fmt: skip
+
+
+class LocalFunctionUse(NamedTuple):
+    """One use of a local function: its name, the line, the line declaring the
+    function, and whether a ``Func`` / ``Action`` parameter could carry it."""
+
+    name: str
+    line: int
+    declared_at: int
+    delegable: bool
+
+
+def anonymous_locals(fn_node: Node) -> frozenset[str]:
+    """The ``var`` locals of *fn_node* whose type is anonymous or built on one
+    (``List`` of it), by name over the function, which can only refuse more. A
+    nested function's locals are its own."""
+    names: set[str] = set()
+    for node in _walk(fn_node, skip=_NESTED):
+        typ = node.child_by_field_name("type")
+        if typ is None or typ.type != "implicit_type":
+            continue
+        if node.type == "foreach_statement":
+            left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
+            if left is not None and right is not None and _anonymous(right, names):
+                names.add(node_text(left))
+        elif node.type == "variable_declaration":
+            for declarator in node.named_children:
+                name = declarator.child_by_field_name("name")
+                if name is not None and _anonymous(declarator.named_children[-1], names):
+                    names.add(node_text(name))
+    return frozenset(names)
+
+
+def local_function_uses(fn_node: Node) -> tuple[LocalFunctionUse, ...]:
+    """Every name in *fn_node* that is one of its local functions', called or
+    passed on, where that function is in scope."""
+    declared: dict[str, list[Node]] = {}
+    for fn in _walk(fn_node):
+        if fn.type == _LOCAL_FUNCTION:
+            declared.setdefault(node_text(fn.child_by_field_name("name")), []).append(fn)
+    if not declared:
+        return ()
+    return tuple(
+        LocalFunctionUse(
+            node_text(node), node.start_point[0] + 1, fn.start_point[0] + 1, _delegable(fn)
+        )
+        for node in _walk(fn_node)
+        if node.type == "identifier" and not _is_member(node)
+        for fn in declared.get(node_text(node), ())
+        if fn.parent.start_byte <= node.start_byte < fn.parent.end_byte
+        and fn.child_by_field_name("name") != node
+    )
+
+
+def _delegable(fn: Node) -> bool:
+    """Whether ``Func`` / ``Action`` can spell local function *fn*'s signature:
+    neither holds a type parameter, a ``ref`` / ``out`` / ``params`` modifier
+    or an optional parameter."""
+    params = fn.child_by_field_name("parameters")
+    return fn.child_by_field_name("type_parameters") is None and not any(
+        c.type in ("modifier", "=", "params") for p in params.children for c in (p, *p.children)
+    )
+
+
+def _walk(root: Node, skip: frozenset[str] = frozenset()) -> Iterator[Node]:
+    """*root* and every named node under it in source order, not entering a
+    node below it of a *skip* kind."""
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(c for c in reversed(node.named_children) if c.type not in skip)
+
+
+def _is_member(node: Node) -> bool:
+    """Whether *node* is the ``F`` of ``x.F`` or ``x?.F``."""
+    parent = node.parent
+    return (
+        parent is not None
+        and parent.type in ("member_access_expression", "member_binding_expression")
+        and parent.child_by_field_name("name") == node
+    )
+
+
+def _anonymous(node: Node, names: set[str]) -> bool:
+    """Whether the value of *node* has an anonymous type or one built on it,
+    given the *names* already known to."""
+    t = node.type
+    if t == "anonymous_object_creation_expression":
+        return True
+    if t == "identifier":
+        return node_text(node) in names
+    if t in _TRANSPARENT:
+        return any(_anonymous(c, names) for c in node.named_children)
+    if t == "conditional_expression":  # ``a ? b : c``: the condition is not its value
+        return any(_anonymous(c, names) for c in node.named_children[1:])
+    if t == "element_access_expression":
+        return _anonymous(node.named_children[0], names)
+    if t == "query_expression":
+        return _query(node, names)
+    return t == "invocation_expression" and _call(node, names)
+
+
+def _call(node: Node, names: set[str]) -> bool:
+    """:func:`_anonymous` for a call ``source.Name(...)`` / ``source?.Name(...)``."""
+    callee = node.child_by_field_name("function")
+    if callee is None or callee.type not in (
+        "member_access_expression",
+        "conditional_access_expression",
+    ):
+        return False
+    source = callee.named_children[0]
+    method = callee.named_children[-1]
+    if method.type == "member_binding_expression":
+        method = method.named_children[-1]
+    if method.type == "generic_name":
+        return False  # ``Cast<Row>()`` writes its type
+    name = node_text(method).removesuffix("Async")
+    if name in _MEASURES:
+        return False
+    held = _anonymous(source, names)
+    args = node.child_by_field_name("arguments")
+    selectors = [
+        arg.named_children[-1]
+        for arg in (args.named_children if args is not None else ())
+        if arg.named_children and arg.named_children[-1].type == _LAMBDA
+    ]
+    if name in _SELECTS:
+        return bool(selectors) and _selected(selectors[-1], names, held)
+    if name in _GROUPS:
+        keeps = held and len(selectors) < 2
+        return keeps or any(_selected(s, names, held) for s in selectors)
+    return held
+
+
+def _selected(selector: Node, names: set[str], held: bool) -> bool:
+    """Whether lambda *selector* returns an anonymous value, its parameters
+    being elements of a source that holds them (*held*)."""
+    params = selector.child_by_field_name("parameters")
+    body = selector.child_by_field_name("body")
+    if body is None:
+        return False
+    taken = (
+        {node_text(n) for n in _walk(params) if n.type in ("identifier", "implicit_parameter")}
+        if params is not None
+        else set()
+    )
+    inner = names | taken if held else names - taken
+    if body.type != "block":
+        return _anonymous(body, inner)
+    return any(
+        _anonymous(value, inner)
+        for st in _walk(body, skip=_NESTED)
+        if st.type == "return_statement"
+        for value in st.named_children
+    )
+
+
+def _query(node: Node, names: set[str]) -> bool:
+    """:func:`_anonymous` for ``from x in xs ... select e``: each clause binds
+    a range variable, and the last ``select`` or ``group`` gives the type."""
+    scope, result = set(names), False
+    for clause in node.named_children:
+        parts = clause.named_children
+        if clause.type in ("from_clause", "let_clause") and parts:
+            # ``from Row x in xs`` writes the type of ``x``.
+            held = clause.child_by_field_name("type") is None and _anonymous(parts[-1], scope)
+            _bind(scope, clause.child_by_field_name("name") or parts[0], held)
+        elif clause.type == "join_clause":
+            typ = clause.child_by_field_name("type")
+            name, source = [p for p in parts if p != typ][:2]
+            held = typ is None and _anonymous(source, scope)
+            _bind(scope, name, held)
+            if parts[-1].type == "join_into_clause":
+                _bind(scope, parts[-1].named_children[0], held)
+        elif clause.type in ("select_clause", "group_clause"):
+            result = any(_anonymous(p, scope) for p in parts)
+        elif clause.type == "identifier":  # ``into g`` carries the result on
+            _bind(scope, clause, result)
+    return result
+
+
+def _bind(scope: set[str], name: Node, held: bool) -> None:
+    (scope.add if held else scope.discard)(node_text(name))
