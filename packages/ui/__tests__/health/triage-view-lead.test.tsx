@@ -59,6 +59,40 @@ describe("TriageView lead", () => {
   });
 });
 
+describe("TriageView load error", () => {
+  async function errorText(error: unknown) {
+    const failing = { ...adapter(), getOverview: vi.fn().mockRejectedValue(error) };
+    const { container } = render(
+      <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
+        <TriageView adapter={failing} />
+      </SWRConfig>,
+    );
+    await screen.findByText("Couldn't load health data");
+    expect(screen.getByRole("button", { name: /retry/i })).toBeInTheDocument();
+    return container.textContent;
+  }
+
+  it("does not suggest indexing when the server cannot be reached", async () => {
+    const text = await errorText(new TypeError("Failed to fetch"));
+    expect(text).toContain("Could not reach the server.");
+    expect(text).not.toContain("Index this repo");
+  });
+
+  it("does not suggest indexing when the server fails", async () => {
+    const error = Object.assign(new Error("API error 500: Internal Server Error"), { status: 500 });
+    const text = await errorText(error);
+    expect(text).toContain("Internal Server Error");
+    expect(text).not.toContain("Index this repo");
+  });
+
+  it("suggests indexing when the server has no such repo", async () => {
+    const error = Object.assign(new Error("API error 404: Repository not found"), { status: 404 });
+    expect(await errorText(error)).toContain(
+      "Repository not found Index this repo if it has not been indexed yet.",
+    );
+  });
+});
+
 describe("TriageView selection", () => {
   it("mounts the lead once, so it keeps its state when the overview lands", async () => {
     const mounts = vi.fn();
