@@ -775,6 +775,8 @@ def _uri_parts_in_try(opening: str, handlers: str, throws: str = "") -> str:
          " throws IOException", "throws IOException, Exception"),
         # The host's own clause covers what is caught.
         ("try {", "} catch (SQLException e) { log(e); }", " throws Exception", "throws Exception"),
+        ("try {", "} catch (SQLException e) { log(e); }", " throws app.Exception",
+         "throws app.Exception, SQLException"),
         ("try { try {", "} catch (IOException e) { log(e); } } catch (SQLException e) { log(e); }",
          "", "throws IOException, SQLException"),
         # Re-raised: the host already declares whatever passes.

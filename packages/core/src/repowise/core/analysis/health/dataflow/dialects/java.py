@@ -324,7 +324,7 @@ _UNCHECKED = frozenset(
         "UncheckedIOException", "UnsupportedOperationException",
     }
 )  # fmt: skip
-_COVERS_ALL = frozenset({"Throwable", "Exception"})
+_COVERS_ALL = frozenset({"Throwable", "Exception", "java.lang.Throwable", "java.lang.Exception"})
 
 
 def _last_name(typ: str) -> str:
@@ -341,7 +341,7 @@ def declared_types(own: tuple[str, ...], caught: tuple[str, ...]) -> tuple[str, 
     """What a helper declares: the types its host does (*own*) and, unless
     those cover them, the checked ones of those *caught* around its lines."""
     needed = [t for t in caught if _may_need_declaring(t)]
-    if any(_last_name(t) in _COVERS_ALL for t in own):
+    if any(t in _COVERS_ALL for t in own):
         needed = [t for t in needed if _last_name(t) == "Throwable"]
     return tuple(dict.fromkeys((*own, *needed)))
 
