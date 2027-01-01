@@ -68,6 +68,7 @@ async def test_a_page_a_model_writes_gets_every_fact(tmp_path, sample_config):
     prompt = provider._calls[-1]["user_prompt"]
     start = prompt.index("```json\n") + len("```json\n")
     facts = json.loads(prompt[start : prompt.index("\n```", start)])
+    assert [row["name"] for row in facts["public_api"]] == ["Client"]
     assert "Sends requests." in facts["code_excerpts"][0]["code"]
     assert "Sends requests for the shop." in facts["readmes"][0]["text"]
     assert facts["tests"][0]["file"].endswith("test_client.py")
@@ -125,4 +126,8 @@ async def test_the_built_in_stub_prints_none_of_it(tmp_path, sample_config):
     gathered = await _module_page(
         tmp_path, replace(config, wiki_style="ours"), _RecordingProvider()
     )
-    assert (gathered.content, gathered.digest) == (without.content, without.digest)
+    assert (gathered.content, gathered.digest, gathered.metadata) == (
+        without.content,
+        without.digest,
+        without.metadata,
+    )
