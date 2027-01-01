@@ -13,6 +13,7 @@ import { SeverityMark } from "../health/severity-mark";
 import type { Severity } from "../health/tokens";
 import { formatDate, formatDateTime, formatNumber } from "../lib/format";
 import { FilePath } from "../shared/file-path";
+import { securityKindLabel } from "./kind-label";
 import { securityLevel, type SecurityLevel } from "./posture";
 import type { SecurityFinding } from "@repowise-dev/types";
 import { RelativeTime } from "../shared/relative-time";
@@ -134,11 +135,10 @@ export function SecurityFindingsTable({
     if (sev !== "all") items = items.filter((f) => securityLevel(f.severity) === sev);
     if (q) {
       const needle = q.toLowerCase();
-      items = items.filter(
-        (f) =>
-          f.file_path.toLowerCase().includes(needle) ||
-          f.kind.toLowerCase().includes(needle) ||
-          (f.snippet ?? "").toLowerCase().includes(needle),
+      items = items.filter((f) =>
+        [f.file_path, f.kind, securityKindLabel(f.kind), f.snippet ?? ""].some((text) =>
+          text.toLowerCase().includes(needle),
+        ),
       );
     }
     // What to do first: shipped source before tests before docs, then severity.
@@ -166,7 +166,12 @@ export function SecurityFindingsTable({
         key: "kind",
         header: "Kind",
         headerClassName: "w-40",
-        render: (f) => <span className="text-xs text-[var(--color-text-secondary)]">{f.kind}</span>,
+        // The raw kind is what `security.ignore_kinds` takes, so it stays on hover.
+        render: (f) => (
+          <span className="text-xs text-[var(--color-text-secondary)]" title={f.kind}>
+            {securityKindLabel(f.kind)}
+          </span>
+        ),
       },
       {
         key: "snippet",
