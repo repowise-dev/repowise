@@ -413,8 +413,8 @@ def test_recommendation_never_points_at_an_empty_tier() -> None:
         return compute_impact(tiers)["recommendation"]
 
     assert advice(_ROWS).startswith("Start with the 'high' tier")
-    assert advice(_ROWS, "medium").startswith("Review the 'medium' tier")
-    assert advice([_row("src/x.py", 0.5)]).startswith("Review the 'medium' tier")
+    assert advice(_ROWS, "medium").startswith("Nothing in the 'medium' tier is safe")
+    assert advice([_row("src/x.py", 0.5)]).startswith("Nothing in the 'medium' tier is safe")
     assert advice([_row("src/x.py", 0.1)]).startswith("Only 'low' tier findings")
 
 
