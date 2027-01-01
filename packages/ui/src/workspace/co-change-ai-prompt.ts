@@ -22,8 +22,9 @@ import {
 import type { WorkspaceCoChangeEntry } from "@repowise-dev/types/workspace";
 import {
   gapPhrase,
-  hiddenCouplingSentence,
+  noContractSentence,
   MAX_COMMIT_PAIRS,
+  mayBeCoincidence,
   SESSION_WINDOW_HOURS,
   capRule,
   type CoChangeCaps,
@@ -110,7 +111,7 @@ function structureLine(pair: WorkspaceCoChangeEntry, s: CoChangeStructureFacts |
       .join("; ");
     return `Declared link: these files are joined by ${s.pairLinks.length === 1 ? "a contract" : `${s.pairLinks.length} contracts`}: ${ids}. The co-change is at least partly explained; judge whether the contract is the right shape.`;
   }
-  return `Declared link: **none**. ${hiddenCouplingSentence(pair, s, (r) => `\`${r}\``)}`;
+  return `Declared link: **none**. ${noContractSentence(pair, s, (r) => `\`${r}\``)}`;
 }
 
 function commitLine(c: NearbyCommitPair, pair: WorkspaceCoChangeEntry): string {
@@ -157,7 +158,7 @@ export function buildCoChangePairAiPrompt({
           "",
           bulletList(shownCommits.map((c) => commitLine(c, pair))),
           "",
-          "Reconstructed from each file's recent significant commits: the miner does not record which sessions it counted, so some may be missing.",
+          "Reconstructed from each file's recent significant commits. Shared sessions are counted, but the commits that formed them are not recorded, so some may be missing.",
           "",
         ])
       : "",
@@ -172,7 +173,9 @@ export function buildCoChangePairAiPrompt({
     ...closingSections(
       [
         "**Diagnose before changing.** Name the shared concept and cite the lines on both sides before proposing anything.",
-        "**When you edit either file, check the other in the same change.** Until the coupling is removed, a change to one is half a change.",
+        ...(structure?.pairLinks.length === 0 && mayBeCoincidence(pair)
+          ? []
+          : ["**When you edit either file, check the other in the same change.** Until the coupling is removed, a change to one is half a change."]),
         "Keep the contract between the repositories stable. Do not move code across a repository boundary without saying why the boundary is wrong.",
         "Preserve behavior. Add or update a test or check that fails when the two drift apart.",
         "If the evidence turns out to be coincidence (unrelated work in one sitting), say so and stop.",
