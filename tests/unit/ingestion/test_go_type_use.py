@@ -210,9 +210,16 @@ class TestGoQualifiedTypes:
         "go-cart/cart.go": "package cart\n\ntype Buffer struct{}\n",
     }
 
-    def _links(self, repo: Path, source: str, name: str = "Buffer") -> set[str]:
-        """The files that ``shop/use.go`` is linked to by the type *name*."""
-        files = {**self._FILES, "shop/use.go": source}
+    def _links(
+        self,
+        repo: Path,
+        source: str,
+        name: str = "Buffer",
+        path: str = "shop/use.go",
+        **more: str,
+    ) -> set[str]:
+        """The files that *path* is linked to by the type *name*."""
+        files = {**self._FILES, **more, path: source}
         builder = GraphBuilder(repo_path=repo)
         for rel, body in files.items():
             (repo / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -224,7 +231,7 @@ class TestGoQualifiedTypes:
         graph = builder.build()
         return {
             target
-            for _, target, data in graph.out_edges("shop/use.go", data=True)
+            for _, target, data in graph.out_edges(path, data=True)
             if name in data.get("imported_names", [])
         }
 
@@ -257,6 +264,45 @@ class TestGoQualifiedTypes:
     def test_a_dot_import_is_written_bare(self, tmp_path: Path) -> None:
         source = 'package shop\n\nimport . "example.com/app/store"\n\nfunc use(c *Crate) {}\n'
         assert self._links(tmp_path, source, "Crate") == {"store/buffer.go"}
+
+
+    def test_a_test_or_ignored_file_does_not_name_the_package(self, tmp_path: Path) -> None:
+        more = {
+            "go-cart/api_test.go": "package cart_test\n",
+            "go-cart/a_gen.go": "//go:build ignore\n\npackage main\n\nfunc main() {}\n",
+        }
+        source = 'package shop\n\nimport "example.com/app/go-cart"\n\nfunc use(b cart.Buffer) {}\n'
+        assert self._links(tmp_path, source, **more) == {"go-cart/cart.go"}
+
+    def test_an_external_test_sees_what_the_packages_tests_export(self, tmp_path: Path) -> None:
+        more = {"store/export_test.go": "package store\n\ntype Shown = Crate\n"}
+        source = (
+            'package store_test\n\nimport "example.com/app/store"\n\n'
+            "func check(a *store.Shown, b *store.Crate) {}\n"
+        )
+        where = "store/store_test.go"
+        assert self._links(tmp_path, source, "Shown", where, **more) == {"store/export_test.go"}
+        assert self._links(tmp_path, source, "Crate", where, **more) == {"store/buffer.go"}
+
+    def test_an_alias_hides_the_packages_own_name(self, tmp_path: Path) -> None:
+        more = {"zlib/v2/decoder.go": "package json\n\ntype Buffer struct{}\n"}
+        source = (
+            'package shop\n\nimport (\n\t"encoding/json"\n\tv2 "example.com/app/zlib/v2"\n)\n\n'
+            "func use(a *json.Buffer, b v2.Options) {}\n"
+        )
+        assert self._links(tmp_path, source, **more) == set()
+
+    def test_a_replaced_module_keeps_its_packages_name(self, tmp_path: Path) -> None:
+        more = {
+            "go.mod": (
+                "module example.com/app\n\ngo 1.22\n\n"
+                "replace example.com/legacy/go-client => ./libs/client\n"
+            ),
+            "libs/client/go.mod": "module example.com/go-client\n\ngo 1.22\n",
+            "libs/client/client.go": "package client\n\ntype Buffer struct{}\n",
+        }
+        source = 'package shop\n\nimport "example.com/go-client"\n\nfunc use(b client.Buffer) {}\n'
+        assert self._links(tmp_path, source, **more) == {"libs/client/client.go"}
 
 
 class TestGoCallResolution:

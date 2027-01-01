@@ -529,15 +529,18 @@ def _resolve_go_type_refs(
     # reference each other freely and cannot form an import cycle. Tracked so
     # the resulting edges can be marked and kept out of cycle detection.
     sibling_files: frozenset[str] = frozenset(own_pkg.files) if own_pkg else frozenset()
-    if own_pkg:
-        candidates[""].update(own_pkg.files)
+    own_clause = _go_package_clause(from_path, index)
+    candidates[""].update(f for f in sibling_files if _go_package_clause(f, index) == own_clause)
     for imp in parsed.imports:
         files: Iterable[str] = index.files_for_import(imp.module_path)
         if not files and imp.resolved_file and not imp.resolved_file.startswith("external:"):
             files = (imp.resolved_file,)
-        if files:
-            for name in _go_names_of_import(imp, index):
-                candidates.setdefault(name, set()).update(files)
+        if not sibling_files.isdisjoint(files):
+            # An external test (``package x_test``) also sees what x's own tests export.
+            files = (f for f in sibling_files if _go_package_clause(f, index) != own_clause)
+        for file in files:
+            for name in _go_names_of_import(imp, _go_package_clause(file, index)):
+                candidates.setdefault(name, set()).add(file)
     # Sorted once: set iteration; first-match must be deterministic.
     sorted_candidates = {name: sorted(files - {from_path}) for name, files in candidates.items()}
 
@@ -575,16 +578,18 @@ def _resolve_go_type_refs(
     return emitted
 
 
-def _go_names_of_import(imp: Import, index: GoPackageIndex) -> set[str]:
-    """The names *imp*'s package goes by in its file; ``""`` for a dot import.
+def _go_package_clause(file_path: str, index: GoPackageIndex) -> str:
+    """The name in the file's ``package`` clause; ``""`` when it could not be read."""
+    package = index.package_for_file(file_path)
+    return package.file_heads.get(file_path, ("",))[0] if package is not None else ""
 
-    With no alias that is the package's own name, which its path need not end in.
-    """
-    names = {"" if b.local_name == "*" else b.local_name for b in imp.bindings}
-    package = index.packages.get(index.import_path_to_dir.get(imp.module_path, ""))
-    if package is not None and package.pkg_name and imp.module_path.rsplit("/", 1)[-1] in names:
-        names.add(package.pkg_name)
-    return names
+
+def _go_names_of_import(imp: Import, package_clause: str) -> set[str]:
+    """What *imp* calls a file's package: ``""`` for a dot import, and with no alias the
+    package's own name, which the import path need not end in."""
+    if package_clause and imp.raw_statement.removeprefix("import").lstrip()[:1] in ('"', "`"):
+        return {package_clause}
+    return {"" if b.local_name == "*" else b.local_name for b in imp.bindings}
 
 
 def _find_go_type_file(
