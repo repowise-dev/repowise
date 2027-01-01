@@ -1200,6 +1200,26 @@ class TestOrmProviders:
         assert "data::blog_posts" in ids
         assert "data::old_stuff" in ids
 
+    def test_activerecord_table_name_as_a_symbol(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "app/models/user.rb",
+            "class User < ApplicationRecord\n"
+            "  self.table_name = :people\n"
+            "end\n",
+        )
+        _write(
+            tmp_path,
+            "app/models/order.rb",
+            "class Order < ApplicationRecord\n"
+            '  self.table_name = "sales.orders"\n'
+            "end\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "app")
+        ids = {c.contract_id for c in contracts}
+        assert "data::people" in ids
+        assert "data::sales" not in ids
+
     def test_eloquent_table_property(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
