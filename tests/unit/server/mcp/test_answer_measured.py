@@ -117,6 +117,14 @@ async def _ask(question: str, **kw) -> dict:
 
 
 @pytest.mark.asyncio
+async def test_answer_names_the_wait_share_that_earned_the_rank(setup_mcp, session, materialized):
+    await _seed(session, materialized, [_hot(LOGIN, self_share=0, wait_share=0.26)])
+    reply = await _ask(SPEED)
+    assert f"`{LOGIN}` waits 26% of `w-r1`" in reply["answer"]
+    assert reply["measured"]["rows"][0]["wait_share"] == 0.26
+
+
+@pytest.mark.asyncio
 async def test_a_speed_question_leads_with_the_measured_rows(setup_mcp, session, materialized):
     rows = [_hot(LOGIN, self_share=0.6)]
     rows += [_hot(f"src/app.py::f{i}", rank=i + 2) for i in range(3)]
@@ -1198,6 +1206,16 @@ async def _route_answer(
     payload = {"answer": "x"}
     await measured.attach_measured(payload, None, question, None)
     return payload
+
+
+async def test_a_route_with_a_wait_row_omits_the_self_only_explanation(monkeypatch):
+    view = _route_and_profile_view(inclusive=0.8)
+    row = view["measured"]["rows"][0]
+    row.update(share=0.0, wait_share=0.6534, inclusive=0.66)
+    payload = await _route_answer(monkeypatch, view, {("p", row["symbol_id"])})
+    assert "waits 65%" in payload["answer"]
+    assert "named rows explain" not in payload["answer"]
+    assert payload["measured"]["rows"][1]["wait_share"] == 0.6534
 
 
 async def test_a_route_answer_says_how_much_of_the_route_its_rows_explain(monkeypatch):

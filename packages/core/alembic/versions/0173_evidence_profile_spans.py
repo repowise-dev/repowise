@@ -1,7 +1,7 @@
 """Keep Speedscope profile counts and spans on evidence runs.
 
-Revision ID: 0171
-Revises: 0170
+Revision ID: 0173
+Revises: 0172
 """
 
 from collections.abc import Sequence
@@ -9,8 +9,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0171"
-down_revision: str | None = "0170"
+revision: str = "0173"
+down_revision: str | None = "0172"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

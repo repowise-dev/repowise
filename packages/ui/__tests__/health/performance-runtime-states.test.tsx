@@ -140,6 +140,18 @@ describe("Drawer: runs that measured it", () => {
     expect(getMeasuredFunctions).toHaveBeenCalledWith({ symbolId: expect.any(String) });
   });
 
+  it("shows the function's waits without the run split or self statistics", async () => {
+    const fn = measuredFunction({ self_share: 0, wait_share: 0.9, own_wait_share: 0.6534, total_share: 0.66 });
+    const getMeasuredFunctions = vi.fn(async () => ({ functions: [fn] }));
+    render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasuredFunctions })} />);
+    const panel = await openFirstCause();
+    await within(panel).findByText("Runs that measured it");
+    expect(within(panel).getByText("waits 65.3%")).toBeTruthy();
+    expect(within(panel).getByText(/The rank is by time spent waiting/)).toBeTruthy();
+    expect(within(panel).getByText(/Inclusive share in cli build: 66.0%/)).toBeTruthy();
+    expect(panel.textContent).not.toMatch(/90\.0%|self with libraries|154 of|2.5 to 3.4%/);
+  });
+
   it("leaves the section out when no run measured the function", async () => {
     const getMeasuredFunctions = vi.fn(async () => ({ functions: [] }));
     render(<PerformanceView adapter={adapter({ ...evidenceAdapter(), getMeasuredFunctions })} />);

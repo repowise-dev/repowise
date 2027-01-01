@@ -491,7 +491,10 @@ async def hotness_for_symbols(
         clauses: list[Any] = [sid.in_(ids)] if ids else []
         clauses += ranges
         result = await session.execute(
-            select(SymbolHotness).where(SymbolHotness.repository_id == repository_id, or_(*clauses))
+            select(SymbolHotness)
+            # A rebuild can change the rank basis within this session.
+            .execution_options(populate_existing=True)
+            .where(SymbolHotness.repository_id == repository_id, or_(*clauses))
         )
         out.update({row.symbol_id: row for row in result.scalars()})
     return out

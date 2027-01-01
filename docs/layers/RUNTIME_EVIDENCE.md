@@ -147,8 +147,17 @@ Measured (entry_point "repowise status" at 3f9c2b7, 0 days old: repo code itself
 | measurement | Self share of the run with its 95% interval, inclusive share, samples, owner, last change and the tests that ran it |
 | `verify` | One command to run before and after the fix. A benchmark of the function wins over a rerun of the workload |
 
-Functions rank by self time. A wait, a library call and an import land on the
-repository function that made them, so the row names code you can change.
+Functions ranked by self time come first. A function that spends much of the
+run waiting directly on a subprocess, lock or other blocking call can follow
+them. Its measurement shows its own waits as a share of the whole run, for
+example `waits 65% of the run`. The interval and sample count describe self
+time, so they appear only on self-time rows.
+
+In the measured table and compact MCP rows, `wait_share` on a function is
+the share that earned its rank. The function detail endpoint calls this
+`own_wait_share` because its `wait_share` describes the whole basis run.
+The function keeps its own share with its rank when a newer, incomplete
+profile omits it. A complete run that supersedes the rank clears both.
 
 ### Verdicts
 
