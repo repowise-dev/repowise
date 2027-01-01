@@ -446,9 +446,11 @@ class HeritageResolver:
         merged = self._merged_types_for(file_path).get(parent_name)
         if merged is not None:
             return merged, 0.85
+        return self._only_one_of_its_name(parent_name, child_id)
 
-        # Tier 3: global unique match — only within the same language
-        candidates = self._global_types.get(parent_name, [])
+    def _only_one_of_its_name(self, name: str, child_id: str) -> tuple[str | None, float]:
+        """Tier 3: global unique match, only within the same language."""
+        candidates = self._global_types.get(name, [])
         if len(candidates) != 1:
             return None, 0.0
         caller_lang = symbol_id_language(self._parsed_files, child_id)

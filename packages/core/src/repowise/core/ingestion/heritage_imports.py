@@ -10,7 +10,8 @@ file exports under another name as well, to one two files declare (a C# partial 
 to a C# alias of a nested type or of a name without its namespace. Not read here, so left
 to the other tiers: a default import of a file that declares no default type, a C# alias
 that another file's ``global using`` makes, a plain ``use`` in a PHP file of several
-namespaces, and a name ``#[derive]`` lists, which is a macro.
+namespaces, and a name ``#[derive]`` lists, which is a macro. A PHP file that opens one
+namespace twice is read as one block, so a ``use`` of the first holds in the second.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .lang_helpers.python import is_local_definition
-from .models import TS_JS_LANGUAGES, HeritageRelation, Import, NamedBinding, ParsedFile
+from .models import TS_JS_LANGUAGES, HeritageRelation, Import, NamedBinding, ParsedFile, Symbol
 from .symbol_identity import file_of_symbol
 from .type_engine.facts import unpack_header
 
@@ -57,35 +58,39 @@ def importable_types(parsed: ParsedFile) -> dict[str, tuple[_Type, ...]]:
 
     An update compares this to tell whom an edit reaches, so a new condition belongs here.
     """
-    # Names the file takes from another file, or exports as another name than its own.
-    elsewhere = {b.local_name for imp in parsed.imports for b in imp.bindings}
-    for exported, local in parsed.export_aliases.items():
-        if exported not in ("default", local):
-            elsewhere |= {exported, local}
+    elsewhere = _names_of_others(parsed)
     default = parsed.export_aliases.get("default")
-    language = parsed.file_info.language
-    if language == "python":  # the last statement to bind a name decides what it exports
-        header = unpack_header(parsed.flow) if parsed.flow is not None else None
-        for member in header.members if header is not None else ():
-            # A second class of the name is ``Real#1`` there.
-            means = {a[1].partition("#")[0] for a in _atoms(member.value) if a[0] == "class"}
-            if member.name not in means:
-                elsewhere.add(member.name)
-    # A name the file does not export may be one that ``export *`` passes on.
-    forwards = language in TS_JS_LANGUAGES and "*" in elsewhere
-    top_only = language in _TOP_LEVEL_IMPORTS
     found: dict[str, list[_Type]] = defaultdict(list)
     for sym in parsed.symbols:
-        if (
-            sym.kind in _FITTING["", ""]
-            and sym.name not in elsewhere
-            and not (top_only and sym.parent_name)
-            and not (forwards and sym.visibility == "private")
-            and not is_local_definition(sym)
-        ):
+        if sym.kind in _FITTING["", ""] and sym.name not in elsewhere and _is_exported(sym, parsed):
             for name in (sym.name, "default") if sym.name == default else (sym.name,):
                 found[name].append((sym.id, sym.kind, sym.parent_name))
     return {name: tuple(types) for name, types in found.items()}
+
+
+def _names_of_others(parsed: ParsedFile) -> set[str]:
+    """The names that, imported from *parsed*'s file, may not mean the type it declares."""
+    names = {b.local_name for imp in parsed.imports for b in imp.bindings}
+    for exported, local in parsed.export_aliases.items():
+        if exported not in ("default", local):
+            names |= {exported, local}
+    if parsed.file_info.language == "python" and parsed.flow is not None:
+        # The last statement to bind a name decides. A second class of it is ``Real#1`` there.
+        for member in unpack_header(parsed.flow).members:
+            means = {a[1].partition("#")[0] for a in _atoms(member.value) if a[0] == "class"}
+            if member.name not in means:
+                names.add(member.name)
+    return names
+
+
+def _is_exported(sym: Symbol, parsed: ParsedFile) -> bool:
+    language = parsed.file_info.language
+    if language in _TOP_LEVEL_IMPORTS and sym.parent_name:
+        return False
+    if language in TS_JS_LANGUAGES and sym.visibility == "private":
+        # ``export *`` may pass on another file's type of the name.
+        return all(b.local_name != "*" for imp in parsed.imports for b in imp.bindings)
+    return not is_local_definition(sym)
 
 
 def _atoms(expression: Any) -> set[tuple[Any, ...]]:
@@ -97,11 +102,11 @@ def _atoms(expression: Any) -> set[tuple[Any, ...]]:
     return {atom for part in expression for atom in _atoms(part)}
 
 
-def _python_bases(parsed: ParsedFile) -> dict[str, set[tuple[Any, ...]]]:
+def _python_bases(parsed: ParsedFile) -> dict[str, list[set[tuple[Any, ...]]]]:
     if parsed.file_info.language != "python" or parsed.flow is None:
         return {}
     types = unpack_header(parsed.flow).types
-    return {decl.symbol_id: _atoms(decl.bases) for decl in types if decl.symbol_id}
+    return {decl.symbol_id: [_atoms(base) for base in decl.bases] for decl in types if decl.symbol_id}
 
 
 def _arity(arguments: str) -> int:
@@ -128,7 +133,7 @@ class _ImportingFile:
     #: The lines of each declaration that may hold an import.
     spans: list[tuple[int, int]]
     #: What the bases of each Python class mean where it stands, by the class's id.
-    bases: dict[str, set[tuple[Any, ...]]]
+    bases: dict[str, list[set[tuple[Any, ...]]]]
     #: The spans around each import asked about, by its line.
     around: dict[int, list[tuple[int, int]]] = field(default_factory=dict)
 
@@ -201,21 +206,33 @@ class ImportedParents:
             return bool(bound), self._named(bound, rel, language, "\\")
         if language == "csharp":
             aliases = [(imp, b) for imp, b in bound if b.is_module_alias]
-            return bool(aliases), self._named(aliases, rel, language, ".")
+            if not aliases or self._declared_around(file_path, rel.parent_name):
+                return False, None
+            return True, self._named(aliases, rel, language, ".")
         if not bound or not all(self._renames(imp, binding) for imp, binding in bound):
             return False, None
-        base = self._file.bases.get(child_id)
-        if base is not None and not self._is_import(base, bound):
+        bases = self._file.bases.get(child_id)
+        if bases is not None and not self._is_import(bases, bound):
             return False, None  # another statement gave the name its value at that line
         found = {self._in_its_file(imp, b, rel, language) for imp, b in bound}
         return True, found.pop() if len(found) == 1 else None
 
     @staticmethod
-    def _is_import(base: set[tuple[Any, ...]], bound: list[tuple[Import, NamedBinding]]) -> bool:
-        """Whether *base*, what a Python class extends, is one of *bound* and no class of the file."""
-        names = {binding.exported_name for _, binding in bound}
-        return any(atom[0] == "import" and atom[-1] in names for atom in base) and not any(
-            atom[0] == "class" for atom in base
+    def _is_import(
+        bases: list[set[tuple[Any, ...]]], bound: list[tuple[Import, NamedBinding]]
+    ) -> bool:
+        """Whether one of a Python class's *bases* is one of *bound* and no class of the file."""
+        imported = {("import", imp.module_path, binding.exported_name) for imp, binding in bound}
+        return any(base & imported and all(a[0] != "class" for a in base) for base in bases)
+
+    def _declared_around(self, file_path: str, name: str) -> bool:
+        """Whether a C# namespace *file_path* writes into holds the type *name*, which an alias
+        above the namespace does not hide."""
+        around = [f"{space}." for space in self._top_level(file_path, "csharp")]
+        return any(
+            space and type_id in ids and any(own.startswith(f"{space}.") for own in around)
+            for type_id in self._types_by_name.get(name, ())
+            for space, ids in self._top_level(file_of_symbol(type_id), "csharp").items()
         )
 
     def _renames(self, imp: Import, binding: NamedBinding) -> bool:
@@ -261,29 +278,38 @@ class ImportedParents:
     ) -> str | None:
         """The one type of the repository with the full name *bound* gives the parent."""
         names = {binding.exported_name or "" for _, binding in bound}
-        if len(names) != 1:
-            return None
-        written, _, arguments = names.pop().partition("<")
-        if ">." in arguments:
-            return None  # a member of a generic type
-        generic = f"<{_arity(arguments)}" if arguments else ""
+        written, _, arguments = names.pop().partition("<") if len(names) == 1 else ("", "", "")
+        if not written or ">." in arguments:
+            return None  # two names, or a member of a generic type
         namespace, _, name = written.rpartition(separator)
-        named = self._types_by_name.get(name, ())
-        if language == "php":  # its names match in any case, and its facts hold them in lower
-            namespace, named = namespace.lower(), self._named_in_any_case(name.lower())
+        if arguments:
+            namespace += f"<{_arity(arguments)}"
+        if language == "php":
+            return self._php_type(namespace, name, rel, {b.source_file for _, b in bound})
         kinds = _fitting_kinds(language, rel.kind)
-        found: set[str] = set()
-        for type_id in named:
-            for space, ids in self._top_level(file_of_symbol(type_id), language).items():
-                if type_id not in ids or not self.is_kind(type_id, kinds):
-                    continue
-                if space == namespace + generic:
-                    found.add(type_id)
-                elif language == "csharp" and space.endswith(f".{namespace}{generic}"):
-                    return None  # inside a namespace the alias may mean this one
-        if language == "php" and len(found) > 1:
+        held = [
+            (space, type_id)
+            for type_id in self._types_by_name.get(name, ())
+            if self.is_kind(type_id, kinds)
+            for space, ids in self._top_level(file_of_symbol(type_id), language).items()
+            if type_id in ids and f".{space}".endswith(f".{namespace}")
+        ]
+        # Two: inside a namespace the alias may mean the one further in.
+        return held[0][1] if len(held) == 1 and held[0][0] == namespace else None
+
+    def _php_type(
+        self, namespace: str, name: str, rel: HeritageRelation, sources: set[str | None]
+    ) -> str | None:
+        """PHP compares names in any case, and its facts hold namespaces in lower case."""
+        kinds = _fitting_kinds("php", rel.kind)
+        found = {
+            type_id
+            for type_id in self._named_in_any_case(name.lower())
+            if type_id in self._top_level(file_of_symbol(type_id), "php").get(namespace.lower(), ())
+            and self.is_kind(type_id, kinds)
+        }
+        if len(found) > 1:
             # A fixture may declare the class again; the autoload map says which file is meant.
-            sources = {binding.source_file for _, binding in bound}
             found = {type_id for type_id in found if file_of_symbol(type_id) in sources}
         return found.pop() if len(found) == 1 else None
 

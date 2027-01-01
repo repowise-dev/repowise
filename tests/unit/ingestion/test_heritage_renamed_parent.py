@@ -418,12 +418,30 @@ def test_an_import_that_does_not_settle_the_parent_adds_no_edge(
             },
             "a.py::Real",
         ),
+        (
+            {
+                "a.py": "class Real: ...\n",
+                "b.py": "class Real: ...\n",
+                "child.py": "from a import Real as Port\nfrom b import Real as Other\n\nPort = Other\n\n\n"
+                "class Child(Port): ...\n",
+            },
+            None,
+        ),
+        (
+            {
+                "src/A.cs": "namespace A;\npublic class Real {}\n",
+                "src/B.cs": "namespace B;\npublic class Port {}\n",
+                "src/Child.cs": "using Port = A.Real;\nnamespace B.C;\npublic class Child : Port {}\n",
+            },
+            "src/B.cs::Port",
+        ),
     ],
     ids=[
         "own-type-below", "value-below", "export-star", "same-line", "default-as", "csharp-inner-namespace",
         "csharp-generic", "php-global-class", "php-two-namespaces", "php-function-of-the-name",
         "export-star-spaced", "typescript-namespace", "python-exporter-rebinds", "python-import-below",
         "python-class-body", "csharp-arity", "python-own-type-above", "python-optional-import",
+        "python-other-import", "csharp-own-namespace",
     ],
 )
 def test_where_the_alias_stands_decides(
@@ -537,3 +555,29 @@ def test_a_rename_inside_another_function_does_not_reach_the_class(tmp_path: Pat
         },
     )
     assert parents == {("child.py::Child", "base.py::Port")}
+
+
+def test_a_renamed_parent_beside_a_class_of_the_file(tmp_path: Path) -> None:
+    files = {
+        "a.py": "class Real: ...\n",
+        "b.py": "class Port: ...\n",
+        "child.py": "from a import Real as Port\n\n\nclass Mix: ...\n\n\nclass Child(Mix, Port): ...\n",
+    }
+    assert _parents(tmp_path, files) == {
+        ("child.py::Child", "child.py::Mix"),
+        ("child.py::Child", "a.py::Real"),
+    }
+
+
+def test_a_relative_import_renames_a_parent(tmp_path: Path) -> None:
+    files = {
+        "app/__init__.py": "class Base: ...\n",
+        "app/a.py": "class Real: ...\n",
+        "app/b.py": "class Port: ...\n",
+        "app/child.py": "from . import Base as Root\nfrom .a import Real as Port\n\n\n"
+        "class Child(Root, Port): ...\n",
+    }
+    assert _parents(tmp_path, files) == {
+        ("app/child.py::Child", "app/__init__.py::Base"),
+        ("app/child.py::Child", "app/a.py::Real"),
+    }
