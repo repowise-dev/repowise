@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .module_facts import ModuleBudget
 
 # ---------------------------------------------------------------------------
 # Context dataclasses — one per template
@@ -46,7 +49,6 @@ class FilePageContext:
     depth: str = "standard"
     dependency_summaries: dict[str, str] = field(default_factory=dict)
     # Graph intelligence (Phase 5 enrichment)
-    call_graph: list[dict] = field(default_factory=list)
     heritage: list[dict] = field(default_factory=list)
     community_label: str = ""
     community_cohesion: float = 0.0
@@ -139,6 +141,10 @@ class ModulePageContext:
     public_api: list[dict] = field(default_factory=list)
     # Public API entries past the hard cap, counted, not listed.
     public_api_omitted: int = 0
+    # What the public API left for code excerpts.
+    code_budget: ModuleBudget | None = None
+    # From here to ``unshown_symbols_omitted``, and ``readmes``, ``tests``, ``git_activity``
+    # and ``facts``: empty until ``add_writing_material``, which only a page a model writes gets.
     # Exact source for the central symbols: [{"file", "symbol", "lines",
     # "truncated", "code"}], then one-line signatures for files with no excerpt.
     code_excerpts: list[dict] = field(default_factory=list)

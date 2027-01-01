@@ -1,4 +1,4 @@
-"""Symbol-index equivalence: indexed call-graph/heritage extraction must be
+"""Symbol-index equivalence: indexed heritage extraction must be
 byte-identical to the historical full-node-scan path."""
 
 from __future__ import annotations
@@ -7,7 +7,6 @@ import networkx as nx
 
 from repowise.core.generation.context.graph_intelligence import (
     build_symbol_index,
-    extract_call_graph,
     extract_heritage,
 )
 
@@ -49,7 +48,6 @@ def test_indexed_extraction_matches_scan() -> None:
     index = build_symbol_index(g)
 
     for fp in [f"pkg/f{i}.py" for i in range(6)] + ["missing.py"]:
-        assert extract_call_graph(fp, g, index) == extract_call_graph(fp, g)
         assert extract_heritage(fp, g, index) == extract_heritage(fp, g)
 
 
