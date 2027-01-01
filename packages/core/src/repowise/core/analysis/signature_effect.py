@@ -896,6 +896,14 @@ def _compare_pair(
         p.has_default and q.has_default and _tight(p.default, lang) != _tight(q.default, lang)
     ):
         notes.add(EFFECT_COMPATIBLE, f"changed the default of `{name}`")
+    # Not for a ``vararg``: a spread ``IntArray`` does not fit ``vararg Int?``. One
+    # behind another modifier (``private vararg val xs``) has it in its name here.
+    if lang == "kotlin" and "vararg " not in name and _now_nullable(p.type, q.type):
+        notes.add(
+            EFFECT_COMPATIBLE,
+            f"widened the type of {_label(name)} from `{p.type}` to `{q.type}`",
+        )
+        return
     _compare_type(p.type, q.type, lang, _label(name), notes)
 
 
@@ -956,6 +964,21 @@ def _widens(narrow: str, wide: str, lang: str | None) -> bool:
             return len(has) > len(had) and had.items() <= has.items()
     lhs, rhs = _split(narrow, lang, seps="|"), _split(wide, lang, seps="|")
     return lhs is not None and rhs is not None and set(lhs) < set(rhs)
+
+
+def _now_nullable(old: str, new: str) -> bool:
+    """Whether the Kotlin type *new* is all of *old* or ``null``.
+
+    A function or intersection type takes the mark on parentheses, as in
+    ``(() -> Unit)?``: the ``?`` of ``() -> Unit?`` belongs to the result.
+    """
+    bare, wide = _tight(old, "kotlin"), _tight(new, "kotlin")
+    top = _top_level_mask(bare, "kotlin")
+    if not bare or top is None:
+        return False
+    if any(ch in "-&" and top[i] for i, ch in enumerate(bare)):
+        return wide == f"({bare})?"
+    return not bare.endswith("?") and wide in (f"{bare}?", f"({bare})?")
 
 
 def _members(literal: str, lang: str | None) -> dict[str, tuple[bool, str]] | None:
