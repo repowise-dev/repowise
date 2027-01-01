@@ -42,8 +42,6 @@ EXPLAINED_CONFIDENCE = 0.65
 _HANDED_OVER = re.compile(rb"[(,]\s*new (\w+)\s*\(")
 #: A string or config value that ends in a type: ``"My.App.Handler"``, ``type: app:Handler``.
 _TYPE_PATH = re.compile(rb"(?<!\w)\w{1,60}[.:]([A-Z]\w{0,80})\b(?!\.)")
-_BUILT_PREFIX = re.compile(rb"\"(\w{2,})(?:\{|\"\s*\+)")
-_BUILT_SUFFIX = re.compile(rb"(?:\}|\+\s*\")(_\w{2,})\"")
 
 
 class _Verdict(NamedTuple):
@@ -85,7 +83,9 @@ class UnusedMethodPass:
         }
         verdicts = self._searched(self._unreached(dead))
         dead = self._unreached(verdicts.keys())
-        return [self._finding(node, verdicts[node], dead) for node in sorted(dead)]
+        return [
+            self._finding(node, verdicts, dead) for node in sorted(dead) if not self._is_listed_above(node)
+        ]
 
     # -- candidates -------------------------------------------------------
 
@@ -180,7 +180,7 @@ class UnusedMethodPass:
         )
         methods = self.members.methods
         written = texts.written({methods[node]["name"] for node in dead})
-        built = _built_names(texts, self.rules.lookups)
+        built = self._built_names(texts)
         embedded = texts.embedded_in_docs()
         left = {
             node
@@ -190,12 +190,22 @@ class UnusedMethodPass:
             and not methods[node]["name"].startswith(built[0])
             and not methods[node]["name"].endswith(built[1])
         }
+        left -= self.rules.bound_by_name(left, texts)
         types = self._type_uses(texts, {self._type_name(node) for node in left})
         return {
             node: self._verdict(node, written[methods[node]["name"]], types)
             for node in left
             if self._type_name(node) not in types.called_by_name
         }
+
+    def _built_names(self, texts: NameSearch) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """The starts and endings of method names some code file builds to look one up."""
+        starts: set[str] = set()
+        endings: set[str] = set()
+        for _, blob, _ in texts.files_with(self.rules.lookups):
+            starts.update(m.decode() for m in self.rules.built_start.findall(blob))
+            endings.update(m.decode() for m in self.rules.built_end.findall(blob))
+        return tuple(sorted(starts)), tuple(sorted(endings))
 
     def _type_name(self, node: str) -> str:
         return last_name(self.members.methods[node].get("parent_name"))
@@ -212,6 +222,7 @@ class UnusedMethodPass:
             or place.path in self._unread
             or (place.path.endswith(self.members.suffix) and place.path not in self.ctx._parsed_files)
             or static
+            or (place.called and self.rules.skips_local_types)
             for place in written.mentions
         )
 
@@ -256,7 +267,7 @@ class UnusedMethodPass:
 
     def _verdict(self, node: str, written: Written, types: _TypeUses) -> _Verdict:
         data = self.members.methods[node]
-        doubt = types.doubts.get(self._type_name(node))
+        doubt = types.doubts.get(self._type_name(node)) or self.rules.outside_use(node)
         if written.documented and data.get("visibility") == "public":
             doubt = f"{written.documented} documents a call of '{data['name']}'"
         if doubt:
@@ -274,7 +285,20 @@ class UnusedMethodPass:
 
     # -- findings ---------------------------------------------------------
 
-    def _finding(self, node: str, verdict: _Verdict, dead: AbstractSet[str]) -> DeadCodeFindingData:
+    def _is_listed_above(self, node: str) -> bool:
+        """Whether the finding on a base of *node* stands for it too."""
+        return self.rules.lists_families_once and any(
+            self.rules.answers(node, other) for other in self._keeps.get(node, ())
+        )
+
+    def _finding(
+        self, node: str, verdicts: dict[str, _Verdict], dead: AbstractSet[str]
+    ) -> DeadCodeFindingData:
+        """The finding on *node*, and on its overrides where it stands for them: then it is
+        as sure as the least sure of them, and says where each one is."""
+        others = sorted(self._family(node)) if self.rules.lists_families_once else []
+        verdict = min((verdicts[one] for one in (node, *others)), key=_sureness)
+        places = [self.members.methods[one] for one in others]
         data = self.members.methods[node]
         name, path = data["name"], data["file_path"]
         finding = DeadCodeFindingData(
@@ -283,8 +307,11 @@ class UnusedMethodPass:
             symbol_name=name,
             symbol_kind="method",
             confidence=verdict.confidence,
-            reason=f"Method '{name}' of '{self._type_name(node)}' {self._why_dead(node, dead)}",
-            evidence=[verdict.evidence],
+            reason=f"Method '{name}' of '{self._type_name(node)}' {self._why_dead(node, others, dead)}",
+            evidence=[
+                verdict.evidence,
+                *(f"Remove with it: {data['file_path']}:{data.get('start_line')}" for data in places),
+            ],
             safe_to_delete=False,
             **_symbol_span(data),
             **self.ctx._git_fields(path),
@@ -293,12 +320,13 @@ class UnusedMethodPass:
             finding.doubt(Doubt.OUTSIDE_USE)
         return finding
 
-    def _why_dead(self, node: str, dead: AbstractSet[str]) -> str:
-        """What the reason says after the method's name: which unused methods go with it."""
+    def _why_dead(self, node: str, others: list[str], dead: AbstractSet[str]) -> str:
+        """What the reason says after the method's name: which unused methods go with it.
+        What uses one of the *others* the finding stands for uses the method."""
         family = self._family(node)
         users = {
             user
-            for user, _, edge in self.graph.in_edges(node, data=True)
+            for user, _, edge in self.graph.in_edges([node, *others], data=True)
             if user in dead and edge.get("edge_type") not in NON_DEPENDENCY_EDGE_TYPES
         } - {node}
         why = "is not used in this repository"
@@ -327,6 +355,10 @@ class UnusedMethodPass:
         return ", ".join(names[:3]) + more
 
 
+def _sureness(verdict: _Verdict) -> tuple[bool, float]:
+    return not verdict.doubted, verdict.confidence
+
+
 class _TypeUses(NamedTuple):
     #: Types whose members something calls by name: in an attribute, as a JSON-RPC target,
     #: from the script of a page.
@@ -342,15 +374,3 @@ def _named_by_path(path: str, blob: bytes, types: set[str]) -> Iterator[tuple[st
     for match in _TYPE_PATH.finditer(blob):
         if (name := match.group(1).decode()) in types:
             yield name, f"{path} names its type '{name}'"
-
-
-def _built_names(
-    texts: NameSearch, lookups: frozenset[str]
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The starts and endings of method names some code file builds to look one up."""
-    starts: set[str] = set()
-    endings: set[str] = set()
-    for _, blob, _ in texts.files_with(lookups):
-        starts.update(m.decode() for m in _BUILT_PREFIX.findall(blob))
-        endings.update(m.decode() for m in _BUILT_SUFFIX.findall(blob))
-    return tuple(sorted(starts)), tuple(sorted(endings))

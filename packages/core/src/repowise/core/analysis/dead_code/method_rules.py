@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, ClassVar
 
 from .method_families import MethodFamilies
+from .method_mentions import NameSearch
 
 if TYPE_CHECKING:
     from .analyzer import DeadCodeAnalyzer
@@ -20,6 +23,15 @@ class MethodRules(ABC):
     lookups: ClassVar[frozenset[str]]
     #: What puts an object into a collection of ours.
     collects: ClassVar[frozenset[str]]
+    #: The start and the ending of a name that code builds, in a file with one of ``lookups``.
+    built_start: ClassVar[re.Pattern[bytes]]
+    built_end: ClassVar[re.Pattern[bytes]]
+
+    #: Whether the parser leaves out the methods of a class declared inside a method, which
+    #: may override one of ours: then any place that could declare one holds its name.
+    skips_local_types: ClassVar[bool] = False
+    #: Whether a base and its overrides are one finding, on the topmost, and not one each.
+    lists_families_once: ClassVar[bool] = False
 
     def __init__(self, ctx: DeadCodeAnalyzer) -> None:
         self.ctx = ctx
@@ -41,6 +53,14 @@ class MethodRules(ABC):
     @abstractmethod
     def answers(self, node: str, base: str) -> bool:
         """Whether *node* implements or overrides *base*, so that the two compile only together."""
+
+    def bound_by_name(self, nodes: Iterable[str], texts: NameSearch) -> set[str]:
+        """Which of *nodes* a text names, or finds, in a way only this language has."""
+        return set()
+
+    def outside_use(self, node: str) -> str | None:
+        """Why code outside the repository may use *node*, where that only lowers the claim."""
+        return None
 
     def _is_exported(self, data: dict, owner: dict) -> bool:
         """An open member of an open type in a project that ships as a package. The project

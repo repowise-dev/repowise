@@ -68,6 +68,15 @@ def test_the_csharp_label_covers_the_kinds_its_sample_judged():
     assert labelled == set(DeadCodeKind) - {DeadCodeKind.UNUSED_METHOD}
 
 
+def test_java_methods_carry_a_label_of_their_own():
+    from repowise.core.analysis.dead_code.models import DeadCodeKind
+
+    rows = [{"file_path": "src/A.java", "kind": kind.value} for kind in DeadCodeKind]
+    others, methods = preview_lines("dead_code", rows, kind="kind", get=_get)
+    assert "measured 37% precision" in others
+    assert methods.startswith("Dead code on Java: preview, not measured: unused methods")
+
+
 def test_preview_note_quotes_the_measurement():
     assert preview_note(_row("refactoring", "preview")) == _NOTE
     unmeasured = LanguageGate(

@@ -336,6 +336,14 @@ CSHARP_COLLECTION_MEMBERS: frozenset[str] = frozenset({
 })
 
 
+#: Members of the JDK types the heritage reader leaves out as built in (``Closeable``,
+#: ``Iterable``, ``Throwable``), which the JDK calls whether ``@Override`` marks them or not.
+JAVA_BUILTIN_MEMBERS: frozenset[str] = frozenset({
+    "close", "fillInStackTrace", "forEach", "getCause", "getLocalizedMessage", "getMessage",
+    "getStackTrace", "initCause", "iterator", "printStackTrace", "setStackTrace", "spliterator",
+})
+
+
 def is_csharp_runtime_name(name: str, owner: str | None = None) -> bool:
     """Whether .NET or a host may call a C# method *name* of the type *owner* with no call written."""
     return (

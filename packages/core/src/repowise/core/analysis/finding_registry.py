@@ -137,8 +137,8 @@ _NONE_SERVED = "No opportunity was served to judge."
 _IN_MEMORY = "In-memory lookups are read as database calls."
 _ONE_PLAN = "One judged plan was not acceptable as written."
 
-#: The dead-code kinds the C# sample judged. ``unused_method`` came later and was
-#: judged by itself (docs/layers/DEAD_CODE.md), so it carries no label.
+#: The dead-code kinds the C# and Java samples judged. ``unused_method`` came later and
+#: is judged by itself (docs/layers/DEAD_CODE.md): on C# it carries no label.
 _WITHOUT_METHODS = frozenset(
     {"unreachable_file", "unused_export", "unused_internal", "zombie_package"}
 )
@@ -169,7 +169,8 @@ _GATE_ROWS: tuple[_GateRow, ...] = (
     ("performance", "c", None, "no served opportunities on 2 C repos", _NONE_SERVED, _PREVIEW, _REAUDIT_DATE),
     ("performance", "cpp", None, "no served opportunities on 2 C++ repos", _NONE_SERVED, _PREVIEW, _REAUDIT_DATE),
     # Dead code: pooled precision, with the lowest corpus in the corpus words.
-    ("dead_code", "java", 0.37, "30 judged findings from 3 Java repos (lowest 0%)", "Android manifest and layout uses are unseen.", _PREVIEW, _REAUDIT_DATE),
+    ("dead_code", "java", 0.37, "30 judged findings from 3 Java repos (lowest 0%)", "Android manifest and layout uses are unseen.", _PREVIEW, _REAUDIT_DATE, "precision", _WITHOUT_METHODS),
+    ("dead_code", "java", None, "unused methods, no judged sample yet", "Listed only when asked for.", _PREVIEW, "2027-01-02", "precision", frozenset({"unused_method"})),
     ("dead_code", "csharp", 0.26, "80 judged findings from 2 C# repos (lowest 5%)", "Custom MEF export attributes and C# 14 extension blocks are unseen.", _PREVIEW, _REAUDIT_DATE, "precision", _WITHOUT_METHODS),
     ("dead_code", "c", 0.66, "35 judged findings from 2 C repos (lowest 0%)", "P/Invoke exports are unseen.", _PREVIEW, _REAUDIT_DATE),
     ("dead_code", "cpp", 0.68, "25 judged findings from 1 C++ repo", "Build-listed translation units and macro uses are unseen.", _PREVIEW, _REAUDIT_DATE),
@@ -382,11 +383,12 @@ def preview_lines(
     kind: str,
     get: Callable[[Any, str], Any] = getattr,
 ) -> list[str]:
-    """One ``"<Layer> on <Language>: <note>"`` line per preview language among
+    """One ``"<Layer> on <Language>: <note>"`` line per preview gate among
     the listed *rows*, for a terminal report to print under its list."""
+    gates = (preview_for(layer, get(row, "file_path") or "", get(row, kind)) for row in rows)
     return [
-        f"{_LAYER_LABEL[layer]} on {language_label(language)}: {note}"
-        for language, note in served_previews(layer, rows, kind=kind, get=get).items()
+        f"{_LAYER_LABEL[layer]} on {language_label(gate.language)}: {preview_note(gate)}"
+        for gate in dict.fromkeys(gate for gate in gates if gate is not None)
     ]
 
 

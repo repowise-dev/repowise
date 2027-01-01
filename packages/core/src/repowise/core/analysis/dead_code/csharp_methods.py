@@ -44,6 +44,8 @@ class CSharpMethods(MethodRules):
     families = CSharpMembers
     lookups = frozenset({"GetMethod", "GetMethods", "GetRuntimeMethod", "InvokeMember"})
     collects = frozenset({"Add", "AddRange", "Enqueue", "Insert", "Push", "TryAdd"})
+    built_start = re.compile(rb"\"(\w{2,})(?:\{|\"\s*\+)")
+    built_end = re.compile(rb"(?:\}|\+\s*\")(_\w{2,})\"")
     members: CSharpMembers
 
     def __init__(self, ctx: DeadCodeAnalyzer) -> None:

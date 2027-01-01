@@ -1706,7 +1706,8 @@ dead_code:
   detect_unreachable_files: true
   detect_unused_exports: true
   detect_unused_internals: false   # off by default, higher false positive rate
-  detect_unused_methods: true      # C# only
+  detect_unused_methods: true      # C#
+  detect_java_methods: false       # preview, off by default
   detect_zombie_packages: true
   min_confidence: 0.4
   safe_to_delete_threshold: 0.7

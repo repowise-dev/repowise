@@ -335,6 +335,21 @@ _CSHARP_MEMBER_READERS: frozenset[str] = frozenset({
 })  # fmt: skip
 
 
+#: Java annotations on a type whose reader (a mapper, a serializer, a container, a test
+#: runner, a code generator) reaches members that carry no mark of their own.
+_JAVA_MEMBER_READERS = re.compile(
+    r"Aspect|AutoValue|ConfigMapping|Configuration|ConfigurationProperties|Controller|DatabaseView"
+    r"|Document|Embeddable|Entity|ExtendWith|Extension|Immutable|Json\w*|MappedSuperclass|Mapper"
+    r"|Mixin\w*|Path|Plugin|RegisterForReflection|RestController|RunWith|Table|Test\w*|WebService"
+    r"|Xml\w*"
+)
+#: Annotations on a method that make nobody call it, beside the inert ones of every kind.
+_JAVA_UNCALLED_MARKS: frozenset[str] = frozenset({
+    "CanIgnoreReturnValue", "CheckForNull", "CheckReturnValue", "Contract", "GuardedBy", "NotNull",
+    "SneakyThrows", "Synchronized", "VisibleForTesting",
+})  # fmt: skip
+
+
 #: ``derive(Debug, Clone)``: the names inside are the marks.
 _DERIVE_RE: re.Pattern[str] = re.compile(r"\s*derive\s*\((.*)\)\s*", re.DOTALL)
 
@@ -360,6 +375,14 @@ def csharp_attribute_caller(method: Iterable[str], owner: Iterable[str]) -> str 
     calling = attribute_names(method) - _DOTNET_INERT
     calling |= attribute_names(owner) & _CSHARP_MEMBER_READERS
     return min(calling, default=None)
+
+
+def java_annotation_caller(method: Iterable[str], owner: Iterable[str]) -> str | None:
+    """The annotation of a Java *method*, or of the type around it, whose reader may call it."""
+    calling = {base.rpartition(".")[2] for base in _decorator_bases(method)}
+    calling -= _JAVA_INERT | _JAVA_UNCALLED_MARKS
+    readers = (base.rpartition(".")[2] for base in _decorator_bases(owner))
+    return min(calling.union(filter(_JAVA_MEMBER_READERS.fullmatch, readers)), default=None)
 
 
 def _declared_deliberately_unused(decorators: Iterable[str]) -> bool:

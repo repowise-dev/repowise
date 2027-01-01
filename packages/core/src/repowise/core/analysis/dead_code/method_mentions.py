@@ -69,6 +69,8 @@ class Mention(NamedTuple):
     #: Written without an object before it, so only code inside the type, or a
     #: static import of it, can mean the member.
     bare: bool
+    #: Followed by parameters or arguments, so it may declare a method no parser read.
+    called: bool = False
 
 
 class Written(NamedTuple):
@@ -234,7 +236,7 @@ class _Code:
         for at, line in code:
             before = self._blob[max(0, at - 40) : at]
             tied = _ON_OBJECT.search(before) or _SUBSCRIBED.search(before)
-            out.append(Mention(self._path, line, bare=not tied))
+            out.append(Mention(self._path, line, bare=not tied, called=self._is_called(name, at)))
         return out
 
     def _is_called(self, name: bytes, at: int) -> bool:
