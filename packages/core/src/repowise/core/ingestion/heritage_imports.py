@@ -81,8 +81,11 @@ def _names_of_others(parsed: ParsedFile) -> set[str]:
     if parsed.file_info.language == "python" and parsed.flow is not None:
         # The last statement to bind a name decides. A second class of it is ``Real#1`` there.
         for member in unpack_header(parsed.flow).members:
-            means = {a[1].partition("#")[0] for a in _atoms(member.value) if a[0] == "class"}
-            if member.name not in means:
+            means = {
+                one[1].partition("#")[0] if one and one[0] == "class" else None
+                for one in _may_be(member.value)
+            }
+            if means != {member.name}:
                 names.add(member.name)
     return names
 
@@ -101,32 +104,30 @@ def _passes_on(parsed: ParsedFile) -> bool:
     return any(b.local_name == "*" for imp in parsed.imports for b in imp.bindings)
 
 
-def _atoms(expression: Any) -> set[tuple[Any, ...]]:
-    """The classes and imports a type engine expression leads to."""
-    if not isinstance(expression, tuple):
-        return set()
-    if expression and expression[0] in ("class", "import"):
-        return {expression}
-    return {atom for part in expression for atom in _atoms(part)}
+def _may_be(expression: Any, table: Any = (), seen: frozenset[int] = frozenset()) -> set[Any]:
+    """What a type engine expression may be: classes, imports, and as it stands what is neither.
+
+    Without None, the stand-in for an import that failed.
+    """
+    head, *rest = expression or ("unread",)
+    if head == "slice":  # with a table of its own, which ``use`` points into
+        return _may_be(rest[1], rest[0])
+    if head == "use":
+        new = frozenset(rest[0]) - seen
+        return {one for at in new for one in _may_be(table[at], table, seen | new)}
+    if head in ("any", "choice", "loop"):
+        parts = rest[0] if head == "any" else rest
+        return {one for part in parts for one in _may_be(part, table, seen)}
+    if head in ("decorated", "item"):  # ``Port[Order]`` is a ``Port``
+        return _may_be(rest[0], table, seen)
+    return set() if head == "none" else {expression}
 
 
 def _python_bases(parsed: ParsedFile) -> dict[str, list[set[tuple[Any, ...]]]]:
     if parsed.file_info.language != "python" or parsed.flow is None:
         return {}
     types = unpack_header(parsed.flow).types
-    return {decl.symbol_id: [_base_atoms(base) for base in decl.bases] for decl in types if decl.symbol_id}
-
-
-def _base_atoms(base: Any) -> set[tuple[Any, ...]]:
-    """What a base may be, without what stands in its brackets: ``Port[Order]`` is a ``Port``."""
-    if base and base[0] == "slice":  # with a table of its own, which ``use`` points into
-        _, table, written = base
-        while written and written[0] == "item":
-            written = written[1]
-        held = {table[at] for at in written[1]} if written and written[0] == "use" else set()
-        if held and all(atom[0] in ("class", "import") for atom in held):
-            return held
-    return _atoms(base)
+    return {decl.symbol_id: [_may_be(base) for base in decl.bases] for decl in types if decl.symbol_id}
 
 
 def _arity(arguments: str) -> int:

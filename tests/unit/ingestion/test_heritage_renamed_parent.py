@@ -469,6 +469,37 @@ def test_an_import_that_does_not_settle_the_parent_adds_no_edge(
             },
             "src/B.cs::Port",
         ),
+        (
+            {
+                "a.py": "class Real: ...\n",
+                "b.py": "class Port: ...\n",
+                "child.py": "from a import Real as Port\nfrom b import *\n\n\nclass Child(Port): ...\n",
+            },
+            "b.py::Port",
+        ),
+        (
+            {
+                "a.py": "class Real: ...\n\n\nfrom fast import *\n",
+                "child.py": "from a import Real as Port\n\n\nclass Child(Port): ...\n",
+            },
+            None,
+        ),
+        (
+            {
+                "a.py": "class Real: ...\n",
+                "child.py": "from a import Real as Port\n\nPort = object if __debug__ else Port\n\n\n"
+                "class Child(Port): ...\n",
+            },
+            None,
+        ),
+        (
+            {
+                "a.py": "import functools\n\n\n@functools.total_ordering\nclass Real: ...\n",
+                "b.py": "class Port: ...\n",
+                "child.py": "from a import Real as Port\n\n\nclass Child(Port): ...\n",
+            },
+            "a.py::Real",
+        ),
     ],
     ids=[
         "own-type-below", "value-below", "export-star", "same-line", "default-as", "csharp-inner-namespace",
@@ -477,6 +508,7 @@ def test_an_import_that_does_not_settle_the_parent_adds_no_edge(
         "python-class-body", "csharp-arity", "python-own-type-above", "python-optional-import",
         "python-other-import", "csharp-own-namespace", "python-either", "python-subscript",
         "typescript-default-beside-star", "csharp-generic-of-the-alias-name",
+        "python-star-below", "python-exporter-star-below", "python-other-value", "python-decorated",
     ],
 )
 def test_where_the_alias_stands_decides(
