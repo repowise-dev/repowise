@@ -40,7 +40,7 @@
 {%- endif -%}
 {%- set imp = facts.importers -%}
 {#- Where an import names a package or module, the importers are its, not the file's. -#}
-{%- set unit = labels["unit_" ~ imp.unit] if imp.unit else "" -%}
+{%- set unit = {"package": labels.unit_package, "module": labels.unit_module}.get(imp.unit, "") -%}
 {%- if imp.listed -%}
 {%- set _ = about.append((labels.file_unit_imported_by if unit else labels.file_imported_by).format(subject="{subject}", unit=unit, names=name_list(imp.listed))) -%}
 {%- elif imp.count -%}
