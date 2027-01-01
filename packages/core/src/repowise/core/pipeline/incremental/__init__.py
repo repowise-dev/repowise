@@ -81,6 +81,7 @@ from .loaders import (
     load_stored_model_reads,
     load_stored_performance_callers,
     load_unanswered_doc_names,
+    request_folder_rewalk,
 )
 from .persist_index import (
     persist_incremental_index,
@@ -134,6 +135,7 @@ __all__ = [
     "refresh_routes",
     "refresh_sites",
     "refresh_unchanged_history",
+    "request_folder_rewalk",
     "run_doc_drift_partial",
     "run_partial_analysis",
 ]

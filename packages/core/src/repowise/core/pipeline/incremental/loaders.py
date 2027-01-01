@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, MutableMapping
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
 from ._common import LogFn, _noop_log
+
+_Read = TypeVar("_Read")
 
 
 def _has_store(repo_path: Any) -> bool:
@@ -88,8 +90,8 @@ async def load_stored_git_rows(
 
 
 async def _read_git(
-    repo_path: Any, read: Callable[[Any, str], Awaitable[dict[str, dict[str, Any]]]]
-) -> dict[str, dict[str, Any]] | None:
+    repo_path: Any, read: Callable[[Any, str], Awaitable[_Read]]
+) -> _Read | None:
     """What *read* finds for the repository in its store; ``None`` when unreadable."""
     from sqlalchemy.exc import SQLAlchemyError
 
@@ -128,19 +130,38 @@ def gone_files(file_diffs: Iterable[Any] | None, parsed_files: Iterable[Any] | N
 
 
 def gone_git_paths(repo_path: Any, file_diffs: Iterable[Any] | None) -> set[str]:
-    """Paths this range deleted or renamed away that are gone from disk and git.
-
-    Keyed like ``git_metadata``: relative to the git root, which is not the
-    indexed directory when the index covers a subdirectory.
-    """
+    """Paths this range deleted or renamed away that are gone from disk and git."""
     from repowise.core.pipeline.persist import _FileLiveness
 
     removed = _removed_paths(file_diffs)
     if not repo_path or not removed:
         return set()
-    liveness = _FileLiveness(repo_path, git_root_keyed=True)
-    candidates = {key for path in removed if (key := liveness.key(path))}
-    return {path for path in candidates if not liveness.is_live(path)}
+    liveness = _FileLiveness(repo_path)
+    return {path for path in removed if not liveness.is_live(path)}
+
+
+async def request_folder_rewalk(repo_path: Any, state: MutableMapping[str, Any]) -> None:
+    """Have this update read git again when a subfolder's stored rows carry the repository's paths.
+
+    New rows are keyed by the index's paths. Beside them the old ones would stay for
+    every file the update does not touch, so *state* says the history is stale.
+    """
+    from repowise.core.ingestion.git_indexer import (
+        GIT_HISTORY_FOLDER_REWALK,
+        GIT_HISTORY_VERSION_KEY,
+    )
+    from repowise.core.ingestion.git_indexer.index_paths import folder_prefix
+    from repowise.core.pipeline.persist.git import git_rows_keyed_by_root
+
+    if not folder_prefix(repo_path):
+        return
+
+    async def keyed_by_root(session: Any, repo_id: str) -> bool:
+        return await git_rows_keyed_by_root(session, repo_id, repo_path)
+
+    # Rows that cannot be read may be old ones.
+    if await _read_git(repo_path, keyed_by_root) is not False:
+        state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_FOLDER_REWALK
 
 
 async def rank_fresh_git_rows(

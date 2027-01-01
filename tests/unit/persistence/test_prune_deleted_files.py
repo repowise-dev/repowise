@@ -98,10 +98,10 @@ async def test_deleted_file_is_pruned_from_every_table(async_session, repo_with_
     ("left", "git_row_stays"),
     [({"left_index": {"web/own.py"}}, False), ({"outside_links": {"web/own.py"}}, True)],
 )
-async def test_a_path_that_left_the_index_is_matched_in_each_tables_own_spelling(
+async def test_a_path_that_left_a_subfolder_s_index_leaves_every_table(
     async_session, tmp_path: Path, left: dict, git_row_stays: bool
 ):
-    """Git rows start at the git root, the other tables at the indexed folder."""
+    """Git rows name files as the other tables do, and keep a link that leads outside."""
     root = tmp_path / "web"
     for path in (root / "own.py", root / "web" / "own.py"):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -109,16 +109,15 @@ async def test_a_path_that_left_the_index_is_matched_in_each_tables_own_spelling
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", ".")
     repo = await insert_repo(async_session)
-    for path in ("web/own.py", "web/web/own.py"):
-        async_session.add(GitMetadata(repository_id=repo.id, file_path=path))
     for path in ("own.py", "web/own.py"):
+        async_session.add(GitMetadata(repository_id=repo.id, file_path=path))
         async_session.add(GraphMetric(repository_id=repo.id, node_id=path))
     await async_session.flush()
 
     await prune_deleted_file_rows(async_session, repo.id, root, **left)
 
     assert await _paths(async_session, GraphMetric, GraphMetric.node_id, repo.id) == {"own.py"}
-    kept = {"web/own.py", "web/web/own.py"} if git_row_stays else {"web/own.py"}
+    kept = {"own.py", "web/own.py"} if git_row_stays else {"own.py"}
     assert await _paths(async_session, GitMetadata, GitMetadata.file_path, repo.id) == kept
 
 
@@ -263,7 +262,9 @@ async def _seed_modules(session, *extra: str) -> str:
 
 
 @pytest.mark.parametrize("base_known", [True, False])
-async def test_a_committed_bulk_deletion_is_pruned(async_session, repo_after_bulk_delete, base_known):
+async def test_a_committed_bulk_deletion_is_pruned(
+    async_session, repo_after_bulk_delete, base_known
+):
     """Asked of the sync base's tree, and of history when the store names no usable base."""
     root = repo_after_bulk_delete
     if base_known:

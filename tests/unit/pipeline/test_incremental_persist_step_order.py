@@ -232,8 +232,8 @@ async def test_every_failing_step_degrades_and_only_range_scoped_ones_are_marked
     ]
 
 
-def test_deleted_paths_are_keyed_from_the_git_root(tmp_path: Path) -> None:
-    """git_metadata keys on the git root, also when the index covers a subdirectory."""
+def test_deleted_paths_are_keyed_from_the_indexed_folder(tmp_path: Path) -> None:
+    """git_metadata names files as the rest of the index does, also below the git root."""
     import subprocess
     from types import SimpleNamespace
 
@@ -248,7 +248,7 @@ def test_deleted_paths_are_keyed_from_the_git_root(tmp_path: Path) -> None:
         SimpleNamespace(path="moved.py", status="renamed", old_path="old.py"),
     ]
 
-    assert gone_git_paths(tmp_path / "pkg", diffs) == {"pkg/gone.py", "pkg/old.py"}
+    assert gone_git_paths(tmp_path / "pkg", diffs) == {"gone.py", "old.py"}
 
 
 @pytest.mark.parametrize(
