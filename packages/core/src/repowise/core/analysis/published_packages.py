@@ -320,12 +320,16 @@ def ci_command_arguments(facts: BuildFacts, command: re.Pattern[str]) -> Iterato
                 held[assignment[0]] = assignment[1]
             # An expression may hold ``&&`` or ``||``: make it one word first.
             line = _EXPRESSION.sub("{{expression}}", line)
-            for part in (line, *_shell_strings(line, text)):
-                for segment in _commands(part):
-                    match = command.search(segment)
-                    if match is None or _NOT_RUN.search(segment[: match.start()]):
-                        continue
-                    yield _bind(match.group(1), ChainMap(held, later))
+            for segment in _line_commands(line, text):
+                match = command.search(segment)
+                if match is None or _NOT_RUN.search(segment[: match.start()]):
+                    continue
+                yield _bind(match.group(1), ChainMap(held, later))
+
+
+def _line_commands(line: str, text: str) -> list[str]:
+    """The commands of one *line* of *text*, those in a string a shell runs included."""
+    return [c for part in (line, *_shell_strings(line, text)) for c in _commands(part)]
 
 
 def _shell_strings(line: str, text: str) -> list[str]:
@@ -414,11 +418,8 @@ def _called_scripts(text: str, folder: str, tree: Mapping[str, frozenset[str]]) 
         # A plain list item of a GitHub file is a path filter, never a command.
         if folder.startswith(".github") and re.match(r"\s*-\s+[^\s:]+$", line):
             continue
-        for part in (line, *_shell_strings(line, text)):
-            for segment in _commands(part):
-                script = _script_run(segment)
-                if script is not None:
-                    out.update(_existing(script, folder, tree))
+        for script in filter(None, map(_script_run, _line_commands(line, text))):
+            out.update(_existing(script, folder, tree))
     return out
 
 
@@ -1234,10 +1235,8 @@ def _jvm_builds(facts: BuildFacts) -> tuple[dict[str, _Build], dict[str, _Build]
     """Every Gradle and every Maven module dir, read once."""
     poms = {d: _pom(facts.read(d, "pom.xml") or "") for d in _dirs_with(facts, "pom.xml")}
     if "" in poms and not poms[""].deploys and _maven_build_releases(facts):
-        for manifest in facts.maven_reactor.declared_manifests:
-            module = posixpath.dirname(manifest)
-            if module in poms:
-                poms[module] = replace(poms[module], publishes_itself=True)
+        modules = {posixpath.dirname(m) for m in facts.maven_reactor.declared_manifests}
+        poms |= {d: replace(poms[d], publishes_itself=True) for d in modules & poms.keys()}
     scripts = {d: _gradle_scripts(facts, d, names) for d, names in facts.tree.items() if d not in poms}
     gradle_dirs = {d: found for d, found in scripts.items() if found}
     conventions = _gradle_conventions(facts) if gradle_dirs else {}
