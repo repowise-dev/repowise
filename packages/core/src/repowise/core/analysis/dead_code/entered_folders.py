@@ -24,18 +24,26 @@ _COMMAND_FILES = re.compile(
 _PATH = r"""(?:"([^"]+)"|'([^']+)'|([^\s"'`;&|(),{}<>]+))"""
 #: What changes the folder, or names the one a tool works in.
 _ENTERS = re.compile(
-    r"(?:(?<![\w./$-])(?:cd|pushd|Set-Location|Push-Location)\s+(?:-Path\s+|/d\s+)?"
-    r"|(?<![\w-])--(?:prefix|cwd|dir|directory|project-dir|workspace|filter)[=\s]\s*"
-    r"|(?<!\S)-C\s+"
+    r"(?:(?<![\w./$-])(?:cd|pushd|Set-Location|Push-Location)\s+(?:(?:-\w*|--|/d)\s+)*"
+    r"|(?<![\w-])--(?:prefix|cwd|dir|directory|project-dir)[=\s]\s*"
+    r"|(?<!\S)(?-i:-C)\s+"
     r"|(?<![\w-])working-?directory\s*[:=]\s*)" + _PATH,
     re.IGNORECASE,
+)
+#: A package manager picks a workspace package by its folder. ``dotnet test --filter`` picks tests.
+_PICKS = re.compile(
+    r"\b(?:p?npm|yarn|bun|turbo|lerna)\b[^;&|]*?\s--(?:workspace|filter)[=\s]\s*" + _PATH
 )
 #: The folder an image is built from, in a compose file or a GitHub workflow.
 _IMAGE_FILES = re.compile(r"(?:^|/)(?:docker-)?compose[^/]*\.ya?ml$|^\.github/", re.IGNORECASE)
 _IMAGE_FOLDER = re.compile(r"^\s*(?:-\s+)?(?:context|build)\s*:\s+" + _PATH)
 _COPIES = re.compile(r"^\s*(?:COPY|ADD)\s+(?!.*--from=)(.+)$", re.IGNORECASE)
 _WORD = re.compile(r""""([^"]+)"|'([^']+)'|(\S+)""")
-_COMMENT = re.compile(r"(?:^|\s)#|^\s*(?://|rem\b|::)", re.IGNORECASE)
+#: A comment, or a text of a YAML file that only describes.
+_NO_COMMAND = re.compile(
+    r"(?:^|\s)#|^\s*(?://|rem\b|::|(?:-\s+)?[\"']?(?:name|displayName|title|description|summary)[\"']?\s*:)",
+    re.IGNORECASE,
+)
 _PRINTS = re.compile(r"\b(?:echo|Write-Host|Write-Output)\b[^;&|]*$", re.IGNORECASE)
 _EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
 #: A variable a path starts with: the folder is read after it.
@@ -90,9 +98,9 @@ def _written_folders(text: str, image: bool) -> Iterator[str]:
     names the folders its images are built from."""
     for line in text.splitlines():
         line = _LEADING_VARIABLE.sub("", _EXPRESSION.sub("$E", line)).replace("\\", "/")
-        for match in _ENTERS.finditer(line):
+        for match in (*_ENTERS.finditer(line), *_PICKS.finditer(line)):
             before = line[: match.start()]
-            if not _COMMENT.search(before) and not _PRINTS.search(before):
+            if not _NO_COMMAND.search(before) and not _PRINTS.search(before):
                 yield _unquoted(match)
         built = _IMAGE_FOLDER.match(line) if image else None
         if built is not None:

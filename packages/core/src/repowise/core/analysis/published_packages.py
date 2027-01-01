@@ -247,9 +247,9 @@ _PACK_VALUE_OPTIONS = frozenset(
 )
 _SOLUTION_SUFFIXES = (".sln", ".slnx")
 _PROJECT_SUFFIXES = (".csproj", ".vbproj", ".fsproj")
+_PROGRAM_OUTPUTS = ("exe", "winexe")
 #: SDKs whose projects are apps, not libraries: a web app (also a classic
 #: ASP.NET one on ``MSBuild.SDK.SystemWeb``) or a worker service.
-_PROGRAM_OUTPUTS = ("exe", "winexe")
 _UNPACKED_SDKS = ("microsoft.net.sdk.web", "msbuild.sdk.systemweb", "microsoft.net.sdk.worker")
 
 
