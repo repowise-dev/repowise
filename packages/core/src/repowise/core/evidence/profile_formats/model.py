@@ -144,10 +144,12 @@ def frame_language(path: str, function: str = "") -> FrameLanguage:
     (:func:`~repowise.core.frame_resolver.parse_clr_frame`), as ``dotnet-trace``
     writes it, is ``csharp``. One with a ``::`` scope (``ns::Class::method``, a
     collapsed C++ stack) is ``cpp``, placed by name at conversion
-    (:func:`~repowise.core.frame_resolver.place_cpp_frames`). Any language but the ten
+    (:func:`~repowise.core.frame_resolver.place_cpp_frames`). A PHP frame
+    (``App\\Cart::total``) is tagged by its reader, since its ``::`` would
+    otherwise read as C++. Any language but the eleven
     :func:`~repowise.core.frame_resolver.resolve_frames` checks (Go, Python,
-    JavaScript, Java, Kotlin, Rust, Pascal, C#, C and C++) is skipped there as
-    ``unsupported_language``.
+    JavaScript, Java, Kotlin, Rust, Pascal, C#, C, C++ and PHP) is skipped
+    there as ``unsupported_language``.
     """
     from repowise.core.frame_resolver import parse_clr_frame, parse_jvm_frame
 
