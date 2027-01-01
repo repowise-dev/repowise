@@ -464,6 +464,20 @@ class TestNats:
     def test_nothing_without_a_nats_client(self, tmp_path: Path, rel: str, src: str) -> None:
         assert _extract(tmp_path, rel, src) == []
 
+    @pytest.mark.parametrize(
+        "call",
+        [
+            'nc.QueueSubscribe("events.created", "workers", h)',
+            'nc.SubscribeSync("events.created")',
+            'nc.QueueSubscribeSync("events.created", "workers")',
+            'nc.ChanSubscribe("events.created", ch)',
+            'nc.ChanQueueSubscribe("events.created", "workers", ch)',
+        ],
+    )
+    def test_go_subscriptions(self, tmp_path: Path, call: str) -> None:
+        c = _one(_extract(tmp_path, "sub.go", _NATS_GO + call + "\n"), "consumer")
+        assert c.contract_id == "topic::events.created"
+
     def test_an_unrelated_receiver_is_not_nats(self, tmp_path: Path) -> None:
         assert _extract(tmp_path, "x.ts", _NATS_TS + "store.subscribe('state', h);") == []
 
