@@ -760,11 +760,13 @@ _CITE_RUN_RE = re.compile(
     rf"[ \t]*(?P<open>[(\[])?(?P<cites>{_CITE}(?:[,;]?[ \t]?{_CITE})*)(?(open)[)\]])"
 )
 _CITE_PARTS_RE = re.compile(r"`([^`\s]+):(\d+(?:-\d+)?)`")
+# `db.internal:5432-5440`, `ghcr.io/acme/app.v2:18`: a host, or an image in a registry.
+_HOST_RE = re.compile(r"[\w-][\w.-]*\.(?:com|net|org|io|dev|local|internal)(?:/.*)?")
 
 
 def _cites_file(path: str, lines: str) -> bool:
     """Whether ``path:lines`` names a file's lines, not a host's port or an image's tag."""
-    if "://" in path or not re.search(r"[A-Za-z]", path):
+    if "://" in path or _HOST_RE.fullmatch(path) or not re.search(r"[A-Za-z]", path):
         return False
     return "-" in lines or ("/" in path and "." in path.rsplit("/", 1)[-1])
 
