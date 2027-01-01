@@ -47,8 +47,7 @@ def _packages_by_file(index: UsageIndex, language: dict[str, str]) -> dict[str, 
         for node, basis in index.match(decl.name, decl.ecosystem)[1].items():
             for src, _names in index.by_target.get(node, ()) if basis == "inferred" else ():
                 # A name alone can be another ecosystem's: Python's ``glob`` is not npm's.
-                spoken = LANGUAGE_ECOSYSTEM.get(language.get(src, ""), decl.ecosystem)
-                if spoken == decl.ecosystem:
+                if LANGUAGE_ECOSYSTEM.get(language.get(src, "")) == decl.ecosystem:
                     out.setdefault(src, set()).add(_key(decl))
     return out
 

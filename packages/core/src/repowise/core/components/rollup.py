@@ -43,7 +43,8 @@ def rollup_component(
     dead_code_ran: bool,
     dead_need_a_look: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """Figures for one component from rows keyed by file path. *dead_rows* are the
+    """Figures for one component from rows keyed by file path. *git_rows* hold source
+    files only (``crud.git.code_file_rows``). *dead_rows* are the
     listed dead-code findings, *dead_need_a_look* the path of each one the list
     leaves out."""
     paths = list(files)
