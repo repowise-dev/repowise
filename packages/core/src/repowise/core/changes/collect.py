@@ -780,7 +780,7 @@ async def _reviewers(
     kept = [
         s
         for s in candidates
-        if (s["email"] or "").strip().lower() not in own
+        if own.isdisjoint((e or "").strip().lower() for e in (s["email"], *s["other_emails"]))
         and (s["name"] or "").strip().lower() not in own
     ][:REVIEWER_LIMIT]
     # Listed by name: the order says nothing about who matters more.
