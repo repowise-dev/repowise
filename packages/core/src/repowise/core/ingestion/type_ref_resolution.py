@@ -531,16 +531,22 @@ def _resolve_go_type_refs(
     sibling_files: frozenset[str] = frozenset(own_pkg.files) if own_pkg else frozenset()
     own_clause = _go_package_clause(from_path, index)
     candidates[""].update(f for f in sibling_files if _go_package_clause(f, index) == own_clause)
+    # An external test (``package x_test``) also sees what x's own tests export.
+    under_test = [f for f in sibling_files if _go_package_clause(f, index) != own_clause]
+    imports_own = False
     for imp in parsed.imports:
         files: Iterable[str] = index.files_for_import(imp.module_path)
         if not files and imp.resolved_file and not imp.resolved_file.startswith("external:"):
             files = (imp.resolved_file,)
         if not sibling_files.isdisjoint(files):
-            # An external test (``package x_test``) also sees what x's own tests export.
-            files = (f for f in sibling_files if _go_package_clause(f, index) != own_clause)
+            files, imports_own = under_test, True
         for file in files:
             for name in _go_names_of_import(imp, _go_package_clause(file, index)):
                 candidates.setdefault(name, set()).add(file)
+    if own_clause.endswith("_test") and not imports_own:
+        # It imports x by a path that no ``go.mod`` here explains, maybe with a dot.
+        for name in ("", own_clause.removesuffix("_test")):
+            candidates.setdefault(name, set()).update(under_test)
     # Sorted once: set iteration; first-match must be deterministic.
     sorted_candidates = {name: sorted(files - {from_path}) for name, files in candidates.items()}
 

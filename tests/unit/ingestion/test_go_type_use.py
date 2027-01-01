@@ -284,6 +284,14 @@ class TestGoQualifiedTypes:
         assert self._links(tmp_path, source, "Shown", where, **more) == {"store/export_test.go"}
         assert self._links(tmp_path, source, "Crate", where, **more) == {"store/buffer.go"}
 
+    @pytest.mark.parametrize(("dot", "written"), [(". ", "*Buffer"), ("", "*store.Buffer")])
+    def test_an_external_test_finds_its_package_by_an_unknown_path(
+        self, tmp_path: Path, dot: str, written: str
+    ) -> None:
+        source = f'package store_test\n\nimport {dot}"lib/store"\n\nfunc check(b {written}) {{}}\n'
+        found = self._links(tmp_path, source, path="store/store_test.go")
+        assert found == {"store/buffer.go"}
+
     def test_an_alias_hides_the_packages_own_name(self, tmp_path: Path) -> None:
         more = {"zlib/v2/decoder.go": "package json\n\ntype Buffer struct{}\n"}
         source = (
