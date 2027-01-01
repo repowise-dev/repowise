@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ async def _incremental_page_regen(
     prior_pages: dict[str, Any] | None = None,
     session_factory: Any | None = None,
     repo_id: str | None = None,
+    changes: _SyncChanges | None = None,
 ) -> list:
     """Regenerate only wiki pages affected by recent changes.
 
@@ -45,6 +47,7 @@ async def _incremental_page_regen(
             job_config,
             stale_pages,
             head,
+            changes,
         )
         if plan is None:
             return []
@@ -218,32 +221,26 @@ def _incremental_generation_config(repo_path: Path, job_config: dict, repo_wiki_
     )
 
 
-def _plan_incremental_page_regen(
-    repo_path: Path,
-    result: Any,
-    job_config: dict,
-    stale_pages: dict[str, float],
-    head: str | None,
-) -> tuple[list[Any], dict[str, Any], int, int, int] | None:
-    """Build an incremental regeneration plan without blocking the event loop.
+@dataclass(frozen=True)
+class _SyncChanges:
+    detector: Any
+    file_diffs: list[Any]
 
-    The caller runs this whole synchronous unit (git, ``ChangeDetector``, graph
-    ranking) in a worker thread.
-    """
+
+def _read_sync_changes(repo_path: Path, job_config: dict, head: str | None) -> _SyncChanges:
     state = _load_state(repo_path)
     base_ref = state.get("last_sync_commit") or job_config.get("before")
     if not base_ref:
         logger.info("incremental_page_regen_skipped", reason="no_base_ref")
-        return None
+        return _SyncChanges(None, [])
 
     if not head:
-        return None
+        return _SyncChanges(None, [])
     if head == base_ref:
         logger.info("incremental_page_regen_skipped", reason="no_new_commits")
-        return None
+        return _SyncChanges(None, [])
 
     from repowise.core.ingestion import ChangeDetector
-    from repowise.core.ingestion.change_detector import compute_adaptive_budget
     from repowise.core.repo_config import load_repo_config
 
     detector = ChangeDetector(
@@ -253,11 +250,32 @@ def _plan_incremental_page_regen(
         include_nested_repos=bool(state.get("include_nested_repos", False)),
     )
     file_diffs = detector.get_changed_files(base_ref, head)
+    return _SyncChanges(detector, file_diffs)
+
+
+def _plan_incremental_page_regen(
+    repo_path: Path,
+    result: Any,
+    job_config: dict,
+    stale_pages: dict[str, float],
+    head: str | None,
+    changes: _SyncChanges | None = None,
+) -> tuple[list[Any], dict[str, Any], int, int, int] | None:
+    """Build an incremental regeneration plan without blocking the event loop.
+
+    The caller runs this whole synchronous unit (git, ``ChangeDetector``, graph
+    ranking) in a worker thread.
+    """
+    from repowise.core.ingestion.change_detector import compute_adaptive_budget
+
+    if changes is None:
+        changes = _read_sync_changes(repo_path, job_config, head)
+    file_diffs = changes.file_diffs
     if not file_diffs:
         return None
 
     cascade_budget = compute_adaptive_budget(file_diffs, result.file_count)
-    affected = detector.get_affected_pages(
+    affected = changes.detector.get_affected_pages(
         file_diffs,
         result.graph_builder.graph(),
         cascade_budget,

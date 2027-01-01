@@ -376,7 +376,9 @@ def test_job_fts_skips_the_primary_index_for_a_member_without_its_own():
 
     primary = MagicMock(name="primary_fts")
     spec = SimpleNamespace(repo_id="member")
-    member_state = SimpleNamespace(fts=primary, workspace_fts={}, workspace_sessions={"member": object()})
+    member_state = SimpleNamespace(
+        fts=primary, workspace_fts={}, workspace_sessions={"member": object()}
+    )
     single_state = SimpleNamespace(fts=primary)
 
     assert _resolve_job_fts(member_state, spec) is None
@@ -480,6 +482,7 @@ async def test_incremental_page_regen_offloads_change_detection(session_factory,
         {"before": "base-sha"},
         stale_pages,
         "head-sha",
+        None,
     )
 
 
@@ -625,7 +628,10 @@ async def test_a_sync_links_the_pages_it_wrote_to_the_stored_ones(session_factor
         await upsert_page(
             session,
             **make_page_kwargs(
-                repo.id, page_id="file_page:b.py", target_path="b.py", metadata={"wiki_links": [link]}
+                repo.id,
+                page_id="file_page:b.py",
+                target_path="b.py",
+                metadata={"wiki_links": [link]},
             ),
         )
         await session.commit()
@@ -1126,7 +1132,9 @@ async def test_job_does_not_run_while_a_cli_update_holds_the_lock(session_factor
         with (
             patch("repowise.server.job_executor.run_pipeline", run_pipeline_mock),
             patch("repowise.server.job_executor._run_generate_job", run_generate_mock),
-            patch("repowise.server.provider_config.get_chat_provider_instance", return_value=object()),
+            patch(
+                "repowise.server.provider_config.get_chat_provider_instance", return_value=object()
+            ),
         ):
             await execute_job(job_id, app_state)
         # The CLI's lock is left in place for its owner.
@@ -1143,13 +1151,16 @@ async def test_job_does_not_run_while_a_cli_update_holds_the_lock(session_factor
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["sync", "generate", "single_page"])
-async def test_job_recovers_pending_decision_vectors_before_writing(session_factory, tmp_path, mode):
+async def test_job_recovers_pending_decision_vectors_before_writing(
+    session_factory, tmp_path, mode
+):
     import json
     from uuid import uuid4
 
     from repowise.core.persistence.vector_store import NumpyVectorStore
     from repowise.core.providers.embedding.base import MockEmbedder
     from repowise.core.update_lock import read_update_lock
+
     job_id = await _seed_job_with_config(session_factory, tmp_path, {"mode": mode})
     job = await _job_row(session_factory, job_id)
     embedder = MockEmbedder()
@@ -1174,8 +1185,11 @@ async def test_job_recovers_pending_decision_vectors_before_writing(session_fact
 
     async def writer(*args, **kwargs):
         writes.append(
-            (read_update_lock(tmp_path) is not None, journal.exists(),
-             await store.snapshot_vectors({key}))
+            (
+                read_update_lock(tmp_path) is not None,
+                journal.exists(),
+                await store.snapshot_vectors({key}),
+            )
         )
         return _fake_result()
 
@@ -1184,7 +1198,9 @@ async def test_job_recovers_pending_decision_vectors_before_writing(session_fact
             patch("repowise.server.job_executor.run_pipeline", side_effect=writer),
             patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock()),
             patch("repowise.server.job_executor._run_generate_job", side_effect=writer),
-            patch("repowise.server.provider_config.get_chat_provider_instance", return_value=object()),
+            patch(
+                "repowise.server.provider_config.get_chat_provider_instance", return_value=object()
+            ),
         ):
             await execute_job(job_id, app_state, session_factory_override=session_factory)
         assert writes == [(True, False, before)]
@@ -1424,3 +1440,75 @@ async def test_concurrent_phases_write_a_coherent_record(session_factory, tmp_pa
     async with session_factory() as session:
         job = await get_generation_job(session, job_id)
         assert (job.completed_pages, job.total_pages) == (41, 43)
+
+
+@pytest.mark.parametrize("with_model", [False, True])
+@pytest.mark.parametrize("status", ["renamed", "deleted"])
+async def test_sync_marks_pages_naming_removed_paths(session_factory, tmp_path, with_model, status):
+    from repowise.core.persistence.models import Page
+    from tests.unit.persistence.helpers import make_page_kwargs
+
+    (tmp_path / ".git").mkdir()
+    texts = {
+        "module_page:shop": "Uses `shop/refund.py`.",
+        "file_page:price.py": "Called by `shop/refund.py::refund`.",
+        "onboarding:guide": "Open `shop/refund.py`.",
+        "module_page:other": "See shop/refund.py or `shop/refund.pyi`.",
+        "document_section:guide": "Open `shop/refund.py`.",
+        "file_page:shop/refund.py": "Source `shop/refund.py`.",
+    }
+    async with session_factory() as session:
+        repo = await upsert_repository(session, name="shop", local_path=str(tmp_path))
+        repo_id = repo.id
+        job = await upsert_generation_job(
+            session, repository_id=repo_id, config={"mode": "sync", "before": "base"}
+        )
+        for key, content in texts.items():
+            kind, path = key.split(":")
+            await upsert_page(
+                session,
+                **make_page_kwargs(
+                    repo_id, page_id=key, page_type=kind, target_path=path, content=content
+                ),
+            )
+        await session.commit()
+
+    detector = MagicMock()
+    detector.get_changed_files.return_value = [
+        SimpleNamespace(
+            status=status,
+            path="shop/payback.py" if status == "renamed" else "shop/refund.py",
+            old_path="shop/refund.py" if status == "renamed" else None,
+        )
+    ]
+    detector.get_affected_pages.return_value = SimpleNamespace(regenerate=[])
+    result = _fake_result()
+    result.graph_builder = MagicMock()
+    provider = MagicMock(provider_name="openai", model_name="model") if with_model else None
+    app_state = SimpleNamespace(session_factory=session_factory, fts=None, vector_store=None)
+    with (
+        patch("repowise.server.job_executor.run_pipeline", AsyncMock(return_value=result)),
+        patch("repowise.server.job_executor.persist_pipeline_result", AsyncMock(return_value=[])),
+        patch("repowise.server.job_executor._read_head_sha", return_value="head"),
+        patch("repowise.server.job_executor._resolve_llm_client", return_value=(provider, None)),
+        patch(
+            "repowise.server.search_helpers.resolve_repo_vector_store", AsyncMock(return_value=None)
+        ),
+        patch("repowise.core.ingestion.ChangeDetector", return_value=detector),
+        patch("repowise.core.ingestion.change_detector.compute_adaptive_budget", return_value=5),
+        patch("repowise.core.generation.PageGenerator") as generator,
+    ):
+        await execute_job(job.id, app_state)
+
+    detector.get_changed_files.assert_called_once_with("base", "head")
+    assert detector.get_affected_pages.call_count == int(with_model)
+    generator.assert_not_called()
+    async with session_factory() as session:
+        stored = await get_generation_job(session, job.id)
+        assert stored.status == "completed", stored.error_message
+        stale = {
+            key
+            for key in texts
+            if (await session.get(Page, (repo_id, key))).freshness_status == "stale"
+        }
+    assert stale == {"module_page:shop", "file_page:price.py", "onboarding:guide"}

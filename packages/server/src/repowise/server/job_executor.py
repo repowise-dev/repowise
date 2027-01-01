@@ -58,6 +58,7 @@ from repowise.server.job_generate import (  # noqa: F401
 from repowise.server.job_incremental import (
     _incremental_page_regen,
     _plan_incremental_page_regen,  # noqa: F401
+    _read_sync_changes,
 )
 from repowise.server.job_records import (
     _complete_job_row,
@@ -721,10 +722,10 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
             run.progress.on_message("warning", f"{owed} {how} to rebuild this wiki.")
     head = await asyncio.to_thread(_read_head_sha, Path(spec.repo_path))
     result = await _run_index_pipeline(run, docs)
-    incremental_pages = await _sync_incremental_pages(run, result, head)
+    incremental_pages, gone = await _sync_incremental_pages(run, result, head)
     # Check again at the persistence boundary after the pipeline's read phase.
     await asyncio.to_thread(_refuse_older_analyzer, Path(spec.repo_path))
-    swept_page_ids = await _persist_index_result(run, result, incremental_pages)
+    swept_page_ids = await _persist_index_result(run, result, incremental_pages, gone=gone)
 
     all_pages = (result.generated_pages or []) + incremental_pages
     sections = getattr(result, "document_section_pages", None) or []
@@ -789,22 +790,39 @@ async def _run_index_pipeline(run: _JobRun, docs: _DocsPlan) -> Any:
     )
 
 
-async def _sync_incremental_pages(run: _JobRun, result: Any, head: str | None) -> list:
+async def _sync_incremental_pages(
+    run: _JobRun, result: Any, head: str | None
+) -> tuple[list, set[str]]:
     """Incremental page regeneration for sync mode.
 
     Sync indexes without docs, then regenerates only the pages affected by
     recent changes.
     """
     spec = run.spec
-    if spec.mode != "sync" or run.llm_client is None:
-        return []
+    if spec.mode != "sync":
+        return [], set()
+
+    from git.exc import BadName, GitError
+
+    from repowise.core.pipeline.persist.tombstones import gone_file_paths
+
+    try:
+        changes = await asyncio.to_thread(
+            _read_sync_changes, Path(spec.repo_path), spec.config, head
+        )
+    except (BadName, GitError, OSError, ValueError) as exc:
+        logger.warning("sync_change_detection_failed", error=redact_secrets(str(exc)))
+        return [], set()
+    gone = gone_file_paths(changes.file_diffs)
+    if run.llm_client is None:
+        return [], gone
     # The vector store re-embeds re-rendered pages; prior pages let an
     # unchanged prompt reuse its page instead of re-billing.
     from repowise.core.persistence import load_prior_pages
 
     async with get_session(run.session_factory) as session:
         prior_pages = await load_prior_pages(session, spec.repo_id)
-    return await _incremental_page_regen(
+    pages = await _incremental_page_regen(
         Path(spec.repo_path),
         result,
         run.llm_client,
@@ -816,10 +834,14 @@ async def _sync_incremental_pages(run: _JobRun, result: Any, head: str | None) -
         prior_pages=prior_pages,
         session_factory=run.session_factory,
         repo_id=spec.repo_id,
+        changes=changes,
     )
+    return pages, gone
 
 
-async def _persist_index_result(run: _JobRun, result: Any, incremental_pages: list) -> Any:
+async def _persist_index_result(
+    run: _JobRun, result: Any, incremental_pages: list, *, gone: set[str] | None = None
+) -> Any:
     """Write the pipeline result and any regenerated pages; return the swept page ids."""
     repo_id = run.spec.repo_id
     async with get_session(run.session_factory) as session:
@@ -846,6 +868,11 @@ async def _persist_index_result(run: _JobRun, result: Any, incremental_pages: li
             from repowise.core.pipeline.page_tree_sync import rebuild_page_tree
 
             await rebuild_page_tree(session, repo_id)
+
+        if gone:
+            from repowise.core.pipeline.persist.tombstones import mark_pages_naming_gone_files
+
+            await mark_pages_naming_gone_files(session, repo_id, gone)
 
         # Every store is final: the views the overview and dashboard read.
         from repowise.core.persistence.crud.analysis.actions import write_read_snapshots
