@@ -5,7 +5,7 @@ from __future__ import annotations
 from tree_sitter import Node
 
 from ...models import HeritageRelation
-from ...type_names import bare_type_name, strip_call_arguments
+from ...type_names import bare_type_name, qualified_spelling, strip_call_arguments
 from ..helpers import node_text
 
 
@@ -42,8 +42,8 @@ def _extract_csharp_heritage(
             continue
         if base.type == "argument_list":
             continue
-        text = node_text(base, src).strip()
-        bare = bare_type_name(strip_call_arguments(text))
+        text = strip_call_arguments(node_text(base, src).strip())
+        bare = bare_type_name(text)
         if not bare or bare == name:
             continue
         looks_interface = bare.startswith("I") and len(bare) > 1 and bare[1].isupper()
@@ -58,5 +58,6 @@ def _extract_csharp_heritage(
                 parent_name=bare,
                 kind=kind,
                 line=line,
+                written=qualified_spelling(text),
             )
         )

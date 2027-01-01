@@ -1,0 +1,321 @@
+"""A class whose import renames its parent (``use App\\Port as Contract``) has that parent."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+
+# The parent's file and text, then the child's, then a decoy's. Each child has its parent's own
+# name, the usual reason for the rename, and the decoy declares the alias as another type.
+CASES = {
+    "php": (
+        "app/Contracts/Mailer.php",
+        "<?php\nnamespace App\\Contracts;\ninterface Mailer { public function send(); }\n",
+        "app/Services/Mailer.php",
+        "<?php\nnamespace App\\Services;\nuse App\\Contracts\\Mailer as Port;\n"
+        "class Mailer implements Port { public function send() {} }\n",
+        "app/Other/Port.php",
+        "<?php\nnamespace App\\Other;\nclass Port {}\n",
+    ),
+    "python": (
+        "app/contracts.py",
+        "class Mailer:\n    def send(self): ...\n",
+        "app/services.py",
+        "from app.contracts import Mailer as Port\n\n\n"
+        "class Mailer(Port):\n    def send(self): ...\n",
+        "app/other.py",
+        "class Port: ...\n",
+    ),
+    "typescript": (
+        "src/contracts.ts",
+        "export interface Mailer { send(): void }\n",
+        "src/services.ts",
+        "import { Mailer as Port } from './contracts';\n"
+        "export class Mailer implements Port { send() {} }\n",
+        "src/other.ts",
+        "export class Port {}\n",
+    ),
+    "javascript": (
+        "src/contracts.js",
+        "export class Mailer { send() {} }\n",
+        "src/services.js",
+        "import { Mailer as Port } from './contracts.js';\n"
+        "export class Mailer extends Port { send() {} }\n",
+        "src/other.js",
+        "export class Port {}\n",
+    ),
+    "kotlin": (
+        "src/main/kotlin/app/contracts/Mailer.kt",
+        "package app.contracts\ninterface Mailer { fun send() }\n",
+        "src/main/kotlin/app/services/Mailer.kt",
+        "package app.services\nimport app.contracts.Mailer as Port\n"
+        "class Mailer : Port { override fun send() {} }\n",
+        "src/main/kotlin/app/other/Port.kt",
+        "package app.other\nclass Port\n",
+    ),
+    "scala": (
+        "src/main/scala/app/contracts/Mailer.scala",
+        "package app.contracts\ntrait Mailer { def send(): Unit }\n",
+        "src/main/scala/app/services/Mailer.scala",
+        "package app.services\nimport app.contracts.{Mailer => Port}\n"
+        "class Mailer extends Port { def send(): Unit = {} }\n",
+        "src/main/scala/app/other/Port.scala",
+        "package app.other\nclass Port\n",
+    ),
+    "rust": (
+        "src/contracts.rs",
+        "pub trait Mailer { fn send(&self); }\n",
+        "src/services.rs",
+        "use crate::contracts::Mailer as Port;\npub struct Mailer;\n"
+        "impl Port for Mailer { fn send(&self) {} }\n",
+        "src/other.rs",
+        "pub trait Port {}\n",
+    ),
+    "csharp": (
+        "src/Contracts/Mailer.cs",
+        "namespace App.Contracts;\npublic interface Mailer { void Send(); }\n",
+        "src/Services/Mailer.cs",
+        "using Port = App.Contracts.Mailer;\nnamespace App.Services;\n"
+        "public class Mailer : Port { public void Send() {} }\n",
+        "src/Other/Port.cs",
+        "namespace App.Other;\npublic class Port {}\n",
+    ),
+}
+_KINDS = {"extends", "implements"}
+
+
+def _parents(root: Path, files: dict[str, str]) -> set[tuple[str, str]]:
+    if any(path.endswith(".rs") for path in files):
+        files = {
+            **files,
+            "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\n',
+            "src/lib.rs": "pub mod contracts;\npub mod services;\npub mod other;\n",
+        }
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    parser, builder = ASTParser(), GraphBuilder(repo_path=root)
+    for fi in FileTraverser(root).traverse():
+        builder.add_file(parser.parse_file(fi, Path(fi.abs_path).read_bytes()))
+    return {
+        (u, v)
+        for u, v, data in builder.build().edges(data=True)
+        if data.get("edge_type") in _KINDS
+    }
+
+
+@pytest.mark.parametrize("language", CASES)
+def test_a_renamed_parent_is_the_one_the_import_names(tmp_path: Path, language: str) -> None:
+    base, base_text, child, child_text, other, other_text = CASES[language]
+    parents = _parents(tmp_path, {base: base_text, child: child_text, other: other_text})
+    assert parents == {(f"{child}::Mailer", f"{base}::Mailer")}
+
+
+#: What each child of CASES imports, and a type of that name outside the repository.
+OUTSIDE = {
+    "php": ("App\\Contracts\\Mailer", "Vendor\\Mail\\Mailer"),
+    "python": ("app.contracts", "vendor.mail"),
+    "typescript": ("./contracts", "vendor-mail"),
+    "javascript": ("./contracts.js", "vendor-mail"),
+    "kotlin": ("app.contracts.Mailer", "vendor.mail.Mailer"),
+    "scala": ("app.contracts", "vendor.mail"),
+    "rust": ("crate::contracts", "vendor_mail"),
+    "csharp": ("App.Contracts.Mailer", "Vendor.Mail.Mailer"),
+}
+
+
+@pytest.mark.parametrize("language", CASES)
+def test_a_renamed_parent_from_outside_is_no_type_of_the_repository(
+    tmp_path: Path, language: str
+) -> None:
+    """Neither the type with the parent's real name nor the one named like the alias."""
+    base, base_text, child, child_text, other, other_text = CASES[language]
+    inside, outside = OUTSIDE[language]
+    assert inside in child_text
+    child_text = child_text.replace(inside, outside)
+    assert _parents(tmp_path, {base: base_text, child: child_text, other: other_text}) == set()
+
+
+_PHP_CONTROLLER = "<?php\nnamespace App\\Http;\nclass Controller {}\n"
+
+
+@pytest.mark.parametrize("imported", ["Vendor\\Routing\\Controller", "App\\Http\\Controller"])
+def test_a_php_use_names_the_namespace_of_the_parent(tmp_path: Path, imported: str) -> None:
+    parents = _parents(
+        tmp_path,
+        {
+            "app/Http/Controller.php": _PHP_CONTROLLER,
+            "app/Api/ApiController.php": f"<?php\nnamespace App\\Api;\nuse {imported};\n"
+            "class ApiController extends Controller {}\n",
+        },
+    )
+    linked = {("app/Api/ApiController.php::ApiController", "app/Http/Controller.php::Controller")}
+    assert parents == (linked if imported.startswith("App") else set())
+
+
+def test_a_php_parent_is_of_the_kind_the_clause_takes(tmp_path: Path) -> None:
+    parents = _parents(
+        tmp_path,
+        {
+            "app/Http/Controller.php": _PHP_CONTROLLER,
+            "app/Api/Api.php": "<?php\nnamespace App\\Api;\nuse App\\Http\\Controller as Port;\n"
+            "class Api implements Port {}\n",
+        },
+    )
+    assert parents == set()
+
+
+def test_a_qualified_parent_is_not_the_imported_name(tmp_path: Path) -> None:
+    """``\\Port`` is the global class, whatever ``Port`` is imported as."""
+    parents = _parents(
+        tmp_path,
+        {
+            "app/Http/Controller.php": _PHP_CONTROLLER,
+            "lib/Port.php": "<?php\nclass Port {}\n",
+            "app/Api/Api.php": "<?php\nnamespace App\\Api;\nuse App\\Http\\Controller as Port;\n"
+            "class Api extends \\Port {}\n",
+        },
+    )
+    assert parents == {("app/Api/Api.php::Api", "lib/Port.php::Port")}
+
+
+def test_a_renamed_reexport_binds_no_name_of_the_file(tmp_path: Path) -> None:
+    parents = _parents(
+        tmp_path,
+        {
+            "src/base.ts": "export class Real {}\n",
+            "src/port.ts": "export class Port {}\n",
+            "src/child.ts": "export { Real as Port } from './base';\nexport * from './port';\n"
+            "export class Child extends Port {}\n",
+        },
+    )
+    assert parents == {("src/child.ts::Child", "src/port.ts::Port")}
+
+
+def test_a_csharp_alias_names_the_type_of_its_namespace(tmp_path: Path) -> None:
+    """Not the type of that name in another namespace, nor the generic one."""
+    child = "using Port = App.Contracts.Mailer;\nnamespace App;\npublic class Child : Port {}\n"
+    others = {
+        "src/Other.cs": "namespace App.Other;\npublic class Mailer {}\n",
+        "src/Generic.cs": "namespace App.Contracts;\npublic class Mailer<T> {}\n",
+    }
+    assert _parents(tmp_path / "a", {"src/Child.cs": child, **others}) == set()
+    plain = {"src/Mailer.cs": "namespace App.Contracts;\npublic class Mailer {}\n"}
+    assert _parents(tmp_path / "b", {"src/Child.cs": child, **others, **plain}) == {
+        ("src/Child.cs::Child", "src/Mailer.cs::Mailer")
+    }
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            "a.py": "class Real: ...\n",
+            "b.py": "class Other: ...\n",
+            "child.py": "from a import Real as Port\nfrom b import Other\n\n"
+            "Port = Other\n\n\nclass Child(Port): ...\n",
+        },
+        {
+            "src/a/Real.scala": "package a\nclass Real\n",
+            "src/q/Child.scala": "package q\nobject Box {\n  import a.{Real => Port}\n}\n"
+            "class Child extends Port\n",
+        },
+        {
+            "src/Real.cs": "namespace A;\npublic class Real {}\n",
+            "src/Child.cs": "namespace B {\n  using Port = A.Real;\n}\n"
+            "namespace D {\n  class Child : Port {}\n}\n",
+        },
+        {
+            "src/Real.php": "<?php\nnamespace A;\nclass Real {}\n",
+            "src/Child.php": "<?php\nnamespace B {\n  use A\\Real as Port;\n  class Other {}\n}\n"
+            "namespace D {\n  class Child extends Port {}\n}\n",
+        },
+        {
+            "src/contracts.rs": "pub trait Real {}\n",
+            "src/services.rs": "use crate::contracts::Real as Port;\n"
+            "#[derive(other::Port)]\npub struct Child;\n",
+            "src/other.rs": "",
+        },
+        {
+            "one/src/main/kotlin/a/Real.kt": "package a\nopen class Real\n",
+            "two/src/main/kotlin/a/Real.kt": "package a\nopen class Real\n",
+            "app/src/main/kotlin/q/Child.kt": "package q\nimport a.Real as Port\nclass Child : Port()\n",
+        },
+    ],
+    ids=["python-rebound", "scala-block", "csharp-block", "php-block", "rust-derive", "two-of-a-name"],
+)
+def test_an_import_that_does_not_settle_the_parent_adds_no_edge(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    assert _parents(tmp_path, files) == set()
+
+
+def test_a_second_declaration_in_the_tests_keeps_the_autoloaded_parent(tmp_path: Path) -> None:
+    parents = _parents(
+        tmp_path,
+        {
+            "composer.json": '{"autoload": {"psr-4": {"App\\\\": "app/"}}}',
+            "app/Http/Controller.php": _PHP_CONTROLLER,
+            "tests/fixtures/Http/Controller.php": _PHP_CONTROLLER,
+            "app/Api/Api.php": "<?php\nnamespace App\\Api;\nuse App\\Http\\Controller;\n"
+            "class Api extends Controller {}\n",
+        },
+    )
+    assert parents == {("app/Api/Api.php::Api", "app/Http/Controller.php::Controller")}
+
+
+def test_a_csharp_alias_of_an_interface_is_implemented(tmp_path: Path) -> None:
+    files = {
+        "src/IMailer.cs": "namespace A;\npublic interface IMailer {}\n",
+        "src/Child.cs": "using Port = A.IMailer;\nnamespace B;\npublic class Child : Port {}\n",
+    }
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    parser, builder = ASTParser(), GraphBuilder(repo_path=tmp_path)
+    for fi in FileTraverser(tmp_path).traverse():
+        builder.add_file(parser.parse_file(fi, Path(fi.abs_path).read_bytes()))
+    edge = builder.build().get_edge_data("src/Child.cs::Child", "src/IMailer.cs::IMailer")
+    assert edge is not None and edge["edge_type"] == "implements"
+
+
+def test_a_default_import_keeps_the_name_the_file_gives_it(tmp_path: Path) -> None:
+    parents = _parents(
+        tmp_path,
+        {
+            "src/base.ts": "export default class Base { run() {} }\n",
+            "src/child.ts": "import Base from './base';\nexport class Child extends Base {}\n",
+        },
+    )
+    assert parents == {("src/child.ts::Child", "src/base.ts::Base")}
+
+
+def test_a_renamed_barrel_export_is_not_a_type_of_the_alias_name(tmp_path: Path) -> None:
+    """The barrel declares another type under the alias, which the import does not name."""
+    parents = _parents(
+        tmp_path,
+        {
+            "src/base.ts": "export class Real {}\n",
+            "src/barrel.ts": "export { Real as Mailer } from './base';\nexport class Port {}\n",
+            "src/child.ts": "import { Mailer as Port } from './barrel';\n"
+            "export class Mailer extends Port {}\n",
+        },
+    )
+    assert parents == set()
+
+
+def test_a_rename_inside_another_function_does_not_reach_the_class(tmp_path: Path) -> None:
+    parents = _parents(
+        tmp_path,
+        {
+            "contracts.py": "class Mailer: ...\n",
+            "base.py": "class Port: ...\n",
+            "child.py": "from base import *\n\n\ndef helper():\n"
+            "    from contracts import Mailer as Port\n\n    return Port\n\n\n"
+            "class Child(Port): ...\n",
+        },
+    )
+    assert parents == {("child.py::Child", "base.py::Port")}

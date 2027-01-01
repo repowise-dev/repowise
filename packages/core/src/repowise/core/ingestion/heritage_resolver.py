@@ -18,6 +18,10 @@ Resolution tiers (checked in order, first match wins):
     Tier 1 — Same-file exact match (confidence 0.95)
         The parent name matches a class/interface/trait in the same file.
 
+    A parent an import renames, and any a PHP ``use`` names (confidence 0.90)
+        The type the import says, or no edge: the tiers below do not run. See
+        :mod:`.heritage_imports`.
+
     Tier 2a — Named import (confidence 0.90)
         The file imports the parent name, and that file declares it.
 
@@ -44,6 +48,7 @@ from typing import Any, NamedTuple, TypeVar
 
 import structlog
 
+from .heritage_imports import ImportedParents
 from .lang_helpers.python import is_local_definition, parameter_names
 from .languages.godot_project import CLASS_NAME, GodotProjects
 from .models import HeritageRelation, ParsedFile, Symbol, symbol_id_language
@@ -223,6 +228,7 @@ class HeritageResolver:
         self._apex_texts: dict[str, str] = {}
 
         self._build_indices(parsed_files)
+        self._imported_parents = ImportedParents(parsed_files, self._global_types, jvm_index)
 
     def _build_indices(self, parsed_files: dict[str, ParsedFile]) -> None:
         """Build type-level lookup indices from parsed file data."""
@@ -307,10 +313,21 @@ class HeritageResolver:
         return ResolvedHeritage(
             child_id=child_id,
             parent_id=found[0],
-            edge_type=_heritage_kind_to_edge_type(rel.kind),
+            edge_type=_heritage_kind_to_edge_type(self._kind(file_path, rel, found[0])),
             confidence=found[1],
             line=rel.line,
         )
+
+    def _kind(self, file_path: str, rel: HeritageRelation, parent_id: str) -> str:
+        """*rel*'s kind. C# reads it off the parent's name, which an alias hides."""
+        if (
+            rel.kind == "extends"
+            and self._parsed_files[file_path].file_info.language == "csharp"
+            and not parent_id.endswith(f"::{rel.parent_name}")
+            and self._imported_parents.is_kind(parent_id, frozenset({"interface"}))
+        ):
+            return "implements"
+        return rel.kind
 
     def _child_id(self, file_path: str, rel: HeritageRelation) -> str:
         """The symbol id of the type *rel* is written on."""
@@ -412,6 +429,10 @@ class HeritageResolver:
         own = self._same_file_parent(file_path, rel)
         if own is not None and (local is None or local[1]):
             return own, 0.95
+
+        settled, renamed = self._imported_parents.parent(file_path, rel)
+        if settled:
+            return renamed, 0.90
 
         # Tier 2a: specific imported name. One only another function imports
         # binds nothing here, so that import is read as a guess.
