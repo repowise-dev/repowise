@@ -54,7 +54,7 @@ _RPC_TARGET = re.compile(rb"\bAddLocalRpcTarget\b|\bJsonRpc\s*\.\s*Attach\b|\bne
 #: another casing: CefSharp, WebView2, the ``WebBrowser`` control and the older web view.
 _SCRIPT_TARGET = re.compile(
     rb"(?:\bJavascriptObjectRepository\s*\.\s*Register|\bRegister(?:Async)?JsObject"
-    rb"|\bAddHostObjectToScript|\bAddWebAllowedObject)\s*\(\s*(?:\w+\s*:\s*)?[^,()]+,"
+    rb"|\bAddHostObjectToScript|\bAddWebAllowedObject)\s*\(\s*[^,;]+,"
     rb"\s*(?:\w+\s*:\s*)?(?P<given>[^,;]+)"
     rb"|\bObjectForScripting\s*=(?!=)\s*(?P<set>[^;]+)"
 )
@@ -409,13 +409,13 @@ def _called_types(blob: bytes, types: set[str]) -> set[str]:
 
 def _script_targets(blob: bytes, types: set[str]) -> set[str]:
     """Which of *types* a C# file gives to the script of a page: the type it creates, or
-    declares the given variable with. All of them when the file does not show it."""
+    declares the given variable with. Every one the file names when it does not show that."""
     found: set[str] = set()
     for match in _SCRIPT_TARGET.finditer(blob):
         given = (match["given"] or match["set"]).strip()
         created = _CREATED.match(given)
         names = {created.group(1).decode()} if created else _declared_types(blob, given)
-        found |= types & names or types
+        found |= types & names if names else types
     return found
 
 
@@ -424,7 +424,7 @@ def _declared_types(blob: bytes, variable: bytes) -> set[str]:
     name = re.escape(variable.removeprefix(b"this.").rstrip(b") \t\r\n"))
     declared = re.findall(rb"\b(\w+)\??\s+" + name + rb"\s*[;=,){]", blob)
     created = re.findall(rb"\b" + name + rb"\s*=\s*new\s+(?:\w+\.)*(\w+)", blob)
-    return {found.decode() for found in (*declared, *created)}
+    return {found.decode() for found in (*declared, *created)} - {"var", "return"}
 
 
 def _named_by_path(path: str, blob: bytes, types: set[str]) -> Iterator[tuple[str, str]]:

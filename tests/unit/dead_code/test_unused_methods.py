@@ -178,11 +178,12 @@ def test_a_method_something_unseen_may_run_is_not_reported(
     [
         'var bridge = new Bridge(); browser.JavascriptObjectRepository.Register("app", bridge, true);',
         'browser.RegisterJsObject("app", new Bridge());',
+        'browser.AddHostObjectToScript(nameof(Bridge), new Bridge());',
         'Bridge bridge = Make(); view.AddHostObjectToScript("app", bridge);',
         "browser.ObjectForScripting = new App.Bridge();",
         'browser.RegisterAsyncJsObject("app", Factory.Create());',
     ],
-    ids=["cefsharp", "created", "webview2", "web-browser", "type-not-shown"],
+    ids=["cefsharp", "created", "name-of", "webview2", "web-browser", "type-not-shown"],
 )
 def test_what_a_page_may_call_is_not_reported(tmp_path: Path, given: str) -> None:
     """The script writes ``app.openFolder()`` in a page, or nowhere in the repository."""
