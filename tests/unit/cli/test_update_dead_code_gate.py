@@ -67,9 +67,6 @@ def test_prose_only_change_keeps_stored_findings(tmp_path) -> None:
         (b"Plain words", None, True),
         (None, b"See a.py", False),
         (b"See ./a.py", b"See ./a.py.", False),
-        # An include loads the file only at the start of its line.
-        (b"include::../src/a.py[]", b"Example include::../src/a.py[]", False),
-        (b"Example include::../src/a.py[]", b"include::../src/a.py[]", False),
     ],
 )
 def test_prose_that_names_other_files_reruns(tmp_path, _last_index, before, after, stands) -> None:
@@ -181,3 +178,19 @@ def test_index_only_model_wiki_renders_nothing(tmp_path) -> None:
     assert command._dead_code_unchanged(run)
     run.file_diffs = [SimpleNamespace(path="src/a.py", old_path=None)]
     assert not command._dead_code_unchanged(run)
+
+
+@pytest.mark.parametrize(("path", "stands"), [("docs/guide.adoc", False), ("README.md", True)])
+def test_an_include_loads_a_file_only_at_the_start_of_an_asciidoc_line(
+    tmp_path, _last_index, path, stands
+) -> None:
+    texts = [b"include::../src/a.py[]", b"Example include::../src/a.py[]"]
+    for before, after in (texts, texts[::-1]):
+        _last_index[path] = before
+        run = _run(tmp_path, path, source_map={"src/a.py": b"", path: after})
+        assert command._dead_code_unchanged(run) is stands
+
+
+def test_a_salesforce_metadata_record_is_no_document(tmp_path) -> None:
+    record = "force-app/main/default/customMetadata/Settings.Default.md"
+    assert not command._dead_code_unchanged(_run(tmp_path, record))

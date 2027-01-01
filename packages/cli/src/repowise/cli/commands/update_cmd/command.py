@@ -2465,7 +2465,7 @@ def _left_out_health(
 def _prose_names_moved(run: UpdateRun) -> bool:
     """Whether the changed prose names a file, or a symbol with a finding, it did not before."""
     from repowise.core.analysis.dead_code.mentions import split_words
-    from repowise.core.ingestion.languages.text_loads import asciidoc_loads
+    from repowise.core.ingestion.languages.text_loads import ASCIIDOC_SUFFIXES, asciidoc_loads
 
     if not run.file_diffs:
         return False
@@ -2473,13 +2473,13 @@ def _prose_names_moved(run: UpdateRun) -> bool:
     if texts is None:
         return True
     names: set[bytes] = set()
-    for moved, before, after in texts:
+    for path, moved, before, after in texts:
         then, now = split_words(before, is_js=False), split_words(after, is_js=False)
         # A relative path means another file once its writer has moved.
         if _paths_written(then) != (paths := _paths_written(now)) or (paths and moved):
             return True
         # The same path can turn from an include into plain text, and back.
-        if asciidoc_loads(before) != asciidoc_loads(after):
+        if path.endswith(ASCIIDOC_SUFFIXES) and asciidoc_loads(before) != asciidoc_loads(after):
             return True
         # A finding also says which document writes its name.
         names |= then.names | now.names if moved else then.names ^ now.names
@@ -2489,8 +2489,8 @@ def _prose_names_moved(run: UpdateRun) -> bool:
     return judged is None or not names.isdisjoint(judged) or _names_a_computed_script(run, names)
 
 
-def _prose_before_and_now(run: UpdateRun) -> list[tuple[bool, bytes, bytes]] | None:
-    """``(moved, text at the last index, text now)`` of each changed document;
+def _prose_before_and_now(run: UpdateRun) -> list[tuple[str, bool, bytes, bytes]] | None:
+    """``(path, moved, text at the last index, text now)`` of each changed document;
     ``None`` when the last index's text cannot be read."""
     from repowise.core.analysis.change_health.sources import read_blobs
 
@@ -2500,7 +2500,7 @@ def _prose_before_and_now(run: UpdateRun) -> list[tuple[bool, bytes, bytes]] | N
     if before is None:
         return None
     return [
-        (path != old, before.get((base, old)) or b"", run.source_map.get(path) or b"")
+        (path, path != old, before.get((base, old)) or b"", run.source_map.get(path) or b"")
         for path, old in was.items()
     ]
 
@@ -2561,13 +2561,14 @@ def _dead_code_unchanged(run: UpdateRun) -> bool:
     re-score, and no page render in this run consumes the report. (The knowledge
     graph takes the report but does not read it.)
     """
+    from repowise.core.analysis.dead_code.apex_reachability import is_metadata_record
     from repowise.core.analysis.dead_code.constants import is_prose
 
     config = run.config
     if rework_pending(run) or config.changed or run.repair_only:
         return False
     changed = [path for fd in run.file_diffs for path in (fd.path, fd.old_path) if path]
-    if not all(map(is_prose, changed)):
+    if not all(is_prose(path) and not is_metadata_record(path.lower()) for path in changed):
         return False
     # A page can show a C# method being called, or embed its file.
     if changed and any(path.endswith(".cs") for path in run.source_map):
