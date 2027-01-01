@@ -389,13 +389,22 @@ def test_a_change_to_a_name_gives_it_every_try_again(history: Path):
 
 
 @git_required
-@pytest.mark.parametrize("blamed", [None, (128, b"")])
-def test_a_failed_blame_of_a_committed_document_is_unanswered(history, monkeypatch, blamed):
-    real = symbols_mod.git_run
-    monkeypatch.setattr(
-        symbols_mod, "git_run", lambda r, *a, **k: blamed if a[0] == "blame" else real(r, *a, **k)
-    )
+@pytest.mark.parametrize(
+    ("blamed", "calls"),
+    [(None, ["blame"]), ((128, b""), ["blame", "cat-file"])],
+    ids=["timed_out", "error"],
+)
+def test_a_failed_blame_of_a_committed_document_is_unanswered(history, monkeypatch, blamed, calls):
+    real, made = symbols_mod.git_run, []
+
+    def git_run(root, *args, **kwargs):
+        made.append(args[0])
+        return blamed if args[0] == "blame" else real(root, *args, **kwargs)
+
+    monkeypatch.setattr(symbols_mod, "git_run", git_run)
     assert ("docs/guide.md", "load_items") in _check(history).unanswered
+    # A git that stalled is not asked a second question.
+    assert made == calls
 
 
 @git_required

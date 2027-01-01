@@ -402,7 +402,9 @@ def _blame(root: Path, doc: str, lines: Sequence[int]) -> dict[int, str] | None:
         ran = git_run(
             root, "blame", "--porcelain", "-w", *ranges, "--", doc, timeout=_GIT_TIMEOUT_SECONDS
         )
-        if ran is None or ran[0] != 0:
+        if ran is None:
+            return None
+        if ran[0] != 0:
             # Nobody wrote the lines of a document that is not committed yet.
             held = git_run(root, "cat-file", "-e", f"HEAD:./{doc}", timeout=_GIT_TIMEOUT_SECONDS)
             return {} if held is not None and held[0] != 0 else None
