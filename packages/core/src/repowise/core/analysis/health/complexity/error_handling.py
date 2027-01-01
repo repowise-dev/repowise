@@ -291,6 +291,57 @@ def _eh_may_leave(node: Node, lmap: LanguageNodeMap) -> bool:
     return False
 
 
+def _eh_python_empty_handlers(stmt: Node) -> bool:
+    handlers = [child for child in stmt.named_children if child.type == "except_clause"]
+    return bool(handlers) and all(
+        _eh_handler_is_empty(h, "python", _eh_find_body_block(h)) for h in handlers
+    )
+
+
+def _eh_python_body_returns(body: Node | None) -> bool:
+    if body is None:
+        return False
+    last = next((child for child in reversed(body.named_children) if child.type != "comment"), None)
+    return last is not None and last.type == "return_statement"
+
+
+def _eh_python_return_try(stmt: Node, lmap: LanguageNodeMap) -> bool:
+    if stmt.has_error or not _eh_python_body_returns(stmt.child_by_field_name("body")):
+        return False
+    return _eh_python_empty_handlers(stmt) and not any(
+        c.type == "else_clause" or (c.type == "finally_clause" and _eh_may_leave(c, lmap))
+        for c in stmt.named_children
+    )
+
+
+def _eh_python_return_chains(block: Node, lmap: LanguageNodeMap) -> set[int]:
+    """Collect consecutive return attempts ending in a raise once per enclosing block."""
+    chains: set[int] = set()
+    pending: list[int] = []
+    for stmt in block.named_children:
+        if stmt.type == "comment":
+            continue
+        if stmt.type == "try_statement" and _eh_python_return_try(stmt, lmap):
+            pending.append(stmt.start_byte)
+            continue
+        if stmt.type == "raise_statement" and len(pending) >= 2:
+            chains.update(pending)
+        pending.clear()
+    return chains
+
+
+def _eh_in_python_return_chain(
+    clause: Node, lmap: LanguageNodeMap, chains: dict[int, set[int]]
+) -> bool:
+    stmt = clause.parent
+    if stmt is None or stmt.parent is None or stmt.parent.type not in _EH_SEQUENCE_KINDS:
+        return False
+    block = stmt.parent
+    if block.id not in chains:
+        chains[block.id] = _eh_python_return_chains(block, lmap)
+    return stmt.start_byte in chains[block.id]
+
+
 def _eh_falls_into_raise(clause: Node, language: str, lmap: LanguageNodeMap) -> bool:
     """The statement straight after the ``try`` raises, so an empty handler
     ends in that error. Only the next statement of the same block counts, and
@@ -735,20 +786,25 @@ def _eh_swallow_expected(node: Node, language: str, block: Node | None) -> bool:
 
 
 def _eh_catch_visit(
-    node: Node, language: str, lmap: LanguageNodeMap, hits: list[ErrorHandlingHit]
+    node: Node,
+    language: str,
+    lmap: LanguageNodeMap,
+    hits: list[ErrorHandlingHit],
+    chains: dict[int, set[int]],
 ) -> None:
     """Append the swallowed-catch and bare/broad-except hits of one catch clause."""
     noqa_codes = _eh_noqa_codes(node) if language == "python" else None
     block = _eh_find_body_block(node)
-    empty = _eh_handler_is_empty(node, language, block)
-    if empty and _eh_falls_into_raise(node, language, lmap):
-        return
-    if (
-        empty
-        and _eh_swallow_allowed(noqa_codes)
-        and not _eh_swallow_expected(node, language, block)
-    ):
-        hits.append(ErrorHandlingHit("swallowed_catch", node.start_point[0] + 1))
+    if _eh_handler_is_empty(node, language, block):
+        fallback = language == "python" and _eh_in_python_return_chain(node, lmap, chains)
+        if not fallback and _eh_falls_into_raise(node, language, lmap):
+            return
+        if (
+            not fallback
+            and _eh_swallow_allowed(noqa_codes)
+            and not _eh_swallow_expected(node, language, block)
+        ):
+            hits.append(ErrorHandlingHit("swallowed_catch", node.start_point[0] + 1))
     if (
         language == "python"
         and _eh_is_bare_except(node)
@@ -760,7 +816,11 @@ def _eh_catch_visit(
 
 
 def _eh_visit(
-    node: Node, language: str, lmap: LanguageNodeMap, hits: list[ErrorHandlingHit]
+    node: Node,
+    language: str,
+    lmap: LanguageNodeMap,
+    hits: list[ErrorHandlingHit],
+    chains: dict[int, set[int]],
 ) -> None:
     """Append the error-handling anti-pattern at *node*, if it is one.
 
@@ -777,7 +837,7 @@ def _eh_visit(
     # ``is_named``: tree-sitter-ruby also emits an anonymous ``rescue`` keyword
     # token whose type equals the clause's, which would be visited twice.
     if catch_kinds and node.type in catch_kinds and node.is_named:
-        _eh_catch_visit(node, language, lmap, hits)
+        _eh_catch_visit(node, language, lmap, hits, chains)
     elif language == "ruby" and node.type == "rescue_modifier":
         _eh_ruby_modifier_visit(node, hits)
     elif language == "scala" and node.type == "catch_clause":
