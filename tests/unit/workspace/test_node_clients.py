@@ -647,3 +647,60 @@ def test_factory_return_func_rejects_defaulted_parameter(tmp_path: Path) -> None
         if c.role == "consumer"
     }
     assert not any(p == "/users" for _client, p in paths)
+
+
+class TestClientGate:
+    @pytest.mark.parametrize(
+        ("content", "mounts", "expected"),
+        [
+            ("$http", {}, True),
+            ("'superagent'", {}, True),
+            ('"superagent"', {}, True),
+            ("axios", {}, True),
+            ("$axios", {}, True),
+            ("'axios'", {}, True),
+            ("superagent", {}, False),
+            ("ky", {}, False),
+            ("'ky\"", {}, False),
+            ("import foo from './foo';", {}, False),
+            ("import foo from './foo';", {"http-client-exports": ""}, True),
+            ("const foo = require('./foo');", {"http-client-exports": ""}, True),
+            ("export const x = 1;", {"http-client-exports": ""}, False),
+            ("", {}, False),
+        ],
+    )
+    def test_gate_decision(self, content: str, mounts: dict[str, str], expected: bool) -> None:
+        from repowise.core.workspace.extractors.base import ScanContext
+        from repowise.core.workspace.extractors.http.node_clients import _should_scan_clients
+
+        ctx = ScanContext("repo", "a.ts", ".ts", content, mounts=mounts)
+        assert _should_scan_clients(ctx) is expected
+
+    def test_gate_matches_every_specifier_and_global(self) -> None:
+        from repowise.core.workspace.extractors.base import ScanContext
+        from repowise.core.workspace.extractors.http.node_clients import (
+            _GLOBAL_NAMES,
+            _SPECIFIERS,
+            _should_scan_clients,
+        )
+
+        for token in (*_SPECIFIERS, *_GLOBAL_NAMES):
+            ctx = ScanContext("repo", "a.ts", ".ts", f"// {token}\n")
+            assert _should_scan_clients(ctx) is True, f"missed {token!r}"
+
+    def test_gate_uses_single_regex_instead_of_per_specifier_token_memo(self) -> None:
+        from repowise.core.workspace.extractors.base import ScanContext
+        from repowise.core.workspace.extractors.http.node_clients import (
+            _CLIENT_GATE_RE,
+            _SPECIFIERS,
+            _should_scan_clients,
+        )
+
+        ctx = ScanContext("repo", "empty.tsx", ".tsx", "export const x = () => <div />;\n")
+        assert _should_scan_clients(ctx) is False
+        # The gate must not scan and cache each quoted specifier separately.
+        assert not any(spec in ctx._memo.tokens for spec in _SPECIFIERS)
+        # Re-checking reuses the cached regex result via ctx.once.
+        assert _should_scan_clients(ctx) is False
+        assert _CLIENT_GATE_RE.search("'$http'") is not None
+        assert _CLIENT_GATE_RE.search("'superagent'") is not None

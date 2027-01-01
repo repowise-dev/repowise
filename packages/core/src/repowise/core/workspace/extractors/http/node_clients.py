@@ -136,6 +136,11 @@ _LIBRARIES = {lib.package: lib for lib in _LIBRARY_LIST}
 _SPECIFIERS = tuple(f"{q}{package}{q}" for package in _LIBRARIES for q in "'\"")
 _GLOBALS = tuple((g, lib) for lib in _LIBRARY_LIST for g in lib.globals)
 _GLOBAL_NAMES = tuple(g for g, _ in _GLOBALS)
+# One regex pass over specifiers and globals not already covered by the dialect's
+# memoized `axios` check (`$axios`, `'axios'`, and `"axios"` all contain it).
+_CLIENT_GATE_RE = re.compile(
+    "|".join(re.escape(token) for token in (*_SPECIFIERS, *_GLOBAL_NAMES) if "axios" not in token)
+)
 # Qualifiers a client is called through: its own class, the browser global, Vue.
 _QUALIFIER_RE = re.compile(r"(?:this|window|Vue)\s*\.\s*$")
 
@@ -632,16 +637,22 @@ class FieldScope:
                     settled[name] = text
 
 
+def _has_client_token(ctx: ScanContext) -> bool:
+    return _CLIENT_GATE_RE.search(ctx.content) is not None
+
+
 def _should_scan_clients(ctx: ScanContext) -> bool:
     """Whether *ctx* can call a client: it names a library, or imports with one exported.
 
-    Read through the file's token memo, so the readers asking per file
-    (client calls, thin wrappers) search the text once.
+    `axios` (which also covers `$axios` and quoted `'axios'`/`"axios"`), `import`,
+    and `require` are read through the file's token memo, sharing the dialect gate's
+    scan. The remaining quoted specifiers and globals run in one regex pass, memoized
+    per file across client calls and thin wrappers.
     """
     return (
-        ctx.has_any(_SPECIFIERS)
-        or ctx.has_any(_GLOBAL_NAMES)
+        ctx.has_any(("axios",))
         or (_MOUNT_ANY in ctx.mounts and ctx.has_any(("import", "require")))
+        or ctx.once(_has_client_token)
     )
 
 
