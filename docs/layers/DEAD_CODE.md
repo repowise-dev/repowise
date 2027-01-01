@@ -22,8 +22,8 @@ repowise dead-code --kind unused_export --format json
 ```
  Kind              File / Symbol            Confidence  Ready?  Lines  Reason
  unused_export     formatLegacyDate               100%    ✓       14  Public symbol 'formatLegacyDate' has no importers
- unreachable_file  src/legacy/parser.ts            60%    ✗      212  File has no importers (in_degree=0)
- unreachable_file  config/feature_flags.py         60%    ✗       31  File has no importers (in_degree=0)
+ unreachable_file  src/legacy/parser.ts            60%    ✗      212  No file was found that imports this one
+ unreachable_file  config/feature_flags.py         60%    ✗       31  No file was found that imports this one
 
 Cleanup-candidate lines: 14 · findings by confidence: high 1, medium 2
 ```

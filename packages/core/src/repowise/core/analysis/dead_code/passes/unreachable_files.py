@@ -167,7 +167,7 @@ class UnreachableFilePass:
             reason=(
                 "No build file lists this source file"
                 if compilation_unit
-                else "File has no importers (in_degree=0)"
+                else "No file was found that imports this one"
             ),
             lines=lines,
             evidence=[
@@ -175,7 +175,7 @@ class UnreachableFilePass:
                 "an Unreal module) compiles this source file, and nothing includes "
                 "a compilation unit, so having no importer is weak evidence"
                 if compilation_unit
-                else "in_degree=0 (no files import this)"
+                else "No import in the index leads to this file"
             ],
             # A whole file is a review candidate, never deletion-ready: see
             # ``REVIEW_ONLY_KINDS``.
