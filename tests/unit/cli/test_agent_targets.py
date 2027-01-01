@@ -4148,6 +4148,105 @@ def test_opencode_doctor_counts_the_repo_wiring(tmp_path: Path, monkeypatch) -> 
     assert opencode.TARGET.doctor().status is DoctorStatus.NOT_INSTALLED
 
 
+def _codex():
+    from repowise.cli.agent_targets.targets import codex as codex_target
+
+    return codex_target
+
+
+def _cursor():
+    from repowise.cli.agent_targets.targets import cursor as cursor_target
+
+    return cursor_target
+
+
+@pytest.mark.parametrize(
+    ("module", "label", "target_id"),
+    [(_codex(), "Codex", "codex"), (_cursor(), "Cursor", "cursor")],
+)
+def test_codex_and_cursor_doctor_name_an_agent_that_was_never_wired(
+    module, label: str, target_id: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent nobody wired up is not wired, not merely missing its rewrite hook.
+
+    Returning the absent-hook sentence first told a user with no Codex or Cursor
+    setup that the only gap was the distill rewrite hook, which reads as
+    "connected, one extra missing". The workspaces of a wired agent still keep
+    the hook-only sentence, because that is then the only gap left.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    report = module.TARGET.doctor(repo_path=repo)
+    assert report.status is DoctorStatus.NOT_INSTALLED
+    assert report.issues == (f"{label} is not wired at user scope or in this repo.",)
+    assert report.fix_command == f"repowise agents add --target={target_id}"
+
+    # Without a repo only the half that was checked is named, as OpenCode does.
+    bare = module.TARGET.doctor()
+    assert bare.status is DoctorStatus.NOT_INSTALLED
+    assert bare.issues == (
+        f"{label} is not wired at user scope; workspace wiring is repo-local, "
+        "so run this from a repo to check that half.",
+    )
+
+    # The installed Codex entry is required and names the bare `repowise`, which
+    # this test's PATH does not hold; pretend it launches so the hook is the only
+    # gap the wired row reports.
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda cmd: f"/bin/{cmd}")
+    module.TARGET.install(Scope.PROJECT, repo_path=repo)
+    assert module.TARGET.doctor(repo_path=repo).issues == (
+        f"The distill rewrite hook is not installed for {label}.",
+    )
+
+
+def test_cursor_doctor_reports_an_unreadable_workspace_config_as_unknown(tmp_path: Path) -> None:
+    """A workspace file that will not parse must not be called "not wired".
+
+    ``cursor.detect`` returns nothing for an unparseable ``.cursor/mcp.json`` by
+    design, because the file may well register repowise. The not-wired branch
+    would turn that silence into a definite claim, so the doctor names the file
+    and says the registration is unknown instead, as OpenCode does.
+    """
+    cursor = _cursor()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    config = repo / ".cursor" / "mcp.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{\n  // comment\n  "mcpServers": {}\n}\n', encoding="utf-8")
+
+    report = cursor.TARGET.doctor(repo_path=repo)
+
+    assert report.status is DoctorStatus.NOT_INSTALLED
+    assert len(report.issues) == 1
+    assert str(config) in report.issues[0]
+    assert "could not be read as strict JSON" in report.issues[0]
+    assert "unknown" in report.issues[0]
+    assert report.fix_command == "repowise agents print-config cursor"
+
+
+def test_cursor_doctor_treats_an_empty_workspace_config_as_not_wired(tmp_path: Path) -> None:
+    """A blank workspace config registers nothing and must not be sent to repair.
+
+    ``json.loads`` rejects empty content, so reporting it as unreadable would
+    tell a user whose config is fine to repair it and drop the not-wired claim.
+    """
+    cursor = _cursor()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    config = repo / ".cursor" / "mcp.json"
+    config.parent.mkdir(parents=True)
+    config.write_text("  \n\n", encoding="utf-8")
+
+    report = cursor.TARGET.doctor(repo_path=repo)
+
+    assert report.status is DoctorStatus.NOT_INSTALLED
+    assert report.issues == ("Cursor is not wired at user scope or in this repo.",)
+    assert report.fix_command == "repowise agents add --target=cursor"
+
+
 def test_hermes_doctor_in_a_repo_does_not_ask_to_be_run_from_one(
     hermes_home: Path, tmp_path: Path
 ) -> None:

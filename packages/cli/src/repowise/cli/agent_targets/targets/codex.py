@@ -1487,6 +1487,21 @@ class CodexTarget:
 
         matcher = codex_rewrite_hook_matcher()
         if matcher is None and not stale and not unlaunchable:
+            # An agent nobody wired up is not a missing hook: without this the
+            # row told a user with no Codex setup that only the distill rewrite
+            # hook was absent, reading as "connected, one extra missing".
+            if not detect(repo_path):
+                return DoctorReport(
+                    target_id=ID,
+                    status=DoctorStatus.NOT_INSTALLED,
+                    issues=(
+                        "Codex is not wired at user scope or in this repo."
+                        if repo_path is not None
+                        else "Codex is not wired at user scope; workspace wiring is "
+                        "repo-local, so run this from a repo to check that half.",
+                    ),
+                    fix_command="repowise agents add --target=codex",
+                )
             return DoctorReport(
                 target_id=ID,
                 status=DoctorStatus.NOT_INSTALLED,
