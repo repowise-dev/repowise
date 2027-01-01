@@ -267,6 +267,10 @@ def _cut_cross_repo(findings: list, lookup: CrossRepoLookup | None, alias: str |
     return [_with_cut(s) for s in served], touched
 
 
+def _verdict_word(finding: Any) -> str:
+    return "safe to delete" if finding.safe_to_delete else "for review"
+
+
 def _held_back_lines(below: int, min_confidence: float, kind: str | None, unseen: int) -> list[str]:
     """What the list leaves out and how to see it: *below* findings under
     *min_confidence*, and the *unseen* ones a live run found under the stored floor."""
@@ -301,7 +305,7 @@ def _held_back_lines(below: int, min_confidence: float, kind: str | None, unseen
 @click.option(
     "--safe-only",
     is_flag=True,
-    help="Only show deletion-ready findings (high confidence, no runtime-load risk factors).",
+    help="Only show what is safe to delete; everything else is for review.",
 )
 @click.option(
     "--kind",
@@ -386,7 +390,7 @@ def dead_code_command(
 
     In workspace mode, analyzes the primary repo by default; pass
     --repo <alias> to target a different repo. A finding whose file another
-    workspace repo may use is never cleanup-ready, with the same confidence as
+    workspace repo may use is never safe to delete, with the same confidence as
     on every other surface. Run once per repo.
     """
     # The live path parses the whole tree, and its structlog lines go to
@@ -429,7 +433,7 @@ def dead_code_command(
     served, touched = _cut_cross_repo(production, cut["lookup"], cut["alias"])
     if touched:
         notices.print(
-            f"[dim]{touched} finding(s) not cleanup-ready: another workspace repo may use "
+            f"[dim]{touched} finding(s) for review: another workspace repo may use "
             "their file.[/dim]"
         )
     # After the kind, cross-repo cut and confidence filters, for both paths: a symbol
@@ -481,10 +485,10 @@ def dead_code_command(
         click.echo("# Dead Code Report\n")
         click.echo(f"**Total findings:** {'not judged' if unjudged else len(findings)}")
         if not unjudged:
-            click.echo(f"**Cleanup-candidate lines:** {lines_ready}")
+            click.echo(f"**Lines safe to delete:** {lines_ready}")
         click.echo()
         for f in findings:
-            safe = " (cleanup-ready)" if f.safe_to_delete else ""
+            safe = f", {_verdict_word(f)}"
             name = f"`{f.symbol_name}`" if f.symbol_name else f"`{f.file_path}`"
             click.echo(f"- [{f.kind.value}] {name}: {f.reason} ({f.confidence:.0%}){safe}")
         for line in held_back:
@@ -498,13 +502,13 @@ def dead_code_command(
     table.add_column("Kind", style="cyan")
     table.add_column("File / Symbol")
     table.add_column("Confidence", justify="right")
-    table.add_column("Ready?", justify="center")
+    table.add_column("Verdict")
     table.add_column("Lines", justify="right")
     table.add_column("Reason")
 
     for f in findings:
         name = f.symbol_name or f.file_path
-        safe = "[green]✓[/green]" if f.safe_to_delete else "[red]✗[/red]"
+        safe = f"[green]{_verdict_word(f)}[/green]" if f.safe_to_delete else _verdict_word(f)
         table.add_row(
             f.kind.value,
             name,
@@ -527,7 +531,7 @@ def dead_code_command(
     )
     if not unjudged:
         console.print(
-            f"\nCleanup-candidate lines: [bold]{lines_ready:,}[/bold]"
+            f"\nLines safe to delete: [bold]{lines_ready:,}[/bold]"
             + (f" · findings by confidence: {tiers}" if tiers else "")
         )
     for line in held_back:

@@ -35,7 +35,7 @@ def test_dead_code_summary_names_languages_no_pass_judges():
     from repowise.server.chat_summaries import _dead_code_summary
 
     base = {"summary": {"total_findings": 0, "deletable_lines": 0}, "tiers": {}}
-    assert _dead_code_summary(base) == "0 findings (0 high-confidence), 0 deletable lines"
+    assert _dead_code_summary(base) == "0 findings (0 high-confidence), 0 lines safe to delete"
     cobol = {**base, "summary": {**base["summary"], "not_judged": {"cobol": 109}}}
     assert _dead_code_summary(cobol).endswith("; not judged for COBOL (109 files)")
 

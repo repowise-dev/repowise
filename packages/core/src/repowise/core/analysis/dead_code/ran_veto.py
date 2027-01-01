@@ -1,4 +1,4 @@
-"""A finding whose code stored runtime evidence saw run is not deletion-ready.
+"""A finding whose code stored runtime evidence saw run is not safe to delete.
 
 The dead-code passes read the graph; a profile or an error stack reads what
 ran. When stored evidence from a run that executes the product as it ships
@@ -44,8 +44,8 @@ NodeKey = tuple[str, str, int]
 
 
 def ran_line(where: str, what: str) -> str:
-    """``Runtime evidence saw this code run <where> (<what>): not deletion-ready``."""
-    return f"{RAN_LINE_PREFIX}{where} ({what}): not deletion-ready"
+    """``Runtime evidence saw this code run <where> (<what>): not safe to delete``."""
+    return f"{RAN_LINE_PREFIX}{where} ({what}): not safe to delete"
 
 
 def enclosing_ids(symbol_id: str) -> list[str]:

@@ -58,12 +58,11 @@ TIER_FLOORS: dict[str, float] = {
 TIER_DESCRIPTIONS: dict[str, str] = {
     "high": (
         f"High confidence (>={SAFE_CONFIDENCE_THRESHOLD}): No references found in the codebase. "
-        "Strong cleanup candidates — review (especially whole files and runtime-loaded files) "
-        "before deleting."
+        "Delete only what is marked safe to delete; the rest is for review."
     ),
     "medium": (
         f"Medium confidence ({LIST_FLOOR}-{SAFE_CONFIDENCE_THRESHOLD}): Likely unused "
-        "but may have indirect references. Review before deleting."
+        "but may have indirect references. For review."
     ),
     "low": (
         f"Low confidence (<{LIST_FLOOR}): Needs a look, it may still be used. "
@@ -351,13 +350,12 @@ def left_out(summary: Mapping[str, Any]) -> int:
 
 def safe_only_note(total: int, safe: int) -> str | None:
     """Why a safe-only view is empty when findings exist but none is
-    deletion-ready; None otherwise. The MCP summary and the CLI share it."""
+    safe to delete; None otherwise. The MCP summary and the CLI share it."""
     if safe or not total:
         return None
     return (
-        f"{total} finding(s), none deletion-ready: a finding is deletion-ready only "
-        "when missing imports are evidence for its language. Review the ranked list "
-        "without the safe-only filter."
+        f"{total} finding(s), none safe to delete: all are for review, each with its "
+        "reason. Read them without the safe-only filter."
     )
 
 
@@ -898,8 +896,8 @@ def _recommendation(tiers: dict, need_a_look: int) -> str:
     if tiers.get("high", {}).get("count"):
         return (
             "Start with the 'high' tier — these have no references in the graph and are the "
-            "strongest cleanup candidates. Confirm each (runtime-loaded config/bootstrap/database "
-            "files are flagged but never auto-marked safe), then review 'medium' tier with your team."
+            "strongest findings. Delete only those marked safe_to_delete; the others are for review, "
+            "then the 'medium' tier."
         )
     if tiers.get("medium", {}).get("count"):
         return (
@@ -964,7 +962,7 @@ def cross_repo_cut(
         repos = sorted({c["repo"] for c in partners})
         return CrossRepoCut(
             1.0,
-            f"Not cleanup-ready: changes together with {len(partners)} file(s) in "
+            f"For review: changes together with {len(partners)} file(s) in "
             f"{', '.join(repos)}. Verify before deletion.",
         )
     if kind == "unused_export" and (
@@ -972,7 +970,7 @@ def cross_repo_cut(
     ):
         return CrossRepoCut(
             1.0,
-            f"Not cleanup-ready: {', '.join(sorted(reaching))} may consume this export. "
+            f"For review: {', '.join(sorted(reaching))} may consume this export. "
             "Verify before deletion.",
         )
     return None

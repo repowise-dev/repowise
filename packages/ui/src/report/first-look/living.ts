@@ -40,7 +40,7 @@ export function stripValue(
   const facts = section.facts;
   if (section.key === "tests" && typeof facts.line_pct === "number") return `${Math.round(facts.line_pct)}%`;
   // Dead code and health quote the counts every other surface quotes: the
-  // deletion-ready count and Fix first's due items. A report written before
+  // safe-to-delete count and Fix first's due items. A report written before
   // those facts existed falls through to its item count.
   if (section.key === "dead_code" && typeof facts.safe === "number") return formatNumber(facts.safe);
   if (section.key === "health" && typeof facts.due === "number") return formatNumber(facts.due);

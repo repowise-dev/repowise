@@ -137,7 +137,7 @@ def _docs_example_reason(view: FindingView, facts: GateFacts) -> str | None:
         return None
     return (
         "Documentation or example code: a docs build can include it by path or "
-        "line range, so it is not deletion-ready"
+        "line range, so it is not safe to delete"
     )
 
 

@@ -182,7 +182,7 @@ def test_safe_only_note_explains_an_empty_safe_only_view() -> None:
     unproven = [_row("src/a/one.py", 0.6, safe_to_delete=False)]
     summary = build_summary(summary_counts(unproven), 0, _filters(safe_only=True), {})
     assert summary["safe_only_note"] == safe_only_note(1, 0)
-    assert "1 finding(s), none deletion-ready" in summary["safe_only_note"]
+    assert "1 finding(s), none safe to delete" in summary["safe_only_note"]
 
     # Safe rows exist, nothing to explain; nor when there are no findings.
     safe = build_summary(summary_counts(_ROWS), 3, _filters(safe_only=True), {})

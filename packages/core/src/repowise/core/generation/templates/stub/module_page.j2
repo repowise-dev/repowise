@@ -88,7 +88,7 @@ Highest-PageRank first: the order to read them in.
 {% if ctx.dead_code_findings %}
 ## Potentially unused code
 {% for finding in ctx.dead_code_findings[:10] %}
-- `{{ finding.symbol_name or '?' }}`: {{ finding.reason | oneline }} ({{ (finding.confidence * 100) | int }}%{% if finding.safe_to_delete %}, cleanup-ready{% endif %})
+- `{{ finding.symbol_name or '?' }}`: {{ finding.reason | oneline }} ({{ (finding.confidence * 100) | int }}%{% if finding.safe_to_delete %}, safe to delete{% endif %})
 {% endfor %}
 {% endif %}
 

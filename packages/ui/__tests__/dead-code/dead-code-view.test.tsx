@@ -166,7 +166,7 @@ describe("DeadCodeView", () => {
 
     // The lede's figure, then the safe pile's own sentence.
     expect(await screen.findByText("Propose cleanup")).toBeInTheDocument();
-    expect(screen.getByText(/with no runtime-load risk/)).toBeInTheDocument();
+    expect(screen.getByText(/We found no use of them/)).toBeInTheDocument();
     // The safe slice (not the unsafe bootstrap file) drives the pile preview.
     expect(screen.getAllByText(/legacy\.ts/).length).toBeGreaterThan(0);
   });
@@ -322,7 +322,7 @@ describe("DeadCodeView", () => {
       ),
     });
     renderView(<DeadCodeView adapter={adapter} />);
-    await screen.findByText(/with no runtime-load risk/);
+    await screen.findByText(/We found no use of them/);
 
     const listCallsBefore = (adapter.listFindings as ReturnType<typeof vi.fn>).mock.calls.length;
     fireEvent.click(await screen.findByRole("button", { name: "Re-analyze" }));
@@ -443,7 +443,7 @@ describe("DeadCodeView", () => {
     expect(clean.closest("[data-tone]")).toHaveAttribute("data-tone", "positive");
     expect(screen.getByText("0")).toBeInTheDocument();
     expect(screen.queryByText("All findings")).not.toBeInTheDocument();
-    expect(screen.queryByText("Safe to delete")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Safe to delete" })).not.toBeInTheDocument();
   });
 
   it("reviews past findings from the clean state", async () => {
