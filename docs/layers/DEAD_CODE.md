@@ -112,7 +112,8 @@ evidence line.
   Gradle), so another project may use it.
 - **It is a Python class its base class may register:** the base has a metaclass or
   `__init_subclass__`, comes from a package, or the repository calls
-  `__subclasses__()`. Bases from the standard library and Pydantic do not count.
+  `__subclasses__()`. A base from the standard library or Pydantic counts only
+  for that last one.
 - **It carries a mark we do not know to be harmless.** Something may look for an
   attribute, annotation or decorator on it or on one of its members, such as a
   route, a plugin or a serializer. Such a finding needs a look.
