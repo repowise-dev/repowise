@@ -290,9 +290,14 @@ class ContractLink:
     #: The other functions of ``consumer_file`` that make the same call. A file has one
     #: link per contract, and ``consumer_symbol_id`` names the first function only.
     more_consumer_symbol_ids: list[str] = field(default_factory=list)
+    #: The lines of those calls. Another line of the file may hold the same path on a
+    #: host this link does not reach.
+    consumer_lines: list[int] = field(default_factory=list)
 
     def add_callers(self, consumer: Contract) -> None:
         """Name the functions of *consumer*, its further places included, as making this call."""
+        if consumer.line and consumer.line not in self.consumer_lines:
+            self.consumer_lines.append(consumer.line)
         known = self.more_consumer_symbol_ids
         for symbol_id in (consumer.symbol_id, *place_symbols(consumer)):
             if symbol_id and symbol_id != self.consumer_symbol_id and symbol_id not in known:
@@ -305,8 +310,9 @@ class ContractLink:
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
-        if not d["more_consumer_symbol_ids"]:
-            del d["more_consumer_symbol_ids"]
+        for key in ("more_consumer_symbol_ids", "consumer_lines"):
+            if not d[key]:
+                del d[key]
         if d["provider_service"] is None:
             del d["provider_service"]
         if d["consumer_service"] is None:
@@ -343,6 +349,7 @@ class ContractLink:
             # A store written before strategies existed: read its match_type.
             strategy=data.get("strategy") or legacy_strategy(match_type),
             more_consumer_symbol_ids=list(data.get("more_consumer_symbol_ids") or ()),
+            consumer_lines=list(data.get("consumer_lines") or ()),
         )
 
 

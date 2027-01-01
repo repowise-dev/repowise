@@ -125,7 +125,7 @@ def test_each_function_making_the_same_call_is_a_caller(repo: Path) -> None:
     data = json.loads(store_path.read_text(encoding="utf-8"))
     first, second = f"{CLIENT_FILE}::getItem", f"{CLIENT_FILE}::peekItem"
     (link,) = (lk for lk in data["contract_links"] if "GET" in lk["contract_id"])
-    link |= {"consumer_symbol_id": first, "more_consumer_symbol_ids": [second]}
+    link |= {"consumer_symbol_id": first, "more_consumer_symbol_ids": [second], "consumer_lines": [2, 9]}
     (call,) = (
         c for c in data["contracts"] if c["role"] == "consumer" and "GET" in c["contract_id"]
     )
@@ -133,12 +133,8 @@ def test_each_function_making_the_same_call_is_a_caller(repo: Path) -> None:
     data["contracts"].append({**call, "line": 9, "symbol_id": second})
     elsewhere = {**call, "line": 12, "symbol_id": f"{CLIENT_FILE}::peekVendor"}
     data["contracts"].append(elsewhere)  # the same path on another host, so not in the link
-    vendor = {**call, "line": 15, "symbol_id": second}
-    data["contracts"].append({**vendor, "meta": {**call["meta"], "external": True}})
-    other = {**call, "line": 18, "symbol_id": second}  # a host nothing places
+    other = {**call, "line": 15, "symbol_id": second}  # and there by a function of the link
     data["contracts"].append({**other, "meta": {**call["meta"], "host": "other-service"}})
-    based = {**call, "line": 21, "symbol_id": second}  # a base nothing places
-    data["contracts"].append({**based, "meta": {**call["meta"], "base_token": "OTHER_URL"}})
     store_path.write_text(json.dumps(data), encoding="utf-8")
 
     cards = _card(repo, ROUTES_FILE, second, include={"callers"})
@@ -259,6 +255,8 @@ def test_more_sites_than_shown_points_at_the_include(repo: Path) -> None:
     )
     for line in (20, 30, 40):
         data["contracts"].append({**get_consumer, "line": line})
+    (link,) = (lk for lk in data["contract_links"] if "GET" in lk["contract_id"])
+    link["consumer_lines"] += [20, 30, 40]
     store_path.write_text(json.dumps(data), encoding="utf-8")
     card = _card(repo, ROUTES_FILE)[ROUTES_FILE]
     assert card["in_repo_contracts"] == (

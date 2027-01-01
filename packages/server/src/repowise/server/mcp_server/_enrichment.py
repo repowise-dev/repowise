@@ -17,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 from repowise.core.workspace.contract_places import rows_by_function
-from repowise.core.workspace.extractors.http.paths import LOCALHOST_HOSTS
 from repowise.core.workspace.package_reach import package_link_reaches
 
 _log = logging.getLogger("repowise.mcp.enrichment")
@@ -142,11 +141,10 @@ class CrossRepoEnricher:
         # (repo, file, contract_id, role) -> origin, so a link row can name how
         # each of its ends was read.
         self._contract_origin_index: dict[tuple[Any, Any, Any, Any], str] = {}
-        # Same key -> every line it was read at, with its function and the host or base written there,
-        # so a link row can name call sites.
-        self._contract_lines_index: dict[
-            tuple[Any, Any, Any, Any], dict[int, tuple[str | None, str | None]]
-        ] = defaultdict(dict)
+        # Same key -> every line it was read at, with its function, so a link row can name call sites.
+        self._contract_lines_index: dict[tuple[Any, Any, Any, Any], dict[int, str | None]] = (
+            defaultdict(dict)
+        )
 
         # Service-granular system graph from the workspace update. Read-only;
         # views over it live in core/types.
@@ -447,12 +445,8 @@ class CrossRepoEnricher:
             if origin:
                 self._contract_origin_index[key] = origin
             line = contract.get("line")
-            meta = contract.get("meta") or {}
-            external = meta.get("external")  # no link is made of it
-            if isinstance(line, int) and line > 0 and not external:
-                host = None if meta.get("host") in LOCALHOST_HOSTS else meta.get("host")
-                host = host or meta.get("base_token")
-                self._contract_lines_index[key].setdefault(line, (contract.get("symbol_id"), host))
+            if isinstance(line, int) and line > 0:
+                self._contract_lines_index[key].setdefault(line, contract.get("symbol_id"))
 
         self._index_registrars()
 
@@ -810,11 +804,7 @@ class CrossRepoEnricher:
         return sorted(self.link_sites(link, side))
 
     def link_sites(self, link: dict, side: str) -> dict[int, str | None]:
-        """Each line the *side* end of *link* was read at, with the function there.
-
-        A link names no host, so a call that names one (or a base, `${ORDERS_URL}/health`) is
-        left out where the same function also makes the call without one.
-        """
+        """Each line the *side* end of *link* was read at, with the function there."""
         contract_id = (
             link.get("consumer_contract_id") or link.get("contract_id")
             if side == "consumer"
@@ -822,12 +812,8 @@ class CrossRepoEnricher:
         )
         key = (link.get(f"{side}_repo"), link.get(f"{side}_file"), contract_id, side)
         sites = self._contract_lines_index.get(key, {})
-        hostless = {symbol_id for symbol_id, host in sites.values() if not host}
-        return {
-            line: symbol_id
-            for line, (symbol_id, host) in sites.items()
-            if not host or symbol_id not in hostless
-        }
+        lines = link.get("consumer_lines") if side == "consumer" else None
+        return {line: sites.get(line) for line in lines} if lines else sites
 
     def get_cross_repo_partners(self, repo_alias: str, file_path: str) -> list[dict]:
         """Return cross-repo co-change partners for a file.

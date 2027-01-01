@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from repowise.core.workspace.breaking_change import _resolve_impacted
 from repowise.core.workspace.contract_places import PLACES_KEY
 from repowise.core.workspace.contracts import Contract, ContractLink
@@ -40,6 +42,12 @@ def test_a_file_has_one_link_that_names_each_caller_once() -> None:
     assert link.consumer_symbol_id == "client.ts::save"
     assert link.more_consumer_symbol_ids == ["client.ts::reset"]
     assert ContractLink.from_dict(link.to_dict()) == link
+
+
+def test_a_link_keeps_the_lines_of_the_calls_it_reaches() -> None:
+    calls = [replace(_contract("consumer", "save"), line=line) for line in (4, 9)]
+    other = replace(_contract("consumer", "save", host="vendor.example.com"), line=12)
+    assert _link(*calls, other).consumer_lines == [4, 9]
 
 
 def test_a_link_with_one_caller_stores_no_list() -> None:
