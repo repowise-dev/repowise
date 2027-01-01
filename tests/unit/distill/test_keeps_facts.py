@@ -415,6 +415,32 @@ def test_a_varied_log_keeps_the_exception_in_the_middle(store) -> None:
     assert "PaymentError: gateway returned 502" in result.text
 
 
+@pytest.mark.parametrize("command", ["tail -n 100 package.json", "tail -n +20 package.json"])
+def test_the_end_of_a_source_file_is_no_log(command: str, store) -> None:
+    raw = "\n".join(f'    "script-{i}": "node scripts/step{i}.mjs",' for i in range(60))
+    result = distill_output(raw, command=command, store=store)
+    assert not result.distilled
+    assert result.text == raw
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "2026-12-27 10:00:00 INFO tick {}",
+        "Dec 27 10:00:00 host cron[{}]: session opened",
+        "2026/12/27 10:00:00 worker {} started",
+        '10.0.0.{} - - [27/Dec/2026:10:00:00 +0000] "GET /health HTTP/1.1" 200 2',
+        '{{"level":30,"pid":{},"msg":"request completed"}}',
+    ],
+)
+@pytest.mark.parametrize("file", ["server.log", "server.log.1", "/var/log/messages"])
+def test_the_end_of_a_log_still_collapses(line: str, file: str, store) -> None:
+    raw = "\n".join(line.format(i) for i in range(100))
+    result = distill_output(raw, command=f"tail -n 100 {file}", store=store)
+    assert result.filter_name == "logs"
+    assert "(x100 similar)" in result.text
+
+
 # -- colours -------------------------------------------------------------------
 
 
