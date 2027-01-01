@@ -67,12 +67,13 @@ class LivingReport:
             # The model's wording dates from the baseline, not from this read.
             data["prose_source"]["written_at"] = self.baseline.stamp.created_at
         texts = _texts(self.baseline) if self.baseline is not None else {}
+        resolved_reason = _resolved_reason(self.baseline, self.report)
         data["baseline"] = {
             "stamp": self.baseline.stamp.to_json() if self.baseline is not None else None,
             "resolved": [
                 {
                     **i.to_json(),
-                    **ItemStatus("resolved").to_json(),
+                    **ItemStatus("resolved", reason=resolved_reason).to_json(),
                     "change": "resolved",
                     "text": texts.get(i.id) or item_text(i),
                 }
@@ -80,6 +81,24 @@ class LivingReport:
             ],
         }
         return data
+
+
+RECLASSIFIED_REASON = "reclassified by the analysis (no code change)"
+CODE_CHANGED_REASON = "no longer found after code changed"
+
+
+def _same_commit(baseline: FirstLookReport | None, current: FirstLookReport) -> bool:
+    before = baseline.stamp.commit if baseline is not None else ""
+    after = current.stamp.commit
+    return bool(before and after and before == after)
+
+
+def _resolved_reason(baseline: FirstLookReport | None, current: FirstLookReport) -> str | None:
+    if _same_commit(baseline, current):
+        return RECLASSIFIED_REASON
+    if baseline is not None and baseline.stamp.commit and current.stamp.commit:
+        return CODE_CHANGED_REASON
+    return None
 
 
 def _texts(report: FirstLookReport) -> dict[str, str]:

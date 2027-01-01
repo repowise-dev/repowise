@@ -60,6 +60,11 @@ async def test_statuses_new_and_resolved_against_the_stored_report(async_session
     await async_session.execute(
         delete(PerformanceOpportunity).where(PerformanceOpportunity.opportunity_id == "perf1")
     )
+    from repowise.core.persistence.models import Repository
+
+    await async_session.execute(
+        update(Repository).where(Repository.id == rid).values(head_commit="d" * 40)
+    )
     await async_session.commit()
 
     living = await build_living(async_session, rid, tmp_path)
@@ -311,3 +316,52 @@ async def test_a_cycle_leaves_when_any_member_left_production_but_security_stays
     assert cycle["id"] not in {i["id"] for i in data["baseline"]["resolved"]}
     # Security lists every origin, so the answered secret is still read.
     assert _items(data)[secret["id"]]["status"] == "done"
+
+
+async def test_dropped_item_reason_depends_on_whether_the_commit_changed(
+    async_session, tmp_path
+) -> None:
+    from repowise.core.persistence.models import Repository
+
+    rid = await _seed(async_session)
+    first = (await build_living(async_session, rid, tmp_path, store_missing=True)).to_json()
+    perf = _rule(first, "io_in_loop")
+    secret = _rule(first, "hardcoded_password")
+    await mark_item(async_session, rid, secret["id"], "done")
+    await async_session.execute(
+        delete(PerformanceOpportunity).where(PerformanceOpportunity.opportunity_id == "perf1")
+    )
+    await async_session.commit()
+
+    same = await build_living(async_session, rid, tmp_path)
+    (same_resolved,) = same.to_json()["baseline"]["resolved"]
+    assert same_resolved["id"] == perf["id"]
+    assert same_resolved["status_reason"] is not None
+    assert "reclassified" in same_resolved["status_reason"].lower()
+    assert "code changed" not in same_resolved["status_reason"].lower()
+    same_md = render_first_look_markdown(
+        await render_document(async_session, rid, same, prompts=False)
+    )
+    assert "## Resolved since the first look" not in same_md
+    assert "reclassified" in same_md.lower()
+    assert same_resolved["status_reason"] in same_md
+    assert "1 resolved" not in same_md
+    assert "1 done" in same_md
+
+    await async_session.execute(
+        update(Repository).where(Repository.id == rid).values(head_commit="d" * 40)
+    )
+    await async_session.commit()
+
+    moved = await build_living(async_session, rid, tmp_path)
+    (moved_resolved,) = moved.to_json()["baseline"]["resolved"]
+    assert moved_resolved["id"] == perf["id"]
+    assert moved_resolved["status_reason"] is not None
+    assert "reclassified" not in moved_resolved["status_reason"].lower()
+    assert "code changed" in moved_resolved["status_reason"].lower()
+    moved_md = render_first_look_markdown(
+        await render_document(async_session, rid, moved, prompts=False)
+    )
+    assert "## Resolved since the first look" in moved_md
+    assert "1 resolved" in moved_md
+    assert moved_resolved["status_reason"] in moved_md
