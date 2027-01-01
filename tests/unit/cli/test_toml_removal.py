@@ -96,6 +96,39 @@ def test_a_file_holding_only_our_table_really_does_empty() -> None:
     assert remove_table('[mcp_servers.repowise]\ncommand = "repowise"\n', "mcp_servers.repowise") == ""
 
 
+def test_a_sub_table_is_kept_unless_the_caller_asks_for_it() -> None:
+    """``[features]`` is Codex's table; a sub-table under it is the user's, not ours."""
+    text = '[mcp_servers.repowise]\ncommand = "repowise"\n[mcp_servers.repowise.env]\nA = "1"\n'
+
+    remaining = remove_table(text, "mcp_servers.repowise")
+
+    assert "mcp_servers.repowise.env" in remaining
+    assert 'command = "repowise"' not in remaining
+
+
+def test_the_sub_tables_go_with_the_table_when_asked() -> None:
+    text = (
+        '[mcp_servers.repowise]\ncommand = "repowise"\n'
+        '[mcp_servers.repowise.env]\nA = "1"\n'
+        '[mcp_servers.repowise.env.deep]\nB = "2"\n'
+    )
+
+    assert remove_table(text, "mcp_servers.repowise", include_subtables=True) == ""
+
+
+def test_the_comments_after_a_sub_table_survive() -> None:
+    text = (
+        '[mcp_servers.repowise]\ncommand = "repowise"\n'
+        '[mcp_servers.repowise.env]\nA = "1"\n\n'
+        '# [mcp_servers.other]\n# command = "other-server"\n'
+    )
+
+    remaining = remove_table(text, "mcp_servers.repowise", include_subtables=True)
+
+    assert "other-server" in remaining
+    assert "repowise" not in remaining
+
+
 def test_a_sibling_with_our_name_as_a_prefix_is_untouched() -> None:
     text = '[mcp_servers.repowiseX]\ncommand = "x"\n'
     assert remove_table(text, "mcp_servers.repowise") == text
@@ -311,6 +344,31 @@ def test_uninstall_does_not_delete_a_config_holding_the_users_comments(tmp_path:
     assert "mcp_servers.repowise" not in body
 
 
+def test_a_server_that_spells_env_as_a_sub_table_is_removed(tmp_path: Path) -> None:
+    """The mirror of the merge path: the sub-table is part of the same server.
+
+    ``replace_table`` already took ``[mcp_servers.repowise.*]`` with the server.
+    ``remove_table`` recognised only the bare header, so the sub-table survived,
+    the re-parse still found ``repowise``, and the caller kept the server with a
+    reason instead of removing it.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    path = _write(
+        repo,
+        '[mcp_servers.repowise]\ncommand = "repowise"\n'
+        '[mcp_servers.repowise.env]\nREPOWISE_KEY = "1"\n'
+        '[mcp_servers.other]\ncommand = "other-server"\n',
+    )
+
+    write = remove_server_config(repo, drop_hooks_feature=False)
+
+    assert write.action is FileAction.REMOVED
+    body = path.read_text(encoding="utf-8")
+    assert "repowise" not in body
+    assert "other-server" in body
+
+
 def test_uninstall_still_deletes_a_config_that_was_only_ours(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -407,7 +465,7 @@ def test_an_empty_vscode_dir_holding_nothing_of_ours_is_not_deleted(tmp_path: Pa
 @pytest.mark.parametrize(
     "text",
     [
-        '[mcp_servers.repowise]\ncommand = "repowise"\n[mcp_servers.repowise.env]\nA = "1"\n',
+        '["mcp_servers".repowise]\ncommand = "repowise"\n',
         '[mcp_servers.repowise] # trailing comment\ncommand = "repowise"\n',
     ],
 )

@@ -696,7 +696,7 @@ def remove_server_config(repo_path: Path, *, drop_hooks_feature: bool) -> FileWr
     if has_server:
         merged_text, ok = _attempt(
             merged_text,
-            lambda text: remove_table(text, "mcp_servers.repowise"),
+            lambda text: remove_table(text, "mcp_servers.repowise", include_subtables=True),
             lambda doc: "repowise" not in (doc.get("mcp_servers") or {}),
         )
         server_refused = not ok
