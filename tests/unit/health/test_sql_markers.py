@@ -64,6 +64,10 @@ class TestBodyCcn:
         body = "BEGIN SELECT 1 WHERE x BETWEEN 1 AND 10; END"
         assert _body_ccn(body) == 1
 
+    def test_if_exists_clause_is_not_a_branch(self) -> None:
+        assert _body_ccn("BEGIN DROP TABLE IF EXISTS t; CREATE TABLE IF NOT EXISTS u (i INT); END") == 1
+        assert _body_ccn("BEGIN IF NOT EXISTS (SELECT 1 FROM t) INSERT INTO t VALUES (1) END") == 2
+
     def test_comments_and_strings_ignored(self) -> None:
         body = "BEGIN -- IF this OR that\n SELECT 'WHILE AND OR'; /* WHEN */ END"
         assert _body_ccn(body) == 1
@@ -115,6 +119,10 @@ class TestWalkRoutines:
         assert len(hits) == 1
         assert int(hits[0].detail) == 13
         assert hits[0].function == "f"
+
+    def test_if_not_exists_is_not_the_name(self) -> None:
+        fcx = _walk("CREATE PROCEDURE IF NOT EXISTS app.sync() BEGIN SELECT 1; END;")
+        assert [f.name for f in fcx.functions] == ["sync"]
 
     def test_simple_routine_emits_no_hit(self) -> None:
         sql = "CREATE FUNCTION f() RETURNS INT AS $$ SELECT 1 $$;"
