@@ -65,13 +65,13 @@ async def leave_moved_links_stale(
 
 
 async def _stored_file_links(repo_path: Any) -> set[FileLink] | None:
-    """The store's file-to-file code edges; ``None`` unread."""
+    """The store's file-to-file code edges; ``None`` unread, or when the store holds no graph."""
     from sqlalchemy import select
 
     from repowise.core.persistence import create_engine, create_session_factory, get_session
     from repowise.core.persistence.crud import get_repository_by_path
     from repowise.core.persistence.database import resolve_db_url
-    from repowise.core.persistence.models import GraphEdge
+    from repowise.core.persistence.models import GraphEdge, GraphNode
 
     engine = None
     try:
@@ -82,6 +82,9 @@ async def _stored_file_links(repo_path: Any) -> set[FileLink] | None:
             repo = await get_repository_by_path(session, str(repo_path))
             if repo is None:
                 return None
+            node = select(GraphNode.id).where(GraphNode.repository_id == repo.id).limit(1)
+            if await session.scalar(node) is None:
+                return None  # Lost: every link of the build would look new.
             rows = await session.execute(
                 select(
                     GraphEdge.source_node_id,
