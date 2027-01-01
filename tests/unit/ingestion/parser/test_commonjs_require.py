@@ -254,6 +254,7 @@ def test_method_call_named_require_is_still_a_symbol(parser: ASTParser) -> None:
         "app.use(require('./svc'));\n",
         "module.exports = { svc: require('./svc') };\n",
         "Object.assign(app, { svc: require('./svc') });\n",
+        "Object.assign(app, require(name), { svc: require('./svc') });\n",
         "require('./svc');\n",
         "function load() { return require('./svc'); }\n",
     ],
@@ -298,6 +299,8 @@ def test_a_covered_require_does_not_hide_a_later_one(parser: ASTParser) -> None:
         "const require: NodeRequire = module.createRequire(import.meta.url);\n",
         "declare const require: any;\n",
         "declare function require(name: string): any;\n",
+        "// Before: const require = customLoader;\n",
+        "const note = 'function require() {}';\n",
     ],
 )
 def test_a_require_made_by_node_is_a_require(parser: ASTParser, declared: str) -> None:
@@ -305,9 +308,17 @@ def test_a_require_made_by_node_is_a_require(parser: ASTParser, declared: str) -
     assert [i.module_path for i in _parse(parser, source, "typescript").imports] == ["./svc"]
 
 
-def test_a_typed_require_of_the_file_loads_nothing(parser: ASTParser) -> None:
-    source = "export const require: (key: string) => unknown = (k) => all[k];\nrequire('./svc');\n"
-    assert _parse(parser, source, "typescript").imports == []
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "export const require: (key: string) => unknown = (k) => all[k];\n",
+        "const all = {}, require = (k) => all[k];\n",
+        "import { require } from 'loader';\n",
+    ],
+)
+def test_a_require_of_the_file_itself_loads_nothing(parser: ASTParser, declared: str) -> None:
+    source = f"{declared}require('./svc');\n"
+    assert "./svc" not in [i.module_path for i in _parse(parser, source, "typescript").imports]
 
 
 @pytest.mark.parametrize(

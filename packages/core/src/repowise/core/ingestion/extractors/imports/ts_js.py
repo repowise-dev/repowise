@@ -24,9 +24,15 @@ from .generic import _generic_import
 # CommonJS is read for plain TS/JS files only, not the SFC tags.
 _CJS_LANGUAGES = ("javascript", "typescript")
 _CJS_STATEMENTS = ("assignment_expression", "call_expression")
-# A file's own ``require``. Node's is none: ``createRequire(..)``, or ``declare const require``.
-_OWN_REQUIRE = re.compile(
-    r"(?<!declare )\b(?:function|const|let|var)\s+require\b(?![^=;\n]*=\s*(?:\w+\.)?createRequire\b)"
+_REQUIRE_NAME = re.compile(rb"\brequire\b")
+# What gives a file a ``require`` of its own. A parameter is none: bundler and AMD
+# wrappers pass the real one in.
+_REQUIRE_OWNERS = (
+    "variable_declarator",
+    "function_declaration",
+    "function_expression",
+    "import_clause",
+    "import_specifier",
 )
 
 
@@ -218,6 +224,11 @@ def _is_require_call(node: Node, src: str) -> bool:
     return fn is not None and fn.type == "identifier" and node_text(fn, src) == "require"
 
 
+def _is_literal(call: Node) -> bool:
+    args = call.child_by_field_name("arguments")
+    return args is not None and any(arg.type == "string" for arg in args.named_children)
+
+
 def _has_its_own_statement(call: Node, src: str) -> bool:
     """Whether the declaration, assignment or ``Object.assign`` around a ``require()``
     is an import statement of its own."""
@@ -236,7 +247,7 @@ def _has_its_own_statement(call: Node, src: str) -> bool:
             args is not None
             and fn is not None
             and node_text(fn, src) == "Object.assign"
-            and any(_is_require_call(arg, src) for arg in args.named_children)
+            and any(_is_require_call(arg, src) and _is_literal(arg) for arg in args.named_children)
         ):
             return True
         parent = parent.parent
@@ -244,8 +255,36 @@ def _has_its_own_statement(call: Node, src: str) -> bool:
 
 
 @lru_cache(maxsize=1)
-def _declares_require(src: str) -> bool:
-    return _OWN_REQUIRE.search(src) is not None
+def _declares_require(root: Node) -> bool:
+    """Whether the file has its own ``require``, which Node's ``createRequire`` and an
+    ambient ``declare const require`` are not."""
+    for match in _REQUIRE_NAME.finditer(root.text or b""):
+        start, end = (root.start_byte + at for at in match.span())
+        name = root.descendant_for_byte_range(start, end)
+        owner = name.parent if name is not None and name.type == "identifier" else None
+        if owner is None or owner.type not in _REQUIRE_OWNERS:
+            continue
+        if owner.type == "variable_declarator":
+            value = owner.child_by_field_name("value")
+            made_by = value.child_by_field_name("function") if value is not None else None
+            if (
+                owner.child_by_field_name("name") != name
+                or (made_by is not None and (made_by.text or b"").endswith(b"createRequire"))
+                or (owner.parent is not None and _is_ambient(owner.parent))
+            ):
+                continue
+        return True
+    return False
+
+
+def _is_ambient(declaration: Node) -> bool:
+    return declaration.parent is not None and declaration.parent.type == "ambient_declaration"
+
+
+def _root(node: Node) -> Node:
+    while node.parent is not None:
+        node = node.parent
+    return node
 
 
 def _inline_require(
@@ -256,7 +295,9 @@ def _inline_require(
     The picked name of ``require('./x').fetch()`` is not recorded, or a later plain
     ``fetch()`` would be read as the module's.
     """
-    if language not in _CJS_LANGUAGES or _has_its_own_statement(call, src) or _declares_require(src):
+    if language not in _CJS_LANGUAGES or _has_its_own_statement(call, src):
+        return []
+    if _declares_require(_root(call)):
         return []
     return [
         Import(
