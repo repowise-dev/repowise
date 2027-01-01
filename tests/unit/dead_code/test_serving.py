@@ -123,8 +123,8 @@ def test_the_stored_floor_asks_for_everything_stored() -> None:
 
 def test_need_a_look_text_counts_one_and_many() -> None:
     assert need_a_look_text(0, "x") is None
-    assert need_a_look_text(1, "x") == "1 more needs a look: x"
-    assert need_a_look_text(12, "x") == "12 more need a look: x"
+    assert need_a_look_text(1, "x") == "1 less certain, for review: x"
+    assert need_a_look_text(12, "x") == "12 less certain, for review: x"
 
 
 def test_the_order_is_confidence_then_lines_then_path() -> None:
@@ -423,7 +423,7 @@ def test_an_empty_list_with_more_to_look_at_is_no_all_clear() -> None:
     assert compute_impact(empty)["recommendation"].startswith("No dead code found")
     assert compute_impact(empty, 3)["recommendation"] == (
         "Nothing sure enough to list matches your filters. "
-        "3 more need a look: min_confidence=0.4."
+        "3 less certain, for review: min_confidence=0.4."
     )
 
 

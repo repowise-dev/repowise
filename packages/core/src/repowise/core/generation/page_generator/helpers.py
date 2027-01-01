@@ -258,7 +258,7 @@ def build_dead_code_map(dead_code_report: Any | None) -> dict[str, list[dict]]:
     """Index dead-code findings by file path for per-page lookup.
 
     The default list only: kinds the finding-type registry withholds, findings on
-    a language it gates for dead code and those that need a look reach no page.
+    a language it gates for dead code and those less certain reach no page.
 
     Ceiling: the analyzer's own values, without the workspace's cross-repo cut;
     pages are generated per repository, before the workspace pass writes it.

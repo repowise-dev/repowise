@@ -65,11 +65,11 @@ The base depends on the kind of finding, and a whole file never has more than
 `0.6`. Whatever speaks against a finding then lowers it, and adds an evidence
 line saying why:
 
-- **It needs a look (`0.4`)** when its name or path is written in another file
+- **It is less certain (`0.4`)** when its name or path is written in another file
   or its name cannot be searched for (`db`, `my tool`), when nothing in its folder
   is reached, when it carries a mark something may look for, or when it is in a
   language whose references we do not resolve well enough (PHP, Ruby, Swift and
-  those without full import support). An unused export also needs a look when its whole file does for its path, folder or marks.
+  those without full import support). An unused export is less certain too when its whole file does for its path, folder or marks.
 - **It stays listed at `0.6`** when a runtime loader is nearby or its path looks
   like config, a script or a served asset, or when only its own file writes its
   name again, in a comment or an export list that keeps the name. A string there
@@ -85,14 +85,14 @@ How long ago a file was changed does not count, in either direction. The exact n
 |------|-----------|---------|
 | High | `>= 0.7` | No references found. Only these can be safe to delete. |
 | Medium | `0.5` to `0.7` | Likely unused, but something indirect may reach it. For review. |
-| Low | `< 0.5` | Needs a look: it may still be used (dynamic loading, reflection, published API). Investigate first. |
+| Low | `< 0.5` | For review: it may still be used (dynamic loading, reflection, published API). |
 
 The CLI, the dashboard and `get_dead_code` use the same tier floors and the
 same [cross-repo cut](#workspaces), so a finding lands in the same tier on
 each.
 
 Every list and every count holds the high and medium tiers. The stored rest is
-one number beside it, `N more need a look`, and `need_a_look` in the summaries
+one number beside it, `N less certain, for review`, and `need_a_look` in the summaries
 of the API and `get_dead_code`. `--min-confidence 0.4` (or `min_confidence=0.4`)
 lists everything stored, and the dashboard opens it with **Show them**. The two
 numbers always add up to what is stored, in the CLI, the dashboard, the reports
@@ -125,7 +125,7 @@ evidence line.
   (`getattr(module, name)`, `dispatch(module)`), so any name in it may be read.
 - **It carries a mark we do not know to be harmless.** Something may look for an
   attribute, annotation or decorator on it or on one of its members, such as a
-  route, a plugin or a serializer. Such a finding needs a look.
+  route, a plugin or a serializer. Such a finding is for review.
 - **The graph is weak there:** import support for the language is not full, the
   language is PHP, Ruby or Swift, or
   more than half of its call edges are name matches.
@@ -173,7 +173,7 @@ never as zero findings.
 
 An empty list means no finding was sure enough to list, not that the
 repository has no dead code. The CLI, the dashboard, the reports and `get_dead_code`
-say how many more need a look. An index whose dead-code pass failed also reads as empty.
+say how many less certain ones are for review. An index whose dead-code pass failed also reads as empty.
 Pass `--min-confidence 0.0` to compute live.
 
 ### False positives and dynamic code
@@ -301,7 +301,7 @@ and no Apex finding is safe to delete. The rules are in
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--min-confidence FLOAT` | `0.5` | Minimum confidence to list. `0.4` adds what needs a look. Below `0.4` the analysis runs live. |
+| `--min-confidence FLOAT` | `0.5` | Minimum confidence to list. `0.4` adds the less certain ones. Below `0.4` the analysis runs live. |
 | `--safe-only` | off | Only what is safe to delete. |
 | `--kind KIND` | all | `unreachable_file`, `unused_export`, `unused_internal`, `unused_method` or `zombie_package`. Overrides the toggles below. |
 | `--format` | `table` | `table`, `json` or `md`. |

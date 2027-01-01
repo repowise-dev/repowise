@@ -51,13 +51,13 @@ export interface DeadCodeLedeLabels {
   notJudgedTitle: string;
   /** Empty-state body when no production language is judged. */
   notJudgedEmpty: (languages: string) => string;
-  /** "12 more need a look.", the findings the list leaves out. */
+  /** "12 more, less certain, are for review.", the findings the list leaves out. */
   needALook: (count: number) => string;
   /** What `needALook` means, beside it once they are listed. */
   needALookHint: string;
   showNeedALook: string;
   hideNeedALook: string;
-  /** Title of an empty list while findings need a look. */
+  /** Title of an empty list while less certain findings wait. */
   noneListed: string;
 }
 
@@ -72,7 +72,7 @@ const isAre = (n: number) => (n === 1 ? "is" : "are");
 export const DEFAULT_DEAD_CODE_LEDE_LABELS: DeadCodeLedeLabels = {
   label: "Safe to delete",
   labelHint:
-    "An unused export is safe to delete when we found no use of it and nothing that could use it unseen: a runtime load, a registration, a call as its file loads, a published package. Everything else is for review, with the reason.",
+    "An unused export is safe to delete when we are at least 70% sure, we can follow imports well in its language, and we found no use of it and nothing that could use it unseen: a runtime load, a registration, a call as its file loads, a published package. Everything else is for review, with the reason.",
   unit: "lines",
   findingsUnit: (count) => (count === 1 ? "finding" : "findings"),
   separator: " ",
@@ -87,7 +87,7 @@ export const DEFAULT_DEAD_CODE_LEDE_LABELS: DeadCodeLedeLabels = {
   notJudgedTitle: "Not judged",
   notJudgedEmpty: (languages) =>
     `Dead-code analysis does not judge ${languages}, so there is no finding count for this repository.`,
-  needALook: (count) => `${formatNumber(count)} more ${count === 1 ? "needs" : "need"} a look.`,
+  needALook: (count) => `${formatNumber(count)} more, less certain, ${isAre(count)} for review.`,
   needALookHint: "They may still be used, so check them first.",
   showNeedALook: "Show them",
   hideNeedALook: "Hide them",
@@ -118,7 +118,7 @@ export function nothingJudged(summary: DeadCodeSummary): boolean {
 
 /**
  * The count a tab shows beside "Dead code". None when no pass judged the code or
- * nothing is listed while findings need a look: a 0 would read as an all-clear.
+ * nothing is listed while less certain findings wait: a 0 would read as an all-clear.
  */
 export function deadCodeBadge(summary: DeadCodeSummary): number | undefined {
   if (nothingJudged(summary)) return undefined;

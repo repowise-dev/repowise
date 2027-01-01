@@ -15,7 +15,7 @@ Run `repowise dead-code` to get findings sorted by confidence tier. Useful flags
 - `--kind unused_export` — public symbols nobody uses
 - `--kind unused_method` — C# methods nothing uses, private ones included
 - `--kind zombie_package` — monorepo packages with no consumers
-- `--min-confidence 0.7` — raise the floor (default is 0.5). Confidence ranks findings; it does not make one safe to delete. `0.4` also lists what needs a look
+- `--min-confidence 0.7` — raise the floor (default is 0.5). Confidence ranks findings; it does not make one safe to delete. `0.4` also lists the less certain ones
 - `--format json` — machine output
 
 To roll findings up by directory or owner, the `get_dead_code` MCP tool takes

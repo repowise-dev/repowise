@@ -3061,7 +3061,7 @@
   },
   "risk": {
     "releaseNoticeTitle": "本次发布中此列表可能变短。",
-    "releaseNoticeLine": "这里只列出 repowise 有足够把握的发现项，其余计为“需要确认”。文件的新旧不再影响结果。",
+    "releaseNoticeLine": "这里只列出 repowise 有足够把握的发现项，把握较低的另行计数。文件的新旧不再影响结果。",
     "posture": {
       "figure": "交付代码中",
       "figureHint": "位于 test、spec、fixture、mock、example 和 docs 路径之外的模式匹配。应优先确认这些。",
@@ -3085,7 +3085,7 @@
     },
     "deadCodeLede": {
       "label": "可安全删除",
-      "labelHint": "未使用的导出在以下情况下可安全删除：我们没有发现任何使用，也没有发现可能在暗中使用它的途径，例如运行时加载、注册、文件加载时的调用或已发布的包。其余发现都待审查，并附有原因。",
+      "labelHint": "未使用的导出在以下情况下可安全删除：把握不低于 70%，我们能可靠地解析该语言的导入，没有发现任何使用，也没有发现可能在暗中使用它的途径，例如运行时加载、注册、文件加载时的调用或已发布的包。其余发现都待审查，并附有原因。",
       "unit": "行",
       "findingsUnit": "项发现",
       "separator": "",
@@ -3099,7 +3099,7 @@
       "notJudged": "未判定：{languages}。",
       "notJudgedTitle": "未判定",
       "notJudgedEmpty": "死代码分析不判定 {languages}，因此该仓库没有发现计数。",
-      "needALook": "另有 {count, number} 项需要确认。",
+      "needALook": "另有 {count, number} 项把握较低，待审查。",
       "needALookHint": "有迹象表明这些代码可能仍在使用，请先确认。",
       "showNeedALook": "显示",
       "hideNeedALook": "隐藏",

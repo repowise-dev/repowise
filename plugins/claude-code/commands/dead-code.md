@@ -28,7 +28,7 @@ should be proposed for removal.
 - "methods" → `--kind unused_method` (C# only)
 - "packages" / "zombie" → `--kind zombie_package`
 - "strict" → `--min-confidence 0.7` (default is 0.5; whole files stay below 0.7)
-- "all" → `--min-confidence 0.4` (adds the findings the output counts as "need a look")
+- "all" → `--min-confidence 0.4` (adds the findings the output counts as "less certain")
 
 Other flags: `--format json`, `--include-internals` (aggressive, private-symbol
 scan; higher false-positive rate), `--include-zombie-packages` /

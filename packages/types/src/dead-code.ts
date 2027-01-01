@@ -19,8 +19,8 @@ export type DeadCodeStatus = "open" | "acknowledged" | "resolved" | "false_posit
  * `core/analysis/dead_code/risk_factors.py`: below it nothing is ever
  * safe to delete, and the summary endpoint counts the same way
  * (`persistence/crud/analysis/dead_code.py`). `MEDIUM` is `LIST_FLOOR`, the
- * list endpoint's default `min_confidence`: a stored finding under it needs a
- * look and is only counted (`need_a_look`) until `STORED` is asked for.
+ * list endpoint's default `min_confidence`: a stored finding under it is less
+ * certain and is only counted (`need_a_look`) until `STORED` is asked for.
  *
  * Three surfaces used to disagree about these numbers, which put one 0.72
  * finding in "high" on the summary card, "Medium" in the breakdown grid, and

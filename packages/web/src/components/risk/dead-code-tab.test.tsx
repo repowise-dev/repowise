@@ -66,7 +66,7 @@ describe("dead-code lede coverage", () => {
   });
 });
 
-describe("dead-code lede with findings that need a look", () => {
+describe("dead-code lede with less certain findings", () => {
   const EMPTY = { ...NONE_READY, total_findings: 0, total_lines: 0, need_a_look: 12 };
 
   it("counts them instead of calling the list clear, in both catalogs", () => {
@@ -79,8 +79,8 @@ describe("dead-code lede with findings that need a look", () => {
       </>,
     );
     expect([...container.querySelectorAll("p:has(> span)")].map((p) => p.textContent)).toEqual([
-      "Nothing is safe to delete right now. 12 more need a look.",
-      "目前没有可安全删除的代码。另有 12 项需要确认。",
+      "Nothing is safe to delete right now. 12 more, less certain, are for review.",
+      "目前没有可安全删除的代码。另有 12 项把握较低，待审查。",
     ]);
   });
 });

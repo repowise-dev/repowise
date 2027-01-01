@@ -273,7 +273,7 @@ def test_a_workspace_consumer_lowers_the_stored_finding(indexed_repo, monkeypatc
     # 0.9 * 0.3 = 0.27, off the default list the other surfaces show too, and
     # listed by the command the count names although it is under 0.4 now.
     assert _json(indexed_repo) == []
-    assert "1 more needs a look: repowise dead-code --min-confidence 0.4" in _md(indexed_repo)
+    assert "1 less certain, for review: repowise dead-code --min-confidence 0.4" in _md(indexed_repo)
     [cut] = _json(indexed_repo, "--min-confidence", "0.4")
     assert cut["confidence"] == pytest.approx(0.27)
     # The live path takes the same cut.

@@ -301,7 +301,14 @@ def _evidence(finding: Any) -> list[str]:
             lines = json.loads(read(finding, "evidence_json") or "[]")
         except (TypeError, ValueError):
             return []
-    return [line for line in lines if isinstance(line, str)] if isinstance(lines, list) else []
+    if not isinstance(lines, list):
+        return []
+    # An index from an older version holds the earlier words.
+    return [
+        line.replace("not deletion-ready", "not safe to delete")
+        for line in lines
+        if isinstance(line, str)
+    ]
 
 
 def weak_resolution_languages(graph: Any, languages: Iterable[str]) -> dict[str, str]:

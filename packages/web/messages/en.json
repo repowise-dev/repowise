@@ -3248,7 +3248,7 @@
   },
   "risk": {
     "releaseNoticeTitle": "This list can be shorter in this release.",
-    "releaseNoticeLine": "It shows the findings repowise is sure enough about and counts the rest as “need a look”. File age no longer plays a part.",
+    "releaseNoticeLine": "It shows the findings repowise is sure enough about and counts the less certain ones beside them. File age no longer plays a part.",
     "posture": {
       "figure": "In shipped source",
       "figureHint": "Pattern matches outside test, spec, fixture, mock, example and docs paths. These are the ones to confirm first.",
@@ -3272,7 +3272,7 @@
     },
     "deadCodeLede": {
       "label": "Safe to delete",
-      "labelHint": "An unused export is safe to delete when we found no use of it and nothing that could use it unseen: a runtime load, a registration, a call as its file loads, a published package. Everything else is for review, with the reason.",
+      "labelHint": "An unused export is safe to delete when we are at least 70% sure, we can follow imports well in its language, and we found no use of it and nothing that could use it unseen: a runtime load, a registration, a call as its file loads, a published package. Everything else is for review, with the reason.",
       "unit": "lines",
       "findingsUnit": "{count, plural, one {finding} other {findings}}",
       "separator": " ",
@@ -3286,7 +3286,7 @@
       "notJudged": "Not judged for {languages}.",
       "notJudgedTitle": "Not judged",
       "notJudgedEmpty": "Dead-code analysis does not judge {languages}, so there is no finding count for this repository.",
-      "needALook": "{count, plural, one {# more needs} other {# more need}} a look.",
+      "needALook": "{count, plural, one {# more, less certain, is} other {# more, less certain, are}} for review.",
       "needALookHint": "They may still be used, so check them first.",
       "showNeedALook": "Show them",
       "hideNeedALook": "Hide them",

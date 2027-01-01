@@ -30,7 +30,7 @@ from repowise.core.ingestion.symbol_identity import SYMBOL_SEP
 
 #: What a sighting multiplies confidence by. Every finding then lands at 0.3 or
 #: below: under ``RISK_CAP_CONFIDENCE`` (0.4), the floor of what an analysis
-#: stores and of "needs a look", so no list shows it unless a caller asks for
+#: stores and of what is less certain, so no list shows it unless a caller asks for
 #: less. The same factor the cross-repo cut applies when another
 #: repo's contract link names the file (``serving._CONTRACT_FACTOR``), the
 #: other observed use.

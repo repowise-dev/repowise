@@ -65,8 +65,7 @@ TIER_DESCRIPTIONS: dict[str, str] = {
         "but may have indirect references. For review."
     ),
     "low": (
-        f"Low confidence (<{LIST_FLOOR}): Needs a look, it may still be used. "
-        "Investigate first."
+        f"Low confidence (<{LIST_FLOOR}): It may still be used. For review."
     ),
 }
 
@@ -87,7 +86,7 @@ def passes_floor(f: Any, min_confidence: float) -> bool:
 
 
 def split_listed(served: Iterable[Any]) -> tuple[list, list]:
-    """``(listed, need a look)``: the default list, and the stored rest it only counts.
+    """``(listed, less certain)``: the default list, and the stored rest it only counts.
 
     The one split behind every list, rollup and count. Pass
     :func:`serve_findings` rows, so a finding a cross-repo or runtime cut
@@ -178,14 +177,14 @@ def _naming(dead_file: Any, names: list[str]) -> Any:
 
 
 def need_a_look_text(count: int, how: str) -> str | None:
-    """``"12 more need a look: <how>"``, *how* being the surface's way to list
+    """``"12 less certain, for review: <how>"``, *how* being the surface's way to list
     them; ``None`` when there are none."""
     if not count:
         return None
-    return f"{count} more {'needs' if count == 1 else 'need'} a look: {how}"
+    return f"{count} less certain, for review: {how}"
 
 
-#: How a person lists what needs a look.
+#: How a person lists what the default list leaves out.
 NEED_A_LOOK_COMMAND = f"repowise dead-code --min-confidence {EVERYTHING_STORED}"
 
 
@@ -901,13 +900,13 @@ def _recommendation(tiers: dict, need_a_look: int) -> str:
         )
     if tiers.get("medium", {}).get("count"):
         return (
-            "Review the 'medium' tier with your team — likely unused but may have indirect "
-            "references. Confirm each before deleting."
+            "Nothing in the 'medium' tier is safe to delete: it is for review, likely unused but "
+            "may have indirect references."
         )
     if tiers.get("low", {}).get("count"):
         return (
-            "Only 'low' tier findings — they may be used via dynamic imports or reflection. "
-            "Investigate before deleting."
+            "Only 'low' tier findings, all for review: they may be used via dynamic imports or "
+            "reflection."
         )
     if more := need_a_look_text(need_a_look, f"min_confidence={EVERYTHING_STORED}"):
         return f"Nothing sure enough to list matches your filters. {more}."

@@ -273,5 +273,5 @@ def test_the_init_progress_line_counts_the_list():
     )
     assert _dead_code_line(report) == (
         "→ 1 unreachable files · 1 unused exports · ~10 lines safe to delete"
-        " · 2 more need a look: repowise dead-code --min-confidence 0.4"
+        " · 2 less certain, for review: repowise dead-code --min-confidence 0.4"
     )

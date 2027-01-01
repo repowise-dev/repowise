@@ -300,7 +300,7 @@ def _held_back_lines(below: int, min_confidence: float, kind: str | None, unseen
     default=LIST_FLOOR,
     show_default=True,
     type=float,
-    help="Minimum confidence to list. 0.4 adds the findings that need a look.",
+    help="Minimum confidence to list. 0.4 adds the less certain ones.",
 )
 @click.option(
     "--safe-only",
