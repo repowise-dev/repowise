@@ -225,3 +225,27 @@ templ Card() {
 """
     graph = _graph(tmp_path, {"a.templ": source})
     assert set(graph["a.templ::Card"]) == {"a.templ::Badge", "a.templ::label"}
+
+
+def test_literal_backticks_do_not_join_components(tmp_path):
+    source = """package views
+templ A() { <p>Press the ` key</p> }
+templ B() { <p>Use ` again</p> @Child() }
+templ Child() { <hr/> }
+"""
+    graph = _graph(tmp_path, {"ui.templ": source})
+    assert set(graph["ui.templ::A"]) == set()
+    assert set(graph["ui.templ::B"]) == {"ui.templ::Child"}
+
+
+def test_raw_go_string_after_comparison_is_not_markup_text(tmp_path):
+    source = """package views
+templ A(name string) {
+    if name > `}` {
+        @Child()
+    }
+}
+templ Child() { <hr/> }
+"""
+    graph = _graph(tmp_path, {"ui.templ": source})
+    assert set(graph["ui.templ::A"]) == {"ui.templ::Child"}

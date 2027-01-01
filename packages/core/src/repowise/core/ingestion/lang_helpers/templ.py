@@ -19,7 +19,10 @@ _GO_DELIM = re.compile(_GO_IGNORE.pattern + rb"|[(){}]", re.S)
 # slashes are literal and can be followed by expressions or component calls.
 _NODE_COMMENT = rb"(?m:(?:^|(?<=[>{})]))[ \t]*(?:" + _GO_COMMENT + rb"))"
 _COMMENTS = rb"<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>|" + _NODE_COMMENT
-_IGNORE = re.compile(_STRING + b"|" + _COMMENTS, re.I | re.S)
+# Text after an HTML tag can contain literal backticks. Consume that text
+# before matching Go strings so a quote cannot swallow a later component.
+_TEXT = rb"</?[a-z][\w:-]*(?:\s+[^<>{}]*?)?/?>[^<>{}@`]*`[^<>{}@]*"
+_IGNORE = re.compile(_COMMENTS + b"|" + _TEXT + b"|" + _STRING, re.I | re.S)
 _CONTROL = re.compile(rb"(?m)^[ \t]*(?:}\s*else\s+)?(?:if|for|switch)\b([^\n{]*)\{")
 _ELSE = re.compile(rb"}\s*else\s*\{")
 _CASE = re.compile(rb"(?m)^[ \t]*case\s+([^:\n]+):")
