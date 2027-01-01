@@ -115,6 +115,17 @@ def test_a_scan_of_its_base_or_of_any_class_withholds_it(tmp_path, scan, safe):
     assert _found(tmp_path, "", formats, extra).safe_to_delete is safe
 
 
+def test_a_scan_under_an_imported_alias_is_a_scan_of_the_class(tmp_path):
+    """Another file's class with the alias for a name does not hide it."""
+    extra = {
+        "shop/all.py": "from shop.formats import Base as Plugin\n\n\ndef every():\n    return Plugin.__subclasses__()\n",
+        "other/plugins.py": "class Plugin:\n    pass\n",
+    }
+    formats = "class Base:\n    pass\n" + USED + TARGET
+
+    assert _found(tmp_path, "", formats, extra).safe_to_delete is False
+
+
 def test_a_package_named_like_a_standard_one_is_not_standard(tmp_path):
     formats = "from platform.base import Base\n" + USED + TARGET
     extra = {"platform/__init__.py": "", "platform/base.py": HOOK}

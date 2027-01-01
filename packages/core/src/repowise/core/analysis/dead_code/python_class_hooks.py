@@ -55,12 +55,19 @@ def withhold_hooked_classes(
 def _scanned_classes(parsed_files: dict[str, Any], source_map: dict[str, bytes]) -> set[str]:
     """The classes whose ``__subclasses__()`` some file reads; ``""`` for a name no
     file declares as a class, such as a variable, which may be any."""
-    names = {
-        m.group(1).decode()
-        for path, source in source_map.items()
-        if path.endswith(".py")
-        for m in _SCAN_RE.finditer(source)
-    }
+    names: set[str] = set()
+    for path, source in source_map.items():
+        if not path.endswith(".py") or b"__subclasses__" not in source:
+            continue
+        read = {m.group(1).decode() for m in _SCAN_RE.finditer(source)}
+        imports = parsed_files[path].imports if path in parsed_files else ()
+        # ``from shop.formats import Exporter as Plugin`` scans ``Exporter``.
+        names |= read | {
+            b.exported_name
+            for i in imports
+            for b in i.bindings
+            if b.local_name in read and b.exported_name
+        }
     declared = {
         s.name for p in parsed_files.values() if names for s in p.symbols if s.kind == "class"
     }
