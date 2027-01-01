@@ -10,9 +10,12 @@ module, a Flask-style ``make_celery()``, or a wrapper that applies it.
 :func:`celery_names` reads what each module says of such names, and
 :class:`CeleryTasks` follows them through the imports.
 
-Ceiling: a class task (``class Sync(Task)``), ``send_task("name")`` and a send
-handed over uncalled (``partial(x.delay, 1)``) give nothing. A name both defined
-and imported in one module is read as the defined one.
+A send may also be handed over uncalled, as the first argument of ``partial`` or
+as an argument of ``on_commit``.
+
+Ceiling: a class task (``class Sync(Task)``) and ``send_task("name")`` give
+nothing. A name both defined and imported in one module is read as the defined
+one.
 """
 
 from __future__ import annotations
@@ -34,6 +37,8 @@ START_METHODS = frozenset({"delay", "apply_async"})
 #: Methods that only name it, for a schedule or a chain another call starts.
 _SIGNATURE_METHODS = frozenset({"s", "si"})
 _TASK_METHODS = START_METHODS | _SIGNATURE_METHODS
+#: Calls that may be handed a send to make later.
+_HANDOVERS = frozenset({"partial", "on_commit"})
 
 _Kind = Literal["class", "app", "builder", "decorator"]
 #: What the ``celery`` package holds under these names, its older modules included.
@@ -158,11 +163,16 @@ def _dotted(node: ast.expr | None) -> str | None:
 
 
 def uses_a_task_method(calls: list[CallSite]) -> bool:
-    return any(call.receiver_name and call.target_name in _TASK_METHODS for call in calls)
+    return any(
+        call.target_name in _HANDOVERS
+        or (call.receiver_name and call.target_name in _TASK_METHODS)
+        for call in calls
+    )
 
 
 def task_uses(tree: ast.Module, calls: list[CallSite]) -> list[CallSite]:
-    """The *calls* that start or name a task if their receiver is one.
+    """The *calls* that start or name a task if their receiver is one, and the
+    sends handed over uncalled, each as a call made where it is handed over.
 
     A receiver the code binds itself (a parameter, a local, a module variable)
     is left out: it is neither an import nor a function of the module.
@@ -176,7 +186,7 @@ def task_uses(tree: ast.Module, calls: list[CallSite]) -> list[CallSite]:
     ]
     module = _bound_in(tree)
     found = []
-    for call in calls:
+    for call in [*calls, *_handed_over(tree, calls)]:
         if not call.receiver_name or call.target_name not in _TASK_METHODS:
             continue
         around = [scope for scope in scopes if scope.start <= call.line <= scope.end]
@@ -186,6 +196,42 @@ def task_uses(tree: ast.Module, calls: list[CallSite]) -> list[CallSite]:
         if call.receiver_name.partition(".")[0] not in module.union(*seen):
             found.append(call)
     return found
+
+
+def _handed_over(tree: ast.Module, calls: list[CallSite]) -> Iterator[CallSite]:
+    """``x.delay`` in ``partial(x.delay, 1)`` or ``on_commit(x.delay)``."""
+    # The parser's record of the outer call says which function makes it.
+    outer = {(c.line, c.target_name): c for c in calls if c.target_name in _HANDOVERS}
+    if not outer:
+        return
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = _reference(node.func) or ""
+        name = func.rpartition(".")[2]
+        if func in ("partial", "functools.partial"):
+            handed = node.args[:1]
+        elif name == "on_commit":
+            handed = [*node.args, *(keyword.value for keyword in node.keywords)]
+        else:
+            continue
+        if (call := outer.get((node.lineno, name))) is None:
+            continue
+        for arg in handed:
+            if (
+                isinstance(arg, ast.Attribute)
+                and arg.attr in START_METHODS
+                and (receiver := _reference(arg.value))
+            ):
+                yield CallSite(arg.attr, receiver, call.caller_symbol_id, call.line, None)
+
+
+def _reference(node: ast.expr) -> str | None:
+    """``a.b`` for a plain name or attribute chain, None where it holds a call or index."""
+    inner = node
+    while isinstance(inner, ast.Attribute):
+        inner = inner.value
+    return _dotted(node) if isinstance(inner, ast.Name) else None
 
 
 def starts_a_task(call: CallSite) -> bool:
