@@ -327,6 +327,7 @@ def _repo_staleness(
 ) -> _RepoStaleness:
     """Whether one repo is behind its index, its config or its working tree."""
     from repowise.cli.helpers import load_state
+    from repowise.core.analysis.health.rescore_due import coverage_unread
     from repowise.core.ingestion.change_detector import ChangeDetector, has_working_tree_changes
     from repowise.core.pipeline.incremental.repair import repair_is_owed
     from repowise.core.pipeline.uncommitted_reads import undone_reads
@@ -358,7 +359,10 @@ def _repo_staleness(
         indexed and not is_stale and include_working_tree and has_working_tree_changes(abs_path)
     )
     is_stale = is_stale or dirty or bool(undone_reads(repo_state, ChangeDetector(abs_path)))
+    coverage_waits = bool(indexed and head and not is_stale and coverage_unread(abs_path))
+    is_stale = is_stale or coverage_waits
     status = _staleness_label(
+        coverage_waits=coverage_waits,
         indexed=indexed,
         config_stale=config_stale,
         dirty=dirty,
@@ -377,6 +381,7 @@ def _staleness_label(
     behind: int,
     is_stale: bool,
     prune_held: bool = False,
+    coverage_waits: bool = False,
 ) -> str:
     """The scan line's status for one repo, most specific reason first."""
     if not indexed:
@@ -391,6 +396,8 @@ def _staleness_label(
         return "[yellow]uncommitted changes[/yellow]"
     if behind:
         return f"[yellow]{behind} new commit(s)[/yellow]"
+    if coverage_waits:
+        return "[yellow]new coverage[/yellow]"
     if is_stale:
         # HEAD unmoved: a moved version stamp or a stale page owes the work.
         return "[yellow]stale[/yellow]"

@@ -1931,7 +1931,7 @@ repowise workspace scan --yes
 
 ### `repowise workspace update`
 
-The same command as `repowise update --workspace`, with the same flags. It updates the stale repos, then re-runs the cross-repo analysis when a repo changed or the `contracts:` or `conformance:` settings did.
+The same command as `repowise update --workspace`, with the same flags. It updates the stale repos and scores again a repo that `coverage add` gave new coverage, then re-runs the cross-repo analysis when a repo changed or the `contracts:` or `conformance:` settings did.
 
 ```bash
 repowise workspace update --index-only

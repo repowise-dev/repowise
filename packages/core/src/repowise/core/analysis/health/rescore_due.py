@@ -2,7 +2,28 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+
+import structlog
+
+log = structlog.get_logger(__name__)
+
+
+def coverage_unread(repo_path: Path) -> bool:
+    """Whether ``coverage add`` stored percentages the health rows do not have yet."""
+    from repowise.core.persistence.crud import files_scored_with_other_coverage
+    from repowise.core.persistence.crud.repository import read_repo_store
+
+    try:
+        return bool(
+            read_repo_store(
+                repo_path, lambda db, repo: files_scored_with_other_coverage(db, repo.id)
+            )
+        )
+    except Exception as exc:
+        log.debug("coverage_unread_check_failed", error=str(exc))
+        return False
 
 
 def full_rescore_due(
