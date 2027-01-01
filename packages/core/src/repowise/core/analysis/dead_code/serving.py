@@ -434,7 +434,7 @@ def coverage_line(
     looked at. *private_listed* says whether this reply lists unused private
     symbols, and *private_opt_in* names the switch that would, or ``None`` when
     the surface never lists them. *java_methods* says the run was asked to judge
-    Java methods too. ``None`` with no language either judged or exempt.
+    Java methods too, which a reader of the index never was. ``None`` with no language either judged or exempt.
     """
     methods = _JUDGED_METHODS | ({"java": "Java methods"} if java_methods else {})
     judged = judged_split(languages)[0]
