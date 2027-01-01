@@ -57,6 +57,12 @@ async def run_cross_repo_hooks(
     the workspace store (:mod:`.store`).
     """
     if len(ws_config.repos) < 2:
+        from ..contracts import pending_contract_store_path
+
+        pending = pending_contract_store_path(workspace_root)
+        if pending.exists():
+            _stamp_path(workspace_root).unlink(missing_ok=True)
+            pending.unlink(missing_ok=True)
         return
 
     from ..repo_index import WorkspaceIndex, open_workspace_index
@@ -123,9 +129,13 @@ def analysis_config_changed(ws_config: WorkspaceConfig, workspace_root: Path) ->
 
     With the formats, an upgrade takes effect without waiting for a commit. No
     stamp counts as changed: the analysis never ran, or ran before stamps
-    existed, and one run settles it. A workspace too small for the analysis
-    never changes.
+    existed, and one run settles it. A workspace with fewer than two members
+    can still have a pending comparison to discard.
     """
+    from ..contracts import pending_contract_store_path
+
+    if pending_contract_store_path(workspace_root).exists():
+        return True
     if len(ws_config.repos) < 2:
         return False
     try:
@@ -244,11 +254,6 @@ async def _run_phases(
 
     services_by_repo = await _services_phase(ws_config, workspace_root, timings)
 
-    # Snapshot the contracts as they stand on disk BEFORE extraction overwrites
-    # them. Two jobs, one read: the baseline for the breaking-change diff, and
-    # the source of any rows extraction carries forward instead of recomputing.
-    # Loaded here rather than inside extraction so the ordering against the
-    # write is explicit and the 360 KB parse happens once.
     previous_store = load_contract_store(workspace_root) or ContractStore()
 
     overlay, store, analysis_ok, extraction_ok = await _analysis_and_extraction_phases(
@@ -337,8 +342,7 @@ async def _analysis_and_extraction_phases(
     from ..cross_repo import CrossRepoOverlay, run_cross_repo_analysis
 
     # Phases 1 and 2 are independent: they read disjoint inputs (git history and
-    # manifests vs source files and the symbol index), write different artifacts
-    # (cross_repo_edges.json vs contracts.json), and share no mutable state —
+    # manifests vs source files and the symbol index) and share no mutable state —
     # services_by_repo is computed above and passed in read-only. Both push
     # their blocking work through asyncio.to_thread, so gather genuinely
     # overlaps them rather than interleaving two synchronous bodies.
@@ -365,6 +369,7 @@ async def _analysis_and_extraction_phases(
                 services_by_repo,
                 previous_store,
                 workspace_index,
+                stage_for_comparison=True,
             ),
         ),
         return_exceptions=True,
@@ -456,7 +461,7 @@ async def _run_view_phase(
     services_by_repo: dict[str, RepoServices],
     system_graph: SystemGraph | None,
 ) -> bool:
-    """What runs and what it talks to, from the contracts just stored; False when not built."""
+    """What runs and what it talks to, from the freshly extracted contracts; False when not built."""
     from ..config import WORKSPACE_DATA_DIR
     from ..run_view import write_run_view
     from ..system_graph import services_from_nodes
@@ -467,7 +472,9 @@ async def _run_view_phase(
         services_by_repo,
         {r.alias: (workspace_root / r.path).resolve() for r in ws_config.repos},
         workspace_root / WORKSPACE_DATA_DIR,
-        services_from_nodes(n.to_dict() for n in system_graph.known_nodes) if system_graph else None,
+        services_from_nodes(n.to_dict() for n in system_graph.known_nodes)
+        if system_graph
+        else None,
     )
     timings.on_phase_done("run_view")
     _log_phase(
@@ -497,14 +504,20 @@ def _breaking_change_phase(
     read is left out by the comparison itself.
     """
     from ..breaking_change import run_breaking_change_detection
+    from ..contracts import publish_pending_contract_store
 
     if extraction_ok and (store.repo_provenance or not previous_store.contracts):
         report = None
         timings.on_phase_start("breaking_change", None)
         try:
             report = run_breaking_change_detection(workspace_root, previous_store, store)
+            if store.generated_at and report is not None:
+                publish_pending_contract_store(workspace_root)
         except Exception:
-            _log.warning("Breaking-change detection failed", exc_info=True)
+            report = None
+            _log.warning(
+                "Failed to publish the breaking change report and contracts", exc_info=True
+            )
         timings.on_phase_done("breaking_change")
         _log_phase(
             timings,

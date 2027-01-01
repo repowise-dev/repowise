@@ -707,6 +707,19 @@ def save_contract_store(store: ContractStore, workspace_root: Path) -> Path:
     )
 
 
+def _save_extraction(
+    store: ContractStore, workspace_root: Path, *, stage_for_comparison: bool
+) -> Path:
+    """Keep the published baseline readable while a workspace comparison is pending."""
+    if not stage_for_comparison:
+        return save_contract_store(store, workspace_root)
+    destination = ensure_workspace_data_dir(workspace_root) / CONTRACTS_FILENAME
+    pending = pending_contract_store_path(workspace_root)
+    mode = destination.stat().st_mode & 0o777 if destination.is_file() else 0o666
+    pending.touch(mode=mode)
+    return write_contract_store(store, pending)
+
+
 def write_contract_store(store: ContractStore, out_path: Path) -> Path:
     """Write *store* to *out_path* atomically and return the path."""
     # Atomic: the MCP enricher reads these artifacts from a separate
@@ -717,6 +730,14 @@ def write_contract_store(store: ContractStore, out_path: Path) -> Path:
 
 def contract_store_path(workspace_root: Path) -> Path:
     return workspace_root / WORKSPACE_DATA_DIR / CONTRACTS_FILENAME
+
+
+def pending_contract_store_path(workspace_root: Path) -> Path:
+    return contract_store_path(workspace_root).with_suffix(".json.pending")
+
+
+def publish_pending_contract_store(workspace_root: Path) -> None:
+    pending_contract_store_path(workspace_root).replace(contract_store_path(workspace_root))
 
 
 def load_contract_store(workspace_root: Path) -> ContractStore | None:
@@ -751,6 +772,8 @@ async def run_contract_extraction(
     services_by_repo: dict[str, RepoServices] | None = None,
     previous_store: ContractStore | None = None,
     workspace_index: WorkspaceIndex | None = None,
+    *,
+    stage_for_comparison: bool = False,
 ) -> ContractStore:
     """Full contract extraction pipeline.
 
@@ -761,7 +784,10 @@ async def run_contract_extraction(
     3. Give each of its contracts the service its file belongs to
     4. Run matching engine over the merged set
     5. Merge manual links from ``WorkspaceConfig``
-    6. Save ``contracts.json``
+    6. Save ``contracts.json`` or stage it until the report is written
+
+    With *stage_for_comparison*, the workspace pass publishes the pending
+    store only after comparing it with the previous store and saving the report.
 
     *services_by_repo* is the workspace-wide service map loaded once by
     :func:`run_cross_repo_hooks` and shared with the system-graph build, which
@@ -908,9 +934,7 @@ async def run_contract_extraction(
         names = await asyncio.to_thread(
             build_service_name_map, repo_paths, workspace_root, services_by_repo
         )
-    matched = link_contracts(
-        all_contracts, contract_config.service_bases, names, services_by_repo
-    )
+    matched = link_contracts(all_contracts, contract_config.service_bases, names, services_by_repo)
     links = matched.links
 
     # Merge manual links
@@ -928,7 +952,7 @@ async def run_contract_extraction(
         service_names=names.to_dict(names_fp),
     )
 
-    out_path = save_contract_store(store, workspace_root)
+    out_path = _save_extraction(store, workspace_root, stage_for_comparison=stage_for_comparison)
     # files_walked sums the repos extracted THIS RUN: extraction_stats also
     # holds the counters carried forward for skipped repos, so summing it would
     # make an incremental run look exactly like a full rescan.
