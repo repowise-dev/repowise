@@ -142,7 +142,7 @@ class CrossRepoEnricher:
         # (repo, file, contract_id, role) -> origin, so a link row can name how
         # each of its ends was read.
         self._contract_origin_index: dict[tuple[Any, Any, Any, Any], str] = {}
-        # Same key -> every line it was read at, with its function and the host written there,
+        # Same key -> every line it was read at, with its function and the host or base written there,
         # so a link row can name call sites.
         self._contract_lines_index: dict[
             tuple[Any, Any, Any, Any], dict[int, tuple[str | None, str | None]]
@@ -451,6 +451,7 @@ class CrossRepoEnricher:
             external = meta.get("external")  # no link is made of it
             if isinstance(line, int) and line > 0 and not external:
                 host = None if meta.get("host") in LOCALHOST_HOSTS else meta.get("host")
+                host = host or meta.get("base_token")
                 self._contract_lines_index[key].setdefault(line, (contract.get("symbol_id"), host))
 
         self._index_registrars()
@@ -811,8 +812,8 @@ class CrossRepoEnricher:
     def link_sites(self, link: dict, side: str) -> dict[int, str | None]:
         """Each line the *side* end of *link* was read at, with the function there.
 
-        A link names no host, so a call to another machine is left out where the same
-        function also makes the call without one.
+        A link names no host, so a call that names one (or a base, `${ORDERS_URL}/health`) is
+        left out where the same function also makes the call without one.
         """
         contract_id = (
             link.get("consumer_contract_id") or link.get("contract_id")
