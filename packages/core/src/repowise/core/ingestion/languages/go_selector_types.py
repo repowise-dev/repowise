@@ -30,6 +30,8 @@ from typing import TYPE_CHECKING, Any, Generic, TypeVar
 if TYPE_CHECKING:
     from tree_sitter import Node
 
+    from .go_scoped_receivers import PackageTypes
+
 #: How many variable and field hops one chain may take, counting the hops a
 #: variable's own initializer chain adds. Bounds a cycle of initializers too.
 _MAX_HOPS = 12
@@ -80,6 +82,8 @@ class GoFileFacts:
     package: str = ""  # the file's package clause
     #: function name -> the type of its first result; None for one no hop can follow.
     results: dict[str, WrittenType | None] = field(default_factory=dict)
+    #: what a value's type is read off, kept here so that the file is parsed once
+    declared: PackageTypes | None = None
 
 
 _NO_FACTS = GoFileFacts({}, {}, {}, frozenset())
@@ -93,9 +97,12 @@ def _source_tree(text: str | bytes) -> Node | None:
 
 def go_file_facts(text: str | bytes) -> GoFileFacts:
     """Read *text*'s imports, package variables and struct types."""
+    from .go_scoped_receivers import PackageTypes
+
     root = _source_tree(text)
     if root is None:
         return _NO_FACTS
+    declared = PackageTypes()
     imports: dict[str, str] = {}
     guessed: set[str] = set()
     package = ""
@@ -105,6 +112,7 @@ def go_file_facts(text: str | bytes) -> GoFileFacts:
     interfaces: set[str] = set()
     results: dict[str, WrittenType | None] = {}
     for node in root.children:
+        declared.declare(node)
         if node.type == "package_clause":
             package = next((_text(c) for c in node.named_children), "")
         elif node.type == "import_declaration":
@@ -141,6 +149,7 @@ def go_file_facts(text: str | bytes) -> GoFileFacts:
         frozenset(guessed),
         package,
         results,
+        declared,
     )
 
 
