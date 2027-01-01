@@ -24,7 +24,6 @@ _NAME_RE = re.compile(r"[A-Za-z_$][\w$]*")
 _VERB_NAME_RE = re.compile(
     r"\$?(?:api|http|request|send|do)?_?(?:get|post|put|patch|delete|head)", re.IGNORECASE
 )
-_VERB_LITERAL_RE = re.compile(r"""['"`](?:get|post|put|patch|delete|head)['"`]""", re.IGNORECASE)
 _TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
 
 
@@ -114,8 +113,10 @@ def spelled_methods(content: str, args: list[str], start: int) -> list[str | Non
     for arg in reversed(args):
         written = TS_CAST_RE.sub("", arg).strip()
         value = option_value([written], "method") if written.startswith("{") else None
-        if value is not None and _VERB_LITERAL_RE.search(value):
-            return verbs_of(content, value, start)
+        if value is None or _NAME_RE.fullmatch(value.strip()):
+            continue
+        if (verbs := verbs_of(content, value, start)) != [""]:
+            return verbs
     return [None]
 
 
@@ -134,8 +135,7 @@ def argument_methods(
     (``apiPost(url, hook)``), only one spelled in the call says otherwise.
     """
     if verb_of_name(callee):
-        spelled = spelled_methods(content, args, start)
-        return [None] if spelled == [""] else spelled
+        return spelled_methods(content, args, start)
     for arg in reversed(args):
         options, _ = _held(content, arg, start)
         if not options.startswith("{") and _FUNCTION_RE.search(options):

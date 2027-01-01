@@ -502,7 +502,7 @@ def wrapper_calls(
             continue  # `http.post(url, { method })`, a client's own verb
         if callee in _JQUERY_VERBS and _receiver(content, head.start(1)) in ("$", "jQuery"):
             continue  # read by `jquery_calls`
-        # Require an HTTP signal: an HTTP-ish callee name or a method written in the call.
+        # Require an HTTP signal: an HTTP-ish callee name or one verb written in the call.
         methods: list[str | None] = [None]
         http_name = _HTTP_NAME_RE.search(callee) is not None
         if http_name:
@@ -510,7 +510,7 @@ def wrapper_calls(
             methods = _options_methods(content, callee, m.start(), uncommented)
         elif "method" in content:
             methods = spelled_methods(content, call_arguments(content, m.start()) or [], m.start())
-        if not (http_name or methods[0]):
+        if not (http_name or (methods[0] and len(methods) == 1)):
             # When its own callee is the HTTP signal, the consumer is the outer
             # call's, and the outer call's options carry the verb.
             outer = _outer_wrapper(content, head, clients, uncommented)

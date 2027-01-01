@@ -127,6 +127,18 @@ CASES = [
         id="a verb the call spells wins over one a local holds",
     ),
     pytest.param(
+        IMPORTED
+        + 'export const add = () => apiPost("/add", { method: HttpMethod.PUT });\n'
+        'export const ask = () => apiPost("/ask", { method: "OPTIONS" });',
+        {"PUT /add", "OPTIONS /ask"},
+        id="a constant of an enum and any verb are spelled out",
+    ),
+    pytest.param(
+        IMPORTED + 'export const log = (isNew) => logger.info("/orders", { method: isNew ? "POST" : "PUT" });',
+        set(),
+        id="a choice of verbs does not make a function a client",
+    ),
+    pytest.param(
         AXIOS + 'export function poll() {\n  const defaults = { method: "POST" };\n  const config = {\n'
         '    ...defaults,\n    // Ask for it\n    method: "GET",\n    url: "/job",\n  };\n  return axios.request(config);\n}',
         {"GET /job"},
