@@ -86,17 +86,20 @@ _STRATEGY_GAIN: dict[str, str] = {
     "buffer_string_accumulation": "The string at {n} site{s} is joined once, not grown on every pass.",
     "shrink_lock_scope": "The lock is not held while the I/O at {n} site{s} runs.",
     "push_reduction_into_query": "The query does the reduction, not the code at {n} site{s}.",
-    "eager_load_relationship": "The related rows at {n} site{s} load with the query, not once per item.",
+    "eager_load_relationship": "The related rows at {n} site{s} no longer load once per item.",
     "reduce_measured_self_time": "A new run of the workload spends less time in `{host}`.",
 }
 
-#: Languages whose files name a class of their own folder (JVM package, Go package)
+#: Languages whose files name a class of their own folder (JVM and Go packages, PHP namespaces)
 #: without an import, and those where no import names a file at all.
-_PACKAGE_SCOPED = (".java", ".kt", ".groovy", ".scala", ".go")
+_PACKAGE_SCOPED = (".java", ".kt", ".groovy", ".scala", ".go", ".php")
 _NO_FILE_IMPORT = (".cs", ".vb", ".fs", ".swift")
 
-#: The number (and types) that tell overloads apart in a symbol id: ``get#2(String)``.
-_OVERLOAD_RE = re.compile(r"(?<=\w)#\d+(?:\([^()]*\))?")
+#: What tells overloads apart in a symbol id, where a step's text holds one:
+#: ``get#2(String)`` (the grammar is in ``ingestion.symbol_identity``).
+_OVERLOAD_RE = re.compile(
+    r"(?<=\w)#\d+(?:\((?:[^()]|\([^()]*\))*\))?(?:`\d+|@\w+|~\d+|<[^\s`]*>)*"
+)
 
 Step = dict[str, Any]
 
@@ -573,7 +576,7 @@ def _performance_fix(d: Mapping[str, Any], plan: Mapping[str, Any]) -> list[Step
         # A site the evidence lists twice is still one edit, checked by both checks.
         # Only a placed site is known to repeat; a step without a line stays its own.
         line = step.get("line")
-        key = (action, symbol, step.get("file_path"), line) if line is not None else (index,)
+        key = (action, str(step.get("symbol") or "").rsplit("::", 1)[-1], step.get("file_path"), line) if line is not None else (index,)
         if key in out:
             merged = _merged_verify(out[key].get("verify"), verify)
             if merged:

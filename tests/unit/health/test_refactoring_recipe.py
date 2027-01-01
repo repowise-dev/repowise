@@ -234,10 +234,24 @@ def test_a_cycle_plan_names_an_import_only_where_one_exists(
     assert recipe["summary"].endswith("1 import." if link == "import" else "1 link.")
 
 
+@pytest.mark.parametrize(
+    "overload",
+    ["get#1", "get#2(String,int)", "get#1(Func`1)`1", "get#1@const", "get#2(a:(Int)->Bool)~2"],
+)
+def test_no_overload_id_is_left_in_a_step(overload: str) -> None:
+    step = {"action": f"Batch the {overload} call (a fixed set)", "file_path": "A.java", "line": 7}
+    plan = {"refactoring_type": "performance_fix", "plan": {"steps": [step]}}
+    assert build_recipe(plan)["steps"][0]["text"] == "Batch the get call (a fixed set)."
+
+
 def test_an_overload_number_is_left_out_of_the_text_but_keeps_two_steps_apart() -> None:
     steps = [
-        {"action": f"Batch {name}", "symbol": "A::save#3", "file_path": "A.java", "line": 7}
-        for name in ("get#1", "get#2(String,int)")
+        {"action": f"Batch {name}", "symbol": host, "file_path": "A.java", "line": 7}
+        for name, host in (
+            ("get#1", "A::save#3"),
+            ("get#2(String,int)", "A::save#3"),
+            ("get#1", "A::save#2"),
+        )
     ]
     detail = {
         "refactoring_type": "performance_fix",
@@ -246,7 +260,7 @@ def test_an_overload_number_is_left_out_of_the_text_but_keeps_two_steps_apart() 
         "plan": {"strategy": "batch_or_prefetch_io", "steps": steps},
     }
     recipe = build_recipe(detail)
-    assert [s["text"] for s in recipe["steps"]] == ["Batch get in `save`."] * 2
+    assert [s["text"] for s in recipe["steps"]] == ["Batch get in `save`."] * 3
     assert recipe["summary"].endswith("in `get`.")
     # The id a tool looks the symbol up by is unchanged.
     assert recipe["target"]["symbol"] == "A.java::A::get#2(String,int)"
