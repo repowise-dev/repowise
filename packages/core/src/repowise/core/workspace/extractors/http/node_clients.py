@@ -319,8 +319,9 @@ def _factory_re(names: tuple[str, ...]) -> re.Pattern[str]:
 def _calls_for(names: tuple[str, ...]) -> tuple[Call, ...]:
     """``x.get(url)``, ``x.request(config)`` and ``x(url)`` on *names*."""
     verbs = "|".join(sorted(VERBS | {"request"}))
+    # `postForm` is axios's `post` with a multipart body, as are `putForm` and `patchForm`.
     head = re.compile(
-        rf"(?P<recv>{_alternation(names)})\s*(?:\(\s*\)\s*)?(?:\.\s*(?P<verb>{verbs})\s*)?{GENERIC_ARGS}\("
+        rf"(?P<recv>{_alternation(names)})\s*(?:\(\s*\)\s*)?(?:\.\s*(?P<verb>{verbs})(?:Form)?\s*)?{GENERIC_ARGS}\("
     )
     return (Call(head, JS_TS),)
 

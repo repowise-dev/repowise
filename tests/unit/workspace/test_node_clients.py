@@ -51,6 +51,20 @@ class TestDirectCalls:
             ("axios", "GET", "/api/ping", ""),
         }
 
+    def test_axios_form_methods(self, tmp_path: Path) -> None:
+        text = (
+            "import axios from 'axios';\n"
+            "const api = axios.create({ baseURL: '/v1' });\n"
+            "axios.postForm('/api/avatars', { file });\n"
+            "api.putForm<User>(`/users/${id}`, form);\n"
+            "api.patchForm('/users', form);\n"
+        )
+        assert _calls(_write(tmp_path, {"a.ts": text})) == {
+            ("axios", "POST", "/api/avatars", ""),
+            ("axios", "PUT", "/v1/users/{param}", ""),
+            ("axios", "PATCH", "/v1/users", ""),
+        }
+
     def test_a_comment_in_the_options_keeps_the_verb(self, tmp_path: Path) -> None:
         # An apostrophe in a comment opened a string the argument scan never closed,
         # and a comment in front of ``method`` hid the verb behind it.
