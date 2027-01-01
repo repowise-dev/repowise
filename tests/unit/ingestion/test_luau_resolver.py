@@ -261,6 +261,16 @@ class TestLuaurcAlias:
         got = resolve_luau_import("@shared/util/Signal", "src/client/main.luau", ctx)
         assert got == "src/shared/util/Signal.luau"
 
+    def test_comment_after_a_value(self, tmp_path) -> None:
+        luaurc = """{
+  "aliases": {
+    "shared": "./shared" // see https://luau.org
+  }
+}"""
+        ctx = _repo_ctx(tmp_path, {"src/shared/Signal.luau"}, {"src/.luaurc": luaurc})
+        got = resolve_luau_import("@shared/Signal", "src/main.luau", ctx)
+        assert got == "src/shared/Signal.luau"
+
     def test_child_luaurc_overrides_parent(self, tmp_path) -> None:
         # Parent maps @dep to ./a, the importer's own dir remaps it to ./b —
         # the nearest declaration wins.
