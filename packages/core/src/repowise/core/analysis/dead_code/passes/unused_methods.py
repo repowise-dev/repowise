@@ -267,13 +267,15 @@ class UnusedMethodPass:
 
     def _verdict(self, node: str, written: Written, types: _TypeUses) -> _Verdict:
         data = self.members.methods[node]
-        doubt = types.doubts.get(self._type_name(node)) or self.rules.outside_use(node)
+        doubt = types.doubts.get(self._type_name(node))
         if written.documented and data.get("visibility") == "public":
             doubt = f"{written.documented} documents a call of '{data['name']}'"
         if doubt:
             return _Verdict(
                 EXPLAINED_CONFIDENCE, f"May be used from outside: {doubt}", doubted=True
             )
+        if why := self.rules.outside_use(node):
+            return _Verdict(EXPLAINED_CONFIDENCE, f"May be used from outside: {why}")
         if written.count == 1:
             return _Verdict(
                 WRITTEN_ONCE_CONFIDENCE, "Its name is written once in the repository, where it is declared"

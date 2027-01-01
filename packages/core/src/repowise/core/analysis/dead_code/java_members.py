@@ -74,7 +74,7 @@ class JavaMembers(MethodFamilies):
         """Whether *node*, in a type below that of *base*, has its signature and can see it."""
         return (
             self._dispatched(base)
-            and _fits(self._parameters[node], self._parameters[base])
+            and _fits(self.parameters[node], self.parameters[base])
             and (
                 self.methods[base].get("visibility") != "internal"
                 or self._package(node) == self._package(base)
@@ -104,7 +104,7 @@ class JavaMembers(MethodFamilies):
         for a type below it, belongs to more."""
         if not self._dispatched(node):
             return True
-        count = len(self._parameters[node])
+        count = len(self.parameters[node])
         above, below = self.overridden(node), self.overriders(node)
         if "Override" in annotation_names(self.methods[node]) and not above:
             return False
@@ -115,7 +115,7 @@ class JavaMembers(MethodFamilies):
         linked = self.bases(node) | (self._in_type_itself(node) if len(types) > 1 else set())
         # A base of another shape, a sibling interface, or a second method that fits.
         if any(
-            len(self._parameters[other]) == count and self._dispatched(other)
+            len(self.parameters[other]) == count and self._dispatched(other)
             for other in linked - above - below - {node}
         ):
             return False
@@ -145,7 +145,7 @@ class JavaMembers(MethodFamilies):
         return out
 
     def _key(self, node: str) -> tuple[str, int]:
-        return self.methods[node]["name"], len(self._parameters[node])
+        return self.methods[node]["name"], len(self.parameters[node])
 
     @cached_property
     def _in_type(self) -> dict[TypeGroup, list[str]]:
@@ -166,7 +166,7 @@ class JavaMembers(MethodFamilies):
         return data.get("visibility") != "private" and "static" not in (data.get("modifiers") or ())
 
     @cached_property
-    def _parameters(self) -> dict[str, tuple[str, ...]]:
+    def parameters(self) -> dict[str, tuple[str, ...]]:
         """The bare type of each parameter of each method."""
         signatures = {node: data.get("signature") or "" for node, data in self.methods.items()}
         return {

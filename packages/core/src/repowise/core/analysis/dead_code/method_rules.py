@@ -59,7 +59,7 @@ class MethodRules(ABC):
         return set()
 
     def outside_use(self, node: str) -> str | None:
-        """Why code outside the repository may use *node*, where that only lowers the claim."""
+        """A weak sign that code outside the repository uses *node*: it stays listed, less sure."""
         return None
 
     def _is_exported(self, data: dict, owner: dict) -> bool:

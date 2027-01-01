@@ -26,6 +26,7 @@ _ENUMERATED = re.compile(rb"\b(\w+)\.class\s*\.\s*get(?:Declared)?Methods\b")
 #: A whole value: ``"start"``, ``>start<``, ``method: start``.
 _VALUE = re.compile(rb"(?m)(?:[\"'>]|[:=][ \t]*)(\w+)(?=[\"'<]|[ \t]*\r?$)")
 _ACCESSOR = re.compile(r"(?:get|set|is|has|with)([A-Z]\w*)")
+_GETTER = re.compile(r"(?:get|is)([A-Z]\w*)")
 #: Sources of the other JVM languages, which call a Java method by its name alone.
 _JVM_SOURCES = (".kt", ".kts", ".groovy", ".gradle", ".scala")
 #: Files that bind a method or a property by its bare name: markup, templates, configuration.
@@ -92,11 +93,17 @@ class JavaMethods(MethodRules):
         return base in self.members.overridden(node)
 
     def outside_use(self, node: str) -> str | None:
-        """An application is asked as its classes are: its jar may have users, so each open
-        method stays listed, for review."""
+        """A module whose application publishes its jar, as the class findings ask it, and a
+        property no field backs: a serializer or a mapper reads it from any object it is given."""
         data = self.members.methods[node]
-        app = package_of(data["file_path"], self._apps) if _is_open(data) else None
-        return f"the build publishes this module ('{app}')" if app else None
+        if not _is_open(data):
+            return None
+        if app := package_of(data["file_path"], self._apps):
+            return f"the build publishes this module ('{app}')"
+        getter = _GETTER.fullmatch(data["name"])
+        if getter and not self.members.parameters[node] and "static" not in (data.get("modifiers") or ()):
+            return f"a serializer or a template may read the property '{_property(getter[1])}'"
+        return None
 
     def _enumerated(self, texts: NameSearch) -> set[TypeGroup]:
         """The types some code asks for all their methods, and the types they inherit from."""

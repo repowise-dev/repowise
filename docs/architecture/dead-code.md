@@ -303,9 +303,14 @@ links, the fixpoint and the text holds are the same. `java_methods.py` also hold
 - the open methods of a module the published-package rule names
   (`published_packages.py`), the same rule as for classes
 - the one abstract method of an interface, which a lambda can implement
+- the methods of a type that code enumerates (`Box.class.getDeclaredMethods()`)
+
+Two cases stay listed at the lower confidence, with the reason: an open method of an
+application that publishes its jar, and a public getter that no field backs, which a
+serializer may read.
 
 An unused interface or base method and its overrides are one finding, on the
-topmost declaration, with each override's place in the reason
+topmost declaration, with each override's place in the evidence
 (`JavaMembers.removable`). The whole family is held when the set is not certain:
 an override answers two interfaces, a base class answers for a type below it, the
 parameters do not match, or an anonymous, local or non-Java class is among the

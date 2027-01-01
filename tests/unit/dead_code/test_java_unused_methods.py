@@ -234,6 +234,18 @@ def test_a_method_something_unseen_may_run_is_not_reported(
         assert "Box.lost" in found
 
 
+def test_a_property_no_field_backs_is_less_sure(tmp_path: Path) -> None:
+    source = (
+        "class Box {\n  public int getCount() { return 1; }\n  public int getItem(int i) { return i; }\n"
+        "  public static int getMax() { return 1; }\n}\n"
+    )
+    found = _methods(tmp_path, {"Box.java": source})
+    assert "may read the property 'count'" in found["Box.getCount"].evidence[0]
+    assert {n: f.confidence for n, f in found.items()} == {
+        "Box.getCount": 0.65, "Box.getItem": 0.8, "Box.getMax": 0.8,
+    }  # fmt: skip
+
+
 def test_methods_code_enumerates_are_held_with_the_inherited_ones(tmp_path: Path) -> None:
     files = {
         "Box.java": _BOX.format(""),
@@ -259,7 +271,7 @@ def test_the_open_methods_of_a_published_module_are_its_interface(tmp_path: Path
     assert set(_methods(tmp_path, files)) == {"Box.inside"}
 
 
-def test_an_open_method_of_an_application_that_publishes_its_jar_is_in_doubt(tmp_path: Path) -> None:
+def test_an_open_method_of_an_application_that_publishes_its_jar_is_less_sure(tmp_path: Path) -> None:
     files = {
         "build.gradle": "plugins { id 'application'\n id 'maven-publish' }\n"
         "publishing { publications { app(MavenPublication) { from components.java } } }\n",
