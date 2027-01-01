@@ -149,8 +149,6 @@ async def rescore_health_from_store(
     ``left_out`` is the pass over the changed files this one stands for: without its
     blame and diff, what is stored of those files would be replayed.
     """
-    import pathspec
-
     from repowise.core.persistence import (
         create_engine,
         create_session_factory,
@@ -172,9 +170,6 @@ async def rescore_health_from_store(
     log = log or _noop_log
     blame = left_out.blame if left_out is not None else {}
     stage_timings = timings.scoped("rescore.") if timings is not None else None
-    exclude_spec = (
-        pathspec.PathSpec.from_lines("gitwildmatch", exclude_patterns) if exclude_patterns else None
-    )
     engine = create_engine(resolve_db_url(Path(repo_path)))
     try:
         await init_db(engine)
@@ -182,7 +177,7 @@ async def rescore_health_from_store(
             repo = await upsert_repository(session, name=repo_path.name, local_path=str(repo_path))
             with timed(stage_timings, "inputs"):
                 git_meta_map, excluded_paths = await _load_git_meta(
-                    session, repo.id, repo_path, parsed_files, exclude_spec, blame
+                    session, repo.id, repo_path, parsed_files, exclude_patterns, blame
                 )
                 stored_blame_findings = await _stored_blame_findings(session, repo.id)
                 stored_function_churn, _ = await get_repo_function_churn(session, repo.id)
@@ -391,15 +386,17 @@ async def _load_git_meta(
     repo_id: str,
     repo_path: Any,
     parsed_files: list,
-    exclude_spec: Any,
+    exclude_patterns: list[str],
     blame: Mapping[str, dict[str, Any]] | None = None,
 ) -> tuple[dict, list[str]]:
     """Stored git metadata for the analyzer, and the excluded paths deleted from the store."""
     from sqlalchemy import select
 
     from repowise.core.analysis.health.history_refresh import git_meta_rows_to_map
-    from repowise.core.persistence.crud import recompute_git_percentiles
-    from repowise.core.persistence.crud._shared import _batch_delete_in
+    from repowise.core.persistence.crud import (
+        delete_excluded_git_metadata,
+        recompute_git_percentiles,
+    )
     from repowise.core.persistence.models import GitMetadata
     from repowise.core.pipeline.resume.rehydrate import (
         attach_commit_set_blame,
@@ -407,22 +404,13 @@ async def _load_git_meta(
     )
     from repowise.core.workspace.update.state import read_repo_state
 
-    of_repo = GitMetadata.repository_id == repo_id
-    excluded_paths: list[str] = []
-    if exclude_spec is not None:
-        stored = await session.scalars(select(GitMetadata.file_path).where(of_repo))
-        excluded_paths = [path for path in stored if exclude_spec.match_file(path)]
+    excluded_paths = await delete_excluded_git_metadata(
+        session, repo_id, repo_path, exclude_patterns
+    )
     if excluded_paths:
-        await _batch_delete_in(
-            session,
-            GitMetadata,
-            GitMetadata.file_path,
-            excluded_paths,
-            prefilter=(of_repo,),
-        )
         # The files left were ranked among the deleted ones, which hid hotspots.
         await recompute_git_percentiles(session, repo_id)
-    git_rows = await session.scalars(select(GitMetadata).where(of_repo))
+    git_rows = await session.scalars(select(GitMetadata).where(GitMetadata.repository_id == repo_id))
 
     # Every stored column, so a gate added with a new column reaches the
     # detectors here as it does on a full index.

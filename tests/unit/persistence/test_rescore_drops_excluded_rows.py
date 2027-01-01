@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import pathspec
+import pytest
 from sqlalchemy import select
 
 from repowise.core.persistence.crud import recompute_git_percentiles
@@ -11,7 +11,10 @@ from repowise.core.pipeline.incremental.rescore import _load_git_meta
 from tests.unit.persistence.helpers import insert_repo
 
 
-async def test_a_hotspot_hidden_by_excluded_files_is_one_again(async_session, tmp_path) -> None:
+@pytest.mark.parametrize("by", ["config", ".repowiseIgnore"])
+async def test_a_hotspot_hidden_by_excluded_files_is_one_again(
+    async_session, tmp_path, by
+) -> None:
     repo_id = (await insert_repo(async_session)).id
     async_session.add_all(
         GitMetadata(
@@ -32,8 +35,10 @@ async def test_a_hotspot_hidden_by_excluded_files_is_one_again(async_session, tm
     assert "src/busy.py" not in set(await async_session.scalars(hot))
     async_session.expire_all()
 
-    spec = pathspec.PathSpec.from_lines("gitwildmatch", ["vendor/"])
-    git_meta, dropped = await _load_git_meta(async_session, repo_id, tmp_path, [], spec)
+    patterns = ["vendor/"] if by == "config" else []
+    if not patterns:
+        (tmp_path / by).write_text("vendor/\n", encoding="utf-8")
+    git_meta, dropped = await _load_git_meta(async_session, repo_id, tmp_path, [], patterns)
 
     assert len(dropped) == 6
     assert [path for path, row in git_meta.items() if row["is_hotspot"]] == ["src/busy.py"]

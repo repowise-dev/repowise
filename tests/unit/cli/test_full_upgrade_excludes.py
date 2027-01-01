@@ -30,14 +30,14 @@ def test_the_full_git_tier_leaves_excluded_files_out(
     git("commit", "-qm", "feat: start")
     (tmp_path / ".repowise").mkdir()
 
-    async def backfill() -> dict[str, dict]:
+    async def backfill(*excludes: str) -> dict[str, dict]:
         engine, sf, repo_id = await upgrade_flow._open_repository(tmp_path)
         try:
             rows, _coverage = await upgrade_flow._backfill_git(
                 sf,
                 repo_id,
                 tmp_path,
-                exclude_patterns=["vendor/"],
+                exclude_patterns=list(excludes),
                 commit_limit=None,
                 follow_renames=False,
             )
@@ -45,6 +45,8 @@ def test_the_full_git_tier_leaves_excluded_files_out(
             await engine.dispose()
         return rows
 
-    assert asyncio.run(backfill()).keys() == {"app/main.py"}
+    # The row of an exclude added later leaves too.
+    assert asyncio.run(backfill()).keys() == {"app/main.py", "vendor/lib.py"}
+    assert asyncio.run(backfill("vendor/")).keys() == {"app/main.py"}
     with closing(sqlite3.connect(tmp_path / ".repowise" / "wiki.db")) as db:
         assert db.execute("SELECT file_path FROM git_metadata").fetchall() == [("app/main.py",)]
