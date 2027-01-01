@@ -81,11 +81,16 @@ const COLUMNS: ResponsiveColumn<WorkspaceContractLinkEntry>[] = [
     priority: 3,
     render: (l) => (
       <span className="font-mono text-xs tabular-nums text-[var(--color-text-tertiary)]">
-        {Math.round(l.confidence * 100)}%
+        {shownConfidence(l)}%
       </span>
     ),
   },
 ];
+
+const shownConfidence = (l: WorkspaceContractLinkEntry) => Math.round(l.confidence * 100);
+
+/** One figure repeated down a whole column tells no row from another; the drawer still gives it. */
+const COLUMNS_SAME_CONFIDENCE = COLUMNS.filter((c) => c.key !== "confidence");
 
 function linkKey(l: WorkspaceContractLinkEntry): string {
   return `${l.contract_id}|${l.consumer_contract_id ?? ""}|${l.provider_repo}|${l.provider_file}|${l.consumer_repo}|${l.consumer_file}`;
@@ -108,6 +113,8 @@ export const ContractLinksTable = memo(function ContractLinksTable({
     [links],
   );
 
+  const varies = useMemo(() => new Set(links.map(shownConfidence)).size > 1, [links]);
+
   if (links.length === 0) {
     return (
       <EmptyState
@@ -118,9 +125,8 @@ export const ContractLinksTable = memo(function ContractLinksTable({
   }
 
   return (
-
     <ResponsiveTable<WorkspaceContractLinkEntry>
-      columns={COLUMNS}
+      columns={varies ? COLUMNS : COLUMNS_SAME_CONFIDENCE}
       rows={sorted}
       rowKey={linkKey}
       onRowClick={onSelect}

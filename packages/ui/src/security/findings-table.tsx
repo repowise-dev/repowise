@@ -78,7 +78,7 @@ function FindingLocation({ finding }: { finding: SecurityFinding }) {
   // The file name leads; the directory clips before it, and the tooltip and
   // accessible name keep the whole `path:line`.
   return (
-    <span className="flex min-w-[14rem] max-w-[28rem] items-baseline text-[var(--color-text-primary)]">
+    <span className="flex min-w-[14rem] max-w-[24rem] items-baseline text-[var(--color-text-primary)]">
       <FilePath
         path={finding.file_path}
         line={line}
@@ -94,6 +94,22 @@ function FindingLocation({ finding }: { finding: SecurityFinding }) {
     </span>
   );
 }
+
+/** When the introducing commit landed. A working-tree finding has none, hence the dash. */
+const committedColumn: ResponsiveColumn<SecurityFinding> = {
+  key: "commit_at",
+  header: "Committed",
+  headerClassName: "w-28",
+  priority: 3,
+  render: (f) => (
+    <span
+      className="text-xs tabular-nums text-[var(--color-text-tertiary)]"
+      title={f.commit_at ? formatDateTime(f.commit_at) : undefined}
+    >
+      <RelativeTime date={f.commit_at} fallback="—" />
+    </span>
+  ),
+};
 
 export interface SecurityFindingsTableProps {
   findings: SecurityFinding[];
@@ -149,6 +165,10 @@ export function SecurityFindingsTable({
     );
   }, [findings, q, sev]);
 
+  // Only history findings carry an introducing commit: with none, the column is dashes
+  // that push the row's action past the edge.
+  const dated = useMemo(() => findings.some((f) => f.commit_at), [findings]);
+
   const columns = useMemo(() => {
     const cols: ResponsiveColumn<SecurityFinding>[] = [
       {
@@ -186,22 +206,7 @@ export function SecurityFindingsTable({
           </span>
         ),
       },
-      {
-        key: "commit_at",
-        header: "Committed",
-        headerClassName: "w-28",
-        priority: 3,
-        // Only history findings carry an introducing commit; a working-tree
-        // finding has no commit to date, hence the dash.
-        render: (f) => (
-          <span
-            className="text-xs tabular-nums text-[var(--color-text-tertiary)]"
-            title={f.commit_at ? formatDateTime(f.commit_at) : undefined}
-          >
-            <RelativeTime date={f.commit_at} fallback="—" />
-          </span>
-        ),
-      },
+      ...(dated ? [committedColumn] : []),
       {
         key: "detected_at",
         header: "Detected",
@@ -224,7 +229,7 @@ export function SecurityFindingsTable({
       });
     }
     return cols;
-  }, [onGeneratePrompt, promptLabel]);
+  }, [dated, onGeneratePrompt, promptLabel]);
 
   if (findings.length === 0) {
     return (

@@ -194,11 +194,10 @@ describe("InferredTestsView", () => {
 
     expect(screen.getByText("weak file")).toBeInTheDocument();
     // The flagged file still leads the list.
-    const rows = [...container.querySelectorAll("span[title]")].map((el) =>
-      el.getAttribute("title"),
-    );
-    expect(rows.indexOf("src/c.py")).toBeLessThan(rows.indexOf("src/b.py"));
-    expect(rows).not.toContain("src/a.py");
+    const list = container.textContent ?? "";
+    expect(list).toContain("c.py");
+    expect(list.indexOf("c.py")).toBeLessThan(list.indexOf("b.py"));
+    expect(list).not.toContain("a.py");
   });
 
   it("renders no percentage and no progress bar anywhere", () => {

@@ -76,6 +76,7 @@ from repowise.core.ingestion.extractor_claims import (
 )
 from repowise.core.ingestion.git_indexer import (
     GIT_HISTORY_BACKFILL_REWALK,
+    GIT_HISTORY_FOLDER_REWALK,
     GIT_HISTORY_ISSUE_LINKS_REWALK,
     GIT_HISTORY_VERSION_KEY,
     git_history_stale,
@@ -1333,6 +1334,7 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
     """Decide whether git, the analyzers or the store leave anything to do."""
     state = run.state
     run.analyzer_changed = health_analyzer_changed(state)
+    _request_folder_rewalk(run)
     # Git rows written under older history rules force one full walk.
     run.history_stale = git_history_stale(state)
     run.refresh_git = opts.refresh_git
@@ -1370,6 +1372,12 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
         run.stale_pages_deferred = load_actionable_stale_targets(run, opts)
         _keep_planned_pages_stale(opts, run)
         run.fill_file_pages = _file_pages_to_fill(run, opts)
+
+
+def _request_folder_rewalk(run: UpdateRun) -> None:
+    from repowise.core.pipeline.incremental import request_folder_rewalk
+
+    run_async(request_folder_rewalk(run.repo_path, run.state))
 
 
 def _extractor_claim_changes(run: UpdateRun) -> ClaimChanges:
@@ -1486,6 +1494,11 @@ def _history_stale_reason(stamp: object) -> str:
         return (
             "[yellow]Linked bug issues changed on indexed commits; "
             "re-reading git history once to recount fixes.[/yellow]"
+        )
+    if stamp == GIT_HISTORY_FOLDER_REWALK:
+        return (
+            "[yellow]This index of a subfolder kept git history under the repository's paths; "
+            "re-reading it once under the index's.[/yellow]"
         )
     return (
         "[yellow]Git history rules changed since this index was built; "

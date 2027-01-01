@@ -153,6 +153,8 @@ describe("FilePath", () => {
   it("lets only the head of the directory give way", () => {
     render(<FilePath path="web/src/services/store.ts" mode="middle-ellipsis" />);
     expect(screen.getByText("web/src/").className).toContain("shrink-[9999]");
+    // Never narrower than a letter and its ellipsis, or "web/src/services" reads "wservices".
+    expect(screen.getByText("web/src/").className).toContain("min-w-[2ch]");
     expect(screen.getByText("services/").className).not.toMatch(/shrink-/);
   });
 

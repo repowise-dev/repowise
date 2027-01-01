@@ -60,6 +60,7 @@ from .file_history import DECAY_REFRESH_KEYS, _window_anchor, blamed_size, decay
 from .fix_shape_cache import FixShapeCache
 from .fix_walk_cache import FixWalkCache
 from .function_blame import blame_ignore_revs_file, build_blame_index
+from .index_paths import IndexPaths
 from .line_history import LineHistory, StopSignal, read_line_history
 from .prior_defects import (
     NO_TRACKER_FIXES,
@@ -173,6 +174,8 @@ class _FilePassInputs:
     provenance_classifier: Any
     note_agents: dict[str, Any]
     trace_index: Any
+    # The folder git's paths are read from on disk.
+    root: Path
     shallow_roots: frozenset[str] = frozenset()
     # The repo's people resolver; every per-file author figure keys on it.
     resolve: IdentityResolver | None = None
@@ -204,6 +207,7 @@ class _IndexSetup:
     blame_graph: BlameGraph = field(default_factory=BlameGraph)
     line_history: LineHistory | None = None
     people: IdentityResolver | None = None
+    paths: IndexPaths = field(default_factory=IndexPaths)
 
 
 class _ChangedScope(NamedTuple):
@@ -448,6 +452,7 @@ class GitIndexer:
             shallow_roots=shallow_roots(str(self.repo_path)),
             resolve=setup.people,
             line_history=setup.line_history,
+            root=self._git_root(repo),
         )
 
         async def _co_change_task() -> CoChangeWalk:
@@ -517,7 +522,7 @@ class GitIndexer:
         # Git-tier episodes ride the same walk. Off the event loop because it
         # writes SQLite.
         with timed(timings, "git.episodes"):
-            await asyncio.to_thread(self._record_git_episodes, fix_walk)
+            await asyncio.to_thread(self._record_git_episodes, setup.paths.fix_walk(fix_walk))
 
         # History-tier rows take none of the code signals.
         code_results = [meta for meta in results if meta["file_path"] not in history_files]
@@ -525,6 +530,12 @@ class GitIndexer:
         commit_rows, commit_file_rows = build_commit_tables(
             commit_sink, self._scope_prefix(repo), self._risk_excludes()
         )
+        coverage = history_coverage(
+            indexable_files, code_results, sample, self.commit_limit, workers
+        )
+        # Last, once everything that matches git's own paths is done.
+        for rows in (results, commit_file_rows, fix_event_rows):
+            setup.paths.rows(rows)
 
         duration = time.monotonic() - start
         hotspots = sum(1 for m in results if m.get("is_hotspot", False))
@@ -542,9 +553,7 @@ class GitIndexer:
             fix_events_built=built_ok,
             # Whole-history totals, never read off the depth-capped sample.
             repo_totals=repo_totals,
-            history_coverage=history_coverage(
-                indexable_files, code_results, sample, self.commit_limit, workers
-            ),
+            history_coverage=coverage,
             commit_limit=self.commit_limit,
         )
         repo.close()
@@ -597,9 +606,8 @@ class GitIndexer:
         lines_job = _start_job(
             "git-lines", lambda: self._line_history(repo, indexable_files, timings, "git", stop)
         )
-        history_files = _history_tier_files(
-            self.repo_path, tracked_files, extra_exclude_patterns=self._exclude_patterns
-        )
+        paths = self._index_paths(repo)
+        history_files = self._history_tier(paths, tracked_files)
 
         commit_sink: list[dict] = []
         prov_clf = self._provenance_classifier()
@@ -647,6 +655,7 @@ class GitIndexer:
             people=people,
             blame_graph=graph_job.result() if graph_job else BlameGraph(),
             line_history=lines_job.result(),
+            paths=paths,
         )
 
     def _start_blame_graph(
@@ -682,11 +691,12 @@ class GitIndexer:
             return None
         from repowise.core.pipeline.phase_timing import timed
 
+        root = self._git_root(repo)
         with timed(timings, f"{phase}.line_history"):
             return read_line_history(
                 repo.working_dir,
-                [path for path in files if blamed_size(self.repo_path, path) is not None],
-                ignore_revs=blame_ignore_revs_file(self.repo_path),
+                [path for path in files if blamed_size(root, path) is not None],
+                ignore_revs=blame_ignore_revs_file(root),
                 stop=stop,
             )
 
@@ -821,6 +831,10 @@ class GitIndexer:
         scope = self._changed_scope(repo, changed_file_paths, all_files)
         changed_file_paths, all_files = scope.changed, scope.all_files
         history_files, history_changed = scope.history_files, scope.history_changed
+        paths = self._index_paths(repo)
+        # Filled under git's paths, handed over under the index's.
+        idle_rows = None if idle_decay_sink is None else {}
+        partners = None if co_change_sink is None else {}
 
         refresh_idle = self._wants_idle_refresh(idle_decay_sink, all_files)
         # A changed file the walk leaves out would index with no commits.
@@ -884,6 +898,7 @@ class GitIndexer:
                 shallow_roots=shallow_roots(str(self.repo_path)),
                 resolve=people,
                 line_history=await self._changed_line_history(repo, changed_file_paths, timings),
+                root=self._git_root(repo),
             )
             with timed(timings, "rebuild.git.changed_files"):
                 results_raw = await self._run_per_file_pool(
@@ -936,9 +951,9 @@ class GitIndexer:
                 executor,
                 scope.co_change_files or set(all_files),
                 code_results,
-                co_change_sink,
+                partners,
                 IdleRefresh(
-                    idle_decay_sink,
+                    idle_rows,
                     idle_paths,
                     commit_index,
                     prov_clf,
@@ -953,6 +968,14 @@ class GitIndexer:
             owner_task.remove_done_callback(_cleanup_executor)
         _cleanup_executor()
         repo.close()
+        paths.rows(results)
+        if idle_decay_sink is not None:
+            paths.rows(idle_rows.values())
+            idle_decay_sink.update((row["file_path"], row) for row in idle_rows.values())
+        if co_change_sink is not None:
+            co_change_sink.update(
+                (paths.to_index(path), paths.partners(found)) for path, found in partners.items()
+            )
         return results
 
     async def _changed_blame_graph(self, repo: Any, files: int, timings: Any) -> BlameGraph:
@@ -1035,19 +1058,12 @@ class GitIndexer:
         Code files come from that set as well: the caller's parsed files leave
         out tracked code a full index covers (``fixtures/`` dirs, size limits).
         """
-        # Callers hand over paths relative to the indexed directory; git and the
-        # rows this indexer writes are keyed relative to the repository root.
-        module_prefix = self._module_prefix(repo)
-        if module_prefix:
-            changed_file_paths = [f"{module_prefix}/{p}" for p in changed_file_paths]
-            if all_files:
-                all_files = {f"{module_prefix}/{p}" for p in all_files}
+        # Callers hand over the index's paths; everything from here on asks git.
+        paths = self._index_paths(repo)
+        changed_file_paths = [paths.to_git(p) for p in changed_file_paths]
+        all_files = all_files and {paths.to_git(p) for p in all_files}
         tier_paths = (self._get_tracked_files(repo) or all_files) if all_files else None
-        history_files = _history_tier_files(
-            self.repo_path,
-            tier_paths or changed_file_paths,
-            extra_exclude_patterns=self._exclude_patterns,
-        )
+        history_files = self._history_tier(paths, tier_paths or changed_file_paths)
         history_changed = history_files.intersection(changed_file_paths)
         changed = [fp for fp in changed_file_paths if not _should_skip_index(fp)]
         co_change_files = set(tier_paths) if tier_paths else None
@@ -1076,7 +1092,7 @@ class GitIndexer:
             return index_file(
                 thread_repo,
                 file_path,
-                repo_path=self.repo_path,
+                repo_path=inputs.root,
                 forge=self.forge,
                 commit_limit=self.commit_limit,
                 follow_renames=self.follow_renames,
@@ -1255,6 +1271,7 @@ class GitIndexer:
             )
             rows = build_commit_rows(sink, self._risk_excludes())
             files = build_commit_file_rows(sink, self._scope_prefix(repo))
+            self._index_paths(repo).rows(files)
             # Only after both succeed: the sink is the caller's list, and a
             # partial extend would outlive the failure that caused it.
             if file_rows_sink is not None:
@@ -1363,6 +1380,7 @@ class GitIndexer:
         if repo is None:
             return [], 0, set(), set()
         try:
+            paths = self._index_paths(repo)
             tracked = {fp for fp in self._get_tracked_files(repo) if not _should_skip_index(fp)}
             walk = collect_fix_commits(
                 repo,
@@ -1377,10 +1395,12 @@ class GitIndexer:
                 tracker_fixes=self.tracker_fixes,
             )
             rows, ok = self._build_fix_events(walk)
-            self._record_git_episodes(walk)
+            self._record_git_episodes(paths.fix_walk(walk))
             retracted = set()
             if ok and walk.shas is not None:
                 retracted = set(known_shas or ()) - walk.shas
+            paths.rows(rows)
+            tracked = {paths.to_index(fp) for fp in tracked}
             return rows, (walk.oldest_fix_ts if ok else 0), tracked, retracted
         except Exception as exc:
             logger.debug("incremental_fix_events_failed", error=str(exc))
@@ -1590,8 +1610,9 @@ class GitIndexer:
         try:
             anchor = int(_window_anchor(self._resolve_as_of_ts(repo)).timestamp())
             out: dict[str, Any] = {}
+            paths, root = self._index_paths(repo), self._git_root(repo)
             for path in file_paths:
-                idx = build_blame_index(repo, path, repo_path=self.repo_path)
+                idx = build_blame_index(repo, paths.to_git(path), repo_path=root)
                 if idx.lines:
                     idx.as_of_ts = anchor
                     out[path] = idx
@@ -1728,7 +1749,8 @@ class GitIndexer:
         if repo is None:
             return wanted
         try:
-            listed = self._get_tracked_files(repo)
+            paths = self._index_paths(repo)
+            listed = {paths.to_index(fp) for fp in self._get_tracked_files(repo)}
         finally:
             repo.close()
         if not listed:
@@ -1738,6 +1760,15 @@ class GitIndexer:
             self.repo_path, tracked, extra_exclude_patterns=self._exclude_patterns
         )
 
+    def _history_tier(self, paths: IndexPaths, tracked: Iterable[str]) -> set[str]:
+        """The *tracked* files of the history tier. Its rules are written for the index's paths."""
+        kept = _history_tier_files(
+            self.repo_path,
+            [paths.to_index(fp) for fp in tracked],
+            extra_exclude_patterns=self._exclude_patterns,
+        )
+        return {paths.to_git(fp) for fp in kept}
+
     def _get_tracked_files(self, repo: Any) -> list[str]:
         try:
             prefix = self._scope_prefix(repo)
@@ -1746,7 +1777,8 @@ class GitIndexer:
             # cannot be a row's key.
             paths = [f for f in output.split("\n") if f.strip() and clean_git_text(f) == f]
             if self._exclude.patterns:
-                paths = [p for p in paths if not self._exclude.match_file(p)]
+                named = self._index_paths(repo).to_index
+                paths = [p for p in paths if not self._exclude.match_file(named(p))]
             return paths
         except Exception as exc:
             logger.warning("Failed to list tracked files", error=str(exc))
@@ -1755,12 +1787,19 @@ class GitIndexer:
     def _module_prefix(self, repo: Any) -> str:
         """Where the indexed path sits inside the git working tree ("" at the root).
 
-        Git, and so every key this indexer writes, is relative to the root; the
-        index above it is relative to the indexed directory.
+        Git's paths are relative to the root; the index, and so every key this
+        indexer hands out, is relative to the indexed directory.
         """
         from ..change_detector import _prefix_in_repo
 
         return _prefix_in_repo(repo, self.repo_path)
+
+    def _index_paths(self, repo: Any) -> IndexPaths:
+        return IndexPaths(self._module_prefix(repo))
+
+    def _git_root(self, repo: Any) -> Path:
+        """The folder git's paths are read from on disk."""
+        return Path(repo.working_dir) if self._module_prefix(repo) else self.repo_path
 
     def _scope_prefix(self, repo: Any) -> str:
         """Directory whose files get git rows, "" for the whole repository.

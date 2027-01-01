@@ -125,7 +125,9 @@ convention in Vite, Vue and Angular.
 Candidate: a public, top-level symbol (methods, fields, properties and enum
 members are skipped) with no `imports` edge naming it (or `*`, or a TypeScript
 `export { local as alias }`), and no inbound edge in
-`REACHABILITY_USE_EDGE_TYPES` (`ingestion/models.py`).
+`REACHABILITY_USE_EDGE_TYPES` (`ingestion/models.py`). A default export is used
+too when a Vue, Svelte or Astro file imports it under another name, as such a
+file leaves no reference to the symbol.
 
 Treated as used without an edge (`_used_without_an_edge`): framework
 decorators and their suffixes (`_FRAMEWORK_DECORATORS`,

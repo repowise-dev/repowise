@@ -7,6 +7,8 @@ extraction (no jammed list bullets) and word-boundary truncation
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.generation.editor_files.fetcher import (
     _extract_sentences,
     _signed_by,
@@ -220,3 +222,41 @@ class TestSignedBy:
         # A row written before provenance existed. Rendering nothing would
         # claim a human signed it.
         assert _signed_by(self._sig("")) == " [signer not recorded]"
+
+
+class TestExtractSentencesDropsCitations:
+    @pytest.mark.parametrize(
+        ("text", "want"),
+        [
+            ("Acme is a parser. `README.md:81-102`", "Acme is a parser."),
+            (
+                "Acme is a parser. `src/a.py:3-9`, `src/b.py:12` It runs fast.",
+                "Acme is a parser. It runs fast.",
+            ),
+            (
+                "Acme is a parser. `src/a.py:3-9` holds the rules.",
+                "Acme is a parser. src/a.py holds the rules.",
+            ),
+            ("Acme is a parser (`README.md:81-102`).", "Acme is a parser."),
+            ("Acme is described in `README.md:81-102`.", "Acme is described in README.md."),
+            ("Acme listens on `db.internal:5432`.", "Acme listens on db.internal:5432."),
+            (
+                "Acme runs the image `ghcr.io/acme/app:18`.",
+                "Acme runs the image ghcr.io/acme/app:18.",
+            ),
+            ("Acme uses `db.internal:8000-8010`.", "Acme uses db.internal:8000-8010."),
+            ("Acme runs `ghcr.io/acme/app.v2:18`.", "Acme runs ghcr.io/acme/app.v2:18."),
+            ("Acme uses `db.example.co.uk:8000-8010`.", "Acme uses db.example.co.uk:8000-8010."),
+            ("Acme runs `acme/app:18`.", "Acme runs acme/app:18."),
+            ("Acme is a parser. `README.md:12`", "Acme is a parser."),
+            ("Acme is a parser. `Makefile:3-9`", "Acme is a parser."),
+            ("Acme is a parser. `docs/guide.rst:12`", "Acme is a parser."),
+            (
+                "Acme is a parser. `src/a.py:3-9`. It runs on Linux.",
+                "Acme is a parser. It runs on Linux.",
+            ),
+            ("Acme is a parser, see [`src/a.py:3-9`](src/a.py).", "Acme is a parser, see src/a.py."),
+        ],
+    )
+    def test_a_citation_never_ends_up_in_the_prose(self, text: str, want: str) -> None:
+        assert _extract_sentences(text, max_sentences=3) == want
