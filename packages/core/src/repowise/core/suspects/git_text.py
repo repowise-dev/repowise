@@ -29,7 +29,11 @@ from repowise.core.changelist import without_changelist_number
 MAX_DIFF_FILES = 100
 _BATCH = 100
 _HUNK_RE = re.compile(r"^@@ [^@]+ @@ ?(.*)$", re.MULTILINE)
-_CALLABLE_RE = re.compile(r"([A-Za-z_]\w*)\s*\(")
+# ``func (s *T) Name(``, ``pub(crate) fn name(`` and ``function (`` open with a keyword, not a name;
+# in ``def func(`` it is the name.
+_CALLABLE_RE = re.compile(
+    r"\b(?!(?<!def )(?<!function )func(?:tion)?\s*\(|pub\([^)]*\)\s)([A-Za-z_]\w*)\s*\("
+)
 _DEF_RE = re.compile(r"\b(?:class|struct|interface|enum|impl|trait|type|module)\s+([A-Za-z_]\w*)")
 _PERSON_TRAILER_RE = re.compile(
     r"^[ \t]*(?:[A-Za-z][\w-]*-by|Cc|Author|Committer)[ \t]*:.*$"

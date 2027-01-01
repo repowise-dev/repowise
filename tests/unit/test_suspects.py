@@ -110,6 +110,27 @@ def test_hunk_symbols_reads_function_context():
     assert hunk_symbols(diff) == ("as_sql", "Query")
 
 
+@pytest.mark.parametrize(
+    ("context", "symbols"),
+    [
+        ("func (s *Server) Handle(w http.ResponseWriter) {", ("Handle",)),
+        ("func (s *Store[K, V]) Get(key K) V {", ("Get",)),
+        ("func Handle(w http.ResponseWriter) {", ("Handle",)),
+        ("pub(crate) fn parse(input: &str) -> Ast {", ("parse",)),
+        ("pub(crate) struct Parser {", ("Parser",)),
+        ("exports.handle = function (req, res) {", ()),
+        ("exports.handle = function(req, res) {", ()),
+        ("type Handler func(w int)", ("Handler",)),
+        ("function func(a) {", ("func",)),
+        ("def func(self, x):", ("func",)),
+        ("def function(self):", ("function",)),
+        ("def pub(message):", ("pub",)),
+    ],
+)
+def test_hunk_symbols_skips_keywords_before_a_parenthesis(context, symbols):
+    assert hunk_symbols(f"@@ -11 +11 @@ {context}\n") == symbols
+
+
 def test_a_raising_signal_did_not_fire():
     class Broken:
         def rank(self, symptom, candidates, ctx):
