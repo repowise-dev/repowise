@@ -242,9 +242,9 @@ def _stamp_scope(run: InitRun, base_state: dict[str, Any], docs_mode: str) -> No
     run_mode = run.opts.run_mode
     provider = run.provider
     scope_embedder = run.scope_embedder
-    unavailable = []
-    if getattr(result, "health_report", None) is None:
-        unavailable.append("health")
+    from .persistence import analysis_unavailable
+
+    unavailable = analysis_unavailable(result, base_state, repo_path=run.repo_path)
     skipped = ["generation"] if run_mode == "fast" else []
     stamp_index_scope(
         base_state,

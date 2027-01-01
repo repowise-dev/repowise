@@ -758,6 +758,72 @@ def apply_git_history_coverage_state(state: dict[str, Any], result: Any) -> None
         state["git_history_coverage"] = coverage.to_dict()
 
 
+def _has_persisted_health_rows(repo_path: Path) -> bool:
+    """Whether ``repo_path``'s database has persisted ``HealthFileMetric`` rows."""
+
+    async def _check() -> bool:
+        from sqlalchemy import select as sa_select
+
+        from repowise.cli.helpers import get_db_url_for_repo as _get_url
+        from repowise.core.persistence import create_engine, create_session_factory, get_session
+        from repowise.core.persistence.models import HealthFileMetric, Repository
+
+        engine = create_engine(_get_url(repo_path))
+        try:
+            sf = create_session_factory(engine)
+            async with get_session(sf) as session:
+                repo_id = (
+                    await session.execute(
+                        sa_select(Repository.id).where(Repository.local_path == str(repo_path))
+                    )
+                ).scalar_one_or_none()
+                if repo_id is None:
+                    return False
+                row = (
+                    await session.execute(
+                        sa_select(HealthFileMetric.id)
+                        .where(HealthFileMetric.repository_id == repo_id)
+                        .limit(1)
+                    )
+                ).first()
+                return row is not None
+        finally:
+            await engine.dispose()
+
+    try:
+        return bool(run_async(_check()))
+    except Exception:
+        return False
+
+
+def analysis_unavailable(
+    result: Any,
+    prior_state: dict[str, Any] | None = None,
+    *,
+    repo_path: Path | None = None,
+) -> list[str]:
+    """Return unavailable analysis names for ``index_scope.analysis.unavailable``.
+
+    On a resumed run that reused the persisted analysis phase,
+    ``result.health_report`` stays ``None`` intentionally because the stored
+    rows are authoritative. Derive health availability from the prior scope or
+    persisted health rows instead of treating ``None`` as a failure.
+    """
+    if getattr(result, "health_report", None) is not None:
+        return []
+    if getattr(result, "analysis_reused", False):
+        prior_scope = (prior_state or {}).get("index_scope")
+        if isinstance(prior_scope, dict):
+            prior_analysis = prior_scope.get("analysis")
+            if isinstance(prior_analysis, dict):
+                prior_unavailable = prior_analysis.get("unavailable")
+                if isinstance(prior_unavailable, list):
+                    return ["health"] if "health" in prior_unavailable else []
+        if repo_path is not None and _has_persisted_health_rows(repo_path):
+            return []
+    return ["health"]
+
+
 def _stamp_full_init_scope(
     state: dict[str, Any],
     result: Any,
@@ -771,7 +837,7 @@ def _stamp_full_init_scope(
     """Attach the canonical scope receipt for a successful model-backed init."""
     from repowise.core.generation.selection import count_documentable_files
 
-    unavailable = [] if getattr(result, "health_report", None) is not None else ["health"]
+    unavailable = analysis_unavailable(result, state, repo_path=repo_path)
     if getattr(result, "generation_scope", None):
         pages = result.generation_scope
     elif hasattr(result, "parsed_files"):
