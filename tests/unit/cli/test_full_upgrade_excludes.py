@@ -50,3 +50,8 @@ def test_the_full_git_tier_leaves_excluded_files_out(
     assert asyncio.run(backfill("vendor/")).keys() == {"app/main.py"}
     with closing(sqlite3.connect(tmp_path / ".repowise" / "wiki.db")) as db:
         assert db.execute("SELECT file_path FROM git_metadata").fetchall() == [("app/main.py",)]
+
+    # Also when the walk has no file left to read.
+    assert asyncio.run(backfill("vendor/", "app/")) == {}
+    with closing(sqlite3.connect(tmp_path / ".repowise" / "wiki.db")) as db:
+        assert db.execute("SELECT file_path FROM git_metadata").fetchall() == []

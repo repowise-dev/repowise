@@ -213,8 +213,8 @@ async def _backfill_git(
         summary, git_results = await backfill_full_tier(indexer, repo_id, job_store=job_store)
         if git_results:
             await upsert_git_metadata_bulk(session, repo_id, git_results)
-            await delete_excluded_git_metadata(session, repo_id, repo_path, exclude_patterns)
-            await recompute_git_percentiles(session, repo_id)
+        await delete_excluded_git_metadata(session, repo_id, repo_path, exclude_patterns)
+        await recompute_git_percentiles(session, repo_id)
         # Persist the per-commit rows captured during the FULL-tier walk so the
         # commits/change-risk surface lands on an ESSENTIAL→FULL promotion too
         # (Foundation 1 only wrote them on the full orchestrator index).
