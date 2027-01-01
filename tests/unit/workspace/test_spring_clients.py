@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from repowise.core.workspace.extractors.base import ScanContext
 from repowise.core.workspace.extractors.http import HttpExtractor
 from repowise.core.workspace.extractors.http.java_clients import SpringClientsDialect
@@ -150,6 +152,42 @@ class TestFeignInterfaces:
         assert c.contract_id == "http::GET::/latest"
         assert "host" not in c.meta
         assert c.meta.get("base_stripped") is True
+
+    @pytest.mark.parametrize(
+        ("url", "path", "token"),
+        [
+            ("${services.rates.url}", "/latest", "services.rates.url"),
+            ("${services.rates.url:http://localhost:8080}/v2", "/v2/latest", "services.rates.url"),
+            ("${rates.url:${old.url:${base.url}}}/v2", "/v2/latest", "rates.url"),
+            # A key that holds a placeholder is not read: the last word, as for any base.
+            ("${rates.${env}.url}", "/.url}/latest", "env"),
+        ],
+    )
+    def test_a_url_placeholder_gives_its_whole_key(self, url: str, path: str, token: str) -> None:
+        (c,) = contracts(RATES_CLIENT.replace("${rates.url}", url))
+        assert (c.meta["path"], c.meta["base_token"]) == (path, token)
+
+    def test_an_http_exchange_url_placeholder_is_no_setting_key(self) -> None:
+        # Its url is composed as a path, so the row starts with ``/``.
+        source = """@HttpExchange(url = "${services.billing.url}/v1")
+interface Billing {
+    @GetExchange("/latest")
+    String latest();
+}
+"""
+        (c,) = contracts(source)
+        assert (c.contract_id, c.meta.get("base_token")) == ("http::GET::/{param}/v1/latest", None)
+
+    def test_a_kotlin_url_template_is_no_setting_key(self) -> None:
+        # Kotlin puts a constant's value in ``${}``: the last word names the base, as for any base.
+        source = """@FeignClient(name = "billing", url = "${ApiUrls.BILLING}")
+interface Billing {
+    @GetMapping("/latest")
+    fun latest(): String
+}
+"""
+        (c,) = contracts(source, "Billing.kt")
+        assert (c.meta["path"], c.meta["base_token"]) == ("/latest", "BILLING")
 
     def test_client_path_type_mapping_and_method_mapping_compose(self) -> None:
         # The bare @RequestMapping is sent as a GET; the commented one is not read.

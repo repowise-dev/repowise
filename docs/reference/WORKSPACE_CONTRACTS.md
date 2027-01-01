@@ -178,6 +178,8 @@ A consumer that names its target (`http://catalogue:8080/...`, `${CATALOGUE_URL}
 2. A repo alias, also as the leading label of `<name>.svc.cluster.local`.
 3. The service-name map the workspace reads from its own config files, listed below.
 
+In a Java file, a Feign `url` or a MicroProfile `baseUri` written `${services.billing.url}`, with a default or without, has the whole key `services.billing.url` as its base token. A `service_bases` entry, or a variable of a Compose or `.env` file, places such a call where it is spelled the same; `SERVICES_BILLING_URL` is another name.
+
 A host whose end is set at run time (`http://user${domain}/cards`) is resolved the same way when `user` is exactly such a name. A host the map places links with strategy `service_mapped`. When no route in that repo serves the path, the call becomes a `host_only` service-level edge. The consumer's `meta` records `target_via` (the source) and `target_evidence` (the file).
 
 | Source | Files read | Name | Repo |

@@ -622,7 +622,8 @@ def aims_elsewhere(consumer: Contract) -> bool:
     An unresolved env var or SDK ``baseURL`` (``${RAG_API_URL}/health``) or an
     unmapped hostname may name another program entirely. The local machine and
     the page's own origin are no such evidence, and a target the host or base
-    resolved settles it.
+    resolved settles it. A Feign or MicroProfile client has no page, so its
+    setting key (``services.location.host``) is never that origin.
     """
     meta = consumer.meta
     if meta.get("target_repo"):
@@ -630,7 +631,8 @@ def aims_elsewhere(consumer: Contract) -> bool:
     host = meta.get("host")
     # ``${env.API_URL || location.origin}``: the configured name comes first.
     token = fallback_operands(meta.get("base_token") or "")[0].lower()
-    if token and not _PAGE_ORIGIN_RE.search(token):
+    server = meta.get("client") in ("feign", "microprofile")
+    if token and (server or not _PAGE_ORIGIN_RE.search(token)):
         return True
     return bool(host) and host not in LOCALHOST_HOSTS
 

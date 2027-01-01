@@ -32,6 +32,14 @@ Retrofit puts the path inside the verb annotation itself. The base URL is
 set where the client is built, out of the interface file's sight, so each
 row is a path.
 
+In a Java file, the ``url`` of an ``@FeignClient`` and the ``baseUri`` of a
+``@RegisterRestClient`` may name a setting, ``${key}`` or ``${key:default}``.
+The whole key is then the call's base token. Not read: a key that holds a
+placeholder; a default that is itself a setting (``${a.url:${B}}``), so an entry
+for ``B`` no longer places the call; a ``${}`` in Kotlin, which is a template of
+the code. ``@HttpExchange(url = "${key}/...")`` reads the placeholder as a path
+parameter.
+
 A chain with no terminal verb is refused rather than defaulted to GET, and a URL
 that is a bare variable is refused unless the file assigns it a string literal
 exactly once. OkHttp is left out: the corpus builds its ``Request.Builder`` from
@@ -450,6 +458,29 @@ class JavaClientsDialect:
         ]
 
 
+# `${key}` or `${key:default}`, the default holding braces two deep at most.
+_PLACEHOLDER_RE = re.compile(r"\$\{([^${}:]+)(?::(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)?\}")
+
+
+def _setting_rows(
+    ctx: ScanContext, rows: list[ClientCallMatch]
+) -> tuple[list[ClientCallMatch], set[str]]:
+    """*rows* with the default of each leading placeholder dropped, and the setting keys.
+
+    Only a Feign ``url`` or a MicroProfile ``baseUri`` leads a row: an
+    ``@HttpExchange`` row starts with ``/``, so its placeholder is never taken.
+    """
+    if ctx.suffix not in JAVA:
+        return rows, set()
+    out, keys = [], set()
+    for row in rows:
+        if m := _PLACEHOLDER_RE.match(row.url, 1):  # after the quote
+            keys.add(m[1])
+            row = replace(row, url=f'"${{{m[1]}}}{row.url[m.end() :]}')
+        out.append(row)
+    return out, keys
+
+
 # A literal argument of a Spring annotation: `key = "value"`, or the positional
 # first argument, which is `value`.
 _ANNOTATION_STRING_RE = re.compile(
@@ -632,7 +663,8 @@ class SpringClientsDialect:
             return []
         # The URL text is built here, not read from the file, so it resolves as
         # a plain literal whatever the file's language.
-        return consumer_contracts(ctx, rows, JAVA_SYNTAX)
+        rows, keys = _setting_rows(ctx, rows)
+        return consumer_contracts(ctx, rows, JAVA_SYNTAX, bound_bases=keys)
 
 
 def _microprofile_base(args: str) -> str:
@@ -675,7 +707,10 @@ class MicroProfileClientsDialect:
     def extract(self, ctx: ScanContext) -> list[Contract]:
         content = ctx.content
         rows = list(microprofile_client_calls(content, micronaut_annotations(content)))
-        return consumer_contracts(ctx, rows, JAVA_SYNTAX) if rows else []
+        if not rows:
+            return []
+        rows, keys = _setting_rows(ctx, rows)
+        return consumer_contracts(ctx, rows, JAVA_SYNTAX, bound_bases=keys)
 
 
 def retrofit_client_calls(content: str, annotations: set[int]) -> Iterator[ClientCallMatch]:

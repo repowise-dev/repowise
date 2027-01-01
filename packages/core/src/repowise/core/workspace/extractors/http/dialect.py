@@ -190,6 +190,7 @@ def build_consumer_contract(
     matcher can resolve it. A root call with neither is still dropped, as the
     path alone would match any service. So is one with only the start of a host
     (:func:`host_prefix`): whether that names a service is known when matching.
+    A base placeholder in *bound_bases* is stored whole as the base token.
 
     A JS call at *offset* whose URL ends in the first parameter of the
     function holding it (`` baseFetch(`/api/v1${endpoint}`) `` inside
@@ -224,5 +225,7 @@ def build_consumer_contract(
         symbol_name=f"{client}:{method} {url}",
         origin=origin,
         line=line,
-        meta=consumer_meta(method, norm_path, client, base_token, host, host_prefix(url)),
+        meta=consumer_meta(
+            method, norm_path, client, base_token, host, host_prefix(url), bound_bases
+        ),
     )

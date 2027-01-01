@@ -793,6 +793,15 @@ class TestMicroProfileClients:
             ("http::DELETE::/api/stock/{param}", "stock-service")
         ]
 
+    def test_a_base_uri_placeholder_gives_its_whole_key(self) -> None:
+        source = MICROPROFILE_BASE_URI.replace("http://stock-service:8080/", "${stock.api.url:x}")
+        ctx = ScanContext("svc", "StockService.java", ".java", source, {}, None)
+        (c,) = MicroProfileClientsDialect().extract(ctx)
+        assert (c.contract_id, c.meta["base_token"]) == (
+            "http::DELETE::/api/stock/{param}",
+            "stock.api.url",
+        )
+
     def test_the_client_is_no_provider_and_a_resource_still_is(self) -> None:
         assert served(MICROPROFILE_CLIENT) == []
         assert served(JAXRS_RESOURCE) == ["http::GET::/api/stock/{param}"]
