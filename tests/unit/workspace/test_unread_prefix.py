@@ -119,6 +119,8 @@ def test_an_argument_that_is_a_path_is_not_one_segment(tmp_path: Path) -> None:
     [
         ("const team = 'acme/web';", "team"),
         ("const slug = 'acme/web';\nconst team = slug;", "team"),
+        ("const slug = 'acme/web';\nconst team = slug as string;", "team"),
+        ("const cfg = {};\ncfg.team = 'acme/web';", "cfg.team"),
         ("", "'me'"),
     ],
 )
@@ -135,6 +137,8 @@ def test_an_argument_with_a_written_value_is_not_any_segment(
     [
         "function teamBase() {\n  if (typeof window !== 'undefined') return '';\n"
         "  return process.env.API_URL ?? 'http://localhost:80';\n}",
+        "const isDev = process.env.MODE === 'dev';\n"
+        "const teamBase = () => isDev ? 'http://localhost:80' : window.location.origin;",
         "const API = process.env.API_URL;\nconst teamBase = (env) => env === 'dev' ? 'http://localhost:80' : API;",
     ],
 )

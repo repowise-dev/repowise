@@ -37,6 +37,7 @@ _HOST_VALUE_RE = re.compile(rf"{_SETTING}(?:\s*(?:\|\||\?\?)\s*{_SETTING})*")
 _TYPE = r"(?::(?:[^=;\n]|=>)*?)?"  # of a declared name, a function type too
 _LOCAL_NAME_RE = re.compile(r"(?<![\w$.])[A-Za-z_$][\w$]*")
 _STRING_RE = re.compile(r"""(['"])[^'"\n]*\1""")
+_CONDITION_RE = re.compile(r"(?<![\w$.])[\w$.]+\s*\?(?![.?])")  # `isDev ?`
 _WRITES_A_PATH_RE = re.compile(r"""[`'"](?:\$\{[^{}]*\}|https?://[^/'"`]+)?/[\w$]""")
 
 
@@ -92,14 +93,15 @@ def _writes_a_path(content: str, head: re.Match[str]) -> bool:
         body = content[head.end() : end.start() if end else len(content)], False
     if _WRITES_A_PATH_RE.search(body[0]):
         return True
-    names = set(_LOCAL_NAME_RE.findall(_STRING_RE.sub("", body[0])))
+    names = set(_LOCAL_NAME_RE.findall(_CONDITION_RE.sub("", _STRING_RE.sub("", body[0]))))
     return not all(_is_host(content, name) for name in names)
 
 
 def _is_open(content: str, arguments: str) -> bool:
     """Whether no value of *arguments* is written in the file: one may be a whole path
     (``'acme/web'``) or a segment with a route of its own (``'me'``)."""
-    values = [v for name in _LOCAL_NAME_RE.findall(arguments) for v in _values(content, name)]
+    names = {n for m in _NAME_RE.findall(arguments) for n in (m, m.split(".")[0])}
+    values = [re.split(r"\s(?:as|satisfies)\s", v)[0].strip("() ") for n in names for v in _values(content, n)]
     written = (_LOCAL_NAME_RE.fullmatch(v) or re.search("['\"`]", v) for v in values)
     return not re.search("['\"`/]", arguments) and not any(written)
 
