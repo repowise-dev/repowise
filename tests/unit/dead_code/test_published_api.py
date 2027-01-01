@@ -1169,8 +1169,9 @@ def _app_reasons(root: Path, *paths: str) -> list[str | None]:
         finding.confidence, finding.safe_to_delete = 1.0, True
     demote_published_api(findings, dict.fromkeys(paths, "java"), BuildFacts(repo_root=root))
     for finding in findings:
+        held = (DOUBT_CONFIDENCE[Doubt.PUBLISHED_APP], False)
+        assert (finding.confidence, finding.safe_to_delete) == (held if finding.evidence else (1.0, True))
         assert finding.confidence >= LIST_FLOOR
-        assert finding.safe_to_delete is not bool(finding.evidence)
     return [f.evidence[0] if f.evidence else None for f in findings]
 
 
@@ -1190,8 +1191,7 @@ def test_a_gradle_application_that_publishes_its_jar_is_listed_for_review(tmp_pa
         tmp_path, *(f"{m}/src/main/java/A.java" for m in ("own", "boot", "plain", "site"))
     )
     assert own == (
-        "The build also publishes the application 'own' as a package: "
-        "check that no other project uses it"
+        "The build publishes this module ('own'): check that no other project uses it"
     )
     assert boot is not None and "'boot'" in boot
     assert plain is None and site is None
@@ -1207,13 +1207,16 @@ def test_a_maven_application_that_deploys_its_jar_is_listed_for_review(tmp_path:
             "app/pom.xml": f"<project>{boot}</project>",
             "off/pom.xml": f"<project>{boot}{_property('true')}</project>",
             "web/pom.xml": f"<project>{boot}<packaging>war</packaging></project>",
+            "local/pom.xml": f"<project>{boot}{_profile(_property('true'))}</project>",
         },
     )
-    app, off, web = _app_reasons(
-        tmp_path, *(f"{m}/src/main/java/A.java" for m in ("app", "off", "web"))
+    app, off, web, local = _app_reasons(
+        tmp_path, *(f"{m}/src/main/java/A.java" for m in ("app", "off", "web", "local"))
     )
     assert app is not None and "'app'" in app
     assert off is None and web is None
+    # Skipped only in a profile, so the plain build deploys it.
+    assert local is not None
 
 
 def test_a_releasing_build_never_holds_its_apps(tmp_path: Path) -> None:

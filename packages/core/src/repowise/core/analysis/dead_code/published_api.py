@@ -84,7 +84,7 @@ def demote_published_api(
         else:
             finding.doubt(
                 Doubt.PUBLISHED_APP,
-                f"The build also publishes the application '{app}' as a package: "
+                f"The build publishes this module ('{app}'): "
                 "check that no other project uses it",
             )
     return findings

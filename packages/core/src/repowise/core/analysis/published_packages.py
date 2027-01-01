@@ -926,12 +926,11 @@ def _pom(text: str) -> _Build:
     release_parent = (
         parent_artifact is not None and parent_artifact.group(1) in _MAVEN_RELEASE_PARENTS
     )
-    skips = _MAVEN_SKIPS_DEPLOY_RE.search(own) is not None
     return _Build(
         name=artifact.group(1) if artifact else None,
         deploys=release_parent or any(m in own for m in _MAVEN_DEPLOYS),
         app=packaging in _MAVEN_NON_LIBRARY_PACKAGING
-        or skips
+        or _MAVEN_SKIPS_DEPLOY_RE.search(own) is not None
         or _MAVEN_SPRING_BOOT in own,
         deployed=packaging in _MAVEN_DEPLOYED_PACKAGING
         or (
@@ -939,7 +938,7 @@ def _pom(text: str) -> _Build:
             and _MAVEN_RUNS_RE.search(_POM_MANAGED_PLUGINS_RE.sub("", own)) is not None
         ),
         names_deploy=any(s in own for s in _MAVEN_DEPLOY_SETTINGS),
-        ships_jar=packaging not in _MAVEN_NON_LIBRARY_PACKAGING and not skips,
+        ships_jar=packaging not in _MAVEN_NON_LIBRARY_PACKAGING,
     )
 
 
@@ -1167,8 +1166,8 @@ def jvm_published(facts: BuildFacts) -> dict[str, str | None]:
 def jvm_published_apps(facts: BuildFacts) -> dict[str, str | None]:
     """Every Maven or Gradle module dir, mapped to its name when it is an app that also deploys its jar.
 
-    Ceiling: a build released only by a CI command, or by a plugin from elsewhere,
-    says nothing of its apps.
+    Ceiling: a Gradle build released only by a CI command, or by a plugin from
+    elsewhere, says nothing of its apps.
     """
     gradle, poms = facts.jvm_builds
     return {
