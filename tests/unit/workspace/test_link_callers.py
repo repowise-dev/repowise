@@ -6,15 +6,17 @@ from repowise.core.workspace.breaking_change import _resolve_impacted
 from repowise.core.workspace.contract_places import PLACES_KEY
 from repowise.core.workspace.contracts import Contract, ContractLink
 from repowise.core.workspace.matching import annotate_consumer_targets, match_contracts
+from repowise.core.workspace.matching.common import MatchState
+from repowise.core.workspace.origins import LinkStrategy
 
 ROUTE = "http::PATCH::/settings"
 
 
-def _contract(role: str, symbol: str | None, **meta: object) -> Contract:
+def _contract(role: str, symbol: str | None, route: str = ROUTE, **meta: object) -> Contract:
     repo, file = ("api", "routes.py") if role == "provider" else ("web", "client.ts")
     return Contract(
         repo=repo,
-        contract_id=ROUTE,
+        contract_id=route,
         contract_type="http",
         role=role,
         file_path=file,
@@ -55,3 +57,24 @@ def test_a_broken_route_names_each_caller() -> None:
     (consumer,) = _resolve_impacted(ROUTE, {ROUTE: [link]}, {})
     assert consumer.to_dict()["symbol_id"] == "client.ts::save"
     assert consumer.to_dict()["more_symbol_ids"] == ["client.ts::reset"]
+
+
+def test_a_broken_route_names_the_callers_of_each_link() -> None:
+    links = [_link(_contract("consumer", name)) for name in ("save", "reset", "save")]
+    (consumer,) = _resolve_impacted(ROUTE, {ROUTE: links}, {})
+    assert (consumer.symbol_id, consumer.more_symbol_ids) == (
+        "client.ts::save",
+        ["client.ts::reset"],
+    )
+
+
+def test_a_call_that_reaches_another_route_of_the_file_is_no_caller() -> None:
+    state = MatchState.build([])
+    for name, route in (("save", "http::GET::/v1/orders"), ("reset", "http::GET::/v2/orders")):
+        state.add(
+            _contract("consumer", name),
+            _contract("provider", "x", route),
+            LinkStrategy.GATEWAY_ROUTE,
+        )
+    (link,) = state.links
+    assert link.more_consumer_symbol_ids == []

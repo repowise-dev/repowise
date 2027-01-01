@@ -47,6 +47,12 @@ def place_symbols(contract: Contract) -> list[str]:
     return [symbol for place in places if (symbol := place.get("symbol_id"))]
 
 
+def link_callers(link: Mapping[str, Any]) -> list[str]:
+    """The functions of the consumer file that make the call of the stored *link*."""
+    first = link.get("consumer_symbol_id")
+    return [*([first] if first else []), *link.get("more_consumer_symbol_ids", ())]
+
+
 def rows_by_function(contract: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
     """The stored row *contract*, then one like it for each of its other places.
 

@@ -131,6 +131,8 @@ def test_each_function_making_the_same_call_is_a_caller(repo: Path) -> None:
     )
     call["symbol_id"] = first
     data["contracts"].append({**call, "line": 9, "symbol_id": second})
+    elsewhere = {**call, "line": 12, "symbol_id": f"{CLIENT_FILE}::peekVendor"}
+    data["contracts"].append(elsewhere)  # the same path on another host, so not in the link
     store_path.write_text(json.dumps(data), encoding="utf-8")
 
     cards = _card(repo, ROUTES_FILE, second, include={"callers"})

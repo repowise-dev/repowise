@@ -966,6 +966,8 @@ def _resolve_impacted(
         # The first link speaks for the file, unless it only names a table
         # alike and a later one shows use.
         if key in seen and (same_name or not seen[key].same_name):
+            if seen[key].same_name == same_name:
+                _add_callers(seen[key], lk)
             continue
         seen[key] = ImpactedConsumer(
             repo=lk.consumer_repo,
@@ -977,9 +979,16 @@ def _resolve_impacted(
             match_type=lk.match_type,
             confidence=lk.confidence,
             same_name=same_name,
-            more_symbol_ids=lk.more_consumer_symbol_ids,
+            more_symbol_ids=list(lk.more_consumer_symbol_ids),
         )
     return sorted(seen.values(), key=lambda c: (-c.confidence, c.node_id, c.file))
+
+
+def _add_callers(consumer: ImpactedConsumer, link: ContractLink) -> None:
+    """Name the functions of a further *link* of *consumer*'s file, such as one of another method."""
+    for symbol_id in (link.consumer_symbol_id, *link.more_consumer_symbol_ids):
+        if symbol_id and symbol_id not in (consumer.symbol_id, *consumer.more_symbol_ids):
+            consumer.more_symbol_ids.append(symbol_id)
 
 
 def consumers_outside_service(change: BreakingChange) -> list[ImpactedConsumer]:

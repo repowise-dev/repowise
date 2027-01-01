@@ -158,8 +158,9 @@ class MatchState:
     ) -> bool:
         """Record one link made by *strategy* unless an identical one exists; True when added.
 
-        A call the file already has a link for adds its function to that link, unless it was
-        matched on other evidence (an exact link names no caller that is only a candidate).
+        A call the file already has a link for adds its function to that link, unless it
+        reaches another contract of the provider's file or was matched on other evidence (an
+        exact link names no caller that is only a candidate).
 
         Its confidence is the weakest of the two ends (and *via*, the binding a
         queue was reached through) scaled by the strategy's, and its
@@ -190,7 +191,10 @@ class MatchState:
         if known is not None:
             # The same call written twice in one file: already linked, so later
             # passes must not place it again.
-            if known.match_type == match_type_for(strategy):
+            if (known.contract_id, known.match_type) == (
+                provider.contract_id,
+                match_type_for(strategy),
+            ):
                 known.add_callers(consumer)
             self.matched.add(id(consumer))
             return False

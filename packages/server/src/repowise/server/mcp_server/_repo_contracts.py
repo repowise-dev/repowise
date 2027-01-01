@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from repowise.core.workspace.contract_places import link_callers
 from repowise.server.mcp_server._enrichment import CrossRepoEnricher
 
 _log = logging.getLogger("repowise.mcp.repo_contracts")
@@ -78,11 +79,7 @@ class RepoContracts:
             if lk.get("provider_repo") == self.repo and _is_http(lk)
         ]
         if symbol:
-            links = [
-                lk
-                for lk in links
-                if target in (lk.get("consumer_symbol_id"), *lk.get("more_consumer_symbol_ids", ()))
-            ]
+            links = [lk for lk in links if target in link_callers(lk)]
         return links
 
 
@@ -170,7 +167,10 @@ def _sites(store: RepoContracts, links: list[dict], side: str) -> list[dict]:
         file = lk.get(f"{side}_file") or ""
         sites = store.enricher.link_sites(lk, side) or {None: None}
         only = None if any(sites.values()) else lk.get(f"{side}_symbol_id")
+        callers = link_callers(lk) if side == "consumer" else []
         for line, symbol_id in sites.items():
+            if callers and symbol_id and symbol_id not in callers:
+                continue  # the same path on another host
             symbol_id = symbol_id or only
             key = (file, line, lk.get("contract_id") or "")
             if key in rows:

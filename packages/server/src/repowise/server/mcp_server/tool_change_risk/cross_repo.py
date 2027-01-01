@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from repowise.core.fsutils import comparable_path
+from repowise.core.workspace.contract_places import link_callers
 
 # Patchable names are read off the package at call time so patches reach them.
 from repowise.server.mcp_server import tool_change_risk as _pkg
@@ -28,7 +29,7 @@ def _present(key: str, value: Any) -> dict[str, Any]:
 def _cross_repo_consumers(enricher: Any, alias: str, changed_files: list[str]) -> list[dict]:
     """Contract links in other repos whose provider file this change touches."""
     consumers: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str, str]] = set()
+    seen: dict[tuple[str, str, str, str], list[str]] = {}
     for path in changed_files:
         for link in enricher.get_contract_links_as_provider(alias, path):
             if link.get("consumer_repo") == alias:
@@ -40,9 +41,11 @@ def _cross_repo_consumers(enricher: Any, alias: str, changed_files: list[str]) -
                 link.get("contract_id") or "",
                 path,
             )
+            callers = link_callers(link)
             if key in seen:
+                seen[key] += [c for c in callers if c not in seen[key]]
                 continue
-            seen.add(key)
+            seen[key] = callers
             consumers.append(
                 {
                     "provider_file": path,
@@ -53,10 +56,11 @@ def _cross_repo_consumers(enricher: Any, alias: str, changed_files: list[str]) -
                     "match_type": link.get("match_type"),
                     **enricher.link_provenance(link, "consumer"),
                     **_present("provider_symbol_id", link.get("provider_symbol_id")),
-                    **_present("symbol_id", link.get("consumer_symbol_id")),
-                    **_present("more_symbol_ids", link.get("more_consumer_symbol_ids")),
                 }
             )
+    for row, named in zip(consumers, seen.values(), strict=True):
+        row |= {"symbol_id": named[0]} if named else {}
+        row |= _present("more_symbol_ids", named[1:])
     return consumers
 
 
