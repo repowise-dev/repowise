@@ -1,6 +1,6 @@
 /**
  * Agent prompts for cross-repo co-changes: one file pair, and one repository
- * pair with its strongest file pairs as evidence.
+ * pair with its first file pairs as evidence.
  *
  * Same shape as the health and contract builders (role, evidence, tasks,
  * constraints, what to hand back). Co-change is a work pattern read from git
@@ -232,7 +232,8 @@ export function buildCoChangeRepoPairAiPrompt({
   flavor = "generic",
   caps,
 }: BuildCoChangeRepoPairPromptOptions): string {
-  const ranked = pairs.slice().sort((a, b) => b.strength - a.strength || b.frequency - a.frequency);
+  const ranked = pairs; // in the order of the page
+  const strongest = ranked.reduce((s, p) => Math.max(s, p.strength), 0);
   const shown = ranked.slice(0, MAX_PROMPT_PAIRS);
   const hidden = ranked.length - shown.length;
   const latest = ranked.reduce((d, p) => (p.last_date > d ? p.last_date : d), "");
@@ -256,12 +257,12 @@ export function buildCoChangeRepoPairAiPrompt({
     bulletList([
       `Repositories: \`${repo1}\` and \`${repo2}\``,
       `File pairs: **${ranked.length}**${capped ? ` (${rule}, so there are likely more)` : ""}`,
-      ranked[0] ? `Strongest pair: ${pct(ranked[0].strength)}` : null,
+      ranked[0] ? `Strongest pair: ${pct(strongest)}` : null,
       latest ? `Latest shared session: ${latest.slice(0, 10)}` : null,
       "Source: repowise cross-repo co-change mining over git history. Treat it as a lead.",
     ]),
     "",
-    "## Strongest file pairs",
+    "## File pairs, most shared sessions first, tests and docs last",
     "",
     shown
       .map(

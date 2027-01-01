@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from repowise.core.workspace.contract_places import rows_by_function
+from repowise.core.workspace.cross_repo import co_change_order
 from repowise.core.workspace.package_reach import package_link_reaches
 
 _log = logging.getLogger("repowise.mcp.enrichment")
@@ -78,8 +79,8 @@ def _package_dep_evidence(pd: dict) -> dict:
     }
 
 
-def _strongest_first(partner: dict) -> Any:
-    return -partner["strength"]
+def _partner_order(partner: dict) -> Any:
+    return co_change_order((partner["file"],), partner["frequency"], partner["strength"])
 
 
 def _provider_end(row: dict, prefix: str = "") -> tuple[str, str, str]:
@@ -352,9 +353,9 @@ class CrossRepoEnricher:
             self._consumer_index[tgt_key].append(partner_for_tgt)
 
         for partners in self._co_change_index.values():
-            partners.sort(key=_strongest_first)
+            partners.sort(key=_partner_order)
         for partners in self._consumer_index.values():
-            partners.sort(key=_strongest_first)
+            partners.sort(key=_partner_order)
         return malformed
 
     def _index_package_deps(self) -> int:

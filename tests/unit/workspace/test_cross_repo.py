@@ -248,6 +248,35 @@ class TestCrossRepoCoChanges:
         assert recent and old
         assert recent[0].strength > old[0].strength
 
+    def test_the_caps_keep_the_most_shared_sessions(self) -> None:
+        """A pair seen twice and never apart is the strongest, and the weakest evidence."""
+        import repowise.core.workspace.cross_repo as cr
+
+        now = int(time.time())
+        day = 86_400
+        often = [("x@co.com", now - i * 3 * day, ["api.py", "tests/test_api.py"]) for i in range(1, 5)]
+        twice = [("y@co.com", now - i * 3 * day, ["once.py"]) for i in (1, 2)]
+        alone = [("x@co.com", now - i * 3 * day, ["api.py", "client.ts"]) for i in range(5, 9)]
+        logs = {
+            "a": _make_commits("a", often + twice + alone),
+            "b": _make_commits(
+                "b",
+                [(who, ts, ["client.ts" if who[0] == "x" else "other.ts"]) for who, ts, _ in often + twice]
+                + alone,
+            ),
+        }
+        found = self._detect_with_mocked_logs(logs, min_score=0.0)
+        order = [(r.source_file, r.target_file, r.frequency) for r in found]
+        by_pair = {(r.source_file, r.target_file): r for r in found}
+        assert by_pair["once.py", "other.ts"].strength > 0.5
+        assert order[0][:2] == ("api.py", "client.ts")
+        assert order.index(("once.py", "other.ts", 2)) < order.index(
+            ("tests/test_api.py", "client.ts", 4)
+        )
+        with patch.object(cr, "MAX_EDGES_PER_REPO_PAIR", 1):
+            (kept,) = self._detect_with_mocked_logs(logs, min_score=0.0)
+        assert (kept.source_file, kept.target_file) == ("api.py", "client.ts")
+
     def test_min_score_filter(self) -> None:
         """Low-strength edges are filtered by min_score."""
         now = int(time.time())
