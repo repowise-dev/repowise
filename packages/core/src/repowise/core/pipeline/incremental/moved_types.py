@@ -4,7 +4,9 @@ Read off the lookups themselves, not off who spells a changed name:
 
 * a base (``HeritageResolver._parent_by_name``) is a type its own file declares, one
   that a file it imports declares (tiers 2a and 2b read that file's own types and follow
-  no re-export), or the only type of its name in the repository (tier 3);
+  no re-export), or the only type of its name in the repository (tier 3). Where an import
+  renames it, it is the one type of its real name there, if its kind fits and that file
+  does not import the name too (:mod:`repowise.core.ingestion.heritage_imports`);
 * a type reference of TypeScript or JavaScript (``_resolve_ts_type_refs``) goes to the
   file its import resolves to, whatever that file declares, else to the only ambient
   declaration of the name, else to the only file named after it. Python has none.
@@ -33,7 +35,7 @@ EXACT_TYPE_LANGUAGES = frozenset({"python"}) | TS_JS_LANGUAGES
 class MovedTypes:
     """What an edit changed for the lookups of bases and type references."""
 
-    #: Per edited file, the names it declares another type under now.
+    #: Per edited file, the names it declares another type, or one of another kind, under now.
     by_file: Mapping[str, frozenset[str]] = field(default_factory=dict)
     #: Names whose only type in the repository is another one now, or was the only one.
     lone: frozenset[str] = frozenset()
@@ -48,6 +50,18 @@ def _types(parsed: Any | None) -> dict[str, list[str]]:
         if is_shared_type(sym):
             found[sym.name].append(sym.id)
     return found
+
+
+def _for_importers(parsed: Any | None) -> dict[str, tuple[Any, ...]]:
+    """What a base imported from *parsed* under another name depends on, per type it declares."""
+    if parsed is None:
+        return {}
+    imported = {b.local_name for imp in parsed.imports for b in imp.bindings}
+    kinds: dict[str, list[str]] = defaultdict(list)
+    for sym in parsed.symbols:
+        if is_shared_type(sym):
+            kinds[sym.name].append(sym.kind)
+    return {name: (*held, name in imported) for name, held in kinds.items()}
 
 
 def _named_by_file(path: str, before: Any | None, after: Any | None) -> set[str]:
@@ -71,6 +85,9 @@ def moved_types(
         for path, (was, now) in types.items()
     }
     touched = frozenset().union(*by_file.values())
+    for path, (before, after) in surface_edits.items():
+        old, new = _for_importers(before), _for_importers(after)
+        by_file[path] |= {name for name in old.keys() | new.keys() if old.get(name) != new.get(name)}
     elsewhere: dict[str, list[str]] = defaultdict(list)
     for parsed in parsed_files if touched else ():
         if parsed.file_info.path in surface_edits:
@@ -102,6 +119,7 @@ def files_led_elsewhere(
     found: set[str] = set()
     for path, parsed in parsed_files.items():
         bases = {rel.parent_name for rel in parsed.heritage}
+        bases |= {b.exported_name for i in parsed.imports for b in i.bindings if b.local_name in bases}
         in_reach = moved.lone.union(*(moved.by_file.get(t, ()) for t in targets_of.get(path, ())))
         refs = parsed.type_refs if parsed.file_info.language in TS_JS_LANGUAGES else ()
         if not bases.isdisjoint(in_reach) or any(

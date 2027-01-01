@@ -216,3 +216,46 @@ def test_a_second_type_of_a_name_in_another_language(
     _, wrong, moved = repo.update({**files, **end})
     assert not wrong, "\n".join(wrong)
     assert moved == {f"app/use.{kind}"}
+
+
+_PY_BASE = {
+    "other.py": "class Base:\n    def stop(self):\n        return 1\n",
+    "lib/shelf.py": _SHELF,
+    "app/use.py": "from lib.shelf import Shelf as Base\n\nclass Use(Base):\n    pass\n",
+}
+_TS_BASE = {
+    "src/other.ts": "export class Base { stop() {} }\n",
+    "src/shelf.ts": "export class Shelf { run() {} }\n",
+    "src/use.ts": "import { Shelf as Base } from './shelf';\nexport class Use extends Base {}\n",
+}
+
+@pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
+@pytest.mark.parametrize(
+    ("files", "edits"),
+    [
+        pytest.param(_PY_BASE, {"lib/shelf.py": _BIN}, id="python gone"),
+        pytest.param(_PY_BASE, {"lib/shelf.py": _SHELF + _SHELF}, id="python twice"),
+        pytest.param(
+            {**_PY_BASE, "lib/real.py": _SHELF}, {"lib/shelf.py": "from lib.real import Shelf\n"}, id="python passed on"
+        ),
+        pytest.param(
+            _PY_BASE, {"lib/shelf.py": "from lib.real import Shelf\n" + _SHELF}, id="python imported as well"
+        ),
+        pytest.param(_TS_BASE, {"src/shelf.ts": "export class Case {}\n"}, id="typescript gone"),
+        pytest.param(_TS_BASE, {"src/shelf.ts": "export enum Shelf { run }\n"}, id="typescript kind"),
+        pytest.param(
+            _TS_BASE, {"src/shelf.ts": "class Shelf { run() {} }\nexport { Shelf as Case };\n"}, id="typescript export renamed"
+        ),
+        pytest.param(
+            _TS_BASE,
+            {"src/shelf.ts": "import { Shelf as S } from './x';\nexport class Shelf { run() {} }\n"},
+            id="typescript other import",
+        ),
+    ],
+)
+def test_a_changed_base_imported_under_another_name_equals_a_full_build(
+    tmp_path: Path, files: dict[str, str], edits: dict[str, str | None], back: bool
+) -> None:
+    if back:
+        files, edits = {**files, **edits}, {path: files.get(path) for path in edits}
+    _update(tmp_path, files, edits)
