@@ -132,8 +132,10 @@ def save_state(
         pass
     if full_index if read_every_file is None else read_every_file:
         from repowise.core.ingestion.extractor_claims import stamp_extractor_claims
+        from repowise.core.ingestion.language_set import stamp_supported_extensions
 
         stamp_extractor_claims(state)
+        stamp_supported_extensions(state)
     from repowise.core.fsutils import atomic_write_text
 
     # Atomic so a crash mid-write can never leave a truncated state.json —

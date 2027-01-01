@@ -399,6 +399,41 @@ class ChangeDetector:
                 merged.setdefault(gone, FileDiff(gone, "deleted", gone, None, None, None))
         return list(merged.values())
 
+    def with_newly_covered_extensions(
+        self, file_diffs: list[FileDiff], extensions: frozenset[str] | None
+    ) -> list[FileDiff]:
+        """*file_diffs* plus tracked files whose extension is newly supported.
+
+        Only fills paths the commit range and working tree did not already
+        report, so existing edits/renames/deletions keep their exact status.
+        """
+        if not extensions:
+            return file_diffs
+        merged = {diff.path: diff for diff in file_diffs}
+        for diff in self._newly_covered_extension_diffs(extensions):
+            if diff.path not in merged:
+                merged[diff.path] = diff
+        return list(merged.values())
+
+    def _newly_covered_extension_diffs(self, extensions: frozenset[str]) -> list[FileDiff]:
+        repo = self._get_repo()
+        if repo is None:
+            return []
+        base = re.sub(r"([*?\[\\])", r"\\\1", f"{self._prefix}/") if self._prefix else ""
+        specs = [f":(icase){base}*{ext}" for ext in sorted(extensions)]
+        listing = repo.git.ls_files("-z", "--", *specs)
+        diffs: list[FileDiff] = []
+        for raw in listing.split("\0"):
+            if not raw:
+                continue
+            path = self._within(raw)
+            if not path:
+                continue
+            if not (self.repo_path / path).is_file():
+                continue
+            diffs.append(FileDiff(path, "added", None, None, None, None))
+        return diffs
+
     def _claim_change_diffs(self, changes: ClaimChanges) -> list[FileDiff]:
         repo = self._get_repo()
         if repo is None:
