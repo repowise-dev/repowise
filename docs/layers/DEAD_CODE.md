@@ -256,7 +256,8 @@ There is no allowlist file for dead-code findings. Use the dashboard status.
 
 `unused_method` lists C# methods, private ones included, that nothing in the
 repository uses. A method that only unused methods call is unused too, and its
-evidence names them. A call of an interface or base method counts as a use of
+reason names them. An interface method and its implementations are removed
+together, and the reason names those too. A call of an interface or base method counts as a use of
 every implementation and override. A use in a test counts as a use.
 
 A method is left out when something Repowise cannot see may run it, such as an
