@@ -257,3 +257,15 @@ def test_a_faces_script_without_a_library_sits_in_resources(tmp_path: Path) -> N
 
 def test_a_faces_tag_is_read_in_linear_time() -> None:
     assert page_loads(b'<h:outputScript name="' * 20_000).paths == set()
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_a_flask_static_script_is_used(tmp_path: Path, quote: str) -> None:
+    page = f"<script src=\"{{{{ url_for({quote}static{quote}, filename={quote}site.js{quote}) }}}}\"></script>"
+    dead = _dead(tmp_path, {"app/templates/index.html": page, "app/static/site.js": _SCRIPT})
+    assert "app/static/site.js" not in dead
+
+
+def test_a_bare_script_name_still_proves_nothing(tmp_path: Path) -> None:
+    dead = _dead(tmp_path, {"app/templates/index.html": "<p>site.js</p>", "app/static/site.js": _SCRIPT})
+    assert "app/static/site.js" in dead
