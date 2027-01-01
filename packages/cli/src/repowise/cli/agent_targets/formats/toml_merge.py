@@ -35,16 +35,20 @@ from ..types import FileAction
 from .json_merge import json_deep_equal
 
 
+def _toml_string(text: str) -> str:
+    """A basic string. Characters stay as they are: TOML has no surrogate pair escapes."""
+    return json.dumps(text, ensure_ascii=False)
+
+
 def _toml_key(key: str) -> str:
     """*key* bare where TOML allows it, else quoted: an ``env`` name may hold a dot."""
-    return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else json.dumps(key)
+    return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else _toml_string(key)
 
 
 def toml_value(value: object) -> str:
     """Encode a scalar, list or inline table as TOML.
 
-    Strings go through ``json.dumps``, whose escaping for basic strings is
-    TOML-compatible. Anything outside the types handled here raises, because a
+    Strings go through :func:`_toml_string`. Anything outside the types handled here raises, because a
     silent wrong encoding in a config file is far more expensive to diagnose
     than a crash.
 
@@ -61,7 +65,7 @@ def toml_value(value: object) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, str):
-        return json.dumps(value)
+        return _toml_string(value)
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float):
@@ -70,7 +74,7 @@ def toml_value(value: object) -> str:
         rendered = ", ".join(f"{_toml_key(key)} = {toml_value(item)}" for key, item in value.items())
         return f"{{ {rendered} }}" if rendered else "{}"
     if isinstance(value, list) and all(isinstance(item, str) for item in value):
-        return f"[{', '.join(json.dumps(item) for item in value)}]"
+        return f"[{', '.join(_toml_string(item) for item in value)}]"
     raise TypeError(f"Unsupported TOML value: {value!r}")
 
 

@@ -2247,7 +2247,7 @@ def test_codex_rewrites_an_odd_env_name_and_keeps_the_comments_after_it(tmp_path
     config_path.parent.mkdir()
     config_path.write_text(
         '[mcp_servers.repowise]\ncommand = "old"\n\n'
-        '[mcp_servers.repowise.env] # mine\n"log.level" = "debug"\n\n'
+        '[mcp_servers.repowise.env] # mine\n"log.level" = "debug"\n"🚀" = "🚀"\n\n'
         '# my own server\n[mcp_servers.other]\ncommand = "x"\n',
         encoding="utf-8",
     )
@@ -2256,7 +2256,7 @@ def test_codex_rewrites_an_odd_env_name_and_keeps_the_comments_after_it(tmp_path
 
     text = config_path.read_text(encoding="utf-8")
     servers = tomllib.loads(text)["mcp_servers"]
-    assert servers["repowise"]["env"] == {"log.level": "debug"}
+    assert servers["repowise"]["env"] == {"log.level": "debug", "🚀": "🚀"}
     assert "# my own server\n[mcp_servers.other]" in text
 
 
