@@ -6,7 +6,8 @@ Recognises the two shapes PHP application code actually uses:
   is the first argument and the URL the second, and its verb-named form,
   ``$client->get($url)``. The generic form is read only in a file that names
   Guzzle, because ``->request(...)`` and ``->get(...)`` are common method names
-  on anything.
+  on anything. The ``Async`` form of either (``requestAsync``, ``getAsync``) is
+  the same request.
 * The Laravel facade, ``Http::get($url)`` and its chained builders
   (``Http::withToken($t)->post($url)``), read from ``Http::`` forward along the
   chain to the call that names a verb.
@@ -37,8 +38,8 @@ if TYPE_CHECKING:
 # A receiver the call hangs off: a variable or one property of one.
 _RECEIVER = r"\$[A-Za-z_]\w*(?:->[A-Za-z_]\w*)?"
 
-_GUZZLE_REQUEST_RE = re.compile(rf"{_RECEIVER}\s*->\s*request\s*\(")
-_GUZZLE_VERB_RE = re.compile(rf"{_RECEIVER}\s*->\s*(get|post|put|patch|delete|head)\s*\(")
+_GUZZLE_REQUEST_RE = re.compile(rf"{_RECEIVER}\s*->\s*request(?:Async)?\s*\(")
+_GUZZLE_VERB_RE = re.compile(rf"{_RECEIVER}\s*->\s*(get|post|put|patch|delete|head)(?:Async)?\s*\(")
 
 # Guzzle is only claimed in a file that names a client: the client class, a
 # construction, or the interface a constructor is typed against. Naming the

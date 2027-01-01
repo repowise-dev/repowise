@@ -196,6 +196,15 @@ class TestPhpClientsContracts:
         assert contracts[0].meta["host"] == "billing"
         assert contracts[0].confidence == 0.65
 
+    def test_async_forms(self):
+        assert _ids(
+            "<?php\nuse GuzzleHttp\\Client;\n"
+            "$client = new Client();\n"
+            "$promises[] = $client->requestAsync('PUT', 'http://billing/api/invoices/1');\n"
+            "$promises[] = $client->postAsync('http://billing/api/invoices');\n"
+            "$client->getAsync($url);\n"
+        ) == ["http::PUT::/api/invoices/1", "http::POST::/api/invoices"]
+
     def test_concatenation_onto_a_folded_constant(self):
         contracts = PhpClientsDialect().extract(_ctx(GUZZLE_CONCAT))
         assert [c.contract_id for c in contracts] == ["http::GET::/api/reports"]
