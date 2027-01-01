@@ -69,7 +69,7 @@ describe("BreakingChangesView", () => {
     noTimestamp.unmount();
 
     render(<BreakingChangesView report={report([])} />);
-    expect(screen.getByText(/no contract compatibility findings/i)).toBeInTheDocument();
+    expect(screen.getByText(/found no provider change that breaks/)).toBeInTheDocument();
   });
 
   it("says it is still checking while loading", () => {

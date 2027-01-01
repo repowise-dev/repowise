@@ -3489,7 +3489,7 @@
       },
       "symbolNone": "None recorded",
       "howFound": "How it was found",
-      "howFoundDescription": "What the extractor recorded about this contract. The layer is the part worth reading: an index contract came from the parsed symbol table, a regex one from a text dialect, which is where recall is least certain.",
+      "howFoundDescription": "What was recorded about this contract when it was found. Layer says how it was read: from the symbol index, or by a text pattern, which can miss a call written in an unusual way.",
       "extractorNone": "The extractor recorded none.",
       "noCallerFound": "No caller found",
       "callers": "Callers",

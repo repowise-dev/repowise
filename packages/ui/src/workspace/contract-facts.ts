@@ -110,6 +110,16 @@ const META_LABELS: Record<string, string> = {
   base_stripped: "Base stripped",
 };
 
+const LAYER_LABELS: Record<string, string> = { index: "Symbol index", regex: "Text pattern" };
+
+/** A `meta` value as a reader sees it. Names out of the code (a table, a handler) stay as written,
+ *  and agent prompts take the recorded value. */
+export function contractMetaText(key: string, value: string): string {
+  if (key === "extraction_layer") return LAYER_LABELS[value] ?? value;
+  if (key === "framework" || key === "client") return value.replace(/_/g, " ");
+  return value;
+}
+
 export function contractMetaLabel(key: string): string {
   return META_LABELS[key] ?? key.replace(/_/g, " ");
 }
