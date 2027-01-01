@@ -557,19 +557,17 @@ def init_command(**params: Any) -> None:
     Only the subsystem pages differ; every other page is built from code.
     --mode fast: index only (graph + essential git), for a very large repo.
     """
-    from repowise.cli.ui.plan_screen.keys import PromptEOFError, end_of_input_is_eof
     from repowise.core.cancellation import PipelineCancelled
 
     with init_output(params.get("progress", "rich"), resolve_repo_path(params.get("path"))):
         try:
-            with end_of_input_is_eof():
-                _run_init(resolve_structural_flags(InitOptions(**params)))
-        except PromptEOFError:
-            raise click.Abort from None
-        except EOFError as exc:
-            # Click would otherwise turn an internal EOF into a generic "Aborted!".
-            raise reasoned_error(str(exc) or "Unexpected end of file", reason="io_error") from exc
-        except (PipelineCancelled, KeyboardInterrupt, click.Abort):
+            _run_init(resolve_structural_flags(InitOptions(**params)))
+        except click.Abort as exc:
+            # Click turns both Ctrl-C and end of input at a prompt into Abort.
+            if isinstance(exc.__context__, EOFError):
+                raise
+            exit_interrupted()
+        except (PipelineCancelled, KeyboardInterrupt):
             exit_interrupted()
 
 
