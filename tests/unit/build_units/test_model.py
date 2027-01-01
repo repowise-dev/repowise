@@ -141,3 +141,26 @@ def test_a_directory_answers_as_its_files_of_that_language_do():
     assert [u.id for u in index.units_owning_dir("src/cmd", "go")] == ["go:app"]
     assert [u.id for u in index.units_owning("src/cmd/main.go")] == ["go:app"]
     assert [u.id for u in index.units_owning_dir("src/cmd", "cpp")] == ["cmake:core"]
+
+
+def test_an_xcode_unit_owns_only_listed_files_and_its_project():
+    manifest = "ios/App.xcodeproj/project.pbxproj"
+    app = BuildUnit(
+        id="xcode:app", ecosystem="xcode", name="App", root="ios", manifest=manifest, source="t"
+    )
+    paths = [manifest, "ios/A.swift", "ios/Loose.swift", "ios/README.md", "ios/icon.png"]
+    listed = {"ios/A.swift": ["xcode:app"]}
+    index = BuildUnitIndex.from_units([app, _unit("top", "")], paths, listed)
+    assert index.file_owners == {
+        manifest: ("xcode:app",),
+        "ios/A.swift": ("xcode:app",),
+        "ios/Loose.swift": ("top",),
+        "ios/README.md": ("top",),
+        "ios/icon.png": ("top",),
+    }
+    assert [u.id for u in index.units_owning("ios/New.swift")] == ["top"]
+    assert [u.id for u in index.units_owning_dir("ios", "swift")] == ["top"]
+    alone = BuildUnitIndex.from_units([app], paths, listed)
+    assert set(alone.file_owners) == {manifest, "ios/A.swift"}
+    assert alone.units_owning("ios/New.swift") == ()
+    assert alone.units_owning_dir("ios", "swift") == ()

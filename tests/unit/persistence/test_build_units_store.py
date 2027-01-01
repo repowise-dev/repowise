@@ -21,6 +21,7 @@ from repowise.core.persistence.crud.build_units import facts_from_json, facts_to
 from repowise.core.persistence.database import create_engine, init_db
 from repowise.core.persistence.models import BuildUnitDep, BuildUnitFile, BuildUnitRow
 from repowise.core.pipeline.persist import persist_build_units
+from tests.unit.ingestion.test_xcode_project import _FILES
 from tests.unit.persistence.helpers import insert_repo
 from tests.unit.persistence.test_wiki_pages_content_hash_migration import _alembic_config
 
@@ -335,3 +336,35 @@ def test_the_migration_creates_and_drops_the_tables(tmp_path: Path, warm_start: 
     with sqlite3.connect(path) as connection:
         for model in _TABLES:
             assert connection.execute(f"PRAGMA table_info({model.__tablename__})").fetchall() == []
+
+
+async def test_stored_xcode_units_own_only_what_they_list(tmp_path: Path, async_session) -> None:
+    files = {**_FILES, **dict.fromkeys(
+        ("ios/Code/B.swift", "ios/Synced/Deep/D.swift", "ios/Synced/Sub/No.swift"), "let a = 1\n"
+    )}
+    for rel, text in files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    builder = GraphBuilder(repo_path=tmp_path)
+    for rel in files:
+        if not rel.endswith(".swift"):
+            continue
+        info = FileInfo(
+            path=rel, abs_path=str(tmp_path / rel), language="swift", size_bytes=1, git_hash="",
+            last_modified=datetime.now(UTC), is_test=False, is_config=False,
+            is_api_contract=False, is_entry_point=False,
+        )
+        builder.add_file(
+            ParsedFile(file_info=info, symbols=[], imports=[], exports=[], docstring=None)
+        )
+    builder.build()
+    repo = await insert_repo(async_session)
+    await persist_build_units(async_session, repo.id, builder)
+    await async_session.commit()
+
+    stored = await load_build_units(async_session, repo.id)
+    assert stored == builder.build_units
+    kit = "xcode:ios/App.xcodeproj:Kit"
+    assert [u.id for u in stored.units_owning("ios/Synced/Deep/D.swift")] == [kit]
+    assert stored.units_owning("ios/Synced/Sub/No.swift") == ()
+    assert stored.units_owning("ios/Synced/New.swift") == ()

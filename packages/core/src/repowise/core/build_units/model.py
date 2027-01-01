@@ -12,6 +12,8 @@ from repowise.core.ingestion.languages.registry import REGISTRY
 # other language counts as code, parsed or passthrough (Haskell, a Makefile).
 _NON_CODE_LANGUAGES = REGISTRY.config_languages()
 
+_LISTED_ONLY_ECOSYSTEMS = frozenset({"xcode"})
+
 
 def path_language(path: str) -> str:
     """The registry's language tag for *path*, by special file name, else by extension."""
@@ -55,7 +57,9 @@ class BuildUnit:
     ``python:<PEP 503 name>``, ``ruby:<gem name>``, ``dart:<package name>``, ``php:<composer name>`` /
     ``php:<dir>`` when unnamed, ``pascal:<project name>`` (``pascal:<manifest>``
     when several projects share the name), ``elixir:<app name>``,
-    ``scala:<project name>``, ``manifest:<root>`` (``manifest:.`` at the repo root).
+    ``scala:<project name>``, ``xcode:<project path>:<target name>`` (with
+    ``#<object id>`` added when the project repeats the name),
+    ``manifest:<root>`` (``manifest:.`` at the repo root).
     ``root`` and ``manifest`` are repo-relative POSIX paths, ``root`` is ``""``
     at the repo root. ``deps`` are the ids of the in-repo units this one
     depends on, sorted; third-party dependencies are not units. ``source``
@@ -77,9 +81,10 @@ def build_file_languages(unit: BuildUnit) -> frozenset[str]:
     """The languages *unit*'s build compiles when its manifest is build config, else empty.
 
     A unit declared in a build file (``CMakeLists.txt``, a Bazel ``BUILD``)
-    is rooted at that file's directory, which is no package root: the
-    language registry lists the file as build config, not as a package
-    manifest. A unit declared in a package manifest gives the empty set.
+    is rooted at that file's directory, or for an Xcode target at the folder
+    holding the ``.xcodeproj``, which is no package root: the language
+    registry lists the file as build config, not as a package manifest. A
+    unit declared in a package manifest gives the empty set.
     """
     return REGISTRY.build_config_languages(unit.manifest)
 
@@ -95,8 +100,9 @@ class BuildUnitIndex:
     (:func:`build_file_languages`) does not own, at its root, a file written
     in another code language: a Ruby file under a ``CMakeLists.txt`` goes on
     to the deepest root holding a unit that may own it. Its own build file
-    and files in no code language (a README, ``*.cmake``) stay with it. A
-    file may belong to several units.
+    and files in no code language (a README, ``*.cmake``) stay with it. An
+    Xcode target owns only the files it lists and its project file, so any
+    other file goes on to the next root. A file may belong to several units.
     Both maps are kept sorted, ids and paths alike, so two runs over the same
     tree compare equal and store the same rows.
 
@@ -169,7 +175,8 @@ class BuildUnitIndex:
 
         Those at the deepest root holding it (*directory* itself included),
         by the rule an unlisted file goes by: a unit declared in a build file
-        owns only the languages its build compiles. A Go ``main`` package, or
+        owns only the languages its build compiles, and an Xcode target owns
+        no directory. A Go ``main`` package, or
         every file of one language in one directory, has one answer here.
         """
         parts = directory.split("/") if directory else []
@@ -196,10 +203,13 @@ class BuildUnitIndex:
 
     def _may_own(self, uid: str, path: str, language: str) -> bool:
         """Whether unit *uid* may own unlisted *path*, written in *language*, at its root."""
+        unit = self.units[uid]
+        if unit.ecosystem in _LISTED_ONLY_ECOSYSTEMS:
+            return path == unit.manifest
         langs = self._scoped.get(uid)
         return (
             langs is None
             or language in langs
             or language in _NON_CODE_LANGUAGES
-            or path == self.units[uid].manifest
+            or path == unit.manifest
         )

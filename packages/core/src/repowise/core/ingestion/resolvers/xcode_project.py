@@ -12,6 +12,9 @@ from collections.abc import Callable, Iterator, Mapping
 from posixpath import normpath
 from typing import Any, NamedTuple
 
+from ..languages.registry import REGISTRY
+from .cpp import _HEADER_EXTS
+
 _TOKEN_RE = re.compile(r'/\*.*?\*/|//[^\n]*|"((?:\\.|[^"\\])*)"|([{}()=;,])|([^\s"{}()=;,]+)', re.DOTALL)
 _XCCONFIG_RE = re.compile(
     r'^[ \t]*(?:#include\??[ \t]*"([^"\n]+)"|(\w+)(?:\[[^\]\n]*\])*[ \t]*=[ \t]*([^\n]*))', re.MULTILINE
@@ -21,7 +24,15 @@ BRIDGING_HEADER = "SWIFT_OBJC_BRIDGING_HEADER"
 #: How deep groups, settings and files that include each other are followed.
 _MAX_DEPTH = 32
 
+COMPILED_SUFFIXES: tuple[str, ...] = tuple(
+    sorted(REGISTRY.extensions_for(("swift", "objectivec", "c", "cpp")).difference(_HEADER_EXTS))
+)
+
 Read = Callable[[str], str]
+
+
+def has_compiled_suffix(path: str) -> bool:
+    return path.lower().endswith(COMPILED_SUFFIXES)
 
 
 class XcodeTarget(NamedTuple):
@@ -36,10 +47,18 @@ class XcodeTarget(NamedTuple):
     modules: tuple[str, ...] = ()
     #: Whether it is a bundle of tests.
     tests: bool = False
+    id: str = ""
+    native: bool = False
+    sources: frozenset[str] = frozenset()
+    depends_on: frozenset[str] = frozenset()
 
     def compiles(self, path: str) -> bool:
-        if path in self.files:
-            return True
+        return path in self.files or self._takes_in(path)
+
+    def compiles_source(self, path: str) -> bool:
+        return path in self.sources or (has_compiled_suffix(path) and self._takes_in(path))
+
+    def _takes_in(self, path: str) -> bool:
         return path not in self.left_out and any(path.startswith(f"{f}/") for f in self.folders)
 
 
@@ -87,14 +106,20 @@ def _put(around: Any, keys: list[str | None], value: Any) -> bool:
     return True
 
 
-def read_xcconfig(path: str, read: Read, depth: int = 0) -> dict[str, str]:
+def read_xcconfig(
+    path: str, read: Read, depth: int = 0, seen: dict[str, dict[str, str]] | None = None
+) -> dict[str, str]:
     """The settings of the ``.xcconfig`` file *path* and of those it includes."""
+    seen = {} if seen is None else seen
+    if path in seen:
+        return seen[path]
     found: dict[str, str] = {}
     if depth > _MAX_DEPTH:
         return found
+    seen[path] = found
     for other, key, value in _XCCONFIG_RE.findall(read(path)):
         if other:
-            found |= read_xcconfig(joined(path.rpartition("/")[0], other), read, depth + 1)
+            found |= read_xcconfig(joined(path.rpartition("/")[0], other), read, depth + 1, seen)
         else:
             found[key] = value.partition("//")[0].strip().strip('"')
     return found
@@ -107,17 +132,18 @@ def read_targets(project: str, read: Read) -> list[XcodeTarget]:
     if not isinstance(objects, dict):
         return []
     held = {key: value for key, value in objects.items() if isinstance(value, dict)}
-    root = held.get(str(table.get("rootObject")))
-    return list(_Project(project, held, root, read).targets()) if root is not None else []
+    root_id = str(table.get("rootObject"))
+    return list(_Project(project, held, root_id, read).targets()) if root_id in held else []
 
 
 class _Project:
     def __init__(
-        self, project: str, objects: Mapping[str, dict[str, Any]], root: dict[str, Any], read: Read
+        self, project: str, objects: Mapping[str, dict[str, Any]], root_id: str, read: Read
     ) -> None:
         folder, _, name = project.rpartition("/")
         self._objects = objects
-        self._root = root
+        self._root_id = root_id
+        self._root = root = objects[root_id]
         self._read = read
         self._folder = folder
         self._given = {
@@ -152,20 +178,24 @@ class _Project:
     def targets(self) -> Iterator[XcodeTarget]:
         shared = self._settings(self._root)
         added = self._added()
+        target_ids = {id_ for id_, _ in self._listed(self._root, "targets")}
         for id_, target in self._listed(self._root, "targets"):
-            files = {
-                path
-                for _, phase in self._listed(target, "buildPhases")
-                for _, entry in self._listed(phase, "files")
-                if (path := self._paths.get(str(entry.get("fileRef")))) is not None
-            }
+            files: set[str] = set()
+            sources: set[str] = set()
+            for _, phase in self._listed(target, "buildPhases"):
+                in_phase = self._phase_files(phase)
+                files |= in_phase
+                if phase.get("isa") == "PBXSourcesBuildPhase":
+                    sources |= in_phase
             folders: list[str] = []
             left_out: set[str] = set()
             for group, held in self._listed(target, "fileSystemSynchronizedGroups"):
                 if group in self._paths:
                     folders.append(self._paths[group])
                     left_out.update(self._exceptions(self._paths[group], held, id_))
-            files |= {path for folder, path in added.get(id_, ()) if folder not in folders}
+            taken = {path for folder, path in added.get(id_, ()) if folder not in folders}
+            files |= taken
+            sources.update(filter(has_compiled_suffix, taken))
             name = str(target.get("name", ""))
             settings = list(self._built_with(target, shared, name))
             headers = dict.fromkeys(filter(None, map(self._bridging, settings)))
@@ -178,7 +208,31 @@ class _Project:
                 tuple(headers),
                 tuple(called) or (name,),
                 "test" in str(target.get("productType", "")),
+                id_,
+                target.get("isa") == "PBXNativeTarget",
+                frozenset(sources),
+                frozenset(self._depends_on(target)) & target_ids,
             )
+
+    def _phase_files(self, phase: Mapping[str, Any]) -> set[str]:
+        return {
+            path
+            for _, entry in self._listed(phase, "files")
+            if (path := self._paths.get(str(entry.get("fileRef")))) is not None
+        }
+
+    def _depends_on(self, target: Mapping[str, Any]) -> Iterator[str]:
+        for _, dependency in self._listed(target, "dependencies"):
+            if dependency.get("isa") != "PBXTargetDependency":
+                continue
+            named = {str(dependency["target"])} if "target" in dependency else set()
+            proxy = self._objects.get(str(dependency.get("targetProxy")))
+            if proxy is not None:
+                if proxy.get("containerPortal") != self._root_id:
+                    continue
+                named.add(str(proxy.get("remoteGlobalIDString")))
+            if len(named) == 1:
+                yield from named
 
     def _added(self) -> dict[str, list[tuple[str, str]]]:
         """The files each target takes out of a folder of another one, with the folder: the
@@ -207,7 +261,8 @@ class _Project:
         for _, config in self._listed(listed, "buildConfigurations"):
             base = self._base(config)
             found = read_xcconfig(base, self._read) if base is not None else {}
-            for key, value in (config.get("buildSettings") or {}).items():
+            own = config.get("buildSettings")
+            for key, value in own.items() if isinstance(own, dict) else ():
                 if isinstance(value, str):
                     found[key.partition("[")[0]] = value
             made[str(config.get("name"))] = found

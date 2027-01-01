@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import networkx as nx
 import pytest
+from structlog.testing import capture_logs
 
 from repowise.core.build_units import BuildUnit
 from repowise.core.build_units import collect as collect_mod
@@ -23,10 +25,12 @@ from repowise.core.build_units.adapters import php as php_adapter
 from repowise.core.build_units.adapters import python as python_adapter
 from repowise.core.build_units.adapters import scala as scala_adapter
 from repowise.core.build_units.adapters import swift as swift_adapter
+from repowise.core.build_units.adapters import xcode as xcode_adapter
 from repowise.core.build_units.collect import collect_build_units
 from repowise.core.ingestion.graph import build_stem_map
 from repowise.core.ingestion.resolvers.context import ResolverContext
 from repowise.core.ingestion.resolvers.rust_workspace import get_or_build_cargo_workspace_index
+from tests.unit.ingestion.test_xcode_project import _FILES, _PROJECT
 
 
 def _write(root: Path, files: dict[str, str]) -> None:
@@ -340,6 +344,7 @@ def test_absent_ecosystems_never_build_their_index(tmp_path, monkeypatch):
     monkeypatch.setattr(dart_adapter, "package_manifests", boom)
     monkeypatch.setattr(swift_adapter, "package_manifests", boom)
     monkeypatch.setattr(php_adapter, "repo_composer_manifests", boom)
+    monkeypatch.setattr(xcode_adapter, "glob_via", boom)
     index = _collect(tmp_path, {
         # A Gemfile wakes the ruby adapter, which builds no index: it reads
         # path_set and the Gemfile itself.
@@ -2796,3 +2801,371 @@ def test_a_pip_application_in_a_subdirectory_is_a_unit(tmp_path):
     })
     assert index.unit("manifest:backend").manifest == "backend/requirements-dev.txt"
     assert _owners(index, "backend/app.py") == ["manifest:backend"]
+
+
+_APP = "xcode:ios/App.xcodeproj:App"
+_KIT = "xcode:ios/App.xcodeproj:Kit"
+_ISSUE_SOURCES = (
+    "ios/A file.swift",
+    "ios/Code/B.swift",
+    "ios/Else/C.swift",
+    "ios/Synced/Deep/D.swift",
+    "ios/Synced/Sub/No.swift",
+)
+_ISSUE_APP = {**_FILES, **dict.fromkeys(_ISSUE_SOURCES, "")}
+
+
+def _target(key: str, name: str, sources=(), resources=(), depends=(), kind="PBXNativeTarget") -> dict:
+    return {
+        "key": key, "name": name, "sources": sources, "resources": resources,
+        "depends": depends, "kind": kind,
+    }
+
+
+def _pbxproj(*targets: dict, extra: str = "") -> str:
+    ids: dict[str, str] = {}
+    objects: list[str] = []
+    for target in targets:
+        key = target["key"]
+        phases = []
+        for phase, isa in (("sources", "PBXSourcesBuildPhase"), ("resources", "PBXResourcesBuildPhase")):
+            entries = []
+            for number, path in enumerate(target[phase]):
+                file_id = ids.setdefault(path, f"F{len(ids)}")
+                build_id = f"{key}{phase}{number}"
+                objects.append(f"{build_id} = {{isa = PBXBuildFile; fileRef = {file_id}; }};")
+                entries.append(build_id)
+            phases.append(f"{key}{phase}")
+            objects.append(f"{key}{phase} = {{isa = {isa}; files = ({', '.join(entries)}); }};")
+        links = []
+        for number, dependency in enumerate(target["depends"]):
+            link = f"{key}dep{number}"
+            links.append(link)
+            fields = dependency if isinstance(dependency, dict) else {"target": dependency}
+            written = "isa = PBXTargetDependency; "
+            if "target" in fields:
+                written += f"target = {fields['target']}; "
+            if "proxy" in fields:
+                portal, remote = fields["proxy"]
+                written += f"targetProxy = {link}proxy; "
+                objects.append(
+                    f"{link}proxy = {{isa = PBXContainerItemProxy; containerPortal = {portal}; "
+                    f"remoteGlobalIDString = {remote}; }};"
+                )
+            objects.append(f"{link} = {{{written}}};")
+        objects.append(
+            f"{key} = {{isa = {target['kind']}; name = {target['name']}; "
+            f"buildPhases = ({', '.join(phases)}); dependencies = ({', '.join(links)}); }};"
+        )
+    objects.extend(
+        f'{file_id} = {{isa = PBXFileReference; path = "{path}"; sourceTree = SOURCE_ROOT; }};'
+        for path, file_id in ids.items()
+    )
+    listed = ", ".join(target["key"] for target in targets)
+    return (
+        "{ objects = { R = {isa = PBXProject; mainGroup = G; targets = (" + listed + "); }; "
+        f"G = {{isa = PBXGroup; children = ({', '.join(ids.values())}); }}; "
+        + " ".join(objects) + extra + " }; rootObject = R; }"
+    )
+
+
+def _one_target(source: str = "A.swift", name: str = "App") -> str:
+    return _pbxproj(_target("T", name, sources=(source,)))
+
+
+def _xcode_ids(index) -> list[str]:
+    return [uid for uid, unit in index.units.items() if unit.ecosystem == "xcode"]
+
+
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+
+
+def test_xcode_targets_own_the_sources_they_compile(tmp_path):
+    index = _collect(tmp_path, _ISSUE_APP)
+    assert list(index.units) == [_APP, _KIT]
+    app = index.unit(_APP)
+    assert (app.ecosystem, app.source, app.name, app.root, app.manifest) == (
+        "xcode", "xcodeproj", "App", "ios", "ios/App.xcodeproj/project.pbxproj",
+    )
+    assert _owners(index, "ios/Code/B.swift") == [_APP]
+    assert _owners(index, "ios/A file.swift") == [_APP]
+    assert _owners(index, "ios/Else/C.swift") == [_APP]
+    assert _owners(index, "ios/Synced/Deep/D.swift") == [_KIT]
+    assert _owners(index, "ios/Synced/Sub/No.swift") == []
+    assert _owners(index, "ios/Config/U.xcconfig") == []
+    assert _owners(index, "ios/Later.swift") == []
+    assert index.failed_ecosystems == frozenset()
+
+
+def test_xcode_resources_assets_headers_and_siblings_are_not_owned(tmp_path):
+    text = _PROJECT.replace("buildPhases = (P, ); };", "buildPhases = (P, RES, ); };").replace(
+        "BC = {isa = PBXBuildFile; fileRef = C; };",
+        "BC = {isa = PBXBuildFile; fileRef = C; };\n"
+        "  RES = {isa = PBXResourcesBuildPhase; files = (BX, ); }; BX = {isa = PBXBuildFile; fileRef = X; };",
+    )
+    others = ("ios/Synced/icon.png", "ios/Synced/Deep/D.h", "ios/Synced/data.json", "ios/Code/Unlisted.swift")
+    index = _collect(tmp_path, {
+        **_ISSUE_APP, "ios/App.xcodeproj/project.pbxproj": text, **dict.fromkeys(others, ""),
+        "ios/Synced/Deep/Upper.SWIFT": "", "ios/Synced/m.mm": "",
+    })
+    for path in (*others, "ios/Config/U.xcconfig"):
+        assert _owners(index, path) == [], path
+    assert _owners(index, "ios/Synced/Deep/Upper.SWIFT") == [_KIT]
+    assert _owners(index, "ios/Synced/m.mm") == [_KIT]
+
+
+def test_xcode_listed_source_wins_over_an_exception(tmp_path):
+    text = _PROJECT.replace(
+        "name = Kit; buildConfigurationList = UL;",
+        "name = Kit; buildPhases = (Q, ); buildConfigurationList = UL;",
+    ).replace(
+        "BC = {isa = PBXBuildFile; fileRef = C; };",
+        "BC = {isa = PBXBuildFile; fileRef = C; };\n"
+        "  Q = {isa = PBXSourcesBuildPhase; files = (BN, ); }; BN = {isa = PBXBuildFile; fileRef = N; };\n"
+        '  N = {isa = PBXFileReference; path = Synced/Sub/No.swift; sourceTree = SOURCE_ROOT; };',
+    ).replace("children = (A, F /* folder */, S, X, )", "children = (A, F /* folder */, S, X, N, )")
+    index = _collect(tmp_path, {**_ISSUE_APP, "ios/App.xcodeproj/project.pbxproj": text})
+    assert _owners(index, "ios/Synced/Sub/No.swift") == [_KIT]
+
+
+def test_xcode_dependencies_stay_inside_their_project(tmp_path):
+    def project() -> str:
+        return _pbxproj(
+            _target("T", "App", sources=("A.swift",), depends=("U",)),
+            _target("U", "Kit", sources=("K.swift",)),
+        )
+
+    index = _collect(tmp_path, {
+        "ios/App.xcodeproj/project.pbxproj": project(), "ios/A.swift": "", "ios/K.swift": "",
+        "mac/App.xcodeproj/project.pbxproj": project(), "mac/A.swift": "", "mac/K.swift": "",
+    })
+    assert _deps(index) == {
+        _APP: (_KIT,),
+        _KIT: (),
+        "xcode:mac/App.xcodeproj:App": ("xcode:mac/App.xcodeproj:Kit",),
+        "xcode:mac/App.xcodeproj:Kit": (),
+    }
+
+
+def test_xcode_shared_file_test_target_and_repeated_name(tmp_path):
+    index = _collect(tmp_path, {
+        "App.xcodeproj/project.pbxproj": _pbxproj(
+            _target("T", "App", sources=("A.swift", "Shared.swift")),
+            _target("U", "Tool", sources=("Shared.swift",)),
+            _target("V", "AppTests", sources=("AT.swift",), depends=("T",)),
+            _target("W", "Tool", sources=("W.swift",), depends=("U",)),
+        ),
+        "A.swift": "", "Shared.swift": "", "AT.swift": "", "W.swift": "",
+    })
+    prefix = "xcode:App.xcodeproj:"
+    assert _deps(index) == {
+        f"{prefix}App": (),
+        f"{prefix}AppTests": (f"{prefix}App",),
+        f"{prefix}Tool#U": (),
+        f"{prefix}Tool#W": (f"{prefix}Tool#U",),
+    }
+    assert _owners(index, "Shared.swift") == [f"{prefix}App", f"{prefix}Tool#U"]
+    assert _owners(index, "AT.swift") == [f"{prefix}AppTests"]
+    assert index.unit(f"{prefix}App").root == ""
+
+
+@pytest.mark.parametrize(
+    ("dependency", "linked"),
+    [
+        ({"target": "U"}, True),
+        ({"proxy": ("R", "U")}, True),
+        ({"target": "U", "proxy": ("R", "U")}, True),
+        ({"proxy": ("OTHER", "U")}, False),
+        ({"target": "U", "proxy": ("OTHER", "U")}, False),
+        ({"target": "U", "proxy": ("R", "V")}, False),
+        ({"target": "GONE"}, False),
+        ({"proxy": ("R", "Kit")}, False),
+    ],
+)
+def test_xcode_dependency_links(tmp_path, dependency, linked):
+    index = _collect(tmp_path, {
+        "App.xcodeproj/project.pbxproj": _pbxproj(
+            _target("T", "App", sources=("A.swift",), depends=(dependency,)),
+            _target("U", "Kit", sources=("K.swift",)),
+            _target("V", "Other", sources=("O.swift",)),
+        ),
+        "A.swift": "", "K.swift": "", "O.swift": "",
+    })
+    expected = ("xcode:App.xcodeproj:Kit",) if linked else ()
+    assert index.unit("xcode:App.xcodeproj:App").deps == expected
+
+
+def test_xcode_aggregate_and_sourceless_targets_are_no_units(tmp_path):
+    index = _collect(tmp_path, {
+        "App.xcodeproj/project.pbxproj": _pbxproj(
+            _target("T", "App", sources=("A.swift",), depends=("AG", "E")),
+            _target("AG", "Everything", sources=("G.swift",), depends=("U",), kind="PBXAggregateTarget"),
+            _target("U", "Kit", sources=("K.swift",)),
+            _target("E", "Assets", resources=("icon.png",)),
+        ),
+        "A.swift": "", "K.swift": "", "G.swift": "", "icon.png": "",
+    })
+    assert _deps(index) == {"xcode:App.xcodeproj:App": (), "xcode:App.xcodeproj:Kit": ()}
+    assert _owners(index, "G.swift") == []
+    assert _owners(index, "icon.png") == []
+
+
+@pytest.mark.parametrize(
+    ("manifest", "text", "unit", "unlisted"),
+    [
+        ("Package.swift", "", "manifest:ios", "ios/Extra.swift"),
+        ("Gemfile", "", "ruby:ios", "ios/extra.rb"),
+    ],
+)
+def test_xcode_target_keeps_the_same_root_package(tmp_path, manifest, text, unit, unlisted):
+    index = _collect(tmp_path, {
+        "ios/App.xcodeproj/project.pbxproj": _one_target(), "ios/A.swift": "",
+        f"ios/{manifest}": text, unlisted: "",
+    })
+    assert set(index.units) == {_APP, unit}
+    assert _owners(index, "ios/A.swift") == [_APP]
+    assert _owners(index, unlisted) == [unit]
+
+
+def test_xcode_target_inside_an_npm_package_owns_only_its_listed_files(tmp_path):
+    index = _collect(tmp_path, {
+        "package.json": json.dumps({"name": "native"}), "index.js": "",
+        "ios/App.xcodeproj/project.pbxproj": _one_target(), "ios/A.swift": "",
+        "ios/Loose.swift": "", "ios/Podfile": "", "ios/README.md": "",
+    })
+    assert _owners(index, "ios/A.swift") == [_APP]
+    for path in ("index.js", "ios/Loose.swift", "ios/README.md"):
+        assert _owners(index, path) == ["manifest:."], path
+
+
+@pytest.mark.parametrize(("dependencies", "units"), [("flutter:\n    sdk: flutter", 0), ("http: any", 2)])
+def test_xcode_flutter_host_projects_are_no_units(tmp_path, dependencies, units):
+    index = _collect(tmp_path, {
+        "app/pubspec.yaml": f"name: app\ndependencies:\n  {dependencies}\n",
+        "app/ios/Runner.xcodeproj/project.pbxproj": _one_target(name="Runner"),
+        "app/ios/A.swift": "",
+        "app/ios/Pods/Pods.xcodeproj/project.pbxproj": _one_target(name="Pod"),
+        "app/ios/Pods/A.swift": "",
+    })
+    assert len(_xcode_ids(index)) == units
+    assert index.failed_ecosystems == frozenset()
+
+
+def test_xcode_broken_project_gives_no_units_and_fails_nothing(tmp_path):
+    index = _collect(tmp_path, {
+        "bad/Bad.xcodeproj/project.pbxproj": _PROJECT[:900], "bad/A.swift": "",
+        "App.xcodeproj/project.pbxproj": _one_target(), "A.swift": "",
+    })
+    assert _xcode_ids(index) == ["xcode:App.xcodeproj:App"]
+    assert index.failed_ecosystems == frozenset()
+
+
+def test_xcode_missing_settings_file_changes_nothing(tmp_path):
+    files = {k: v for k, v in _ISSUE_APP.items() if not k.endswith(".xcconfig")}
+    index = _collect(tmp_path, files)
+    assert list(index.units) == [_APP, _KIT]
+    assert _owners(index, "ios/Synced/Deep/D.swift") == [_KIT]
+    assert index.failed_ecosystems == frozenset()
+
+
+def test_xcode_project_in_a_gitignored_folder_gives_no_units(tmp_path):
+    _git(tmp_path, "init", "-q")
+    index = _collect(tmp_path, {
+        ".gitignore": "Pods/\n",
+        "Pods/Pods.xcodeproj/project.pbxproj": _one_target(name="Pod"), "Pods/A.swift": "",
+        "App.xcodeproj/project.pbxproj": _one_target(), "A.swift": "",
+    })
+    assert _xcode_ids(index) == ["xcode:App.xcodeproj:App"]
+
+
+@pytest.mark.parametrize(("tracked", "units"), [(False, 0), (True, 1)])
+def test_xcode_project_file_in_an_ignored_folder_counts_only_when_tracked(tmp_path, tracked, units):
+    files = {".gitignore": "gen/\n", "gen/App.xcodeproj/project.pbxproj": _one_target(), "gen/A.swift": ""}
+    _write(tmp_path, files)
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-f", "gen/A.swift")
+    if tracked:
+        _git(tmp_path, "add", "-f", "gen/App.xcodeproj/project.pbxproj")
+    assert len(_xcode_ids(collect_build_units(_ctx(tmp_path)))) == units
+
+
+@pytest.mark.parametrize(("prune", "units"), [(True, 0), (False, 1)])
+def test_xcode_project_in_a_nested_repo_follows_prune_nested_git(tmp_path, prune, units):
+    _write(tmp_path, {
+        "A.swift": "", "sub/App.xcodeproj/project.pbxproj": _one_target(), "sub/A.swift": "",
+    })
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path / "sub", "init", "-q")
+    ctx = _ctx(tmp_path)
+    ctx.prune_nested_git = prune
+    index = collect_build_units(ctx)
+    assert len(_xcode_ids(index)) == units
+    assert index.failed_ecosystems == frozenset()
+
+
+def test_xcode_malformed_build_settings_keep_both_projects(tmp_path):
+    bad = _PROJECT.replace("buildSettings = { };", 'buildSettings = "nonsense";')
+    index = _collect(tmp_path, {
+        "bad/Bad.xcodeproj/project.pbxproj": bad, "bad/A file.swift": "",
+        "App.xcodeproj/project.pbxproj": _one_target(), "A.swift": "",
+    })
+    assert sorted(_xcode_ids(index)) == ["xcode:App.xcodeproj:App", "xcode:bad/Bad.xcodeproj:App"]
+    assert index.failed_ecosystems == frozenset()
+
+
+def test_xcode_project_that_raises_does_not_drop_the_others(tmp_path, monkeypatch):
+    read_targets = xcode_adapter.read_targets
+
+    def raising(project, read):
+        if project.startswith("bad/"):
+            raise RuntimeError("boom")
+        return read_targets(project, read)
+
+    monkeypatch.setattr(xcode_adapter, "read_targets", raising)
+    with capture_logs() as logs:
+        index = _collect(tmp_path, {
+            "bad/Bad.xcodeproj/project.pbxproj": _one_target(), "bad/A.swift": "",
+            "z/App.xcodeproj/project.pbxproj": _one_target(), "z/A.swift": "",
+        })
+    assert _xcode_ids(index) == ["xcode:z/App.xcodeproj:App"]
+    assert index.failed_ecosystems == frozenset()
+    assert [
+        (log["project"], log["error"])
+        for log in logs
+        if log["event"] == "build_units_xcode_project_unreadable"
+    ] == [("bad/Bad.xcodeproj", "boom")]
+
+
+@pytest.mark.parametrize("through", ["include", "base_reference"])
+def test_xcode_absolute_settings_file_is_not_read(tmp_path, monkeypatch, through):
+    outside = tmp_path / "outside.xcconfig"
+    repo = tmp_path / "repo"
+    _write(tmp_path, {"outside.xcconfig": "PRODUCT_NAME = Leaked\n"})
+    project = _PROJECT
+    files = {"A file.swift": "", "Synced/D.swift": ""}
+    if through == "include":
+        project = project.replace("path = Config/U.xcconfig;", "path = U.xcconfig;")
+        files["U.xcconfig"] = f'#include "{outside.as_posix()}"\n'
+    else:
+        project = project.replace("path = Config/U.xcconfig;", f'path = "{outside.as_posix()}";')
+    read_targets = xcode_adapter.read_targets
+    modules: dict[str, tuple[str, ...]] = {}
+
+    def recording(path, read):
+        targets = read_targets(path, read)
+        modules.update({target.name: target.modules for target in targets})
+        return targets
+
+    monkeypatch.setattr(xcode_adapter, "read_targets", recording)
+    index = _collect(repo, {**files, "App.xcodeproj/project.pbxproj": project})
+    assert modules == {"App": ("App",), "Kit": ("Kit",)}
+    assert index.failed_ecosystems == frozenset()
+
+
+def test_xcode_reader_reads_only_inside_the_repo(tmp_path):
+    repo = tmp_path / "repo"
+    _write(tmp_path, {"outside.xcconfig": "out", "repo/inside.xcconfig": "in"})
+    assert xcode_adapter._text(repo, "inside.xcconfig") == "in"
+    assert xcode_adapter._text(repo, (tmp_path / "outside.xcconfig").as_posix()) == ""
+    assert xcode_adapter._text(repo, "../outside.xcconfig") == ""
