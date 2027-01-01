@@ -103,6 +103,7 @@ class _Signature:
     params: list[_Param]
     returns: str
     receiver: str | None = None
+    shadowed_arrays: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -482,7 +483,11 @@ def _parse_signature(sig: str, lang: str | None, kind: str | None) -> _Signature
         start = close + 1
     elif (m := _CALL_OPERATOR.search(sig)) is not None:
         start = m.end()
-    open_at = parameter_list_start(sig, start)
+    shadowed_arrays: frozenset[str] = frozenset()
+    if lang == "typescript":
+        open_at, shadowed_arrays = _ts_header_params(sig, start)
+    else:
+        open_at = parameter_list_start(sig, start)
     if open_at < 0:
         return None
     close = _close_paren(sig, open_at, lang)
@@ -512,7 +517,9 @@ def _parse_signature(sig: str, lang: str | None, kind: str | None) -> _Signature
     returns = re.sub(r"^(->|:)\s*", "", sig[close + 1 :].strip()).strip()
     if lang == "go":
         returns = _go_result_types(returns, lang)
-    return _Signature(params=params, returns=returns, receiver=receiver)
+    return _Signature(
+        params=params, returns=returns, receiver=receiver, shadowed_arrays=shadowed_arrays
+    )
 
 
 # Go keywords that open a type, so ``chan int`` in a result list is a type, not ``name Type``.
@@ -768,8 +775,17 @@ def classify_signature_change(
 
     notes = _Notes()
     _compare_receivers(old.receiver, new.receiver, lang, notes)
-    _compare_params(_passability(old.params, lang), _passability(new.params, lang), lang, notes)
-    _compare_type(old.returns, new.returns, lang, None, notes)
+    _compare_params(
+        _passability(old.params, lang),
+        _passability(new.params, lang),
+        lang,
+        notes,
+        old.shadowed_arrays,
+        new.shadowed_arrays,
+    )
+    _compare_type(
+        old.returns, new.returns, lang, None, notes, old.shadowed_arrays, new.shadowed_arrays
+    )
     return notes.verdict()
 
 
@@ -799,7 +815,12 @@ def _compare_receivers(old: str | None, new: str | None, lang: str | None, notes
 
 
 def _compare_params(
-    before: list[_Param], after: list[_Param], lang: str | None, notes: _Notes
+    before: list[_Param],
+    after: list[_Param],
+    lang: str | None,
+    notes: _Notes,
+    old_shadowed: frozenset[str] = frozenset(),
+    new_shadowed: frozenset[str] = frozenset(),
 ) -> None:
     old_regular = {p.name: p for p in before if p.kind == "param"}
     new_regular = {p.name: p for p in after if p.kind == "param"}
@@ -852,7 +873,7 @@ def _compare_params(
             notes.add(EFFECT_COMPATIBLE, f"added optional `{q.name}`")
 
     for p, q in pairs:
-        _compare_pair(p, q, added, removed, lang, notes)
+        _compare_pair(p, q, added, removed, lang, notes, old_shadowed, new_shadowed)
 
     for var_kind in _VARIADIC_KINDS:
         p, q = old_var.get(var_kind), new_var.get(var_kind)
@@ -861,7 +882,9 @@ def _compare_params(
         elif p is None and q is not None:
             notes.add(EFFECT_COMPATIBLE, f"added `{_display(q)}`")
         elif p is not None and q is not None and p is not q:
-            _compare_type(p.type, q.type, lang, f"`{_display(q)}`", notes)
+            _compare_type(
+                p.type, q.type, lang, f"`{_display(q)}`", notes, old_shadowed, new_shadowed
+            )
 
 
 def _compare_pair(
@@ -871,6 +894,8 @@ def _compare_pair(
     removed: list[_Param],
     lang: str | None,
     notes: _Notes,
+    old_shadowed: frozenset[str] = frozenset(),
+    new_shadowed: frozenset[str] = frozenset(),
 ) -> None:
     name = q.name
     if p.position is not None and q.position is None:
@@ -904,12 +929,677 @@ def _compare_pair(
             f"widened the type of {_label(name)} from `{p.type}` to `{q.type}`",
         )
         return
-    _compare_type(p.type, q.type, lang, _label(name), notes)
+    _compare_type(p.type, q.type, lang, _label(name), notes, old_shadowed, new_shadowed)
 
 
-def _compare_type(old: str, new: str, lang: str | None, subject: str | None, notes: _Notes) -> None:
+_TS_TYPE_PREFIX_KEYWORDS = frozenset(
+    {"keyof", "unique", "infer", "extends", "in", "is", "asserts", "new"}
+)
+_TS_NON_PRIMARY_KEYWORDS = _TS_TYPE_PREFIX_KEYWORDS | {"readonly"}
+_TS_BUILTIN_ARRAY_NAMES = frozenset({"Array", "ReadonlyArray"})
+_TS_BUILTIN_PREFIX = "\x00"
+_TS_TYPE_PARAM_MODIFIERS = frozenset({"const", "in", "out"})
+_TS_DECL_HEADER = re.compile(
+    r"^(?:(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?"
+    r"(?:type|class|interface)\s+[A-Za-z_$][\w$]*"
+    r"|export\s+default\s+(?:abstract\s+)?class)\s*$"
+)
+_TS_OPEN_TO_CLOSE = {"(": ")", "[": "]", "{": "}", "<": ">"}
+_TS_CLOSE_TO_OPEN = {v: k for k, v in _TS_OPEN_TO_CLOSE.items()}
+_TS_MAX_NESTING_DEPTH = 64
+
+
+class _TsDepthExceededError(Exception):
+    """Internal signal when a TypeScript type exceeds :data:`_TS_MAX_NESTING_DEPTH`."""
+
+
+@dataclass(slots=True)
+class _TsCanonCtx:
+    text: str
+    matches: dict[int, int]
+    shadowed: frozenset[str] = frozenset()
+    depth: int = 0
+
+
+def _ts_skip_quote(text: str, start: int, end: int) -> int | None:
+    """Index after the closing quote of ``text[start]``, or ``None`` if unclosed."""
+    quote = text[start]
+    i = start + 1
+    while i < end:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            return i + 1
+        i += 1
+    return None
+
+
+def _ts_match_close(
+    text: str, i: int, stack: list[tuple[str, int]], matches: dict[int, int]
+) -> bool:
+    ch = text[i]
+    if ch == ">" and i > 0 and text[i - 1] == "=":
+        return True
+    if not stack or stack[-1][0] != _TS_CLOSE_TO_OPEN[ch]:
+        return False
+    matches[stack.pop()[1]] = i
+    return True
+
+
+def _ts_bracket_step(
+    text: str, i: int, end: int, stack: list[tuple[str, int]], matches: dict[int, int]
+) -> int | None:
+    """Advance one token while matching TS brackets; return ``None`` if unbalanced."""
+    ch = text[i]
+    if ch in ("'", '"', "`"):
+        return _ts_skip_quote(text, i, end)
+    if ch in _TS_OPEN_TO_CLOSE:
+        stack.append((ch, i))
+    elif ch in _TS_CLOSE_TO_OPEN and not _ts_match_close(text, i, stack, matches):
+        return None
+    return i + 1
+
+
+def _ts_bracket_matches(
+    text: str, start: int = 0, *, stop_after_first: bool = False
+) -> dict[int, int] | None:
+    """Map each opening bracket index to its closing index in a TypeScript type.
+
+    Returns ``None`` when any bracket or quote is unbalanced. ``=>`` is an arrow
+    token, never a closing ``>``. With ``stop_after_first=True``, stops as soon
+    as the first bracket opened at/after *start* closes.
+    """
+    matches: dict[int, int] = {}
+    stack: list[tuple[str, int]] = []
+    i, n = start, len(text)
+    while i < n:
+        nxt = _ts_bracket_step(text, i, n, stack, matches)
+        if nxt is None:
+            return None
+        if stop_after_first and matches and not stack:
+            return matches
+        i = nxt
+    return None if stack else matches
+
+
+def _skip_ws(text: str, i: int, end: int) -> int:
+    while i < end and text[i].isspace():
+        i += 1
+    return i
+
+
+def _trim_span(text: str, lo: int, hi: int) -> tuple[int, int]:
+    lo = _skip_ws(text, lo, hi + 1)
+    while hi >= lo and text[hi].isspace():
+        hi -= 1
+    return lo, hi
+
+
+def _is_ts_ident_start(ch: str) -> bool:
+    return ch.isalpha() or ch in "_$"
+
+
+def _is_ts_ident_part(ch: str) -> bool:
+    return ch.isalnum() or ch in "_$"
+
+
+def _read_ts_ident(text: str, i: int, end: int) -> int:
+    while i < end and _is_ts_ident_part(text[i]):
+        i += 1
+    return i
+
+
+def _read_ts_number(text: str, i: int, end: int) -> tuple[str, int]:
+    j = i + 1
+    while j < end and (text[j].isalnum() or text[j] in "._"):
+        j += 1
+    return text[i:j], j
+
+
+def _peel_ts_parens(text: str, lo: int, hi: int, matches: dict[int, int]) -> tuple[int, int]:
+    """Strip redundant nested outer ``(...)`` around ``text[lo:hi+1]`` in O(depth)."""
+    while lo < hi and text[lo] == "(" and matches.get(lo) == hi:
+        inner_lo, inner_hi = _trim_span(text, lo + 1, hi - 1)
+        if inner_lo > inner_hi:
+            break
+        lo, hi = inner_lo, inner_hi
+    return lo, hi
+
+
+def _ts_declared_type_param(text: str, start: int, end: int) -> str | None:
+    """Return the declared name of one TypeScript type parameter, or ``None``."""
+    tokens: list[str] = []
+    i = _skip_ws(text, start, end)
+    while i < end and _is_ts_ident_start(text[i]):
+        j = _read_ts_ident(text, i, end)
+        word = text[i:j]
+        if word == "extends":
+            break
+        tokens.append(word)
+        i = _skip_ws(text, j, end)
+    if not tokens or any(tok not in _TS_TYPE_PARAM_MODIFIERS for tok in tokens[:-1]):
+        return None
+    return tokens[-1]
+
+
+def _ts_shadowed_arrays_in_params(
+    text: str, start: int, end: int, matches: dict[int, int]
+) -> frozenset[str]:
+    """Return built-in array names shadowed by a TS ``<...>`` type parameter list."""
+    found: set[str] = set()
+    seg_start = start
+    i = start
+    while i <= end:
+        if i == end or text[i] == ",":
+            name = _ts_declared_type_param(text, seg_start, i)
+            if name in _TS_BUILTIN_ARRAY_NAMES:
+                found.add(name)
+            seg_start = i + 1
+            i += 1
+        elif text[i] in ("'", '"', "`"):
+            i = _ts_skip_quote(text, i, end) or end
+        elif text[i] in _TS_OPEN_TO_CLOSE:
+            i = matches[i] + 1
+        else:
+            i += 1
+    return frozenset(found)
+
+
+def _ts_skip_brackets(text: str, start: int) -> int | None:
+    """Index after the ``]`` closing ``text[start]`` (skipping strings), or ``None``."""
+    depth = 0
+    i, n = start, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"', "`"):
+            i = _ts_skip_quote(text, i, n) or n
+            continue
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return None
+
+
+def _ts_header_params(sig: str, start: int) -> tuple[int, frozenset[str]]:
+    """Locate the parameter list ``(`` of a TS signature and any shadowed array type params."""
+    pos, n = start, len(sig)
+    shadowed: frozenset[str] = frozenset()
+    while pos < n:
+        ch = sig[pos]
+        if ch in ("'", '"', "`"):
+            nxt = _ts_skip_quote(sig, pos, n)
+            if nxt is None:
+                return -1, frozenset()
+            pos = nxt
+        elif ch == "[":
+            after_bracket = _ts_skip_brackets(sig, pos)
+            if after_bracket is None:
+                return -1, frozenset()
+            pos = after_bracket
+        elif ch == "(":
+            return pos, shadowed
+        elif ch == "<":
+            matches = _ts_bracket_matches(sig, pos, stop_after_first=True)
+            if matches is None:
+                return -1, frozenset()
+            close = matches[pos]
+            after = _skip_ws(sig, close + 1, n)
+            if after < n and sig[after] == "(":
+                return after, shadowed | _ts_shadowed_arrays_in_params(sig, pos + 1, close, matches)
+            if _TS_DECL_HEADER.match(sig[start:pos]):
+                shadowed = shadowed | _ts_shadowed_arrays_in_params(sig, pos + 1, close, matches)
+            pos = after
+        else:
+            pos += 1
+    return -1, shadowed
+
+
+def _ts_mapped_key_param(text: str, start: int, end: int) -> tuple[str, int] | None:
+    """Return ``(key_name, after_in)`` for ``[K in ...]``, or ``None``."""
+    i = _skip_ws(text, start, end)
+    if i >= end or not _is_ts_ident_start(text[i]):
+        return None
+    j = _read_ts_ident(text, i, end)
+    k = _skip_ws(text, j, end)
+    if k == j or not text.startswith("in", k, end):
+        return None
+    after_in = k + 2
+    return None if after_in < end and _is_ts_ident_part(text[after_in]) else (text[i:j], after_in)
+
+
+def _ts_find_mapped_as(text: str, start: int, end: int, matches: dict[int, int]) -> int | None:
+    """Index of top-level ``as`` inside a TS mapped type ``[K in Constraint as NewKey]``."""
+    i = start
+    while i < end:
+        ch = text[i]
+        if ch in ("'", '"', "`"):
+            i = _ts_skip_quote(text, i, end) or end
+        elif ch in _TS_OPEN_TO_CLOSE:
+            i = matches[i] + 1
+        elif _is_ts_ident_start(ch):
+            j = _read_ts_ident(text, i, end)
+            if text[i:j] == "as":
+                return i
+            i = j
+        else:
+            i += 1
+    return None
+
+
+def _ts_split_members(text: str) -> list[str] | None:
+    """Split a TS inline object body on top-level ``;`` or ``,``, keeping balanced ``<...>`` whole."""
+    matches = _ts_bracket_matches(text)
+    if matches is None:
+        return _split(text, "typescript", seps=";,")
+    parts: list[str] = []
+    start = 0
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ("'", '"', "`"):
+            i = _ts_skip_quote(text, i, n) or n
+        elif ch in _TS_OPEN_TO_CLOSE:
+            i = matches[i] + 1
+        elif ch in ";,":
+            parts.append(text[start:i])
+            start = i + 1
+            i += 1
+        else:
+            i += 1
+    parts.append(text[start:])
+    return [p.strip() for p in parts if p.strip()]
+
+
+def _ts_member_shadowed(name: str) -> frozenset[str]:
+    """Shadowed built-in array names declared on a TS object member's own header."""
+    mapped = name.rstrip("+-")
+    if mapped.endswith("]") and (lbracket := mapped.find("[")) >= 0:
+        found = _ts_mapped_key_param(mapped, lbracket + 1, len(mapped) - 1)
+        return (
+            frozenset({found[0]})
+            if found is not None and found[0] in _TS_BUILTIN_ARRAY_NAMES
+            else frozenset()
+        )
+    if name.endswith(">"):
+        return _ts_header_params(f"{name}(", 0)[1]
+    return frozenset()
+
+
+def _unwrap_ts_parens(expr: str) -> str:
+    """Drop redundant outer grouping parentheses around a balanced TypeScript type."""
+    text = expr.strip()
+    if (
+        not (text.startswith("(") and text.endswith(")"))
+        or (matches := _ts_bracket_matches(text)) is None
+    ):
+        return text
+    lo, hi = _peel_ts_parens(text, 0, len(text) - 1, matches)
+    return text[lo : hi + 1]
+
+
+def _is_single_array_type(expr: str) -> bool:
+    """Whether *expr* is a standalone built-in ``Array<...>`` or ``ReadonlyArray<...>``."""
+    text = expr.strip()
+    if not text.endswith(">"):
+        return False
+    if text.startswith(f"{_TS_BUILTIN_PREFIX}Array<"):
+        open_at = len(_TS_BUILTIN_PREFIX) + 5
+    elif text.startswith(f"{_TS_BUILTIN_PREFIX}ReadonlyArray<"):
+        open_at = len(_TS_BUILTIN_PREFIX) + 13
+    else:
+        return False
+    matches = _ts_bracket_matches(text)
+    return matches is not None and matches.get(open_at) == len(text) - 1
+
+
+def _ts_typeof_next(text: str, pos: int, end: int) -> int | None:
+    j = _read_ts_ident(text, pos, end)
+    if text[pos:j] != "typeof":
+        return None
+    k = _skip_ws(text, j, end)
+    return k if k > j and k < end and _is_ts_ident_start(text[k]) else None
+
+
+def _consume_ts_typeofs(text: str, i: int, end: int) -> tuple[int, int]:
+    """Consume leading ``typeof `` prefixes iteratively; return ``(count, pos)``."""
+    count, pos = 0, i
+    while (nxt := _ts_typeof_next(text, pos, end)) is not None:
+        count += 1
+        pos = nxt
+    return count, pos
+
+
+def _parse_ts_import_call(ctx: _TsCanonCtx, pos: int, end: int) -> tuple[str, int] | None:
+    k = _skip_ws(ctx.text, pos, end)
+    if k < end and ctx.text[k] == "(":
+        close = ctx.matches[k]
+        return ctx.text[k : close + 1], close + 1
+    return None
+
+
+def _parse_ts_generic_args(
+    ctx: _TsCanonCtx, pos: int, end: int, bare_array: bool
+) -> tuple[str, int, bool] | None:
+    k = _skip_ws(ctx.text, pos, end)
+    if k >= end or ctx.text[k] != "<":
+        return None
+    close = ctx.matches[k]
+    after = _skip_ws(ctx.text, close + 1, end)
+    is_type_params = after < end and ctx.text[after] == "("
+    if is_type_params:
+        ctx.shadowed = ctx.shadowed | _ts_shadowed_arrays_in_params(
+            ctx.text, k + 1, close, ctx.matches
+        )
+    inner = _canon_ts_span(ctx, k + 1, close)
+    is_builtin_array = bare_array and not is_type_params
+    if is_builtin_array:
+        inner = _unwrap_ts_parens(inner)
+    return f"<{inner}>", close + 1, is_builtin_array
+
+
+def _parse_ts_ref_segment(
+    ctx: _TsCanonCtx, pos: int, end: int, bare_array: bool
+) -> tuple[str, int, bool] | None:
+    if ctx.text[pos] == "." and pos + 1 < end and _is_ts_ident_start(ctx.text[pos + 1]):
+        nxt = _read_ts_ident(ctx.text, pos + 1, end)
+        return ctx.text[pos:nxt], nxt, False
+    return _parse_ts_generic_args(ctx, pos, end, bare_array)
+
+
+def _parse_ts_reference(ctx: _TsCanonCtx, i: int, end: int) -> tuple[str, int]:
+    """Parse a TypeScript identifier/qualified name with optional generic arguments."""
+    typeof_count, start = _consume_ts_typeofs(ctx.text, i, end)
+    pos = _read_ts_ident(ctx.text, start, end)
+    first = ctx.text[start:pos]
+    parts = [first]
+    bare_array = (
+        typeof_count == 0 and first in _TS_BUILTIN_ARRAY_NAMES and first not in ctx.shadowed
+    )
+    if first == "import":
+        imp = _parse_ts_import_call(ctx, pos, end)
+        if imp is not None:
+            parts.append(imp[0])
+            pos = imp[1]
+    while pos < end:
+        seg = _parse_ts_ref_segment(ctx, pos, end, bare_array)
+        if seg is None:
+            break
+        seg_text, pos, is_builtin_array = seg
+        if is_builtin_array:
+            parts[0] = f"{_TS_BUILTIN_PREFIX}{parts[0]}"
+        parts.append(seg_text)
+        bare_array = False
+    return "typeof " * typeof_count + "".join(parts), pos
+
+
+def _parse_ts_parens(ctx: _TsCanonCtx, i: int) -> tuple[str, int]:
+    close = ctx.matches[i]
+    inner_lo, inner_hi = _trim_span(ctx.text, i + 1, close - 1)
+    if inner_lo > inner_hi:
+        return "()", close + 1
+    lo, hi = _peel_ts_parens(ctx.text, inner_lo, inner_hi, ctx.matches)
+    inner = _canon_ts_span(ctx, lo, hi + 1)
+    if _is_single_array_type(inner):
+        return inner, close + 1
+    return f"({inner})", close + 1
+
+
+def _parse_ts_primary(ctx: _TsCanonCtx, i: int, end: int) -> tuple[str, int] | None:
+    """Parse one TypeScript primary type starting at *i*, or ``None``."""
+    ch = ctx.text[i]
+    if ch == "(":
+        return _parse_ts_parens(ctx, i)
+    if ch in ("[", "{"):
+        close = ctx.matches[i]
+        if ch == "[" and (mapped := _ts_mapped_key_param(ctx.text, i + 1, close)) is not None:
+            key, after_in = mapped
+            if key in _TS_BUILTIN_ARRAY_NAMES:
+                as_pos = _ts_find_mapped_as(ctx.text, after_in, close, ctx.matches)
+                if as_pos is None:
+                    inner = _canon_ts_span(ctx, i + 1, close)
+                    ctx.shadowed = ctx.shadowed | {key}
+                else:
+                    before_as = _canon_ts_span(ctx, i + 1, as_pos)
+                    ctx.shadowed = ctx.shadowed | {key}
+                    inner = before_as + _canon_ts_span(ctx, as_pos, close)
+                return f"[{inner}]", close + 1
+        inner = _canon_ts_span(ctx, i + 1, close)
+        return f"{ch}{inner}{_TS_OPEN_TO_CLOSE[ch]}", close + 1
+    if ch in ("'", '"', "`"):
+        nxt = _ts_skip_quote(ctx.text, i, end)
+        return None if nxt is None else (ctx.text[i:nxt], nxt)
+    if ch.isdigit():
+        return _read_ts_number(ctx.text, i, end)
+    if not _is_ts_ident_start(ch):
+        return None
+    if ctx.text[i : _read_ts_ident(ctx.text, i, end)] in _TS_NON_PRIMARY_KEYWORDS:
+        return None
+    return _parse_ts_reference(ctx, i, end)
+
+
+def _collect_ts_brackets(
+    ctx: _TsCanonCtx, pos: int, end: int
+) -> tuple[list[tuple[bool, str]], int]:
+    suffixes: list[tuple[bool, str]] = []
+    while pos < end:
+        k = _skip_ws(ctx.text, pos, end)
+        if k >= end or ctx.text[k] != "[":
+            break
+        close = ctx.matches[k]
+        if ctx.text[k + 1 : close].strip():
+            suffixes.append((False, _canon_ts_span(ctx, k + 1, close)))
+        else:
+            suffixes.append((True, ""))
+        pos = close + 1
+    return suffixes, pos
+
+
+def _apply_ts_brackets(
+    expr: str, suffixes: list[tuple[bool, str]], readonly: bool
+) -> tuple[str, bool]:
+    consumed = readonly and bool(suffixes) and suffixes[-1][0]
+    last = len(suffixes) - 1
+    for idx, (is_array, content) in enumerate(suffixes):
+        if not is_array:
+            expr = f"{expr}[{content}]"
+            continue
+        wrapper = (
+            f"{_TS_BUILTIN_PREFIX}ReadonlyArray"
+            if consumed and idx == last
+            else f"{_TS_BUILTIN_PREFIX}Array"
+        )
+        expr = f"{wrapper}<{_unwrap_ts_parens(expr)}>"
+    return expr, consumed
+
+
+def _parse_ts_postfix(
+    ctx: _TsCanonCtx, i: int, end: int, *, readonly: bool = False
+) -> tuple[str, int, bool] | None:
+    """Parse a TypeScript primary type and any trailing ``[]`` / ``[K]`` suffixes."""
+    primary = _parse_ts_primary(ctx, i, end)
+    if primary is None:
+        return None
+    suffixes, pos = _collect_ts_brackets(ctx, primary[1], end)
+    expr, consumed = _apply_ts_brackets(primary[0], suffixes, readonly)
+    return expr, pos, consumed
+
+
+def _is_ts_readonly_blocked(text: str, i: int) -> bool:
+    """Reject ``+readonly``, ``-readonly``, and member ``.readonly`` (allow ``...readonly``)."""
+    if i <= 0:
+        return False
+    prev = text[i - 1]
+    if prev in "+-":
+        return True
+    return prev == "." and not text.endswith("...", 0, i)
+
+
+def _parse_ts_readonly(ctx: _TsCanonCtx, i: int, word_end: int, end: int) -> tuple[str, int] | None:
+    """Canonicalize ``readonly T[]`` when ``readonly`` heads an array type."""
+    if _is_ts_readonly_blocked(ctx.text, i):
+        return None
+    k = _skip_ws(ctx.text, word_end, end)
+    if k >= end:
+        return None
+    parsed = _parse_ts_postfix(ctx, k, end, readonly=True)
+    if parsed is None:
+        return None
+    expr, next_i, consumed = parsed
+    return (expr if consumed else f"{ctx.text[i:k]}{expr}"), next_i
+
+
+def _canon_ts_word(ctx: _TsCanonCtx, i: int, end: int) -> tuple[str, int] | None:
+    j = _read_ts_ident(ctx.text, i, end)
+    word = ctx.text[i:j]
+    if word == "readonly":
+        ro = _parse_ts_readonly(ctx, i, j, end)
+        return ro if ro is not None else (word, j)
+    if word in _TS_TYPE_PREFIX_KEYWORDS:
+        return word, j
+    return None
+
+
+@dataclass(slots=True)
+class _TsSpanState:
+    base_shadowed: frozenset[str]
+    extends_stack: list[frozenset[str]] = field(default_factory=list)
+    cond_colons: list[frozenset[str]] = field(default_factory=list)
+    had_token: bool = False
+
+
+def _is_ts_scope_reset(text: str, i: int) -> bool:
+    ch = text[i]
+    return ch in (",", ";") or (ch == "=" and text[i + 1 : i + 2] != ">")
+
+
+def _ts_apply_scope_boundary(ctx: _TsCanonCtx, state: _TsSpanState, i: int) -> bool:
+    """Handle punctuation that resets or pops shadowed type-parameter scopes."""
+    ch = ctx.text[i]
+    if _is_ts_scope_reset(ctx.text, i):
+        ctx.shadowed = state.base_shadowed
+        state.extends_stack.clear()
+        state.cond_colons.clear()
+    elif ch == "?" and state.extends_stack:
+        saved = state.extends_stack.pop()
+        ctx.shadowed = saved
+        state.cond_colons.append(saved)
+    elif ch == ":" and state.cond_colons:
+        ctx.shadowed = state.cond_colons.pop()
+    else:
+        return False
+    state.had_token = False
+    return True
+
+
+def _canon_ts_callable_type_params(ctx: _TsCanonCtx, i: int, end: int) -> tuple[str, int] | None:
+    """Canonicalize a leading generic type-parameter list ``<...>(...)``, updating shadowing."""
+    if ctx.text[i] == "<":
+        close = ctx.matches[i]
+        after = _skip_ws(ctx.text, close + 1, end)
+        if after < end and ctx.text[after] == "(":
+            ctx.shadowed = ctx.shadowed | _ts_shadowed_arrays_in_params(
+                ctx.text, i + 1, close, ctx.matches
+            )
+            return f"<{_canon_ts_span(ctx, i + 1, close)}>", close + 1
+    return None
+
+
+def _record_ts_extends_scope(
+    ctx: _TsCanonCtx, state: _TsSpanState, after_extends: int, end: int
+) -> None:
+    """Push current shadowing when ``extends`` opens a conditional type's check clause."""
+    nxt = _skip_ws(ctx.text, after_extends, end)
+    if state.had_token and nxt < end and ctx.text[nxt] not in "?:":
+        state.extends_stack.append(ctx.shadowed)
+
+
+def _canon_ts_token(ctx: _TsCanonCtx, state: _TsSpanState, i: int, end: int) -> tuple[str, int]:
+    """Canonicalize one TypeScript type token starting at *i* and advance the cursor."""
+    callable_params = _canon_ts_callable_type_params(ctx, i, end)
+    if callable_params is not None:
+        return callable_params
+    ch = ctx.text[i]
+    if _is_ts_ident_start(ch) and (word_step := _canon_ts_word(ctx, i, end)) is not None:
+        if word_step[0] == "extends":
+            _record_ts_extends_scope(ctx, state, word_step[1], end)
+        return word_step
+    parsed = _parse_ts_postfix(ctx, i, end)
+    return (parsed[0], parsed[1]) if parsed is not None else (ch, i + 1)
+
+
+def _canon_ts_loop(ctx: _TsCanonCtx, start: int, end: int) -> str:
+    out: list[str] = []
+    state = _TsSpanState(base_shadowed=ctx.shadowed)
+    i = start
+    try:
+        while i < end:
+            if ctx.text[i].isspace():
+                j = _skip_ws(ctx.text, i, end)
+                out.append(ctx.text[i:j])
+                i = j
+            elif _ts_apply_scope_boundary(ctx, state, i):
+                out.append(ctx.text[i])
+                i += 1
+            else:
+                text, i = _canon_ts_token(ctx, state, i, end)
+                out.append(text)
+                state.had_token = True
+    finally:
+        ctx.shadowed = state.base_shadowed
+    return "".join(out)
+
+
+def _canon_ts_span(ctx: _TsCanonCtx, start: int, end: int) -> str:
+    """Canonicalize TypeScript array types within ``ctx.text[start:end]``."""
+    if ctx.depth >= _TS_MAX_NESTING_DEPTH:
+        raise _TsDepthExceededError
+    ctx.depth += 1
+    try:
+        return _canon_ts_loop(ctx, start, end)
+    finally:
+        ctx.depth -= 1
+
+
+def _canonicalize_ts_type(text: str, shadowed: frozenset[str] = frozenset()) -> str:
+    """Canonicalize TypeScript ``T[]`` / ``readonly T[]`` and unshadowed ``Array<T>`` / ``ReadonlyArray<T>``.
+
+    Returns *text* unchanged if brackets or quotes do not balance or nesting
+    exceeds :data:`_TS_MAX_NESTING_DEPTH`.
+    """
+    matches = _ts_bracket_matches(text)
+    if matches is None:
+        return text
+    try:
+        return _canon_ts_span(_TsCanonCtx(text, matches, shadowed), 0, len(text))
+    except _TsDepthExceededError:
+        return text
+
+
+def _canonicalize_type(text: str, lang: str | None, shadowed: frozenset[str] = frozenset()) -> str:
+    """Tight form of *text*, with language-specific equivalent spellings unified."""
+    if lang == "typescript":
+        text = _canonicalize_ts_type(text, shadowed)
+    return _tight_type(text, lang)
+
+
+def _compare_type(
+    old: str,
+    new: str,
+    lang: str | None,
+    subject: str | None,
+    notes: _Notes,
+    old_shadowed: frozenset[str] = frozenset(),
+    new_shadowed: frozenset[str] = frozenset(),
+) -> None:
     """A parameter's type (``subject`` names it) or, with ``subject=None``, the return."""
-    tight_old, tight_new = _tight_type(old, lang), _tight_type(new, lang)
+    tight_old = _canonicalize_type(old, lang, old_shadowed)
+    tight_new = _canonicalize_type(new, lang, new_shadowed)
     if tight_old == tight_new:
         return
     if lang in _LENIENT_TYPE_LANGUAGES:
@@ -923,7 +1613,7 @@ def _compare_type(old: str, new: str, lang: str | None, subject: str | None, not
         # An inferred type made explicit, or the reverse: it may be the same type.
         notes.add(EFFECT_UNKNOWN, f"{'declared' if new else 'dropped'} {what}")
     elif old.startswith("{") and old.endswith("}") and new.startswith("{") and new.endswith("}"):
-        _compare_members(old, new, lang, notes)
+        _compare_members(old, new, lang, notes, old_shadowed, new_shadowed)
     elif (
         _widens(tight_old, tight_new, lang) if subject else _widens(tight_new, tight_old, lang)
     ):
@@ -981,27 +1671,44 @@ def _now_nullable(old: str, new: str) -> bool:
     return not bare.endswith("?") and wide in (f"{bare}?", f"({bare})?")
 
 
+def _parse_member(part: str, lang: str | None) -> tuple[str, bool, str]:
+    """Parse one inline-object member into ``(tight_name, optional, type)``."""
+    part = re.sub(r"^readonly\s+", "", part)
+    at = _find_top(part, lang, ":")
+    paren = _ts_header_params(part, 0)[0] if lang == "typescript" else part.find("(")
+    if paren >= 0 and (at is None or paren < at):
+        name, mtype = part[:paren].strip(), part[paren:].strip()
+    elif at is not None:
+        name, mtype = part[:at].strip(), part[at + 1 :].strip()
+    else:
+        name, mtype = part.strip(), ""
+    return _tight(name.rstrip("?").strip(), lang), name.endswith("?"), mtype
+
+
 def _members(literal: str, lang: str | None) -> dict[str, tuple[bool, str]] | None:
     """``{a: string; b?: number}`` as ``{name: (optional, type)}``."""
-    parts = _split(literal[1:-1], lang, seps=";,")
+    parts = (
+        _ts_split_members(literal[1:-1])
+        if lang == "typescript"
+        else _split(literal[1:-1], lang, seps=";,")
+    )
     if parts is None:
         return None
     out: dict[str, tuple[bool, str]] = {}
     for part in parts:
-        part = re.sub(r"^readonly\s+", "", part)
-        at = _find_top(part, lang, ":")
-        paren = part.find("(")
-        if paren >= 0 and (at is None or paren < at):
-            name, mtype = part[:paren].strip(), part[paren:].strip()
-        elif at is not None:
-            name, mtype = part[:at].strip(), part[at + 1 :].strip()
-        else:
-            name, mtype = part.strip(), ""
-        out[_tight(name.rstrip("?").strip(), lang)] = (name.endswith("?"), mtype)
+        name, optional, mtype = _parse_member(part, lang)
+        out[name] = (optional, mtype)
     return out
 
 
-def _compare_members(old: str, new: str, lang: str | None, notes: _Notes) -> None:
+def _compare_members(
+    old: str,
+    new: str,
+    lang: str | None,
+    notes: _Notes,
+    old_shadowed: frozenset[str] = frozenset(),
+    new_shadowed: frozenset[str] = frozenset(),
+) -> None:
     before, after = _members(old, lang), _members(new, lang)
     if before is None or after is None:
         notes.add(EFFECT_UNKNOWN, "changed an inline type it could not parse")
@@ -1021,7 +1728,16 @@ def _compare_members(old: str, new: str, lang: str | None, notes: _Notes) -> Non
             notes.add(EFFECT_BREAKING, f"member `{name}` is now required")
         elif is_optional and not was_optional:
             notes.add(EFFECT_COMPATIBLE, f"member `{name}` is now optional")
-        _compare_type(old_type, new_type, lang, f"member `{name}`", notes)
+        member_shadowed = _ts_member_shadowed(name) if lang == "typescript" else frozenset()
+        _compare_type(
+            old_type,
+            new_type,
+            lang,
+            f"member `{name}`",
+            notes,
+            old_shadowed | member_shadowed,
+            new_shadowed | member_shadowed,
+        )
 
 
 def _display(p: _Param) -> str:

@@ -703,3 +703,668 @@ def test_a_respaced_type_beside_a_real_change_is_not_named():
         "f(a: Map<string,X>, b: {c:X})", "f(a: Map<string, X>, b: { c: X; d?: X })", "typescript"
     )
     assert (effect.effect, effect.reason) == (EFFECT_COMPATIBLE, "added optional member `d`")
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        # Basic T[] <-> Array<T> and readonly T[] <-> ReadonlyArray<T> (params & returns).
+        ("function f(x: string[])", "function f(x: Array<string>)"),
+        ("function f(x: Array<string>)", "function f(x: string[])"),
+        ("function f(): string[]", "function f(): Array<string>"),
+        ("function f() -> string[]", "function f() -> Array<string>"),
+        ("function f(x: string[]): number[]", "function f(x: Array<string>): Array<number>"),
+        ("function f(x: readonly string[])", "function f(x: ReadonlyArray<string>)"),
+        ("function f() -> readonly string[]", "function f() -> ReadonlyArray<string>"),
+        # Nested mutable, readonly, and mixed array spellings.
+        ("function f(x: string[][])", "function f(x: Array<Array<string>>)"),
+        ("function f(x: Array<string[]>)", "function f(x: string[][])"),
+        ("function f(x: Array<string>[])", "function f(x: Array<Array<string>>)"),
+        (
+            "function f(x: readonly (readonly string[])[])",
+            "function f(x: ReadonlyArray<ReadonlyArray<string>>)",
+        ),
+        ("function f(x: readonly string[][])", "function f(x: ReadonlyArray<Array<string>>)"),
+        ("function f(x: readonly Array<string>[])", "function f(x: ReadonlyArray<string[]>)"),
+        ("function f(x: (readonly string[])[])", "function f(x: Array<ReadonlyArray<string>>)"),
+        ("function f(x: ReadonlyArray<string>[])", "function f(x: Array<readonly string[]>)"),
+        # Unions, intersections, and parenthesized element types.
+        ("function f(x: string[] | null)", "function f(x: Array<string> | null)"),
+        ("function f(x: A[] & B)", "function f(x: Array<A> & B)"),
+        ("function f(x: A | B[])", "function f(x: A | Array<B>)"),
+        ("function f(x: A | readonly B[])", "function f(x: A | ReadonlyArray<B>)"),
+        ("function f(x: (A | B)[])", "function f(x: Array<A | B>)"),
+        ("function f(x: readonly (A | B)[])", "function f(x: ReadonlyArray<A | B>)"),
+        ("function f(x: (A & B)[])", "function f(x: Array<A & B>)"),
+        ("function f(x: readonly (A & B)[])", "function f(x: ReadonlyArray<A & B>)"),
+        ("function f(x: Array<(A | B)>)", "function f(x: (A | B)[])"),
+        # Inside generics, functions, tuples, objects, variadics, and indexed access.
+        ("function f() -> Promise<string[]>", "function f() -> Promise<Array<string>>"),
+        (
+            "function f(x: Record<string, number[]>)",
+            "function f(x: Record<string, Array<number>>)",
+        ),
+        ("function f(x: Promise<string>[])", "function f(x: Array<Promise<string>>)"),
+        ("function f(x: MyArray<string[]>)", "function f(x: MyArray<Array<string>>)"),
+        (
+            "function f(cb: (x: string[]) => number[])",
+            "function f(cb: (x: Array<string>) => Array<number>)",
+        ),
+        ("function f(cb: (() => void)[])", "function f(cb: Array<() => void>)"),
+        ("function f(cb: () => void[])", "function f(cb: () => Array<void>)"),
+        ("function f(x: [string, number][])", "function f(x: Array<[string, number]>)"),
+        (
+            "function f(x: readonly [string, number][])",
+            "function f(x: ReadonlyArray<[string, number]>)",
+        ),
+        (
+            "function f(x: readonly [string[], number[]])",
+            "function f(x: readonly [Array<string>, Array<number>])",
+        ),
+        (
+            "function f(x: { a: string[]; readonly b: number[] })",
+            "function f(x: { a: Array<string>; readonly b: Array<number> })",
+        ),
+        ("function f(x: { a: string }[])", "function f(x: Array<{ a: string }>)"),
+        ("function f(...xs: string[])", "function f(...xs: Array<string>)"),
+        ('function f(x: Foo["bar"][])', 'function f(x: Array<Foo["bar"]>)'),
+        ("function f(x: T[number][])", "function f(x: Array<T[number]>)"),
+        ("function f(x: T[][number])", "function f(x: Array<T>[number])"),
+        ("function f(x: ns.Item[])", "function f(x: Array<ns.Item>)"),
+        ("function f(x: string [] = [])", "function f(x: Array < string > = [])"),
+        # Variadic readonly tuple spreads (ellipsis before readonly).
+        ("function f(x: [...readonly string[]])", "function f(x: [...ReadonlyArray<string>])"),
+        (
+            "function f(x: [number, ...readonly (A | B)[]])",
+            "function f(x: [number, ...ReadonlyArray<A | B>])",
+        ),
+        ("function f(x: [...(readonly string[])])", "function f(x: [...ReadonlyArray<string>])"),
+        # Parenthesized readonly indexed access and grouping forms.
+        ("function f(x: (readonly T[])[number])", "function f(x: ReadonlyArray<T>[number])"),
+        ('function f(x: (readonly T[])["length"])', 'function f(x: ReadonlyArray<T>["length"])'),
+        (
+            "function f(x: (readonly (A | B)[])[number])",
+            "function f(x: ReadonlyArray<A | B>[number])",
+        ),
+        ("function f(x: (T[])[number])", "function f(x: Array<T>[number])"),
+        (
+            "function f(x: (readonly T[])[number][])",
+            "function f(x: Array<ReadonlyArray<T>[number]>)",
+        ),
+        ("function f(x: (readonly T[]) | null)", "function f(x: ReadonlyArray<T> | null)"),
+        ("function f(x: (readonly T[]) & Extra)", "function f(x: ReadonlyArray<T> & Extra)"),
+    ],
+)
+def test_typescript_array_spellings_are_equivalent(before, after):
+    assert _effect(before, after, "typescript").effect == EFFECT_NONE
+
+
+def test_typescript_array_equivalence_works_with_widening_and_inline_objects():
+    assert (
+        _effect(
+            "function f(x: string[])", "function f(x: Array<string> | null)", "typescript"
+        ).effect
+        == EFFECT_COMPATIBLE
+    )
+    assert (
+        _effect(
+            "function f() -> Array<string> | null", "function f() -> string[]", "typescript"
+        ).effect
+        == EFFECT_COMPATIBLE
+    )
+    inline = _effect(
+        "f(a: { items: string[] })",
+        "f(a: { items: Array<string>; limit?: number })",
+        "typescript",
+    )
+    assert (inline.effect, inline.reason) == (EFFECT_COMPATIBLE, "added optional member `limit`")
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "lang"),
+    [
+        # Mutable <-> readonly array changes stay breaking.
+        ("function f(x: string[])", "function f(x: readonly string[])", "typescript"),
+        ("function f(x: readonly string[])", "function f(x: string[])", "typescript"),
+        ("function f(x: Array<string>)", "function f(x: ReadonlyArray<string>)", "typescript"),
+        ("function f(x: ReadonlyArray<string>)", "function f(x: Array<string>)", "typescript"),
+        ("function f(x: string[])", "function f(x: ReadonlyArray<string>)", "typescript"),
+        ("function f(x: readonly string[])", "function f(x: Array<string>)", "typescript"),
+        ("function f() -> string[]", "function f() -> ReadonlyArray<string>", "typescript"),
+        (
+            "function f(x: readonly string[][])",
+            "function f(x: readonly (readonly string[])[])",
+            "typescript",
+        ),
+        (
+            "function f(x: readonly string[][])",
+            "function f(x: (readonly string[])[])",
+            "typescript",
+        ),
+        (
+            "function f(x: readonly [string, number][])",
+            "function f(x: (readonly [string, number])[])",
+            "typescript",
+        ),
+        ("function f(x: readonly Array<string>)", "function f(x: readonly string[])", "typescript"),
+        # Precedence differences stay breaking.
+        ("function f(x: A | B[])", "function f(x: Array<A | B>)", "typescript"),
+        ("function f(x: (A | B)[])", "function f(x: A | B[])", "typescript"),
+        ("function f(x: A & B[])", "function f(x: Array<A & B>)", "typescript"),
+        ("function f(x: (() => void)[])", "function f(x: () => void[])", "typescript"),
+        ("function f(x: () => void[])", "function f(x: Array<() => void>)", "typescript"),
+        # Different element types, custom generics, indexed access, literals, tuples.
+        ("function f(x: string[])", "function f(x: number[])", "typescript"),
+        ("function f(x: Array<string>)", "function f(x: Map<string, number>)", "typescript"),
+        ("function f(x: string[])", "function f(x: MyArray<string>)", "typescript"),
+        (
+            "function f(x: readonly string[])",
+            "function f(x: MyReadonlyArray<string>)",
+            "typescript",
+        ),
+        ("function f(x: string[])", "function f(x: ns.Array<string>)", "typescript"),
+        ('function f(x: T["foo"])', "function f(x: Array<T>)", "typescript"),
+        ("function f(x: T[number])", "function f(x: Array<T>)", "typescript"),
+        ('function f(x: Foo["a[]"])', 'function f(x: Foo["Array<a>"])', "typescript"),
+        ("function f(x: [])", "function f(x: Array<unknown>)", "typescript"),
+        (
+            "function f(x: readonly [string, number])",
+            "function f(x: ReadonlyArray<string | number>)",
+            "typescript",
+        ),
+        (
+            "function f(x: { readonly a: string[] })",
+            "function f(x: { a: ReadonlyArray<string> })",
+            "typescript",
+        ),
+        ("function f(x: obj.readonly[])", "function f(x: ReadonlyArray<obj>)", "typescript"),
+        ("function f(x: (A | B)[number])", "function f(x: A | B[number])", "typescript"),
+        (
+            "function f(x: (Array<A> | Array<B>) & C)",
+            "function f(x: Array<A> | Array<B> & C)",
+            "typescript",
+        ),
+        # Non-TypeScript languages must not equate T[] with generic list/array types.
+        ("void f(String[] a)", "void f(List<String> a)", "java"),
+        ("void f(String[] a)", "void f(ArrayList<String> a)", "java"),
+        ("void f(String[] a)", "void f(Array<String> a)", "java"),
+        ("void F(string[] a)", "void F(List<string> a)", "csharp"),
+        ("void F(string[] a)", "void F(Array<string> a)", "csharp"),
+        ("f(x: string[])", "f(x: Array<string>)", None),
+    ],
+)
+def test_real_array_type_changes_and_other_languages_stay_breaking(before, after, lang):
+    assert _effect(before, after, lang).effect == EFFECT_BREAKING
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "effect"),
+    [
+        ("function f(): Array<string", "function f(): string[]", EFFECT_BREAKING),
+        ("function f(): Array<string>>", "function f(): string[]", EFFECT_BREAKING),
+        ("function f(): (A | B[]", "function f(): Array<A | B>", EFFECT_BREAKING),
+        ("function f(): string[", "function f(): Array<string>", EFFECT_BREAKING),
+        ("function f(): string]", "function f(): Array<string>", EFFECT_BREAKING),
+        ("function f(): Array<'unclosed>", "function f(): string[]", EFFECT_BREAKING),
+        ("function f(x: Array<string)", "function f(x: string[])", EFFECT_UNKNOWN),
+        ("function f(): Array<string", "function f(): Array<string", EFFECT_NONE),
+    ],
+)
+def test_unbalanced_brackets_in_typescript_types_keep_safe_result(before, after, effect):
+    assert _effect(before, after, "typescript").effect == effect
+
+
+def test_deeply_nested_typescript_types_do_not_raise_recursion_error():
+    deep_generic = "Array<" * 250 + "string" + ">" * 250
+    deep_brackets = "string" + "[]" * 250
+    effect = _effect(
+        f"function f(): {deep_generic}", f"function f(): {deep_brackets}", "typescript"
+    )
+    assert effect.effect in {EFFECT_NONE, EFFECT_BREAKING}
+
+    deep_parens = "(" * 450 + "string" + ")" * 450 + "[]"
+    assert (
+        _effect(f"function f(): {deep_parens}", "function f(): Array<string>", "typescript").effect
+        == EFFECT_NONE
+    )
+
+    deep_typeof = "typeof " * 500 + "x[]"
+    deep_typeof_arr = "Array<" + "typeof " * 500 + "x>"
+    assert (
+        _effect(
+            f"function f(): {deep_typeof}", f"function f(): {deep_typeof_arr}", "typescript"
+        ).effect
+        == EFFECT_NONE
+    )
+
+    deep_readonly = "readonly " * 500 + "string[]"
+    deep_readonly_arr = "readonly " * 499 + "ReadonlyArray<string>"
+    assert (
+        _effect(
+            f"function f(): {deep_readonly}", f"function f(): {deep_readonly_arr}", "typescript"
+        ).effect
+        == EFFECT_NONE
+    )
+
+
+def test_adversarial_nested_parens_unwrap_in_linear_time():
+    # Quadratic rescanning in _unwrap_ts_parens would slow down sharply at depth 1000+.
+    wrapped = "Array<" + "(" * 1000 + "A | B" + ")" * 1000 + ">"
+    assert (
+        _effect(f"function f(): {wrapped}", "function f(): (A | B)[]", "typescript").effect
+        == EFFECT_NONE
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        # Shadowed Array type parameter in function/method/arrow/type-alias headers.
+        ("function f<Array>(x: Array<string>)", "function f<Array>(x: string[])"),
+        ("function f<Array>(x: string[])", "function f<Array>(x: Array<string>)"),
+        ("function f<Array>(): Array<string>", "function f<Array>(): string[]"),
+        ("function f<Array>(...xs: Array<string>)", "function f<Array>(...xs: string[])"),
+        ("m<Array>(x: Array<string>): void", "m<Array>(x: string[]): void"),
+        ("const f = <Array>(x: Array<string>) => void", "const f = <Array>(x: string[]) => void"),
+        (
+            "const f = async <Array,>(x: Array<string>) => void",
+            "const f = async <Array,>(x: string[]) => void",
+        ),
+        ("type Fn<Array> = (x: Array<string>) => void", "type Fn<Array> = (x: string[]) => void"),
+        (
+            "function f<T, Array extends Foo>(x: Array<T>)",
+            "function f<T, Array extends Foo>(x: T[])",
+        ),
+        (
+            "function f<const Array = unknown>(x: Array<string>)",
+            "function f<const Array = unknown>(x: string[])",
+        ),
+        (
+            "function f<Array extends (a: number) => void>(x: Array<string>)",
+            "function f<Array extends (a: number) => void>(x: string[])",
+        ),
+        (
+            "const f: Box<T> = <Array>(x: Array<string>) => void",
+            "const f: Box<T> = <Array>(x: string[]) => void",
+        ),
+        # Shadowed ReadonlyArray type parameter.
+        (
+            "function f<ReadonlyArray>(x: ReadonlyArray<string>)",
+            "function f<ReadonlyArray>(x: readonly string[])",
+        ),
+        (
+            "function f<ReadonlyArray>(): ReadonlyArray<string>",
+            "function f<ReadonlyArray>(): readonly string[]",
+        ),
+        (
+            "function f<in out ReadonlyArray>(x: ReadonlyArray<string>)",
+            "function f<in out ReadonlyArray>(x: readonly string[])",
+        ),
+        # Shadowed on only one side must not equate shadowed Array with built-in array.
+        ("function f<Array>(x: Array<string>)", "function f(x: string[])"),
+        ("function f<Array>(x: Array<string>)", "function f(x: Array<string>)"),
+        # Widening a shadowed Array to built-in string[] | null is breaking.
+        ("function f<Array>(x: Array<string>)", "function f<Array>(x: string[] | null)"),
+        # Inline object types and generic methods/call-signatures/mapped types.
+        (
+            "function f<Array>(x: { items: Array<string> })",
+            "function f<Array>(x: { items: string[] })",
+        ),
+        (
+            "function f(x: { m<Array>(a: Array<string>): void })",
+            "function f(x: { m<Array>(a: string[]): void })",
+        ),
+        (
+            "function f(x: { <Array>(a: Array<string>): void })",
+            "function f(x: { <Array>(a: string[]): void })",
+        ),
+        (
+            "function f(cb: <Array>(x: Array<string>) => void)",
+            "function f(cb: <Array>(x: string[]) => void)",
+        ),
+        (
+            "function f(cb: <ReadonlyArray>(x: ReadonlyArray<string>) => void)",
+            "function f(cb: <ReadonlyArray>(x: readonly string[]) => void)",
+        ),
+        (
+            "function f(ctor: new <Array>(x: Array<string>) => Foo)",
+            "function f(ctor: new <Array>(x: string[]) => Foo)",
+        ),
+        (
+            "function f(x: { [Array in keyof T]: Array<string> })",
+            "function f(x: { [Array in keyof T]: string[] })",
+        ),
+        (
+            "function f(x: { [ReadonlyArray in keyof T]: ReadonlyArray<string> })",
+            "function f(x: { [ReadonlyArray in keyof T]: readonly string[] })",
+        ),
+        # Audit item 1: mapped types with -? / +? / -readonly ... -? and nested object properties.
+        (
+            "function f(x: { [Array in keyof T]-?: Array<string> })",
+            "function f(x: { [Array in keyof T]-?: string[] })",
+        ),
+        (
+            "function f(x: { [Array in keyof T]+?: Array<string> })",
+            "function f(x: { [Array in keyof T]+?: string[] })",
+        ),
+        (
+            "function f(x: { -readonly [Array in keyof T]-?: Array<string> })",
+            "function f(x: { -readonly [Array in keyof T]-?: string[] })",
+        ),
+        (
+            "function f(x: { [ReadonlyArray in keyof T]-?: ReadonlyArray<string> })",
+            "function f(x: { [ReadonlyArray in keyof T]-?: readonly string[] })",
+        ),
+        (
+            "function f(x: { [Array in keyof T]-?: { items: Array<string> } })",
+            "function f(x: { [Array in keyof T]-?: { items: string[] } })",
+        ),
+        # Audit item 2: type aliases with inner generics, declare type, class, abstract class, interface.
+        (
+            "type Fn<T> = <Array>(x: Array<T>) => void",
+            "type Fn<T> = <Array>(x: T[]) => void",
+        ),
+        (
+            "declare type Fn<Array> = (x: Array<string>) => void",
+            "declare type Fn<Array> = (x: string[]) => void",
+        ),
+        (
+            "export declare type Fn<Array> = (x: Array<string>) => void",
+            "export declare type Fn<Array> = (x: string[]) => void",
+        ),
+        (
+            "class Box<Array> { m(x: Array<string>): void }",
+            "class Box<Array> { m(x: string[]): void }",
+        ),
+        (
+            "abstract class Box<Array> { abstract m(x: Array<string>): void }",
+            "abstract class Box<Array> { abstract m(x: string[]): void }",
+        ),
+        (
+            "interface Box<Array> { (x: Array<string>): void }",
+            "interface Box<Array> { (x: string[]): void }",
+        ),
+        # Audit item 3 control: method return-type `:` keeps shadowed params.
+        (
+            "function f(x: { m<Array>(a: Array<string>): Array<number> })",
+            "function f(x: { m<Array>(a: Array<string>): number[] })",
+        ),
+        # Second audit item 2: multi-type-param generic call/construct/optional/computed members.
+        (
+            "function f(x: { <T, Array>(a: Array<T>): void })",
+            "function f(x: { <T, Array>(a: T[]): void })",
+        ),
+        (
+            "function f(x: { new <T, Array>(a: Array<T>): Foo })",
+            "function f(x: { new <T, Array>(a: T[]): Foo })",
+        ),
+        (
+            "function f(x: { m?<T, Array>(a: Array<T>): void })",
+            "function f(x: { m?<T, Array>(a: T[]): void })",
+        ),
+        (
+            "function f(x: { [Symbol.iterator]<T, Array>(a: Array<T>): void })",
+            "function f(x: { [Symbol.iterator]<T, Array>(a: T[]): void })",
+        ),
+        # Second audit item 4: optional generic method literally named `extends`.
+        (
+            "function f(x: { extends?<Array>(a: Array<string>): Array<number> })",
+            "function f(x: { extends?<Array>(a: Array<string>): number[] })",
+        ),
+        # Second audit item 5: mapped key `Array` stays shadowed in `as` clause and value type.
+        (
+            "function f(x: { [Array in keyof T as Array<string>]: number })",
+            "function f(x: { [Array in keyof T as string[]]: number })",
+        ),
+        (
+            'function f(x: { [Array in "a" | "b"]: Array<string> })',
+            'function f(x: { [Array in "a" | "b"]: string[] })',
+        ),
+        # Second audit item 6: anonymous `export default class<Array>` / `export default abstract class<Array>`.
+        (
+            "export default class<Array> { m(x: Array<string>): void }",
+            "export default class<Array> { m(x: string[]): void }",
+        ),
+        (
+            "export default abstract class<Array> { abstract m(x: Array<string>): void }",
+            "export default abstract class<Array> { abstract m(x: string[]): void }",
+        ),
+    ],
+)
+def test_shadowed_typescript_array_type_parameters_are_not_equivalent(before, after):
+    assert _effect(before, after, "typescript").effect == EFFECT_BREAKING
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        # Non-shadowed type parameters preserve equivalence.
+        ("function f<T>(x: T[])", "function f<T>(x: Array<T>)"),
+        ("function f<T>(x: readonly T[])", "function f<T>(x: ReadonlyArray<T>)"),
+        # Shadowing one built-in array name does not shadow the other.
+        ("function f<Array>(x: readonly string[])", "function f<Array>(x: ReadonlyArray<string>)"),
+        ("function f<ReadonlyArray>(x: string[])", "function f<ReadonlyArray>(x: Array<string>)"),
+        (
+            "function f<Array>(x: readonly string[][])",
+            "function f<Array>(x: ReadonlyArray<string[]>)",
+        ),
+        # Array mentioned in constraints/defaults/strings/annotations does not shadow.
+        (
+            "function f<T extends Array<string>>(x: T[])",
+            "function f<T extends Array<string>>(x: Array<T>)",
+        ),
+        ("function f<T = Array<string>>(x: T[])", "function f<T = Array<string>>(x: Array<T>)"),
+        (
+            "function f<T extends (a: number) => void>(x: string[])",
+            "function f<T extends (a: number) => void>(x: Array<string>)",
+        ),
+        (
+            'function f<T extends "a, Array">(x: string[])',
+            'function f<T extends "a, Array">(x: Array<string>)',
+        ),
+        (
+            "const f: Box<Array> = (x: string[]) => void",
+            "const f: Box<Array> = (x: Array<string>) => void",
+        ),
+        # Audit item 2: type alias with inner generic whose constraint has parens.
+        (
+            "type Fn<U> = <T extends (a: number) => void>(x: T[]) => void",
+            "type Fn<U> = <T extends (a: number) => void>(x: Array<T>) => void",
+        ),
+        (
+            "class Box<T> { m(x: T[]): void }",
+            "class Box<T> { m(x: Array<T>): void }",
+        ),
+        # Audit item 3: unparenthesized generic call signatures in conditional types do not leak.
+        (
+            "function f(x: T extends <Array>(a: Array<string>) => void ? string[] : number[])",
+            "function f(x: T extends <Array>(a: Array<string>) => void ? Array<string> : Array<number>)",
+        ),
+        (
+            "function f(x: T extends U ? <Array>(a: Array<string>) => void : string[])",
+            "function f(x: T extends U ? <Array>(a: Array<string>) => void : Array<string>)",
+        ),
+        # Audit item 4: computed method names containing `[...]` before `(`.
+        (
+            "[a < b](x: string[]): void",
+            "[a < b](x: Array<string>): void",
+        ),
+        (
+            '["a]b"](x: string[]): void',
+            '["a]b"](x: Array<string>): void',
+        ),
+        # Second audit item 1: quoted method names containing `<` or `[`.
+        (
+            '"a<b"(x: string[]): void',
+            '"a<b"(x: Array<string>): void',
+        ),
+        (
+            '"a[b"(x: string[]): void',
+            '"a[b"(x: Array<string>): void',
+        ),
+        # Second audit item 3: generic constraint shadowing resets on bare `=` default.
+        (
+            "function f(): <T extends <Array>(a: Array<string>) => void = Array<string>>(x: T) => void",
+            "function f(): <T extends <Array>(a: Array<string>) => void = string[]>(x: T) => void",
+        ),
+        # Second audit item 5: mapped key `Array` does not shadow the `in` constraint.
+        (
+            "function f(x: { [Array in keyof Array<string>]: number } | null)",
+            "function f(x: { [Array in keyof string[]]: number } | null)",
+        ),
+        (
+            "function f(x: { [Array in keyof Array<string> as Array<number>]: number })",
+            "function f(x: { [Array in keyof string[] as Array<number>]: number })",
+        ),
+        # Nested shadowing stays scoped to its generic function/method/tuple element.
+        (
+            "function f(cb: (<Array>(x: Array<string>) => void) | string[])",
+            "function f(cb: (<Array>(x: Array<string>) => void) | Array<string>)",
+        ),
+        (
+            "function f(x: { m<Array>(a: Array<string>): void; y: string[] })",
+            "function f(x: { m<Array>(a: Array<string>): void; y: Array<string> })",
+        ),
+        (
+            "function f(x: [<Array>(a: Array<string>) => void, string[]])",
+            "function f(x: [<Array>(a: Array<string>) => void, Array<string>])",
+        ),
+        (
+            "function f(x: { [K in keyof T]: string[] })",
+            "function f(x: { [K in keyof T]: Array<string> })",
+        ),
+        (
+            "function f(cb: <T>(x: T[]) => void)",
+            "function f(cb: <T>(x: Array<T>) => void)",
+        ),
+        (
+            "function f(x: { m<T>(a: T[]): void })",
+            "function f(x: { m<T>(a: Array<T>): void })",
+        ),
+    ],
+)
+def test_non_shadowed_typescript_generic_signatures_keep_array_equivalence(before, after):
+    assert _effect(before, after, "typescript").effect == EFFECT_NONE
+
+
+def test_typescript_computed_method_names_parse_parameter_lists():
+    assert (
+        _effect(
+            "[getKey()](x: string): void",
+            "[getKey()](x: string, y?: number): void",
+            "typescript",
+        ).effect
+        == EFFECT_COMPATIBLE
+    )
+    assert parameter_names("[getKey()](a: string, b: number)", "typescript") == (None, ["a", "b"])
+    assert (
+        _effect(
+            "[unclosed(x: string): void",
+            "[unclosed(x: string, y?: number): void",
+            "typescript",
+        ).effect
+        == EFFECT_UNKNOWN
+    )
+    assert (
+        _effect(
+            '"unclosed(x: string): void',
+            '"unclosed(x: string, y?: number): void',
+            "typescript",
+        ).effect
+        == EFFECT_UNKNOWN
+    )
+    # Quoted method names with `<` or `[` inside inline object types.
+    assert (
+        _effect(
+            'function f(x: { "a<b"(y: string[]): void; z: number })',
+            'function f(x: { "a<b"(y: Array<string>): void; z?: number })',
+            "typescript",
+        ).effect
+        == EFFECT_COMPATIBLE
+    )
+    assert (
+        _effect(
+            'function f(x: { "a[b"(y: string[]): void; z: number })',
+            'function f(x: { "a[b"(y: Array<string>): void; z?: number })',
+            "typescript",
+        ).effect
+        == EFFECT_COMPATIBLE
+    )
+    # Computed member with `<` comparison operator inside inline object type.
+    assert (
+        _effect(
+            "function f(x: { [a < b]: string[]; z: number })",
+            "function f(x: { [a < b]: Array<string>; z?: number })",
+            "typescript",
+        ).effect
+        == EFFECT_COMPATIBLE
+    )
+
+
+def test_unbalanced_typescript_generic_header_is_unknown():
+    assert (
+        _effect(
+            "function f<Array(x: string[])",
+            "function f<Array>(x: string[])",
+            "typescript",
+        ).effect
+        == EFFECT_UNKNOWN
+    )
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        # Import types (and bare `import` property names without call parens).
+        ('function f(x: import("./mod").Foo[])', 'function f(x: Array<import("./mod").Foo>)'),
+        (
+            'function f(x: readonly import("./mod").Foo[])',
+            'function f(x: ReadonlyArray<import("./mod").Foo>)',
+        ),
+        ("function f(x: { import: string[] })", "function f(x: { import: Array<string> })"),
+        # Escaped quotes inside string literal types.
+        (r'function f(x: Foo["a\"b"][])', r'function f(x: Array<Foo["a\"b"]>)'),
+        # Multi-character numeric literal types (decimal, hex, float/separator, scientific, negative).
+        ("function f(x: 42[])", "function f(x: Array<42>)"),
+        ("function f(x: 0xff[])", "function f(x: Array<0xff>)"),
+        ("function f(x: 1_000.5[])", "function f(x: Array<1_000.5>)"),
+        ("function f(x: 1e5[])", "function f(x: Array<1e5>)"),
+        ("function f(x: (-42)[])", "function f(x: Array<-42>)"),
+        # Parenthesized types with leading/trailing whitespace and empty parens.
+        ("function f(x: ( A | B )[])", "function f(x: Array<A | B>)"),
+        ("function f(x: ( readonly string[] )[])", "function f(x: Array<ReadonlyArray<string>>)"),
+        ("function f(x: ()[])", "function f(x: Array<()>)"),
+        ("function f(x: (())[])", "function f(x: Array<()>)"),
+        # Mapped-type +/-readonly modifiers and trailing `readonly` contextual type name.
+        (
+            "function f(x: { -readonly [K in keyof T]: T[K][] })",
+            "function f(x: { -readonly [K in keyof T]: Array<T[K]> })",
+        ),
+        (
+            "function f(x: { +readonly [K in keyof T]: string[] })",
+            "function f(x: { +readonly [K in keyof T]: Array<string> })",
+        ),
+        (
+            "function f(x: Box<readonly>, y: string[])",
+            "function f(x: Box<readonly>, y: Array<string>)",
+        ),
+    ],
+)
+def test_typescript_array_canonicalizer_edge_constructs_preserve_equivalence(before, after):
+    assert _effect(before, after, "typescript").effect == EFFECT_NONE
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        # Readonly modifier changes on mapped types and `.readonly` member access stay breaking.
+        (
+            "function f(x: { -readonly [K in keyof T]: string[] })",
+            "function f(x: { +readonly [K in keyof T]: Array<string> })",
+        ),
+        ("function f(x: (obj).readonly[])", "function f(x: ReadonlyArray<obj>)"),
+        (r'function f(x: Foo["a\"[]"])', r'function f(x: Foo["a\"Array<>"])'),
+    ],
+)
+def test_typescript_readonly_blocked_and_escaped_literal_changes_stay_breaking(before, after):
+    assert _effect(before, after, "typescript").effect == EFFECT_BREAKING
