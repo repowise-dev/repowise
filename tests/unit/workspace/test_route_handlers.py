@@ -297,6 +297,22 @@ def test_a_decorated_function_is_the_handler_when_its_name_is_used_twice(tmp_pat
     assert _handlers(tmp_path, files) == {"/x": "a.py::index"}
 
 
+def test_a_method_of_an_openapi_block_is_its_own_handler(tmp_path: Path) -> None:
+    block = """
+struct {0};
+#[OpenApi]
+impl {0} {{
+    #[oai(path = "/{1}", method = "get")]
+    async fn list(&self) -> Listed {{ todo!() }}
+}}
+"""
+    files = {"src/main.rs": block.format("Pets", "pets") + block.format("Toys", "toys")}
+    assert _handlers(tmp_path, files) == {
+        "/pets": "src/main.rs::Pets::list",
+        "/toys": "src/main.rs::Toys::list",
+    }
+
+
 def test_modules_exporting_each_others_member_end_the_search(tmp_path: Path) -> None:
     files = {
         "app.js": _APP + "import users from './a';\napp.get('/x', users.list);\n",
