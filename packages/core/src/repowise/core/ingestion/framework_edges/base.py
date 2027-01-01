@@ -93,7 +93,11 @@ FRAMEWORK_BIND_CONFIDENCE = 0.90
 
 
 def add_symbol_edge(
-    graph: nx.DiGraph, source: str, target: str, hint_source: str | None = None
+    graph: nx.DiGraph,
+    source: str,
+    target: str,
+    hint_source: str | None = None,
+    imported_names: list[str] | None = None,
 ) -> bool:
     """Link two *symbol* nodes the framework wires together.
 
@@ -122,7 +126,7 @@ def add_symbol_edge(
         target,
         edge_type="framework_binds",
         confidence=FRAMEWORK_BIND_CONFIDENCE,
-        imported_names=[],
+        imported_names=imported_names or [],
         **attrs,
     )
     return True

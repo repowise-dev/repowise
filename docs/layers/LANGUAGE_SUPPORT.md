@@ -138,10 +138,12 @@ reported as unreachable.
 | GDScript | Godot scenes, autoloads, signal connections, `class_name`, scripts attached to scenes |
 | Apex (Salesforce) | Lightning Web Components, Aura, Visualforce, flows, Lightning pages and quick actions as entry points, object and field metadata, Apex REST resources |
 
-Two bridges cross languages. A C# P/Invoke method (`[DllImport]`,
+Three bridges cross languages. A C# P/Invoke method (`[DllImport]`,
 `[LibraryImport]`) binds to the C or C++ function it names, and a Java `native`
 or Kotlin `external` method binds to its JNI `Java_*` export, so a native
-function a managed caller reaches has callers and is not reported as dead.
+function a managed caller reaches has callers and is not reported as dead. A C
+declaration in a module map binds to the Rust function a `staticlib` or `cdylib`
+crate exports under its name, so Swift callers lead on to the Rust code.
 Details in
 [GRAPH.md](GRAPH.md#calls-across-a-native-boundary).
 

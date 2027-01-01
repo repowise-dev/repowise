@@ -171,7 +171,7 @@ Tables, intervals and pre-registrations are in
   files are all linked, since the build picks one. The file pair also gets a
   `framework` edge listing the bound functions.
 
-A managed declaration with no body binds to a C/C++ function by a name the
+A declaration with no body binds to a native function by a name the
 interop ABI fixes. repowise draws that binding as a `framework_binds` edge
 (confidence 0.90) to every in-repo definition of the name, so callers, blast
 radius and dead code follow the call into native code. Its `hint_source` names
@@ -181,11 +181,36 @@ the bridge.
 |---|---|---|---|
 | P/Invoke | C# `[DllImport]` or `[LibraryImport]` method | The C/C++ function named by `EntryPoint`, else by the method name | `native_bridge:pinvoke` |
 | JNI | Java `native` or Kotlin `external` method | The `Java_<package>_<class>_<method>` C/C++ function, mangled as the JNI spec says | `native_bridge:jni` |
+| Rust export | Bodiless C function in a header a module map exposes, directly or through an include | The Rust `extern "C"` function a `staticlib` or `cdylib` crate exports under that name (`#[no_mangle]` or `#[export_name]`) | `native_bridge:rust_export` |
 
 A declaration that loads an operating-system library (`user32`, `kernel32`,
 `libc` and the like) never links to a repo function of the same name. Natives
 registered at run time through `RegisterNatives`, and C/C++ calls back into
 Java through `GetMethodID`, are not linked.
+
+A C declaration binds to one Rust function or to none. This is how a Swift call
+into a Rust library reaches the Rust code: the call goes to the header, and the
+binding goes on from there. The symbol edge lists the exported name in its
+`imported_names`. The library is the crate that the module map's `link` names,
+by its `[lib]` name or else its package name. `link framework` and Apple's
+system libraries are ignored. With no other `link`, it is the nearest
+`staticlib` or `cdylib` crate whose folder holds the header, and failing that
+the only crate in the repo that exports the name.
+
+The declaration stays unlinked when:
+
+- the module map's `link` names no such crate, or the chosen crate exports the
+  name not at all or more than once (two `cfg` variants, for example);
+- a C, C++ or Objective-C function outside test files defines the name, unless
+  it is `static`;
+- there is no `link`, and the header of an unrelated module declares the same
+  function. Copies of a header under one module name all bind;
+- there is no `link` and no crate folder holds the header, and a Rust file of no
+  known crate exports the name too;
+- no module map exposes the header (a bridging header alone is not enough);
+- the Rust function uses another ABI (`extern "system"`, `extern "C-unwind"`),
+  is exported only through `cfg_attr`, or sits in test code, a binary or a plain
+  `rlib` crate.
 
 ### Updating the graph after an edit
 

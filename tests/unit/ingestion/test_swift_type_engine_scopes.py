@@ -435,3 +435,39 @@ def test_an_open_comment_is_read_once() -> None:
 def test_a_shown_result_keeps_the_words_the_grammar_does_not_know(tmp_path: Path) -> None:
     parsed = _parsed(tmp_path, {"M.swift": "func make() -> @Sendable (Int) -> Void { { _ in } }\n"})
     assert parsed["M.swift"].symbols[0].signature == "function make() -> @Sendable (Int) -> Void"
+
+
+def test_module_maps_gives_each_module_its_links_and_exposed_headers(tmp_path: Path) -> None:
+    from repowise.core.ingestion.call_receiver_typing.swift_abroad import module_maps
+
+    _write(tmp_path, "lib/module.modulemap", """
+// module Wrong { link "commented" }
+module CZip [system] {
+    header "zip.h"
+    link "zip_ffi"
+    link framework "Security"
+    module Inner {
+        header "more.h"
+        link "inner_ffi"
+    }
+    private header "hidden.h"
+    export *
+}
+module Bare {
+    header "bare.h"
+}
+""")
+    parsed = _parsed(tmp_path, {
+        "lib/zip.h": '#include "deep.h"\nint zip_open(void);\n',
+        "lib/deep.h": "int zip_deep(void);\n",
+        "lib/more.h": "int zip_more(void);\n",
+        "lib/hidden.h": "int zip_hidden(void);\n",
+        "lib/bare.h": "int bare(void);\n",
+    })
+    found = {m.name: m for m in module_maps(str(tmp_path), parsed)}
+    assert set(found) == {"CZip", "Bare"}
+    assert found["CZip"].path == "lib/module.modulemap"
+    assert found["CZip"].links == ("zip_ffi", "inner_ffi")
+    assert set(found["CZip"].headers) == {"lib/zip.h", "lib/deep.h", "lib/more.h"}
+    assert found["Bare"].links == ()
+    assert found["Bare"].headers == ("lib/bare.h",)
