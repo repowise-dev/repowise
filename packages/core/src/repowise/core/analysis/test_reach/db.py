@@ -956,9 +956,10 @@ async def _add_barrel_imports(
                 link = links[barrel, target]
                 for name in passed or link:
                     # Only as strong as the weaker of the two links.
-                    first = link.get(name) or link.get("*")
-                    both = kind if first == "imports" else first and kind and "uses"
-                    out.add(target, source, passed & {name}, both)
+                    first = {link.get(name), link.get("*")}
+                    if kind is not None and first != {None}:
+                        both = kind if "imports" in first else "uses"
+                        out.add(target, source, passed & {name}, both)
 
 
 async def imported_names(

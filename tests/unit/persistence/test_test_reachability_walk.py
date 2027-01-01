@@ -392,12 +392,21 @@ async def test_a_link_says_imports_only_where_an_import_statement_makes_it(async
 @pytest.mark.parametrize(
     ("links", "kinds"),
     [
-        ([("imports", None)], {"": "imports", "Foo": "imports"}),
-        ([("type_use", None)], {"": "uses", "Foo": "uses"}),
-        ([("type_use", "inferred_name")], None),
+        ([("imports", None, "Foo")], {"": "imports", "Foo": "imports"}),
+        ([("type_use", None, "Foo")], {"": "uses", "Foo": "uses"}),
+        ([("type_use", "inferred_name", "Foo")], None),
         # The import statement wins, whichever link is read last.
-        ([("imports", None), ("type_use", None)], {"": "imports", "Foo": "imports"}),
-        ([("type_use", None), ("imports", None)], {"": "imports", "Foo": "imports"}),
+        (
+            [("imports", None, "Foo"), ("type_use", None, "Foo")],
+            {"": "imports", "Foo": "imports"},
+        ),
+        (
+            [("type_use", None, "Foo"), ("imports", None, "Foo")],
+            {"": "imports", "Foo": "imports"},
+        ),
+        # ``export *`` passes ``Foo`` on, though a second link only uses it.
+        ([("type_use", None, "Foo"), ("imports", None, "*")], {"": "imports", "Foo": "imports"}),
+        ([("imports", None, "*"), ("type_use", None, "Foo")], {"": "imports", "Foo": "imports"}),
     ],
 )
 async def test_a_barrel_passes_an_import_on_only_when_it_imports_the_file(
@@ -405,9 +414,9 @@ async def test_a_barrel_passes_an_import_on_only_when_it_imports_the_file(
 ):
     repo = await insert_repo(async_session)
     test = "tests/foo.test.ts"
-    for source, target, kind, why in (
-        (test, "src/index.ts", "imports", None),
-        *(("src/index.ts", "src/Foo.ts", edge_type, hint) for edge_type, hint in links),
+    for source, target, kind, why, name in (
+        (test, "src/index.ts", "imports", None, "Foo"),
+        *(("src/index.ts", "src/Foo.ts", *link) for link in links),
     ):
         async_session.add(
             GraphEdge(
@@ -416,7 +425,7 @@ async def test_a_barrel_passes_an_import_on_only_when_it_imports_the_file(
                 target_node_id=target,
                 edge_type=kind,
                 hint_source=why,
-                imported_names_json='["Foo"]',
+                imported_names_json=f'["{name}"]',
             )
         )
     await async_session.flush()
