@@ -43,6 +43,7 @@ import {
   contractLede,
   contractMetaEntries,
   contractMetaLabel,
+  contractMetaText,
   flattenSchemaFields,
   missingRouteProse,
   providerLinkedProse,
@@ -328,7 +329,7 @@ function Body({
             </Fact>
             {metaEntries.map(([key, value]) => (
               <Fact key={key} label={contractMetaLabel(key)}>
-                <Mono>{value}</Mono>
+                <Mono>{contractMetaText(key, value)}</Mono>
               </Fact>
             ))}
           </Facts>

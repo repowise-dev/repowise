@@ -112,7 +112,8 @@ const META_LABELS: Record<string, string> = {
 
 const LAYER_LABELS: Record<string, string> = { index: "Symbol index", regex: "Text pattern" };
 
-/** A `meta` value as a reader sees it. Names out of the code (a table, a handler) stay as written. */
+/** A `meta` value as a reader sees it. Names out of the code (a table, a handler) stay as written,
+ *  and agent prompts take the recorded value. */
 export function contractMetaText(key: string, value: string): string {
   if (key === "extraction_layer") return LAYER_LABELS[value] ?? value;
   if (key === "framework" || key === "client") return value.replace(/_/g, " ");
@@ -150,7 +151,7 @@ export function contractMetaEntries(meta: Record<string, unknown>): [string, str
   ];
   return keys.map((k) => {
     const value = meta[k];
-    return [k, k === "places" && Array.isArray(value) ? placesText(value) : contractMetaText(k, String(value))];
+    return [k, k === "places" && Array.isArray(value) ? placesText(value) : String(value)];
   });
 }
 
