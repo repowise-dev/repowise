@@ -13,8 +13,8 @@ server can call this with data it holds.
 Each config governs its own directory, nearest first, the way running ``pytest``
 inside a package picks up that package's config. Within one directory pytest's
 precedence applies: ``pytest.toml`` and ``.pytest.toml`` (even with no
-``[pytest]`` table), ``pytest.ini`` (even with no section), then
-``pyproject.toml``, ``tox.ini``, ``setup.cfg``. A nested config's ``testpaths``
+``[pytest]`` table), ``pytest.ini`` and ``.pytest.ini`` (even with no section),
+then ``pyproject.toml``, ``tox.ini``, ``setup.cfg``. A nested config's ``testpaths``
 are read against its own directory and against the repository root, because a
 CI job may pass it with ``-c`` from the root (``pytest -c skills/pyproject.toml
 skills``), and a file any config above it collects (by ``testpaths`` and
@@ -47,6 +47,7 @@ PYTEST_CONFIG_SECTIONS: tuple[tuple[str, str | None], ...] = (
     ("pytest.toml", "pytest"),
     (".pytest.toml", "pytest"),
     ("pytest.ini", "pytest"),
+    (".pytest.ini", "pytest"),
     ("pyproject.toml", None),
     ("tox.ini", "pytest"),
     ("setup.cfg", "tool:pytest"),
@@ -163,7 +164,7 @@ def parse_pytest_options(
     except (tomllib.TOMLDecodeError, configparser.Error, AttributeError) as exc:
         raise PytestConfigUnreadableError(f"{name}: {exc}") from exc
     if not parser.has_section(section):
-        return {} if name == "pytest.ini" else None
+        return {} if name in ("pytest.ini", ".pytest.ini") else None
     return dict(parser.items(section))
 
 
