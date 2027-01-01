@@ -166,3 +166,13 @@ def test_method_offset_is_the_target_token(tmp_path):
 )
 def test_no_method_inheritance_or_alias_cycles(tmp_path, body):
     assert not targets(tmp_path, body)
+
+
+def test_select_receive_shadows_only_in_its_case(tmp_path):
+    body = """func Process(q Queue, ch chan Peer) {
+    t := q[0]
+    select { case t, ok := <-ch: if ok { t.Run() } }
+    _ = t
+}"""
+    assert "Task::Run" not in targets(tmp_path, body)
+    assert "Task::Run" in targets(tmp_path, body.replace("_ = t", "t.Run()"))

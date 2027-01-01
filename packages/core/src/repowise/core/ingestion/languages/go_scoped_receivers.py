@@ -112,7 +112,7 @@ def _returns(node: Node | None) -> tuple[str, ...]:
     return (_type(node),)
 
 
-def _declares_range(node: Node) -> bool:
+def _short_declaration(node: Node) -> bool:
     # An assignment to existing variables retains their declared types.
     return any(c.type == ":=" for c in node.children)
 
@@ -160,10 +160,15 @@ class _Body:
         left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
         if left is None or right is None:
             return
-        if node.type == "range_clause":
-            if not _declares_range(node):
+        if node.type in {"range_clause", "receive_statement"}:
+            if not _short_declaration(node):
                 return
-            values = ("", self.package.element(self.value(right, env)))
+            # A select receive shadows outer names only in its own case.
+            values = (
+                ("", self.package.element(self.value(right, env)))
+                if node.type == "range_clause"
+                else ()
+            )
         else:
             values = self.values(right, env)
         names = (n for n in left.named_children if n.type == "identifier")
@@ -196,7 +201,7 @@ class _Body:
         self.declaration(node, env)
 
     def declaration(self, node: Node, env: dict[str, str]) -> None:
-        if node.type in {"range_clause", "short_var_declaration"}:
+        if node.type in {"range_clause", "short_var_declaration", "receive_statement"}:
             self.bind(node, env)
         elif node.type in {"var_spec", "const_spec", "type_spec", "type_alias"}:
             typ = (
