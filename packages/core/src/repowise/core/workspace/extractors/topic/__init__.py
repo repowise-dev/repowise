@@ -11,9 +11,11 @@ from __future__ import annotations
 from repowise.core.workspace.contracts import TOPIC_NAMES_UNRESOLVED_STAT
 
 from ..dialect import ContractDialect, DialectExtractor
-from .aws import SNS, SQS
+from .aws import EVENTBRIDGE, SNS, SQS
 from .azure_servicebus import AZURE_SERVICE_BUS
 from .bullmq import BULLMQ
+from .celery import CELERY
+from .cloud_stream import CLOUD_STREAM
 from .csharp_events import CSHARP_EVENTS
 from .dapr import DAPR, DAPR_SUBSCRIPTIONS
 from .dialect import topic_identity
@@ -40,11 +42,14 @@ DIALECTS: tuple[ContractDialect, ...] = (
     TEMPORAL,
     SQS,
     SNS,
+    EVENTBRIDGE,
     AZURE_SERVICE_BUS,
     NESTJS,
     DAPR,
     DAPR_SUBSCRIPTIONS,
     LARAVEL_QUEUES,
+    CLOUD_STREAM,
+    CELERY,
     CSHARP_EVENTS,
     JMS,
 )
