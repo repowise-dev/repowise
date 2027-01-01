@@ -17,12 +17,7 @@ from sqlalchemy import select
 
 from repowise.core.analysis.external_systems import package_key
 from repowise.core.analysis.external_systems.pypi_imports import PYPI_IMPORT_NAMES, pypi_dist_key
-from repowise.core.inventory.usage import (
-    LANGUAGE_ECOSYSTEM,
-    UsageIndex,
-    load_usage_index,
-    lookup_key,
-)
+from repowise.core.inventory.usage import UsageIndex, load_usage_index, lookup_key
 
 INVENTORY_VERSION = 1
 
@@ -36,18 +31,18 @@ def _key(decl: Any) -> str:
 
 
 def _packages_by_file(index: UsageIndex, language: dict[str, str]) -> dict[str, set[str]]:
-    """The declared packages each file imports, by link or by import name."""
+    """The declared packages each file imports: by link, and in Python by module name."""
     out: dict[str, set[str]] = {}
     decl_by_id = {d.id: d for d in index.declarations}
     for src, dst, _names in index.edges:
         decl = decl_by_id.get(index.nodes.get(dst))  # type: ignore[arg-type]
         if decl is not None:
             out.setdefault(src, set()).add(_key(decl))
-    for decl in index.declarations:
+    # Only PyPI packages are imported under another name we know (Pillow as PIL).
+    for decl in (d for d in index.declarations if d.ecosystem == "pypi"):
         for node, basis in index.match(decl.name, decl.ecosystem)[1].items():
             for src, _names in index.by_target.get(node, ()) if basis == "inferred" else ():
-                # A name alone can be another ecosystem's: Python's ``glob`` is not npm's.
-                if LANGUAGE_ECOSYSTEM.get(language.get(src, "")) == decl.ecosystem:
+                if language.get(src) == "python":
                     out.setdefault(src, set()).add(_key(decl))
     return out
 

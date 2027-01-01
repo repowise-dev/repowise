@@ -860,6 +860,20 @@ async def test_hotspots_leave_out_test_code_and_name_files_outside_components(ct
     assert items["hotspots"]["reason"] == "3 hotspot file(s) across 2 component(s)"
 
 
+async def test_sql_with_an_owner_gives_no_bus_factor_and_is_not_called_unowned(ctx):
+    """Git rows of documents and data are ``history_only``, and no rollup reads them."""
+    from repowise.core.components.store import component_rollups
+    from repowise.core.persistence.models import GitMetadata
+
+    ctx.session.add(GitMetadata(repository_id=ctx.repository_id, file_path="db/a.sql",
+                                primary_owner_name="Ann", is_hotspot=True, history_only=True))  # fmt: skip
+    await ctx.session.flush()
+    rolled = await component_rollups(ctx.session, ctx.repository_id, {"db": ["db/a.sql"]}, set())
+    for figure in ("hotspots", "bus_factor"):
+        assert rolled["db"][figure]["basis"] == "unavailable"
+        assert "documents, data and config files are not counted" in rolled["db"][figure]["reason"]
+
+
 async def test_the_whole_repository_is_folded_from_the_components_reads(ctx, monkeypatch):
     from repowise.core.components import store
     from repowise.core.persistence.models import GraphNode, HealthFileMetric
