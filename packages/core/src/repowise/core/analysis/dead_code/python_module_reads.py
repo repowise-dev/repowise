@@ -13,12 +13,12 @@ from __future__ import annotations
 
 import ast
 import re
-import warnings
 from collections import defaultdict
 from collections.abc import Container, Iterator
 from pathlib import PurePosixPath
 from typing import Any
 
+from ...pyparse import parse_python
 from .models import DeadCodeFindingData, DeadCodeKind
 
 #: Called on the module with a written name, these touch that name only: the
@@ -80,10 +80,8 @@ def _handed_on(importer: Any, source: bytes | None) -> set[str]:
     if not modules:
         return set()
     try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")  # the file's own, such as a bad escape
-            tree = ast.parse(source or b"(")
-    except (SyntaxError, ValueError, RecursionError):
+        tree = parse_python(source or b"(")
+    except SyntaxError:
         return set().union(*modules.values())
     return set().union(*(modules[name] for name in _used_whole(tree, modules)))
 
@@ -145,7 +143,7 @@ def _touches_a_written_name(node: ast.AST) -> bool:
         and name.value not in _OPEN_ATTRIBUTES
         # Longer than the name and its quotes: in parts, ``"do_" "export"``.
         and name.lineno == name.end_lineno
-        and name.end_col_offset - name.col_offset == len(name.value) + 2
+        and name.end_col_offset - name.col_offset == len(name.value.encode("utf-8", "surrogatepass")) + 2
         and _NAMED_ACCESS_RE.fullmatch(_written(node.func)) is not None
     )
 

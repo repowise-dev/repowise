@@ -84,6 +84,7 @@ def test_a_module_handed_on_keeps_its_names_for_review(tmp_path, line, use):
         ("import shop.actions", "shop.actions.used(name)"),
         ("import shop.actions as acts", "patch.object(acts, 'used')"),
         ("import shop.actions as acts", "mock.patch.object(acts, 'used')"),
+        ("import shop.actions as acts", "getattr(acts, 'usé', name)"),
         ("import shop.actions as acts", "monkeypatch.setattr(acts, 'used', name)"),
         ("import shop.actions as acts\nfrom . import actions as own", "acts.used(dispatch(own))"),
         ("from shop.actions import used", "dispatch(used, name)"),
