@@ -173,9 +173,11 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   offered when it uses a `ref` or `out` name without returning it
   (`by_ref_lost`), when it awaits and its helper would take or return a
   `Span<T>` or `ReadOnlySpan<T>` (`async_stack_only`), when its helper would
-  take or return a value of an anonymous type (`anonymous_type`), or when it
-  uses a local function declared outside it that it does not take as a plain
-  `Func` or `Action` parameter (`local_function`). A C or C++ span is not
+  take or return a local whose initializer shows an anonymous type (`new { }`,
+  or a query or LINQ call over one; the result of another method is not read)
+  (`anonymous_type`), or when it uses a local function declared outside it
+  that it does not take as a `Func` or `Action` parameter (`local_function`).
+  That parameter is not checked for `Span<T>` types, which need C# 13. A C or C++ span is not
   offered when it takes `sizeof` of a local array the helper would receive as
   a parameter, where the array is only a pointer (`array_decays`).
 - COBOL (`extract_paragraph.py`): the span moves into a new paragraph that the

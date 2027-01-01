@@ -38,7 +38,7 @@ _SELECTS = frozenset({"Select", "SelectMany", "Join", "GroupJoin", "Zip", "Aggre
 # Calls keyed by their first selector, holding the source's elements unless a
 # second selector replaces them.
 _GROUPS = frozenset({"GroupBy", "ToDictionary", "ToLookup"})
-# Types whose static methods take the values they hand on as arguments.
+# Types whose static methods take the values they hand on as first argument.
 _STATIC_SOURCES = frozenset({"Enumerable", "Queryable", "Task", "ValueTask"})
 # Calls whose result is no element of their source.
 _MEASURES = frozenset(
@@ -177,8 +177,11 @@ def _call(node: Node, names: set[str]) -> bool:
     args = node.child_by_field_name("arguments")
     values = [a.named_children[-1] for a in args.named_children if a.named_children]
     static = node_text(source) in _STATIC_SOURCES
-    held = any(_anonymous(v, names) for v in (values if static else (source,)))
+    # A later argument of a static call can be keys (``ExceptBy``), not elements.
+    held = any(_anonymous(v, names) for v in (values[:1] if static else (source,)))
     selected = [_selected(v, names, held) for v in values if v.type == _LAMBDA]
+    if name == "Zip" and not selected:  # a tuple of both sources' elements
+        return held or any(_anonymous(v, names) for v in values)
     if name in _SELECTS:
         return selected[-1:] == [True]
     if name in _GROUPS:
