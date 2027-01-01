@@ -179,3 +179,31 @@ def test_invalid_supported_extensions_stamp_is_treated_as_unstamped(tmp_path):
     stamp_supported_extensions(state)
     assert not language_set_moved(state)
     assert asyncio.run(resolve_newly_covered_extensions(tmp_path, state)) == frozenset()
+
+
+def test_failed_store_read_leaves_stamp_absent_and_retries(tmp_path, monkeypatch):
+    from repowise.core.ingestion import extractor_claims
+
+    repo = _indexed_repo(tmp_path, stamp=None, add_vb=True)
+
+    async def _fail_db(*_args, **_kwargs):
+        raise RuntimeError("store temporarily unavailable")
+
+    monkeypatch.setattr(extractor_claims, "_indexed_extensions", _fail_db)
+    assert asyncio.run(resolve_newly_covered_extensions(repo, _state(repo))) is None
+    _update(repo, monkeypatch)
+    assert SUPPORTED_EXTENSIONS_KEY not in _state(repo)
+
+    # Once the store read works again, the next update completes and stamps the set.
+    monkeypatch.undo()
+    _update(repo, monkeypatch)
+    assert _state(repo)[SUPPORTED_EXTENSIONS_KEY] == sorted(current_supported_extensions())
+
+
+def test_failed_git_listing_leaves_stamp_absent(tmp_path, monkeypatch):
+    repo = _indexed_repo(tmp_path, stamp=None, add_vb=True)
+
+    monkeypatch.setattr(language_set, "_tracked_supported_extensions", lambda *_a, **_k: None)
+    assert asyncio.run(resolve_newly_covered_extensions(repo, _state(repo))) is None
+    _update(repo, monkeypatch)
+    assert SUPPORTED_EXTENSIONS_KEY not in _state(repo)
