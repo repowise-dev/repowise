@@ -604,6 +604,17 @@ class TestOrmProviders:
         contracts = DataExtractor().extract(tmp_path, "svc")
         assert any(c.contract_id == "data::app_users" for c in contracts)
 
+    def test_jpa_table_attributes_in_any_order(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "src/main/java/User.java",
+            '@Entity\n@Table(schema = "crm", name = "app_users",\n'
+            '    indexes = @Index(name = "idx_email", columnList = "email"))\n'
+            "public class User {}\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "svc")
+        assert [c.contract_id for c in contracts] == ["data::crm.app_users"]
+
     def test_jpa_entity_class_convention(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
