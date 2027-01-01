@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from repowise.core.analysis.doc_drift import resolver
 from repowise.core.analysis.doc_drift.extractor import extract
 from repowise.core.analysis.doc_drift.models import DocReference, DriftKind, DriftVerdict
 from repowise.core.analysis.doc_drift.resolver import (
@@ -907,6 +908,24 @@ def test_an_html_heading_declares_an_anchor():
     assert verdicts == [DriftVerdict.RESOLVED, DriftVerdict.MISSING]
 
 
+def test_open_makefiles_are_looked_for_once_per_document(monkeypatch):
+    text = "`cd api`, then " + ", ".join(f"`make gone{i}`" for i in range(5))
+    manifests = {"Makefile": "build:\n\techo\n", "docs/Makefile": "%: Makefile\n\tsphinx $@\n"}
+    idx = _index(tree=frozenset({"README.md", *manifests}), docs={"README.md": text}, manifests=manifests)
+    searched = []
+
+    class Counted:
+        def finditer(self, text):
+            searched.append(text)
+            return ENTERS_RE.finditer(text)
+
+    ENTERS_RE = resolver._ENTERS_RE
+    monkeypatch.setattr(resolver, "_ENTERS_RE", Counted())
+    verdicts = [resolve(idx, ref).verdict for ref in extract(text, "README.md")]
+    assert verdicts == [DriftVerdict.MISSING] * 5
+    assert searched == [text]
+
+
 @pytest.mark.parametrize(
     ("doc", "text", "verdict"),
     [
@@ -914,6 +933,8 @@ def test_an_html_heading_declares_an_anchor():
         ("README.md", "`cd docs`, then `make html`.", DriftVerdict.UNCHECKABLE),
         ("README.md", "`make -C docs html` or `make html`", DriftVerdict.UNCHECKABLE),
         ("README.md", "`cd docs/api`, then `make html`.", DriftVerdict.MISSING),
+        ("README.md", "`cd src`, `cd ./docs/`, then `make html`.", DriftVerdict.UNCHECKABLE),
+        ("README.md", "`abcd docs`, `cd docs-old`, then `make html`.", DriftVerdict.MISSING),
         ("docs/README.md", "Run `make html`.", DriftVerdict.UNCHECKABLE),
     ],
 )

@@ -780,8 +780,7 @@ async def _reviewers(
     kept = [
         s
         for s in candidates
-        if (s["email"] or "").strip().lower() not in own
-        and (s["name"] or "").strip().lower() not in own
+        if own.isdisjoint(map(_folded, (s["name"], s["email"], *s["other_emails"])))
     ][:REVIEWER_LIMIT]
     # Listed by name: the order says nothing about who matters more.
     return sorted(
@@ -821,7 +820,11 @@ def _change_people(repo_root: str, shas: list[str]) -> set[str]:
         for trailer in (parts[2] if len(parts) > 2 else "").split("\x1e"):
             if m := _CO_AUTHOR.match(trailer):
                 people.update(m.groups())
-    return {p.strip().lower() for p in people if p and p.strip()}
+    return {_folded(p) for p in people if p and p.strip()}
+
+
+def _folded(name_or_email: str | None) -> str:
+    return " ".join((name_or_email or "").split()).lower()
 
 
 def _workspace(

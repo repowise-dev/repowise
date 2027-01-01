@@ -380,6 +380,24 @@ async def test_a_finding_item_with_no_tests_stays_unknown(async_session) -> None
     )
 
 
+async def test_tests_are_read_only_for_files_with_a_finding_item(async_session, monkeypatch) -> None:
+    from repowise.core.persistence.crud.analysis import fix_first as loader
+
+    rid = await seed_fix_first(async_session)
+    read: list[str] = []
+    original = loader.validation_inputs
+
+    async def recording(session, repo_id, suggestions, target_files, **kwargs):
+        read.extend(target_files)
+        return await original(session, repo_id, suggestions, target_files, **kwargs)
+
+    monkeypatch.setattr(loader, "validation_inputs", recording)
+    items = (await load_fix_first(async_session, rid, limit=None)).items
+    # The plan of src/core.py speaks for its findings, so none of them is an item.
+    assert any(f["file_path"] == "src/core.py" for f in FINDINGS)
+    assert read == [i.target.file_path for i in items if i.kind == "finding"] == ["src/plain.py"]
+
+
 async def test_loader_counts_dormant_causes_and_dead_code(async_session) -> None:
     from repowise.core.persistence.models import DeadCodeFinding
     from tests.unit.health.fix_first_rows import _perf

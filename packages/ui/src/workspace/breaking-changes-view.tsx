@@ -63,9 +63,8 @@ export function BreakingChangesView({
     const when = formatRelativeTimeOrNull(report.generated_at, "");
     return (
       <Quiet>
-        No contract compatibility findings in the most recent update
-        {when ? ` (${when})` : ""}: no provider changed in a way that breaks, or might break, a
-        linked consumer.
+        The last update{when ? ` (${when})` : ""} found no provider change that breaks, or might
+        break, a linked consumer.
       </Quiet>
     );
   }

@@ -74,6 +74,12 @@ def test_failed_git_persist_is_retried_by_the_next_workspace_update(
     assert state["last_sync_commit"] == c1
     assert state["pending_repair"] == {"from_commit": c0, "steps": ["Git persist"]}
 
+    # Failing again after a reset to c0 leaves the reset itself unrepaired.
+    _git(repo, "reset", "-q", "--hard", c0)
+    result = asyncio.run(update_single_repo_index(repo))
+    assert result.pending_repair == {"from_commit": c1, "steps": ["Git persist"]}
+    _git(repo, "reset", "-q", "--hard", c1)
+
     # HEAD has not moved, but the repo still owes the failed range.
     assert asyncio.run(_repo_is_stale(repo, include_working_tree=False))[0]
 

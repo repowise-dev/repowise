@@ -54,7 +54,14 @@ from .suggest import (
     git_renames,
     suggest_all,
 )
-from .symbols import SymbolMiss, SymbolOptions, SymbolRecheck, resolve_symbols
+from .symbols import (
+    UNANSWERED,
+    SymbolMiss,
+    SymbolOptions,
+    SymbolRecheck,
+    resolve_symbols,
+    still_unanswered,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -215,7 +222,7 @@ class DocDriftAnalyzer:
         extracted.save()
         if self._repo_root is not None:
             tally.excuse_ignored(index, partial(git_ignored, self._repo_root))
-        self._resolve_symbols(candidates.refs, tally)
+        unanswered = self._resolve_symbols(candidates.refs, tally)
         step("resolve")
 
         min_conf = float(cfg.get("min_confidence", DEFAULT_MIN_CONFIDENCE))
@@ -244,12 +251,20 @@ class DocDriftAnalyzer:
             documents=frozenset(documents),
             resolved_references=tally.resolved,
             symbol_scope=candidates.scope(),
+            unanswered=frozenset((ref.doc_path, ref.target) for ref in unanswered),
+            unanswered_names=still_unanswered(
+                {symbol_name(ref.raw) for ref in unanswered}, candidates.recheck
+            ),
         )
 
-    def _resolve_symbols(self, refs: list[DocReference], tally: _Tally) -> None:
-        """The symbol kind, batched over every document's candidates."""
+    def _resolve_symbols(self, refs: list[DocReference], tally: _Tally) -> list[DocReference]:
+        """The symbol kind, batched over every document's candidates.
+
+        Returns the references git gave no answer for.
+        """
+        unanswered: list[DocReference] = []
         if not refs or self._symbols is None or self._repo_root is None:
-            return
+            return unanswered
         for outcome in resolve_symbols(
             refs,
             root=self._repo_root,
@@ -259,6 +274,9 @@ class DocDriftAnalyzer:
         ):
             if outcome is not None:  # ``None``: not a symbol reference
                 tally.record(*outcome)
+                if outcome[0].detail == UNANSWERED:
+                    unanswered.append(outcome[0].ref)
+        return unanswered
 
     def _findings(
         self,

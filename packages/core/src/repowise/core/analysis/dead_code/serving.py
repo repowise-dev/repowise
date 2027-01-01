@@ -20,7 +20,7 @@ from repowise.core.analysis.dead_code.constants import (
     _RUN_NOT_IMPORTED_LANGUAGES,
     _UNJUDGED_INTERNAL_LANGUAGES,
 )
-from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_delete
+from repowise.core.analysis.dead_code.deletion_gate import is_safe
 from repowise.core.analysis.dead_code.ran_veto import stored_ran_line
 from repowise.core.analysis.dead_code.risk_factors import (
     LIST_FLOOR,
@@ -472,22 +472,6 @@ def build_summary(
     if outside_production:
         summary["outside_production"] = outside_production
     return summary
-
-
-def is_safe(f: Any) -> bool:
-    """Re-derive deletion-readiness for a stored finding.
-
-    Mirrors the API/CLI: the persisted boolean is only ever downgraded, never
-    trusted blindly, so config/bootstrap/database/environment/script/asset
-    files (and findings written before risk factors existed) never read as
-    safe-to-delete.
-    """
-    return effective_safe_to_delete(
-        field(f, "confidence"),
-        field(f, "file_path"),
-        field(f, "safe_to_delete"),
-        field(f, "kind"),
-    )
 
 
 PRODUCTION_ORIGIN = "production"

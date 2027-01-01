@@ -7,11 +7,13 @@ existing GitMetadata + DeadCodeFinding rows; no ingestion changes.
 
 from __future__ import annotations
 
+from collections import Counter
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.author_identity import same_person_on_screen
 from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
 from repowise.server.schemas import (
     KnowledgeMatrixResponse,
@@ -107,7 +109,11 @@ def _to_profile(acc: _OwnerAccumulator, module_totals: dict[str, int]) -> OwnerP
 
     co_authors: list[OwnerCoAuthor] = []
     total_touched = max(len(acc.files_touched), 1)
-    for other_key, shared in acc.coauthor_shared.most_common(25):
+    # The subject's own other addresses are not somebody else.
+    others = [(acc.name, acc.email), *acc.coauthor_meta.values()]
+    own = {list(acc.coauthor_meta)[i - 1] for i in same_person_on_screen(others)[0][1:]}
+    shared_with = Counter({k: n for k, n in acc.coauthor_shared.items() if k not in own})
+    for other_key, shared in shared_with.most_common(25):
         name, email = acc.coauthor_meta.get(other_key, (other_key, None))
         co_authors.append(
             OwnerCoAuthor(
@@ -140,7 +146,7 @@ def _to_profile(acc: _OwnerAccumulator, module_totals: dict[str, int]) -> OwnerP
         top_files=top_files,
         files_touched_total=len(acc.files_touched),
         co_authors=co_authors,
-        co_authors_total=len(acc.coauthor_shared),
+        co_authors_total=len(shared_with),
         commit_categories=dict(acc.commit_categories),
     )
 

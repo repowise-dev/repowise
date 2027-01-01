@@ -288,3 +288,23 @@ class TestReactRouterFrameworkMode:
         graph = self._edges(tmp_path, tech_stack=["remix"])
         assert "framework:react-router" not in graph
         assert not graph.has_edge("app/routes.ts", "app/routes/home.tsx")
+
+    def test_peer_dependency_links_route_helpers(self, tmp_path: Path) -> None:
+        self._write_app(tmp_path)
+        (tmp_path / "package.json").write_text(
+            '{"peerDependencies": {"@react-router/dev": "^7.0.0"}}'
+        )
+        graph = self._edges(tmp_path)
+        assert graph.has_edge("framework:react-router", "app/root.tsx")
+        assert graph.has_edge("framework:react-router", "app/routes.ts")
+        assert graph.has_edge("app/routes.ts", "app/routes/home.tsx")
+
+    def test_optional_dependency_links_route_helpers(self, tmp_path: Path) -> None:
+        self._write_app(tmp_path)
+        (tmp_path / "package.json").write_text(
+            '{"optionalDependencies": {"@react-router/dev": "^7.0.0"}}'
+        )
+        graph = self._edges(tmp_path)
+        assert graph.has_edge("framework:react-router", "app/root.tsx")
+        assert graph.has_edge("framework:react-router", "app/routes.ts")
+        assert graph.has_edge("app/routes.ts", "app/routes/home.tsx")

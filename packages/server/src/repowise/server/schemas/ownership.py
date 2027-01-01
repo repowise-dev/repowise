@@ -186,6 +186,9 @@ class KnowledgeMatrixAuthor(BaseModel):
     email: str | None
     last_commit_at: str | None
     active: bool  # committed in the 90 days before HEAD
+    #: The key this person is listed under first, when the same full name also
+    #: commits from another address. Shares stay per key.
+    same_as: str | None = None
 
 
 #: One file: (dir index, file name, nloc, health score, is_hotspot, bus_factor,
@@ -253,6 +256,8 @@ class ModuleHealthDetail(ModuleHealthSummary):
 class ReviewerSuggestion(BaseModel):
     name: str
     email: str | None
+    #: The same person's further addresses, counted in this row.
+    other_emails: list[str] = []
     score: float  # 0-1 composite
     recent_commits: int  # commits in the last 90d across the requested paths
     owned_paths: list[str]

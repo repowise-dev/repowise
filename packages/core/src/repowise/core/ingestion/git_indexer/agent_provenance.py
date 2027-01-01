@@ -76,6 +76,7 @@ from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import structlog
 
@@ -519,7 +520,11 @@ class AgentTraceIndex:
         line_intervals: dict[str, list[tuple[int, int]]] | None = None,
         line_intervals_by_model: dict[str, dict[str, list[tuple[int, int]]]] | None = None,
         human_records: list[tuple[str, frozenset[str]]] | None = None,
+        *,
+        read: bool = True,
     ) -> None:
+        # False when the trace file could not be read: no share is then known.
+        self._read = read
         self._by_revision: dict[str, list[tuple[str, frozenset[str], str | None]]] = {}
         for revision, agent, paths, model_id in records or []:
             self._by_revision.setdefault(revision, []).append((agent, paths, model_id))
@@ -546,6 +551,13 @@ class AgentTraceIndex:
         the repo ships no traces. The caller merges this into per-file
         ``git_metadata`` (see the indexer's path-keyed merge)."""
         return self._line_shares
+
+    def row_fields(self, path: str) -> dict[str, Any]:
+        """The ``git_metadata`` line-share fields of *path*; none when the read failed."""
+        if not self._read:
+            return {}
+        lines, models = self._line_shares.get(path, (0, {}))
+        return {"agent_line_count": lines, "agent_line_model_json": json.dumps(models)}
 
     @classmethod
     def load(cls, repo: object) -> AgentTraceIndex:
@@ -574,7 +586,7 @@ class AgentTraceIndex:
             text = path.read_text(encoding="utf-8", errors="replace")
         except Exception as exc:  # a trace read must never break the git index
             logger.warning("agent_trace_read_failed", error=str(exc))
-            return cls()
+            return cls(read=False)
         records: list[tuple[str, str, frozenset[str], str | None]] = []
         human_records: list[tuple[str, frozenset[str]]] = []
         line_intervals: dict[str, list[tuple[int, int]]] = {}

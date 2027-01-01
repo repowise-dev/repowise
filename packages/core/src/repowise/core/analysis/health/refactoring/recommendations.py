@@ -45,7 +45,7 @@ from repowise.core.test_paths import is_test_support_path, names_test_for, paire
 
 from .annotations import PlanAnnotations, partner_rows
 from .commands import TestRuns, commands_for_tests, keeps_runs, plan_runs
-from .models import RefactoringSuggestion
+from .models import RefactoringSuggestion, shown_evidence
 from .render import list_plan
 
 RecommendationView = Literal["canonical", "file_spread"]
@@ -186,13 +186,37 @@ def blast_size(suggestion: RefactoringSuggestion) -> int:
     return max(counts, default=max(0, len(affected_files(suggestion)) - 1))
 
 
+#: The plans whose ``callers`` is :func:`callers_of_files`. Move Method counts its method's own.
+SUMMED_CALLERS: frozenset[str] = frozenset({"extract_helper", "break_cycle"})
+
+
+def callers_of_files(blast: Mapping[str, Any], dependents: Mapping[str, float]) -> int | None:
+    """The users of the files a plan changes, summed. ``None`` when it names no file."""
+    files = _string_list(blast.get("files"))
+    return sum(int(dependents.get(path, 0.0) or 0.0) for path in files) if files else None
+
+
+def users_now(
+    refactoring_type: str, file_path: str, blast: Mapping[str, Any], dependents: Mapping[str, float]
+) -> dict[str, int]:
+    """The counts of users in *blast* that *dependents* answers, as they are now."""
+    if refactoring_type == "extract_class":
+        return {"dependents_count": int(dependents.get(file_path, 0.0) or 0.0)}
+    if refactoring_type not in SUMMED_CALLERS:
+        return {}
+    callers = callers_of_files(blast, dependents)
+    return {} if callers is None else {"callers": callers}
+
+
 def enrich_blast_radius(suggestion: RefactoringSuggestion, centrality: Mapping[str, float]) -> None:
     """Preserve the legacy caller rollup while centrality has one owner."""
     blast = dict(suggestion.blast_radius or {})
-    if "callers" not in blast and "dependents_count" not in blast:
-        files = _string_list(blast.get("files"))
-        if files:
-            blast["callers"] = sum(int(centrality.get(path, 0.0) or 0.0) for path in files)
+    if (
+        "callers" not in blast
+        and "dependents_count" not in blast
+        and (callers := callers_of_files(blast, centrality)) is not None
+    ):
+        blast["callers"] = callers
     suggestion.blast_radius = blast
 
 
@@ -1164,7 +1188,7 @@ class Recommendation:
             "line_end": suggestion.line_end,
             # Rendered texts stay on detail (:meth:`detail_dict`).
             "plan": list_plan(suggestion.plan or {}),
-            "evidence": suggestion.evidence or {},
+            "evidence": shown_evidence(suggestion.evidence or {}),
             "impact_delta": round(float(suggestion.impact_delta or 0.0), 3),
             "effort_bucket": suggestion.effort_bucket,
             "blast_radius": suggestion.blast_radius or {},

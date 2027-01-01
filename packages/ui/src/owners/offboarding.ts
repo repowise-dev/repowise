@@ -24,6 +24,7 @@ import {
   groupByDir,
   mostNamed,
   personAt,
+  samePerson,
   type KnowledgeFileFacts,
   type KnowledgePerson,
 } from "./knowledge-files";
@@ -87,16 +88,22 @@ function leaverIndices(matrix: KnowledgeMatrix, keys: readonly string[]): Set<nu
   return new Set(keys.flatMap((key) => (keyIndex.has(key) ? [keyIndex.get(key)!] : [])));
 }
 
-/** What the leavers hold of one file, and the strongest author who stays. */
+/**
+ * What the leavers hold of one file, and the strongest author who stays. A
+ * leaver's other address counts as staying in the numbers, which are per
+ * address, but is never the one who takes over.
+ */
 function fileExposure(
+  matrix: KnowledgeMatrix,
   shares: KnowledgeMatrixShare[],
   leaving: ReadonlySet<number>,
+  gone: ReadonlySet<string>,
 ): { lost: number; heir: KnowledgeMatrixShare | null } {
   let lost = 0;
   let heir: KnowledgeMatrixShare | null = null;
   for (const entry of shares) {
     if (leaving.has(entry[0])) lost += entry[1];
-    else if (!heir || entry[1] > heir[1]) heir = entry;
+    else if ((!heir || entry[1] > heir[1]) && !gone.has(samePerson(matrix, entry[0]))) heir = entry;
   }
   return { lost, heir };
 }
@@ -152,6 +159,7 @@ export function simulateOffboarding(
   { changedOnly = false }: OffboardingOptions = {},
 ): OffboardingResult {
   const leaving = leaverIndices(matrix, leavingKeys);
+  const gone = new Set(Array.from(leaving, (i) => samePerson(matrix, i)));
   const files: OffboardingFile[] = [];
   let touchedFiles = 0;
   let trackedFiles = 0;
@@ -160,7 +168,7 @@ export function simulateOffboarding(
     if (changedOnly && !row[8]) continue;
     trackedFiles += 1;
     totalNloc += row[2];
-    const { lost, heir } = fileExposure(row[7], leaving);
+    const { lost, heir } = fileExposure(matrix, row[7], leaving, gone);
     if (lost <= 0) continue;
     touchedFiles += 1;
     if (1 - lost < threshold) files.push(atRiskFile(matrix, row, lost, heir));

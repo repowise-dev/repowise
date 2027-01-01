@@ -292,7 +292,8 @@ export interface FileDetailResponse {
   wiki_page: FileWikiPageRef | null;
   document_symbols?: DocumentSymbolRef[];
   document_symbol_count?: number;
-  health: FileDetailHealth;
+  /** Null for a file health was never read for, such as a README or a config file. */
+  health: FileDetailHealth | null;
   git: FileDetailGit | null;
   coverage: FileDetailCoverage | null;
   graph: FileDetailGraph | null;

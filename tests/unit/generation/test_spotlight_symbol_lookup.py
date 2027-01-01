@@ -42,6 +42,7 @@ def _run(selection: Selection) -> tuple[Any, _Gen]:
     gen = _Gen()
     run = SimpleNamespace(
         gen=gen,
+        repo_files={"app/auth.py": pf},
         parsed_files=[pf],
         sel_api_paths=set(),
         source_map={},

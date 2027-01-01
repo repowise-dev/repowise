@@ -160,6 +160,19 @@ async function highlightSource(
   }
 }
 
+/** Whether the full aggregate would give the Health tab something to show. */
+function healthTabHasBody({
+  health,
+  function_blame,
+  function_blame_count,
+}: FileDetailResponse): boolean {
+  if (!health) return false;
+  // The count rather than the array: slim drops the rows, so an empty array and
+  // a dropped one are the same shape on the wire.
+  const blame = function_blame_count ?? function_blame.length;
+  return health.metric !== null || health.findings.length > 0 || blame > 0;
+}
+
 export default async function FileEntityPage({ params, searchParams }: Props) {
   const { id, path } = await params;
   const { tab, line } = await searchParams;
@@ -222,13 +235,7 @@ export default async function FileEntityPage({ params, searchParams }: Props) {
   const refetchTabs: FilePageTab[] = [];
   if (!wantsFull) {
     if (detail.wiki_page) refetchTabs.push("doc");
-    // `function_blame_count` is why this reads the count rather than the array:
-    // slim drops the rows, so an empty array and a dropped one are the same
-    // shape on the wire, and guessing either way is wrong for some file.
-    const blame = detail.function_blame_count ?? detail.function_blame.length;
-    if (detail.health.metric || detail.health.findings.length > 0 || blame > 0) {
-      refetchTabs.push("health");
-    }
+    if (healthTabHasBody(detail)) refetchTabs.push("health");
   }
   const covered = detail.coverage;
   const highlightPossible =
@@ -273,14 +280,14 @@ export default async function FileEntityPage({ params, searchParams }: Props) {
     coverageCodeHtml,
     sourceCodeHtml,
     highlightLine,
-    healthPanel: (
+    healthPanel: detail.health ? (
       <FileHealthPanel
         repoId={id}
         filePath={detail.file_path}
         health={detail.health}
         functionBlame={detail.function_blame}
       />
-    ),
+    ) : undefined,
     testsPanel: <FileTestsPanel repoId={id} filePath={detail.file_path} />,
     docReferencesPanel: (
       <FileDocReferencesPanel repoId={id} filePath={detail.file_path} />

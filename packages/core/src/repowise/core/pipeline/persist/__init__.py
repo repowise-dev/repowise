@@ -57,6 +57,7 @@ from .graph import (
     prune_absent_graph_rows,
     prune_absent_symbol_rows,
     prune_absent_synthetic_nodes,
+    prune_graph_rows_without_snapshot,
     restore_stored_complexity,
     stamp_edges_parser_fingerprint,
     stored_graph_fingerprint,

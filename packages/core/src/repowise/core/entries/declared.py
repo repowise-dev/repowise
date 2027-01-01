@@ -64,12 +64,15 @@ def text_commands(
             continue
         python = path.endswith(".py")
         lines = read(path)
+        text = "\n".join(lines)
+        if (".add_parser(" if python else ".command(") not in text:
+            continue
         rx = _ARGPARSE if python else _COMMANDER
         found = [(i, m) for i, line in enumerate(lines) for m in rx.finditer(line)]
         if not found:
             continue
         # A declaration quoted in a comment or a string is none.
-        code = mask_source("\n".join(lines), ".py" if python else ".js", strings=True).split("\n")
+        code = mask_source(text, ".py" if python else ".js", strings=True).split("\n")
         for i, m in found:
             if code[i][m.start()] == ".":
                 out.append(Entry(path, CLI, _cli_name(program, m.group(1)), f"{path}:{i + 1}"))

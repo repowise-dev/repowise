@@ -22,6 +22,7 @@ from repowise.core.ingestion.git_indexer.records import GitHistoryCoverage, GitI
 
 def _fake_result() -> SimpleNamespace:
     return SimpleNamespace(
+        health_report=SimpleNamespace(),
         file_count=3,
         symbol_count=9,
         generated_pages=[],
@@ -97,8 +98,12 @@ def captured(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         lambda _path, state, **_k: seen.update(saved_state=state),
     )
     monkeypatch.setattr(ws_mod, "write_editor_project_files", lambda *_a, **_k: [])
+    # The files the index run read, which the views need the text of.
+    monkeypatch.setattr(ws_mod, "tree_of_result", lambda _result: "held files")
     monkeypatch.setattr(
-        ws_mod, "refresh_read_snapshots", lambda path: seen.setdefault("snapshots", []).append(path)
+        ws_mod,
+        "refresh_read_snapshots",
+        lambda *args: seen.setdefault("snapshots", []).append(args),
     )
     return seen
 
@@ -198,7 +203,7 @@ def test_workspace_member_stores_its_read_snapshots(
     finding, so the member's counts are not all "not judged"."""
     repo = _run(tmp_path, SimpleNamespace(provider_name="omp", model_name="omp/default"))
 
-    assert captured["snapshots"] == [repo.path]
+    assert captured["snapshots"] == [(repo.path, "held files")]
 
 
 def test_workspace_member_persists_the_shared_git_coverage(

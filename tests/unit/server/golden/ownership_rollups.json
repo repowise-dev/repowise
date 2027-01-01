@@ -630,12 +630,17 @@
       {
         "name": "Bob Stone",
         "email": "4242+bob@users.noreply.github.com",
-        "score": 1.35,
+        "other_emails": [
+          "bob@example.com"
+        ],
+        "score": 1.85,
         "recent_commits": 0,
         "owned_paths": [
-          "src/api.py"
+          "src/api.py",
+          "src/core.py"
         ],
         "co_change_paths": [
+          "lib/util.py",
           "src/api.py"
         ],
         "reasons": [
@@ -646,6 +651,7 @@
       {
         "name": "Alice",
         "email": "alice@example.com",
+        "other_emails": [],
         "score": 1.05,
         "recent_commits": 0,
         "owned_paths": [
@@ -662,24 +668,9 @@
         ]
       },
       {
-        "name": "Bob Stone",
-        "email": "bob@example.com",
-        "score": 0.5,
-        "recent_commits": 0,
-        "owned_paths": [
-          "src/core.py"
-        ],
-        "co_change_paths": [
-          "lib/util.py"
-        ],
-        "reasons": [
-          "co-change history",
-          "touched"
-        ]
-      },
-      {
         "name": "Carol",
         "email": null,
+        "other_emails": [],
         "score": 0.1,
         "recent_commits": 0,
         "owned_paths": [
@@ -700,6 +691,7 @@
       {
         "name": "Alice",
         "email": "alice@example.com",
+        "other_emails": [],
         "score": 0.75,
         "recent_commits": 0,
         "owned_paths": [

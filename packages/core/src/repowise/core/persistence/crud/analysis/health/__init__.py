@@ -44,6 +44,7 @@ from .metrics import (
     sort_metrics_worst_first,
     upsert_health_metrics,
 )
+from .model_reads import load_model_reads, save_model_reads
 from .snapshots import (
     FILE_TREND_SNAPSHOT_WINDOW,
     HEALTH_SNAPSHOT_RETENTION,
@@ -87,6 +88,7 @@ __all__ = [
     "health_exclude_spec",
     "health_finding_priorities",
     "list_health_snapshots",
+    "load_model_reads",
     "open_finding_count",
     "prune_unscored_health_rows",
     "refresh_health_classifications",
@@ -94,6 +96,7 @@ __all__ = [
     "save_health_findings",
     "save_health_metrics",
     "save_health_snapshot",
+    "save_model_reads",
     "sort_metrics_worst_first",
     "update_health_finding_status",
     "upsert_health_findings",

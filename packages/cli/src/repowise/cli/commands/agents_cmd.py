@@ -312,9 +312,17 @@ def _render_writes(payload: dict) -> None:
             table.add_row(agent["id"], "-", "[dim]nothing to do[/dim]", "no config at this scope")
 
     console.print(table)
+    # The same note can come back from more than one scope for one target
+    # (Kiro's MCP reminder is emitted by both the project and user install).
+    # It is one thing left for the user to do, so print it once; different
+    # notes all print, in the order they came.
+    printed: set[str] = set()
     for agent in payload["agents"]:
         for write in agent["writes"].values():
             for note in write["notes"]:
+                if note in printed:
+                    continue
+                printed.add(note)
                 console.print(f"  [yellow]{note}[/yellow]")
     if not payload["changed"]:
         console.print("[dim]Everything was already up to date.[/dim]")

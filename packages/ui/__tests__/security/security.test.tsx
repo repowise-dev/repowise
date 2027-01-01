@@ -173,3 +173,22 @@ describe("FindingsByDirectory (deprecated)", () => {
     expect(screen.getByRole("rowheader", { name: /^src\/\s?app$/ })).toBeInTheDocument();
   });
 });
+
+describe("the kind of a finding", () => {
+  it("reads in words, and a search finds it by either name", () => {
+    render(
+      <SecurityFindingsTable
+        findings={[finding("src/auth.ts", "low", "security_sensitive_symbol"), finding("src/run.py", "high", "my_rule")]}
+      />,
+    );
+    expect(screen.getAllByText("Security-sensitive name").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("my rule").length).toBeGreaterThan(0);
+    expect(screen.queryByText("security_sensitive_symbol")).toBeNull();
+
+    for (const query of ["sensitive name", "security_sensitive"]) {
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: query } });
+      expect(screen.getAllByText("Security-sensitive name").length).toBeGreaterThan(0);
+      expect(screen.queryByText("my rule")).toBeNull();
+    }
+  });
+});

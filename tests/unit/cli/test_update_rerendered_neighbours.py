@@ -21,7 +21,6 @@ from repowise.cli.commands.update_cmd.command import _drop_from_decay
 from repowise.cli.commands.update_cmd.deterministic import (
     load_file_page_render_keys,
     load_prior_page_ids,
-    load_spotlight_render_keys,
     with_stored_git_meta,
 )
 from repowise.core.generation.interlinking import stored_titles
@@ -153,14 +152,22 @@ def test_prior_bodies_only_for_rerendered_files(tmp_path: Path) -> None:
             ("file_page:a.py", "a.py"),
             ("symbol_spotlight:a.py::f", "a.py::f"),
             ("file_page:b.py", "b.py"),
+            ("symbol_spotlight:b.py::g", "b.py::g"),
         ],
     )
 
     prior = load_prior_page_ids(tmp_path, content_paths=["a.py"])
 
-    assert set(prior) == {"file_page:a.py", "symbol_spotlight:a.py::f", "file_page:b.py"}
+    assert set(prior) == {
+        "file_page:a.py",
+        "symbol_spotlight:a.py::f",
+        "file_page:b.py",
+        "symbol_spotlight:b.py::g",
+    }
     assert prior["file_page:a.py"].content == "body of a.py"
     assert prior["symbol_spotlight:a.py::f"].content == "body of a.py::f"
+    # Any spotlight may be rendered again, so its stored render key is read.
+    assert prior["symbol_spotlight:b.py::g"].content == "body of b.py::g"
     # The rest carry what a link to them needs: their name and state, no body.
     assert prior["file_page:b.py"].content == ""
     assert prior["file_page:b.py"].title == "b.py"
@@ -194,7 +201,6 @@ def test_stored_pages_of_another_repository_are_left_out(tmp_path: Path) -> None
 
     assert set(load_prior_page_ids(tmp_path)) == {page_id for page_id, _ in own}
     assert set(load_file_page_render_keys(tmp_path)) == {"file_page:a.py"}
-    assert set(load_spotlight_render_keys(tmp_path)) == {"a.py"}
 
 
 def test_rerendered_page_is_not_decayed() -> None:
@@ -247,6 +253,7 @@ def test_neighbours_keep_their_pages_when_git_rows_are_unreadable() -> None:
     from repowise.cli.commands.update_cmd import command
 
     run = SimpleNamespace(
+        wiki_refresh=False,
         repo_path=Path("."),
         git_meta_map={"changed.py": {"commit_count_total": 1}},
         file_diffs=[SimpleNamespace(path="changed.py"), SimpleNamespace(path="new.py")],
@@ -277,12 +284,14 @@ def test_a_full_render_ranks_hotspots_over_every_stored_row(tmp_path, monkeypatc
         parsed_files=[],
         affected=SimpleNamespace(regenerate=[]),
         file_diffs=[],
+        state={},
         working_tree_only=True,
         git_meta_map={},
         git_decay_map={},
         exclude_patterns=[],
         full_generation=scope == "full_generation",
         renderer_changed=scope == "renderer_changed",
+        whole_wiki=bool(scope),
         index_only=True,
     )
 
@@ -322,6 +331,7 @@ def test_a_page_built_from_code_reads_the_rows_its_update_stores(
         parsed_files=[],
         affected=SimpleNamespace(regenerate=["a.py", "b.py"]),
         file_diffs=[],
+        state={},
         index_only=index_only,
         working_tree_only=working_tree_only,
         git_meta_map={"a.py": {"file_path": "a.py", "commit_count_90d": 4}},
@@ -329,6 +339,7 @@ def test_a_page_built_from_code_reads_the_rows_its_update_stores(
         exclude_patterns=[],
         full_generation=False,
         renderer_changed=False,
+        whole_wiki=False,
     )
 
     command._analyze_changes(run)

@@ -182,3 +182,18 @@ async def test_health_readers_skip_history_only_rows(async_session) -> None:
     }
     # The display readers still list it.
     assert await count_git_function_blame(async_session, repo.id) == 2
+
+
+@pytest.mark.asyncio
+async def test_replace_drops_the_rows_of_a_file_left_without_functions(async_session) -> None:
+    from repowise.core.persistence.crud import replace_git_function_blame_for_files
+
+    repo = await insert_repo(async_session)
+    await upsert_git_function_blame_bulk(
+        async_session, repo.id, [_row("a.py::old", mods=3), _row("b.py::other", mods=1)]
+    )
+    await replace_git_function_blame_for_files(async_session, repo.id, [], file_paths=["a.py"])
+    await async_session.commit()
+
+    rows = [r.symbol_id for r in await get_git_function_blames(async_session, repo.id)]
+    assert rows == ["b.py::other"]

@@ -364,7 +364,7 @@ class TestFingerprint:
 
     def test_length(self, simple_graph_builder):
         fp = compute_kg_fingerprint(simple_graph_builder)
-        assert len(fp) == 16
+        assert [len(part) for part in fp.split("-")] == [16, 16]
 
 
 class TestToDict:

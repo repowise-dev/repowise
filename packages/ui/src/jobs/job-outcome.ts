@@ -6,8 +6,8 @@
  */
 
 export interface ProviderIssue {
-  /** "auth" | "rate_limit" | "unreachable" | "model_not_found" | "not_found" |
-   *  "docs_skipped"; a client words known kinds itself and shows `message`
+  /** "auth" | "account" | "rate_limit" | "unreachable" | "model_not_found" |
+   *  "not_found" | "docs_skipped"; a client words known kinds itself and shows `message`
    *  for any other. */
   kind: string;
   /** Plain English hint saying what went wrong and what to do. */

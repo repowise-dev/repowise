@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json as _json
 import logging
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from ...gc_pause import full_gc_spaced
 from ...ingestion.git_indexer import GIT_HISTORY_VERSION_KEY, git_history_stale
 from ...ingestion.git_indexer._constants import _DEFAULT_COMMIT_LIMIT
 from ...pipeline.incremental.prune import (
@@ -19,9 +23,11 @@ from ...pipeline.incremental.prune import (
     PruneHoldError,
     standing_hold,
 )
+from ...pipeline.uncommitted_reads import redone_paths, undone_reads, with_undone
 from .state import commit_exists, get_head_commit, member_error, read_repo_state
 
 if TYPE_CHECKING:
+    from ...pipeline.incremental.rescore import LeftOutPass
     from ...pipeline.persist import HeldPrune
 
 _log = logging.getLogger("repowise.workspace.update")
@@ -128,6 +134,8 @@ class RepoUpdateResult:
     symbol_count: int = 0
     error: str | None = None
     first_time_indexed: bool = False  # True if this run was a first-time index
+    # Why an earlier update's repair was given up, with the re-index command.
+    repair_dropped: str | None = None
     # state.json "knowledge_graph" summary block when this run refreshed the
     # KG; None means the persisted block is still current. State-file writes
     # stay with the caller, so the block rides on the result.
@@ -138,10 +146,16 @@ class RepoUpdateResult:
     # tree state has no ``last_sync_commit`` to diff against. A commit-anchored
     # run only drops the paths it settled; None leaves the stored list alone.
     working_tree_paths: list[str] | None = None
+    # The files this run redid from disk, None when it redid none. Its caller asks git
+    # which are uncommitted and has them stored (``pipeline.uncommitted_reads``).
+    redone_paths: set[str] | None = None
+    uncommitted_reads: dict[str, bool] | None = None
     # Seconds per phase of the incremental path (``PhaseTimings.totals``):
     # ``run`` for the whole update and the CLI update's phase names below it.
     # None on every other path.
     phase_timings: dict[str, float] | None = None
+    # CPU seconds beside them (``PhaseTimings.cpu_totals``).
+    phase_cpu_seconds: dict[str, float] | None = None
     # True when this run walked the whole git history and persisted every row,
     # so the caller stamps ``git_history_version``.
     git_history_refreshed: bool = False
@@ -154,6 +168,8 @@ class RepoUpdateResult:
     # reached the store, so the caller can stamp ``last_full_rescore_at`` /
     # ``health_analyzer_version``.
     health_rescored: bool = False
+    # True when it should have been and was not: the caller stamps a re-score as owed.
+    health_owed: bool = False
     # True when every tracked file's security findings were rescanned with this
     # build's scanner, so the caller can stamp ``security_scanner_version``.
     security_rescanned: bool = False
@@ -224,9 +240,13 @@ async def _incremental_repo_update(
 
     Raises on failure — the caller falls back to the full pipeline.
     """
-    from ...pipeline.incremental import persist_incremental_index, rebuild_graph_and_git
+    from ...pipeline.incremental import (
+        persist_incremental_index,
+        rebuild_graph_and_git,
+    )
     from ...pipeline.incremental.feature import incremental_graph_enabled
     from ...pipeline.incremental.repair import record_repair_marker
+    from ...pipeline.incremental.rescore import LeftOutPass
     from ...pipeline.phase_timing import PhaseTimings, timed
     from ...pipeline.phases.git import drop_transient_git_signals, transient_git_signals
     from ...repo_config import load_repo_config
@@ -298,7 +318,13 @@ async def _incremental_repo_update(
         timings=timings,
     )
 
-    partial_health_report, dead_code_report, doc_drift_report = await _partial_analysis(
+    (
+        partial_health_report,
+        dead_code_report,
+        doc_drift_report,
+        measured,
+        changed_health,
+    ) = await _partial_analysis(
         repo_path,
         base_ref,
         file_diffs,
@@ -311,7 +337,17 @@ async def _incremental_repo_update(
         timings=timings,
     )
 
-    blame = transient_git_signals(git_meta_map)
+    left_out = (
+        LeftOutPass(
+            file_diffs,
+            base_ref,
+            transient_git_signals(git_meta_map),
+            measured,
+            changed_health,
+        )
+        if rescore_health
+        else None
+    )
     # Drop the transient, non-serializable ``BlameIndex`` before persistence.
     drop_transient_git_signals(list(git_meta_map.values()))
 
@@ -337,6 +373,7 @@ async def _incremental_repo_update(
     from ...pipeline.incremental.graph import persisted_paths
 
     failed_steps: list[str] = []
+    write_began = datetime.now(UTC)
     await persist_incremental_index(
         repo_path,
         graph_builder,
@@ -346,6 +383,9 @@ async def _incremental_repo_update(
         persisted_paths(file_diffs, graph_builder),
         # The pass always runs here, so no report means it raised.
         dead_code_failed=dead_code_report is None,
+        # A re-score of every file follows when it did not run here.
+        health_failed=bool(file_diffs) and partial_health_report is None and not rescore_health,
+        left_out=left_out,
         doc_drift_report=doc_drift_report,
         current_graph_file_paths={pf.file_info.path for pf in parsed_files},
         # Tombstones pages for deleted/renamed paths.
@@ -361,13 +401,20 @@ async def _incremental_repo_update(
         timings=timings,
     )
 
-    # Ceiling: a failed re-score leaves the changed files' stored health as it
-    # was until the next re-score; the result says health was not re-scored.
+    # A failed re-score leaves the changed files' stored health as it was: the
+    # result says so, and the next update re-scores.
     rescored_report = None
     if rescore_health:
         with timed(timings, "rescore"):
             rescored_report = await _rescore_repo_health(
-                repo_path, graph_builder, parsed_files, merged_excludes, blame, timings
+                repo_path,
+                graph_builder,
+                parsed_files,
+                merged_excludes,
+                left_out,
+                timings,
+                rewrite_since=write_began,
+                failed_steps=failed_steps,
             )
     security_rescanned = False
     if rescan_security:
@@ -393,8 +440,9 @@ async def _incremental_repo_update(
             )
         )
 
+    report = None if rescore_health or rescan_security else partial_health_report
     kg_state = _export_kg_state(repo_path, alias, kg)
-    marker: dict[str, Any] = {}
+    marker: dict[str, Any] = {"last_sync_commit": get_head_commit(repo_path)}
     record_repair_marker(marker, state, failed_steps)
     timings.stop("run")
     return RepoUpdateResult(
@@ -404,11 +452,15 @@ async def _incremental_repo_update(
         symbol_count=sum(pf.symbol_count for pf in parsed_files),
         kg_state=kg_state,
         phase_timings=timings.totals,
+        phase_cpu_seconds=timings.cpu_totals,
         working_tree_paths=working_tree_paths,
+        redone_paths=redone_paths(file_diffs, graph_builder, parsed_files, report),
         git_history_refreshed=bool(full_git_summaries) and "Git persist" not in failed_steps,
         # The re-score reads git rows from the store: scored over rows that did
         # not land, it is not stamped, so the next run re-scores with the walk.
         health_rescored=rescored_report is not None and "Git persist" not in failed_steps,
+        health_owed=(rescore_health and rescored_report is None)
+        or marker.get("health_analyzer_version") == 0,
         security_rescanned=security_rescanned,
         graph_update=getattr(graph_builder, "incremental_graph_decision", None),
         pending_repair=marker.get("pending_repair"),
@@ -420,15 +472,18 @@ async def _rescore_repo_health(
     graph_builder: Any,
     parsed_files: list,
     exclude_patterns: list[str],
-    blame: dict[str, dict[str, Any]] | None = None,
+    left_out: LeftOutPass,
     timings: Any = None,
+    *,
+    rewrite_since: datetime,
+    failed_steps: list[str],
 ) -> Any:
     """Every file's health re-scored against the just-persisted history, or ``None``.
 
-    Best-effort, like the CLI's periodic re-score: on failure the stored
-    scores stand and the result says health was not re-scored.
+    Best-effort, like the CLI's periodic re-score: on failure the changed
+    files get their own pass and the result says health was not re-scored.
     """
-    from ...pipeline.incremental.rescore import rescore_health_from_store
+    from ...pipeline.incremental.rescore import rescore_health_from_store, score_left_out
 
     try:
         return await rescore_health_from_store(
@@ -437,13 +492,22 @@ async def _rescore_repo_health(
             parsed_files,
             exclude_patterns,
             log=_log.info,
-            # The changed-files health write that snapshots was skipped.
+            # A deleted file's prune may have taken one already.
             snapshot=True,
-            blame=blame,
+            rewrite_since=rewrite_since,
+            left_out=left_out,
             timings=timings,
         )
     except Exception:
         _log.warning("Health re-score failed for %s", repo_path, exc_info=True)
+    await score_left_out(
+        repo_path,
+        left_out,
+        parsed_files,
+        failed_steps=failed_steps,
+        rewrite_since=rewrite_since,
+        log=_log.warning,
+    )
     return None
 
 
@@ -529,10 +593,13 @@ def _changed_file_diffs(
         )
         working_tree_paths = sorted(dirty)
 
-    file_diffs = merge_file_diffs(
-        detector.get_changed_files(base_ref, head),
-        working_tree_diffs,
+    file_diffs = detector.with_undone_commits(
+        merge_file_diffs(detector.get_changed_files(base_ref, head), working_tree_diffs),
+        base_ref,
+        state.get("last_sync_commit"),
+        head,
     )
+    file_diffs = with_undone(file_diffs, undone_reads(state, detector))
     file_diffs = detector.with_claim_changes(file_diffs, claim_changes)
     if not include_working_tree and state.get("working_tree_paths"):
         working_tree_paths = detector.unsettled_working_tree_paths(
@@ -553,11 +620,13 @@ async def _partial_analysis(
     git_decay_map: dict[str, dict] | None = None,
     health: bool = True,
     timings: Any = None,
-) -> tuple[Any, Any, Any]:
+) -> tuple[Any, Any, Any, set[str], Callable[[], Any]]:
     """Partial health, dead-code and doc-drift reports over the changed files.
 
-    Returns ``(partial_health_report, dead_code_report, doc_drift_report)``;
-    ``health=False`` skips the health pass and returns ``None`` for it.
+    Returns ``(partial_health_report, dead_code_report, doc_drift_report, measured,
+    changed_health)``; ``health=False`` skips the health pass and returns ``None`` for
+    it. ``measured`` are then the changed files whose complexity was measured, and
+    ``changed_health`` runs the pass later over the same inputs.
     """
     from ...pipeline.incremental import (
         DocDriftUpdate,
@@ -565,7 +634,9 @@ async def _partial_analysis(
         load_stored_file_signals,
         load_stored_function_mod_p80,
         load_stored_git_meta,
+        load_stored_model_reads,
         load_stored_performance_callers,
+        load_unanswered_doc_names,
         run_doc_drift_partial,
         run_partial_analysis,
     )
@@ -578,6 +649,7 @@ async def _partial_analysis(
         # Repo-wide p80, so the Function Hotspot gate scores against the full repo.
         stored_function_mod_p80 = await load_stored_function_mod_p80(repo_path, log=_log.info)
         stored_file_signals = await load_stored_file_signals(repo_path, log=_log.info)
+        stored_model_reads = await load_stored_model_reads(repo_path, log=_log.info)
         performance_changed_paths = {diff.path for diff in file_diffs}
         performance_changed_paths.update(
             diff.old_path for diff in file_diffs if getattr(diff, "old_path", None)
@@ -586,25 +658,36 @@ async def _partial_analysis(
             repo_path, performance_changed_paths, log=_log.info
         )
         # Without a coverage_map the changed files would lose their stored coverage.
-        stored_coverage_map = await load_stored_coverage_map(repo_path, log=_log.info)
+        stored_coverage_map, coverage_moved = await load_stored_coverage_map(
+            repo_path,
+            indexed={pf.file_info.path for pf in parsed_files},
+            added=any(diff.status in ("added", "renamed") for diff in file_diffs),
+            log=_log.info,
+        )
+        unanswered_names = await load_unanswered_doc_names(repo_path, log=_log.info)
 
-    partial_health_report, dead_code_report = run_partial_analysis(
+    analyze = functools.partial(
+        run_partial_analysis,
         repo_path,
         graph_builder,
-        git_meta_map,
-        parsed_files,
-        file_diffs,
+        parsed_files=parsed_files,
+        file_diffs=file_diffs,
         source_map=source_map,
         stored_git_meta=stored_git_meta,
         git_decay_map=git_decay_map,
         stored_performance_callers=stored_performance_callers,
         repo_function_mod_p80=stored_function_mod_p80,
         stored_file_signals=stored_file_signals,
+        stored_model_reads=stored_model_reads,
         coverage_map=stored_coverage_map,
+        coverage_moved=coverage_moved,
         log=_log.info,
-        health=health,
         timings=timings,
         base_ref=base_ref,
+    )
+    measured: set[str] = set()
+    partial_health_report, dead_code_report = analyze(
+        git_meta_map=git_meta_map, health=health, measured=measured
     )
     doc_drift_report = run_doc_drift_partial(
         graph_builder,
@@ -612,9 +695,17 @@ async def _partial_analysis(
         repo_path=repo_path,
         log=_log.info,
         timings=timings,
-        update=DocDriftUpdate.from_file_diffs(base_ref, file_diffs),
+        update=DocDriftUpdate.from_file_diffs(base_ref, file_diffs, unanswered_names),
     )
-    return partial_health_report, dead_code_report, doc_drift_report
+    # The caller strips the blame from the rows before it stores them.
+    rows = {} if health else {path: dict(row) for path, row in git_meta_map.items()}
+    return (
+        partial_health_report,
+        dead_code_report,
+        doc_drift_report,
+        measured,
+        lambda: analyze(git_meta_map=rows, dead_code=False)[0],
+    )
 
 
 def _export_kg_state(repo_path: Path, alias: str, kg: Any) -> dict[str, Any] | None:
@@ -732,7 +823,11 @@ async def update_single_repo_index(
     if reason is None:
         # Re-cover a range an earlier update failed to persist, as the
         # single-repo update does.
-        from ...pipeline.incremental.repair import resolve_repair_base, unchecked_repair_marker
+        from ...pipeline.incremental.repair import (
+            dropped_repair_line,
+            resolve_repair_base,
+            unchecked_repair_marker,
+        )
 
         base_ref, give_up = resolve_repair_base(repo_path, state, str(base_ref), None)
         if give_up is not None:
@@ -753,6 +848,8 @@ async def update_single_repo_index(
         if incremental_result is not None:
             if unrepaired is not None and incremental_result.pending_repair is None:
                 incremental_result.pending_repair = unrepaired
+            if give_up is not None and incremental_result.updated:
+                incremental_result.repair_dropped = dropped_repair_line(give_up, repo_path)
             return incremental_result
         reason = "update_failed"
 
@@ -866,20 +963,21 @@ async def _try_incremental_update(
     from ...ingestion.document_extractors import DocumentExtractionError
 
     try:
-        result = await _incremental_repo_update(
-            repo_path,
-            state=state,
-            base_ref=base_ref,
-            exclude_patterns=exclude_patterns,
-            include_working_tree=include_working_tree,
-            force_full_git=git_history_stale(state),
-            products_sink=products_sink,
-            # A history re-walk moves every file's git rows; re-score them all,
-            # as ``update_cmd.persistence.full_rescore_due`` does.
-            rescore_health=rescore_health
-            or (GIT_HISTORY_VERSION_KEY in state and git_history_stale(state)),
-            rescan_security=rescan_security,
-        )
+        with full_gc_spaced():
+            result = await _incremental_repo_update(
+                repo_path,
+                state=state,
+                base_ref=base_ref,
+                exclude_patterns=exclude_patterns,
+                include_working_tree=include_working_tree,
+                force_full_git=git_history_stale(state),
+                products_sink=products_sink,
+                # A history re-walk moves every file's git rows; re-score them all,
+                # as ``rescore_due.full_rescore_due`` does.
+                rescore_health=rescore_health
+                or (GIT_HISTORY_VERSION_KEY in state and git_history_stale(state)),
+                rescan_security=rescan_security,
+            )
     except PruneHoldError as exc:
         return RepoUpdateResult(
             alias=repo_path.name, updated=False, error=str(exc),
@@ -934,9 +1032,12 @@ async def _full_index_update(
             file_count=result.file_count,
             symbol_count=result.symbol_count,
             kg_state=kg_state,
+            redone_paths={parsed.file_info.path for parsed in getattr(result, "parsed_files", ())},
             git_history_refreshed=getattr(result, "git_summary", None) is not None,
             # The full pipeline scores every file with this build's analyzer.
             health_rescored=getattr(result, "health_report", None) is not None,
+            # Not for a file it could not read: one that never reads would be owed each time.
+            health_owed=getattr(result, "health_report", None) is None,
             # The full pipeline scans every file with this build's scanner.
             security_rescanned=True,
         )

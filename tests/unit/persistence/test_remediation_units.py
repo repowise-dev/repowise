@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 
 from repowise.core.persistence.models import (
     DeadCodeFinding,
@@ -782,3 +783,37 @@ async def test_only_a_provider_key_opens_its_file(ctx, monkeypatch) -> None:
     monkeypatch.setattr(_Collector, "lines", lambda _self, path: opened.append(path))
     await collect_units(ctx, load_finding_precision())
     assert set(opened) == {"scripts/tool.py", "README.md"}
+
+
+async def test_an_answer_to_a_unit_covers_the_functions_next_finding(ctx) -> None:
+    from repowise.core.report.first_look.marks import mark_item
+
+    ctx.session.add(
+        HealthFinding(
+            repository_id=ctx.repository_id,
+            file_path="src/core.py",
+            biomarker_type="nested_complexity",
+            severity="medium",
+            function_name="run",
+            health_impact=1.0,
+            public_id="hf_nested",
+        )
+    )
+    await ctx.session.flush()
+    units, _ = await collect_units(ctx, load_finding_precision())
+    unit = next(
+        u
+        for u in units
+        if u["kind"] == "complex_method" and u["locations"][0]["path"] == "src/core.py"
+    )
+    await mark_item(
+        ctx.session, ctx.repository_id, unit["id"], "ack", reason="known", repo_root=ctx.repo_root
+    )
+    found = await ctx.session.execute(
+        select(HealthFinding.public_id, HealthFinding.status).where(
+            HealthFinding.public_id.in_(("hf_run", "hf_nested", "hf_god"))
+        )
+    )
+    assert dict(found.all()) == {
+        "hf_run": "acknowledged", "hf_nested": "acknowledged", "hf_god": "open",
+    }

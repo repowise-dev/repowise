@@ -35,6 +35,12 @@ export function personAt(matrix: KnowledgeMatrix, index: number): KnowledgePerso
     : { key: String(index), name: "unknown", email: null };
 }
 
+/** Who a row index is on screen: one key for all the addresses of one person. */
+export function samePerson(matrix: KnowledgeMatrix, index: number): string {
+  const a = matrix.authors[index];
+  return a ? (a.same_as ?? a.key) : String(index);
+}
+
 /**
  * One author holds the file: the indexer's bus factor is exactly 1. A bus
  * factor of 0 means no history was indexed, which is not a risk.

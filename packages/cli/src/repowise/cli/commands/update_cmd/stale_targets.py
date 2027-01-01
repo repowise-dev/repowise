@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from repowise.core.docs_mode import resolve_docs_mode
 from repowise.core.settings.model import flag
 
 from .options import UpdateOptions, UpdateRun
+
+if TYPE_CHECKING:
+    from repowise.core.ingestion.change_detector import AffectedPages
 
 
 def can_regenerate_pages(run: UpdateRun, opts: UpdateOptions) -> bool:
@@ -24,6 +27,104 @@ def can_regenerate_pages(run: UpdateRun, opts: UpdateOptions) -> bool:
     from repowise.core.providers.llm.registry import provider_available_for_repo
 
     return provider_available_for_repo(run.repo_path)
+
+
+def pages_of_moved_links(
+    run: UpdateRun, opts: UpdateOptions, file_diffs: list
+) -> AffectedPages | None:
+    """The file pages of a wiki built from code whose text this change can move.
+
+    Those of the changed files and of both files of every link the change added or
+    dropped: a page lists the files its file uses and the ones that use it, never
+    what they contain. Rendering is free, so nothing is left stale unless
+    ``--cascade-budget`` asks for it, or only uncommitted files changed: that run
+    keeps the knowledge graph, and a page rendered without it loses its layer.
+
+    ``None`` when a model writes the wiki, or when nothing tells which links moved:
+    the caller then takes the importers of the changed files, within the budget.
+    """
+    from repowise.core.ingestion.change_detector import AffectedPages
+    from repowise.core.pipeline.incremental.graph import persisted_paths
+
+    # Also when this run defers its pages: they are then owed to the next one, and
+    # the graph it stores no longer tells which links moved.
+    if not (run.index_only and resolve_docs_mode(run.state) == "deterministic"):
+        return None
+    moved = _files_of_moved_links(run)
+    if moved is None:
+        return None
+    changed = dict.fromkeys(persisted_paths(file_diffs, run.graph_builder))
+    pages = [*changed, *sorted(moved - changed.keys())]
+    budget = len(pages) if opts.cascade_budget is None else max(opts.cascade_budget, 0)
+    if run.working_tree_only:
+        budget = min(budget, len(changed))
+    return AffectedPages(
+        regenerate=pages[:budget],
+        rename_patch=[],
+        decay_only=pages[budget:],
+        stale_due_to_budget=len(pages[budget:]),
+    )
+
+
+def leave_moved_links_stale(run: UpdateRun) -> None:
+    """Mark the file pages of a wiki a model writes whose links moved and this run does not render.
+
+    The cascade follows the importers in the graph as it is now, so it misses the file
+    a change starts or stops importing. No model writes a file page: a later update
+    renders it. Marked here, not through ``decay_only``: a run over the index alone
+    drops that list, and it reaches the pages a model writes above the file.
+    """
+    from repowise.cli.helpers import run_async
+
+    # With the index lost the store has no links to compare with: all would look moved.
+    moved = None if run.index_lost else _files_of_moved_links(run)
+    # A run over the index alone renders no page of this wiki, its planned ones included.
+    rendered = () if run.index_only else run.affected.regenerate
+    if not moved or not (left := moved.difference(rendered)):
+        return
+    try:
+        run_async(_mark_file_pages(run, left))
+    except Exception as exc:
+        run.degraded.append(f"Pages of moved imports: {exc}")
+
+
+async def _mark_file_pages(run: UpdateRun, paths: set[str]) -> None:
+    from repowise.cli.helpers import get_db_url_for_repo
+    from repowise.core.persistence import create_engine, create_session_factory, get_session
+    from repowise.core.persistence.crud import get_repository_by_path
+    from repowise.core.pipeline.persist import mark_stale_pages
+
+    engine = create_engine(get_db_url_for_repo(run.repo_path))
+    try:
+        async with get_session(create_session_factory(engine)) as session:
+            repo = await get_repository_by_path(session, str(run.repo_path))
+            if repo is not None:
+                await mark_stale_pages(session, repo.id, sorted(paths))
+    finally:
+        await engine.dispose()
+
+
+def _files_of_moved_links(run: UpdateRun) -> set[str] | None:
+    """The indexed files at either end of a link that moved; ``None`` when nothing tells."""
+    from repowise.core.pipeline.incremental.changes import (
+        SHORT_GRAPH,
+        GraphDelta,
+        files_with_moved_links,
+        files_with_unstored_links,
+    )
+
+    from .deterministic import load_stored_file_links
+
+    delta = getattr(run.graph_builder, "graph_delta", None)
+    if isinstance(delta, GraphDelta):
+        moved = files_with_moved_links(delta)
+    elif getattr(delta, "reason", None) == SHORT_GRAPH:
+        return None  # The links the graph lacks would look dropped.
+    elif (stored := load_stored_file_links(run.repo_path)) is not None:
+        moved = files_with_unstored_links(run.graph_builder.graph(), stored)
+    else:
+        return None
+    return moved & {pf.file_info.path for pf in run.parsed_files}
 
 
 def load_actionable_stale_targets(run: UpdateRun, opts: UpdateOptions) -> int:

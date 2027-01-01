@@ -12,7 +12,7 @@ from pathlib import Path
 
 import click
 
-from repowise.cli.ci import repo_root
+from repowise.cli.ci import CannotEvaluateError, cannot_evaluate, repo_root
 from repowise.cli.helpers import repo_index_session, run_async
 from repowise.cli.output import emit_json
 
@@ -51,7 +51,11 @@ def coverage_suggest_gates(repo: str | None, fmt: str) -> None:
     """
     from repowise.core.analysis.patch_coverage.suggest import render_yaml, unique_names
 
-    root = repo_root(repo)
+    try:
+        root = repo_root(repo)
+    except CannotEvaluateError as exc:
+        cannot_evaluate(fmt, exc.code, str(exc))
+
     layout = _layout(root)
     sources = [_codeowners(root), layout, _graph(root, {g.paths for g in layout.gates})]
     unique_names(sources)

@@ -55,9 +55,18 @@ def set_pending_decision_lanes(state: dict[str, Any], lanes: tuple[str, ...] | l
         state.pop(PENDING_DECISION_LANES_KEY, None)
 
 
-def record_decision_lanes(state: dict[str, Any], repo_path: Path, *, ran_with_model: bool) -> None:
-    """After a full extraction: pending is every model-only lane, or none with a model."""
-    set_pending_decision_lanes(state, () if ran_with_model else lanes_needing_model(repo_path))
+def record_decision_lanes(
+    state: dict[str, Any], repo_path: Path, report: Any, *, ran_with_model: bool
+) -> None:
+    """After a full extraction: pending is every model-only lane.
+
+    With a model only those *report* names as failed, so a later run retries them.
+    """
+    lanes = lanes_needing_model(repo_path)
+    if ran_with_model:
+        failures = getattr(report, "failures", None) or {}
+        lanes = tuple(lane for lane in lanes if lane in failures)
+    set_pending_decision_lanes(state, lanes)
 
 
 def pending_decision_lanes(state: Mapping[str, Any], repo_path: Path) -> tuple[str, ...]:

@@ -12,10 +12,12 @@ from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.doc_drift.constants import bucket_confidences
+from repowise.core.analysis.doc_drift.models import DocDriftFindingData, DriftKind
 from repowise.core.analysis.doc_drift.serialize import finding_dict, reference_dict
 
-from ...models import DocDriftFinding, DocDriftReference, WikiSymbol
+from ...models import DocDriftFinding, DocDriftReference, Repository, WikiSymbol
 from .._shared import _BATCH_SIZE
+from ..repository import record_unanswered_doc_names
 
 #: Width of the two ``String(1024)`` columns. ``target`` is lifted verbatim
 #: from a document rather than minted by the traverser, so a pathological
@@ -354,6 +356,39 @@ async def replace_doc_drift_references(
     )
 
 
+async def _stored_symbol_findings(
+    session: AsyncSession, repository_id: str, references: frozenset[tuple[str, str]]
+) -> list[DocDriftFindingData]:
+    """The stored ``symbol`` findings of *references*, to write back unchanged.
+
+    The run could not tell whether they still hold, so it may not remove them.
+    """
+    if not references:
+        return []
+    wanted = {(doc, target[:_PATH_COLUMN_WIDTH]) for doc, target in references}
+    stmt = select(DocDriftFinding).where(
+        DocDriftFinding.repository_id == repository_id, DocDriftFinding.kind == "symbol"
+    )
+    return [
+        DocDriftFindingData(
+            kind=DriftKind.SYMBOL,
+            file_path=row.file_path,
+            line_number=row.line_number,
+            target=row.target,
+            confidence=row.confidence,
+            reason=row.reason,
+            origin=row.origin,
+            evidence=json.loads(row.evidence_json or "[]"),
+            raw=row.raw,
+            context=row.context,
+            suggestion=row.suggestion or "",
+            suggestion_basis=row.suggestion_basis or "",
+        )
+        for row in (await session.execute(stmt)).scalars()
+        if (row.file_path, row.target) in wanted
+    ]
+
+
 async def replace_doc_drift_guarded(
     session: AsyncSession,
     repository_id: str,
@@ -371,13 +406,21 @@ async def replace_doc_drift_guarded(
     transaction, which then commits it: every drift row wiped, reported as one
     warning. On Postgres it also poisons the transaction.
 
+    A ``symbol`` reference git gave no answer for keeps its stored finding, and
+    its name is stored for the next update to look up again.
+
     Returns the number of findings inserted.
     """
     async with session.begin_nested():
+        unanswered = getattr(report, "unanswered", None) or frozenset()
+        kept = await _stored_symbol_findings(session, repository_id, unanswered)
+        repo = await session.get(Repository, repository_id)
+        if repo is not None:
+            record_unanswered_doc_names(repo, getattr(report, "unanswered_names", None) or {})
         written = await replace_doc_drift_findings(
             session,
             repository_id,
-            report.findings,
+            [*report.findings, *kept],
             scope=report.authoritative_paths,
             symbol_scope=getattr(report, "symbol_scope", None),
         )

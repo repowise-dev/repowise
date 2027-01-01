@@ -37,6 +37,7 @@ _REBUILT_NODE_ATTRS = frozenset(
 _SCOPE_REBUILT_NODE_ATTRS = frozenset(
     {"local_type_uses", OPEN_CALLS_ATTR}
 )
+_RESCOPED_NODE_ATTRS = _REBUILT_NODE_ATTRS | _SCOPE_REBUILT_NODE_ATTRS
 
 
 def _seed_nodes(
@@ -63,10 +64,10 @@ def _seed_nodes(
 
 def _fill_node_attrs(node: dict[str, Any], attrs: dict[str, Any], rescoped: bool) -> None:
     """Fill the attributes the parse does not set and this build will not stamp again."""
-    rebuilt = _REBUILT_NODE_ATTRS | _SCOPE_REBUILT_NODE_ATTRS if rescoped else _REBUILT_NODE_ATTRS
+    rebuilt = _RESCOPED_NODE_ATTRS if rescoped else _REBUILT_NODE_ATTRS
     for key, value in attrs.items():
-        if key not in rebuilt:
-            node.setdefault(key, value)
+        if key not in node and key not in rebuilt:
+            node[key] = value
 
 
 # The only edge types :func:`is_import_target_edge` can accept.
@@ -143,6 +144,8 @@ class ScopedBuildMixin:
         }
         dropped = _seed_nodes(graph, nodes, set(drop_paths), rescoped)
         added = 0
+        # ``add_edge`` without its checks and argument passing: this runs for every edge.
+        succ, pred = graph._succ, graph._pred
         for source, target, attrs in snapshot.get("edges", ()):
             if source in dropped or target in dropped:
                 continue
@@ -152,7 +155,10 @@ class ScopedBuildMixin:
                 graph.add_node(source, language="external", symbol_count=0, has_error=False)
             if target not in graph:
                 graph.add_node(target, language="external", symbol_count=0, has_error=False)
-            graph.add_edge(source, target, **attrs)
+            if (held := succ[source].get(target)) is None:
+                succ[source][target] = pred[target][source] = dict(attrs)
+            else:
+                held.update(attrs)
             added += 1
         return added
 

@@ -794,7 +794,7 @@ def test_detector_emits_suggestion_for_flagged_function():
     fn = _first(_PROCESS)
     share = s.evidence["ccn_removed"] / fn.ccn
     assert 0 < share < 1
-    assert s.evidence["recovered_share"] == round(share, 3)
+    assert s.evidence["recovered_share"] == round(share, 6)
     assert s.impact_delta == removal_gain(findings, [(findings[0], share)]) > 0
     # Plan shape is the locked schema.
     assert set(s.plan) == {

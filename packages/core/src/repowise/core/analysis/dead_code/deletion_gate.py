@@ -1,32 +1,40 @@
-"""Deletion readiness: the one rule that decides ``safe_to_delete``.
+"""The one rule that decides whether a finding is safe to delete or for review.
 
-Confidence ranks a finding; deletion readiness is a promise that removing it
-breaks nothing. Every reason a finding can never carry that promise lives
-here, so the analyzer and every read-time consumer give the same answer. The
-gate only withholds: it never raises confidence, never changes a tier, and
-never turns ``safe_to_delete`` on.
-
-Two entry points share one predicate (:func:`_blockers`):
+Confidence ranks a finding; "safe to delete" is a promise that removing it
+breaks nothing, so every condition here is needed. The gate only withholds: it
+never raises confidence, never changes a tier, and never turns
+``safe_to_delete`` on.
 
 - :func:`apply_deletion_gate` runs once at the end of an analysis, with the
   graph and repository root in hand, and writes an evidence line for each
   reason it withholds a finding.
-- :func:`effective_safe_to_delete` re-derives the flag for a stored row from
-  its columns alone (rows written before a reason existed). Reasons that need
-  the graph cannot fire there; the stored flag already carries them.
+- :func:`deletion_verdict` answers for a finding or stored row: safe, or the
+  plain reasons it is for review. It re-checks what the columns show, so a row
+  written before a reason existed is held to it. Reasons that need the graph
+  cannot fire there; the stored flag and evidence already carry them.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...code_origin import code_origin, path_origin
 from ...ingestion.symbol_identity import file_of_symbol
+from ..health.rows import field as read
 from .constants import _WEAK_RESOLVER_LANGUAGES
-from .risk_factors import REVIEW_ONLY_KINDS, SAFE_CONFIDENCE_THRESHOLD, path_risk_factors
+from .models import _LINES_UNKNOWN
+from .ran_veto import RAN_LINE_PREFIX
+from .risk_factors import (
+    DELETABLE_KINDS,
+    REVIEW_ONLY_REASONS,
+    SAFE_CONFIDENCE_THRESHOLD,
+    path_risk_factors,
+    risk_evidence,
+)
 
 if TYPE_CHECKING:
     from ...ingestion.open_calls import OpenCalls
@@ -101,18 +109,20 @@ class GateFacts:
 Blocker = Callable[[FindingView, GateFacts], str | None]
 
 
-def _base_reason(view: FindingView, _facts: GateFacts) -> str | None:
-    """The ladder's own bar: kind, confidence and runtime-load path risk."""
-    if view.kind in REVIEW_ONLY_KINDS:
-        return f"A {view.kind} finding is a review candidate, never deletion-ready"
-    if view.confidence < SAFE_CONFIDENCE_THRESHOLD:
-        return (
-            f"Confidence {view.confidence:.2f} is below the deletion-ready bar "
-            f"{SAFE_CONFIDENCE_THRESHOLD:.2f}"
-        )
-    if factors := path_risk_factors(view.file_path):
-        return f"Path carries a runtime-load risk factor ({', '.join(factors)})"
-    return None
+def _kind_reason(view: FindingView, _facts: GateFacts) -> str | None:
+    if view.kind in DELETABLE_KINDS:
+        return None
+    return REVIEW_ONLY_REASONS.get(view.kind or "", "This kind of finding is not proven by imports")
+
+
+def _path_reason(view: FindingView, _facts: GateFacts) -> str | None:
+    return risk_evidence(path_risk_factors(view.file_path))
+
+
+def _confidence_reason(view: FindingView, _facts: GateFacts) -> str | None:
+    if view.confidence >= SAFE_CONFIDENCE_THRESHOLD:
+        return None
+    return f"Confidence {view.confidence:.2f} is below {SAFE_CONFIDENCE_THRESHOLD:.2f}"
 
 
 def _docs_example_reason(view: FindingView, facts: GateFacts) -> str | None:
@@ -200,15 +210,18 @@ def _maybe_called(
     return found
 
 
-#: Every reason a finding is never deletion-ready, in evidence order.
+#: Every condition a finding has to pass, in evidence order. Confidence comes
+#: last: it says that something speaks against the finding, not what.
 _BLOCKERS: tuple[Blocker, ...] = (
-    _base_reason,
+    _kind_reason,
+    _path_reason,
     _docs_example_reason,
     _export_only_reason,
     _load_time_reason,
     _convention_load_reason,
     _weak_language_reason,
     _open_call_reason,
+    _confidence_reason,
 )
 
 
@@ -216,21 +229,79 @@ def _blockers(view: FindingView, facts: GateFacts) -> list[str]:
     return [line for check in _BLOCKERS if (line := check(view, facts))]
 
 
+class DeletionVerdict(NamedTuple):
+    """Safe to delete, or for review and why, the most specific reason first."""
+
+    safe: bool
+    reasons: tuple[str, ...] = ()
+
+
+def deletion_verdict(finding: Any) -> DeletionVerdict:
+    """The verdict on a finding in any shape: analyzer data, stored row, served row, mapping."""
+    if is_safe(finding):
+        return DeletionVerdict(True)
+    reasons = [*_recorded_doubts(finding), *_column_blockers(finding)]
+    return DeletionVerdict(False, tuple(dict.fromkeys(reasons)) or (_UNRECORDED,))
+
+
+def is_safe(finding: Any) -> bool:
+    """Whether a finding in any shape is safe to delete.
+
+    Monotonic: never True when its own flag is False.
+    """
+    return bool(read(finding, "safe_to_delete")) and not _column_blockers(finding)
+
+
 def effective_safe_to_delete(
     confidence: float,
     file_path: str,
-    stored_safe: bool = True,
-    kind: str | None = None,
+    stored_safe: bool,
+    kind: str | None,
 ) -> bool:
-    """Whether a stored finding is deletion-ready, from its columns alone.
+    """:func:`is_safe` for a caller that holds the columns and no row."""
+    return is_safe(
+        {
+            "confidence": confidence,
+            "file_path": file_path,
+            "safe_to_delete": stored_safe,
+            "kind": kind,
+        }
+    )
 
-    Monotonic: never True when ``stored_safe`` is False, so it is safe to
-    apply to rows persisted before a reason existed.
-    """
-    if not stored_safe:
-        return False
-    view = FindingView(kind=kind, file_path=file_path or "", confidence=float(confidence or 0.0))
-    return not _blockers(view, GateFacts())
+
+#: The reason for a row stored as not safe with nothing that says why.
+_UNRECORDED = "A check for a safe deletion did not pass"
+
+
+def _column_blockers(finding: Any) -> list[str]:
+    view = FindingView(
+        kind=read(finding, "kind"),
+        file_path=read(finding, "file_path") or "",
+        confidence=float(read(finding, "confidence") or 0.0),
+    )
+    return _blockers(view, GateFacts())
+
+
+def _recorded_doubts(finding: Any) -> list[str]:
+    """What the finding itself carries against a deletion: a run that saw it, another
+    repository that may use it, and the doubts its analysis raised."""
+    lines = [line for line in _evidence(finding) if line != _LINES_UNKNOWN]
+    ran = [line for line in lines if line.startswith(RAN_LINE_PREFIX)]
+    note = read(finding, "cross_repo_note")
+    # Of the other kinds, some say in several lines why they were flagged.
+    flagged_once = read(finding, "kind") in (*DELETABLE_KINDS, "unreachable_file")
+    doubts = [line for line in lines[1:] if line not in ran] if flagged_once else []
+    return [*ran, *([note] if note else []), *doubts]
+
+
+def _evidence(finding: Any) -> list[str]:
+    lines = read(finding, "evidence")
+    if lines is None:
+        try:
+            lines = json.loads(read(finding, "evidence_json") or "[]")
+        except (TypeError, ValueError):
+            return []
+    return [line for line in lines if isinstance(line, str)] if isinstance(lines, list) else []
 
 
 def weak_resolution_languages(graph: Any, languages: Iterable[str]) -> dict[str, str]:
@@ -323,9 +394,12 @@ def _new_lines(existing: Iterable[str], reasons: list[str]) -> list[str]:
 
 __all__ = [
     "WEAK_GUESSED_SHARE",
+    "DeletionVerdict",
     "FindingView",
     "GateFacts",
     "apply_deletion_gate",
+    "deletion_verdict",
     "effective_safe_to_delete",
+    "is_safe",
     "weak_resolution_languages",
 ]

@@ -18,6 +18,7 @@ from repowise.core.ingestion.dynamic_hints.cpp import (
     _FUNC_DEF_RE,
     _iter_func_defs,
 )
+from tests.unit._timing import assert_linear_growth
 
 
 def _reference(text: str) -> list[tuple[int, int, str]]:
@@ -119,18 +120,15 @@ def test_concatenated_corpus_matches_reference() -> None:
 def test_pathological_run_is_fast_and_equivalent() -> None:
     # The KeyboardListener.h shape: a multi-KB run of prefix-class chars
     # (identifiers, ::, commas, whitespace) with no parens. The full-text
-    # scan blows up combinatorially; windowed must stay instant and equal.
-    run = "static inline const std::vector<LetterKey> letters = {\n" + "".join(
-        f"    LetterKey::VK_{i},\n" for i in range(250)
-    ) + "};\n"
-    text = run + "void after(int x) {\n    run();\n}\n"
-    import time
+    # scan blows up combinatorially; windowed must stay linear and equal.
+    def text(keys: int) -> str:
+        run = "static inline const std::vector<LetterKey> letters = {\n" + "".join(
+            f"    LetterKey::VK_{i},\n" for i in range(keys)
+        ) + "};\n"
+        return run + "void after(int x) {\n    run();\n}\n"
 
-    t0 = time.monotonic()
-    got = _windowed(text)
-    elapsed = time.monotonic() - t0
-    assert got == _reference(text)
-    assert elapsed < 1.0
+    assert _windowed(text(250)) == _reference(text(250))
+    assert_linear_growth(_windowed, text(250), text(1000))
 
 
 _PIECES = (

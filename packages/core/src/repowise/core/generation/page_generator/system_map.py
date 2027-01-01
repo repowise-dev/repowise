@@ -2,9 +2,9 @@
 
 Everything here is read from what the run already holds: the parsed files and
 their graph, the declared dependencies, the curated entry points and the
-module pages. HTTP links are the one thing computed fresh, by running the
+module pages. HTTP links are the one thing computed here, by running the
 contract extractors over the in-memory sources, since a single-repository
-index does not store them.
+index does not store them. A file's own rows are kept between two maps.
 """
 
 from __future__ import annotations
@@ -18,8 +18,8 @@ import structlog
 from repowise.core.analysis.c4.containers import assign_containers
 from repowise.core.analysis.external_systems import build_declaration_links
 from repowise.core.build_units.services import NO_SERVICES, RepoServices, services_of_index
-from repowise.core.code_origin import code_origin
 from repowise.core.ingestion.languages.registry import REGISTRY
+from repowise.core.run_origins import origins_of_run
 from repowise.core.support_paths import is_support_path
 
 from ..architecture_map import SystemMap, build_system_map
@@ -31,12 +31,17 @@ _CODE_LANGUAGES = REGISTRY.code_languages()
 
 def build_run_system_map(run: Any) -> SystemMap | None:
     """The system map for *run*, or ``None`` when the structure cannot support one."""
+    origins = origins_of_run(run)
+    # Production code only, by the origin the health pass gives a file. Test,
+    # tooling, generated, vendored, build, docs-example and data files are never
+    # a box: a monorepo's fixture apps and release scripts drew in place of the
+    # product.
     files = {
         pf.file_info.path: pf.file_info.language
         for pf in run.parsed_files
         if pf.file_info.language in _CODE_LANGUAGES
         and not is_support_path(pf.file_info.path)
-        and _ships(run, pf)
+        and origins[pf.file_info.path] == "production"
     }
     if not files:
         return None
@@ -92,26 +97,6 @@ def _generated_module_targets(run: Any) -> set[str]:
     return targets
 
 
-def _ships(run: Any, pf: Any) -> bool:
-    """Whether *pf* is production code by its origin, read as the health pass reads it.
-
-    Test, tooling, generated, vendored, build, docs-example and data files are
-    never a box: a monorepo's fixture apps and release scripts drew in place of
-    the product.
-    """
-    path = pf.file_info.path
-    return (
-        code_origin(
-            path,
-            run.source_map.get(path),
-            is_test=bool(pf.file_info.is_test),
-            project=run.repo_name,
-            repo_root=run.repo_path,
-        )
-        == "production"
-    )
-
-
 def _database_clients(external_systems: list[dict], graph: Any) -> dict[str, str]:
     """``external:*`` node id -> database client name, for runtime dependencies."""
     declarations = [
@@ -134,7 +119,7 @@ def _http_links(
     from repowise.core.workspace.extractors import HttpExtractor
     from repowise.core.workspace.extractors.base import decoded_source
     from repowise.core.workspace.matching import match_contracts
-    from repowise.core.workspace.repo_routes import shared_mounts
+    from repowise.core.workspace.repo_routes import map_reads
 
     owner = assign_containers(services, files)
     suffixes = HttpExtractor.source_extensions()
@@ -146,7 +131,7 @@ def _http_links(
     root = Path(run.repo_path or ".").resolve()
     held = getattr(run.graph_builder, "held_routes", None)
     try:
-        route_reads, call_reads = shared_mounts(root, held) if run.repo_path else (None, None)
+        route_reads, call_reads = map_reads(root, held) if run.repo_path else (None, None)
         contracts = HttpExtractor().extract(
             root, root.name, files=sources, route_reads=route_reads, call_reads=call_reads
         )
@@ -154,6 +139,8 @@ def _http_links(
         # The map loses its runtime arrows, not its structure.
         log.warning("system_map.http_extraction_failed", error=str(exc))
         return [], set()
+    for reads in filter(None, (route_reads, call_reads)):
+        reads.save()
     # One service per container, so a call between containers counts as a link.
     scoped = [replace(c, service=owner.get(c.file_path)) for c in contracts]
     links = {(link.consumer_file, link.provider_file) for link in match_contracts(scoped)}

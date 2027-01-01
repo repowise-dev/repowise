@@ -192,11 +192,10 @@ class LinkIndex:
         if not ref:
             return None
         own_file = page_path.partition("::")[0]
-        # Bare file name (e.g. "wiki.py" → packages/.../wiki.py): the page's own
-        # file, then one in the folder the page is about, then one beside its file.
-        folder = PurePosixPath(own_file)
-        near = (own_file, str(folder / ref), str(folder.parent / ref))
-        if "." in ref and (page_id := self._page_of(self.files_by_name.get(ref), near)):
+        # Bare file name (e.g. "wiki.py" → packages/.../wiki.py).
+        named = self.files_by_name.get(ref) if "." in ref else None
+        near = _near_paths(own_file, ref) if isinstance(named, set) else ()
+        if page_id := self._page_of(named, near):
             return page_id
         # A path or page target written in full.
         if ref in self.by_target:
@@ -209,6 +208,13 @@ class LinkIndex:
         if isinstance(files, set):
             files = next((path for path in near if path in files), None)
         return self.by_path.get(files) if files else None
+
+
+def _near_paths(own_file: str, name: str) -> tuple[str, ...]:
+    """The files a shared *name* can mean on a page: the page's own file, then one in
+    the folder the page is about, then one beside its file."""
+    folder = PurePosixPath(own_file)
+    return (own_file, str(folder / name), str(folder.parent / name))
 
 
 # ---------------------------------------------------------------------------

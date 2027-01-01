@@ -173,6 +173,8 @@ def _update_output(
         index_only=index_only,
         parsed_files=[],
         renderer_changed=True,
+        whole_wiki=True,
+        wiki_refresh=False,
         repo_path=tmp_path,
         state={"docs_mode": docs_mode},
     )

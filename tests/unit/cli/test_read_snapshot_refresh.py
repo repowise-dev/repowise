@@ -40,13 +40,15 @@ def test_index_writes_and_update_restores_the_snapshots(tmp_path: Path) -> None:
     (repo / ".repowise").mkdir()
 
     asyncio.run(index_repo_full(repo))
-    assert _kinds(repo) == ["actions", "fix_first", "fix_first_counts", "test_masks"]
+    views = ["actions", "fix_first", "fix_first_counts", "test_masks"]
+    # A health pass writes the other row, which no view can bring back.
+    assert _kinds(repo) == sorted([*views, "model_reads"])
     counts = _payload(repo, "fix_first_counts")
 
     with sqlite3.connect(repo / ".repowise" / "wiki.db") as db:
         db.execute("DELETE FROM read_snapshots")
     refresh_read_snapshots(repo)
-    assert _kinds(repo) == ["actions", "fix_first", "fix_first_counts", "test_masks"]
+    assert _kinds(repo) == views
     # The restored item counts are the ones the index stored.
     assert _payload(repo, "fix_first_counts") == counts
 
@@ -82,7 +84,7 @@ def test_the_up_to_date_outcome_refreshes_the_views(tmp_path: Path, monkeypatch)
     _install_recorders(monkeypatch, calls)
     monkeypatch.setattr(upd_cmd, "try_acquire_update_lock", lambda *_: None)
     monkeypatch.setattr(
-        upd_cmd, "refresh_read_snapshots", lambda _p: calls.update(views=calls.get("views", 0) + 1)
+        upd_cmd, "refresh_read_snapshots", lambda *_: calls.update(views=calls.get("views", 0) + 1)
     )
     _invoke_update(repo)
     assert calls.get("views") == 1
@@ -99,7 +101,7 @@ def test_a_snapshot_not_written_is_named_with_its_error(tmp_path: Path, monkeypa
     async def opened(_root):
         yield (object(), "r1")
 
-    async def failing(_session, _repo_id):
+    async def failing(_session, _repo_id, _held):
         return [("component", TypeError("key must be bytes [red]x[/red]\n  long traceback"))]
 
     monkeypatch.setattr(helpers, "repo_index_session", opened)

@@ -100,7 +100,10 @@ UNRELATED_TABLES = frozenset(
 #: that compares keys never serves a stale one. The purge keeps them: a write
 #: that does not move the index (a decision, a commit-health row) leaves them
 #: valid. ``test_masks`` is ``analysis.test_reach.db.MASKS_SNAPSHOT_KIND``.
-SELF_KEYED_KINDS = frozenset({"test_masks"})
+#: ``model_reads`` is kept for another reason: the writers of the findings it goes
+#: with replace or drop it themselves (``crud.analysis.health.model_reads``).
+MODEL_READS_KIND = "model_reads"
+SELF_KEYED_KINDS = frozenset({"test_masks", MODEL_READS_KIND})
 
 #: What a recorded decision or a drained commit-health row writes.
 _DECISION_AND_COMMIT_HEALTH = frozenset(
@@ -505,6 +508,7 @@ def decode_or_none(tp: type, value: Any) -> Any | None:
 
 
 __all__ = [
+    "MODEL_READS_KIND",
     "NOT_READ_BY",
     "SELF_KEYED_KINDS",
     "UNRELATED_TABLES",

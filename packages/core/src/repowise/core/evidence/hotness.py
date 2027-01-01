@@ -43,7 +43,8 @@ Per run (thresholds from the ``evidence.*`` settings, :class:`HotnessRules`):
   (``analysis.health.worth.lead_reason``).
 - A deterministic tracer (a run whose rows carry call counts) orders
   functions within the run only: rank, never a share, never a lead.
-- *Freshness*: ``current`` at the indexed commit; ``body_unchanged`` from an
+- *Freshness*: ``current`` at the indexed commit, unless an uncommitted change
+  removed the function since; ``body_unchanged`` from an
   older commit whose function body is unchanged since (the digest stored at
   ingest equals the indexed one); otherwise ``stale``: kept, flagged, not
   ranked. A row measured under another symbol id follows its lineage to the
@@ -84,7 +85,7 @@ Two read models come out of one derivation (:class:`Hotness`):
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -474,12 +475,14 @@ def _run_rows(
         symbol_id = current.current_id(cost)
         if origins.get(file_of_symbol(symbol_id)) != "production":
             continue
+        # A digest was stored, so the function was indexed when the run was added.
+        removed = cost.body_digest is not None and symbol_id not in current.digest
         rows.append(
             _Row(
                 run,
                 cost,
                 symbol_id,
-                freshness=_freshness(at_head, cost.body_digest, current.digest.get(symbol_id)),
+                freshness=_freshness(at_head and not removed, cost.body_digest, current.digest.get(symbol_id)),
                 ordering_only=ordering_only,
                 samples=_samples(run, cost),
                 lineage_id=cost.lineage_id,
@@ -498,11 +501,16 @@ def _run_rows(
 
 
 def _one_per_symbol(rows: list[_Row]) -> list[_Row]:
-    """Costliest first (self, then inclusive); a symbol reached twice (two old
-    ids, one lineage) keeps its costlier row."""
+    """Costliest first (self, then inclusive), stale rows last; a symbol reached twice
+    (two old ids, one now) keeps the first."""
     rows = sorted(
         rows,
-        key=lambda r: (-(r.cost.self_value or 0.0), -(r.cost.total_value or 0.0), r.cost.symbol_id),
+        key=lambda r: (
+            r.freshness == "stale",
+            -(r.cost.self_value or 0.0),
+            -(r.cost.total_value or 0.0),
+            r.cost.symbol_id,
+        ),
     )
     seen: set[str] = set()
     kept: list[_Row] = []
@@ -800,6 +808,7 @@ async def rebuild_symbol_hotness(
     *,
     head_commit: str | None,
     rules: HotnessRules,
+    gone: Collection[str] = (),
 ) -> int | None:
     """Rebuild the repository's ``symbol_hotness`` and ``workload_hotness``
     from its stored profile runs.
@@ -808,7 +817,8 @@ async def rebuild_symbol_hotness(
     run is stored: then nothing is read past one indexed lookup and one delete
     per table on the key prefix clears any rows left, so an index without
     evidence pays next to nothing.
-    Partial runs are not a basis.
+    Partial runs are not a basis. *gone* names files whose functions are still stored
+    but left the code: an update rebuilds before it prunes them.
     """
     from repowise.core.persistence.crud import (
         hotness_inputs,
@@ -826,7 +836,10 @@ async def rebuild_symbol_hotness(
         await replace_workload_hotness(session, repository_id, [])
         return None
     runs, costs = inputs
-    current = CurrentFunctions.from_bodies(await stored_bodies(session, repository_id, None))
+    bodies = await stored_bodies(session, repository_id, None, indexed=True)
+    current = CurrentFunctions.from_bodies(
+        body for body in bodies if file_of_symbol(body.symbol_id) not in gone
+    )
     paths = {
         file_of_symbol(current.current_id(cost)) for rows in costs.values() for cost in rows
     }
@@ -838,7 +851,12 @@ async def rebuild_symbol_hotness(
 
 
 async def refresh_symbol_hotness(
-    session: Any, repository_id: str, *, head_commit: str | None, repo_path: Any
+    session: Any,
+    repository_id: str,
+    *,
+    head_commit: str | None,
+    repo_path: Any,
+    gone: Collection[str] = (),
 ) -> None:
     """:func:`rebuild_symbol_hotness` for an index or update run, with the repo's rules.
 
@@ -853,7 +871,7 @@ async def refresh_symbol_hotness(
         rules = hotness_rules(load_repo_config(repo_path) if repo_path is not None else None)
         async with session.begin_nested():
             await rebuild_symbol_hotness(
-                session, repository_id, head_commit=head_commit, rules=rules
+                session, repository_id, head_commit=head_commit, rules=rules, gone=gone
             )
     except Exception as exc:
         structlog.get_logger(__name__).warning("symbol_hotness_skipped", error=str(exc))

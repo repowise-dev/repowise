@@ -318,7 +318,6 @@ async def _checkpoint_analysis(run: PipelineRun) -> None:
             dead_code_failed=run.dead_code_failed,
             health_report=run.health_report,
             decision_report=run.decision_report,
-            decisions_deferred=run.decisions_deferred,
             doc_drift_report=run.doc_drift_report,
             git_metadata_list=run.git_metadata_list,
             vector_store=run.vector_store,

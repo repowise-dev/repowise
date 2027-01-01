@@ -314,7 +314,7 @@ class TestRunUpdateSequence:
         state_file = repo / ".repowise" / "state.json"
         persisted: dict = {}
 
-        def _slow_contracts(_repo, _walked) -> None:
+        def _slow_contracts(_repo, *_read) -> None:
             persisted.update(json.loads(state_file.read_text(encoding="utf-8")))
             os.utime(state_file, (1_000_000_000, 1_000_000_000))
             persisted["mtime"] = state_file.stat().st_mtime_ns
@@ -343,9 +343,9 @@ class TestRunUpdateSequence:
         assert calls == [
             "save_state",
             "finish_outcome",
-            "save_state",
             "consume_update_pending",
             "record_update_outcome",
+            "save_state",
         ]
         state = json.loads((repo / ".repowise" / "state.json").read_text(encoding="utf-8"))
         assert state["last_sync_commit"] == head

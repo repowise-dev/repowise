@@ -31,7 +31,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pathspec
 import structlog
@@ -93,6 +93,9 @@ from .models import (
     RepoStructure,
 )
 from .ts_declarations import DECLARATION_SUFFIXES
+
+if TYPE_CHECKING:
+    from .file_records import FileRecords
 
 # ---------------------------------------------------------------------------
 # Traversal statistics
@@ -568,6 +571,8 @@ class FileTraverser:
             Other files retain the usual limits.
         js_test_configs: Whether to read the Vitest and Jest configs. A walk that does
             not use ``is_test`` passes False and saves the reads.
+        records_dir: Where :meth:`describe` keeps its answers between runs
+            (:mod:`.file_records`). Without it every file is read.
     """
 
     def __init__(
@@ -582,6 +587,7 @@ class FileTraverser:
         keep_unparsed: frozenset[str] = frozenset(),
         unparsed_size_limits: dict[str, int] | None = None,
         js_test_configs: bool = True,
+        records_dir: Path | None = None,
     ) -> None:
         self.repo_root = repo_root.resolve()
         self._keep_unparsed = keep_unparsed
@@ -627,6 +633,8 @@ class FileTraverser:
         self._console_scripts: ConsoleScriptTables | None = None
         self._console_scripts_prune_nested = not (include_submodules or include_nested_repos)
         self._js_test_configs = js_test_configs
+        self._records_dir = records_dir
+        self._records: FileRecords | None = None
         self.stats = TraversalStats()
         if not include_submodules:
             self.stats.unindexed_submodules = [
@@ -745,6 +753,17 @@ class FileTraverser:
         could not be described, which then counts as left out; without it that raises.
         """
 
+        # A record does not say which extra extensions its walk was told to keep.
+        if self._records_dir is not None and not self._keep_unparsed:
+            from .file_records import FileRecords
+
+            self._records = FileRecords(
+                self.repo_root,
+                self._records_dir,
+                configs=self._console_script_tables().digest,
+                time_step=_TIME_STEP_SECONDS,
+            )
+
         def one(path: Path) -> FileInfo | None:
             try:
                 return self._describe_one(path)
@@ -754,7 +773,11 @@ class FileTraverser:
                 on_error(path, exc)
                 return None
 
-        return map_files(one, paths, on_done)
+        infos = map_files(one, paths, on_done)
+        if self._records is not None:
+            self._records.save()
+            self._records = None  # what git said holds for this walk only
+        return infos
 
     def _describe_one(self, abs_path: Path) -> FileInfo | None:
         """:meth:`_build_file_info`, which reads the start of the file once."""
@@ -1292,8 +1315,11 @@ class FileTraverser:
             elif self.stats.listed is not None:
                 self.stats.listed = _with_file(self.stats.listed, rel_str, stat)
 
-    def _admit(self, abs_path: Path) -> tuple[str, os.stat_result, LanguageTag] | None:
-        """The file's repo-relative path, stat and language, or None (counted) when left out."""
+    def _admit(
+        self, abs_path: Path
+    ) -> tuple[str, os.stat_result, LanguageTag, tuple | None] | FileInfo | None:
+        """The file's record from an earlier walk; else its repo-relative path, stat,
+        language and record key; or None (counted) when left out."""
         _SNIFF.failed = False
         try:
             return self._judge(abs_path)
@@ -1322,7 +1348,9 @@ class FileTraverser:
             for name in sorted(filenames):
                 self._note_outside_link((here / name).as_posix())
 
-    def _judge(self, abs_path: Path) -> tuple[str, os.stat_result, LanguageTag] | None:
+    def _judge(
+        self, abs_path: Path
+    ) -> tuple[str, os.stat_result, LanguageTag, tuple | None] | FileInfo | None:
         try:
             stat = self._stat_inside(abs_path)
         except FileNotFoundError:
@@ -1348,15 +1376,22 @@ class FileTraverser:
             self._count(counter)
             return None
         self._note_listed(rel_str, stat)
+        key = None
+        if self._records is not None:
+            key = self._records.key(rel_str, _language_from_name_or_ext(abs_path), stat)
+            if key is not None and (known := self._records.find(key, abs_path, stat)) is not None:
+                return known
         language = self._resolve_language(abs_path, rel_str, stat.st_size)
         if language is None or self._skip_generated(abs_path, rel_str, language):
             return None
-        return rel_str, stat, language
+        return rel_str, stat, language, key
 
     def _build_file_info(self, abs_path: Path) -> FileInfo | None:
-        if (admitted := self._admit(abs_path)) is None:
-            return None
-        rel_str, stat, language = admitted
+        admitted = self._admit(abs_path)
+        if admitted is None or isinstance(admitted, FileInfo):
+            return admitted
+        rel_str, stat, language, key = admitted
+        _SNIFF.asked_folder = False
         size_bytes = stat.st_size
         extractor_name, extractor_version = _extractor_identity(abs_path, language)
 
@@ -1409,7 +1444,7 @@ class FileTraverser:
         # A header named like an entry (``app.h``) is no start, but it was a
         # root before headers were ruled out, and dead code keeps reading it so.
         root = entry or named or manifest_entry or (name_match and is_header(rel_str))
-        return FileInfo(
+        info = FileInfo(
             path=rel_str,
             abs_path=str(abs_path),
             language=language,
@@ -1427,6 +1462,9 @@ class FileTraverser:
             extractor_name=extractor_name,
             extractor_version=extractor_version,
         )
+        if key is not None and not (_SNIFF.failed or _SNIFF.asked_folder):
+            self._records.keep(key, info, stat)
+        return info
 
     def document_source_eligible(self, path: str, source: bytes) -> bool:
         """Apply current traversal policy to supplied document bytes, even after deletion."""
@@ -1448,6 +1486,7 @@ class FileTraverser:
         :meth:`package_manifests` scan. Racing workers compute the same answer,
         so the cache needs no lock.
         """
+        _SNIFF.asked_folder = True
         cached = self._package_root_cache.get(rel_dir)
         if cached is None:
             base = self.repo_root / rel_dir
@@ -2029,6 +2068,7 @@ def _is_api_contract(abs_path: Path, language: LanguageTag) -> bool:
     try:
         return _API_SPEC_VERSION_KEY.search(abs_path.read_bytes()) is not None
     except OSError:
+        _SNIFF.failed = True
         return False
 
 
@@ -2065,6 +2105,7 @@ def _read_text(abs_path: Path) -> str | None:
     try:
         return abs_path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
+        _SNIFF.failed = True
         return None
 
 
@@ -2112,6 +2153,7 @@ def _program_start(
         try:
             text = abs_path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
+            _SNIFF.failed = True
             return None
         start = declared_program_start(language, rel_str, text, whole=True, named=named)
     return start
@@ -2151,6 +2193,8 @@ class ConsoleScriptTables(NamedTuple):
     """.NET test projects, which govern .cs files beneath them."""
     js_test_roots: JsTestRoots = JsTestRoots()
     """Where Vitest or Jest collects tests, whatever the files are named."""
+    digest: str = ""
+    """Of every config answer a file's record rests on (:mod:`.file_records`)."""
 
 
 def _collect_console_scripts(
@@ -2232,6 +2276,16 @@ def _collect_console_scripts(
                 if (init := _distribution_init(repo_root, config_file.parent, dist)) is not None:
                     inits.add(init)
             _add_script_targets(project, names, modules)
+    judged_by = (
+        sorted(modules),
+        sorted(inits),
+        pytest_configs,
+        unreadable,
+        phpunit_configs,
+        phpunit_unreadable,
+        csproj_files,
+        js_configs,
+    )
     return ConsoleScriptTables(
         frozenset(names),
         frozenset(modules),
@@ -2241,6 +2295,7 @@ def _collect_console_scripts(
         phpunit_roots(phpunit_configs, phpunit_unreadable),
         read_dotnet_test_projects(csproj_files),
         js_test_roots(js_configs),
+        hashlib.sha256(repr(judged_by).encode("utf-8", "surrogatepass")).hexdigest(),
     )
 
 
@@ -2656,9 +2711,12 @@ def _with_file(listing: int, rel_str: str, stat: os.stat_result) -> int:
 
 
 class _Sniff(threading.local):
-    """Whether a read that decides if the walk takes a file failed in this thread."""
+    """What this thread met on the file it describes."""
 
     failed = False
+    """A read failed, so the answer may be another one next time."""
+    asked_folder = False
+    """The answer rests on the manifests in a folder, not only on the file."""
 
 
 _SNIFF = _Sniff()

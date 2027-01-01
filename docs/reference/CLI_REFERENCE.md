@@ -542,6 +542,7 @@ repowise status --workspace --format json
 
 - **Workspace:** a **Docs** column and per-repo **Docs status** with skip reasons (e.g. `cost gate declined`) and the fix command.
 - **Single repo:** a **Next** block (JSON `next_actions`), whether an agent has called the index yet, a **Running system** line, and an **Update lock** row (JSON `stuck_update_lock`) when an update has held the lock for over 30 minutes.
+- **Unfinished update:** a row (JSON `unfinished_update`, `null` otherwise) when an update could not store everything, or is on hold, with the command to run. A workspace names each such repo under the table.
 - **Pages:** the same number `init` and `doctor` give. Document sections (headings of Markdown files and extracted documents) serve search only and are named on their own line (JSON `document_sections`).
 - **JSON `evidence_freshness`:** for `coverage` and `runtime`, whether evidence is `present`, the commit it measured, its age and `freshness` (`current`, `stale` or `unknown`). `doctor` reads the same block.
 
@@ -1902,7 +1903,7 @@ repowise workspace add ../shared --no-index           # register only
 | `--save-key` / `--no-save-key` | Save this run's provider key to the repo's git-ignored `.repowise/.env`, so its MCP server can answer. As in `init`. | on |
 | `--verbose`, `-v` | Debug logs. | off |
 
-- Provider, model, embedder and excludes inherit from the primary repo's `.repowise/config.yaml`.
+- Provider, model and embedder inherit from the primary repo's `.repowise/config.yaml`. So do excludes, the commit limit and `follow_renames`, unless the added repo's own config sets them.
 - To make it the default: [`repowise workspace set-default`](#repowise-workspace-set-default-alias).
 - With `--no-index`, a repo outside the workspace folder is skipped until you run `repowise init <path>` ([why](../scale/WORKSPACES.md#repos-outside-the-workspace-folder)).
 
@@ -1930,7 +1931,7 @@ repowise workspace scan --yes
 
 ### `repowise workspace update`
 
-The same command as `repowise update --workspace`, with the same flags. It updates the stale repos, then re-runs the cross-repo analysis when a repo changed or the `contracts:` or `conformance:` settings did.
+The same command as `repowise update --workspace`, with the same flags. It updates the stale repos and scores again a repo that `coverage add` gave new coverage, then re-runs the cross-repo analysis when a repo changed or the `contracts:` or `conformance:` settings did.
 
 ```bash
 repowise workspace update --index-only
@@ -2251,7 +2252,7 @@ repowise doctor --workspace --repair
 - **`--format json`** prints `{"ok": bool, "checks": [...]}`. Each check has a stable `id` (such as `post-commit-hook`), a `name`, a `level` (`ok`, `warn` or `fail`), `ok`, a `detail` and a `fix` (the command that resolves it, or `null`). Match on `id`. With `--workspace`, `name` starts with the repo's alias.
 - **Settings** (`settings`, or one `setting-<key>` row per finding): an unusable value fails with the fix (`repowise config reset <key>` or `repowise config set <key> <value>`), an unknown key warns with the closest real one, and a retired key is safe to remove (`--repair` removes it). `--repair` never touches the environment, `decisions.*` or the provider selection.
 - **Index data** (`index-data`) warns when the index is incomplete or the next update would redo stored work, with one fix: `repowise init`, `repowise update`, or `repowise update --index-only`.
-- **Index freshness** (`index-freshness`) warns with `repowise update` when HEAD has moved on or the indexed commit left the history. `--repair` runs `repowise update --index-only` for it, before it compares the search stores, and exits 1 if that update does not finish or another run holds the index and it stays behind. It calls no model and no paid embedder: with a paid embedder the pages wait for the next `repowise update`. **Update lock** (`update-lock`) appears when an update has held the lock for over 30 minutes.
+- **Index freshness** (`index-freshness`) warns with `repowise update` when HEAD has moved on or the indexed commit left the history. `--repair` runs `repowise update --index-only` for it, before it compares the search stores, and exits 1 if that update does not finish or another run holds the index and it stays behind. It calls no model and no paid embedder: with a paid embedder the pages wait for the next `repowise update`. **Update lock** (`update-lock`) appears when an update has held the lock for over 30 minutes. **Unfinished update** (`unfinished-update`) warns when an update could not store everything or is on hold, with the command to run.
 - **Stale pages** (`stale-pages`) warns with the count and the command that rewrites them. An update leaves some pages stale by design, so this is never a failure.
 - **Evidence** (`coverage-evidence`, `runtime-evidence`) reports what is stored and whether it is `current` or `stale`. It never warns, and its fix is `repowise coverage setup` or `repowise evidence setup`.
 - **Plugins** (`plugin-<id>`) gives one row per first-party plugin the repo gives a reason for or has installed, with its state and next command. Only an installed plugin that did not load warns.

@@ -9,7 +9,8 @@ import { PAIR_MICRO as MICRO, PairAgentSection, PairFactGrid, type PairFact } fr
 import { RepoPath } from "./co-change-table";
 import {
   gapPhrase,
-  hiddenCouplingSentence,
+  mayBeCoincidence,
+  noContractSentence,
   MAX_COMMIT_PAIRS,
   SESSION_WINDOW_HOURS,
   SESSIONS_DEFINITION,
@@ -62,6 +63,26 @@ function basename(path: string): string {
   return path.split("/").pop() ?? path;
 }
 
+/** No contract joins the files, and they met too often for chance. */
+function isHiddenCoupling(
+  pair: WorkspaceCoChangeEntry | null,
+  structure: Loadable<CoChangeStructureFacts>,
+): boolean {
+  return (
+    pair !== null &&
+    structure.state === "ready" &&
+    structure.data.pairLinks.length === 0 &&
+    !mayBeCoincidence(pair)
+  );
+}
+
+function unlinkedSentence(pair: WorkspaceCoChangeEntry, s: CoChangeStructureFacts): string {
+  const sentence = noContractSentence(pair, s);
+  return mayBeCoincidence(pair)
+    ? sentence
+    : `${sentence} Until that changes, check the other file whenever you edit one.`;
+}
+
 /**
  * Everything the workspace knows about one cross-repo file pair: the claim,
  * whether anything declared explains it, both files with their history, the
@@ -87,7 +108,7 @@ export function CoChangePairDrawer({
   const Anchor: LinkLike = LinkComponent ?? "a";
 
   const linked = structure.state === "ready" && structure.data.pairLinks.length > 0;
-  const hidden = structure.state === "ready" && structure.data.pairLinks.length === 0;
+  const hidden = isHiddenCoupling(pair, structure);
 
   const facts: PairFact[] = pair
     ? [
@@ -186,7 +207,7 @@ export function CoChangePairDrawer({
               <p className="text-xs leading-relaxed text-[var(--color-text-secondary)] [text-wrap:pretty]">
                 {linked
                   ? "A contract joins these files, so at least part of the co-change is accounted for. Worth a look only if the contract is the wrong shape or one side restates it by hand."
-                  : `${hiddenCouplingSentence(pair, structure.data)} Until that changes, check the other file whenever you edit one.`}
+                  : unlinkedSentence(pair, structure.data)}
               </p>
             )}
             {structure.state === "unavailable" && (
@@ -320,7 +341,7 @@ function CommitEvidence({
   sourceHistory: Loadable<CoChangeFileHistory>;
   targetHistory: Loadable<CoChangeFileHistory>;
 }) {
-  const caveat = "The miner counts shared sessions but does not record which commits formed them.";
+  const caveat = "Shared sessions are counted, but the commits that formed them are not recorded.";
   if (sourceHistory.state === "loading" || targetHistory.state === "loading") {
     return <p className="text-xs text-[var(--color-text-tertiary)]">Loading each file&apos;s history.</p>;
   }

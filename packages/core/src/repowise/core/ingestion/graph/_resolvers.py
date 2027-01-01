@@ -663,7 +663,9 @@ class ResolveMixin:
         if progress:
             progress.on_phase_start(phase, None)
         try:
-            added = resolve_go_interface_satisfaction(self._graph, self._parsed_files)
+            added = resolve_go_interface_satisfaction(
+                self._graph, self._parsed_files, self._source_map
+            )
             log.info("interface_satisfaction_edges", language="go", added=added)
         except Exception as exc:
             log.warning("go_interface_satisfaction_failed", error=str(exc))
@@ -752,6 +754,7 @@ class ResolveMixin:
             rails_index=rails_index,
             jvm_index=jvm_index,
             source_map=self._source_map,
+            patch=scope is not None,
         )
 
         # Record which C/C++ declarations were paired with a definition. The
@@ -764,6 +767,9 @@ class ResolveMixin:
 
         total_resolved = 0
         total_referenced = 0
+        # Edges whose line lists are this pass's own: a seeded edge shares its
+        # lists with the snapshot the graph is compared with later.
+        own_lines: set[tuple[str, str]] = set()
 
         files_with_calls = [(p, pf) for p, pf in self._scoped_items(scope) if pf.calls]
         # Package calls are kept beside the graph, never in it, so no metric moves.
@@ -848,11 +854,14 @@ class ResolveMixin:
                 # Several call sites collapse onto one edge; the strongest
                 # wins, and the origin has to follow the confidence it
                 # explains.
-                lines = existing.setdefault("call_lines", [])
-                _keep_line(lines, rc.line)
-                spawned = existing.setdefault("spawn_lines", []) if rc.spawned else None
-                if spawned is not None:
-                    _keep_line(spawned, rc.line)
+                if (rc.caller_id, rc.callee_id) not in own_lines:
+                    own_lines.add((rc.caller_id, rc.callee_id))
+                    for name in ("call_lines", "spawn_lines"):
+                        if name in existing:
+                            existing[name] = list(existing[name])
+                _keep_line(existing.setdefault("call_lines", []), rc.line)
+                if rc.spawned:
+                    _keep_line(existing.setdefault("spawn_lines", []), rc.line)
                 if rc.confidence > existing.get("confidence", 0):
                     existing["confidence"] = rc.confidence
                     existing["resolution_origin"] = rc.origin

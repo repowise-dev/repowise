@@ -11,7 +11,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, NamedTuple
 
 
 class Severity(StrEnum):
@@ -19,6 +19,20 @@ class Severity(StrEnum):
     MEDIUM = "medium"
     HIGH = "high"
     CRITICAL = "critical"
+
+
+class Usage(NamedTuple):
+    """How much the repository used each file and function when a pass judged them: what
+    the most-used gates and the plans read. The next update compares its own with it."""
+
+    #: Files that use each analysed file, and distinct reliable callers of each function.
+    dependents: dict[str, int]
+    callers: dict[str, int]
+    #: What the plans of each file read of the graph (``refactoring.graph_reads``), for the
+    #: files where that is something. ``None`` in an index that did not keep it.
+    graph_reads: dict[str, str] | None = None
+    #: A digest of what those read beside the graph's nodes and edges.
+    beside_graph: str | None = None
 
 
 @dataclass
@@ -246,6 +260,8 @@ class HealthReport:
     # Per-function blame rollup rows (``git_function_blame``), derived from the
     # FULL-tier blame index. Empty on ESSENTIAL tier / when blame is absent.
     function_blame_rows: list[dict] = field(default_factory=list)
+    # The files whose rows those are in full, also the ones with none.
+    function_blame_files: set[str] = field(default_factory=set)
     # The repo-wide function-mod p80 this run computed over every walked
     # function. Set only when the run actually saw the whole repo, so an
     # incremental run never offers its changed-files subset for storage.
@@ -276,6 +292,9 @@ class HealthReport:
     # Files outside both sets whose test pairing or clones this run's changes
     # moved (``neighbours.NeighbourFile``): only the markers reading those are replaced.
     neighbours: list[Any] = field(default_factory=list)
+    # The plans of files outside both sets, made again whole kind by kind
+    # (``neighbours.NeighbourPlans``).
+    neighbour_plans: list[Any] = field(default_factory=list)
     # What an incremental run diffed, for the writer that carries each
     # function's lineage (``analysis.lineage``): the base commit, renamed
     # files ``{old: new}`` and deleted files.
@@ -300,3 +319,23 @@ class HealthReport:
     # (``function_test_map.function_test_map``), restamped onto every stored
     # row. None without a graph, like ``function_facts``.
     function_tests: dict[str, tuple] | None = None
+    # What this pass judged every file by. None when it could not read some file, so the
+    # next update does not take the stored rows for its answer.
+    usage: Usage | None = None
+    # What the loops of the files it judged asked of the models (``perf.model_reads``); a
+    # partial pass gives every file's. None drops the stored ones.
+    model_reads: dict[str, Any] | None = None
+    # Files it could not read, and "clone detection", when another pass may do better: a
+    # partial one then owes a re-score of every file.
+    incomplete: frozenset[str] = frozenset()
+    # Why the duplicate findings are not those of a whole search of this run, for the
+    # person who ran it (``duplication.fallback``); empty when they are.
+    clone_note: str = ""
+
+    def follow_change(self, file_diffs: Iterable[Any], base_commit: str | None) -> None:
+        """Record what the update diffed, for the writer that carries each function's lineage."""
+        self.base_commit = base_commit
+        self.renamed_paths = {
+            fd.old_path: fd.path for fd in file_diffs if fd.status == "renamed" and fd.old_path
+        }
+        self.deleted_paths = {fd.path for fd in file_diffs if fd.status == "deleted"}

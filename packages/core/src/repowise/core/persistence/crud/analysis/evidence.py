@@ -580,6 +580,7 @@ async def _eager_defaults(
     (:func:`~repowise.core.evidence.next_step.eager_default_fact`)."""
     from ....evidence.next_step import eager_default_fact
     from ...models import FunctionFact
+    from .function_facts import in_index
 
     out: list[dict[str, Any]] = []
     for i in range(0, len(symbols), _BATCH_SIZE):
@@ -588,6 +589,7 @@ async def _eager_defaults(
                 FunctionFact.repository_id == repository_id,
                 FunctionFact.symbol_id.in_(symbols[i : i + _BATCH_SIZE]),
                 FunctionFact.eager_defaults_json.is_not(None),
+                in_index(),
             )
         )
         out.extend(filter(None, (eager_default_fact(sid, raw) for sid, raw in result.all())))

@@ -59,6 +59,25 @@ describe("simulateOffboarding", () => {
     expect(r.leaving.map((p) => p.key)).toEqual(["ana"]);
   });
 
+  it("never lets a person take over from their own other address", () => {
+    const matrix: KnowledgeMatrix = {
+      authors: [author("ana"), { ...author("ana-home"), same_as: "ana" }, author("bo")],
+      dirs: ["src"],
+      files: [
+        [0, "a.py", 10, 3.0, true, 1, 0, [[0, 0.6], [1, 0.3], [2, 0.1]], true],
+        [0, "b.py", 10, 3.0, true, 1, 1, [[1, 0.7], [0, 0.3]], true],
+      ],
+    };
+    const byPath = (r: { areas: { files: { path: string }[] }[] }) => r.areas.flatMap((a) => a.files.map((f) => f.path));
+    const main = simulateOffboarding(matrix, ["ana"]);
+    expect(byPath(main)).toEqual(["src/a.py"]);
+    expect(main.areas[0]?.files[0]).toMatchObject({ lostShare: 0.6, inheritor: { key: "bo" } });
+    const home = simulateOffboarding(matrix, ["ana-home"]);
+    expect(home.areas[0]?.files[0]).toMatchObject({ path: "src/b.py", lostShare: 0.7, inheritor: null });
+    const risks = knowledgeRisks(matrix).areas.flatMap((a) => a.files);
+    expect(risks.map((f) => f.second?.key ?? null)).toEqual(["bo", null]);
+  });
+
   it("grades severity and names the strongest author who stays", () => {
     const [routes, auth] = simulateOffboarding(MATRIX, ["ana"]).areas[0]!.files;
     expect(routes?.severity).toBe("severe");

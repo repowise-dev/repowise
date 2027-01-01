@@ -302,16 +302,21 @@ def _remove_index(repo_path: Path, item: Item) -> Result:
 
     if item.blocked or not item.path.exists() or _is_link(item.path):
         return _remove_tree(item)
-    if not stop_background_jobs(repo_path):
-        return Result(
-            group=item.group,
-            path=item.path,
-            action=FileAction.KEPT,
-            label=item.label,
-            reason="a background job of an earlier update still works on it; "
-            "run this again in a few minutes",
-        )
-    result = _remove_tree(item)
+    # Twice: a job that was still starting holds no lock to wait for, and the file
+    # it writes into the folder fails the delete. The second round waits for it.
+    for _ in range(2):
+        if not stop_background_jobs(repo_path):
+            return Result(
+                group=item.group,
+                path=item.path,
+                action=FileAction.KEPT,
+                label=item.label,
+                reason="a background job of an earlier update still works on it; "
+                "run this again in a few minutes",
+            )
+        result = _remove_tree(item)
+        if result.action is not FileAction.FAILED:
+            break
     if result.action is not FileAction.REMOVED:
         allow_background_jobs(repo_path)
     return result

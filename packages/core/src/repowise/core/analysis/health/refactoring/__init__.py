@@ -23,6 +23,8 @@ from . import (
     move_method,  # noqa: F401  (import-for-side-effect)
     split_file,  # noqa: F401  (import-for-side-effect)
 )
+from .break_cycle import CYCLE_PLANS
+from .extract_helper import CLONE_PLANS
 from .graph_signals import build_file_scc_index
 from .identity import (
     REFACTORING_MODEL_VERSION,
@@ -54,7 +56,9 @@ from .registry import (
 )
 
 __all__ = [
+    "CLONE_PLANS",
     "CONFIDENCE_LEVELS",
+    "CYCLE_PLANS",
     "REFACTORING_MODEL_VERSION",
     "OpportunityEvidence",
     "OpportunityStep",

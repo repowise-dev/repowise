@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import random
 from types import SimpleNamespace
 
 import networkx as nx
+import pytest
 
 from repowise.core.pipeline.incremental import include_reach
 
@@ -473,3 +475,49 @@ def test_a_header_that_many_files_share_is_walked_once() -> None:
     includes = Counted({"all.h": parts} | {unit: {"all.h"} for unit in units})
     assert include_reach._reach_of(units, includes) == {"all.h"} | parts
     assert len(reads) == len(units) + 1 + len(parts)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_one_walk_finds_the_headers_that_a_walk_per_unit_finds(seed: int) -> None:
+    """Include cycles, languages mixed, files gone from the repository, and more than one moved."""
+    rng = random.Random(seed)
+    languages = {"h": "cpp", "cpp": "cpp", "c": "c", "py": "python", "ts": "typescript"}
+    paths = [f"f{n}.{rng.choice([*languages, 'h', 'h'])}" for n in range(40)]
+    parsed = {}
+    for path in paths[4:]:
+        parsed |= _parsed(path, language=languages[path.rsplit(".", 1)[1]])
+
+    def contexts() -> include_reach._Contexts:
+        reach: dict[str, set[str]] = {}
+        for _ in range(45):
+            source, target = rng.sample(paths, 2)
+            reach.setdefault(source, set()).add(target)
+        scan = SimpleNamespace(reach=reach)
+        return include_reach._Contexts(scan, include_reach._reversed(reach), {}, bool, {})
+
+    graphs = (contexts(), contexts())
+    moved = set(rng.sample(paths, 3))
+    units = moved | {
+        unit for path in moved for g in graphs for unit in include_reach._reach(path, g.includers)
+    }
+    reached = {h for unit in units for g in graphs for h in include_reach._reach(unit, g.scan.reach)}
+
+    found = include_reach._context_candidates(moved, parsed, graphs)
+
+    assert found == sorted(h for h in reached if h in parsed and h.endswith(".h"))
+    assert found
+
+
+def test_symbol_uses_are_read_only_once_an_include_moved(monkeypatch: pytest.MonkeyPatch) -> None:
+    reads: list[int] = []
+    real = include_reach._uses
+    monkeypatch.setattr(include_reach, "_uses", lambda *a: reads.append(1) or real(*a))
+    edges = [("a.cpp", "b.h", "imports"), ("main.cpp::go", "a.cpp::run", "calls")]
+    parsed = _parsed("a.cpp", "b.h", "c.h", "main.cpp")
+
+    kept = _verdict(_graph(edges), _seed(edges[:1]), parsed)
+    assert (kept, reads) == (include_reach.ReachVerdict(), [])
+
+    moved = _verdict(_graph([*edges, ("a.cpp", "c.h", "imports")]), _seed(edges), parsed)
+    assert reads
+    assert "main.cpp" in moved.widen

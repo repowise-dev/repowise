@@ -21,11 +21,11 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-from repowise.core.pyparse import parse_python
+from repowise.core.pyparse import child_nodes, parse_python
 
 if TYPE_CHECKING:
     from .statement_sites import _Function, _Module, _Repo
@@ -220,13 +220,32 @@ class Models:
             return own
         source = _import_of(mod, at, name) if at is not None else mod.imports.get(name)
         if source is not None:
-            other = self.repo.module_named(source[0], mod.path, source[1])
-            if other is None or other is mod or depth > 3:
-                return None
-            return self.named(other, source[1], depth + 1)
+            return self._imported(mod.path, source, depth)
         if any(c.name == name for c in mod.classes):
             return None  # a class of its own that maps no table
         return self.by_name.get(name)
+
+    def _imported(self, importer: str, source: Sequence[str], depth: int) -> Model | None:
+        other = self.repo.module_named(source[0], importer, source[1])
+        if other is None or other.path == importer or depth > 3:
+            return None
+        return self.named(other, source[1], depth + 1)
+
+    def leads(self, path: str, name: str) -> list[str] | str:
+        """The first step of :meth:`named` from the file at *path*, for :meth:`led_to`: the
+        import *name* comes from, ``own`` (also when the file does not parse) or ``any``."""
+        mod = self.repo.module(path)
+        if mod is None or f"{path}::{name}" in self.by_key:
+            return "own"
+        if (source := mod.imports.get(name)) is not None:
+            return list(source)
+        return "own" if any(c.name == name for c in mod.classes) else "any"
+
+    def led_to(self, path: str, name: str, leads: Sequence[str]) -> Model | None:
+        """What :meth:`named` gives for the *leads* of an unchanged file, which is not parsed."""
+        if leads == "own":
+            return self.by_key.get(f"{path}::{name}")
+        return self.by_name.get(name) if leads == "any" else self._imported(path, leads, 0)
 
     def resolved(self, path: str, name: str | None) -> Model | None:
         """The one model *name* is in the module at *path* (see :meth:`named`)."""
@@ -333,14 +352,18 @@ class Models:
             return {}
         found: dict[str, list[tuple[str, int]]] = {a: [] for a in names}
         shared: set[str] = set()
-        pattern = re.compile(rf"\.\s*({'|'.join(sorted(map(re.escape, names)))})\b")
+        pattern = _attribute_re(names)
         for path, text in self.repo.texts.items():
             tree = self._tree(path, text) if pattern.search(text) else None
             if tree is None:
                 continue
-            shared |= _declared_elsewhere(tree, names)
+            declared, reads = _attribute_uses(tree, names)
+            shared |= declared
+            for attr in declared:
+                self.repo.facts.rests_on(path, "declares", f"{names[attr]}.{attr}")
             if self.repo.origin(path) == "production":
-                _attribute_reads(tree, path, found)
+                for attr, line in reads:
+                    found[attr].append((path, line))
         return {a: tuple(sorted(set(lines))) for a, lines in found.items() if a not in shared}
 
     def _own_relationship_names(self) -> dict[str, str]:
@@ -800,6 +823,9 @@ def _binds(stmt: ast.AST, name: str) -> bool:
     return any(isinstance(t, ast.Name) and t.id == name for t in stmt.targets)
 
 
+#: One of these words is in every match of :data:`DECLARES_RE`, and looking for a
+#: word is far cheaper.
+DECLARES_WORDS = ("__tablename__", "Table")
 #: A Python source that may declare a model: only such files are parsed up front.
 DECLARES_RE = re.compile(r"__tablename__|\bTable\s*\(")
 
@@ -814,7 +840,7 @@ def read_models(texts: Mapping[str, str]) -> Models | None:
     repo = _Repo(texts)
     for path in texts:
         text = texts.get(path) if path.endswith(".py") else None
-        if text is not None and DECLARES_RE.search(text):
+        if text and any(w in text for w in DECLARES_WORDS) and DECLARES_RE.search(text):
             repo.module(path)
     models = Models(repo)
     return models if models.by_key else None
@@ -1020,49 +1046,63 @@ def _metadata(arg: ast.expr) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _attribute_reads(tree: ast.AST, path: str, found: dict[str, list[tuple[str, int]]]) -> None:
-    """Add each line of *tree* that reads an attribute named in *found* off an
-    object, not off a name the file imports or a class it defines."""
-    named = _bound_names(tree)
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.ctx, ast.Load)
-            and node.attr in found
-            and not (isinstance(node.value, ast.Name) and node.value.id in named)
-        ):
-            found[node.attr].append((path, node.lineno))
+def _attribute_uses(
+    tree: ast.AST, owners: Mapping[str, str]
+) -> tuple[set[str], list[tuple[str, int]]]:
+    """What *tree* does with the names of *owners* (attribute -> its model's class name).
 
-
-def _bound_names(tree: ast.AST) -> set[str]:
-    """The names *tree* imports or binds to a class: a read off one is a
-    class's or a module's attribute, not an instance's."""
-    out: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import | ast.ImportFrom):
-            out.update((a.asname or a.name).split(".")[0] for a in node.names)
+    The names a class other than that model declares: a class-level field (a
+    dataclass or Pydantic one), a method or property of that name, or
+    ``self.name = ...``. Then ``obj.name`` may be that class's, not the relationship.
+    And each (name, line) read off an object, not off a name the file imports or a
+    class it defines: that is a class's or a module's attribute, not an instance's.
+    """
+    declared: set[str] = set()
+    named: set[str] = set()
+    reads: list[tuple[str, int, str | None]] = []
+    # Each node with the names of the classes around it.
+    todo: list[tuple[ast.AST, tuple[str, ...]]] = [(tree, ())]
+    while todo:
+        node, classes = todo.pop()
+        if isinstance(node, ast.Name | ast.Constant):
+            continue
+        if isinstance(node, ast.Attribute):
+            if node.attr in owners:
+                holder = node.value.id if isinstance(node.value, ast.Name) else None
+                if isinstance(node.ctx, ast.Load):
+                    reads.append((node.attr, node.lineno, holder))
+                elif isinstance(node.ctx, ast.Store) and holder == "self":
+                    declared.update(node.attr for c in classes if owners[node.attr] != c)
         elif isinstance(node, ast.ClassDef):
-            out.add(node.name)
-    return out
+            named.add(node.name)
+            classes = (*classes, node.name)
+            declared.update(n for n in _members(node) if owners.get(n, node.name) != node.name)
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            named.update((a.asname or a.name).split(".")[0] for a in node.names)
+            continue
+        todo += [(child, classes) for child in child_nodes(node)]
+    return declared, [(attr, line) for attr, line, holder in reads if holder not in named]
 
 
-def _declared_elsewhere(tree: ast.AST, owners: Mapping[str, str]) -> set[str]:
-    """The names of *owners* (attribute -> its model's class name) that a class
-    other than that model declares: a class-level field (a dataclass or
-    Pydantic one), a method or property of that name, or ``self.name = ...``.
-    Then ``obj.name`` may be that class's, not the relationship."""
-    return {
-        name
-        for cls in ast.walk(tree)
-        if isinstance(cls, ast.ClassDef)
-        for name in _members(cls)
-        if owners.get(name, cls.name) != cls.name
-    }
+def declares_attribute(text: str, name: str) -> bool:
+    """Whether *text* takes ``Model.attribute`` *name* off an object, and a class of its own
+    other than that model declares it."""
+    model, _, attr = name.partition(".")
+    if _attribute_re([attr]).search(text) is None:
+        return False
+    try:
+        return bool(_attribute_uses(parse_python(text), {attr: model})[0])
+    except (SyntaxError, ValueError):
+        return False
+
+
+def _attribute_re(names: Iterable[str]) -> re.Pattern[str]:
+    """Any of *names* taken off an object."""
+    return re.compile(rf"\.\s*({'|'.join(sorted(map(re.escape, names)))})\b")
 
 
 def _members(cls: ast.ClassDef) -> Iterator[str]:
-    """The attribute names *cls* declares: body fields and methods, and what
-    its methods set on ``self``."""
+    """The names of *cls*'s body fields and methods."""
     for stmt in cls.body:
         if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef):
             yield stmt.name
@@ -1071,22 +1111,11 @@ def _members(cls: ast.ClassDef) -> Iterator[str]:
         elif isinstance(stmt, ast.Assign):
             for target in stmt.targets:
                 yield from _target_names(target)
-    for node in ast.walk(cls):
-        if (
-            isinstance(node, ast.Attribute)
-            and isinstance(node.ctx, ast.Store)
-            and _is_self(node.value)
-        ):
-            yield node.attr
 
 
 def _target_names(target: ast.expr) -> Iterator[str]:
     if isinstance(target, ast.Name):
         yield target.id
-
-
-def _is_self(node: ast.expr) -> bool:
-    return isinstance(node, ast.Name) and node.id == "self"
 
 
 __all__ = ["Model", "Models", "Relationship", "declared_tables", "read_models", "tablename"]

@@ -27,6 +27,7 @@ from repowise.core.workspace.update import (
     sync_workspace_state_from_disk,
     update_workspace,
 )
+from repowise.core.workspace.update.state import commit_ts
 
 from ._repo_index import store_units
 
@@ -240,6 +241,14 @@ class _QuietMember:
         (self.repo / name).write_text(text)
         self.head = _add_commit(self.repo, "notes.txt", f"edit {name}")
 
+    def state(self) -> dict:
+        return json.loads((self.repo / ".repowise" / "state.json").read_text(encoding="utf-8"))
+
+    def last_rescore_days_ago(self, days: int) -> None:
+        at = commit_ts(self.repo, self.head) - days * 86400
+        state = {**self.state(), "last_full_rescore_at": at}
+        (self.repo / ".repowise" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
     def update(self) -> RepoUpdateResult:
         import asyncio
 
@@ -402,6 +411,26 @@ class TestCountCommitsBetween:
         repo = _make_git_repo(tmp_path, "myrepo")
         head = get_head_commit(repo)
         assert count_commits_between(repo, head, head) == 0
+
+
+def test_the_time_of_a_signed_commit_is_read_with_signatures_shown(tmp_path: Path) -> None:
+    repo = _make_git_repo(tmp_path, "myrepo")
+
+    def git(*args: str, given: str = "") -> str:
+        done = subprocess.run(
+            ["git", *args], cwd=repo, input=given.encode(), capture_output=True, check=True
+        )
+        return done.stdout.decode()
+
+    head, _, message = git("cat-file", "commit", "HEAD").partition("\n\n")
+    signature = "-----BEGIN SSH SIGNATURE-----\n AAAA\n -----END SSH SIGNATURE-----"
+    raw = f"{head}\ngpgsig {signature}\n\n{message}"
+    signed = git("hash-object", "-t", "commit", "-w", "--stdin", given=raw).strip()
+    git("config", "log.showSignature", "true")
+    git("config", "gpg.ssh.allowedSignersFile", "signers")
+
+    assert git("log", "-1", "--format=%ct", signed).count("\n") > 1
+    assert commit_ts(repo, signed) == commit_ts(repo, "HEAD")
 
 
 # ---------------------------------------------------------------------------
@@ -579,6 +608,23 @@ class TestUpdateWorkspace:
         assert member.update().health_rescored is True
         assert member.update().skipped_reason == "up_to_date"
 
+    def test_a_rescore_that_could_not_read_a_file_runs_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from repowise.core.analysis.health import engine
+
+        member = _QuietMember(tmp_path)
+        _store_as_older(member.repo)
+
+        def _in_use(*_a, **_k):
+            raise OSError("in use")
+
+        with monkeypatch.context() as failing:
+            failing.setattr(engine, "_walk_request", _in_use)
+            assert member.update().health_rescored is True
+            # A file that never reads must not score the member again on each run.
+            assert member.update().skipped_reason == "up_to_date"
+
     @pytest.mark.parametrize("failures", [1, 2])
     def test_a_failed_node_write_after_a_rebuild_is_made_up_for(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failures: int
@@ -624,6 +670,108 @@ class TestUpdateWorkspace:
         assert calls > failures
         assert nodes() == without_failure
         assert member.update().skipped_reason == "up_to_date"
+
+    def test_a_touched_member_is_scored_whole_once_a_week(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        member = _QuietMember(tmp_path)
+        assert "last_full_rescore_at" in member.state()
+        member.commit("d.py", "D = 1\n")
+        assert member.update().health_rescored is False
+
+        member.last_rescore_days_ago(8)
+        # Nothing new in the member: its turn waits for a commit.
+        assert member.update().skipped_reason == "up_to_date"
+        member.commit("e.py", "E = 1\n")
+
+        async def _fails(*_a, **_k):
+            raise RuntimeError("no memory")
+
+        with monkeypatch.context() as failing:
+            failing.setattr(
+                "repowise.core.pipeline.incremental.rescore.rescore_health_from_store", _fails
+            )
+            stamp = member.state()["last_full_rescore_at"]
+            assert member.update().health_rescored is False
+            assert member.state()["last_full_rescore_at"] == stamp
+
+        assert member.update().health_rescored is True
+        assert member.state()["last_full_rescore_at"] == commit_ts(member.repo, member.head)
+        member.commit("f.py", "F = 1\n")
+        assert member.update().health_rescored is False
+
+    def test_coverage_added_without_a_commit_scores_the_member_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+
+        from click.testing import CliRunner
+
+        from repowise.cli.main import cli
+        from repowise.core.pipeline import full_index
+
+        member = _QuietMember(tmp_path)
+        report = tmp_path / "ci.info"
+        report.write_text(
+            "TN:\n"
+            + "".join(f"SF:{n}.py\nDA:1,1\nDA:2,0\nend_of_record\n" for n in ("a", "b", "c")),
+            encoding="utf-8",
+        )
+        added = CliRunner().invoke(
+            cli, ["coverage", "add", str(report), "--path", str(member.repo)]
+        )
+        assert added.exit_code == 0, added.output
+        # The code index is current, and no reader of it may be told otherwise.
+        assert check_repo_staleness(member.repo, member.head)[0] is False
+        for command in ("status", "workspace list"):
+            shown = CliRunner().invoke(
+                cli, [*command.split(), str(tmp_path)], env={"COLUMNS": "220"}
+            )
+            assert "up to date · coverage waits for an update" in shown.output
+
+        async def _boom(*_a, **_k):
+            raise AssertionError("coverage alone needs no full index")
+
+        monkeypatch.setattr(full_index, "index_repo_full", _boom)
+        result = member.update()
+        assert (result.error, result.health_rescored) == (None, True)
+        with closing(sqlite3.connect(member.repo / ".repowise" / "wiki.db")) as db:
+            rows = db.execute("SELECT file_path, line_coverage_pct FROM health_file_metrics")
+            assert {path: pct for path, pct in rows if path == "a.py"} == {"a.py": 50.0}
+        assert member.update().skipped_reason == "up_to_date"
+        shown = CliRunner().invoke(cli, ["status", str(tmp_path)], env={"COLUMNS": "220"})
+        assert "coverage waits" not in shown.output
+
+        # Beside a new commit, that update reads it for the files the commit left alone too.
+        report.write_text(report.read_text(encoding="utf-8").replace("DA:2,0", "DA:2,1"))
+        args = ["coverage", "add", str(report), "--path", str(member.repo)]
+        assert CliRunner().invoke(cli, args).exit_code == 0
+        member.commit("d.py", "D = 1\n")
+        result = member.update()
+        assert (result.error, result.health_rescored) == (None, False)
+        assert member.update().skipped_reason == "up_to_date"
+
+        # So does a watched save.
+        report.write_text(report.read_text(encoding="utf-8").replace("DA:2,1", "DA:2,0"))
+        assert CliRunner().invoke(cli, args).exit_code == 0
+        (member.repo / "d.py").write_text("D = 2\n")
+        (saved,) = asyncio.run(
+            update_workspace(tmp_path, member.config, run_hooks=False, include_working_tree=True)
+        )
+        assert (saved.updated, saved.health_rescored) == (True, False)
+        assert member.update().skipped_reason == "up_to_date"
+
+    def test_a_saved_file_does_not_start_the_weekly_pass(self, tmp_path: Path) -> None:
+        import asyncio
+
+        member = _QuietMember(tmp_path)
+        member.last_rescore_days_ago(8)
+        (member.repo / "a.py").write_text("def alpha():\n    return 3\n")
+
+        (saved,) = asyncio.run(
+            update_workspace(tmp_path, member.config, run_hooks=False, include_working_tree=True)
+        )
+        assert (saved.updated, saved.health_rescored) == (True, False)
 
     def test_a_store_without_a_newer_column_is_asked_all_the_same(self, tmp_path: Path) -> None:
         member = _QuietMember(tmp_path)
@@ -1332,7 +1480,7 @@ class TestUpdateWorkspace:
 
         def cancel():
             assert workspace_update_lock_path(tmp_path).exists()
-            assert update_lock_path(repo).exists() == (cancel_stage == "index")
+            assert update_lock_path(repo).exists() == (cancel_stage in {"index", "stamp"})
             raise asyncio.CancelledError()
 
         def on_start(_alias):
@@ -1361,6 +1509,69 @@ class TestUpdateWorkspace:
         assert not workspace_update_lock_path(tmp_path).exists()
         assert not update_lock_path(repo).exists()
         hooks.assert_not_awaited()
+
+    def test_an_update_started_while_the_state_is_written_is_turned_away(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Let in, a commit hook's run could store its newer state first and lose it."""
+        import asyncio
+
+        from repowise.core.update_lock import try_acquire_update_lock
+        from repowise.core.workspace.update import workspace_pass
+
+        repo = _make_git_repo(tmp_path, "web")
+        _write_state(repo, get_head_commit(repo))
+        _add_commit(repo, "new.txt")
+        owners: dict[str, dict | None] = {}
+
+        async def fake_update(path, **_):
+            return RepoUpdateResult(alias="", updated=True, redone_paths=set())
+
+        def started_during(name: str) -> None:
+            real = getattr(workspace_pass, name)
+
+            def wrapped(*args, **kwargs):
+                owners[name] = try_acquire_update_lock(repo, "newer")
+                return real(*args, **kwargs)
+
+            monkeypatch.setattr(workspace_pass, name, wrapped)
+
+        monkeypatch.setattr(workspace_pass, "update_single_repo_index", fake_update)
+        monkeypatch.setattr(workspace_pass, "reconcile_repo_head_commit", AsyncMock())
+        for name in ("uncommitted_reads", "_write_repo_state", "clear_stale_update_pending"):
+            started_during(name)
+        ws_config = WorkspaceConfig(repos=[RepoEntry(path="web", alias="web")])
+        results = asyncio.run(update_workspace(tmp_path, ws_config, run_hooks=False))
+
+        assert results[0].updated and len(owners) == 3
+        assert all(owner is not None for owner in owners.values()), owners
+        assert try_acquire_update_lock(repo, None) is None, "the pass released its lock"
+
+    def test_a_commit_indexed_after_the_repo_was_selected_is_not_taken_back(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+
+        from repowise.core.workspace.update import workspace_pass
+
+        repo = _make_git_repo(tmp_path, "web")
+        _write_state(repo, get_head_commit(repo))
+        _add_commit(repo, "new.txt")
+
+        def another_update(_alias: str) -> None:
+            _add_commit(repo, "newer.txt")
+            _write_state(repo, get_head_commit(repo))
+
+        async def fake_update(path, **_):
+            return RepoUpdateResult(alias="", updated=True)
+
+        monkeypatch.setattr(workspace_pass, "update_single_repo_index", fake_update)
+        monkeypatch.setattr(workspace_pass, "reconcile_repo_head_commit", AsyncMock())
+        ws_config = WorkspaceConfig(repos=[RepoEntry(path="web", alias="web")])
+        asyncio.run(update_workspace(
+            tmp_path, ws_config, run_hooks=False, on_repo_start=another_update,
+        ))
+        assert workspace_pass.read_repo_state(repo)["last_sync_commit"] == get_head_commit(repo)
 
     def test_cancelling_workspace_task_releases_all_member_locks(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

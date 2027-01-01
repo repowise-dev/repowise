@@ -133,6 +133,12 @@ CONFIDENCE_LEVELS = ("low", "medium", "high")
 RECOVERED_SHARE = "recovered_share"
 
 
+def shown_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
+    """*evidence* as a response shows it: the share is stored finer than anyone reads."""
+    share = evidence.get(RECOVERED_SHARE)
+    return {**evidence, RECOVERED_SHARE: round(share, 3)} if isinstance(share, float) else evidence
+
+
 @dataclass
 class RefactoringContext:
     """Per-file inputs a ``RefactoringDetector`` reads.
@@ -215,6 +221,8 @@ class RefactoringContext:
     # A clone partner's lines by repo path (None: unreadable), for Extract
     # Helper's reuse check. ``None``: not provided, no plan reuses a function.
     read_lines: Callable[[str], list[str] | None] | None = None
+    # The detectors that raised on this file, whose plans are then not known.
+    failed: set[str] = field(default_factory=set)
 
 
 @dataclass

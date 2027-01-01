@@ -18,6 +18,11 @@ export function ownerName(r: { email: string; name?: string | null }): string {
   return r.name?.trim() || r.email.split("@")[0] || r.email;
 }
 
+/** Every address an owner commits from, the one with most files first. */
+export function ownerEmails(r: { email: string; other_emails?: string[] }): string {
+  return [r.email, ...(r.other_emails ?? [])].join(", ");
+}
+
 /** How many files usually change with a changed one and are left out: the server's count when it lists only the strongest pairs. */
 export function missingPartnersTotal(result: Result): number {
   return result.missing_partners_total ?? missingPartners(result).length;
@@ -50,8 +55,8 @@ export function promptChange(change: ChangeCandidate | undefined): BlastPromptCh
 
 function promptOwners(result: Result, changed: number): BlastPromptInput["owners"] {
   if (result.changed_owners)
-    return result.changed_owners.map((o) => ({ name: ownerName(o), email: o.email, files: o.files, of: changed }));
-  return result.recommended_reviewers.slice(0, 3).map((r) => ({ name: ownerName(r), email: r.email, files: r.files }));
+    return result.changed_owners.map((o) => ({ name: ownerName(o), email: ownerEmails(o), files: o.files, of: changed }));
+  return result.recommended_reviewers.slice(0, 3).map((r) => ({ name: ownerName(r), email: ownerEmails(r), files: r.files }));
 }
 
 /** The health check's rows a reviewer acts on, labelled by what the change did. */

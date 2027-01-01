@@ -960,6 +960,24 @@ def test_update_keeps_rows_of_a_git_deleted_file_still_on_disk(
             **CURRENT_STORE_FORMAT,
         },
     )
+    monkeypatch.chdir(repo.parent)
+
+    def update() -> str:
+        try:
+            result = CliRunner().invoke(cli, ["update", str(repo), "--no-workspace"])
+        finally:
+            release_update_lock(repo)
+        assert result.exit_code == 0, result.output
+        return result.output
+
+    # The rows are carried by the graph snapshot, which an init stores and
+    # ``_index_full`` does not. Without one the store follows a fresh index.
+    (repo / "c.py").write_text("def c():\n    return 1\n", encoding="utf-8")
+    _git(repo, "add", "c.py")
+    _git(repo, "commit", "-m", "add c.py")
+    update()
+    assert (repo / ".repowise" / "graph_seed_edges.pkl").is_file()
+
     # Untracked and ignored, but still on disk: not a plugin document, so the
     # disk-and-git liveness rule keeps its rows.
     _git(repo, "rm", "--cached", "-q", "b.py")
@@ -967,10 +985,6 @@ def test_update_keeps_rows_of_a_git_deleted_file_still_on_disk(
     _git(repo, "add", ".gitignore")
     _git(repo, "commit", "-m", "stop tracking b.py")
 
-    monkeypatch.chdir(repo.parent)
-    try:
-        result = CliRunner().invoke(cli, ["update", str(repo), "--no-workspace"])
-    finally:
-        release_update_lock(repo)
-    assert result.exit_code == 0, result.output
-    assert "b.py" in asyncio.run(_db_snapshot(repo))["graph_node_ids"], result.output
+    assert "b.py" not in {info.path for info in FileTraverser(repo).traverse()}
+    output = update()
+    assert "b.py" in asyncio.run(_db_snapshot(repo))["graph_node_ids"], output

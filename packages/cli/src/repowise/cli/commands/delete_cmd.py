@@ -80,10 +80,12 @@ async def _remove_vector_stores(local_path: str | None) -> None:
 def delete_command(repo_id: str | None, force: bool, path: str | None) -> None:
     """Delete a repository and all its generated data.
 
-    ``--path`` (or the current directory) names the repository to delete: the
-    row whose ``local_path`` matches it is selected. The path is only a
-    database-location hint when nothing matches and no path was given, in which
-    case every known repository is listed for a numbered selection.
+    REPO_ID or --path selects one repository. With neither, the command lists
+    every repository in the database and asks which one to delete. A --path
+    that matches no repository is an error.
+
+    Without --path, the current directory is only used to find the database.
+    It never selects the repository to delete.
     """
     repo_path = resolve_repo_path(path)
     repowise_dir = get_repowise_dir(repo_path)

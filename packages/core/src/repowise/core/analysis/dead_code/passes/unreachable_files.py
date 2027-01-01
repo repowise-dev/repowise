@@ -18,9 +18,9 @@ from ..constants import (
 )
 from ..cpp_reachability import is_cpp_source_path
 from ..file_reachability import ReachabilityRescues, is_file_reachable, is_only_exempt
-from ..finding_helpers import _LINES_UNKNOWN, _is_synthetic_node
+from ..finding_helpers import _is_synthetic_node
 from ..mentions import any_casing, searchable_token
-from ..models import DeadCodeFindingData, DeadCodeKind
+from ..models import _LINES_UNKNOWN, DeadCodeFindingData, DeadCodeKind
 from ..risk_factors import (
     WEAK_DOUBT_CONFIDENCE,
     Doubt,
@@ -178,7 +178,7 @@ class UnreachableFilePass:
                 else "in_degree=0 (no files import this)"
             ],
             # A whole file is a review candidate, never deletion-ready: see
-            # ``REVIEW_ONLY_KINDS``.
+            # ``REVIEW_ONLY_REASONS``.
             safe_to_delete=False,
             risk_factors=list(risk_factors),
             **self.ctx._git_fields(node),

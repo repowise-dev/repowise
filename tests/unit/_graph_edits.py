@@ -297,6 +297,200 @@ export function loose() { return ping(); }
     without=frozenset({"return_type"}),
 )
 
+_SVELTE = Language(
+    _files("""
+=== src/types.ts
+export class Foo { run() { return 1; } }
+export class Bar { run() { return 2; } }
+=== src/bases.ts
+export class Base { save() { return 1; } }
+export class Other { save() { return 2; } }
+=== src/Kinds.svelte
+<script module lang="ts">
+  import { Base, Other } from './bases';
+  import { Bar, Foo } from './types';
+  export class Child extends Base {}
+  export class Holder { item: Foo = make(); }
+  export const root = new Foo();
+  export function typed(): Foo { return build(); }
+</script>
+=== src/Util.svelte
+<script module lang="ts">
+  export function clean(s: string) { return s; }
+  export function trim(s: string) { return s; }
+</script>
+<slot />
+=== src/hub.ts
+export { default as Fancy } from './Card.svelte';
+export { tidy } from './Names.svelte';
+=== src/Names.svelte
+<script module lang="ts">
+  export { clean as tidy } from './Util.svelte';
+</script>
+=== src/Card.svelte
+<script lang="ts">
+  import { trim } from './Util.svelte';
+  export let title = '';
+</script>
+<h1>{trim(title)}</h1>
+=== src/Extra.svelte
+<script module lang="ts">
+  export function ping() { return 0; }
+</script>
+=== src/use.ts
+import Card from './Card.svelte';
+import { Fancy, tidy } from './hub';
+import { Child, root, typed } from './Kinds.svelte';
+import { clean, trim } from './Util.svelte';
+export function use(target: Element) {
+  new Card({ target });
+  new Fancy({ target });
+  root.run();
+  typed().run();
+  new Child().save();
+  tidy(clean(trim('x')));
+}
+=== src/Page.svelte
+<script lang="ts">
+  import Card from './Card.svelte';
+  import Extra from './Extra.svelte';
+  import { Fancy, tidy } from './hub';
+  import { Child, Holder, root, typed } from './Kinds.svelte';
+  import { clean, trim } from './Util.svelte';
+  function use() {
+    root.run();
+    new Holder().item.run();
+    const a = typed();
+    a.run();
+    new Child().save();
+    return tidy(clean(trim('x')));
+  }
+</script>
+<Card title={trim('a')} on:click={use} />
+<Fancy />
+{#if tidy('b')}<Extra />{/if}
+=== src/Loose.svelte
+<script lang="ts">
+  function loose() { return ping(); }
+</script>
+<Badge on:click={loose} />
+"""),
+    (
+        _swap("rename", "src/Util.svelte", "function clean(", "function scrub("),
+        _swap("duplicate", "src/Card.svelte", "<h1>", "<script module>export function ping() {}</script>\n<h1>"),
+        _swap("delete", "src/Util.svelte", "  export function trim(s: string) { return s; }\n", ""),
+        _swap("return_type", "src/Kinds.svelte", "typed(): Foo", "typed(): Bar"),
+        _swap("field_type", "src/Kinds.svelte", "item: Foo", "item: Bar"),
+        _swap("base_class", "src/Kinds.svelte", "extends Base", "extends Other"),
+        _swap("imports", "src/Names.svelte", "clean as tidy", "trim as tidy"),
+        _swap("initialiser", "src/Kinds.svelte", "new Foo()", "new Bar()"),
+        _swap("body", "src/Page.svelte", "<Card title={trim('a')} on:click={use} />", "<Card />"),
+        Edit("move_file", move=(("src/Card.svelte", "src/Panel.svelte"),)),
+        Edit("add_file", add=(("src/Badge.svelte", "<b>new</b>\n"),)),
+        Edit("remove_file", remove=("src/Extra.svelte",)),
+    ),
+)
+
+_ASTRO = Language(
+    _files("""
+=== package.json
+{"name": "site", "dependencies": {"astro": "5"}}
+=== src/types.ts
+export class Foo { run() { return 1; } }
+export class Bar { run() { return 2; } }
+=== src/bases.ts
+export class Base { save() { return 1; } }
+export class Other { save() { return 2; } }
+=== src/Kinds.astro
+---
+import { Base, Other } from './bases';
+import { Bar, Foo } from './types';
+export class Child extends Base {}
+export class Holder { item: Foo = make(); }
+export const root = new Foo();
+export function typed(): Foo { return build(); }
+---
+=== src/Util.astro
+---
+export function clean(s: string) { return s; }
+export function trim(s: string) { return s; }
+---
+<slot />
+=== src/hub.ts
+export { default as Fancy } from './site-card.astro';
+export { tidy } from './Names.astro';
+=== src/Names.astro
+---
+export { clean as tidy } from './Util.astro';
+---
+=== src/site-card.astro
+---
+import { trim } from './Util.astro';
+const title = trim(Astro.props.title);
+---
+<h1>{title}</h1>
+=== src/Extra.astro
+---
+export function ping() { return 0; }
+---
+=== src/use.ts
+import Card from './site-card.astro';
+import { Fancy, tidy } from './hub';
+import { Child, root, typed } from './Kinds.astro';
+import { clean, trim } from './Util.astro';
+export function use() {
+  Card({});
+  Fancy({});
+  root.run();
+  typed().run();
+  new Child().save();
+  tidy(clean(trim('x')));
+}
+=== src/pages/index.astro
+---
+import Card from '../site-card.astro';
+import Extra from '../Extra.astro';
+import { Fancy, tidy } from '../hub';
+import { Child, Holder, root, typed } from '../Kinds.astro';
+import { clean, trim } from '../Util.astro';
+function use() {
+  root.run();
+  new Holder().item.run();
+  const a = typed();
+  a.run();
+  new Child().save();
+  return tidy(clean(trim('x')));
+}
+---
+<Card title={use()} />
+<Fancy />
+{ok && <Extra />}
+<script>
+  import { clean } from '../Util.astro';
+  clean('y');
+</script>
+=== src/Loose.astro
+---
+const loose = ping();
+---
+<Badge />
+"""),
+    (
+        _swap("rename", "src/Util.astro", "function clean(", "function scrub("),
+        _swap("duplicate", "src/site-card.astro", "const title", "export function ping() {}\nconst title"),
+        _swap("delete", "src/Util.astro", "export function trim(s: string) { return s; }\n", ""),
+        _swap("return_type", "src/Kinds.astro", "typed(): Foo", "typed(): Bar"),
+        _swap("field_type", "src/Kinds.astro", "item: Foo", "item: Bar"),
+        _swap("base_class", "src/Kinds.astro", "extends Base", "extends Other"),
+        _swap("imports", "src/Names.astro", "clean as tidy", "trim as tidy"),
+        _swap("initialiser", "src/Kinds.astro", "new Foo()", "new Bar()"),
+        _swap("body", "src/pages/index.astro", "<Card title={use()} />", "<Card />"),
+        Edit("move_file", move=(("src/site-card.astro", "src/site-panel.astro"),)),
+        Edit("add_file", add=(("src/Badge.astro", "<b>new</b>\n"),)),
+        Edit("remove_file", remove=("src/Extra.astro",)),
+    ),
+)
+
 _GO = Language(
     _files("""
 === go.mod
@@ -984,10 +1178,76 @@ class Loose { public function go() { Extra::ping(); } }
     ),
 )
 
+_SHELL = Language(
+    _files("""
+=== bin/run.sh
+#!/bin/bash
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/../lib/log.sh"
+. ../lib/util
+main() {
+  log_info start
+  2fa_check
+  copy-all
+  ping_host
+}
+main "$@"
+=== bin/deploy.sh
+source $ROOT/lib/net.sh
+source ../lib/late.sh
+deploy() {
+  fetch
+  log_info done
+  late
+}
+=== lib/log.sh
+log_info() {
+  echo "$1"
+}
+=== lib/util.sh
+source ./log.sh
+2fa_check() {
+  log_info ok
+}
+function copy-all {
+  log_info copy
+}
+=== lib/net.sh
+source ./log.sh
+fetch() {
+  log_info fetch
+}
+=== lib/extra.sh
+ping_host() {
+  echo ping
+}
+=== tests/loose.sh
+check() {
+  ping_host
+  fetch
+  ..
+}
+"""),
+    (
+        _swap("rename", "lib/util.sh", "2fa_check()", "3fa_check()"),
+        Edit("duplicate", append=(("lib/net.sh", "ping_host() {\n  echo net\n}\n"),)),
+        _swap("delete", "lib/util.sh", "function copy-all {\n  log_info copy\n}\n", ""),
+        _swap("imports", "bin/run.sh", "../lib/util", "../lib/net.sh"),
+        _swap("body", "lib/log.sh", 'echo "$1"', 'echo "log: $1"'),
+        Edit("move_file", move=(("lib/log.sh", "lib/print.sh"),)),
+        Edit("add_file", add=(("lib/late.sh", "late() {\n  ping_host\n}\n..() { cd ..; }\n"), ("old/lib/net.sh", "fetch() { :; }\n"))),
+        Edit("remove_file", remove=("lib/extra.sh",)),
+    ),
+    without=frozenset({"return_type", "field_type", "base_class", "initialiser"}),
+)
+
+
 LANGUAGES: Mapping[str, Language] = {
     "python": _PYTHON,
     "typescript": _TYPESCRIPT,
     "javascript": _JAVASCRIPT,
+    "svelte": _SVELTE,
+    "astro": _ASTRO,
     "go": _GO,
     "rust": _RUST,
     "c": _C,
@@ -996,4 +1256,5 @@ LANGUAGES: Mapping[str, Language] = {
     "kotlin": _KOTLIN,
     "csharp": _CSHARP,
     "php": _PHP,
+    "shell": _SHELL,
 }

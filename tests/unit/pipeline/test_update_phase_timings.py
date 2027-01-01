@@ -8,11 +8,13 @@ with no table gets exactly the behaviour it had before.
 
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
-from repowise.core.pipeline import PhaseTimings
+from repowise.core.pipeline import PhaseTimings, stamp_timings, timed
 from repowise.core.pipeline.incremental import (
     persist_incremental_index,
     rebuild_graph_and_git,
@@ -152,3 +154,53 @@ def test_analysis_rows_close_when_the_analyzer_raises(monkeypatch, tmp_path: Pat
     timings = PhaseTimings()
     run_partial_analysis(tmp_path, FakeBuilder(), {}, [], [], timings=timings)
     assert stage in timings.totals
+
+
+def _spin(seconds: float) -> None:
+    end = time.thread_time() + seconds
+    while time.thread_time() < end:
+        pass
+
+
+def test_cpu_counts_the_work_of_every_thread_and_no_waiting() -> None:
+    timings = PhaseTimings()
+    with timed(timings, "waits"):
+        time.sleep(0.2)
+    with timed(timings, "works"):
+        worker = threading.Thread(target=_spin, args=(0.2,))
+        worker.start()
+        worker.join()
+
+    assert timings.totals["waits"] >= 0.19
+    assert timings.cpu_totals["waits"] < 0.1
+    assert timings.cpu_totals["works"] >= 0.15
+
+
+def test_a_phase_opened_twice_and_run_twice_adds_up() -> None:
+    timings = PhaseTimings()
+    for _ in range(2):
+        timings.start("step")
+        _spin(0.1)
+        timings.start("step")  # announced again: the first start stands
+        timings.stop("step")
+    timings.stop("never started")
+
+    assert timings.cpu_totals["step"] >= 0.18
+    assert timings.cpu_totals.keys() == timings.totals.keys() == {"step"}
+
+
+def test_stamped_timings_replace_the_last_runs() -> None:
+    state = {"phase_timings": {"run": 9.0}, "phase_cpu_seconds": {"run": 8.0}, "pages_rendered": 4}
+
+    stamp_timings(state, {}, {})
+    assert state["pages_rendered"] == 4  # nothing was timed
+
+    stamp_timings(state, {"run": 1.0}, None)
+    assert state == {"phase_timings": {"run": 1.0}}
+
+    stamp_timings(state, {"run": 2.0}, {"run": 1.5}, pages_rendered=0)
+    assert state == {
+        "phase_timings": {"run": 2.0},
+        "phase_cpu_seconds": {"run": 1.5},
+        "pages_rendered": 0,
+    }

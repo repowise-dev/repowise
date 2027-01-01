@@ -226,6 +226,7 @@ class RepoIndex:
     """Directories whose contents the tree cannot list, such as submodules; a
     path under one is uncheckable, never drift."""
     _doc_anchors: dict[str, frozenset[str]] = field(default_factory=dict, repr=False)
+    _runs_open_make: dict[str, bool] = field(default_factory=dict, repr=False)
     _doc_text: dict[str, str] = field(default_factory=dict, repr=False)
 
     @classmethod
@@ -373,18 +374,27 @@ def _open_make_folders(
     return frozenset(rel.rpartition("/")[0] for rel in (*generated, *written))
 
 
+#: What a document writes before the folder a command runs in, and the rest of a longer path.
+_ENTERS_RE = re.compile(r"(?:\bcd|-C)\s+(?:\./)?")
+_LONGER_PATH_RE = re.compile(r"[\w/-]*\w")
+
+
 def _may_run_open_make(idx: RepoIndex, doc: str) -> bool:
     """Whether a ``make`` in *doc* may run in one of :attr:`RepoIndex.open_make_folders`.
 
     That is the root, a folder *doc* sits in, or one *doc* says to ``cd`` into.
     """
-    text = idx._doc_text.get(doc, "")
-    return any(
-        not folder
-        or doc.startswith(f"{folder}/")
-        or re.search(rf"(?:\bcd|-C)\s+(?:\./)?{re.escape(folder)}(?![\w/-]*\w)", text)
-        for folder in idx.open_make_folders
-    )
+    if doc not in idx._runs_open_make:
+        folders = idx.open_make_folders
+        text = idx._doc_text.get(doc, "") if folders else ""
+        idx._runs_open_make[doc] = any(
+            not folder or doc.startswith(f"{folder}/") for folder in folders
+        ) or any(
+            text.startswith(folder, at) and not _LONGER_PATH_RE.match(text, at + len(folder))
+            for at in {m.end() for m in _ENTERS_RE.finditer(text)}
+            for folder in folders
+        )
+    return idx._runs_open_make[doc]
 
 
 def _scan_manifests(manifest_text: dict[str, str]) -> tuple[frozenset[str], frozenset[str]]:
