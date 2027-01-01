@@ -32,6 +32,14 @@ _VERB_RE = re.compile(
     r"(?:\s*(?:do|\{)|$)"
 )
 _DO_BLOCK_RE = re.compile(r"\bdo(?:\s*\|[^|]*\|)?\s*$")
+# Ruby's other blocks an ``end`` closes: ``if x``, ``total = case y``, ``def z``.
+_KEYWORD_BLOCK_RE = re.compile(
+    r"(?:(?:if|unless|while|until|for|class|module)\b(?!:)"
+    r"|def\b(?!\s+[\w.?!]+(?:\([^()]*\))?\s+=\s)"
+    r"|(?:.*(?:=|\bthen)\s*)?(?:begin|case)\b(?!:)"
+    r"|[\w@.\[\]:\"']+\s*\|{0,2}=\s*(?:if|unless)\b)"
+)
+_END_RE = re.compile(r"end\b(?!\s*[:=?])")
 
 
 @dataclass
@@ -147,7 +155,7 @@ class GrapeDialect:
         state: _GrapeState,
         ctx: ScanContext,
     ) -> None:
-        if raw == "end" or raw.startswith("end "):
+        if _END_RE.match(raw):
             if state.stack:
                 state.stack.pop()
             return
@@ -159,6 +167,11 @@ class GrapeDialect:
             return
 
         had_do = bool(_DO_BLOCK_RE.search(line))
+        if not had_do and _KEYWORD_BLOCK_RE.match(line):
+            if not has_inline_end:
+                state.stack.append("")
+            return
+
         push_block = had_do and not has_inline_end
         pop_enclosing = has_inline_end and not had_do
 
