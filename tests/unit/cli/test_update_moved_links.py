@@ -215,10 +215,10 @@ def test_a_model_run_marks_the_moved_links_it_does_not_render(
     _store_edges(tmp_path, before)
     marked: list[set[str]] = []
 
-    async def mark(_run, paths):
-        marked.append(paths)
+    async def mark(_session, _repo_id, paths):
+        marked.append(set(paths))
 
-    monkeypatch.setattr(stale_targets, "_mark_file_pages", mark)
+    monkeypatch.setattr("repowise.core.pipeline.persist.mark_stale_pages", mark)
     affected = AffectedPages(regenerate=["app.py"], rename_patch=[], decay_only=[])
     stale_targets.leave_moved_links_stale(
         SimpleNamespace(

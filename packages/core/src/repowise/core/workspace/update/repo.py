@@ -369,6 +369,8 @@ async def _incremental_repo_update(
             log=_log.info,
         )
 
+    await _leave_moved_links_stale(repo_path, graph_builder, parsed_files)
+
     # A full walk is stamped only when its rows reached the store.
     from ...pipeline.incremental.graph import persisted_paths
 
@@ -465,6 +467,16 @@ async def _incremental_repo_update(
         graph_update=getattr(graph_builder, "incremental_graph_decision", None),
         pending_repair=marker.get("pending_repair"),
     )
+
+
+async def _leave_moved_links_stale(repo_path: Path, graph_builder: Any, parsed_files: list) -> None:
+    """Mark the pages whose "Used by" this change moved: no page is rendered here."""
+    from ...pipeline.incremental.moved_links import leave_moved_links_stale
+
+    try:
+        await leave_moved_links_stale(repo_path, graph_builder, parsed_files)
+    except Exception:
+        _log.warning("Pages of moved imports not marked for %s", repo_path, exc_info=True)
 
 
 async def _rescore_repo_health(
