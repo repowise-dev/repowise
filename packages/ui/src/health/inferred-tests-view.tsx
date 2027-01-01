@@ -44,6 +44,7 @@ import type {
 } from "@repowise-dev/types/health";
 
 import { OverviewSection } from "../overview/section";
+import { FilePath } from "../shared/file-path";
 import { PageLede } from "../shared/page-lede";
 import { ResponsiveTable, type ResponsiveColumn } from "../shared/responsive-table";
 import { ResultsFooter } from "../shared/results-footer";
@@ -169,12 +170,7 @@ export function InferredTestsView({
       header: "File",
       priority: 1,
       render: (f) => (
-        <span
-          className="block truncate font-mono text-xs text-[var(--color-text-primary)]"
-          title={f.file_path}
-        >
-          {f.file_path}
-        </span>
+        <FilePath path={f.file_path} fold className="text-xs text-[var(--color-text-primary)]" />
       ),
     },
     {
