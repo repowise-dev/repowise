@@ -66,3 +66,25 @@ def test_a_default_export_nobody_imports_is_still_reported(tmp_path: Path) -> No
     }
     unused = _unused(tmp_path, files)
     assert {"markdownMath", "spare"} <= unused
+
+
+@pytest.mark.parametrize("component", ["App.vue", "App.svelte"])
+@pytest.mark.parametrize(
+    ("written", "used"),
+    [
+        ("import bus from './mitt';", True),
+        ("import bus, { spare } from './mitt';", True),
+        ("import { spare as bus } from './mitt';", False),
+        ("import { type Shape } from './mitt';", False),
+    ],
+)
+def test_a_component_that_renames_the_default_import_uses_it(
+    tmp_path: Path, component: str, written: str, used: bool
+) -> None:
+    """A single-file component's script leaves no reference to the symbol it imports."""
+    files = {
+        "src/mitt.ts": "export const spare = 1;\nexport type Shape = { a: number };\n"
+        "const emitter = { emit() {} };\nexport default emitter;\n",
+        f"src/{component}": f'<script lang="ts">\n{written}\nbus.emit();\n</script>\n<p>hi</p>\n',
+    }
+    assert ("emitter" not in _unused(tmp_path, files)) is used

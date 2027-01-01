@@ -39,6 +39,7 @@ from ..risk_factors import (
 )
 from ..symbol_rules import (
     _ENTRY_POINT_SYMBOL_NAMES,
+    _SFC_LANGUAGES,
     _TYPE_DECLARATION_KINDS,
     _is_compiler_invoked,
     _is_declaration_only,
@@ -421,7 +422,7 @@ class UnusedExportPass:
                 self.graph[pred][node].get("imported_names", [])
                 for pred in self.graph.predecessors(node)
             )
-        )
+        ) or (export_alias == "default" and self._a_component_imports_the_default(node))
 
         unsatisfied_guard: tuple[str, str] | None = None
         if has_importers:
@@ -448,6 +449,25 @@ class UnusedExportPass:
         ):
             return True, None
         return False, unsatisfied_guard
+
+    def _a_component_imports_the_default(self, node: Any) -> bool:
+        """Whether a Vue, Svelte or Astro file imports the default export of *node*.
+
+        It does so under a name of its own, and its script leaves no reference to the
+        symbol, as a TypeScript module's does.
+        """
+        for pred in self.graph.predecessors(node):
+            if self.graph.nodes[pred].get("language") not in _SFC_LANGUAGES:
+                continue
+            names = self.graph[pred][node].get("imported_names", ())
+            parsed = self.ctx._parsed_files.get(str(pred))
+            if any(
+                binding.exported_name == "default" and binding.local_name in names
+                for imported in getattr(parsed, "imports", ())
+                for binding in imported.bindings
+            ):
+                return True
+        return False
 
     def _make_unused_export_finding(
         self,
