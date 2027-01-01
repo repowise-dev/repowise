@@ -112,8 +112,35 @@ def test_a_method_only_dead_methods_use_is_dead(tmp_path: Path) -> None:
     )
     assert set(found) == {"Lost", "Helper"}
     assert (found["Lost"].confidence, found["Helper"].confidence) == (0.8, 0.65)
-    assert "Used only by unused methods: Lost" in found["Helper"].evidence
+    assert found["Lost"].reason == "Method 'Lost' of 'Box' is not used in this repository"
+    assert found["Helper"].reason == "Method 'Helper' of 'Box' is used only by unused methods: Box.Lost"
     assert not any(f.safe_to_delete for f in found.values())
+
+
+def test_the_reason_names_the_other_half_of_an_interface_member(tmp_path: Path) -> None:
+    """Removing one half alone does not compile."""
+    source = (
+        "public interface IClient {\n  void Stop();\n  void Drop(int a);\n}\n"
+        "public class Client : IClient {\n  public void Stop() { }\n"
+        "  public void Drop(int a) { Wipe(); }\n  private void Wipe() { }\n}\n"
+        "public class Fake : IClient {\n  public void Stop() { }\n  public void Drop(int a) { }\n}\n"
+    )
+    one = source.partition("public class Fake")[0]
+    found = _findings(tmp_path / "one", {"Client.cs": one, "Program.cs": _MAIN.format("")}, 0.0)
+    assert [f.reason for f in found if f.symbol_name == "Stop"] == [
+        f"Method 'Stop' of '{this}' is not used in this repository. "
+        f"It is one member with {other}.Stop: remove both"
+        for this, other in (("Client", "IClient"), ("IClient", "Client"))
+    ]
+    assert [f.reason for f in found if f.symbol_name == "Wipe"] == [
+        "Method 'Wipe' of 'Client' is used only by unused methods: Client.Drop"
+    ]
+    found = _findings(tmp_path / "two", {"Client.cs": source, "Program.cs": _MAIN.format("")}, 0.0)
+    reasons = {f.reason.partition(". ")[2] for f in found if f.symbol_name == "Stop"}
+    assert reasons == {
+        f"It is one member with {others}: remove all"
+        for others in ("Client.Stop, Fake.Stop", "Client.Stop, IClient.Stop", "Fake.Stop, IClient.Stop")
+    }
 
 
 def test_a_use_of_a_base_member_is_a_use_of_its_override(tmp_path: Path) -> None:

@@ -359,20 +359,14 @@ class UnusedMethodPass:
     def _finding(self, node: str, verdict: _Verdict, dead: AbstractSet[str]) -> DeadCodeFindingData:
         data = self.members.methods[node]
         name, path = data["name"], data["file_path"]
-        users = sorted({user for user in self.graph.predecessors(node) if user in dead} - {node})
-        evidence = [verdict.evidence]
-        if users:
-            listed = ", ".join(self.members.methods[user]["name"] for user in users[:3])
-            more = f" and {len(users) - 3} more" if len(users) > 3 else ""
-            evidence.append(f"Used only by unused methods: {listed}{more}")
         finding = DeadCodeFindingData(
             kind=DeadCodeKind.UNUSED_METHOD,
             file_path=path,
             symbol_name=name,
             symbol_kind="method",
             confidence=verdict.confidence,
-            reason=f"Method '{name}' of '{self._type_name(node)}' is not used in this repository",
-            evidence=evidence,
+            reason=f"Method '{name}' of '{self._type_name(node)}' {self._why_dead(node, dead)}",
+            evidence=[verdict.evidence],
             safe_to_delete=False,
             **_symbol_span(data),
             **self.ctx._git_fields(path),
@@ -380,6 +374,39 @@ class UnusedMethodPass:
         if verdict.doubted:
             finding.doubt(Doubt.OUTSIDE_USE)
         return finding
+
+    def _why_dead(self, node: str, dead: AbstractSet[str]) -> str:
+        """What the reason says after the method's name: which unused methods go with it."""
+        family = self._family(node)
+        users = {
+            user
+            for user, _, edge in self.graph.in_edges(node, data=True)
+            if user in dead and edge.get("edge_type") not in NON_DEPENDENCY_EDGE_TYPES
+        } - {node}
+        why = "is not used in this repository"
+        if users - family:
+            why = f"is used only by unused methods: {self._listed(users - family)}"
+        if not family:
+            return why
+        both = "both" if len(family) == 1 else "all"
+        return f"{why}. It is one member with {self._listed(family)}: remove {both}"
+
+    def _family(self, node: str) -> set[str]:
+        """What compiles only together with *node*: each member it implements or overrides,
+        each that implements or overrides it, and theirs in turn."""
+        found, stack = {node}, [node]
+        while stack:
+            one = stack.pop()
+            for other in self._keeps.get(one, set()) - found:
+                if other in self.members.bases(one) or one in self.members.bases(other):
+                    found.add(other)
+                    stack.append(other)
+        return found - {node}
+
+    def _listed(self, nodes: AbstractSet[str]) -> str:
+        names = sorted({f"{self._type_name(n)}.{self.members.methods[n]['name']}" for n in nodes})
+        more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+        return ", ".join(names[:3]) + more
 
 
 class _TypeUses(NamedTuple):

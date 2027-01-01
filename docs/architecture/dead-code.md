@@ -249,7 +249,9 @@ of their findings. In order:
 
 Confidence: `0.80` when the name is written once, `0.65` when every other place
 is explained, `0.30` when the type is handed to a library or prose documents a
-call. Always for review (`REVIEW_ONLY_REASONS`).
+call. Always for review (`REVIEW_ONLY_REASONS`). The reason names the unused
+methods that are its only users, and the members that compile only together with
+it: an interface member and each implementation, a base member and each override.
 
 A method is left out when something Repowise cannot see may run it:
 
