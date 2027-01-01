@@ -938,8 +938,13 @@ def _declared_types(
         row = d.line - 1
         # Tree points are byte columns.
         node = fn_node.descendant_for_point_range((row, d.column), (row, d.column + len(raw)))
-        if node is not None and node.text == raw:
-            typ = dialect.declared_types.of(node)
+        types = dialect.declared_types
+        if (
+            node is not None
+            and node.text == raw
+            and types.reaches(node, extraction.start_line, extraction.end_line)
+        ):
+            typ = types.of(node)
             # Empty: declared here with no type to write, so an earlier one of
             # the same name is another variable.
             if typ is not None:

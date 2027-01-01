@@ -113,6 +113,14 @@ class JavaDeclaredTypes(DeclaredTypes):
     """Java declarations, including explicit types implied by a ``var`` initializer,
     a caught exception and a varargs parameter."""
 
+    def reaches(self, name: Node, start_line: int, end_line: int) -> bool:
+        """False for a caught exception whose handler does not hold the lines:
+        it ended, and the same name is a field or another variable there."""
+        handler = name.parent.parent if name.parent is not None else None
+        if handler is None or handler.type != _CATCH:
+            return True
+        return handler.start_point[0] < start_line and end_line <= handler.end_point[0] + 1
+
     def of(self, name: Node) -> str | None:
         declared = super().of(name)
         if declared is None:

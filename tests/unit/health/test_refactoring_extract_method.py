@@ -2096,6 +2096,22 @@ def test_a_java_helper_does_not_take_a_name_a_pattern_declares(
     assert not any("uri" in x.params for x in kept)
 
 
+@pytest.mark.parametrize("caught", ["UriException", "A | B"])
+def test_a_java_field_takes_no_type_from_a_handler_that_ended(caught: str):
+    src = (
+        _URI_PARTS_JAVA.replace("URI uri, ", "")
+        .replace(
+            "    var out =",
+            f"    try {{ run(); }} catch ({caught} uri) {{ report(uri); }}\n    var out =",
+        )
+        .replace("  static Map", "  static URI uri;\n  static Map")
+        .replace('log.write("port', 'log.write(uri + "port')
+    )
+    symbol = _detect_in("java", "java", src).plan["new_symbol"]
+    assert "Exception uri" not in symbol["signature_text"]
+    assert all(p.get("type") is None for p in symbol["params"] if p["name"] == "uri")
+
+
 def test_a_java_case_pattern_inside_the_lifted_lines_is_no_parameter():
     src = _URI_PARTS_JAVA.replace(
         '      log.write("port',

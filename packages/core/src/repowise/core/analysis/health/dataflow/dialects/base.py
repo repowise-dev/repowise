@@ -218,6 +218,11 @@ class DeclaredTypes:
             return None
         return self._type_prefix(node, typ) + text + suffix
 
+    def reaches(self, name: Node, start_line: int, end_line: int) -> bool:
+        """Whether the variable declared at *name* can be one that lines
+        *start_line*..*end_line* share with the code around them."""
+        return True
+
     def _declarator_token(self, node: Node) -> str:
         """What declarator *node* adds to the type (C++ ``*`` / ``&``)."""
         return ""
