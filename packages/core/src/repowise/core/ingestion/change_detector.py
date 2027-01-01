@@ -17,6 +17,7 @@ from __future__ import annotations
 import difflib
 import os
 import re
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -269,12 +270,11 @@ class ChangeDetector:
         # A name that is not valid UTF-8 is in no index.
         names = (path for _, _, path in entries if clean_git_text(path) == path)
         links = filter(None, map(self._within, names))
-        # Folded: a disk that ignores case follows a link to ``Core.py`` to ``core.py``.
-        wanted = {path.casefold() for path in paths}
+        wanted = set(map(_folded, paths))
         return {
             link
             for link in links
-            if not wanted.isdisjoint(step.casefold() for step in self._link_steps(link))
+            if not wanted.isdisjoint(map(_folded, self._link_steps(link)))
         }
 
     def _link_steps(self, link: str) -> set[str]:
@@ -1084,6 +1084,12 @@ def has_working_tree_changes(repo_path: Path) -> bool:
         return False
     finally:
         repo.close()
+
+
+def _folded(path: str) -> str:
+    """*path* as a disk reads it that ignores case or the way an accent is written:
+    there a link to ``Core.py`` leads to ``core.py``."""
+    return unicodedata.normalize("NFC", path).casefold()
 
 
 def _counts_as_change(
