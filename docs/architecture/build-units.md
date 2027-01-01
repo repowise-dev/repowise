@@ -124,7 +124,7 @@ Which units exist is decided per manifest:
 | Dart | `pubspec.yaml` read with `yaml.safe_load`, name from top-level `name` | One unit per `pubspec.yaml` naming a package (`name:`) | `path:` dependencies in `dependencies` and `dev_dependencies`, resolved against the package root and matched by directory |
 | Swift | `Package.swift` read with `parse_package_manifest` | One unit per `Package.swift` naming a package (`Package(name: "...")`) | `.package(path: "...")` calls matched by the directory they point at |
 | Ruby | `Gemfile` and `.gemspec` read as text (no Ruby reader exists), manifest names from the Ruby language spec | One unit per `Gemfile` or `.gemspec` root, named by the gemspec's literal `spec.name` (its file stem otherwise), else the directory name | Gemfile `gem ... path:` entries, also when the arguments span lines, matched by the in-repo gem root they point at |
-| Scala | `ScalaProjectIndex` (`ingestion/resolvers/scala_build.py`) | One unit per `project.in(file(...))` definition in `build.sbt` | `dependsOn` arguments matching other subprojects by identifier |
+| Scala | `ScalaProjectIndex` (`ingestion/resolvers/scala_build.py`) | One unit per `project` definition in `build.sbt` | `dependsOn` arguments matching other subprojects by identifier |
 | Delphi, Lazarus | `PascalProjectIndex` (`ingestion/resolvers/pascal.py`) | One unit per readable `.dpr`, `.dpk`, `.lpr` and `.lpk`, listing the files its `uses` and `contains` clauses reach | `.dpk` `requires`, `.lpk` `RequiredPkgs`, `.lpi` `RequiredPackages`, and `.dproj` `DCC_UsePackage` under `UsePackages`, matched by name to packages of the same toolchain, the requiring project's directory first |
 | CMake | `CppWorkspaceIndex` (`ingestion/resolvers/cpp_workspace.py`), its CMake targets only | One unit per `add_library` / `add_executable` target, rooted at the directory of the `CMakeLists.txt` declaring it; sources, named headers and headers under its PUBLIC or INTERFACE include directories listed | `target_link_libraries` names matching another target |
 | Fallback | `scan_package_manifests` over the language registry's package manifest names | One `manifest:` unit per undecided package root | None |
@@ -163,12 +163,13 @@ answer:
   `.package(url: ...)` and registry deps (`.package(id: ...)`) are external;
   a local package reached by `file://` is not linked. Upgrade path:
   `swift package dump-package` / `Package.resolved`.
-- **sbt subprojects must be written `project.in(file(...))`.** Other forms (`project in file(...)`,
-  a bare `lazy val x = project`), `LocalProject`/`ProjectRef` arguments and cross-projects are not
-  read; Mill builds and single-project builds fall back to a `manifest:` unit. Only the leading
-  identifier of each `dependsOn` argument is read, so `core % "test->test"` links `core`, and
-  `Seq(a, b): _*` is unwrapped. Comments are ignored. An aggregate-only root (no `src/`) gets a
-  `manifest:.` unit, so root-level files such as `project/*.scala` keep an owner.
+- **sbt subprojects must be written with `project`.** `project.in(file(...))`, `project in file(...)`
+  and a bare `lazy val x = project` (in the directory `x`) are read; `Project(...)`, a computed
+  directory, `LocalProject`/`ProjectRef` arguments and cross-projects are not; Mill builds and
+  single-project builds fall back to a `manifest:` unit. Only the leading identifier of each
+  `dependsOn` argument is read, so `core % "test->test"` links `core`, and `Seq(a, b): _*` is
+  unwrapped. Comments are ignored. An aggregate-only root (no `src/`) gets a `manifest:.` unit, so
+  root-level files such as `project/*.scala` keep an owner.
 - **PHP only reads path repositories.** A `composer.json` requiring a package
   by name without a `{"type": "path"}` repository pointing at it links nothing;
   reading `composer show --tree` / `composer.lock` is the upgrade path.

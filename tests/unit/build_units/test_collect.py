@@ -1221,11 +1221,33 @@ def test_sbt_depends_on_seq_with_configuration_mapping(tmp_path):
     assert deps == ("scala:core", "scala:util")
 
 
+@pytest.mark.parametrize(
+    "declared",
+    [
+        '(project in file("app"))',
+        'project in file("app")',
+        'project\n  .in(file("app"))\n  ',
+        "project",  # named after the val, as is its directory
+    ],
+)
+def test_sbt_project_declaration_forms(tmp_path, declared):
+    deps = _sbt_app_deps(tmp_path, f"lazy val app = {declared}.dependsOn(core)\n")
+    assert deps == ("scala:core",)
+
+
+def test_sbt_project_in_a_computed_directory_is_not_a_unit(tmp_path):
+    index = _collect(tmp_path, {
+        "build.sbt": _SBT_THREE + 'lazy val app = project.in(file("modules") / "app")\n',
+        "core/src/main/scala/Core.scala": "package core; class Core {}",
+    })
+    assert "scala:app" not in index.units
+
+
 def test_sbt_depends_on_of_unmatched_declaration_is_not_attributed(tmp_path):
     deps = _sbt_app_deps(
         tmp_path,
         'lazy val app = project.in(file("app"))\n'
-        'lazy val other = (project in file("other")).dependsOn(core)\n',
+        'lazy val other = Project("other", file("other")).dependsOn(core)\n',
     )
     assert deps == ()
 
