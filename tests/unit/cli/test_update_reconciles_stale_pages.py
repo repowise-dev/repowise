@@ -17,9 +17,16 @@ import pytest
 from sqlalchemy import select
 
 from repowise.core.ingestion.git_indexer import GIT_HISTORY_VERSION, GIT_HISTORY_VERSION_KEY
+from repowise.core.ingestion.language_set import (
+    SUPPORTED_EXTENSIONS_KEY,
+    current_supported_extensions,
+)
 
 # An index written by this build: its git rows follow the current rules.
-CURRENT_GIT_HISTORY = {GIT_HISTORY_VERSION_KEY: GIT_HISTORY_VERSION}
+CURRENT_GIT_HISTORY = {
+    GIT_HISTORY_VERSION_KEY: GIT_HISTORY_VERSION,
+    SUPPORTED_EXTENSIONS_KEY: sorted(current_supported_extensions()),
+}
 
 
 def _git(repo: Path, *args: str) -> str:

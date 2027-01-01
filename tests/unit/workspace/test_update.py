@@ -145,6 +145,8 @@ def _add_commit(repo: Path, filename: str = "change.txt", msg: str = "update") -
 
 def _write_state(repo: Path, commit: str | None) -> None:
     """Write a state.json with the given commit."""
+    from repowise.core.ingestion.language_set import stamp_supported_extensions
+
     state_dir = repo / ".repowise"
     state_dir.mkdir(parents=True, exist_ok=True)
     state = {}
@@ -152,11 +154,13 @@ def _write_state(repo: Path, commit: str | None) -> None:
         state["last_sync_commit"] = commit
         state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_VERSION
         state["security_scanner_version"] = SECURITY_SCANNER_VERSION
+        stamp_supported_extensions(state)
     (state_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
 
 
 def _write_indexed_state(repo: Path, commit: str, **stamps) -> None:
     """A prior index at *commit*: a store, and a state.json with current stamps but *stamps*."""
+    from repowise.core.ingestion.language_set import stamp_supported_extensions
     from repowise.core.repo_config import config_fingerprint
 
     state_dir = repo / ".repowise"
@@ -169,6 +173,8 @@ def _write_indexed_state(repo: Path, commit: str, **stamps) -> None:
         "security_scanner_version": SECURITY_SCANNER_VERSION,
         **stamps,
     }
+    if "supported_extensions" not in stamps:
+        stamp_supported_extensions(state)
     (state_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
 
 
