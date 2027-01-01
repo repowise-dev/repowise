@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import posixpath
 import re
-from functools import lru_cache
 
 from tree_sitter import Node
 
@@ -20,33 +19,11 @@ from ..bindings.ts_js import (
 from ..helpers import node_text
 from ._types import ImportExtractor
 from .generic import _generic_import
+from .own_require import is_own_require
 
 # CommonJS is read for plain TS/JS files only, not the SFC tags.
 _CJS_LANGUAGES = ("javascript", "typescript")
 _CJS_STATEMENTS = ("assignment_expression", "call_expression")
-_REQUIRE_NAME = re.compile(rb"\brequire\b")
-# Made for another path, it would resolve ``./x`` from there.
-_NODE_REQUIRE = re.compile(
-    rb"(?:\w+\.)?createRequire\(\s*(?:import\.meta\.(?:url|filename)|__filename)\s*,?\s*\)"
-)
-_NAME_TYPES = ("identifier", "shorthand_property_identifier_pattern")
-_PATTERN_TYPES = (
-    "object_pattern",
-    "array_pattern",
-    "pair_pattern",
-    "rest_pattern",
-    "assignment_pattern",
-    "object_assignment_pattern",
-)
-_BLOCK_TYPES = ("statement_block", "program")
-_FUNCTION_TYPES = (
-    "function_declaration",
-    "function_expression",
-    "generator_function_declaration",
-    "generator_function",
-    "arrow_function",
-    "method_definition",
-)
 
 
 def _is_dynamic_esm_import(stmt_node: Node) -> bool:
@@ -267,81 +244,8 @@ def _has_its_own_statement(call: Node, src: str) -> bool:
     return False
 
 
-@lru_cache(maxsize=1)
-def _own_require_scopes(root: Node) -> tuple[tuple[int, int], ...]:
-    """The byte ranges in which ``require`` is one that the file declares itself.
-
-    A plain parameter is none: bundler and AMD wrappers pass the real one in. Nor are Node's
-    ``createRequire`` for this file and an ambient ``declare const require``.
-    """
-    scopes = []
-    for match in _REQUIRE_NAME.finditer(root.text or b""):
-        start, end = (root.start_byte + at for at in match.span())
-        name = root.descendant_for_byte_range(start, end)
-        if name is not None and name.type in _NAME_TYPES:
-            scope = _scope_declaring(name)
-            if scope is not None:
-                scopes.append((scope.start_byte, scope.end_byte))
-    return tuple(scopes)
-
-
-def _scope_declaring(name: Node) -> Node | None:
-    """The block in which *name* is declared by a variable, a function or an import."""
-    node, owner = name, name.parent
-    while owner is not None and owner.type in _PATTERN_TYPES:
-        if owner.child_by_field_name("right") == node:
-            return None
-        node, owner = owner, owner.parent
-    if owner is None:
-        return None
-    if owner.child_by_field_name("value") is not None and owner.type == "required_parameter":
-        node, owner = owner, owner.parent
-    if owner is not None and owner.type == "formal_parameters":
-        # ``(require = custom) => ..`` chooses its own, a plain parameter is given one.
-        return owner.parent if node.type in ("assignment_pattern", "required_parameter") else None
-    if owner is None:
-        return None
-    if owner.type == "variable_declarator":
-        value = owner.child_by_field_name("value")
-        if owner.child_by_field_name("name") != node or (
-            value is not None and _NODE_REQUIRE.fullmatch(value.text or b"")
-        ):
-            return None
-    elif owner.type == "import_specifier":
-        if (owner.child_by_field_name("alias") or owner.child_by_field_name("name")) != node:
-            return None
-    elif owner.type == "function_expression":
-        return owner
-    elif owner.type not in ("function_declaration", "import_clause"):
-        return None
-    of_function = owner.parent is not None and owner.parent.type == "variable_declaration"
-    while owner is not None and not _ends_scope(owner, of_function):
-        if owner.type == "ambient_declaration":
-            return None
-        owner = owner.parent
-    return owner
-
-
-def _ends_scope(block: Node, of_function: bool) -> bool:
-    """Whether a name declared in *block* ends with it; a ``var`` lives on to the function's end."""
-    if block.type not in _BLOCK_TYPES:
-        return False
-    holder = block.parent
-    return not of_function or holder is None or holder.type in _FUNCTION_TYPES
-
-
-def _is_own_require(call: Node) -> bool:
-    root = call
-    while root.parent is not None:
-        root = root.parent
-    return any(
-        start <= call.start_byte and call.end_byte <= end
-        for start, end in _own_require_scopes(root)
-    )
-
-
 def _is_not_inline(call: Node, src: str) -> bool:
-    return _has_its_own_statement(call, src) or _is_own_require(call)
+    return _has_its_own_statement(call, src) or is_own_require(call)
 
 
 def _inline_require(

@@ -299,7 +299,8 @@ def test_a_call_of_the_files_own_require_leaves_the_other_deferred(parser: ASTPa
 
 @pytest.mark.parametrize("language", ["javascript", "typescript"])
 @pytest.mark.parametrize(
-    ("parameter", "expected"), [("require", ["./svc"]), ("require = custom", [])]
+    ("parameter", "expected"),
+    [("require", ["./svc"]), ("require = custom", []), ("load = require", ["./svc"])],
 )
 def test_a_require_parameter_is_nodes_unless_it_has_a_default(
     parser: ASTParser, parameter: str, expected: list[str], language: str
@@ -315,6 +316,7 @@ def test_a_require_parameter_is_nodes_unless_it_has_a_default(
         "const require = createRequire(__filename);\n",
         "const require: NodeRequire = module.createRequire(import.meta.url);\n",
         "declare const require: any;\n",
+        "const $require = custom;\n",
         "declare function require(name: string): any;\n",
         "// Before: const require = customLoader;\n",
         "const note = 'function require() {}';\n",
