@@ -728,6 +728,105 @@ _KOTLIN_MISPARSED_SPANS = re.compile(
 )
 
 
+_KOTLIN_CLASS_PREFIX = re.compile(
+    rb"[ \t]+|@(?:`[^`\r\n]+`|[\w.\x80-\xff])+[ \t]*|(?:"
+    + _KOTLIN_MODIFIER_WORDS.encode()
+    + rb")(?=[ \t])"
+)
+_KOTLIN_CLASS_KEYWORD = re.compile(rb"(?:class|interface|object)\b")
+_KOTLIN_HEADER_DELIMITER = re.compile(rb"`[^`\r\n]+`|[(){}]")
+
+
+def _kotlin_class_keyword_offset(line: bytes) -> int | None:
+    """Step over each modifier and annotation, including its balanced argument list."""
+    from ..lang_helpers.source_prep import _kotlin_close_paren_of
+
+    offset = 0
+    while prefix := _KOTLIN_CLASS_PREFIX.match(line, offset):
+        offset = prefix.end()
+        if prefix[0].startswith(b"@") and line.startswith(b"(", offset):
+            close = _kotlin_close_paren_of(line, offset)
+            if close < 0:
+                return None
+            offset = close + 1
+    return offset if _KOTLIN_CLASS_KEYWORD.match(line, offset) else None
+
+
+def _kotlin_class_body_start(line: bytes) -> int | None:
+    """The first brace outside the constructor parameters and supertype arguments."""
+    offset = _kotlin_class_keyword_offset(line)
+    if offset is None:
+        return None
+    depth = 0
+    for token in _KOTLIN_HEADER_DELIMITER.finditer(line, offset):
+        if token[0] == b"(":
+            depth += 1
+        elif token[0] == b")":
+            depth -= 1
+        elif depth == 0 and token[0] == b"{":
+            return token.end()
+    return None
+
+
+def _kotlin_member_separator(body: bytes) -> int | None:
+    """Find a spare byte just before the class closes, past any nested blocks."""
+    depth = 1
+    for brace in re.finditer(rb"[{}]", body):
+        depth += 1 if brace[0] == b"{" else -1
+        if depth == 0:
+            before = body[: brace.start()]
+            if (
+                before.endswith((b" ", b"\t"))
+                and before.strip()
+                and not before.rstrip().endswith(b";")
+            ):
+                return brace.start() - 1
+            break
+    return None
+
+
+def _kotlin_comment_end(source: bytes, start: int) -> int:
+    depth = 1
+    for marker in re.compile(rb"/\*|\*/").finditer(source, start + 2):
+        depth += 1 if marker[0] == b"/*" else -1
+        if depth == 0:
+            return marker.end()
+    return len(source)
+
+
+def _kotlin_class_code(source: bytes) -> bytes:
+    """Hide literals and comments, including nested block comments, at their byte offsets."""
+    from ..lang_helpers.source_prep import _KOTLIN_STRING_OR_COMMENT_RE
+
+    code = bytearray(source)
+    end = 0
+    while token := _KOTLIN_STRING_OR_COMMENT_RE.search(source, end):
+        start, end = token.span()
+        if token[0].startswith(b"/*"):
+            end = _kotlin_comment_end(source, start)
+        fill = b" " if token[0].startswith(b"/") else b"x"
+        code[start:end] = re.sub(rb"[^\r\n]", fill, source[start:end])
+    return bytes(code)
+
+
+def _kotlin_class_separators(source: bytes, errors: list[tuple[int, int]]) -> Iterable[int]:
+    next_start = 0
+    for row, line in enumerate(_kotlin_class_code(source).split(b"\n")):
+        start = next_start
+        next_start += len(line) + 1
+        if b"{" not in line or not any(lo <= row <= hi for lo, hi in errors):
+            continue
+        body = _kotlin_class_body_start(line)
+        if body is None:
+            continue
+        offset = _kotlin_member_separator(line[body:])
+        if offset is None:
+            continue
+        pos = start + body + offset
+        if source[pos] in b" \t":
+            yield pos
+
+
 def _recover_kotlin_misparsed_spans(
     language: Language, root: Node, source: bytes
 ) -> tuple[Node, bytes]:
@@ -738,6 +837,8 @@ def _recover_kotlin_misparsed_spans(
     # its text. Lines, since the ERROR may open just past the span that caused it.
     errors = _error_rows(root)
     rewritten = bytearray(source)
+    for pos in _kotlin_class_separators(source, errors):
+        rewritten[pos] = ord(";")
     for m in _KOTLIN_MISPARSED_SPANS.finditer(source):
         start, end = m.span(m.lastgroup)
         row = source.count(b"\n", 0, start)

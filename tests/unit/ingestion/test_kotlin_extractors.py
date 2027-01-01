@@ -394,6 +394,117 @@ object Matcher {{
         names = {s.name for s in result.symbols}
         assert names == {"Matcher", "stripBracket", "containsCjk", "DASH", "INSTANCE"}
 
+    def test_consecutive_one_line_classes(self, parser: ASTParser) -> None:
+        src = b"package demo\n\nclass A { fun f() {} }\nclass B { fun g() {} }\nclass C { fun h() {} }\n"
+        result = self._parse(parser, src)
+        assert result.parse_errors == []
+        by_name = {symbol.name: symbol for symbol in result.symbols}
+        assert set(by_name) == {"A", "B", "C", "f", "g", "h"}
+        for line, (owner, name) in enumerate(zip("ABC", "fgh", strict=True), 3):
+            assert by_name[owner].kind == "class"
+            assert by_name[owner].start_line == by_name[name].start_line == line
+            assert by_name[name].parent_name == owner
+
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "class A(val callback: () -> Unit = {})",
+            "class A(val callback: () -> Unit = { start() })",
+            '@Deprecated("legacy") class A',
+            '@Étiquette("legacy") class A',
+            '@`Important`("legacy") class A',
+            '@`Named{v}`("legacy") class A',
+            '@Deprecated ("legacy") class A',
+            '@kotlin.Deprecated("legacy") @Suppress("unused") open class A',
+            '@Deprecated("use B", ReplaceWith("B()")) internal class A',
+        ],
+    )
+    def test_one_line_class_header_arguments(self, parser: ASTParser, header: str) -> None:
+        src = (
+            "class B { fun g() {} }\n" + header + " { fun f() {} }\nclass C { fun h() {} }\n"
+        ).encode()
+        result = self._parse(parser, src)
+        assert result.parse_errors == []
+        methods = {
+            (s.name, s.parent_name, s.start_line) for s in result.symbols if s.kind == "method"
+        }
+        assert methods == {("g", "B", 1), ("f", "A", 2), ("h", "C", 3)}
+
+    def test_one_line_members_and_initializers(self, parser: ASTParser) -> None:
+        src = b"""interface Reader { fun read(): Int }
+internal object Defaults { val count = 42 }
+class Box(val x: Int) { fun get() = x }
+class Boot { init { install() } }
+class Last { fun nested() = items.map { it.trim() } }
+"""
+        result = self._parse(parser, src)
+        assert result.parse_errors == []
+        by_name = {s.name: s for s in result.symbols}
+        assert {"Reader", "Defaults", "Box", "Boot", "Last"} <= set(by_name)
+        assert by_name["read"].parent_name == "Reader"
+        assert by_name["count"].parent_name == "Defaults"
+        assert by_name["get"].parent_name == "Box"
+        assert by_name["nested"].parent_name == "Last"
+        assert ("install", 4) in {(call.target_name, call.line) for call in result.calls}
+
+    def test_one_line_repair_keeps_literal_and_comment_bytes(self) -> None:
+        from tree_sitter import Parser
+
+        from repowise.core.ingestion.parser.grammars import (
+            _get_language,
+            _recover_kotlin_misparsed_spans,
+        )
+
+        language = _get_language("kotlin")
+        src = (
+            'class A { val x = "é }" } // }\r\n'
+            "/* outer /* inner */\nclass Fake { fun keep() {} }\n*/\n"
+            "class B { fun g() { /* } */ work() }\t}\n"
+            'val example = """\nclass Sample { fun h() {} }\n"""\n'
+            "fun outside() { work() }\n"
+        ).encode()
+        root = Parser(language).parse(src).root_node
+        recovered, rewritten = _recover_kotlin_misparsed_spans(language, root, src)
+        assert not recovered.has_error
+        assert rewritten == src.replace(b'" } //', b'";} //').replace(b"\t}", b";}")
+
+    def test_one_line_repair_stays_within_error_rows(self) -> None:
+        from repowise.core.ingestion.parser.grammars import _kotlin_class_separators
+
+        source = (
+            b"class A { fun a() {} }\n"
+            b"class Empty { }\n"
+            b"class B { fun b() {}; }\n"
+            b"class C { fun c() {}/* note */}\n"
+            b"class D { fun d() {} }\n"
+            b"class E { fun e() { run() }\n}\n"
+            b'@Incomplete("text" class Missing { fun f() {} }\n'
+            b"class Host(val factory: () -> Unit = { run() }\n"
+            b"/* outer /* inner */\nclass Hidden { fun f() {} }\n"
+        )
+        assert list(_kotlin_class_separators(source, [(1, 10)])) == [source.index(b" }\nclass E {")]
+
+    @pytest.mark.parametrize(
+        ("src", "has_error"),
+        [
+            (b"class Ready { fun f() {}; }\nclass Empty { }\n", False),
+            (b'@Deprecated("legacy") class A { fun f() {} }\n', False),
+            (b"class Broken { val x = }\n", True),
+        ],
+    )
+    def test_one_line_repair_needs_fewer_errors(self, src: bytes, has_error: bool) -> None:
+        from tree_sitter import Parser
+
+        from repowise.core.ingestion.parser.grammars import (
+            _get_language,
+            _recover_kotlin_misparsed_spans,
+        )
+
+        language = _get_language("kotlin")
+        root = Parser(language).parse(src).root_node
+        assert root.has_error == has_error
+        assert _recover_kotlin_misparsed_spans(language, root, src) == (root, src)
+
     @pytest.mark.parametrize("params", ["open", "open, end", "open: Int"])
     def test_lambda_first_parameter_named_open_in_expression_body(
         self, parser: ASTParser, params: str
