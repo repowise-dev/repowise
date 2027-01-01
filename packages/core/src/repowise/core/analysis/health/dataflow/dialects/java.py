@@ -307,3 +307,37 @@ class JavaDefUseDialect(BaseDefUseDialect):
 
 
 DIALECT = JavaDefUseDialect()
+
+# JDK exceptions no method has to declare. One missing here is declared for
+# nothing, which still compiles.
+_UNCHECKED = frozenset(
+    {
+        "ArithmeticException", "ArrayIndexOutOfBoundsException", "AssertionError",
+        "ClassCastException", "ConcurrentModificationException", "DateTimeException",
+        "DateTimeParseException", "Error", "IllegalArgumentException", "IllegalStateException",
+        "IndexOutOfBoundsException", "LinkageError", "NoClassDefFoundError",
+        "NoSuchElementException", "NullPointerException", "NumberFormatException",
+        "OutOfMemoryError", "PatternSyntaxException", "RejectedExecutionException",
+        "RuntimeException", "SecurityException", "StackOverflowError",
+        "UncheckedIOException", "UnsupportedOperationException",
+    }
+)  # fmt: skip
+_CATCH_ALL = ("Throwable", "Exception")
+
+
+def declared_types(own: tuple[str, ...], caught: tuple[str, ...]) -> tuple[str, ...]:
+    """What a helper declares: the types its host does (*own*) and the checked
+    ones of those *caught* around its lines. One that covers every other
+    stands alone."""
+    checked = [t for t in caught if t.rsplit(".", 1)[-1] not in _UNCHECKED]
+    types = tuple(dict.fromkeys((*own, *checked)))
+    widest = next((t for name in _CATCH_ALL for t in types if t.rsplit(".", 1)[-1] == name), None)
+    return (widest,) if widest else types
+
+
+def thrown_types(fn_node: Node) -> tuple[str, ...]:
+    """The types *fn_node*'s own ``throws`` clause names."""
+    clause = next((c for c in fn_node.named_children if c.type == "throws"), None)
+    if clause is None:
+        return ()
+    return tuple(node_text(t) for t in clause.named_children if "comment" not in t.type)

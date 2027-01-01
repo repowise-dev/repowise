@@ -183,6 +183,23 @@ def raises_in(cfg: CFG, start: int, end: int) -> tuple[RaiseSite, ...]:
     return tuple(r for r in cfg.raises if start <= r.line <= end)
 
 
+def caught_outside(cfg: CFG, s: int, e: int) -> tuple[str, ...]:
+    """The types, as written, that the handlers of the ``try`` bodies around
+    lines *s*..*e* catch, innermost first. A handler that re-raises what it
+    caught is left out, since its type still reaches the code further out, and
+    nothing passes one that catches everything and keeps it."""
+    around = [r for r in cfg.try_regions if r.body[0] <= s and e <= r.body[1]]
+    found: list[str] = []
+    for region in sorted(around, key=lambda r: (-r.start_line, r.end_line)):
+        for h in region.handlers:
+            if any(r.kind == "rethrow" for r in raises_in(cfg, h.start_line, h.end_line)):
+                continue
+            found.extend(t for t in h.types or () if t not in found)
+            if h.types is None or {_segment(t) for t in h.types} & _ROOTS:
+                return tuple(found)
+    return tuple(found)
+
+
 def exception_flow_refusal(
     cfg: CFG,
     s: int,
