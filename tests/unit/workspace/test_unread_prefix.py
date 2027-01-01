@@ -72,6 +72,10 @@ def test_a_prefix_written_once_is_read(tmp_path: Path, function: str) -> None:
         "let API;\nif (on) API = '/v1';\nelse API = '/v2';\nconst teamBase = (id) => `${API}/teams/${id}`;",
         "const TEAM = on ? 'a/b' : 'c/d';\nconst teamBase = () => `/teams/${TEAM}`;",
         "const teamBase = (ids) => `/teams/${ids.join('/')}`;",
+        "const teamBase = id => id ? '/teams' : '/orgs';",
+        "const teamBase = id => {\n  const root = '/orgs';\n  return id ? '/teams' : root;\n};",
+        "const A = '/teams';\nconst B = '/orgs';\nconst teamBase = (id) => id ? A : B;",
+        "let API = location.origin;\nAPI += '/v1';\nconst teamBase = (id) => `${API}/teams/${id}`;",
         "const teamBase = (id) => `/teams/` + id;",
         "const teamBase = (path) => `${path}/teams`;",
         "const teamBase = (id) => `${on ? '/v1' : '/v2'}/teams/${id}`;",
@@ -155,3 +159,12 @@ def test_an_imported_prefix_that_reaches_nothing_is_unknown(tmp_path: Path) -> N
 def test_a_base_held_in_a_name_is_no_call(tmp_path: Path) -> None:
     source = 'export const seats = () => fetch(`${BASE.replace(/x$/, "")}/seats`);\n'
     assert _read(tmp_path, source) == ([], {UnmatchedReason.NO_PROVIDER: 1})
+
+
+def test_a_python_call_keeps_its_reason(tmp_path: Path) -> None:
+    (tmp_path / "client.py").write_text(
+        'import requests\n\n\ndef seats():\n    return requests.get(f"{base()}/seats")\n', encoding="utf-8"
+    )
+    calls = HttpExtractor().extract(tmp_path, "web")
+    reasons = build_diagnostics([_route("/teams"), *calls], []).unmatched_by_reason
+    assert reasons == {UnmatchedReason.NO_PROVIDER: 1}

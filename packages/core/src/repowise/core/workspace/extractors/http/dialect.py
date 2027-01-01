@@ -226,7 +226,8 @@ def build_consumer_contract(
     ):
         return None
     meta = consumer_meta(method, norm_path, client, base_token, host, host_prefix(url))
-    meta.update(unread_prefix_meta(base_token, adds_path))
+    if ctx.suffix in JS_TS:
+        meta.update(unread_prefix_meta(base_token, adds_path))
     return build_contract(
         ctx,
         contract_id=f"http::{method}::{norm_path}",

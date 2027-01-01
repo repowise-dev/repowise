@@ -48,28 +48,49 @@ def settle_prefix_call(ctx: ScanContext, url: str) -> tuple[str, bool]:
     if m is None or close < 0 or not (rest := url[close + 1 :].lstrip()).startswith("}"):
         return url, False
     content = ctx.uncommented
-    n = re.escape(m.group("name"))
-    heads = list(
-        re.finditer(
-            rf"^(?P<inner>[ \t]*)(?P<words>(?:\w+[ \t]+)*?)"
-            rf"(?:function\s+{n}\s*(?:<[^<>()]*>\s*)?|(?:const|let|var)\s+{n}\s*=\s*)\(",
-            content,
-            re.MULTILINE,
-        )
-    )
-    bodies = [body for h in heads if (body := _function_body(content, h))]
-    # A function inside another, or a parameter of the same name, may be the one this call
-    # sees, and an async one returns no text.
-    sole = len(heads) == 1 and not heads[0]["inner"] and "async" not in heads[0]["words"]
-    arguments = url[m.end() : close]
-    if sole and bodies and "/" not in arguments and not _named_apart(ctx, n, heads[0]):
-        text = _only_text(*bodies[0])
+    name, arguments = m.group("name"), url[m.end() : close]
+    heads = _heads(content, name)
+    if "/" not in arguments and _is_the_one_called(ctx, name, heads):
+        body = _function_body(content, heads[0])
+        text = _only_text(*body) if body else None
         text = text and _filled(content, heads[0].end() - 1, text)
         if text:
             return text + rest[1:], False
     if "}" in arguments:  # the brace would end the hole
-        url = f"${{{m.group('name')}()}}{rest[1:]}"
-    return url, any(_WRITES_A_PATH_RE.search(body) for body, _ in bodies)
+        url = f"${{{name}()}}{rest[1:]}"
+    return url, any(_writes_a_path(content, h) for h in heads)
+
+
+def _heads(content: str, name: str) -> list[re.Match[str]]:
+    """Where *content* declares *name*, each up to the parameters it opens, if it does."""
+    declared = rf"function\s+{re.escape(name)}\s*(?:<[^<>()]*>\s*)?(?P<paren>\()"
+    held = rf"(?:const|let|var)\s+{re.escape(name)}\s*(?::[^=\n]*)?=(?![=>])\s*(?P<arrow>\()?"
+    head = rf"^(?P<inner>[ \t]*)(?P<words>(?:\w+[ \t]+)*?)(?:{declared}|{held})"
+    return list(re.finditer(head, content, re.MULTILINE))
+
+
+def _is_the_one_called(ctx: ScanContext, name: str, heads: list[re.Match[str]]) -> bool:
+    """Whether a call of *name* surely runs the function of *heads*, and gets its text.
+
+    A function inside another, or a parameter of the same name, may be the one the call sees,
+    and an async one returns no text.
+    """
+    if len(heads) != 1 or heads[0]["inner"] or "async" in heads[0]["words"]:
+        return False
+    opens = heads[0]["paren"] or heads[0]["arrow"]
+    return opens is not None and not _named_apart(ctx, re.escape(name), heads[0])
+
+
+def _writes_a_path(content: str, head: re.Match[str]) -> bool:
+    """Whether what *head* declares writes a path, itself or through a constant of the file."""
+    body = _function_body(content, head) if head["paren"] or head["arrow"] else None
+    if body is None:  # `id => ...`: up to the next line that starts no further in
+        end = re.compile(rf"\n(?={head['inner']}[\w$@}}])").search(content, head.end())
+        body = content[head.end() : end.start() if end else len(content)], False
+    if _WRITES_A_PATH_RE.search(body[0]):
+        return True
+    constants = string_constants(content, JS_SYNTAX).items()
+    return any(_WRITES_A_PATH_RE.match(v) and _names(body[0], k) for k, v in constants)
 
 
 def _named_apart(ctx: ScanContext, name: str, head: re.Match[str]) -> bool:
@@ -95,13 +116,16 @@ def _filled(content: str, paren: int, text: str) -> str | None:
     if lead is not None and (_names(params, lead.group(1)) or not _is_host(content, lead.group(1))):
         return None
     path = text[lead.end() :] if lead else text
-    for hole in map(str.strip, _HOLE_RE.findall(path)):
-        value = _ONE_VALUE_RE.fullmatch(hole)
-        if value is None or _PATH_HOLE_RE.search(hole) or not _names(params, value["name"]):
-            return None
+    holes = _HOLE_RE.findall(path)
     segments = _HOLE_RE.sub("\0", path).split("/")
     whole = not any("${" in s or "?" in s or ("\0" in s and s != "\0") for s in segments)
-    return text if whole else None
+    return text if whole and all(_is_one_segment(h.strip(), params) for h in holes) else None
+
+
+def _is_one_segment(hole: str, params: str) -> bool:
+    """Whether *hole* is one of *params*, and not one named for a whole path."""
+    value = _ONE_VALUE_RE.fullmatch(hole)
+    return value is not None and not _PATH_HOLE_RE.search(hole) and _names(params, value["name"])
 
 
 def _names(text: str, name: str) -> bool:
@@ -125,7 +149,7 @@ def _is_host(content: str, name: str) -> bool:
     root = re.escape(name.split(".")[0])
     if re.search(rf"\b(?:const|let|var)\s*[{{\[][^}}\]=]*(?<![\w$]){root}(?![\w$])", content):
         return False
-    given = rf"(?<![\w$.]){root}\s*(?::[^=;\n]+)?=(?![=>])\s*([^;]*?)\s*(?:;|\n(?=\w)|\Z)"
+    given = rf"(?<![\w$.]){root}\s*(?::[^=;\n]+)?(?:[+|&?]{{1,2}})?=(?![=>])\s*([^;]*?)\s*(?:;|\n(?=\w)|\Z)"
     return all(_HOST_VALUE_RE.fullmatch(m.group(1)) for m in re.finditer(given, content))
 
 
