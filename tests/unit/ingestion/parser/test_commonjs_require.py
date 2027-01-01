@@ -301,11 +301,15 @@ def test_a_covered_require_does_not_hide_a_later_one(parser: ASTParser) -> None:
         "declare function require(name: string): any;\n",
         "// Before: const require = customLoader;\n",
         "const note = 'function require() {}';\n",
+        "function own() { const require = (k) => all[k]; return require('./a'); }\n",
+        "import { require as custom } from 'loader';\n",
+        "const { load = require } = {};\n",
     ],
 )
 def test_a_require_made_by_node_is_a_require(parser: ASTParser, declared: str) -> None:
     source = f"{declared}require('./svc')(app);\n"
-    assert [i.module_path for i in _parse(parser, source, "typescript").imports] == ["./svc"]
+    found = [i.module_path for i in _parse(parser, source, "typescript").imports]
+    assert [path for path in found if path != "loader"] == ["./svc"]
 
 
 @pytest.mark.parametrize(
@@ -314,6 +318,10 @@ def test_a_require_made_by_node_is_a_require(parser: ASTParser, declared: str) -
         "export const require: (key: string) => unknown = (k) => all[k];\n",
         "const all = {}, require = (k) => all[k];\n",
         "import { require } from 'loader';\n",
+        "import { load as require } from 'loader';\n",
+        "const { require } = custom;\n",
+        "const { load: require } = custom;\n",
+        "function require(k) { return all[k]; }\n",
     ],
 )
 def test_a_require_of_the_file_itself_loads_nothing(parser: ASTParser, declared: str) -> None:

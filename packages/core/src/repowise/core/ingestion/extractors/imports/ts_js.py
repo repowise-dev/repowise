@@ -25,15 +25,16 @@ from .generic import _generic_import
 _CJS_LANGUAGES = ("javascript", "typescript")
 _CJS_STATEMENTS = ("assignment_expression", "call_expression")
 _REQUIRE_NAME = re.compile(rb"\brequire\b")
-# What gives a file a ``require`` of its own. A parameter is none: bundler and AMD
-# wrappers pass the real one in.
-_REQUIRE_OWNERS = (
-    "variable_declarator",
-    "function_declaration",
-    "function_expression",
-    "import_clause",
-    "import_specifier",
+_NAME_TYPES = ("identifier", "shorthand_property_identifier_pattern")
+_PATTERN_TYPES = (
+    "object_pattern",
+    "array_pattern",
+    "pair_pattern",
+    "rest_pattern",
+    "assignment_pattern",
+    "object_assignment_pattern",
 )
+_SCOPE_TYPES = ("statement_block", "program")
 
 
 def _is_dynamic_esm_import(stmt_node: Node) -> bool:
@@ -255,36 +256,61 @@ def _has_its_own_statement(call: Node, src: str) -> bool:
 
 
 @lru_cache(maxsize=1)
-def _declares_require(root: Node) -> bool:
-    """Whether the file has its own ``require``, which Node's ``createRequire`` and an
-    ambient ``declare const require`` are not."""
+def _own_require_scopes(root: Node) -> tuple[tuple[int, int], ...]:
+    """The byte ranges in which ``require`` is one that the file declares itself.
+
+    A parameter is none: bundler and AMD wrappers pass the real one in. Nor are Node's
+    ``createRequire`` and an ambient ``declare const require``.
+    """
+    scopes = []
     for match in _REQUIRE_NAME.finditer(root.text or b""):
         start, end = (root.start_byte + at for at in match.span())
         name = root.descendant_for_byte_range(start, end)
-        owner = name.parent if name is not None and name.type == "identifier" else None
-        if owner is None or owner.type not in _REQUIRE_OWNERS:
-            continue
-        if owner.type == "variable_declarator":
-            value = owner.child_by_field_name("value")
-            made_by = value.child_by_field_name("function") if value is not None else None
-            if (
-                owner.child_by_field_name("name") != name
-                or (made_by is not None and (made_by.text or b"").endswith(b"createRequire"))
-                or (owner.parent is not None and _is_ambient(owner.parent))
-            ):
-                continue
-        return True
-    return False
+        if name is not None and name.type in _NAME_TYPES:
+            scope = _scope_declaring(name)
+            if scope is not None:
+                scopes.append((scope.start_byte, scope.end_byte))
+    return tuple(scopes)
 
 
-def _is_ambient(declaration: Node) -> bool:
-    return declaration.parent is not None and declaration.parent.type == "ambient_declaration"
+def _scope_declaring(name: Node) -> Node | None:
+    """The block in which *name* is declared by a variable, a function or an import."""
+    node, owner = name, name.parent
+    while owner is not None and owner.type in _PATTERN_TYPES:
+        if owner.child_by_field_name("right") == node:
+            return None
+        node, owner = owner, owner.parent
+    if owner is None:
+        return None
+    if owner.type == "variable_declarator":
+        value = owner.child_by_field_name("value")
+        made_by = value.child_by_field_name("function") if value is not None else None
+        if owner.child_by_field_name("name") != node or (
+            made_by is not None and (made_by.text or b"").endswith(b"createRequire")
+        ):
+            return None
+    elif owner.type == "import_specifier":
+        if (owner.child_by_field_name("alias") or owner.child_by_field_name("name")) != node:
+            return None
+    elif owner.type == "function_expression":
+        return owner
+    elif owner.type not in ("function_declaration", "import_clause"):
+        return None
+    while owner is not None and owner.type not in _SCOPE_TYPES:
+        if owner.type == "ambient_declaration":
+            return None
+        owner = owner.parent
+    return owner
 
 
-def _root(node: Node) -> Node:
-    while node.parent is not None:
-        node = node.parent
-    return node
+def _is_own_require(call: Node) -> bool:
+    root = call
+    while root.parent is not None:
+        root = root.parent
+    return any(
+        start <= call.start_byte and call.end_byte <= end
+        for start, end in _own_require_scopes(root)
+    )
 
 
 def _inline_require(
@@ -295,9 +321,7 @@ def _inline_require(
     The picked name of ``require('./x').fetch()`` is not recorded, or a later plain
     ``fetch()`` would be read as the module's.
     """
-    if language not in _CJS_LANGUAGES or _has_its_own_statement(call, src):
-        return []
-    if _declares_require(_root(call)):
+    if language not in _CJS_LANGUAGES or _has_its_own_statement(call, src) or _is_own_require(call):
         return []
     return [
         Import(
