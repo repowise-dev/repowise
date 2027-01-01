@@ -49,8 +49,8 @@ from .js_methods import (
     fetch_methods,
     option_entries,
     option_value,
+    spelled_methods,
     verbs_of,
-    writes_method,
     written_options,
 )
 from .node_clients import (
@@ -423,12 +423,6 @@ def _options_methods(
     return [None]
 
 
-def _writes_method(content: str, paren: int) -> bool:
-    """Whether the call opening at *paren* writes a verb itself, not through a local."""
-    written = [a for a in (call_arguments(content, paren) or [])[1:] if writes_method(a)]
-    return bool(argument_methods(content, written, paren)[0])
-
-
 def _callee(content: str, start: int, end: int) -> str:
     """The whole identifier around ``content[start:end]``, a leading ``$`` included."""
     while start > 0 and (content[start - 1].isalnum() or content[start - 1] in "_$"):
@@ -508,10 +502,15 @@ def wrapper_calls(
             continue  # `http.post(url, { method })`, a client's own verb
         if callee in _JQUERY_VERBS and _receiver(content, head.start(1)) in ("$", "jQuery"):
             continue  # read by `jquery_calls`
-        # The options may span lines: `apiRequest(url, {\n  method: 'POST',`.
-        methods = _options_methods(content, callee, m.start(), uncommented)
         # Require an HTTP signal: an HTTP-ish callee name or a method written in the call.
-        if not (_HTTP_NAME_RE.search(callee) or (methods[0] and _writes_method(content, m.start()))):
+        methods: list[str | None] = [None]
+        http_name = _HTTP_NAME_RE.search(callee) is not None
+        if http_name:
+            # The options may span lines: `apiRequest(url, {\n  method: 'POST',`.
+            methods = _options_methods(content, callee, m.start(), uncommented)
+        elif "method" in content:
+            methods = spelled_methods(content, call_arguments(content, m.start()) or [], m.start())
+        if not (http_name or methods[0]):
             # When its own callee is the HTTP signal, the consumer is the outer
             # call's, and the outer call's options carry the verb.
             outer = _outer_wrapper(content, head, clients, uncommented)

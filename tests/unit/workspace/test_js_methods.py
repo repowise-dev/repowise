@@ -119,6 +119,14 @@ CASES = [
         id="nor does a field of the body that a local fills",
     ),
     pytest.param(
+        IMPORTED
+        + 'export function add(url) {\n  const hook = { url, method: "DELETE" };\n'
+        '  requestPost("/one", hook);\n  send("/two", { method: "POST" }, hook);\n'
+        '  return apiPost("/hooks", { method: "POST", ...hook });\n}',
+        {"POST /one", "POST /two", "POST /hooks"},
+        id="a verb the call spells wins over one a local holds",
+    ),
+    pytest.param(
         AXIOS + 'export function poll() {\n  const defaults = { method: "POST" };\n  const config = {\n'
         '    ...defaults,\n    // Ask for it\n    method: "GET",\n    url: "/job",\n  };\n  return axios.request(config);\n}',
         {"GET /job"},

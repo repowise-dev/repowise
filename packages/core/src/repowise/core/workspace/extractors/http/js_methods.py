@@ -21,7 +21,9 @@ _NAMES_A_METHOD_RE = re.compile(
 )
 _NAME_RE = re.compile(r"[A-Za-z_$][\w$]*")
 # `apiPost`, `postJson`: in `loadPost` the word is what is read, not how.
-_VERB_NAME_RE = re.compile(r"\$?(?:api|http)?_?(?:get|post|put|patch|delete|head)", re.IGNORECASE)
+_VERB_NAME_RE = re.compile(
+    r"\$?(?:api|http|request|send|do)?_?(?:get|post|put|patch|delete|head)", re.IGNORECASE
+)
 _VERB_LITERAL_RE = re.compile(r"""['"`](?:get|post|put|patch|delete|head)['"`]""", re.IGNORECASE)
 _TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
 
@@ -107,11 +109,14 @@ def verb_of_name(callee: str) -> str | None:
     return (_VERB_NAME_RE.match(callee) and method_from_callee(callee, "")) or None
 
 
-def writes_method(arg: str) -> bool:
-    """Whether *arg* is an object that spells a verb for ``method``, not through a name."""
-    written = TS_CAST_RE.sub("", arg).strip()
-    value = option_value([written], "method") if written.startswith("{") else None
-    return value is not None and _VERB_LITERAL_RE.search(value) is not None
+def spelled_methods(content: str, args: list[str], start: int) -> list[str | None]:
+    """The verbs an object of *args* spells for ``method`` itself, not through a name or a spread."""
+    for arg in reversed(args):
+        written = TS_CAST_RE.sub("", arg).strip()
+        value = option_value([written], "method") if written.startswith("{") else None
+        if value is not None and _VERB_LITERAL_RE.search(value):
+            return verbs_of(content, value, start)
+    return [None]
 
 
 _BODY_FIELD_RE = re.compile(r"""(['"`])[^'"`A-Z]*\1""")
@@ -128,10 +133,10 @@ def argument_methods(
     callback holds calls of its own: neither names the verb. When *callee* names it itself
     (``apiPost(url, hook)``), only one spelled in the call says otherwise.
     """
-    named = verb_of_name(callee) is not None
+    if verb_of_name(callee):
+        spelled = spelled_methods(content, args, start)
+        return [None] if spelled == [""] else spelled
     for arg in reversed(args):
-        if named and not writes_method(arg):
-            continue
         options, _ = _held(content, arg, start)
         if not options.startswith("{") and _FUNCTION_RE.search(options):
             continue
@@ -139,8 +144,6 @@ def argument_methods(
         if value and _BODY_FIELD_RE.fullmatch(value) and method_from_argument(value) is None:
             continue
         methods = options_methods(content, [arg], start)
-        if methods == [""] and named:
-            continue
         if methods != [None]:
             return methods
     return [None]
@@ -152,8 +155,8 @@ __all__ = [
     "option_entries",
     "option_value",
     "options_methods",
+    "spelled_methods",
     "verb_of_name",
     "verbs_of",
-    "writes_method",
     "written_options",
 ]
