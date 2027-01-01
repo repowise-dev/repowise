@@ -19,15 +19,11 @@ from ..langs import JS_TS
 from ..strings import js_first_parameter_scope
 from .js_prefix_calls import settle_prefix_call
 from .paths import (
-    PREFIX_ADDS_PATH,
-    PREFIX_CALL,
-    UNREAD_PREFIX_KEY,
     absolute_host,
     consumer_meta,
     extract_path_from_url,
     flatten_interpolations,
     host_prefix,
-    is_call,
     is_opaque_url,
     is_unusable_consumer_path,
     names_a_target,
@@ -35,6 +31,7 @@ from .paths import (
     strip_leading_base_expr,
     strip_trailing_query_expr,
     trailing_glued_name,
+    unread_prefix_meta,
 )
 
 if TYPE_CHECKING:
@@ -206,9 +203,8 @@ def build_consumer_contract(
     A prefix a function returns is read by :func:`.js_prefix_calls.settle_prefix_call`; one
     that stays unread is marked (:data:`.paths.UNREAD_PREFIX_KEY`).
     """
-    written, adds_path = url, False
-    if ctx.suffix in JS_TS and url.startswith("${"):
-        url, adds_path = settle_prefix_call(ctx.uncommented, url)
+    written = url
+    url, adds_path = settle_prefix_call(ctx, url)
     if is_opaque_url(url):
         return None
     host = absolute_host(url)
@@ -230,8 +226,7 @@ def build_consumer_contract(
     ):
         return None
     meta = consumer_meta(method, norm_path, client, base_token, host, host_prefix(url))
-    if is_call(base_token):
-        meta[UNREAD_PREFIX_KEY] = PREFIX_ADDS_PATH if adds_path else PREFIX_CALL
+    meta.update(unread_prefix_meta(base_token, adds_path))
     return build_contract(
         ctx,
         contract_id=f"http::{method}::{norm_path}",

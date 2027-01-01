@@ -278,6 +278,13 @@ def is_call(base_token: str) -> bool:
     return _CALL_RE.fullmatch(base_token.strip()) is not None
 
 
+def unread_prefix_meta(base_token: str, adds_path: bool) -> dict[str, str]:
+    """:data:`UNREAD_PREFIX_KEY` of a call whose base is what a function returns, else nothing."""
+    if not is_call(base_token):
+        return {}
+    return {UNREAD_PREFIX_KEY: PREFIX_ADDS_PATH if adds_path else PREFIX_CALL}
+
+
 def base_token_identifier(base_token: str) -> str:
     """Reduce a base expression to its trailing identifier for config lookup.
 

@@ -61,6 +61,8 @@ def test_a_prefix_written_once_is_read(tmp_path: Path, function: str) -> None:
         "const teamBase = (path) => `/teams${path}`;",
         "const teamBase = (path) => `/teams/${path}`;",
         "const teamBase = (id) => `/teams/` + id;",
+        "const teamBase = (path) => `${path}/teams`;",
+        "const teamBase = (id) => `/teams/${id}`;\nconst run = (teamBase) => teamBase(1);",
     ],
 )
 def test_a_prefix_that_is_not_one_text_links_to_nothing(tmp_path: Path, function: str) -> None:
