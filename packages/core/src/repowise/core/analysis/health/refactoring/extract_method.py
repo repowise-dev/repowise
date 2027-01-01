@@ -1043,12 +1043,8 @@ def _tied_to_caller(analysis: FunctionAnalysis, x: Extraction, tied: TiedLocals)
     if tied.anonymous & {*x.params, *x.returns}:
         return ANONYMOUS_TYPE
     inside = range(x.start_line, x.end_line + 1)
-    if any(
-        u.line in inside
-        and u.declared_at not in inside
-        and not (u.delegable and u.name in x.params)
-        for u in tied.local_functions
-    ):
+    called = [u for u in tied.local_functions if u.line in inside and u.declared_at not in inside]
+    if not all(u.delegable and u.name in x.params for u in called):
         return LOCAL_FUNCTION
     held = [d for d in analysis.def_use.definitions if d.var in tied.by_ref and d.line in inside]
     written = {d.var for d in held} - {d.var for d in held if d.declares}

@@ -67,18 +67,23 @@ def anonymous_locals(fn_node: Node) -> frozenset[str]:
     names: set[str] = set()
     for node in _walk(fn_node, skip=_NESTED):
         typ = node.child_by_field_name("type")
-        if typ is None or typ.type != "implicit_type":
-            continue
-        if node.type == "foreach_statement":
-            left, right = node.child_by_field_name("left"), node.child_by_field_name("right")
-            if left is not None and right is not None and _anonymous(right, names):
-                names.add(node_text(left))
-        elif node.type == "variable_declaration":
-            for declarator in node.named_children:
-                name = declarator.child_by_field_name("name")
-                if name is not None and _anonymous(declarator.named_children[-1], names):
-                    names.add(node_text(name))
+        if typ is not None and typ.type == "implicit_type":
+            names |= {node_text(n) for n, value in _bindings(node) if _anonymous(value, names)}
     return frozenset(names)
+
+
+def _bindings(node: Node) -> list[tuple[Node, Node]]:
+    """Each name ``var`` declaration or ``foreach`` *node* binds, with the
+    value it is taken from."""
+    if node.type == "foreach_statement":
+        pairs = [(node.child_by_field_name("left"), node.child_by_field_name("right"))]
+    else:
+        pairs = [
+            (d.child_by_field_name("name"), d.named_children[-1])
+            for d in node.named_children
+            if d.type == "variable_declarator"
+        ]
+    return [(n, v) for n, v in pairs if n is not None and v is not None]
 
 
 def local_function_uses(fn_node: Node) -> tuple[LocalFunctionUse, ...]:
@@ -161,30 +166,23 @@ def _anonymous(node: Node, names: set[str]) -> bool:
 def _call(node: Node, names: set[str]) -> bool:
     """:func:`_anonymous` for a call ``source.Name(...)`` / ``source?.Name(...)``."""
     callee = node.child_by_field_name("function")
-    if callee is None or callee.type not in (
-        "member_access_expression",
-        "conditional_access_expression",
-    ):
+    if callee.type not in ("member_access_expression", "conditional_access_expression"):
         return False
-    source = callee.named_children[0]
-    method = callee.named_children[-1]
+    source, method = callee.named_children[0], callee.named_children[-1]
     if method.type == "member_binding_expression":
         method = method.named_children[-1]
-    if method.type == "generic_name":
-        return False  # ``Cast<Row>()`` writes its type
     name = node_text(method).removesuffix("Async")
-    if name in _MEASURES:
-        return False
+    if method.type == "generic_name" or name in _MEASURES:
+        return False  # ``Cast<Row>()`` writes its type
     args = node.child_by_field_name("arguments")
     values = [a.named_children[-1] for a in args.named_children if a.named_children]
-    selectors = [v for v in values if v.type == _LAMBDA]
     static = node_text(source) in _STATIC_SOURCES
     held = any(_anonymous(v, names) for v in (values if static else (source,)))
+    selected = [_selected(v, names, held) for v in values if v.type == _LAMBDA]
     if name in _SELECTS:
-        return bool(selectors) and _selected(selectors[-1], names, held)
+        return selected[-1:] == [True]
     if name in _GROUPS:
-        keeps = held and len(selectors) < 2
-        return keeps or any(_selected(s, names, held) for s in selectors)
+        return any(selected) or (held and len(selected) < 2)
     return held
 
 
