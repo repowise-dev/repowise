@@ -69,7 +69,7 @@ In `.repowise-workspace.yaml`. Run `repowise update --workspace` after a change.
 |---|---|---|
 | `detect_http`, `detect_grpc`, `detect_socket`, `detect_topics`, `detect_data` | `true` | Read this kind of contract |
 | `detect_code_api` | `true` | Read what [Maven modules](#code-contracts-of-maven-modules) publish and import |
-| `service_bases` | none | Map a base token (`API_BASE`) or a host (`api.example.com`) of HTTP calls to a repo alias. `repo:token` (`web:API_BASE`) maps a token for the calls of one repo, and wins over the token alone; a host takes no `repo:`. Wins over every detected name |
+| `service_bases` | none | Map a base token (`API_BASE`) or a host (`api.example.com`) of HTTP calls to a repo alias. Wins over every detected name |
 | `manual_links` | none | [Links you declare](../scale/WORKSPACES.md#manual-links) |
 | `exclude_globs` | none | Files to skip, added to the built-in test patterns |
 | `contract_project_pattern` | `(?:.+\.)?contracts` | Which .NET project folders hold [MassTransit](../architecture/workspace.md#masstransit) messages: a regex on the whole folder name, ignoring case. `(?:.+\.)?contracts?` also takes singular names |
@@ -174,11 +174,11 @@ Which modules count, and what is not published, is in [Maven code contracts](../
 
 A consumer that names its target (`http://catalogue:8080/...`, `${CATALOGUE_URL}/...`) is resolved to a repo in this order:
 
-1. A `contracts.service_bases` entry, one for the calling repo (`repo:token`) first.
+1. A `contracts.service_bases` entry.
 2. A repo alias, also as the leading label of `<name>.svc.cluster.local`.
 3. The service-name map the workspace reads from its own config files, listed below.
 
-In a Java file, a Feign `url` or a MicroProfile `baseUri` written `${services.billing.url}`, with a default or without, has the whole key `services.billing.url` as its base token.
+In a Java file, a Feign `url` or a MicroProfile `baseUri` written `${services.billing.url}`, with a default or without, has the whole key `services.billing.url` as its base token. A `service_bases` entry, or a variable of a Compose or `.env` file, places such a call where it is spelled the same; `SERVICES_BILLING_URL` is another name.
 
 A host whose end is set at run time (`http://user${domain}/cards`) is resolved the same way when `user` is exactly such a name. A host the map places links with strategy `service_mapped`. When no route in that repo serves the path, the call becomes a `host_only` service-level edge. The consumer's `meta` records `target_via` (the source) and `target_evidence` (the file).
 

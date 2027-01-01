@@ -190,7 +190,7 @@ links are appended after it.
    matching, keeping the declared path in `meta` so a re-run recomputes it.
 2. **Target resolution** (`matching/http.py::annotate_consumer_targets`): each HTTP
    consumer's host or base token is resolved, in order, through a
-   `contracts.service_bases` entry (`repo:token` before `token`), a repo alias (also the leading label of an
+   `contracts.service_bases` entry, a repo alias (also the leading label of an
    internal DNS name such as `catalog.svc.cluster.local`), and the service-name map.
    A host whose end the code sets at run time (`http://user${domain}`) is kept as
    `meta['host_prefix']` and goes the same way, on that exact name only.

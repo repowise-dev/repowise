@@ -139,7 +139,6 @@ contracts:
   service_bases:
     API_BASE: backend           # ${API_BASE}/... goes to the "backend" repo
     api.example.com: backend    # https://api.example.com/... too
-    web:API_BASE: admin-api     # in the repo "web" only, ${API_BASE}/... goes to "admin-api"
 ```
 
 Use workspace aliases for the repos, then run `repowise update --workspace`. Your entry wins over every name repowise finds itself in [compose, Kubernetes, Spring and other config files](../reference/WORKSPACE_CONTRACTS.md#service-names).
