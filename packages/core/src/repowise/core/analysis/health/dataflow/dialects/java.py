@@ -322,17 +322,26 @@ _UNCHECKED = frozenset(
         "UncheckedIOException", "UnsupportedOperationException",
     }
 )  # fmt: skip
-_CATCH_ALL = ("Throwable", "Exception")
+_COVERS_ALL = frozenset({"Throwable", "Exception"})
+
+
+def _last_name(typ: str) -> str:
+    return typ.rsplit(".", 1)[-1]
+
+
+def _may_need_declaring(typ: str) -> bool:
+    """False for an unchecked JDK type, written short or in full."""
+    short = _last_name(typ)
+    return short not in _UNCHECKED or (typ != short and not typ.startswith("java."))
 
 
 def declared_types(own: tuple[str, ...], caught: tuple[str, ...]) -> tuple[str, ...]:
-    """What a helper declares: the types its host does (*own*) and the checked
-    ones of those *caught* around its lines. One that covers every other
-    stands alone."""
-    checked = [t for t in caught if t.rsplit(".", 1)[-1] not in _UNCHECKED]
-    types = tuple(dict.fromkeys((*own, *checked)))
-    widest = next((t for name in _CATCH_ALL for t in types if t.rsplit(".", 1)[-1] == name), None)
-    return (widest,) if widest else types
+    """What a helper declares: the types its host does (*own*) and, unless
+    those cover them, the checked ones of those *caught* around its lines."""
+    needed = [t for t in caught if _may_need_declaring(t)]
+    if any(_last_name(t) in _COVERS_ALL for t in own):
+        needed = [t for t in needed if _last_name(t) == "Throwable"]
+    return tuple(dict.fromkeys((*own, *needed)))
 
 
 def thrown_types(fn_node: Node) -> tuple[str, ...]:

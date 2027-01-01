@@ -768,15 +768,24 @@ def _uri_parts_in_try(opening: str, handlers: str, throws: str = "") -> str:
          "throws IOException, java.sql.SQLException"),
         ("try {", "} catch (SQLException e) { log(e); }", " throws IOException",
          "throws IOException, SQLException"),
-        # One type covers the rest, and what its handler keeps goes no further out.
-        ("try { try {", "} catch (Exception e) { log(e); } } catch (Throwable e) { log(e); }",
-         " throws IOException", "throws Exception"),
+        # Nothing passes the inner handler, which catches everything and keeps it.
+        ("try { try {", "} catch (Exception e) { log(e); } } catch (SQLException e) { log(e); }",
+         " throws IOException", "throws IOException, Exception"),
+        # The host's own clause covers what is caught.
+        ("try {", "} catch (SQLException e) { log(e); }", " throws Exception", "throws Exception"),
         ("try { try {", "} catch (IOException e) { log(e); } } catch (SQLException e) { log(e); }",
          "", "throws IOException, SQLException"),
         # Re-raised: the host already declares whatever passes.
         ("try {", "} catch (Exception e) { log(e); throw e; }", " throws IOException",
          "throws IOException"),
-        ("try {", "} catch (NumberFormatException e) { log(e); }", "", None),
+        ("try {", "} catch (Exception e) {\ntry { log(e); } catch (Oops x) { throw e; }\n}",
+         " throws IOException", "throws IOException"),
+        # The handler re-raises another exception than its own.
+        ("try {", "} catch (IOException e) {\ntry { log(e); } catch (Oops x) { throw x; }\n}", "",
+         "throws IOException"),
+        ("try {", "} catch (NumberFormatException | java.lang.Error e) { log(e); }", "", None),
+        ("try {", "} catch (app.SecurityException e) { log(e); }", "",
+         "throws app.SecurityException"),
         ("try {", "} finally { log(out); }", "", None),
     ],
 )  # fmt: skip

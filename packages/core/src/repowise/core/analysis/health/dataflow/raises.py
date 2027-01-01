@@ -189,15 +189,23 @@ def caught_outside(cfg: CFG, s: int, e: int) -> tuple[str, ...]:
     caught is left out, since its type still reaches the code further out, and
     nothing passes one that catches everything and keeps it."""
     around = [r for r in cfg.try_regions if r.body[0] <= s and e <= r.body[1]]
-    found: list[str] = []
+    found: dict[str, None] = {}
     for region in sorted(around, key=lambda r: (-r.start_line, r.end_line)):
-        for h in region.handlers:
-            if any(r.kind == "rethrow" for r in raises_in(cfg, h.start_line, h.end_line)):
-                continue
-            found.extend(t for t in h.types or () if t not in found)
-            if h.types is None or {_segment(t) for t in h.types} & _ROOTS:
-                return tuple(found)
+        kept = [h.types for h in region.handlers if not _reraises(cfg, h)]
+        found |= dict.fromkeys(t for types in kept for t in types or ())
+        if any(catches(types, None) for types in kept):
+            break
     return tuple(found)
+
+
+def _reraises(cfg: CFG, h: Handler) -> bool:
+    """Whether handler *h* raises what it caught again: itself, or by its name
+    from a handler nested in it."""
+    lines = h.start_line, h.end_line
+    return any(
+        r.exception == h.name or (r.kind == "rethrow" and _handler_of(cfg, r.line) == lines)
+        for r in raises_in(cfg, *lines)
+    )
 
 
 def exception_flow_refusal(
