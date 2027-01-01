@@ -1825,3 +1825,24 @@ def test_a_refused_file_records_its_refusal_code(indexed, instrumented) -> None:
     assert result.exit_code == 1
     assert json.loads(result.stdout)["error"] == "invalid_evidence"
     assert event["extra"] == {"failure_reason": "invalid_evidence"}
+
+
+def test_every_entry_refused_before_matching_names_skip_reasons(indexed) -> None:
+    root, head = indexed
+    path = _write(root, symbols=[{"path": "src/app.py", "total": 3}], skipped={})
+    result = _add(str(path), "--workload", "w", "--class", "entry_point", "--commit", head)
+    assert result.exit_code == 1
+    out = " ".join(result.output.split())
+    assert "Every entry was refused before matching (no_function 1), so nothing was stored." in out
+    assert "No entry matched an indexed function" not in out
+
+
+def test_unmatched_entries_after_reading_still_report_no_match(indexed) -> None:
+    root, head = indexed
+    path = _write(root, symbols=[{"path": "src/app.py", "function": "gone", "total": 3}])
+    result = _add(
+        str(path), "--workload", "w", "--class", "entry_point", "--commit", head, "--allow-partial"
+    )
+    assert result.exit_code == 1
+    out = " ".join(result.output.split())
+    assert "No entry matched an indexed function, so nothing was stored." in out
