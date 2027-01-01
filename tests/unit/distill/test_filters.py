@@ -681,6 +681,22 @@ def test_git_log_honours_an_explicit_count(load_fixture, command: str, kept: int
     assert len(distilled.splitlines()) == kept + 1
 
 
+@pytest.mark.parametrize(
+    ("date", "shown"),
+    [
+        ("Thu Jun 5 10:12:01 2026 +0530", "Jun 5 2026"),
+        ("Thu Jun 5 10:12:01 2026", "Jun 5 2026"),
+        ("1 year, 3 months ago", "1 year, 3 months ago"),
+        ("Fri, 5 Jun 2026 10:12:01 +0530", "Fri, 5 Jun 2026 10:12:01 +0530"),
+        ("2026-06-05 10:12:01 +0530", "2026-06-05 10:12:01 +0530"),
+    ],
+)
+def test_git_log_shortens_only_the_default_date(date: str, shown: str) -> None:
+    raw = f"commit {'a' * 40}\nAuthor: A <a@x>\nDate:   {date}\n\n    s\n"
+    distilled = filter_registry.get("git_log").distill(raw, command="git log")
+    assert distilled.splitlines()[1].split("  ", 1)[1].split(" A ")[0].strip() == shown
+
+
 def test_git_log_caps_an_explicit_count_at_the_ceiling() -> None:
     from repowise.core.distill.filters import git_log
 
