@@ -19,20 +19,27 @@ from .method_mentions import NameSearch
 from .method_rules import MethodRules
 from .symbol_rules import _ENTRY_POINT_SYMBOL_NAMES
 
-#: ``@JsonSerialize(using = Y.class)``: the annotation's reader creates and calls a ``Y``.
-_IN_ANNOTATION = re.compile(rb"@[\w.]+\s*\([^()]*?\b(\w+)\.class\b")
-#: ``Y.class.getDeclaredMethods()``: what follows may call each of them.
-_ENUMERATED = re.compile(rb"\b(\w+)\.class\s*\.\s*get(?:Declared)?Methods\b")
+#: The arguments of an annotation, with one inside another: ``@JsonSerialize(using = Y.class)``.
+_IN_ANNOTATION = re.compile(rb"@[\w.]+\s*\(((?:[^()]|\([^()]*\))*)\)")
+#: A class written as a value, other than to name a logger.
+_CLASS_LITERAL = re.compile(rb"(?<!getLog\()(?<!getLogger\()\b(\w+)\s*\.\s*class\b")
+_OWN_CLASS = re.compile(rb"(?:(?<![\w.])|\bthis\s*\.\s*)getClass\s*\(")
 #: A whole value: ``"start"``, ``>start<``, ``method: start``.
 _VALUE = re.compile(rb"(?m)(?:[\"'>]|[:=][ \t]*)(\w+)(?=[\"'<]|[ \t]*\r?$)")
 _ACCESSOR = re.compile(r"(?:get|set|is|has|with)([A-Z]\w*)")
+#: The capitals a name starts with, without the one that begins its next word.
+_ACRONYM = re.compile(r"[A-Z]+(?![a-z])|[A-Z]")
 _GETTER = re.compile(r"(?:get|is)([A-Z]\w*)")
 #: Sources of the other JVM languages, which call a Java method by its name alone.
 _JVM_SOURCES = (".kt", ".kts", ".groovy", ".gradle", ".scala")
-#: Files that bind a method or a property by its bare name: markup, templates, configuration.
-_BINDINGS = (
-    *_JVM_SOURCES, ".adoc", ".ftl", ".ftlh", ".html", ".json", ".jsp", ".jspx", ".mustache",
-    ".properties", ".vm", ".xhtml", ".xml", ".yaml", ".yml",
+#: Templates, whose expressions write a method or a property bare: ``{{total}}``.
+_TEMPLATES = (
+    ".ftl", ".ftlh", ".hbs", ".jsp", ".jspx", ".jte", ".mustache", ".peb", ".twig", ".vm", ".xhtml",
+)
+#: Files that name one as a whole value: markup, configuration, native code (``"progress"``).
+_VALUES = (
+    ".adoc", ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".html", ".json", ".mm", ".properties",
+    ".rs", ".xml", ".yaml", ".yml",
 )  # fmt: skip
 
 
@@ -62,7 +69,12 @@ class JavaMethods(MethodRules):
         )
 
     def called_types(self, blob: bytes, types: AbstractSet[str]) -> AbstractSet[str]:
-        return types & {name.decode() for name in _IN_ANNOTATION.findall(blob)}
+        """Those an annotation names: its reader creates one and calls it."""
+        return types & {
+            name.decode()
+            for arguments in _IN_ANNOTATION.findall(blob)
+            for name in _CLASS_LITERAL.findall(arguments)
+        }
 
     def bound_by_name(self, nodes: Iterable[str], texts: NameSearch) -> set[str]:
         """Those a file of another kind names: in a source of another JVM language, as a
@@ -75,14 +87,15 @@ class JavaMethods(MethodRules):
         accessors: dict[str, set[str]] = defaultdict(set)
         for name in methods:
             if match := _ACCESSOR.fullmatch(name):
-                accessors[_property(match[1])].add(name)
+                for its in _properties(match[1]):
+                    accessors[its].add(name)
         # A property too short for the search of names may be written anywhere.
         bound = {n for its, all_ in accessors.items() if not searchable_token(its) for n in all_}
         for path, blob, found in texts.files_with(methods | accessors.keys()):
-            if path.endswith(_BINDINGS):
+            if path.endswith((*_JVM_SOURCES, *_TEMPLATES, *_VALUES)):
                 here = {name.decode() for name in found}
                 bound.update(*(accessors.get(name, ()) for name in here))
-                if not path.endswith(_JVM_SOURCES):
+                if path.endswith(_VALUES):
                     here &= {value.decode() for value in _VALUE.findall(blob)}
                 bound |= here & methods
         return {
@@ -102,18 +115,20 @@ class JavaMethods(MethodRules):
             return f"the build publishes this module ('{app}')"
         getter = _GETTER.fullmatch(data["name"])
         if getter and not self.members.parameters[node] and "static" not in (data.get("modifiers") or ()):
-            return f"a serializer or a template may read the property '{_property(getter[1])}'"
+            return f"a serializer or a template may read the property '{_properties(getter[1])[0]}'"
         return None
 
     def _enumerated(self, texts: NameSearch) -> set[TypeGroup]:
-        """The types some code asks for all their methods, and the types they inherit from."""
-        names = {
-            name.decode()
-            for path, blob, _ in texts.files_with({"getMethods", "getDeclaredMethods"})
-            if path.endswith(self.members.suffix)
-            for name in _ENUMERATED.findall(blob)
-        }
-        return self.members.named_or_above(names)
+        """The types whose methods some code may list and call: any whose class is written in a
+        file that lists methods, with what it inherits, and the file's own for ``getClass()``."""
+        names: set[str] = set()
+        own: set[str] = set()
+        for path, blob, _ in texts.files_with({"getMethods", "getDeclaredMethods"}):
+            if path.endswith(self.members.suffix):
+                names.update(name.decode() for name in _CLASS_LITERAL.findall(blob))
+                if _OWN_CLASS.search(blob):
+                    own.add(path)
+        return self.members.named_or_above(names) | self.members.declared_or_below(own)
 
     def _is_named_by_a_host(self, data: dict, owner: dict) -> bool:
         """A method the JVM or a framework finds by its declaration."""
@@ -125,6 +140,7 @@ class JavaMethods(MethodRules):
             or is_contract_method(name, "method", "java")
             or is_framework_handler(data)
             or is_named_bean(owner)
+            or owner["name"].endswith(("MBean", "MXBean"))
             or (owner.get("signature") or "").startswith("@interface")
             or java_annotation_caller(data.get("decorators") or (), owner.get("decorators") or ())
             is not None
@@ -150,8 +166,8 @@ class JavaMethods(MethodRules):
         source = self.ctx._source_map[data["file_path"]]
         name = data["name"]
         if accessor := _ACCESSOR.fullmatch(name):
-            field = _property(accessor[1])
-            return re.search(rf"\b{re.escape(field)}\b\s*[=;]".encode(), source) is not None
+            fields = "|".join(map(re.escape, _properties(accessor[1])))
+            return re.search(rf"\b(?:{fields})\b\s*[=;]".encode(), source) is not None
         record = rf"\brecord\s+{re.escape(owner['name'])}\b[^{{]*\b{re.escape(name)}\s*[,)]"
         return re.search(record.encode(), source) is not None
 
@@ -160,5 +176,12 @@ def _is_open(data: dict) -> bool:
     return data.get("visibility") in ("public", "protected")
 
 
-def _property(accessed: str) -> str:
-    return accessed[0].lower() + accessed[1:]
+def _properties(accessed: str) -> tuple[str, str, str]:
+    """What the name after ``get`` is written as. One that starts with an acronym has more than
+    one form: ``url`` in Kotlin, ``URL`` to the bean introspector, or a field ``uRL``."""
+    start = _ACRONYM.match(accessed)[0]
+    return (
+        start.lower() + accessed[len(start) :],
+        accessed[0].lower() + accessed[1:],
+        accessed if len(start) > 1 else accessed[0].lower() + accessed[1:],
+    )

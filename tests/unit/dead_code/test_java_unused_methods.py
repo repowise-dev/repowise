@@ -10,6 +10,9 @@ from repowise.core.analysis.dead_code import DeadCodeAnalyzer
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 
+#: A type nothing touches: that it is listed shows that the pass ran.
+_SPARE = {"Spare.java": "class Spare {\n  void spare() { }\n}\n"}
+
 
 def _analyzer(root: Path, files: dict[str, str]) -> DeadCodeAnalyzer:
     for path, text in files.items():
@@ -103,7 +106,9 @@ def test_the_callers_of_an_override_are_named_on_its_base(tmp_path: Path) -> Non
     ("base", "override", "together"),
     [
         ("String key", "Sub this, final String key", True),
+        ("String key", "Sub this /* receiver */, String key", True),
         ("T... keys", "String... keys", True),
+        ("String [ ] keys", "String key", False),
         ("java.util.Map<String, int[]> m", "Map<String, int[]> m", True),
         ("String... keys", "String key", False),
         ("String[] keys", "String key", False),
@@ -126,6 +131,8 @@ def test_a_method_another_package_cannot_see_is_not_overridden(tmp_path: Path) -
         "b/Sub.java": "package b;\nimport a.Base;\nclass Sub extends Base {\n  void purge() { }\n}\n",
     }
     assert not _methods(tmp_path / "apart", files)
+    marked = {path: f"/* notice */ {text}" for path, text in files.items()}
+    assert not _methods(tmp_path / "marked", marked)
     files["b/Sub.java"] = files["b/Sub.java"].replace("package b;", "package a;")
     assert set(_methods(tmp_path / "same", files)) == {"Base.purge"}
 
@@ -173,7 +180,7 @@ def test_a_method_a_lambda_implements_beside_a_default_overload_is_held(tmp_path
         "interface Task {\n  void execute(String s);\n  default void execute(int i) { }\n}\n"
         "class App {\n  Task t = s -> { };\n}\n"
     )
-    assert not _methods(tmp_path, {"Task.java": source})
+    assert set(_methods(tmp_path, {"Task.java": source, **_SPARE})) == {"Spare.spare"}
 
 
 def test_a_method_a_lambda_may_implement_is_held(tmp_path: Path) -> None:
@@ -181,8 +188,9 @@ def test_a_method_a_lambda_may_implement_is_held(tmp_path: Path) -> None:
         "Task.java": "interface Task {\n  void work();\n  void reset();\n}\n",
         "Quick.java": "interface Quick extends Task {\n  default void reset() { }\n}\n",
         "App.java": "class App {\n  public static void main(String[] a) { Quick q = () -> { }; }\n}\n",
+        **_SPARE,
     }
-    assert "Task.work" not in _methods(tmp_path, files)
+    assert set(_methods(tmp_path, files)) == {"Spare.spare", "Task.reset"}
 
 
 def test_the_body_of_an_enum_constant_goes_with_the_enum_method(tmp_path: Path) -> None:
@@ -217,19 +225,28 @@ def test_the_body_of_an_enum_constant_goes_with_the_enum_method(tmp_path: Path) 
             {"By.java": 'class By { Object o(String k) { return getMethod("do" + k); } }'},
         ),
         ("void kept() { }", {"By.java": "@Uses(Box.class) class By { }"}),
+        ("void kept() { }", {"By.java": "@Uses({Spare.class, Box.class}) class By { }"}),
         ("int getId() { return 1; }", {"Main.kt": "fun size(b: Box) = b.id\n"}),
+        ("int getURL() { return 1; }", {"Main.kt": "fun size(b: Box) = b.url\n"}),
+        ("public static void premain(String args) { }", {}),
+        ("void kept() { }", {"cb.c": 'void f() { GetMethodID(e, c, "kept", "()V"); }\n'}),
+        ("int kept() { return 1; }", {"page.mustache": "Total: {{kept}}\n"}),
     ],
     ids=[
         "annotation", "observer", "native", "override-of-nothing", "jdk-base", "field-accessor",
         "kotlin-property", "layout-property", "xml-method", "string", "method-reference",
-        "built-name", "named-in-annotation", "short-property",
+        "built-name", "named-in-annotation", "second-in-annotation", "short-property", "acronym-property",
+        "agent", "native-code", "template",
     ],
 )  # fmt: skip
 def test_a_method_something_unseen_may_run_is_not_reported(
     tmp_path: Path, member: str, extra: dict[str, str]
 ) -> None:
-    found = _methods(tmp_path, {"Box.java": _BOX.format(member), **extra})
-    assert not {"Box.kept", "Box.getKept", "Box.doKept", "Box.close", "Box.getId"} & set(found)
+    if "Spare.class" in str(extra):
+        extra = {**extra, "Spare2.java": "class Spare2 {\n  void spare() { }\n}\n"}
+    found = set(_methods(tmp_path, {"Box.java": _BOX.format(member), **_SPARE, **extra}))
+    assert found & {"Spare.spare", "Spare2.spare"}
+    assert not {f for f in found if f.startswith("Box.")} - {"Box.lost"}
     if "By.java" not in extra:
         assert "Box.lost" in found
 
@@ -251,9 +268,21 @@ def test_methods_code_enumerates_are_held_with_the_inherited_ones(tmp_path: Path
         "Box.java": _BOX.format(""),
         "Crate.java": "class Crate extends Box {\n  void gone() { }\n}\n",
         "Jar.java": "class Jar {\n  void spare() { }\n}\n",
-        "By.java": "class By {\n  Object all = Crate.class.getMethods();\n}\n",
+        "By.java": "class By {\n  Object log = LogFactory.getLog(Jar.class);\n  Object all = (Crate.class).getMethods();\n}\n",
+        "Own.java": "class Own {\n  Object all() { return getClass().getDeclaredMethods(); }\n  void kept() { }\n}\n"
+        "class Heir extends Own {\n  void more() { }\n}\n",
     }
     assert set(_methods(tmp_path, files)) == {"Jar.spare"}
+
+
+def test_the_methods_of_a_management_interface_are_held(tmp_path: Path) -> None:
+    files = {
+        "CacheMBean.java": "interface CacheMBean {\n  void flush();\n  int size();\n}\n",
+        "Cache.java": "class Cache implements CacheMBean {\n  public void flush() { }\n"
+        "  public int size() { return 1; }\n}\n",
+        **_SPARE,
+    }
+    assert set(_methods(tmp_path, files)) == {"Spare.spare"}
 
 
 def test_a_type_marked_for_a_reader_holds_its_methods(tmp_path: Path) -> None:

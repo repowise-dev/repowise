@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Collection, Iterable
+from collections.abc import Set as AbstractSet
 from functools import cached_property
 
 from ...ingestion.lang_helpers.anonymous_classes import is_anonymous_scope
@@ -19,7 +20,9 @@ _ANNOTATION = re.compile(r"@[\w.]+(?:\([^()]*\))?\s*")
 _OF_OBJECT = frozenset({"equals", "hashCode", "toString"})
 #: A type variable and its dimensions: ``T``, ``T[]``.
 _TYPE_VARIABLE = re.compile(r"[A-Z][A-Z0-9]?((?:\[\])*)")
-_PACKAGE = re.compile(rb"(?m)^\s*package\s+([\w.]+)")
+_PACKAGE = re.compile(rb"(?m)(?:^|\*/)\s*package\s+([\w.]+)")
+_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
+_BRACKETS = re.compile(r"\[\s*\]")
 
 
 class JavaMembers(MethodFamilies):
@@ -55,6 +58,11 @@ class JavaMembers(MethodFamilies):
         """The types of these *names* and every type above one."""
         named = {group for name in names for group in self._by_type_name.get(name, ())}
         return named.union(*map(self.above, named))
+
+    def declared_or_below(self, paths: AbstractSet[str]) -> set[TypeGroup]:
+        """The types the files *paths* declare and every type below one."""
+        declared = {(node,) for (path, _), nodes in self._types.items() if path in paths for node in nodes}
+        return declared.union(*map(self.below, declared))
 
     # -- what is removed together -----------------------------------------
 
@@ -170,7 +178,7 @@ class JavaMembers(MethodFamilies):
         """The bare type of each parameter of each method."""
         signatures = {node: data.get("signature") or "" for node, data in self.methods.items()}
         return {
-            node: tuple(_parameter_types(text.partition("(")[2].rpartition(")")[0]))
+            node: tuple(_parameter_types(_COMMENT.sub(" ", text).partition("(")[2].rpartition(")")[0]))
             for node, text in signatures.items()
         }
 
@@ -179,7 +187,7 @@ def _parameter_types(text: str) -> list[str]:
     """``Box this, final Map<K, V> m, int... n`` -> ``["Map", "int[]"]``."""
     out: list[str] = []
     for one in _top_level(_ANNOTATION.sub("", text)):
-        plain = one.replace("...", "[] ")
+        plain = _BRACKETS.sub("[]", one.replace("...", "[] "))
         *kind, name = [w for w in plain.replace("[]", " ").split() if w != "final"] or [""]
         if name and name.rpartition(".")[2] != "this":
             out.append(bare_type_name(" ".join(kind) or name) + "[]" * plain.count("[]"))

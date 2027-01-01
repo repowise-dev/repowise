@@ -303,7 +303,11 @@ links, the fixpoint and the text holds are the same. `java_methods.py` also hold
 - the open methods of a module the published-package rule names
   (`published_packages.py`), the same rule as for classes
 - the one abstract method of an interface, which a lambda can implement
-- the methods of a type that code enumerates (`Box.class.getDeclaredMethods()`)
+- the methods of a type whose class is written in a file that calls `getMethods()` or
+  `getDeclaredMethods()`, and of the file's own types for a bare `getClass()`. An object
+  of unknown type (`bean.getClass().getMethods()`) holds nothing
+- the methods of an `MBean` or `MXBean` interface, and names a host looks for (`premain`,
+  `provider`, `fromString`)
 
 Two cases stay listed at the lower confidence, with the reason: an open method of an
 application that publishes its jar, and a public getter that no field backs, which a
