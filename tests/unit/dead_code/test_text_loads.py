@@ -269,11 +269,16 @@ def test_a_faces_tag_is_read_in_linear_time() -> None:
         ("import(/* webpackChunkName: 'h' */ `../app/handlers/${name}.js`)", {"alpha"}),
         ("require(path.join(__dirname, 'handlers', name))", {"alpha"}),
         ("require(path.join(__dirname, 'handlers', `${name}.js`))", {"alpha"}),
+        ("require(path.join(__dirname, 'handlers', 'al' + name + '.js'))", {"alpha"}),
+        ("require(`./handlers/${name}` + '.js')", {"alpha"}),
         ("require(__dirname + '/handlers/' + name)", {"alpha"}),
         ("require(`${__dirname}/handlers/${name}/setup.js`)", {"nested"}),
         ("require(`./${kind}/${name}.js`)", {"alpha", "gamma"}),
         # Not a computed path of this folder, or no load at all.
-        ("require('./handlers/' + 'beta.js')", set()),
+        ("require('./handlers/' + 'pha.js')", set()),
+        ("require(path.join(__dirname, 'handlers', 'user-' + name + '.js'))", set()),
+        ("import(`./handlers/${name}.mjs`)", set()),
+        ("const example = 'require(`./handlers/${name}`)'", set()),
         ("require(`./handlers/${name}.json`)", set()),
         ("require(name)", set()),
         ("require(`${name}/alpha`)", set()),
@@ -291,8 +296,10 @@ def test_a_file_a_computed_require_can_mean_is_used(
         "gamma": "app/lost/gamma.js",
         "other": "handlers/other.js",
     }
-    sources = {path: "function run() {}\nmodule.exports = { run };\n" for path in files.values()}
+    sources = {path: "export function start() {}\n" for path in files.values()}
     main = f"const path = require('path');\nconst name = process.argv[2];\n{written};\n"
+    exports = {f"{path}::start" for path in files.values()}
+    assert exports <= _dead(tmp_path, {**sources, "app/main.js": ""})
     dead = _dead(tmp_path, {**sources, "app/main.js": main})
     assert {name for name, path in files.items() if path not in dead} == loaded
-    assert not {d for d in dead for name in loaded if d.startswith(files[name])}
+    assert exports & dead == {f"{path}::start" for name, path in files.items() if name not in loaded}
