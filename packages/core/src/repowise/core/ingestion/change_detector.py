@@ -298,7 +298,7 @@ class ChangeDetector:
                     target = Path(os.readlink(here).removeprefix("\\\\?\\"))
                 except OSError:
                     break  # Gone since the look above.
-                here = Path(target.anchor) if target.is_absolute() else here.parent
+                here = Path(os.path.realpath(target.anchor)) if target.is_absolute() else here.parent
                 ahead += reversed(target.relative_to(target.anchor).parts)
         return steps
 
