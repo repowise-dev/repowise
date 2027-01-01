@@ -39,8 +39,10 @@ from typing import TYPE_CHECKING, Any
 from repowise.core.fs_walk import glob_via
 
 from ..decorator_names import decorator_base
+from ..resolvers.dotnet.index import get_or_build_index
 from ..type_names import bare_type_name, dotted_type_segments, type_qualifier
 from .base import DetectionContext, FrameworkHandler, read_text
+from .dotnet_discovery import code_text
 
 if TYPE_CHECKING:
     import networkx as nx
@@ -88,6 +90,13 @@ _REFLECTION_LOADED_ATTRIBUTES: dict[str, frozenset[str]] = {
         }
     )
 }
+
+#: Harmony's ``PatchAll()`` scans the calling assembly for every class carrying
+#: ``[HarmonyPatch]`` (bare or ``HarmonyLib.HarmonyPatch``, with or without the
+#: ``Attribute`` suffix), so the class is rooted only when its project calls it.
+_HARMONY_PATCH_ATTRIBUTE = "HarmonyPatch"
+_HARMONY_QUALIFIERS = frozenset({"", "HarmonyLib"})
+_PATCH_ALL_CALL_RE = re.compile(r"\bPatchAll\s*\(")
 
 #: The same for attributes whose bare name is too common to trust alone, keyed
 #: by the namespace a file must import for them: the Objective-C runtime of iOS
@@ -365,6 +374,55 @@ def _imports_classic_web(parsed: Any) -> bool:
     )
 
 
+def _is_harmony_patch(decorator: str) -> bool:
+    """Whether *decorator* is ``[HarmonyPatch]`` (bare or ``HarmonyLib.HarmonyPatch``)."""
+    return (
+        _attribute_name(decorator) == _HARMONY_PATCH_ATTRIBUTE
+        and type_qualifier(decorator_base(decorator)) in _HARMONY_QUALIFIERS
+    )
+
+
+def _has_patch_all_call(text: str) -> bool:
+    """Whether *text* calls ``PatchAll(`` outside comments and string literals."""
+    return "PatchAll" in text and _PATCH_ALL_CALL_RE.search(code_text(text)) is not None
+
+
+def _harmony_patch_all_files(
+    parsed_files: dict[str, Any], ctx: ResolverContext | None
+) -> frozenset[str]:
+    """C# files whose project contains a ``PatchAll(`` call."""
+    calling = [
+        path
+        for path, parsed in parsed_files.items()
+        if parsed.file_info.language == _LANGUAGE
+        and _has_patch_all_call(read_text(parsed, encoding="utf-8-sig"))
+    ]
+    if not calling:
+        return frozenset()
+    index = get_or_build_index(ctx) if ctx is not None else None
+    repo_path = ctx.repo_path if ctx is not None else None
+    if index is None or repo_path is None:
+        return frozenset(
+            path
+            for path, parsed in parsed_files.items()
+            if parsed.file_info.language == _LANGUAGE
+        )
+    projects = {
+        project.path
+        for path in calling
+        if (project := index.project_for_file(repo_path / path)) is not None
+    }
+    if not projects:
+        return frozenset()
+    return frozenset(
+        path
+        for path, parsed in parsed_files.items()
+        if parsed.file_info.language == _LANGUAGE
+        and (project := index.project_for_file(repo_path / path)) is not None
+        and project.path in projects
+    )
+
+
 def _is_consumed(
     sym: Any,
     modules: dict[str, Any],
@@ -372,6 +430,7 @@ def _is_consumed(
     services: set[str],
     hosted: frozenset[str] = frozenset(),
     imported_attributes: frozenset[str] = frozenset(),
+    harmony_patched: bool = False,
 ) -> bool:
     namespace = _namespace_of(sym, modules)
     qualified = f"{namespace}.{sym.name}" if namespace else sym.name
@@ -387,6 +446,8 @@ def _is_consumed(
         return True
     loaded = _REFLECTION_LOADED_ATTRIBUTES[_LANGUAGE]
     if any(_attribute_name(d) in loaded for d in sym.decorators):
+        return True
+    if harmony_patched and sym.kind == "class" and any(_is_harmony_patch(d) for d in sym.decorators):
         return True
     if any(_is_platform_attribute(d, imported_attributes) for d in sym.decorators):
         return True
@@ -416,6 +477,7 @@ def _is_consumed_file(
     contracts: frozenset[str],
     markup: frozenset[str] = frozenset(),
     markers: frozenset[str] = frozenset(),
+    harmony_patched: bool = False,
 ) -> bool:
     if _is_file_based_app(parsed):
         return True
@@ -447,17 +509,22 @@ def _is_consumed_file(
         for name in _NAMESPACE_LOADED_ATTRIBUTES.get(namespace, ())
     )
     return all(
-        _is_consumed(s, modules, parsed.symbols, services, hosted, attributes)
+        _is_consumed(s, modules, parsed.symbols, services, hosted, attributes, harmony_patched)
         or any(_attribute_name(d) in markers for d in s.decorators)
         for s in types
     )
 
 
-def consumed_files(parsed_files: dict[str, Any], markup: frozenset[str] = frozenset()) -> list[str]:
+def consumed_files(
+    parsed_files: dict[str, Any],
+    markup: frozenset[str] = frozenset(),
+    harmony_files: frozenset[str] = frozenset(),
+) -> list[str]:
     """C# files the compiler or a tool uses with no reference in source.
 
     *markup* is the classes System.Web markup and MSBuild tasks name (see
-    ``_hosted_classes``).
+    ``_hosted_classes``). *harmony_files* is the C# files whose project calls
+    ``PatchAll(`` (see ``_harmony_patch_all_files``).
     """
     contracts = _service_contracts(parsed_files)
     markers = _own_generator_markers(parsed_files)
@@ -465,7 +532,7 @@ def consumed_files(parsed_files: dict[str, Any], markup: frozenset[str] = frozen
         path
         for path, parsed in parsed_files.items()
         if parsed.file_info.language == _LANGUAGE
-        and _is_consumed_file(parsed, contracts, markup, markers)
+        and _is_consumed_file(parsed, contracts, markup, markers, path in harmony_files)
     ]
 
 
@@ -494,7 +561,8 @@ def _own_generator_markers(parsed_files: dict[str, Any]) -> frozenset[str]:
 def _mark_roots(
     graph: nx.DiGraph, parsed_files: dict[str, Any], path_set: set[str], ctx: ResolverContext
 ) -> None:
-    for path in consumed_files(parsed_files, _hosted_classes(ctx)):
+    harmony_files = _harmony_patch_all_files(parsed_files, ctx)
+    for path in consumed_files(parsed_files, _hosted_classes(ctx), harmony_files):
         node = graph.nodes.get(path)
         if path in path_set and node is not None:
             node["is_reachability_root"] = True
