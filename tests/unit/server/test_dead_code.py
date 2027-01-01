@@ -378,6 +378,8 @@ async def test_workspace_cut_reaches_list_summary_and_patch(
         ("src/dead_module.py", 0.9, False)
     ]
     assert any("changes together with" in e for e in listed[0]["evidence"])
+    # Why it is not safe, and not why it was flagged.
+    assert "changes together with" in listed[0]["review_reason"]
     everything = (
         await client.get(f"/api/repos/{repo['id']}/dead-code", params={"min_confidence": 0})
     ).json()

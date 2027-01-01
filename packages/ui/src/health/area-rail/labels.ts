@@ -33,6 +33,8 @@ export interface AreaRailLabels extends MapCanvasLabels {
   files: (count: number) => string;
   /** "+0.42 in 30 days", the window the delta covers. */
   deltaWindow: (delta: string, days: number) => string;
+  /** The score did not move over that window. */
+  unchanged: (days: number) => string;
   /** The calm good-news line under an improved score. */
   improved: (delta: string, days: number) => string;
   noDelta: string;
@@ -84,8 +86,9 @@ export const DEFAULT_AREA_RAIL_LABELS: AreaRailLabels = {
   repoEyebrow: "Repository",
   areaEyebrow: "Area",
   files: (n) => s(n, "file", "files"),
-  deltaWindow: (delta, days) => `${delta} in ${days} days`,
-  improved: (delta, days) => `Up ${delta} over the last ${days} days. The work here is paying off.`,
+  deltaWindow: (delta, days) => `${delta} in ${s(days, "day", "days")}`,
+  unchanged: (days) => `No change in ${s(days, "day", "days")}`,
+  improved: (delta, days) => `Up ${delta} over the last ${s(days, "day", "days")}. The work here is paying off.`,
   noDelta: "No earlier snapshot to compare with yet.",
   needsAttention: "Needs attention",
   subAreas: "Inside, lowest first",

@@ -21,11 +21,12 @@ a path says otherwise.
 | `file_reachability.py` | The single "can anything reach this file?" answer. |
 | `template_scripts.py` | Browser scripts kept with server templates (themes), capped at `0.40`. |
 | `text_loads.py` | Files a page, markup or AsciiDoc page loads by path, dropped. What each text writes is read by `ingestion/languages/text_loads.py`. |
+| `computed_requires.py` | Files a script loads by a path it computes, dropped through `text_loads.py`. |
 | `entry_shape.py` | Files shaped like programs (shebang, Python main guard, C# `Main`). |
 | `dynamic_markers.py` | Source-text runtime-loader markers per file extension, plus `dynamic_*` graph edges. |
 | `mentions.py` | Which files write a name, exactly or in any casing, or name a path, answered for the whole run by one walk over the indexed texts. |
 | `name_occurrences.py` | What such a mention means for a finding: dropped, capped or left. |
-| `published_api.py` | Packaged .NET projects: public symbols held at `0.30`. |
+| `published_api.py` | Published packages: public symbols held at `0.30`. Published applications: listed, for review. |
 | `c_name_uses.py`, `cpp_reachability.py` | C/C++ name uses outside declarations; directory-granular reachability. |
 | `contract_methods.py` | COM and runtime contract method names (`QueryInterface`, `AddRef`, `Release`, `IFACEMETHODIMP` / `STDMETHODIMP` implementations). |
 | `godot_scripts.py` | Functions the engine calls on a script that is run (`SceneTree`, `EditorScript`), and Godot projects that load a computed path. |
@@ -207,7 +208,8 @@ Deletion-ready only at `>= 0.7` with no risk factor.
   parameterless constructor still counts every class reaching its type. A type
   carrying an attribute that a loop over types reads
   (`GetCustomAttribute<FooAttribute>()`, `IsDefined(typeof(FooAttribute))`), or
-  one deriving it, is live, and so are its subclasses. A file a .NET reference assembly (`ref/*.cs`) lists is
+  one deriving it, is live, and so are its subclasses. So is a class with PowerShell's
+  module hooks (`IModuleAssemblyInitializer`, `IModuleAssemblyCleanup`). A file a .NET reference assembly (`ref/*.cs`) lists is
   never reported, and packaged projects are held at `0.30` by
   `published_api.py`.
 - **C# classes a tool or host loads** (`framework_edges/dotnet_roots.py`): a
@@ -249,7 +251,9 @@ of their findings. In order:
 
 Confidence: `0.80` when the name is written once, `0.65` when every other place
 is explained, `0.30` when the type is handed to a library or prose documents a
-call. Always for review (`REVIEW_ONLY_REASONS`).
+call. Always for review (`REVIEW_ONLY_REASONS`). The reason names the unused
+methods that are its only users, and the members that compile only together with
+it: an interface member and each implementation, a base member and each override.
 
 A method is left out when something Repowise cannot see may run it:
 
@@ -262,6 +266,8 @@ A method is left out when something Repowise cannot see may run it:
   delegate
 - a project that ships as a package, for a public or protected method
 - a used overload with as many parameters, since the two are easy to confuse
+- its object given to the script of a page (CefSharp, WebView2, the `WebBrowser`
+  control), which calls each method by name
 - a documentation page that embeds a region of its file (`snippet: name`)
 - a Unity project or package, where the engine and the scenes call methods by name
 
@@ -487,6 +493,12 @@ The code decides. Read the named modules when a list here disagrees.
   `<jsp:useBean class>`) is used, and so is a class a `<servlet-class>`,
   `<filter-class>`, `<listener-class>` or `<tag-class>` names in the default
   package.
+- **Required by a computed path** (`computed_requires.py`). A script that builds
+  the path of a module (``require(`./handlers/${name}`)``, `import()`,
+  `'./kinds/' + name + '.js'`, `path.join(__dirname, 'handlers', name)`) uses
+  each file that path can mean, whole. Each computed part is read as one name.
+  The path must be relative and start with written text, so one that is a
+  variable, or starts with an alias (`@/views/`), uses nothing.
   A classpath resource a Java or Kotlin file reads by a literal name
   (`getResourceAsStream`, `ClassPathResource`, a Wicket `ResourceReference`,
   `classpath:`) gets a
@@ -559,9 +571,16 @@ The code decides. Read the named modules when a list here disagrees.
   than `publishToMavenLocal`, or its root script, `buildSrc` or an included
   build applies `signing` or names a Nexus, Vanniktech, JReleaser or NMCP publishing plugin)
   publishes every production project of its root build that is not an app.
+  A Maven build CI runs `deploy` or `release:perform` on publishes the modules that
+  do not skip it, also when only a parent pom from elsewhere names the repository.
+  CI is read from GitHub workflows and composite actions, CircleCI, GitLab, Travis,
+  Azure, AppVeyor, a `Jenkinsfile`, and the scripts they run by path.
   A project script named for its project (`web/acme-web.gradle`) is read as its
   build file. A JVM type marked internal (`@Internal`, `@ApiStatus.Internal`,
   `@API(status = INTERNAL)`) is never held.
+  A Spring Boot or `application` module that publishes its jar as well stays
+  listed at `0.60`, never deletion-ready (`PUBLISHED_APP`): its evidence asks to
+  check that no other project uses it.
 - **Name-occurrence cap.** The "is the name written elsewhere" search counts
   production writers by `code_origin`. A test or doc naming a file does not
   lift the unreachable-file cap.

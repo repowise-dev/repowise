@@ -626,9 +626,7 @@ def _unit_node(
         languages[files[m]] += 1
     language = max(sorted(languages), key=lambda lang: languages[lang])
     count = len(members)
-    spec = REGISTRY.get(language)
-    shown = spec.display_name if spec else language
-    role = f"{count} {shown} file{'s' if count != 1 else ''}"
+    role = f"{count} {REGISTRY.display_name(language)} file{'s' if count != 1 else ''}"
     facts = [f"path: {unit or '(repository root)'}", f"current name: {name}", role]
     areas = _areas(members)
     if len(areas) > 1:

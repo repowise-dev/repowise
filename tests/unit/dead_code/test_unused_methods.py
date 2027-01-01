@@ -112,8 +112,51 @@ def test_a_method_only_dead_methods_use_is_dead(tmp_path: Path) -> None:
     )
     assert set(found) == {"Lost", "Helper"}
     assert (found["Lost"].confidence, found["Helper"].confidence) == (0.8, 0.65)
-    assert "Used only by unused methods: Lost" in found["Helper"].evidence
+    assert found["Lost"].reason == "Method 'Lost' of 'Box' is not used in this repository"
+    assert found["Helper"].reason == "Method 'Helper' of 'Box' is used only by unused methods: Box.Lost"
     assert not any(f.safe_to_delete for f in found.values())
+
+
+def test_the_reason_names_the_other_half_of_an_interface_member(tmp_path: Path) -> None:
+    """Removing one half alone does not compile."""
+    source = (
+        "public interface IClient {\n  void Stop();\n  void Drop(int a);\n}\n"
+        "public class Client : IClient {\n  public void Stop() { }\n"
+        "  public void Drop(int a) { Wipe(); }\n  private void Wipe() { }\n}\n"
+        "public class Fake : IClient {\n  public void Stop() { }\n  public void Drop(int a) { }\n}\n"
+    )
+    one = source.partition("public class Fake")[0]
+    found = _findings(tmp_path / "one", {"Client.cs": one, "Program.cs": _MAIN.format("")}, 0.0)
+    assert [f.reason for f in found if f.symbol_name == "Stop"] == [
+        f"Method 'Stop' of '{this}' is not used in this repository. "
+        f"It is one member with {other}.Stop: remove both"
+        for this, other in (("Client", "IClient"), ("IClient", "Client"))
+    ]
+    assert [f.reason for f in found if f.symbol_name == "Wipe"] == [
+        "Method 'Wipe' of 'Client' is used only by unused methods: Client.Drop"
+    ]
+    found = _findings(tmp_path / "two", {"Client.cs": source, "Program.cs": _MAIN.format("")}, 0.0)
+    reasons = {f.reason.partition(". ")[2] for f in found if f.symbol_name == "Stop"}
+    assert reasons == {
+        f"It is one member with {others}: remove all"
+        for others in ("Client.Stop, Fake.Stop", "Client.Stop, IClient.Stop", "Fake.Stop, IClient.Stop")
+    }
+
+
+@pytest.mark.parametrize(
+    ("base", "child"),
+    [("void Load(int a)", "void Load(string a)"), ("void Load(int a)", "new void Load(int b)")],
+    ids=["other-parameters", "hides-it"],
+)
+def test_a_namesake_that_stands_alone_is_no_other_half(tmp_path: Path, base: str, child: str) -> None:
+    source = (
+        f"public class Shelf {{\n  public {base} {{ }}\n}}\n"
+        f"public class Rack : Shelf {{\n  public {child} {{ }}\n}}\n"
+    )
+    found = _findings(tmp_path, {"Shelf.cs": source, "Program.cs": _MAIN.format("")}, 0.0)
+    assert sorted(f.reason for f in found) == [
+        f"Method 'Load' of '{name}' is not used in this repository" for name in ("Rack", "Shelf")
+    ]
 
 
 def test_a_use_of_a_base_member_is_a_use_of_its_override(tmp_path: Path) -> None:
@@ -171,6 +214,35 @@ def test_a_method_something_unseen_may_run_is_not_reported(
     found = _methods(tmp_path, files)
     assert "Lost" in found
     assert not {"Kept", "SetKept"} & set(found)
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        'var bridge = new Bridge(); browser.JavascriptObjectRepository.Register("app", bridge, true);',
+        'browser.RegisterJsObject("app", new Bridge());',
+        'browser.AddHostObjectToScript(nameof(Bridge), new Bridge());',
+        'Bridge bridge = Make(); view.AddHostObjectToScript("app", bridge);',
+        "browser.ObjectForScripting = new App.Bridge();",
+        'browser.RegisterAsyncJsObject("app", Factory.Create());',
+    ],
+    ids=["cefsharp", "created", "name-of", "webview2", "web-browser", "type-not-shown"],
+)
+def test_what_a_page_may_call_is_not_reported(tmp_path: Path, given: str) -> None:
+    """The script writes ``app.openFolder()`` in a page, or nowhere in the repository."""
+    source = (
+        "namespace App {{\n  public class Bridge {{\n    public void OpenFolder() {{ }}\n  }}\n"
+        "  public class Window {{\n    public static Bridge Make() {{ return null; }}\n"
+        "    public static void Show() {{ {} }}\n  }}\n"
+        "  public class Panel {{\n    public void Lost() {{ }}\n  }}\n}}\n"
+    )
+    files = {"Window.cs": source.format(given), "Program.cs": _MAIN.format("App.Window.Show();")}
+    found = _methods(tmp_path, files)
+    assert "OpenFolder" not in found
+    # Only the type that is given away is held, when the file shows which one it is.
+    assert ("Lost" in found) is ("Async" not in given)
+    other = _methods(tmp_path / "other", {**files, "Window.cs": source.format('Log.Register("app", x);')})
+    assert {"OpenFolder", "Lost"} <= set(other)
 
 
 def test_an_undecided_call_holds_every_method_it_could_run(tmp_path: Path) -> None:

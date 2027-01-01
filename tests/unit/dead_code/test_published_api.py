@@ -11,7 +11,7 @@ from repowise.core.analysis.dead_code.published_api import (
     BuildFacts,
     demote_published_api,
 )
-from repowise.core.analysis.dead_code.risk_factors import DOUBT_CONFIDENCE, Doubt
+from repowise.core.analysis.dead_code.risk_factors import DOUBT_CONFIDENCE, LIST_FLOOR, Doubt
 from repowise.core.analysis.published_packages import _python_package_dirs, jvm_published
 from repowise.core.ingestion.resolvers.dotnet.index import build_index
 
@@ -1112,6 +1112,117 @@ def test_a_build_that_ci_releases_publishes_its_library_projects(tmp_path: Path)
     assert _demoted(tmp_path, "java", *_RELEASED) == [True, False, False, False, False]
 
 
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            ".circleci/config.yml": "jobs: {build: {steps: [{run: ./publish.sh}]}}\n",
+            "publish.sh": "./gradlew -P deployUrl=$URL uploadArchives\n",
+        },
+        {
+            ".github/actions/release/action.yml": "    - run: $GITHUB_ACTION_PATH/go.sh\n",
+            ".github/actions/release/go.sh": "bash scripts/upload.sh\n",
+            "scripts/upload.sh": "./gradlew publish\n",
+        },
+        {".travis.yml": "deploy:\n  provider: script\n  script: ./gradlew publish\n"},
+        {"Jenkinsfile": "stage('Release') { steps { sh './gradlew build && ./gradlew publish' } }\n"},
+    ],
+    ids=["circleci-script", "composite-action-script-chain", "travis", "jenkins"],
+)
+def test_a_release_command_is_read_wherever_ci_keeps_it(tmp_path: Path, files: dict[str, str]) -> None:
+    _releasing_build(tmp_path, files)
+    assert _demoted(tmp_path, "java", *_RELEASED[:2]) == [True, False]
+
+
+_ENV_COMMAND = 'echo "MVN=./mvnw --settings s.xml clean deploy -Dgpg.skip" >> "${GITHUB_ENV}"\n'
+_ENV_RUN = "run: ${MVN} -B\n"
+
+
+@pytest.mark.parametrize(
+    ("line", "released"),
+    [
+        ("./mvnw -B -DskipTests deploy", True),
+        ("sh 'mvn clean && mvn release:prepare release:perform'", True),
+        ("sh 'echo starting && mvn deploy'", True),
+        ('run: "mvn -B deploy"', True),
+        (_ENV_COMMAND + _ENV_RUN, True),
+        (_ENV_COMMAND, False),
+        (_ENV_COMMAND.replace("GITHUB_ENV", "NOTES") + _ENV_RUN, False),
+        ("sh 'mvn verify && echo mvn deploy'", False),
+        ("stage('Run mvn deploy') { sh 'mvn verify' }", False),
+        ("mvn verify", False),
+        ("sh 'mvn package && cdk deploy'", False),
+        ("mvn package heroku:deploy", False),
+        ("mvn deploy -Dmaven.deploy.skip=true", False),
+        ("mvn -f tools/pom.xml deploy", False),
+        ("mvn deploy -pl tools", False),
+        ("mvn deploy -rf :tools", False),
+        ("mvn deploy --resume-from=:tools", False),
+        ("mvn deploy -D maven.deploy.skip=true", False),
+        ('mvn -P "release, deploy" deploy', True),
+        ('echo start && bash -c "mvn deploy"', True),
+        ('bash -c "mvn verify" && echo sh "mvn deploy"', False),
+        ('mvn deploy "-Dmaven.deploy.skip=true"', False),
+        ("mvn -P deploy verify", False),
+        ('mvn verify -Dmsg="do not deploy yet"', False),
+    ],
+)
+def test_a_maven_build_that_ci_deploys_publishes_its_libraries(
+    tmp_path: Path, line: str, released: bool
+) -> None:
+    """Its poms only name a parent from elsewhere, which holds the repository to deploy to."""
+    parent = "<parent><artifactId>acme-build</artifactId></parent>"
+    _write(
+        tmp_path,
+        {
+            "pom.xml": f"<project>{parent}<artifactId>root</artifactId><packaging>pom</packaging>"
+            "<modules><module>lib</module><module>off</module></modules></project>",
+            "lib/pom.xml": "<project><artifactId>lib</artifactId></project>",
+            "tools/helper/pom.xml": "<project><artifactId>helper</artifactId></project>",
+            "off/pom.xml": f"<project><artifactId>off</artifactId>{_property('true')}</project>",
+            "Jenkinsfile": line + "\n",
+        },
+    )
+    sources = [f"{module}/src/main/java/A.java" for module in ("lib", "off", "tools/helper")]
+    assert _demoted(tmp_path, "java", *sources) == [released, False, False]
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["env CHECK='gradle test' ./gradlew publish", "./gradlew build && ./gradlew publish"],
+)
+def test_a_quoted_word_beside_a_publish_task_hides_nothing(tmp_path: Path, line: str) -> None:
+    _releasing_build(tmp_path, {".github/workflows/ci.yml": f"      - run: {line}\n"})
+    assert _demoted(tmp_path, "java", _RELEASED[0]) == [True]
+
+
+def test_a_script_no_pipeline_runs_releases_nothing(tmp_path: Path) -> None:
+    _releasing_build(
+        tmp_path,
+        {
+            ".circleci/config.yml": (
+                "      - run: echo ./publish.sh\n      # - run: ./publish.sh\n"
+                "      - run: shellcheck publish.sh\n      - run: chmod +x ./publish.sh\n"
+            ),
+            ".github/workflows/ci.yml": "on: {push: {paths-ignore: [publish.sh]}}\npaths:\n  - publish.sh\n",
+            "publish.sh": "./gradlew publish\n",
+        },
+    )
+    assert _demoted(tmp_path, "java", _RELEASED[0]) == [False]
+
+
+def test_an_action_runs_the_script_of_its_own_folder_only(tmp_path: Path) -> None:
+    _releasing_build(
+        tmp_path,
+        {
+            ".github/actions/check/action.yml": "    - run: ${{ github.action_path }}/go.sh\n",
+            ".github/actions/check/go.sh": "./gradlew check\n",
+            "go.sh": "./gradlew publish\n",
+        },
+    )
+    assert _demoted(tmp_path, "java", _RELEASED[0]) == [False]
+
+
 def test_installing_locally_or_printing_a_publish_task_releases_nothing(tmp_path: Path) -> None:
     _releasing_build(
         tmp_path,
@@ -1160,6 +1271,63 @@ def test_an_app_that_signs_its_own_jar_releases_no_sibling(tmp_path: Path) -> No
     assert _demoted(tmp_path, "java", _RELEASED[0]) == [False]
     _write(tmp_path, {"settings.gradle": "includeBuild('tools')\ninclude 'core', 'app'\n"})
     assert _demoted(tmp_path, "java", _RELEASED[0]) == [True]
+
+
+def _app_reasons(root: Path, *paths: str) -> list[str | None]:
+    """The reason each finding is for review because its application is published, or None."""
+    findings = [_export(p, "Thing") for p in paths]
+    for finding in findings:
+        finding.confidence, finding.safe_to_delete = 1.0, True
+    demote_published_api(findings, dict.fromkeys(paths, "java"), BuildFacts(repo_root=root))
+    for finding in findings:
+        held = (DOUBT_CONFIDENCE[Doubt.PUBLISHED_APP], False)
+        assert (finding.confidence, finding.safe_to_delete) == (held if finding.evidence else (1.0, True))
+        assert finding.confidence >= LIST_FLOOR
+    return [f.evidence[0] if f.evidence else None for f in findings]
+
+
+def test_a_gradle_application_that_publishes_its_jar_is_listed_for_review(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "build.gradle": "",
+            "own/build.gradle": "plugins { id 'application'\n id 'maven-publish' }\n",
+            "boot/build.gradle.kts": 'plugins { id("org.springframework.boot")\n id("acme.published") }\n',
+            "buildSrc/src/main/groovy/acme.published.gradle": "plugins { id 'maven-publish' }\n",
+            "plain/build.gradle": "plugins { id 'application' }\n",
+            "site/build.gradle": "plugins { id 'war'\n id 'maven-publish' }\n",
+        },
+    )
+    own, boot, plain, site = _app_reasons(
+        tmp_path, *(f"{m}/src/main/java/A.java" for m in ("own", "boot", "plain", "site"))
+    )
+    assert own == (
+        "The build publishes this module ('own'): check that no other project uses it"
+    )
+    assert boot is not None and "'boot'" in boot
+    assert plain is None and site is None
+
+
+def test_a_maven_application_that_deploys_its_jar_is_listed_for_review(tmp_path: Path) -> None:
+    boot = f"<artifactId>app</artifactId>{_build('', 'spring-boot-maven-plugin')}"
+    _write(
+        tmp_path,
+        {
+            "pom.xml": "<project><artifactId>root</artifactId><packaging>pom</packaging>"
+            "<distributionManagement></distributionManagement></project>",
+            "app/pom.xml": f"<project>{boot}</project>",
+            "off/pom.xml": f"<project>{boot}{_property('true')}</project>",
+            "web/pom.xml": f"<project>{boot}<packaging>war</packaging></project>",
+            "local/pom.xml": f"<project>{boot}{_profile(_property('true'))}</project>",
+        },
+    )
+    app, off, web, local = _app_reasons(
+        tmp_path, *(f"{m}/src/main/java/A.java" for m in ("app", "off", "web", "local"))
+    )
+    assert app is not None and "'app'" in app
+    assert off is None and web is None
+    # Skipped only in a profile, so the plain build deploys it.
+    assert local is not None
 
 
 def test_a_releasing_build_never_holds_its_apps(tmp_path: Path) -> None:

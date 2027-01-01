@@ -140,6 +140,8 @@ def _perf(item: Item) -> str:
 _FIX_FACTS = (
     ("files that use its file", lambda n: uses_it(n, function=True)),
     ("files that import its file", lambda n: uses_it(n, function=True)),
+    ("files that use its package", lambda n: uses_it(n, unit="package")),
+    ("files that use its module", lambda n: uses_it(n, unit="module")),
     ("changes in 90 days", lambda n: f"{plural(n, 'change')} in 90 days"),
 )
 

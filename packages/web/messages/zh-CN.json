@@ -667,6 +667,7 @@
         "areaEyebrow": "区域",
         "files": "{count} 个文件",
         "deltaWindow": "{days} 天内 {delta}",
+        "unchanged": "{days} 天内没有变化",
         "improved": "过去 {days} 天上升了 {delta}。这里的工作正在见效。",
         "noDelta": "还没有更早的快照可供比较。",
         "needsAttention": "需要关注",

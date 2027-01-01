@@ -183,6 +183,8 @@ export interface FileDetailGraph {
   symbol_count: number;
   pagerank: number;
   pagerank_percentile: number;
+  /** What an import of this file names instead of it ("package", "module"): `in_degree` is then that unit's. */
+  import_unit?: string | null;
   in_degree: number;
   out_degree: number;
   community_id: number;

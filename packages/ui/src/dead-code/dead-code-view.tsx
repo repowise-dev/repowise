@@ -593,13 +593,19 @@ export function DeadCodeView({
                     lines: f.lines,
                     confidence: f.confidence,
                     risk_factors: f.risk_factors ?? null,
+                    safe_to_delete: f.safe_to_delete,
+                    review_reason: f.review_reason ?? null,
                   })),
                   flavor,
                 })
             : null
         }
         title="AI cleanup prompt"
-        description="A ready-to-paste prompt that has your AI agent verify and remove these findings safely, in reviewable commits."
+        description={
+          promptFindings.every((f) => f.safe_to_delete)
+            ? "A ready-to-paste prompt that has your AI agent verify and remove these findings safely, in reviewable commits."
+            : "A ready-to-paste prompt that has your AI agent check the findings for review and report, and remove only what is safe to delete."
+        }
       />
     </div>
   );

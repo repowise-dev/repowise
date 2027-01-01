@@ -8,7 +8,9 @@ from collections import defaultdict
 from dataclasses import replace
 from datetime import datetime
 
+from repowise.core.analysis.health.fix_first.text import users_label, uses_it
 from repowise.core.analysis.held_origins import stored_origin
+from repowise.core.ingestion.languages.registry import REGISTRY
 
 from ..context import HISTORY_TOO_SHORT, RepoContext
 from ..facts import CANNOT_TELL_VIA, MOCKED_ONLY_VIA, FileFacts, RepoFacts
@@ -498,8 +500,9 @@ def _fragile_why(f: FileFacts, facts: RepoFacts) -> tuple[tuple[WhyFact, ...], s
         "were bug fixes that changed its code."
     )
     if f.dependents and f.dependents >= 5:
-        why.append(WhyFact("files that use it", str(f.dependents)))
-        impact += f" {f.dependents} files use it."
+        why.append(WhyFact(users_label(f.path), str(f.dependents)))
+        said = uses_it(f.dependents, unit=REGISTRY.import_unit(f.path))
+        impact += f" {said[0].upper()}{said[1:]}."
     return tuple(why), impact
 
 

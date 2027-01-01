@@ -29,6 +29,7 @@ from repowise.server.mcp_server._basis import (
     call_resolution_basis,
     callers_basis,
     go_variant_basis,
+    listed_callers_basis,
 )
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._edit_sites import (
@@ -144,6 +145,8 @@ class _CallGraphRun:
     #: Calls constructing a Python ``__init__``'s class, served right after
     #: the direct callers: ``Foo(...)`` binds to the class, and runs this.
     construction_rows: list[dict[str, Any]] = field(default_factory=list)
+    #: Every caller found, the ones past the cap included.
+    caller_ids: set[str] = field(default_factory=set)
     #: Test callers served, where the rest are only counted.
     tests_listed: int = 0
 
@@ -236,7 +239,7 @@ async def _resolve_call_graph(
         result_data.setdefault("callers", [])
     if want_callees:
         result_data.setdefault("callees", [])
-    await _attach_empty_bases(run)
+    await _attach_bases(run)
     _attach_relations(run, relations, row_counts_in)
 
 
@@ -474,6 +477,7 @@ async def _serve_call_rows(run: _CallGraphRun, direction: str, rows: list[dict[s
     direct = [r["symbol_id"] for r in emitted]
     cut = total > len(emitted)
     if direction == "in":
+        run.caller_ids = {r["symbol_id"] for r in rows}
         emitted = await _few_tests(run, rows, emitted, limit)
     visible = cap_collection(
         result_data,
@@ -644,14 +648,21 @@ def _relation_block(
     return relation
 
 
-async def _attach_empty_bases(run: _CallGraphRun) -> None:
-    """An empty ``callers``/``callees`` list earns a basis; a populated one is its own evidence."""
+async def _attach_bases(run: _CallGraphRun) -> None:
+    """An empty ``callers``/``callees`` list earns a basis; ``callers`` with rows only says
+    that undecided calls may be missing from it."""
     result_data = run.result_data
     key = index_state_key(run.repository)
     if result_data.get("callers") == []:
         result_data["callers_basis"] = await callers_basis(
             run.session, run.repository.id, run.node, cache_key=key
         )
+    elif result_data.get("callers") and (
+        short := await listed_callers_basis(
+            run.session, run.repository.id, run.node, run.caller_ids
+        )
+    ):
+        result_data["callers_basis"] = short
     if result_data.get("callees") == []:
         result_data["callees_basis"] = await call_resolution_basis(
             run.session, run.repository.id, run.node.language, cache_key=key
