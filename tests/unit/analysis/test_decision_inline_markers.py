@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from repowise.core.analysis.decision_extractor import DecisionExtractor
 
 # The two markers sit far enough apart that their ±20-line context windows do
@@ -181,6 +183,35 @@ async def test_affected_files_skip_symbols_and_external_packages(tmp_path):
 
     assert len(decisions) == 1
     assert set(decisions[0].affected_files) == {"app.py", "main.py"}
+
+
+@pytest.mark.parametrize("with_model", [True, False])
+async def test_affected_files_start_with_the_own_file_in_a_fixed_order(tmp_path, with_model):
+    """Answers show the first few files only, so the marker's own file must not be cut off."""
+    import networkx as nx
+
+    (tmp_path / "models.py").write_text(
+        "# DECISION: pin the driver to 2.x because 3.x drops the sync API\n",
+        encoding="utf-8",
+    )
+    callers = [f"caller_{n}.py" for n in range(8)]
+    g: nx.DiGraph[str] = nx.DiGraph()
+    for caller in reversed(callers):
+        g.add_edge(caller, "models.py", edge_type="imports")
+    for file_node in ("models.py", *callers):
+        g.nodes[file_node]["node_type"] = "file"
+    provider = (
+        _StubProvider([{"title": "Pin the driver", "decision": "pin the driver to 2.x"}])
+        if with_model
+        else None
+    )
+
+    decisions = await DecisionExtractor(
+        repo_path=tmp_path, provider=provider, graph=g
+    ).scan_inline_markers()
+
+    assert len(decisions) == 1
+    assert decisions[0].affected_files == ["models.py", *callers]
 
 
 def test_markers_inside_a_list_marker_fence_are_ignored():
