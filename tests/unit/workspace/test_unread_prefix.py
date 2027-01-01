@@ -64,6 +64,7 @@ def test_a_prefix_written_once_is_read(tmp_path: Path, function: str) -> None:
         "function teamBase() {\n  return\n  '/teams/1';\n}",
         "const teamBase = (path) => `/teams${path}`;",
         "const teamBase = (path) => `/teams/${path}`;",
+        "const TEAM = on ? 'a/b' : 'c/d';\nconst teamBase = () => `/teams/${TEAM}`;",
         "const teamBase = (ids) => `/teams/${ids.join('/')}`;",
         "const teamBase = (id) => `/teams/` + id;",
         "const teamBase = (path) => `${path}/teams`;",
@@ -82,8 +83,15 @@ def test_a_host_function_writes_no_path_of_a_later_statement(tmp_path: Path) -> 
     assert _read(tmp_path, source) == (["http::GET::/members"], {UnmatchedReason.NO_PROVIDER: 1})
 
 
-def test_a_path_in_front_of_the_prefix_is_kept(tmp_path: Path) -> None:
-    source = "const API = '/admin';\nconst teamBase = (id) => `${API}/teams/${id}`;" + CALL
+@pytest.mark.parametrize(
+    "function",
+    [
+        "const API = '/admin';\nconst teamBase = (id) => `${API}/teams/${id}`;",
+        "const TEAM = 'org/1';\nconst teamBase = () => `/teams/${TEAM}`;",
+    ],
+)
+def test_the_path_of_a_constant_is_kept(tmp_path: Path, function: str) -> None:
+    source = function + CALL
     assert _read(tmp_path, source) == ([], {UnmatchedReason.NO_PROVIDER: 1})
 
 

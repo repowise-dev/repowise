@@ -27,6 +27,7 @@ _ROOTED_RE = re.compile(r"/|https?://|\$\{")
 # The holes that hold one segment: `id`, `team.id`, `encodeURIComponent(id)`.
 _ONE_VALUE_RE = re.compile(r"(?:encodeURIComponent\(\s*)?[A-Za-z_$][\w$]*(?:\.[\w$]+)*\s*\)?")
 _PATH_HOLE_RE = re.compile(r"(?:path|url|uri|endpoint|route)\)?$", re.IGNORECASE)
+_HOLDS_A_SLASH_RE = re.compile(r"""[`'"][^`'"\n]*/""")
 _WRITES_A_PATH_RE = re.compile(r"""[`'"](?:\$\{[^{}]*\}|https?://[^/'"`]+)?/[\w$]""")
 
 
@@ -57,7 +58,7 @@ def settle_prefix_call(ctx: ScanContext, url: str) -> tuple[str, bool]:
     arguments = url[m.end() : close]
     if sole and bodies and "/" not in arguments and not _named_apart(ctx, n, heads[0]):
         text = _only_text(*bodies[0])
-        text = text and _from_its_start(content, heads[0].end() - 1, text)
+        text = text and _filled(content, heads[0].end() - 1, text)
         if text:
             return text + rest[1:], False
     if "}" in arguments:  # the brace would end the hole
@@ -73,26 +74,39 @@ def _named_apart(ctx: ScanContext, name: str, head: re.Match[str]) -> bool:
     )
 
 
-def _from_its_start(content: str, paren: int, text: str) -> str | None:
-    """*text*, of the function whose parameters open at *paren*, with a constant it starts
-    with filled in. None when it starts with what may be a path: a parameter, an
-    expression, or a name that is given one of several."""
-    lead = _HOLE_RE.match(text)
-    if lead is None:
-        return text
-    name = lead.group(1).strip()
-    if not _NAME_RE.fullmatch(name):
-        return None
+def _filled(content: str, paren: int, text: str) -> str | None:
+    """*text*, of the function whose parameters open at *paren*, with the file's constants
+    filled in. None when what it starts with, or a hole after it, may be a path."""
     params = content[paren : match_paren(content, paren)]
-    if re.search(rf"(?<![\w$]){re.escape(name.split('.')[0])}(?![\w$])", params):
-        return None
+
+    def passed(name: str) -> bool:
+        return re.search(rf"(?<![\w$]){re.escape(name.split('.')[0])}(?![\w$])", params) is not None
+
     constants = constants_at(string_constants(content, JS_SYNTAX), content, paren, JS_SYNTAX)
-    if name in constants:
-        value = resolve_string(constants[name], JS_SYNTAX, constants)
-        return value and _from_its_start(content, paren, value + text[lead.end() :])
+    known = {name: value for name, value in constants.items() if not passed(name)}
+    text = resolve_string(f"`{text}`", JS_SYNTAX, known) or ""
+    lead = _HOLE_RE.match(text)
+    if lead is not None:
+        name = lead.group(1).strip()
+        if not _NAME_RE.fullmatch(name) or passed(name):
+            return None
+        if _is_given(content, name, _WRITES_A_PATH_RE):
+            return None
+    path = text[lead.end() :] if lead else text
+    for hole in map(str.strip, _HOLE_RE.findall(path)):
+        if not _ONE_VALUE_RE.fullmatch(hole) or _PATH_HOLE_RE.search(hole):
+            return None
+        if not passed(hole) and _is_given(content, hole, _HOLDS_A_SLASH_RE):
+            return None
+    segments = _HOLE_RE.sub("\0", path).split("/")
+    whole = not any("${" in s or "?" in s or ("\0" in s and s != "\0") for s in segments)
+    return text if whole else None
+
+
+def _is_given(content: str, name: str, value: re.Pattern[str]) -> bool:
+    """Whether the file declares *name* with a text like *value* in what it is given."""
     given = rf"\b(?:const|let|var)\s+{re.escape(name)}(?![\w$.])[^;]*?(?:;|\n(?=\w)|\Z)"
-    several = any(_WRITES_A_PATH_RE.search(m.group()) for m in re.finditer(given, content))
-    return None if several else text
+    return any(value.search(m.group()) for m in re.finditer(given, content))
 
 
 def _function_body(content: str, head: re.Match[str]) -> tuple[str, bool] | None:
@@ -110,7 +124,7 @@ def _function_body(content: str, head: re.Match[str]) -> tuple[str, bool] | None
 
 
 def _only_text(body: str, is_block: bool) -> str | None:
-    """The text *body* returns when that is all it does, its holes whole segments."""
+    """The text *body* returns when that is all it does."""
     start = 0
     if is_block:
         returned = _RETURN_RE.match(body)
@@ -130,17 +144,7 @@ def _only_text(body: str, is_block: bool) -> str | None:
     ):
         return None
     text = m.group("template") if m.group("template") is not None else m.group("plain")
-    return text if _ROOTED_RE.match(text) and _holes_are_segments(text) else None
-
-
-def _holes_are_segments(text: str) -> bool:
-    lead = _HOLE_RE.match(text)
-    path = text[lead.end() :] if lead else text
-    for hole in map(str.strip, _HOLE_RE.findall(path)):
-        if not _ONE_VALUE_RE.fullmatch(hole) or _PATH_HOLE_RE.search(hole):
-            return False
-    segments = _HOLE_RE.sub("\0", path).split("/")
-    return not any("${" in s or "?" in s or ("\0" in s and s != "\0") for s in segments)
+    return text if _ROOTED_RE.match(text) else None
 
 
 __all__ = ["settle_prefix_call"]
