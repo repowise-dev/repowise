@@ -69,18 +69,13 @@ def _scanned_classes(parsed_files: dict[str, Any], source_map: dict[str, bytes])
 def _owner(name: str, parsed: Any, source: bytes, scanned: set[str]) -> str | None:
     """What may know class *name*: its metaclass, or the first such base of it or of
     its bases in this file."""
-    lines = source.splitlines()
     todo, seen = [name], {name}
     while todo:
         child = todo.pop()
-        declared = [s for s in parsed.symbols if s.name == child and s.parent_name is None]
-        if any(b"metaclass" in b"\n".join(lines[s.start_line - 1 : s.end_line]) for s in declared):
+        if _has_metaclass(child, parsed, source):
             return "metaclass" if child == name else f"base class `{child}`"
-        for relation in parsed.heritage:
-            base = relation.written or relation.parent_name
-            if relation.child_name != child or base.startswith("#"):
-                continue
-            if not scanned.isdisjoint({"", relation.parent_name}):
+        for base in _bases(child, parsed):
+            if not scanned.isdisjoint({"", base.rpartition(".")[2]}):
                 return f"base class `{base}`"
             if _is_standard(base, parsed):
                 continue
@@ -90,6 +85,21 @@ def _owner(name: str, parsed: Any, source: bytes, scanned: set[str]) -> str | No
                 seen.add(base)
                 todo.append(base)
     return None
+
+
+def _bases(name: str, parsed: Any) -> list[str]:
+    """The bases of class *name* as written; the parser keeps a comment among them."""
+    written = [r.written or r.parent_name for r in parsed.heritage if r.child_name == name]
+    return [base for base in written if not base.startswith("#")]
+
+
+def _has_metaclass(name: str, parsed: Any, source: bytes) -> bool:
+    lines = source.splitlines()
+    return any(
+        b"metaclass" in b"\n".join(lines[s.start_line - 1 : s.end_line])
+        for s in parsed.symbols
+        if s.name == name and s.parent_name is None
+    )
 
 
 def _sources(base: str, parsed: Any) -> list[str]:
