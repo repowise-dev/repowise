@@ -85,11 +85,11 @@ class GitLogFilter(OutputFilter):
         lines = output.splitlines()
         commits = _parse_full_format(lines)
         if commits:
-            return _render(commits, _limit(command, MAX_COMMITS))
+            return _render(commits, _limit(command, MAX_COMMITS), _end(command))
         oneline = [ln for ln in lines if _ONELINE_RE.match(ln)]
         if len(oneline) >= self.min_lines:
             kept = oneline[: _limit(command, MAX_ONELINE)]
-            return "\n".join([_header(len(oneline), len(kept), "oneline"), *kept])
+            return "\n".join([_header(len(oneline), len(kept), "oneline", _end(command)), *kept])
         raise ValueError("not a recognizable git log format")
 
 
@@ -117,9 +117,14 @@ def _limit(command: str, default: int) -> int:
     return min(int(counts[-1]), MAX_REQUESTED) if counts else default
 
 
-def _header(total: int, kept: int, shape: str) -> str:
+def _end(command: str) -> str:
+    """Which end of the log its first commits are."""
+    return "oldest" if re.search(r"\s--reverse(?=\s|$)", command) else "most recent"
+
+
+def _header(total: int, kept: int, shape: str, end: str) -> str:
     if kept < total:
-        return f"{total} commits (showing {kept} most recent; {shape})"
+        return f"{total} commits (showing {kept} {end}; {shape})"
     return f"{total} commits ({shape})"
 
 
@@ -153,7 +158,7 @@ def _short_date(date: str) -> str:
     return date
 
 
-def _render(commits: list[tuple[str, str, str, str]], limit: int) -> str:
+def _render(commits: list[tuple[str, str, str, str]], limit: int, end: str) -> str:
     kept = commits[:limit]
     # Authors as one column; the name only, the email adds tokens and no answer.
     width = max((len(author) for _, _, author, _ in kept), default=0)
@@ -161,4 +166,4 @@ def _render(commits: list[tuple[str, str, str, str]], limit: int) -> str:
         f"{sha[:8]}  {date:<12} {author:<{width}}  {subject}".rstrip()
         for sha, date, author, subject in kept
     ]
-    return "\n".join([_header(len(commits), len(kept), "subject and author"), *body])
+    return "\n".join([_header(len(commits), len(kept), "subject and author", end), *body])
