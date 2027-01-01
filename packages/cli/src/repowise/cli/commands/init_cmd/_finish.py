@@ -312,7 +312,10 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     apply_git_history_coverage_state(base_state, result)
     _stamp_scope(run, base_state, docs_mode)
     record_decision_lanes(
-        base_state, repo_path, ran_with_model=run.spend_accepted or run.decisions_read is not None
+        base_state,
+        repo_path,
+        getattr(result, "decision_report", None),
+        ran_with_model=run.spend_accepted or run.decisions_read is not None,
     )
     record_decisions_read(base_state, run.decisions_read)
     # The ledger has to read "ran" from the first status page: init's

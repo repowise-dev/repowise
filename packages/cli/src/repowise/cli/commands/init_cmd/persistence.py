@@ -877,8 +877,8 @@ def save_full_state_and_config(
     state["run_mode"] = "standard"
     state["git_tier"] = "full"
     apply_git_history_coverage_state(state, result)
-    # The docs model ran every decision lane, so none is left for a later run.
-    record_decision_lanes(state, repo_path, ran_with_model=True)
+    # The docs model ran every decision lane, so only a failed one is left.
+    record_decision_lanes(state, repo_path, getattr(result, "decision_report", None), ran_with_model=True)
     # Same ledger write the index-only path makes, so a model-backed init also
     # reads "ran" from the first status page (#6031).
     mining_state.record_extraction_report(

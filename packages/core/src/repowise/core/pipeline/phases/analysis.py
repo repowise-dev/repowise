@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
-# Maximum seconds to spend on decision extraction before giving up.
+# Seconds the decision sources get together, and each session pass after them.
 # Large repos with tens of thousands of files can take arbitrarily long.
 DECISION_EXTRACTION_TIMEOUT_SECS = 300
 
@@ -450,7 +450,7 @@ async def _run_session_discovery(
             timeout=DECISION_EXTRACTION_TIMEOUT_SECS,
         )
     except Exception as exc:
-        outcome = DiscoveryOutcome(report=DiscoveryReport(status="failed", reason=str(exc)))
+        outcome = DiscoveryOutcome(report=DiscoveryReport(status="failed", reason=_why(exc)))
     if outcome.decisions:
         report.decisions.extend(outcome.decisions)
         report.by_source[DISCOVERY_SOURCE] = len(outcome.decisions)
@@ -510,8 +510,9 @@ async def _run_decision_extraction(
             if progress:
                 progress.on_item_done("decisions")
 
-        report = await asyncio.wait_for(
-            extractor.extract_all(on_step=_decision_step, enabled_sources=enabled),
+        report = await extractor.extract_all(
+            on_step=_decision_step,
+            enabled_sources=enabled,
             timeout=DECISION_EXTRACTION_TIMEOUT_SECS,
         )
 
@@ -616,7 +617,14 @@ async def _add_session_decisions(
                 report.total_found = len(report.decisions)
     except Exception as exc:
         if progress:
-            progress.on_message("warning", f"Session decision mining skipped: {exc}")
+            progress.on_message("warning", f"Session decision mining skipped: {_why(exc)}")
+
+
+def _why(exc: Exception) -> str:
+    """*exc* in words; the ``TimeoutError`` of ``wait_for`` has none of its own."""
+    if isinstance(exc, TimeoutError) and not str(exc):
+        return f"stopped at the {DECISION_EXTRACTION_TIMEOUT_SECS:g} s limit"
+    return str(exc) or type(exc).__name__
 
 
 def _aside(reason: str) -> str:
