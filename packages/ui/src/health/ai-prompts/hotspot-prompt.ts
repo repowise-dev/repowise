@@ -1,3 +1,4 @@
+import { ordinal } from "../../lib/format";
 import {
   bulletList,
   closingSections,
@@ -45,7 +46,7 @@ const EXPECTED = [
 function whyFlagged(h: HotspotPromptInput, soleOwner: boolean): string {
   return bulletList([
     h.churn_percentile != null
-      ? `Churn: **${Math.round(h.churn_percentile)}th percentile** in this repo (it changes more than most files)`
+      ? `Churn: **${ordinal(Math.round(h.churn_percentile))} percentile** in this repo (it changes more than most files)`
       : null,
     h.commit_count_90d != null
       ? `Commits: **${h.commit_count_90d} in 90 days**${h.commit_count_30d != null ? ` (${h.commit_count_30d} in the last 30)` : ""}`
@@ -59,7 +60,7 @@ function whyFlagged(h: HotspotPromptInput, soleOwner: boolean): string {
       ? `Lines churned (90d): +${h.lines_added_90d ?? 0} / −${h.lines_deleted_90d ?? 0}`
       : null,
     h.change_entropy_pct != null
-      ? `Change entropy: ${Math.round(h.change_entropy_pct)}th percentile (how scattered the edits are)`
+      ? `Change entropy: ${ordinal(Math.round(h.change_entropy_pct))} percentile (how scattered the edits are)`
       : null,
     h.prior_defect_count != null && h.prior_defect_count > 0
       ? `Prior bug-fix commits here: ${h.prior_defect_count}`

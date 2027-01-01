@@ -84,7 +84,7 @@ export interface LinkFact {
   count: number;
   /** The stored list was cut, so there may be more. */
   atLeast: boolean;
-  /** Links it stands for, for order and "9 links". */
+  /** Links it stands for, for "9 links" when the list was cut. */
   weight: number;
   likely: boolean;
   /** A manifest names it, and no use was seen. */
@@ -290,9 +290,14 @@ export function countRepos(nodes: readonly { repo: string | null }[]): number {
   return new Set(nodes.flatMap((n) => n.repo ?? [])).size;
 }
 
-/** Links a link folds, for "9 links". */
+/** How much a fact carries, as its caption says it: distinct routes or tables, else its links when that list was cut. */
+function factCount(fact: LinkFact): number {
+  return fact.atLeast ? fact.weight : Math.max(fact.count, 1);
+}
+
+/** The number on a link's line: what its captions add up to. Two calls of one route are one route. */
 export function linkCount(link: SystemLink): number {
-  return link.facts.reduce((n, f) => n + f.weight, 0);
+  return link.facts.reduce((n, f) => n + factCount(f), 0);
 }
 
 // ---------------------------------------------------------------------------

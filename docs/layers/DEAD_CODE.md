@@ -110,6 +110,9 @@ evidence line.
 - **Its own file uses it**, so only the `export` is unneeded.
 - **It is part of an application whose build publishes its jar too** (Maven and
   Gradle), so another project may use it.
+- **Its declaration runs a call when the file loads**, such as a registration,
+  which deleting it would remove too. In JavaScript and TypeScript any call in the
+  declaration counts, elsewhere a value that starts with one.
 - **It is a Python class whose base class may register it or list its
   subclasses.** That is any base but one from the standard library, or a plain
   class of the same file. A metaclass counts too, and so does a base whose
