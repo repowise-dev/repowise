@@ -56,8 +56,8 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
             reason=(
                 f"{len(comps)} component(s); {packages['declared']} declared package(s), "
                 f"{packages['imported']} imported through the import graph, "
-                f"{len(packages['import_not_decided'])} with no linked import and a name that "
-                "does not tell what code imports"
+                f"{len(packages['import_not_decided'])} with no linked import that code may "
+                "import under another name"
             ),
             details=capped(
                 [

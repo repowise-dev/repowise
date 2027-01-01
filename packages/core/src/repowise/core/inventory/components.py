@@ -15,12 +15,8 @@ from typing import Any
 
 from sqlalchemy import select
 
-from repowise.core.analysis.external_systems import EXTERNAL_NODE_PREFIX, package_key
-from repowise.core.analysis.external_systems.pypi_imports import (
-    PYPI_IMPORT_NAMES,
-    pypi_dist_key,
-    pypi_import_names,
-)
+from repowise.core.analysis.external_systems import package_key
+from repowise.core.analysis.external_systems.pypi_imports import PYPI_IMPORT_NAMES, pypi_dist_key
 from repowise.core.inventory.usage import UsageIndex, load_usage_index, lookup_key
 
 INVENTORY_VERSION = 1
@@ -34,32 +30,14 @@ def _key(decl: Any) -> str:
     return package_key(decl.ecosystem, lookup_key(decl.ecosystem, decl.name))
 
 
-def _packages_by_file(index: UsageIndex, language: dict[str, str]) -> dict[str, set[str]]:
-    """The declared packages each file imports: by link, and in Python by module name."""
-    decl_by_id = {d.id: d for d in index.declarations}
-    # Only PyPI packages are imported under another name we know (Pillow as PIL).
-    by_module: dict[str, set[str]] = {}
-    for decl in index.declarations:
-        for module in pypi_import_names(decl.name) if decl.ecosystem == "pypi" else ():
-            by_module.setdefault(module, set()).add(_key(decl))
-    out: dict[str, set[str]] = {}
-    for src, dst, _names in index.edges:
-        decl = decl_by_id.get(index.nodes.get(dst))  # type: ignore[arg-type]
-        if decl is not None:
-            out.setdefault(src, set()).add(_key(decl))
-        elif language.get(src) == "python":
-            parts = dst.removeprefix(EXTERNAL_NODE_PREFIX).split(".")
-            for end in range(1, len(parts) + 1):
-                out.setdefault(src, set()).update(by_module.get(".".join(parts[:end]), ()))
-    return out
-
-
-def _name_tells_import(decl: Any) -> bool:
-    """Whether the package name says what code imports: NuGet's ``linq2db`` is
-    ``LinqToDB``, and Maven coordinates name no Java package."""
-    return decl.ecosystem in _IMPORTED_BY_NAME or (
+def _may_be_imported(index: UsageIndex, decl: Any) -> bool:
+    """Whether code may import *decl* with no link saying so: an import has its name, or
+    the name does not tell what code imports (NuGet's ``linq2db`` is ``LinqToDB``, and
+    Maven coordinates name no Java package)."""
+    told = decl.ecosystem in _IMPORTED_BY_NAME or (
         decl.ecosystem == "pypi" and pypi_dist_key(decl.name) in PYPI_IMPORT_NAMES
     )
+    return not told or bool(index.match(decl.name, decl.ecosystem)[1])
 
 
 async def component_inventory(
@@ -85,9 +63,15 @@ async def component_inventory(
     entries = {n for n, _l, e in nodes if e}
 
     index = await load_usage_index(session, repository_id)
-    packages_of = _packages_by_file(index, language)
+    decl_by_id = {d.id: d for d in index.declarations}
+    packages_of: dict[str, set[str]] = {}
+    for src, dst, _names in index.edges:
+        decl = decl_by_id.get(index.nodes.get(dst))  # type: ignore[arg-type]
+        if decl is not None:
+            packages_of.setdefault(src, set()).add(_key(decl))
 
     components = []
+    imported: set[str] = set()
     for comp in found.resolved.components:
         files = found.resolved.files.get(comp.name, [])
         prod = [f for f in files if f not in found.test_files]
@@ -95,6 +79,7 @@ async def component_inventory(
         pkg_files: Counter[str] = Counter(k for f in prod for k in packages_of.get(f, ()))
         test_only = {k for f in files if f in found.test_files for k in packages_of.get(f, ())}
         test_only -= set(pkg_files)
+        imported |= set(pkg_files) | test_only
         row: dict[str, Any] = {
             "name": comp.name,
             "source": comp.source,
@@ -121,9 +106,8 @@ async def component_inventory(
                 row[key] = getattr(comp, key)
         components.append(row)
 
-    used = set().union(*packages_of.values())
-    told = {_key(d) for d in index.declarations if _name_tells_import(d)}
     declared_keys = {_key(d) for d in index.declarations}
+    maybe = {_key(d) for d in index.declarations if _may_be_imported(index, d)}
     return {
         "kind": "repowise.inventory",
         "version": INVENTORY_VERSION,
@@ -131,9 +115,9 @@ async def component_inventory(
         "unassigned_files": len(found.resolved.unassigned),
         "packages": {
             "declared": len(declared_keys),
-            "imported": len(used),
-            "declared_not_imported": sorted(told - used),
-            "import_not_decided": sorted(declared_keys - told - used),
+            "imported": len(imported),
+            "declared_not_imported": sorted(declared_keys - imported - maybe),
+            "import_not_decided": sorted(maybe - imported),
         },
         "catalog_sources": list(found.catalog.sources),
         "directory_issues": list(declared.issues),
@@ -146,8 +130,8 @@ async def component_inventory(
             "with the number of importing files; test_only_packages are imported by tests only",
             "declared_not_imported": "declared packages no file imports by name, which is not "
             "proof of non-use: a page, script or build can load one",
-            "import_not_decided": "declared packages with no linked import whose name does not "
-            "tell what code imports them as",
+            "import_not_decided": "declared packages no import edge links to, which code may "
+            "import under another name",
         },
     }
 

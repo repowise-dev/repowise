@@ -168,10 +168,9 @@ async def test_component_inventory(session, tmp_path):  # noqa: F811
     assert app["packages"] == [{"package_key": "pypi:requests", "files": 1}]
     assert comps["jobs"]["owners"]["teams"] == [{"team": "batch-team", "files": 1}]
     # PyYAML is imported as ``yaml``, with no link to its declaration.
-    assert comps["jobs"]["packages"][0] == {"package_key": "pypi:pyyaml", "files": 1}
     assert inv["packages"]["declared_not_imported"] == []
-    assert inv["packages"]["import_not_decided"] == ["pypi:pytest"]
-    assert inv["packages"]["imported"] == 2
+    assert inv["packages"]["import_not_decided"] == ["pypi:pytest", "pypi:pyyaml"]
+    assert inv["packages"]["imported"] == 1
     assert inv["packages"]["declared"] == 3  # PyYAML and pyyaml are one package
     text = repr(inv)
     assert "someone" not in text  # individuals never appear
@@ -181,7 +180,7 @@ async def test_a_package_is_called_not_imported_only_where_its_name_decides(
     session, tmp_path  # noqa: F811
 ):
     """An npm name is what code imports; linq2db is imported as LinqToDB.
-    A Python file importing ``yaml`` does not import npm's."""
+    With an import of that name somewhere, nothing is said of npm's ``yaml``."""
     from repowise.core.persistence.models import ExternalSystem
 
     declared = [("jquery", "npm"), ("linq2db", "nuget"), ("io.netty:netty-all", "maven"),
@@ -192,9 +191,9 @@ async def test_a_package_is_called_not_imported_only_where_its_name_decides(
     )
     await session.commit()
     packages = (await component_inventory(session, REPO, tmp_path))["packages"]
-    assert packages["declared_not_imported"] == ["npm:jquery", "npm:yaml", "pypi:pillow"]
+    assert packages["declared_not_imported"] == ["npm:jquery", "pypi:pillow"]
     assert packages["import_not_decided"] == [
-        "maven:io.netty:netty-all", "nuget:linq2db", "pypi:pytest",
+        "maven:io.netty:netty-all", "npm:yaml", "nuget:linq2db", "pypi:pytest", "pypi:pyyaml",
     ]  # fmt: skip
 
 
