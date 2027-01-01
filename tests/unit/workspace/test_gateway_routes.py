@@ -120,6 +120,19 @@ def test_properties_long_form_and_path_filters() -> None:
     ]
 
 
+def test_rewrite_path_with_the_backslash_properties_doubles() -> None:
+    text = "\n".join(
+        [
+            "spring.cloud.gateway.routes[0].uri=lb://billing",
+            "spring.cloud.gateway.routes[0].predicates[0]=Path=/bill/**",
+            r"spring.cloud.gateway.routes[0].filters[0]=RewritePath=/bill/?(?<seg>.*), /v1/$\\{seg}",
+        ]
+    )
+    assert _read("src/main/resources/application.properties", text) == [
+        ("billing", Route("/bill", "/v1"))
+    ]
+
+
 def test_yaml_long_form_and_routes_it_can_only_block() -> None:
     text = """
 spring:

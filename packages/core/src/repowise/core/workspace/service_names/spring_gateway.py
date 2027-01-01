@@ -41,7 +41,8 @@ _ZUUL_RE = re.compile(r"^zuul\.routes\.([^.\[]+)(?:\.([^.]+))?$")
 _PROPERTY_RE = re.compile(r"^\s*([^#!\s=:][^=:\s]*)\s*[=:][ \t]*(.*?)\s*$", re.MULTILINE)
 _LIST_ITEM_RE = re.compile(r"^(predicates|filters)\[(\d+)\](?:\.(.+))?$")
 _REWRITE_RE = re.compile(r"^(/[^()*?+\\$^\[]*?)/?\??\(\?<(\w+)>\.\*\)$")
-_REPLACEMENT_RE = re.compile(r"^(/?[^$]*?)/?\$\\?\{(\w+)\}$")
+# ``$\\{s}``, whose backslash a ``.properties`` file doubles.
+_REPLACEMENT_RE = re.compile(r"^(/?[^$]*?)/?\$\\{0,2}\{(\w+)\}$")
 _PATH_FILTERS = frozenset({"setpath", "rewritepath"})
 
 
