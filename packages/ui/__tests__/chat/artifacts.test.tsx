@@ -100,7 +100,7 @@ describe("chat artifact renderers", () => {
     expect(screen.getByText("src/auth.py")).toBeInTheDocument();
     expect(screen.getByText("Hotspot")).toBeInTheDocument();
     expect(screen.getByText("src/db.py")).toBeInTheDocument();
-    expect(screen.getByText(/91th pct/)).toBeInTheDocument();
+    expect(screen.getByText(/91st pct/)).toBeInTheDocument();
     expect(screen.getByText("85th")).toBeInTheDocument();
   });
 

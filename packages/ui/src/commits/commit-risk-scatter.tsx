@@ -54,7 +54,7 @@ export function CommitRiskScatter({
 }) {
   const [hover, setHover] = React.useState<string | null>(null);
 
-  const padding = { top: 12, right: 12, bottom: 30, left: 34 };
+  const padding = { top: 12, right: 20, bottom: 30, left: 34 };
   const width = 480;
   const height = 200;
   const innerW = width - padding.left - padding.right;
