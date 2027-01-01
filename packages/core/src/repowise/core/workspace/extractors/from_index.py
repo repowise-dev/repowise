@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING
 from repowise.core.workspace.origins import EXTRACTION_LAYER_KEY, LAYER_INDEX
 
 from .http.dialect import build_provider_contract
-from .http.fastapi import mount_prefix, router_bindings
+from .http.fastapi import mount_prefix, route_literal, router_bindings
 from .http.flask import flask_file
 from .http.mounts import compose_prefix
 from .langs import JS_TS, PYTHON
@@ -56,11 +56,8 @@ _log = logging.getLogger(__name__)
 # Decorator parsing
 # ---------------------------------------------------------------------------
 
-# A decorator's head and its first string argument, from the verbatim text
-# above a symbol. ``@router.post("")`` -> ("router.post", ""). The argument is
-# ``*`` not ``+``: an empty path is the idiomatic collection root on a prefixed
-# router and must survive to be stitched onto that prefix.
-_DECORATOR_RE = re.compile(r"""^@([\w.]+)\s*\(\s*(?:(?P<q>['"])(?P<arg>[^'"]*)(?P=q))?""")
+# The call's first argument is read by the same literal parser as source routes.
+_DECORATOR_RE = re.compile(r"^@([\w.]+)\s*\(")
 
 # HTTP verbs usable as the trailing segment of a decorator head
 # (``@router.get`` / ``@app.post``).
@@ -102,10 +99,11 @@ def _decorator_head_and_arg(decorator: str) -> tuple[str, str | None]:
     ``@router.post("")`` -> ``("router.post", "")``;
     ``@dataclass`` -> ``("dataclass", None)``.
     """
-    m = _DECORATOR_RE.match(decorator.strip())
+    decorator = decorator.strip()
+    m = _DECORATOR_RE.match(decorator)
     if m is None:
-        return decorator.strip().lstrip("@"), None
-    return m.group(1), m.group("arg")
+        return decorator.lstrip("@"), None
+    return m.group(1), route_literal(decorator, m.end() - 1)
 
 
 def _routes_in_decorator(decorator: str) -> list[tuple[str, str, str]]:
@@ -264,15 +262,17 @@ def extract_http_providers(
     if not routes:
         return []
 
-    prefixes = router_bindings(ctx, None, "APIRouter|FastAPI|Flask|Blueprint")
-    known = set(prefixes) | {"app", "router", "bp", "blueprint"}
+    bindings = router_bindings(ctx, None, "APIRouter|FastAPI|Flask|Blueprint")
+    known = set(bindings.prefixes) | {"app", "router", "bp", "blueprint"}
 
     out: list[Contract] = []
     seen: set[tuple[str, str]] = set()
     for symbol, decorator, (var, method, raw_path) in routes:
+        # A decorator runs outside the handler's own scope.
+        var = bindings.key(var, symbol.start_line - 1)
         if var not in known:
             continue
-        path = compose_prefix(prefixes.get(var, ""), raw_path)
+        path = compose_prefix(bindings.prefixes.get(var, ""), raw_path)
         path = compose_prefix(mount_prefix(ctx, var), path)
         key = (method, path)
         if key in seen:
@@ -294,5 +294,5 @@ def extract_http_providers(
 
 
 def _is_route_head(decorator: str) -> bool:
-    head, _ = _decorator_head_and_arg(decorator)
-    return head.rpartition(".")[2].lower() in _ROUTE_HEADS
+    m = _DECORATOR_RE.match(decorator.strip())
+    return m is not None and m.group(1).rpartition(".")[2].lower() in _ROUTE_HEADS

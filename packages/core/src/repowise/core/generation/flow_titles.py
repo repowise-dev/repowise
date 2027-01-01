@@ -38,12 +38,42 @@ def joined_route(names: Sequence[str]) -> str:
     return f"{' or '.join(filter(None, (', '.join(methods[:-1]), methods[-1])))} {path}"
 
 
+_ROUTE_PREFIX = "How a request to "
+
+
+def changed_route_pages(entries: Iterable[Entry], kept: Mapping[str, str]) -> set[str]:
+    """A mount can move outside the walk, even costing a route its selected slot."""
+    previous = {
+        pid: title
+        for pid, title in kept.items()
+        if pid.startswith("flow_page:") and title.startswith(_ROUTE_PREFIX)
+    }
+    routes = _routes_by_page_and_path(entries, previous)
+    for (pid, _), names in routes.items():
+        current = f"{_ROUTE_PREFIX}{joined_route(tuple(dict.fromkeys(names)))} is handled"
+        title = previous.get(pid, "")
+        if title == current or title.startswith(current + " ("):
+            del previous[pid]
+    return set(previous)
+
+
+def _routes_by_page_and_path(
+    entries: Iterable[Entry], kept: Mapping[str, str]
+) -> dict[tuple[str, str], list[str]]:
+    routes: dict[tuple[str, str], list[str]] = {}
+    for entry in entries:
+        pid = f"flow_page:{entry.node}"
+        if entry.kind == ROUTE and pid in kept:
+            routes.setdefault((pid, route_path(entry.name)), []).append(entry.name)
+    return routes
+
+
 def public_title(entry: Entry) -> str | None:
     """The title a declared entry reads by: what the user types or calls."""
     if entry.kind == TOOL:
         return f"How the {entry.name} tool answers a call"
     if entry.kind == ROUTE:
-        return f"How a request to {entry.name} is handled"
+        return f"{_ROUTE_PREFIX}{entry.name} is handled"
     if entry.kind in (PROGRAM, CLI, API):
         return f"How {entry.name} works"
     return None

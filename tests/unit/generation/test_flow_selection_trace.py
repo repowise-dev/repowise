@@ -373,6 +373,17 @@ def test_a_command_is_named_after_the_script_that_reaches_it():
     assert plan.public == "acme-cli init"
 
 
+def test_the_reuse_subject_follows_a_mount_outside_the_walk():
+    from repowise.core.generation.page_generator.flow import _subject
+
+    graph = _traced_graph()
+    (plan,) = select_flow_plans(graph, read=_read)
+    route = replace(plan, kind=ROUTE, public="GET /v1/orders")
+    material = build_material(route, graph, _read, ())
+    moved = replace(route, public="GET /v2/orders")
+    assert _subject(route, {}, material) != _subject(moved, {}, material)
+
+
 def test_the_reuse_subject_ignores_other_walkthroughs_but_follows_the_docs():
     from repowise.core.generation.page_generator.flow import _subject
 
