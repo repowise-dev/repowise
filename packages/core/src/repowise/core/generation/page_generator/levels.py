@@ -242,7 +242,7 @@ async def build_level2_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
             kg_context=kg_file_ctx,
             symbol_index=symbol_index,
             own_page=emitted,
-            call_graph=gen._style.template_dir is not None,
+            call_graph=emitted and gen._style.template_dir is not None,
         )
         run.file_page_contexts[path] = ctx
         if emitted:

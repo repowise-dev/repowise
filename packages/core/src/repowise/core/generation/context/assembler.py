@@ -327,9 +327,9 @@ class ContextAssembler:
         *symbol_index* (see :func:`build_symbol_index`) makes the call-graph /
         heritage extraction a dict lookup instead of a full graph-node scan —
         pass it when assembling context for many files against one graph.
-        *own_page* False leaves out the search vocabulary and the call graph,
-        most of the cost: a module page reads neither of its members.
-        *call_graph* False leaves that out alone: no built-in template reads it.
+        *own_page* False leaves out the search vocabulary, most of the cost: a
+        module page does not read it of its members. *call_graph* False leaves
+        out the call graph, which no built-in template reads.
         """
         path = parsed.file_info.path
         budget = self._config.token_budget
@@ -423,9 +423,7 @@ class ContextAssembler:
         ][:_MAX_CO_CHANGE_PARTNERS]
 
         # Graph intelligence: call graph, heritage, community metadata
-        call_graph_entries = (
-            extract_call_graph(path, graph, symbol_index) if own_page and call_graph else []
-        )
+        call_graph_entries = extract_call_graph(path, graph, symbol_index) if call_graph else []
         heritage_entries = extract_heritage(path, graph, symbol_index)
         community_label, community_cohesion = extract_community_meta(path, graph)
 
