@@ -961,7 +961,9 @@ async def _try_incremental_update(
 ) -> tuple[RepoUpdateResult | None, str | None]:
     """The incremental update's result, or ``None`` and the error to fall back on."""
     from ...ingestion.document_extractors import DocumentExtractionError
+    from ...pipeline.incremental import request_folder_rewalk
 
+    await request_folder_rewalk(repo_path, state)
     try:
         with full_gc_spaced():
             result = await _incremental_repo_update(
