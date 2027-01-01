@@ -4143,6 +4143,26 @@ def test_cursor_doctor_reports_an_unreadable_workspace_config_as_unknown(tmp_pat
     assert report.fix_command == "repowise agents print-config cursor"
 
 
+def test_cursor_doctor_treats_an_empty_workspace_config_as_not_wired(tmp_path: Path) -> None:
+    """A blank workspace config registers nothing and must not be sent to repair.
+
+    ``json.loads`` rejects empty content, so reporting it as unreadable would
+    tell a user whose config is fine to repair it and drop the not-wired claim.
+    """
+    cursor = _cursor()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    config = repo / ".cursor" / "mcp.json"
+    config.parent.mkdir(parents=True)
+    config.write_text("  \n\n", encoding="utf-8")
+
+    report = cursor.TARGET.doctor(repo_path=repo)
+
+    assert report.status is DoctorStatus.NOT_INSTALLED
+    assert report.issues == ("Cursor is not wired at user scope or in this repo.",)
+    assert report.fix_command == "repowise agents add --target=cursor"
+
+
 def test_hermes_doctor_in_a_repo_does_not_ask_to_be_run_from_one(
     hermes_home: Path, tmp_path: Path
 ) -> None:

@@ -115,6 +115,65 @@ def mcp_config_path(repo_path: Path) -> Path:
     return repo_path / ".cursor" / "mcp.json"
 
 
+def _unreadable_mcp_config(repo_path: Path) -> Path | None:
+    """The workspace MCP config when it exists but cannot be read as JSON.
+
+    An empty or whitespace-only file registers nothing, so it is not
+    unreadable: the not-wired message is accurate for it. Any other content
+    that ``json.loads`` rejects may still carry a registration, so its path
+    is returned and the caller reports the registration as unknown.
+    """
+    config_path = mcp_config_path(repo_path)
+    if not config_path.exists():
+        return None
+    try:
+        text = config_path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return config_path
+    if not text.strip():
+        return None
+    try:
+        json.loads(text)
+    except ValueError:
+        return config_path
+    return None
+
+
+def _not_wired_report(repo_path: Path | None) -> DoctorReport:
+    """The row for an agent nobody wired up.
+
+    Same distinction as Codex and OpenCode: an agent never wired up must not be
+    reported as merely missing the rewrite hook. A workspace file that exists
+    but cannot be parsed may still register repowise, so that case names the
+    file and reports the registration as unknown instead of claiming Cursor is
+    not wired at all.
+    """
+    unreadable = _unreadable_mcp_config(repo_path) if repo_path is not None else None
+    if unreadable is not None:
+        return DoctorReport(
+            target_id=ID,
+            status=DoctorStatus.NOT_INSTALLED,
+            issues=(
+                f"{unreadable} could not be read as strict JSON, so "
+                "whether repowise is registered in it is unknown. "
+                "Repair the file or add the entry with "
+                "'repowise agents print-config cursor'.",
+            ),
+            fix_command="repowise agents print-config cursor",
+        )
+    return DoctorReport(
+        target_id=ID,
+        status=DoctorStatus.NOT_INSTALLED,
+        issues=(
+            "Cursor is not wired at user scope or in this repo."
+            if repo_path is not None
+            else "Cursor is not wired at user scope; workspace wiring is "
+            "repo-local, so run this from a repo to check that half.",
+        ),
+        fix_command="repowise agents add --target=cursor",
+    )
+
+
 def rules_path(repo_path: Path) -> Path:
     return repo_path / ".cursor" / "rules" / "repowise.mdc"
 
@@ -579,37 +638,8 @@ class CursorTarget:
                 repairable=False,
             )
         if cursor_rewrite_hook_matcher() is None:
-            # Same distinction as Codex and OpenCode: an agent never wired up
-            # must not be reported as merely missing the rewrite hook.
             if not detect(repo_path):
-                if repo_path is not None:
-                    config_path = mcp_config_path(repo_path)
-                    if config_path.exists():
-                        try:
-                            json.loads(config_path.read_text(encoding="utf-8"))
-                        except (OSError, ValueError):
-                            return DoctorReport(
-                                target_id=ID,
-                                status=DoctorStatus.NOT_INSTALLED,
-                                issues=(
-                                    f"{config_path} could not be read as strict JSON, so "
-                                    "whether repowise is registered in it is unknown. "
-                                    "Repair the file or add the entry with "
-                                    "'repowise agents print-config cursor'.",
-                                ),
-                                fix_command="repowise agents print-config cursor",
-                            )
-                return DoctorReport(
-                    target_id=ID,
-                    status=DoctorStatus.NOT_INSTALLED,
-                    issues=(
-                        "Cursor is not wired at user scope or in this repo."
-                        if repo_path is not None
-                        else "Cursor is not wired at user scope; workspace wiring is "
-                        "repo-local, so run this from a repo to check that half.",
-                    ),
-                    fix_command="repowise agents add --target=cursor",
-                )
+                return _not_wired_report(repo_path)
             return DoctorReport(
                 target_id=ID,
                 status=DoctorStatus.NOT_INSTALLED,
