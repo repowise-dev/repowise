@@ -314,13 +314,14 @@ def _handle_resources(
 def _handle_match(
     line: str,
     line_no: int,
+    stack: list[_Scope],
     ctx: ScanContext,
 ) -> list[Contract] | None:
     m = _MATCH_RE.search(line)
     if not m:
         return None
 
-    path = m.group(1)
+    path = _direct_verb_path(line, m.group(1), stack)
     v_list = next(g for g in m.groups()[1:] if g is not None)
     verbs = (
         ["GET", "POST", "PUT", "PATCH", "DELETE"]
@@ -425,7 +426,7 @@ def _process_statement(
     if _ROOT_RE.search(line):
         return _handle_root(line_no, stack, ctx)
 
-    match_contracts = _handle_match(line, line_no, ctx)
+    match_contracts = _handle_match(line, line_no, stack, ctx)
     if match_contracts is not None:
         return match_contracts
 
