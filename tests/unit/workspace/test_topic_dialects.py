@@ -519,6 +519,16 @@ class TestMqtt:
         assert sub.meta["broker"] == "mqtt"
         assert sub.meta["pattern"] == "mqtt"
 
+    def test_mqtt_js_promise_methods(self, tmp_path: Path) -> None:
+        src = (
+            "const mqtt = require('mqtt');\n"
+            "await client.publishAsync('home/temp', v);\n"
+            "await client.subscribeAsync('home/#');\n"
+        )
+        rows = _extract(tmp_path, "mqtt.js", src)
+        assert _one(rows, "provider").contract_id == "topic::home/temp"
+        assert _one(rows, "consumer").contract_id == "topic::home/#"
+
     def test_nothing_without_an_mqtt_client(self, tmp_path: Path) -> None:
         src = "client.publish('home/kitchen/temp', v);\nclient.subscribe('home/#');\n"
         assert _extract(tmp_path, "plain.js", src) == []

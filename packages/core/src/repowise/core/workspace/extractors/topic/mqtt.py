@@ -28,7 +28,7 @@ MQTT = TopicDialect(
     calls=(
         # mqtt.js
         TopicCall(
-            head=re.compile(_RECEIVER + r"subscribe\s*\("),
+            head=re.compile(_RECEIVER + r"subscribe(?:Async)?\s*\("),
             role="consumer",
             label="mqtt.subscribe",
             extensions=JS_TS,
@@ -38,7 +38,7 @@ MQTT = TopicDialect(
             requires=_MQTT_JS_CLIENT,
         ),
         TopicCall(
-            head=re.compile(_RECEIVER + r"publish\s*\("),
+            head=re.compile(_RECEIVER + r"publish(?:Async)?\s*\("),
             role="provider",
             label="mqtt.publish",
             extensions=JS_TS,
