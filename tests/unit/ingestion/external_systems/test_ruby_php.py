@@ -169,6 +169,34 @@ end
     assert {r.declared_in for r in records} == {"acme-client.gemspec"}
 
 
+def test_a_gemspec_rubygems_generated(tmp_path):
+    text = (
+        "Gem::Specification.new do |s|\n"
+        '  s.name = "acme".freeze\n'
+        '  s.add_runtime_dependency(%q<rack>.freeze, ["~> 2.2".freeze])\n'
+        '  s.add_runtime_dependency(%q<json>.freeze, [">= 1.0".freeze, "< 3".freeze])\n'
+        '  s.add_development_dependency(%q<rspec>.freeze, ["~> 3.0".freeze])\n'
+        "end\n"
+    )
+    records = gem.parse(_write(tmp_path, "acme.gemspec", text), tmp_path)
+    assert [(r.name, r.version, r.is_dev_dep) for r in records] == [
+        ("rack", "~> 2.2", False),
+        ("json", ">= 1.0, < 3", False),
+        ("rspec", "~> 3.0", True),
+    ]
+
+
+def test_a_gemspec_list_with_a_constant_has_no_version(tmp_path):
+    text = (
+        "Gem::Specification.new do |s|\n"
+        '  s.add_dependency "json", [">= 1.0", JSON_UPPER]\n'
+        '  s.add_dependency "rack", [">= 2.0", "< 4"]\n'
+        "end\n"
+    )
+    records = gem.parse(_write(tmp_path, "acme.gemspec", text), tmp_path)
+    assert [(r.name, r.version) for r in records] == [("json", None), ("rack", ">= 2.0, < 4")]
+
+
 def test_a_gem_declared_for_dev_and_to_run_is_runtime(tmp_path):
     text = (
         "Gem::Specification.new do |s|\n"
