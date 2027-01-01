@@ -56,6 +56,7 @@ def _run(line: str, use: str) -> str:
         ("from ..shop import actions as acts", "dispatch(acts, name)"),
         ("import shop.actions as acts", "getattr(acts, '__dict__')[f'do_{name}'](1)"),
         ("import shop.actions as acts", "dispatch.object(acts, 'export')"),
+        ("import shop.actions as acts", "getattr(acts, 'do_' 'export')(1)"),
         ("import shop.actions as acts\nprint 'old'", "getattr(acts, name)"),
         ("import shop.actions as acts", "f'{dispatch(acts, name)}'"),
         ("import shop.actions as acts", "7 // dispatch(acts, name)"),
@@ -112,9 +113,10 @@ def test_one_name_for_two_modules_keeps_both_for_review(tmp_path):
     }
 
 
-def test_a_module_of_the_same_package_is_followed(tmp_path):
+@pytest.mark.parametrize("line", ["from . import actions as acts", "from.import actions as acts"])
+def test_a_module_of_the_same_package_is_followed(tmp_path, line):
     """``from . import x`` reaches the parser's list as the module ``.x``."""
-    run = _run("from . import actions as acts", "dispatch(acts, name)")
+    run = _run(line, "dispatch(acts, name)")
     (finding,) = _found(tmp_path, run, at="shop/run.py")
 
     assert finding.safe_to_delete is False

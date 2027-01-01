@@ -28,7 +28,7 @@ _NAMED_ACCESS_RE = re.compile(r"(?:[gs]et|has|del)attr|(?:.+\.)?(?:monkey)?patch
 #: Read on the module, these give any of its names.
 _OPEN_ATTRIBUTES = frozenset({"__dict__", "__getattribute__"})
 
-_FROM_PACKAGE_RE = re.compile(r"from[\s\\]+\.+[\s\\]+import\b")
+_FROM_PACKAGE_RE = re.compile(r"from[\s\\]*\.+[\s\\]*import\b")
 
 
 def withhold_handed_on_modules(
@@ -136,12 +136,17 @@ def _written(node: ast.AST) -> str:
 
 def _touches_a_written_name(node: ast.AST) -> bool:
     """``getattr(module, "name")``, ``patch.object(module, "name")``."""
+    if not (isinstance(node, ast.Call) and len(node.args) > 1):
+        return False
+    name = node.args[1]
     return (
-        isinstance(node, ast.Call)
+        isinstance(name, ast.Constant)
+        and isinstance(name.value, str)
+        and name.value not in _OPEN_ATTRIBUTES
+        # Longer than the name and its quotes: in parts, ``"do_" "export"``.
+        and name.lineno == name.end_lineno
+        and name.end_col_offset - name.col_offset == len(name.value) + 2
         and _NAMED_ACCESS_RE.fullmatch(_written(node.func)) is not None
-        and len(node.args) > 1
-        and isinstance(node.args[1], ast.Constant)
-        and node.args[1].value not in _OPEN_ATTRIBUTES
     )
 
 
