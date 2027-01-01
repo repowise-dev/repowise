@@ -14,6 +14,7 @@ older row yields a shorter recipe rather than an error.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections.abc import Callable, Mapping
 from typing import Any, Literal, get_args
@@ -75,6 +76,31 @@ _STRATEGY_SUMMARY: dict[str, str] = {
     "reduce_measured_self_time": "Cut the work a measured run spends in this function",
 }
 
+#: What holds after a performance fix, per strategy, at ``{n} site{s}``.
+_STRATEGY_GAIN: dict[str, str] = {
+    "batch_or_prefetch_io": (
+        "The repeated work no longer runs once per item at {n} call site{s}."
+    ),
+    "parallelize_independent_awaits": "The independent awaits at {n} site{s} run concurrently.",
+    "replace_membership_collection": "The membership test at {n} site{s} probes a set, not a list.",
+    "buffer_string_accumulation": "The string at {n} site{s} is joined once, not grown on every pass.",
+    "shrink_lock_scope": "The lock is not held while the I/O at {n} site{s} runs.",
+    "push_reduction_into_query": "The query does the reduction, not the code at {n} site{s}.",
+    "eager_load_relationship": "The related rows at {n} site{s} no longer load once per item.",
+    "reduce_measured_self_time": "A new run of the workload spends less time in `{host}`.",
+}
+
+#: Languages whose files name a class of their own folder (JVM and Go packages, PHP namespaces)
+#: without an import, and those where no import names a file at all.
+_PACKAGE_SCOPED = (".java", ".kt", ".groovy", ".scala", ".go", ".php")
+_NO_FILE_IMPORT = (".cs", ".vb", ".fs", ".swift")
+
+#: What tells overloads apart in a symbol id, where a step's text holds one:
+#: ``get#2(String)`` (the grammar is in ``ingestion.symbol_identity``).
+_OVERLOAD_RE = re.compile(
+    r"(?<=\w)#\d+(?:\((?:[^()]|\([^()]*\))*\))?(?:`\d+|@\w+|~\d+|<[^\s`]*>)*"
+)
+
 Step = dict[str, Any]
 
 #: Types whose ``target_symbol`` is a display label (``big.py -> 3 files``), not a symbol.
@@ -118,7 +144,7 @@ def _count(value: Any) -> int:
 
 
 def _short(symbol: str | None) -> str:
-    return (symbol or "").rsplit("::", 1)[-1]
+    return _OVERLOAD_RE.sub("", (symbol or "").rsplit("::", 1)[-1])
 
 
 def _s(count: int) -> str:
@@ -461,17 +487,31 @@ def _break_cycle(d: Mapping[str, Any], plan: Mapping[str, Any]) -> list[Step]:
     for edge in (_dict(e) for e in _list(plan.get("cut_edges"))):
         names = _strs(edge.get("names"))
         only = f" (only {_code(names)})" if names else ""
+        source, target = str(edge.get("from") or ""), str(edge.get("to") or "")
+        link = "use" if _needs_no_import(source, target) else "import"
+        local = (
+            ""
+            if source.endswith((*_PACKAGE_SCOPED, *_NO_FILE_IMPORT))
+            else " A function-local import only if it really breaks the cycle."
+        )
         steps.append(
             _step(
                 "cut_import",
                 edge.get("from"),
                 None,
-                f"Remove the import of `{edge.get('to')}`{only}: invert the dependency or move "
-                "what both need into a module neither imports. A function-local import only if it "
-                f"really breaks the cycle.{_equal_cuts(plan)}",
+                f"Remove the {link} of `{target}`{only}: invert the dependency or move what both "
+                f"need into a module neither {link}s.{local}{_equal_cuts(plan)}",
             )
         )
     return steps
+
+
+def _needs_no_import(source: str, target: str) -> bool:
+    """Whether *source* uses *target* without an import line to remove."""
+    if source.endswith(_NO_FILE_IMPORT):
+        return True
+    same_folder = posixpath.dirname(source) == posixpath.dirname(target)
+    return same_folder and source.endswith(_PACKAGE_SCOPED) and target.endswith(_PACKAGE_SCOPED)
 
 
 def _equal_cuts(plan: Mapping[str, Any]) -> str:
@@ -479,8 +519,12 @@ def _equal_cuts(plan: Mapping[str, Any]) -> str:
     other = [_dict(e) for e in _list(plan.get("equal_cuts"))]
     if not other:
         return ""
-    links = " or ".join(f"`{e.get('to')}` from `{e.get('from')}`" for e in other)
-    return f" Cutting the import of {links} instead opens it as well."
+    links = " or ".join(
+        f"{'use' if _needs_no_import(str(e.get('from')), str(e.get('to'))) else 'import'} of "
+        f"`{e.get('to')}` from `{e.get('from')}`"
+        for e in other
+    )
+    return f" Cutting the {links} instead opens it as well."
 
 
 def _split_file(d: Mapping[str, Any], plan: Mapping[str, Any]) -> list[Step]:
@@ -526,12 +570,13 @@ def _performance_fix(d: Mapping[str, Any], plan: Mapping[str, Any]) -> list[Step
     for index, raw in enumerate(_list(plan.get("steps"))):
         step = _dict(raw)
         symbol = _short(step.get("symbol"))
-        text = str(step.get("action") or "Apply the fix")
+        action = str(step.get("action") or "Apply the fix")
+        text = _OVERLOAD_RE.sub("", action)
         verify = step["verify"] if isinstance(step.get("verify"), dict) else None
         # A site the evidence lists twice is still one edit, checked by both checks.
         # Only a placed site is known to repeat; a step without a line stays its own.
         line = step.get("line")
-        key = (text, symbol, step.get("file_path"), line) if line is not None else (index,)
+        key = (action, str(step.get("symbol") or "").rsplit("::", 1)[-1], step.get("file_path"), line) if line is not None else (index,)
         if key in out:
             merged = _merged_verify(out[key].get("verify"), verify)
             if merged:
@@ -603,7 +648,9 @@ def _summary(d: Mapping[str, Any], steps: list[Step]) -> str:
         return f"Split `{d.get('file_path')}`: move {moves} groups of symbols into their own files."
     if kind == "break_cycle":
         size, cuts = len(_list(plan.get("cycle"))), len(steps)
-        return f"Break the {size}-file import cycle by cutting {cuts} import{_s(cuts)}."
+        edges = [_dict(e) for e in _list(plan.get("cut_edges"))]
+        unnamed = any(_needs_no_import(str(e.get("from")), str(e.get("to"))) for e in edges)
+        return f"Break the {size}-file import cycle by cutting {cuts} {'link' if unnamed else 'import'}{_s(cuts)}."
     if kind == "performance_fix":
         lead = _STRATEGY_SUMMARY.get(str(plan.get("strategy")), "Apply the performance fix")
         return f"{lead} in `{_short(d.get('target_symbol'))}`."
@@ -687,8 +734,9 @@ def _metric(d: Mapping[str, Any]) -> str | None:
         return f"The {ev['cycle_size']}-file import cycle is gone."
     if kind == "performance_fix":
         sites = _dict(d.get("blast_radius")).get("call_sites")
-        if sites:
-            return f"The repeated work no longer runs once per item at {sites} call site{_s(sites)}."
+        gain = _STRATEGY_GAIN.get(str(_dict(d.get("plan")).get("strategy")))
+        if sites and gain:
+            return gain.format(n=sites, s=_s(sites), host=host)
     return None
 
 
