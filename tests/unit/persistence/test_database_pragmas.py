@@ -18,6 +18,7 @@ from repowise.core.persistence import create_engine, init_db
 from repowise.core.persistence.database import (
     _make_pragma_listener,
     _sqlite_pragmas,
+    refresh_planner_stats_mid_write,
 )
 
 
@@ -371,6 +372,91 @@ async def test_planner_stats_rerun_only_when_a_table_drifts(tmp_path: Path) -> N
 
     assert within_band.split()[0] == "100"
     assert drifted.split()[0] == "250"
+
+
+async def _edge_store(db: Path):
+    """An engine on a store with one repository's edges, nothing analyzed."""
+    from repowise.core.persistence import create_session_factory
+    from repowise.core.persistence.models import GraphEdge, Repository
+
+    engine = create_engine(f"sqlite+aiosqlite:///{db}")
+    await init_db(engine)
+    async with create_session_factory(engine)() as session:
+        session.add(Repository(id="r1", name="r", local_path="/r"))
+        await session.flush()
+        session.add_all(
+            GraphEdge(repository_id="r1", source_node_id=f"s{i % 3}", target_node_id=f"t{i}")
+            for i in range(300)
+        )
+        await session.commit()
+    return engine
+
+
+def _analyzed_tables(db: Path) -> set[str]:
+    conn = sqlite3.connect(db)
+    try:
+        return {row[0] for row in conn.execute("SELECT DISTINCT tbl FROM sqlite_stat1")}
+    finally:
+        conn.close()
+
+
+@pytest.mark.asyncio
+async def test_planner_stats_for_one_table_of_a_copied_store(tmp_path: Path) -> None:
+    from repowise.core.persistence import refresh_planner_stats
+
+    db = tmp_path / "wiki.db"
+    engine = await _edge_store(db)
+    try:
+        await refresh_planner_stats(engine, ["graph_edges"])
+    finally:
+        await engine.dispose()
+
+    assert _analyzed_tables(db) == {"graph_edges"}
+
+
+@pytest.mark.asyncio
+async def test_planner_stats_serve_the_transaction_that_filled_the_table(tmp_path: Path) -> None:
+    """The reader in the same write must look edges up by target, not scan the repository's."""
+    from repowise.core.persistence import create_session_factory
+    from repowise.core.persistence.models import GraphEdge, Repository
+
+    db = tmp_path / "wiki.db"
+    engine = create_engine(f"sqlite+aiosqlite:///{db}")
+    lookup = text(
+        "EXPLAIN QUERY PLAN SELECT DISTINCT source_node_id, target_node_id FROM graph_edges "
+        "WHERE repository_id = 'r1' AND target_node_id IN ('t1', 't2') AND edge_type IN ('imports')"
+    )
+    try:
+        await init_db(engine)
+        async with create_session_factory(engine)() as session:
+            session.add(Repository(id="r1", name="r", local_path="/r"))
+            await session.flush()
+            session.add_all(
+                GraphEdge(repository_id="r1", source_node_id=f"s{i % 3}", target_node_id=f"t{i}")
+                for i in range(3000)
+            )
+            await session.flush()
+            await refresh_planner_stats_mid_write(session, "graph_edges")
+            plan = str((await session.execute(lookup)).all())
+            await session.rollback()
+            left = (await session.execute(text("SELECT COUNT(*) FROM graph_edges"))).scalar_one()
+    finally:
+        await engine.dispose()
+
+    assert "ix_graph_edges_repo_target" in plan
+    assert left == 0  # the statistics did not commit the open write
+
+
+@pytest.mark.asyncio
+async def test_planner_stats_mid_write_leave_postgresql_alone() -> None:
+    """Its ANALYZE would hold a lock until the commit and stall another repository's write."""
+    from types import SimpleNamespace
+    from typing import Any
+
+    session: Any = SimpleNamespace(
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    )  # no connection(): touching the store would raise
+    await refresh_planner_stats_mid_write(session, "graph_edges")
 
 
 @pytest.mark.asyncio
