@@ -1424,3 +1424,89 @@ async def test_concurrent_phases_write_a_coherent_record(session_factory, tmp_pa
     async with session_factory() as session:
         job = await get_generation_job(session, job_id)
         assert (job.completed_pages, job.total_pages) == (41, 43)
+
+
+# ---------------------------------------------------------------------------
+# Phases after the pipeline (#8871)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_sync_announces_persisting_and_embedding_sections(tmp_path):
+    """Persistence and section embedding report their own phases.
+
+    They run after the pipeline's last phase ("graph.flows") and take tens of
+    minutes with a local embedder, so a job that stays silent there cannot be
+    told apart from a hung one.
+    """
+    from repowise.server import job_executor as je
+
+    phases: list[tuple[str, str, object]] = []
+
+    class RecordingProgress:
+        def on_phase_start(self, phase, total):
+            phases.append(("start", phase, total))
+
+        def on_phase_done(self, phase):
+            phases.append(("done", phase, None))
+
+        def on_message(self, level, text):
+            pass
+
+        async def drain_and_stop(self):
+            pass
+
+    sections = [object(), object()]
+    result = SimpleNamespace(
+        generated_pages=[],
+        document_section_pages=sections,
+        file_count=0,
+        symbol_count=0,
+        health_report=None,
+    )
+    run = SimpleNamespace(
+        spec=SimpleNamespace(
+            repo_id="repo-1",
+            repo_path=str(tmp_path),
+            job_id="job-1",
+            config={"generate_docs": False},
+            is_full_resync=False,
+            is_initial_index=False,
+            exclude_patterns=None,
+            wiki_style="comprehensive",
+        ),
+        session_factory=SimpleNamespace(kw={"bind": object()}),
+        fts=object(),
+        vector_store=object(),
+        llm_client=None,
+        docs_skip_reason=None,
+        progress=RecordingProgress(),
+        start=0.0,
+    )
+
+    with (
+        patch.object(je, "owed_wiki_rebuild", AsyncMock(return_value=0)),
+        patch.object(je, "_read_head_sha", return_value="sha"),
+        patch.object(je, "_run_index_pipeline", AsyncMock(return_value=result)),
+        patch.object(je, "_sync_incremental_pages", AsyncMock(return_value=[])),
+        patch.object(je, "_refuse_older_analyzer"),
+        patch.object(je, "_persist_index_result", AsyncMock(return_value=[])),
+        patch.object(je, "_refresh_fts", AsyncMock()),
+        patch.object(je, "embed_section_pages", AsyncMock()),
+        patch.object(je, "refresh_planner_stats", AsyncMock()),
+        patch.object(je, "publish_index_persistence", AsyncMock()),
+        patch.object(je, "_record_index_completion", AsyncMock(return_value=0)),
+        patch.object(je, "_write_index_state", AsyncMock()),
+        patch.object(je, "_refresh_repo_contracts", AsyncMock()),
+        patch.object(je, "_reload_cross_repo_enricher", AsyncMock()),
+        patch.object(je, "warm_area_model", AsyncMock()),
+        patch.object(je, "warm_coupling_model", AsyncMock()),
+    ):
+        await je._run_locked_index_job(run, app_state=object())
+
+    assert phases == [
+        ("start", "persist", None),
+        ("done", "persist", None),
+        ("start", "embed.sections", 2),
+        ("done", "embed.sections", None),
+    ]

@@ -724,12 +724,19 @@ async def _run_locked_index_job(run: _JobRun, app_state: Any) -> None:
     incremental_pages = await _sync_incremental_pages(run, result, head)
     # Check again at the persistence boundary after the pipeline's read phase.
     await asyncio.to_thread(_refuse_older_analyzer, Path(spec.repo_path))
+    # The pipeline reports phases up to "graph.flows"; the work below is the
+    # slowest part of a sync with a local embedder, so it announces itself too
+    # instead of leaving the last phase on screen for tens of minutes.
+    run.progress.on_phase_start("persist", None)
     swept_page_ids = await _persist_index_result(run, result, incremental_pages)
 
     all_pages = (result.generated_pages or []) + incremental_pages
     sections = getattr(result, "document_section_pages", None) or []
     await _refresh_fts(run.fts, run.spec.repo_id, swept_page_ids, all_pages, sections)
+    run.progress.on_phase_done("persist")
+    run.progress.on_phase_start("embed.sections", len(sections))
     await embed_section_pages(run.vector_store, sections)
+    run.progress.on_phase_done("embed.sections")
     await refresh_planner_stats(run.session_factory.kw["bind"])
     await publish_index_persistence(spec.repo_id, Path(spec.repo_path))
 
