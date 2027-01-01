@@ -102,6 +102,12 @@ def split_listed(served: Iterable[Any]) -> tuple[list, list]:
     return fold_dead_files(listed), rest
 
 
+def kind_counts(served: Iterable[Any]) -> dict[str, int]:
+    """How many findings the list of each kind holds: filtered first, so a dead
+    file's symbols count under their own kind, though not in the default list."""
+    return dict(Counter(field(f, "kind") for f in served if _is_listed(f)))
+
+
 def _is_listed(f: Any) -> bool:
     return (field(f, "confidence") or 0.0) >= LIST_FLOOR
 
@@ -273,6 +279,8 @@ class FindingFilters:
         """Say which counts the filters touched, so empty tiers beside a
         non-zero ``total_findings`` do not read as a contradiction."""
         summary["scope"] = SUMMARY_SCOPE
+        if sum(summary.get("by_kind", {}).values()) > summary.get("total_findings", 0):
+            summary["scope"] += "; by_kind also counts the symbols a dead file's row names"
         applied = self.applied()
         if applied:
             summary["filters"] = applied
@@ -311,18 +319,15 @@ def summary_counts(served: list) -> dict[str, Any]:
     :func:`merge_summary_counts` so no caller holds every repo's rows at once.
     Pass :func:`serve_findings` rows so safe counts agree with the tiers.
     """
+    served = list(served)
     listed, rest = split_listed(served)
-    by_kind: dict[str, int] = {}
-    for f in listed:
-        kind = field(f, "kind")
-        by_kind[kind] = by_kind.get(kind, 0) + 1
     safe = [f for f in listed if is_safe(f)]
     return {
         "total_findings": len(listed),
         "need_a_look": len(rest),
         "deletable_lines": sum(field(f, "lines") or 0 for f in safe),
         "safe_to_delete_count": len(safe),
-        "by_kind": by_kind,
+        "by_kind": kind_counts(served),
     }
 
 

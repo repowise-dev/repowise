@@ -395,7 +395,11 @@ never filtered. `finding_order` is the one sort: confidence, lines, path.
 methods of an unreachable file are not listed or counted again: the file's
 reason names up to five of them. It runs on the rows a read kept, so
 `--kind unused_export` or `--no-unreachable` still lists them. A row that is safe to
-delete is never folded, nor is one on the default list whose file is not. The
+delete is never folded, nor is one on the default list whose file is not. Every
+count is the length of the list it stands for: filtered first, then folded. So
+`by_kind` counts what each kind's own list holds, a dead file's symbols too, and
+can add up to more than `total_findings`. Component snapshots count the folded
+list as well, so the first one after an upgrade can be lower than the last. The
 store, `repowise export` and a list of answered findings keep every row.
 
 `serve_findings` is the one read every surface shares (MCP, REST, CLI, and

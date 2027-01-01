@@ -481,12 +481,13 @@ async def test_a_dead_file_is_one_row_in_the_list_and_every_count(client: AsyncC
 
     summary = (await client.get(f"{url}/summary")).json()
     assert summary["total_findings"] == len(listed)
-    assert summary["by_kind"] == {"unreachable_file": 1, "unused_export": 2}
+    # A kind counts what its own list, asked for below, holds.
+    assert summary["by_kind"] == {"unreachable_file": 1, "unused_export": 3, "unused_method": 1}
     # The figure the overview and the dashboard quote, which reads one kind.
     async with get_session(factory) as session:
         shown, _outside = await shown_production_findings(session, repo, kinds=("unused_export",))
-        assert len(shown) == 2
-        assert await production_counts_by_repo(session, ("unused_export",)) == {repo: 2}
+        assert len(shown) == 3
+        assert await production_counts_by_repo(session, ("unused_export",)) == {repo: 3}
 
     # Asked for by kind, each symbol is a row; and so is each answered one.
     exports = (await client.get(url, params={"kind": "unused_export"})).json()

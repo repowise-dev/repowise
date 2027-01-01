@@ -288,9 +288,7 @@ class TestDeadCodeCountsAreScopedToTheUpdate:
         return SimpleNamespace(
             findings=[
                 _f("changed.py", DeadCodeKind.UNREACHABLE_FILE),
-                # One with its dead file, so not counted again.
                 _f("changed.py", DeadCodeKind.UNUSED_EXPORT),
-                _f("live.py", DeadCodeKind.UNUSED_EXPORT),
                 _f("elsewhere.py", DeadCodeKind.UNREACHABLE_FILE),
                 _f("elsewhere2.py", DeadCodeKind.UNUSED_EXPORT),
                 # Off the default list: neither count holds it.

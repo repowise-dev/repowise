@@ -90,6 +90,32 @@ def _json(root: Path, *args: str) -> list[dict]:
     return json.loads(result.output[result.output.index("[") :])
 
 
+def test_the_cross_repo_notice_counts_the_rows_of_the_list():
+    from repowise.core.analysis.dead_code.models import DeadCodeFindingData
+
+    class _CoChanged:
+        def has_cross_repo_consumers(self, _alias, _path):
+            return [{"repo": "web"}]
+
+        def get_package_consumers(self, _alias):
+            return []
+
+        def get_contract_links_as_provider(self, _alias, _path):
+            return []
+
+    row = {**_STORED_ONLY, "last_commit_at": None, "primary_owner": None, "age_days": None}
+    dead_file = {**row, "kind": "unreachable_file", "symbol_name": None, "safe_to_delete": False}
+    findings = [
+        DeadCodeFindingData(**dead_file),
+        DeadCodeFindingData(**{**row, "symbol_name": "one"}),
+        DeadCodeFindingData(**{**row, "symbol_name": "two"}),
+    ]
+
+    served, touched = dead_code_cmd._cut_cross_repo(findings, _CoChanged(), "api")
+
+    assert touched == len(dead_code_cmd.fold_dead_files(served)) == 1
+
+
 def test_default_flags_read_the_store_without_parsing(indexed_repo, monkeypatch):
     def _no_parse(*_a, **_k):
         raise AssertionError("the live analysis ran for a request the store answers")

@@ -416,7 +416,8 @@ def test_the_counts_are_those_of_the_lists() -> None:
         return apply_filters(rows, FindingFilters(**{**defaults, **kw}))
 
     counts = summary_counts(rows)
-    assert counts["by_kind"] == {"unreachable_file": 1, "unused_export": 1}
+    # A kind counts what its own list holds.
+    assert counts["by_kind"] == {"unreachable_file": 1, "unused_export": 2}
     assert counts["total_findings"] == len(listed()) == 2
     assert counts["total_findings"] + counts["need_a_look"] == len(listed(min_confidence=0.4)) == 3
     # A read that leaves the file out gets its symbols.

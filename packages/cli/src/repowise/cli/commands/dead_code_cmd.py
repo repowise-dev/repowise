@@ -261,9 +261,10 @@ def _with_cut(served: ServedFinding) -> DeadCodeFindingData:
 
 
 def _cut_cross_repo(findings: list, lookup: CrossRepoLookup | None, alias: str | None) -> tuple:
-    """The cross-repo cut every surface applies, and how many findings it touched."""
+    """The cross-repo cut every surface applies, and how many rows it touched."""
     served = serve_findings(findings, lookup, alias)
-    return [_with_cut(s) for s in served], sum(1 for s in served if s.cross_repo_note)
+    touched = sum(1 for s in fold_dead_files(served) if s.cross_repo_note)
+    return [_with_cut(s) for s in served], touched
 
 
 def _held_back_lines(below: int, min_confidence: float, kind: str | None, unseen: int) -> list[str]:
