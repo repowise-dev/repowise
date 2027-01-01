@@ -571,3 +571,8 @@ def test_a_map_group_prefix_is_read_to_its_closing_quote():
     assert match["prefix"] == r"/a\"b"
     content = r'app.MapGroup("/a\"b/{id:regex(^\\d+$)}").MapGet("/c", Get);'
     assert set(_extract(content)) == {'http::GET::/a"b/{param}/c'}
+
+
+def test_a_map_group_prefix_built_from_parts_is_not_cut_to_its_first_part():
+    content = 'app.MapGroup("/api/" + version).MapGet("/health", Health);'
+    assert set(_extract(content)) == {"http::GET::/health"}

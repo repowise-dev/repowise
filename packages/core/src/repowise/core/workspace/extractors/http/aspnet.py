@@ -75,9 +75,10 @@ _ASPNET_ACTION_ROUTE_RE = re.compile(
 )
 
 # A minimal-API group, and a call chained on another. The lookbehind keeps a long
-# word (an embedded base64 string) from being rescanned from each of its letters.
+# word (an embedded base64 string) from being rescanned from each of its letters. A prefix
+# built from parts is not read.
 _MAP_GROUP_RE = re.compile(
-    r"""(?<!\w)(?P<receiver>\w*)\s*\.\s*MapGroup\s*(?P<paren>\()\s*(?P<verbatim>@?)"(?P<prefix>(?:[^"\\]|\\.)*)\""""
+    r"""(?<!\w)(?P<receiver>\w*)\s*\.\s*MapGroup\s*(?P<paren>\()\s*(?P<verbatim>@?)"(?P<prefix>(?:[^"\\]|\\.)*)"\s*[,)]"""
 )
 _CHAINED_CALL_RE = re.compile(r"\s*\.\s*(?P<name>\w+)\s*(?:<[^()]*>\s*)?(?P<paren>\()")
 
