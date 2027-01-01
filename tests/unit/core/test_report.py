@@ -167,7 +167,7 @@ async def test_components_section_scores_health_and_marks_gated_languages(ctx, m
     summary = items["components"]
     # api has nothing to note, so it is named in the summary; its figures stay in data.
     assert "component:api" not in items
-    assert summary["details"] == ["no declared owner: api (health 7.5)"]
+    assert summary["details"] == ["health, lowest first: api 7.5", "no declared owner: api"]
     assert summary["data"]["components"]["api"]["health"]["average"] == 7.5
     web = items["component:web"]  # gated evidence always keeps its own item
     assert (web["basis"], web["score"]) == ("gated", -1)

@@ -171,12 +171,15 @@ def _is_production_code(path: str, row: Any) -> bool:
 
 
 def _test_reach(production: list[str], health_rows: Mapping[str, Any]) -> dict[str, Any]:
-    judged = [p for p in production if p in health_rows]
-    rows = [health_rows[p] for p in judged if _is_production_code(p, health_rows[p])]
+    rows = [
+        health_rows[p]
+        for p in production
+        if p in health_rows and _is_production_code(p, health_rows[p])
+    ]
     if not rows:
-        if judged or not production:
-            return _unavailable("no production code file in this component")
-        return _unavailable("health analysis has not recorded test pairing for these files")
+        if any(p not in health_rows and language_of(p) in _CODE for p in production):
+            return _unavailable("health analysis has not recorded test pairing for these files")
+        return _unavailable("no production code file in this component")
     reached = sum(1 for r in rows if field(r, "has_test_file", False))
     out: dict[str, Any] = {
         "reached_files": reached,

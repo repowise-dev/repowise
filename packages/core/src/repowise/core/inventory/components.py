@@ -17,7 +17,12 @@ from sqlalchemy import select
 
 from repowise.core.analysis.external_systems import package_key
 from repowise.core.analysis.external_systems.pypi_imports import PYPI_IMPORT_NAMES, pypi_dist_key
-from repowise.core.inventory.usage import UsageIndex, load_usage_index, lookup_key
+from repowise.core.inventory.usage import (
+    LANGUAGE_ECOSYSTEM,
+    UsageIndex,
+    load_usage_index,
+    lookup_key,
+)
 
 INVENTORY_VERSION = 1
 
@@ -30,7 +35,9 @@ def _key(decl: Any) -> str:
     return package_key(decl.ecosystem, lookup_key(decl.ecosystem, decl.name))
 
 
-def _split_by_import(index: UsageIndex) -> tuple[set[str], set[str], set[str]]:
+def _split_by_import(
+    index: UsageIndex, language: dict[str, str]
+) -> tuple[set[str], set[str], set[str]]:
     """The declared packages as ``(imported, not imported, not decided)``.
 
     Not decided where no import is linked and the name does not tell what code imports:
@@ -44,7 +51,13 @@ def _split_by_import(index: UsageIndex) -> tuple[set[str], set[str], set[str]]:
         told = decl.ecosystem in _IMPORTED_BY_NAME or (
             decl.ecosystem == "pypi" and pypi_dist_key(decl.name) in PYPI_IMPORT_NAMES
         )
-        imported = any(index.by_target.get(node) for node in nodes)
+        # A name alone can be another ecosystem's: Python's ``glob`` is not npm's.
+        imported = any(
+            basis == "declared"
+            or LANGUAGE_ECOSYSTEM.get(language.get(src, ""), decl.ecosystem) == decl.ecosystem
+            for node, basis in nodes.items()
+            for src, _names in index.by_target.get(node, ())
+        )
         (used if imported else absent if told else unknown).add(_key(decl))
     return used, absent - used, unknown - used - absent
 
@@ -113,7 +126,7 @@ async def component_inventory(
                 row[key] = getattr(comp, key)
         components.append(row)
 
-    used, absent, unknown = _split_by_import(index)
+    used, absent, unknown = _split_by_import(index, language)
     return {
         "kind": "repowise.inventory",
         "version": INVENTORY_VERSION,

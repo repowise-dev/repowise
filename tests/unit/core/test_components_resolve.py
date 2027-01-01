@@ -423,7 +423,8 @@ def test_test_reach_counts_production_code_only():
     assert (whole["reached_files"], whole["production_files"]) == (1, 2)
     for files, tests in ((["lib/jquery.js", "schema.sql"], set()), (["t.py"], {"t.py"})):
         assert reach(files, tests)["reason"] == "no production code file in this component"
-    assert "has not recorded" in reach(["new.py"])["reason"]
+    for files in (["new.py"], ["schema.sql", "new.py"]):
+        assert "has not recorded" in reach(files)["reason"]
 
 
 def test_a_component_of_documents_is_not_said_to_have_no_history():
