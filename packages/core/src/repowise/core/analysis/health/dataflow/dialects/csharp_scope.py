@@ -178,15 +178,20 @@ def _call(node: Node, names: set[str]) -> bool:
         return False  # ``Cast<Row>()`` writes its type
     args = node.child_by_field_name("arguments")
     values = [a.named_children[-1] for a in args.named_children if a.named_children]
-    sources = [v for v in values if v.type != _LAMBDA]
     lambdas = [v for v in values if v.type == _LAMBDA]
+    sources = [v for v in values if v.type != _LAMBDA]
     if node_text(source) not in _STATIC_SOURCES:
         sources.insert(0, source)
-    holds = [_anonymous(v, names) for v in sources]
+    return _result(name, lambdas, [_anonymous(v, names) for v in sources] or [False], names)
+
+
+def _result(name: str, lambdas: list[Node], holds: list[bool], names: set[str]) -> bool:
+    """:func:`_call` for method *name*, by which of its sources hold an
+    anonymous type (*holds*) and what its *lambdas* return."""
     if name in _PAIRS:
         return _selected(lambdas[-1], names, holds) if lambdas else any(holds)
     # A later argument can be keys (``ExceptBy``), not elements.
-    held = holds[:1] == [True]
+    held = holds[0]
     selected = [_selected(v, names, [held]) for v in lambdas]
     if name in _SELECTS:
         return selected[-1:] == [True]
