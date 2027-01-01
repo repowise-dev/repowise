@@ -42,7 +42,7 @@ _PARTS = re.compile(
 #: The folder an image is built from, in a compose file or a GitHub workflow.
 _IMAGE_FILES = re.compile(r"(?:^|/)(?:docker-)?compose[^/]*\.ya?ml$|^\.github/", re.IGNORECASE)
 _IMAGE_FOLDER = re.compile(r"^\s*(?:-\s+)?(?:context|build)\s*:\s+" + _PATH)
-_COPIES = re.compile(r"^[ \t]*(?:COPY|ADD)[ \t]+(?!.*--from=)(.+)$", re.IGNORECASE | re.MULTILINE)
+_COPIES = re.compile(r"^[ \t]*(?:COPY|ADD)[ \t]+(?=\S)(?!.*--from=)(.+)$", re.IGNORECASE | re.MULTILINE)
 _DOCKERFILE = re.compile(r"(?:^|/)(?:[^/]+\.)?(?:dockerfile|containerfile)(?:\.[^/]+)?$", re.IGNORECASE)
 _WORD = re.compile(r""""([^"]+)"|'([^']+)'|(\S+)""")
 #: A comment, or a text of a YAML file that only describes.
@@ -123,11 +123,12 @@ def _command_folders(line: str) -> Iterator[str]:
         ends, printer = part.groups()
         prints, manages = (False, False) if ends else states[-1]
         starts.append(part.end())
-        states.append((prints or bool(printer), manages or not (ends or printer)))
+        # A manager that is only printed runs nothing; ``npm run echo`` still does.
+        states.append((prints or bool(printer), manages or not (ends or printer or prints)))
     for pattern in (_ENTERS, _PICKS):
         for match in pattern.finditer(line):
             prints, manages = states[bisect_right(starts, match.start()) - 1]
-            if match.start() < end and not prints and (manages or pattern is _ENTERS):
+            if match.start() < end and (manages if pattern is _PICKS else not prints):
                 yield _unquoted(match)
 
 

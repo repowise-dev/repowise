@@ -132,6 +132,25 @@ def test_a_manifest_that_holds_no_scripts_enters_nothing(text: str) -> None:
     assert entered_folders([("tools/package.json", text), ("a.sh", "cd web\n")], {"web"}) == {"web"}
 
 
+@pytest.mark.parametrize(
+    ("command", "folders"),
+    [
+        ("npm run echo -- --workspace web", {"web"}),
+        ("pnpm --filter ./api --filter ./web build", {"api", "web"}),
+        ("echo npm --workspace web", set()),
+        ("echo done; npm --workspace web test", {"web"}),
+        ("npm ci; tool --workspace web", set()),
+    ],
+)
+def test_a_package_manager_picks_by_folder(command: str, folders: set[str]) -> None:
+    assert entered_folders([("a.sh", command)], {"api", "web"}) == folders
+
+
+def test_spaces_before_a_copy_from_another_stage_are_read_once() -> None:
+    line = "COPY" + " " * 500_000 + "--from=builder /web /app"
+    assert entered_folders([("Dockerfile", line)], {"web"}) == set()
+
+
 @pytest.mark.timeout(60)
 @pytest.mark.parametrize("unit", ["a", " ", "a ", "cd x ", "npm ", "echo cd x ", "${{ ", "<!--", '"'])
 def test_one_very_long_line_is_read_in_linear_time(unit: str) -> None:
