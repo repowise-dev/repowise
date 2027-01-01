@@ -8,6 +8,7 @@ analysis, none of which should read a name written in a comment as code.
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 __all__ = ["can_mask", "drop_bracketed", "drop_jvm_comments", "mask_source", "split_jvm_comments"]
 
@@ -22,6 +23,28 @@ _REGEX_PRECEDERS = frozenset("(,=:[!&|?{};+-*%~^<>")
 # ``_REGEX_PRECEDERS`` that no comparison follows.
 _TAG_PRECEDERS = frozenset("(,=:[!&|?{};>}")
 
+
+# ECMAScript line terminators.
+_LINE_BREAKS = frozenset("\n\r\u2028\u2029")
+
+# Keywords an expression follows: a ``!``, ``++`` or ``--`` after one is a prefix operator.
+_PREFIX_KEYWORDS = frozenset(
+    {
+        "await",
+        "case",
+        "default",
+        "delete",
+        "do",
+        "else",
+        "in",
+        "instanceof",
+        "return",
+        "throw",
+        "typeof",
+        "void",
+        "yield",
+    }
+)
 
 # Runs of characters that change nothing about the scan, stepped over in one match: outside and
 # inside a string, for Python and for the JS family. Braces and ``>`` count only inside a JSX
@@ -97,30 +120,124 @@ def _opens_tag(text: str, i: int, prev_sig: str) -> bool:
     j = i
     while j and text[j - 1].isspace():
         j -= 1
-    k = j - len("return")
-    if text[max(k, 0) : j] != "return":
-        return False
-    if k and (text[k - 1].isalnum() or text[k - 1] in "_$"):
+    return _ends_in_keyword(text, j, frozenset({"return"}))
+
+
+def _in_name(ch: str) -> bool:
+    """Whether *ch* can stand inside a JS name: also a combining mark or a zero-width joiner."""
+    return ch in "$\u200c\u200d" or f"_{ch}".isidentifier()
+
+
+def _before_blanks(text: str, end: int, spans: Sequence[tuple[int, int]]) -> int:
+    """Where the code before *end* ends, without blanks, line breaks and the comments in *spans*."""
+    k = len(spans)
+    while end:
+        if text[end - 1].isspace():
+            end -= 1
+            continue
+        while k and spans[k - 1][1] > end:
+            k -= 1
+        if not k or spans[k - 1][1] != end or not text.startswith(("/*", "//"), spans[k - 1][0]):
+            break
+        end = spans[k - 1][0]
+    return end
+
+
+def _ends_in_keyword(
+    text: str, end: int, keywords: frozenset[str], spans: Sequence[tuple[int, int]] = ()
+) -> bool:
+    """Whether the code before *end* ends in one of *keywords*, not in a member of that name.
+
+    *spans* are the masked spans so far: a comment in them may stand between the name and its dot.
+    """
+    k = end
+    while k and (_in_name(text[k - 1]) or text[k - 1] == "#"):
+        k -= 1
+    if text[k:end] not in keywords:
         return False
     # ``this.return < max`` names a member, also across spaces and a line break.
-    while k and text[k - 1].isspace():
-        k -= 1
-    return not (k and text[k - 1] == ".")
+    k = _before_blanks(text, k, spans)
+    return text[max(k - 1, 0) : k] != "." or text[max(k - 3, 0) : k] == "..."
 
 
-def _opens_regex(text: str, i: int, prev_sig: str, in_tag: bool) -> bool:
+def _ends_in_loop_of(text: str, end: int, spans: Sequence[tuple[int, int]]) -> bool:
+    """Whether the code before *end* ends in the ``of`` of a ``for`` loop, not in a name ``of``.
+
+    The keyword follows the loop's target: a name, or a pattern or member that ends in a bracket.
+    """
+    if not _ends_in_keyword(text, end, frozenset({"of"}), spans):
+        return False
+    k = _before_blanks(text, end - 2, spans)
+    if not k or _ends_in_keyword(text, k, _PREFIX_KEYWORDS, spans):
+        return False
+    return text[k - 1] in "]}" or _in_name(text[k - 1])
+
+
+def _operand_end(text: str, end: int, spans: list[tuple[int, int]]) -> int:
+    """Where the code before *end* ends, without blanks, comments and ``!``; 0 for a line break.
+
+    *spans* are the masked spans so far, which hold the comments.
+    """
+    k = len(spans)
+    while end and text[end - 1] not in _LINE_BREAKS:
+        if text[end - 1] == "!" or text[end - 1].isspace():
+            end -= 1
+            continue
+        while k and spans[k - 1][1] > end:
+            k -= 1
+        if not k or spans[k - 1][1] != end or not text.startswith("/*", spans[k - 1][0]):
+            return end
+        start = spans[k - 1][0]
+        if not _LINE_BREAKS.isdisjoint(text[start:end]):
+            return 0
+        end = start
+    return 0
+
+
+def _ends_postfix(text: str, last: int, spans: list[tuple[int, int]]) -> bool:
+    """Whether the ``+``, ``-`` or ``!`` at *last* ends a postfix ``++``, ``--`` or ``!``.
+
+    A postfix operator follows an operand on its line. After a ``)`` the text alone cannot
+    tell ``f(x)!/2`` from ``if (x)!/re/``: only ``f(x)! / 2``, as formatters write it, counts.
+    """
+    op = last
+    if text[last] != "!":
+        first = last
+        while first and text[first - 1] == text[last]:
+            first -= 1
+        if (last - first) % 2 == 0:
+            return False  # ``a+++/x/`` is ``a++ + /x/``.
+        op = last - 1
+    end = _operand_end(text, op, spans)
+    operand = text[max(end - 1, 0) : end]
+    if operand == ")":
+        return text[end] in "+-!" and text[last + 1].isspace()
+    if operand and operand in "]\"'`":
+        return True
+    if not operand or not _in_name(operand) or _ends_in_keyword(text, end, _PREFIX_KEYWORDS, spans):
+        return False
+    # Nothing can be counted up or down right after the ``of`` of a loop, so there it is a name.
+    return text[last] != "!" or not _ends_in_loop_of(text, end, spans)
+
+
+def _opens_regex(
+    text: str, i: int, prev_sig: str, prev_at: int, in_tag: bool, spans: list[tuple[int, int]]
+) -> bool:
     """Whether the ``/`` at *i* opens a regex literal.
 
     A ``/`` of a JSX tag does not: ``</`` closes a tag, and ``/>`` ends a self-closing tag after a
     braced attribute (``<A b={x} />``). Both follow a character that precedes a regex. *in_tag* is
     true where the scan is inside a tag, outside the braces of its attributes; without it a
     ``}`` before ``/>`` is a block or an object that ends a line, and the ``/`` opens a regex.
+    *prev_at* is where *prev_sig* stands, -1 once a regex was read after it.
     """
     if i and text[i - 1] == "<":
         return False
     if in_tag and prev_sig == "}" and text[i + 1 : i + 2] == ">":
         return False
-    return prev_sig in _REGEX_PRECEDERS
+    if prev_sig not in _REGEX_PRECEDERS:
+        return False
+    return prev_at < 0 or prev_sig not in "+-!" or not _ends_postfix(text, prev_at, spans)
 
 
 def can_mask(suffix: str) -> bool:
@@ -184,6 +301,7 @@ def mask_source(text: str, suffix: str, *, strings: bool = False) -> str:
     tmpl_depth: list[int] = []
     quote = ""
     prev_sig = ""
+    prev_at = -1
     # Inside a JSX tag: from its ``<`` to its ``>``, with the braces of its attributes counted.
     in_tag = False
     tag_braces = 0
@@ -212,7 +330,9 @@ def mask_source(text: str, suffix: str, *, strings: bool = False) -> str:
             i += 1
             continue
         if run := (_JS_NESTED_RUN if in_tag or tmpl_depth else _JS_CODE_RUN).match(text, i):
-            prev_sig = run.group().rstrip()[-1:] or prev_sig
+            if code := run.group().rstrip():
+                prev_sig = code[-1]
+                prev_at = i + len(code) - 1
             i = run.end()
             continue
         ch = text[i]
@@ -222,9 +342,10 @@ def mask_source(text: str, suffix: str, *, strings: bool = False) -> str:
             spans.append((i, end))
             i = end
             continue
-        if ch == "/" and _opens_regex(text, i, prev_sig, in_tag and not tag_braces):
+        if ch == "/" and _opens_regex(text, i, prev_sig, prev_at, in_tag and not tag_braces, spans):
             end = _JS_REGEX_REST.match(text, i + 1).end()
             spans.append((i + 1, end))
+            prev_at = -1
             i = end
             continue
         if ch in "'\"`":
@@ -246,6 +367,7 @@ def mask_source(text: str, suffix: str, *, strings: bool = False) -> str:
         elif ch == "<" and _opens_tag(text, i, prev_sig):
             in_tag = True
         prev_sig = ch
+        prev_at = i
         i += 1
     return _blanked(text, spans)
 

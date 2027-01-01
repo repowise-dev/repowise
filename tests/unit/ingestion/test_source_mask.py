@@ -93,6 +93,105 @@ def test_a_slash_in_a_character_class_does_not_end_a_regex_literal() -> None:
     assert mask_source(text, ".js") == "s.replace(/        , '');\nf(`${B}/a/b`);\n"
 
 
+_CALL = '; fetch("/api/x");\n'
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "a = i++ / 2",
+        "a = i-- / 2",
+        "a=i++/2",
+        "a = o.n++ / 2",
+        "a = b[i]++ / 2",
+        "a = (o.n)++ / 2",
+        "a = i++\n  / 2",
+        "a = i ++ / 2",
+        "a = x! / 2",
+        "a=x!/2",
+        "a = b[i]! / 2",
+        "a = m.get(k)! / 2",
+        "a = x!! / 2",
+        "a = o.n!++ / 2",
+        "a = o.default! / 2",
+        "a = o\n  .return! / 2",
+        "a = o.#in! / 2",
+        "a = $! / 2",
+        "let of = 2; const n = of++ / 2",
+        "a = of-- / 2",
+        "a = of! / 2",
+        "return of! / 2",
+        "a = e\u0301return! / 2",
+        "a = e\u200creturn! / 2",
+        "a = e\u200d++ / 2",
+        "a = e\u0301++ / 2",
+        'a = "x"! / 2',
+        "a = `x`! / 2",
+    ],
+)
+def test_a_slash_after_a_postfix_operator_divides(head: str) -> None:
+    assert mask_source(head + _CALL, ".ts") == head + _CALL
+
+
+@pytest.mark.parametrize("strings", [False, True])
+def test_a_comment_beside_a_postfix_operator_does_not_hide_it(strings: bool) -> None:
+    text = "a = i /* n */ ++ /* by */ / 2; f(x);\n"
+    expected = "a = i         ++          / 2; f(x);\n"
+    assert mask_source(text, ".ts", strings=strings) == expected
+
+
+@pytest.mark.parametrize("comment", ["/* c */", " // c\n "])
+def test_a_comment_between_a_member_and_its_dot_does_not_make_it_a_keyword(comment: str) -> None:
+    text = f"a = o.{comment}return! / 2; f(x);\n"
+    assert mask_source(text, ".ts").endswith("return! / 2; f(x);\n")
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "!",
+        "!!",
+        "return !",
+        "return!",
+        "return!!",
+        "x = typeof!",
+        "export default !",
+        "[...await!",
+        "a + ",
+        "a+ +",
+        "a - -",
+        "a+++",
+        "a---",
+        "a = ++",
+        "a + ++",
+        "return ++",
+        "a\n++",
+        "a /*\n*/ ++",
+        "a\r!",
+        "a\u2028!",
+        "a\u2029++",
+        "a /*\r*/ ++",
+        "a\n!",
+        "a // b\n!",
+        "if (a) !",
+        "if(a)!",
+        "if (a) ++",
+        "if (a) {} !",
+        "for (const a of !",
+        "for (const [a] of!",
+        "for (a.of of !",
+        "for (const a\u200c of !",
+        "for (const a /* c */ of !",
+    ],
+)
+def test_a_slash_after_a_prefix_or_binary_operator_still_opens_a_regex(head: str) -> None:
+    masked = mask_source(head + "/x'/.test(s)" + _CALL, ".ts")
+
+    # A quote left in the pattern would open a string.
+    assert masked.endswith("/   .test(s)" + _CALL)
+    assert len(masked) == len(head + "/x'/.test(s)" + _CALL)
+
+
 def test_a_regex_literal_keeps_an_escaped_line_end() -> None:
     assert mask_source("r = /a\\\nb/;\n", ".js") == "r = /  \n  ;\n"
 
