@@ -21,8 +21,10 @@ from repowise.core.persistence.crud.authority import (
     AmbiguousDecisionIdError,
     accept_decision,
     accepted_decision_ids,
+    accepted_scope,
     accepted_predicate,
     current_currency,
+    deprecate_decision,
     dismiss_candidate,
     is_accepted,
     latest_acceptance,
@@ -37,7 +39,7 @@ from repowise.core.persistence.crud.authority import (
     return_to_review,
     supersede_decision,
 )
-from repowise.core.persistence.decision_graph import get_decision_edges
+from repowise.core.persistence.decision_graph import get_decision_edges, set_record_scope
 from repowise.core.persistence.models import DecisionAcceptance, DecisionRecord
 from tests.unit.persistence.helpers import insert_repo
 
@@ -683,3 +685,37 @@ async def test_two_aliases_of_one_decision_sharing_a_prefix_are_not_ambiguous(as
     await async_session.commit()
 
     assert await resolve_decision_id_prefix(async_session, "eeeeeeee") == rec.id
+
+
+async def test_a_pruned_scope_still_lets_the_decision_be_retired(async_session):
+    """A scope whose files are gone is pruned to [], not a reason to strand a decision."""
+    repo = await insert_repo(async_session)
+    (rec,) = await _seed(async_session, repo.id, "Use Redis")
+    await accept_decision(async_session, rec, accepter="tester")
+    await set_record_scope(async_session, rec, [])  # what a prune leaves behind
+    await async_session.flush()
+
+    await deprecate_decision(async_session, rec, reason="the cache is gone", accepter="tester")
+
+    assert (await latest_acceptance(async_session, rec.id)).currency == "dismissed"
+
+
+async def test_a_pruned_scope_still_lets_the_decision_be_reaffirmed(async_session):
+    repo = await insert_repo(async_session)
+    (rec,) = await _seed(async_session, repo.id, "Use Redis")
+    await accept_decision(async_session, rec, accepter="tester")
+    await set_record_scope(async_session, rec, [])
+    await async_session.flush()
+
+    acceptance = await reaffirm_decision(async_session, rec, accepter="tester")
+
+    assert acceptance.currency == "active"
+    assert json.loads(acceptance.scope_json) == ["src/app.py"]
+
+
+async def test_the_accepted_scope_is_what_the_last_acceptance_named(async_session):
+    repo = await insert_repo(async_session)
+    (rec,) = await _seed(async_session, repo.id, "Use Redis")
+    await accept_decision(async_session, rec, accepter="tester", scope=["src/cache.py"])
+
+    assert await accepted_scope(async_session, rec.id) == ["src/cache.py"]
