@@ -158,6 +158,7 @@ EDITED_KEY = "edited"
 # file's constant of its name, and a comment does not hide a call's verb.
 # A MyBatis XML statement is its own row, tied to the mapper method its ``namespace``
 # and ``id`` name; SQL only in a ``<sql>`` fragment it includes is a row with no method.
+# Axum routes registered with ``routes!`` of utoipa-axum are read.
 CONTRACTS_VERSION = 21
 
 #: ``meta["kind"]`` of a topic contract: the destination a broker call names.

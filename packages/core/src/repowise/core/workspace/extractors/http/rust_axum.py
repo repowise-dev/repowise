@@ -6,6 +6,8 @@ Covers the route-declaration shapes used by the common Rust web frameworks:
   chain several verbs (``get(h).post(h2)``). Recognised by
   ``ingestion.framework_routes``, shared with the graph-edge builder that reads
   the same call for its handler argument;
+* **utoipa-axum** — ``.routes(routes!(handler))``, with the path and the verb in the
+  handler's ``#[utoipa::path(get, path = "/path")]`` (:mod:`.rust_utoipa`);
 * **Actix-web** — ``.route("/path", web::get().to(handler))`` and
   ``web::resource("/path").route(web::get().to(handler))``;
 * **Actix-web / Rocket** — attribute-macro routes (``#[get("/path")]``). Both write
@@ -28,6 +30,7 @@ from ..calls import code_matches, outside_comments
 from ..langs import RUST
 from .dialect import build_provider_contract
 from .rust_mounts import MOUNT_TOKENS, Routers, collect
+from .rust_utoipa import utoipa_routes
 
 if TYPE_CHECKING:
     from repowise.core.workspace.contracts import Contract
@@ -76,6 +79,7 @@ class RustAxumDialect:
         for framework, routes in (
             ("axum", axum_routes(content)),
             ("actix", actix_routes(content)),
+            ("axum", utoipa_routes(content, routers)),
         ):
             for route in outside_comments(ctx, routes):
                 # `on(MethodFilter::GET, h)` names no literal verb.
