@@ -116,6 +116,15 @@ class TestWalkRoutines:
         assert int(hits[0].detail) == 13
         assert hits[0].function == "f"
 
+    def test_commented_out_routine_is_not_one(self) -> None:
+        sql = (
+            "-- CREATE FUNCTION old() RETURNS INT\n"
+            "/*\nCREATE PROCEDURE dead() BEGIN END;\n*/\n"
+            "CREATE FUNCTION live() RETURNS INT AS $$\n"
+            "BEGIN IF a = '--' AND b THEN RETURN 1; END IF; END $$;\n"
+        )
+        assert [(f.name, f.start_line, f.ccn) for f in _walk(sql).functions] == [("live", 5, 3)]
+
     def test_simple_routine_emits_no_hit(self) -> None:
         sql = "CREATE FUNCTION f() RETURNS INT AS $$ SELECT 1 $$;"
         assert [h for h in _walk(sql).perf_hits if h.kind == "sql_high_complexity"] == []

@@ -46,8 +46,9 @@ _ROUTINE_RE = re.compile(
     re.IGNORECASE,
 )
 
-_COMMENT_LINE_RE = re.compile(r"--[^\n]*")
-_COMMENT_BLOCK_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+# A string is matched first: ``'--'`` opens no comment.
+_COMMENT_RE = re.compile(r"('[^']*')|--[^\n]*|/\*.*?\*/", re.DOTALL)
+_NOT_NEWLINE_RE = re.compile(r"[^\n]")
 _STRING_RE = re.compile(r"'[^']*'")
 
 _IF_RE = re.compile(r"\bIF\b", re.IGNORECASE)
@@ -61,10 +62,13 @@ _BOOL_RE = re.compile(r"\b(?:AND|OR)\b", re.IGNORECASE)
 _BETWEEN_RE = re.compile(r"\bBETWEEN\b", re.IGNORECASE)
 
 
+def _blank_comments(text: str) -> str:
+    """*text* with its comments as spaces, so offsets and lines stay."""
+    return _COMMENT_RE.sub(lambda m: m.group(1) or _NOT_NEWLINE_RE.sub(" ", m.group(0)), text)
+
+
 def _strip_noise(body: str) -> str:
-    body = _COMMENT_BLOCK_RE.sub(" ", body)
-    body = _COMMENT_LINE_RE.sub(" ", body)
-    return _STRING_RE.sub("''", body)
+    return _STRING_RE.sub("''", _blank_comments(body))
 
 
 def _body_ccn(body: str) -> int:
@@ -102,7 +106,7 @@ def _walk_routines(text: str) -> tuple[list[FunctionComplexity], list[PerfHit]]:
     EOF: good enough for keyword counting even when trailing statements
     (``LANGUAGE plpgsql``) ride along, since they carry no decision keywords.
     """
-    matches = list(_ROUTINE_RE.finditer(text))
+    matches = list(_ROUTINE_RE.finditer(_blank_comments(text)))
     functions: list[FunctionComplexity] = []
     hits: list[PerfHit] = []
     for i, m in enumerate(matches):
