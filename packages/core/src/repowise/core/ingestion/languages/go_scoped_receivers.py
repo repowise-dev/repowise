@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from tree_sitter import Node
 
 from .go_selector_types import _SCOPES, _source_tree, _text, _type_parameters
+from .specs.go import SPEC as _GO
 
 _FUNCTIONS = {"function_declaration", "method_declaration", "func_literal"}
 
@@ -240,6 +241,20 @@ def _clause(root: Node) -> str:
         if node.type == "package_clause" and node.named_children:
             return _text(node.named_children[-1])
     return ""
+
+
+def declared_shapes(text: str) -> tuple[dict[str, str], dict[tuple[str, str], str]]:
+    """What a file's types stand for, and its structs' container fields, for an update to compare.
+
+    Another file's receiver is typed through both, and its code may spell neither.
+    """
+    root = _source_tree(text) if "type" in text else None
+    package = _Package()
+    for node in root.named_children if root is not None else ():
+        package.declare(node)
+    # A scalar has no methods, so what stands for one types no call.
+    shapes = {n: t for n, t in package.underlying.items() if t.lstrip("[]") not in {"", *_GO.builtin_types}}
+    return shapes, {key: typ for key, typ in package.fields.items() if typ.startswith("[]")}
 
 
 class PackageSites:

@@ -34,7 +34,7 @@ class GoReturnTypes:
         if hit is None:
             return None
         source, symbol = hit
-        if self._refuses_recursion(symbol, caller_id, call):
+        if self._refuses_recursion(symbol, caller_id):
             return None
         if source == path:
             return ResolvedCall(caller_id, symbol, 0.93, call.line, "receiver_typed_same_file")
