@@ -108,6 +108,8 @@ evidence line.
   a JS framework loads from (Next.js, Nuxt, Astro and others).
 - **It is docs or example code**, which a docs build can include by path.
 - **Its own file uses it**, so only the `export` is unneeded.
+- **It is part of an application whose build publishes its jar too** (Maven and
+  Gradle), so another project may use it.
 - **It carries a mark we do not know to be harmless.** Something may look for an
   attribute, annotation or decorator on it or on one of its members, such as a
   route, a plugin or a serializer. Such a finding needs a look.

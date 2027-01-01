@@ -37,7 +37,8 @@ What counts as published, per ecosystem:
   build (CI runs a publishing task, or its build logic signs or names a
   release plugin), every production project of the root build that is no app
   publishes, as the release may be set up by a plugin from elsewhere.
-  A war, a Spring Boot or an ``application`` module is an app. A Maven module
+  A war, a Spring Boot or an ``application`` module is an app. One that deploys
+  its jar all the same is told apart by :data:`PUBLISHED_APPS`. A Maven module
   whose poms skip ``maven-deploy-plugin`` does not count, unless they hold what
   can undo the skip: an ``<execution>``, a ``combine`` attribute, a profile,
   nexus-staging or central-publishing, but no other upload plugin. A plugin is
@@ -110,6 +111,11 @@ class BuildFacts:
 
         root = Path(self.repo_root or ".")
         return load_maven_reactor(root, [root / d / "pom.xml" for d in _dirs_with(self, "pom.xml")])
+
+    @cached_property
+    def jvm_builds(self) -> tuple[dict[str, _Build], dict[str, _Build]]:
+        """Every Gradle and every Maven module dir, read once."""
+        return _jvm_builds(self)
 
     def read(self, rel_dir: str, name: str, limit: int = -1) -> str | None:
         """The text of *name* in *rel_dir* (its first *limit* chars), or None when unreadable."""
@@ -836,7 +842,8 @@ _MAVEN_DEPLOYS = (
 #: Parents whose job is releasing to Maven Central.
 _MAVEN_RELEASE_PARENTS = frozenset({"oss-parent", "commons-parent", "apache"})
 #: A module that ships no library artifact although a parent deploys.
-_MAVEN_NO_LIBRARY_RE = re.compile(r"spring-boot-maven-plugin|<maven\.deploy\.skip>\s*true\s*<")
+_MAVEN_SKIPS_DEPLOY_RE = re.compile(r"<maven\.deploy\.skip>\s*true\s*<")
+_MAVEN_SPRING_BOOT = "spring-boot-maven-plugin"
 #: The Maven model is loaded only where the pom of a module names one of these.
 _MAVEN_DEPLOY_SETTINGS = ("maven-deploy-plugin", "maven.deploy.skip")
 _MAVEN_DEPLOYED_PACKAGING = frozenset({"war", "ear"})
@@ -854,6 +861,10 @@ _GRADLE_APPS = frozenset(
         "android.application",
         "android-application",
     }
+)
+#: Apps whose artifact (a war, an apk) no other project compiles against.
+_GRADLE_NO_JAR = frozenset(
+    {"war", "com.android.application", "android.application", "android-application"}
 )
 #: A module the repository deploys, which no other module depends on: a war or
 #: ear a server runs, or a runnable application its build packages.
@@ -900,6 +911,8 @@ class _Build:
     publishes_itself: bool = False
     #: Names one of ``_MAVEN_DEPLOY_SETTINGS``, so the Maven model says what skips.
     names_deploy: bool = False
+    #: What it deploys is a jar, which another project can depend on.
+    ships_jar: bool = True
 
 
 def _pom(text: str) -> _Build:
@@ -917,13 +930,15 @@ def _pom(text: str) -> _Build:
         name=artifact.group(1) if artifact else None,
         deploys=release_parent or any(m in own for m in _MAVEN_DEPLOYS),
         app=packaging in _MAVEN_NON_LIBRARY_PACKAGING
-        or _MAVEN_NO_LIBRARY_RE.search(own) is not None,
+        or _MAVEN_SKIPS_DEPLOY_RE.search(own) is not None
+        or _MAVEN_SPRING_BOOT in own,
         deployed=packaging in _MAVEN_DEPLOYED_PACKAGING
         or (
             packaging != "pom"
             and _MAVEN_RUNS_RE.search(_POM_MANAGED_PLUGINS_RE.sub("", own)) is not None
         ),
         names_deploy=any(s in own for s in _MAVEN_DEPLOY_SETTINGS),
+        ships_jar=packaging not in _MAVEN_NON_LIBRARY_PACKAGING,
     )
 
 
@@ -980,6 +995,7 @@ def _gradle(
         app=bool(plugins & _GRADLE_APPS),
         deployed=runnable or bool(plugins & _GRADLE_DEPLOYED),
         publishes_itself=_gradle_publishes(plugins),
+        ships_jar=not plugins & _GRADLE_NO_JAR,
     )
 
 
@@ -1108,12 +1124,13 @@ def _class_source(facts: BuildFacts, rel_dir: str, class_name: str) -> str | Non
     return None
 
 
-def _publishing(builds: Mapping[str, _Build]) -> dict[str, str | None]:
-    """A module publishes when it is no app and it, or a build enclosing it
-    (a parent pom, a root ``subprojects`` block), deploys."""
+def _publishing(builds: Mapping[str, _Build], *, apps: bool = False) -> dict[str, str | None]:
+    """A module publishes when it, or a build enclosing it (a parent pom, a root
+    ``subprojects`` block), deploys: the libraries, or the *apps* that ship a jar."""
     return {
         d: build.name
-        if not build.app
+        if build.app is apps
+        and build.ships_jar
         and (build.publishes_itself or any(builds[k].deploys for k in _self_and_parents(d) if k in builds))
         else None
         for d, build in builds.items()
@@ -1121,7 +1138,6 @@ def _publishing(builds: Mapping[str, _Build]) -> dict[str, str | None]:
 
 
 def _jvm_builds(facts: BuildFacts) -> tuple[dict[str, _Build], dict[str, _Build]]:
-    """Every Gradle and every Maven module dir, read once."""
     poms = {d: _pom(facts.read(d, "pom.xml") or "") for d in _dirs_with(facts, "pom.xml")}
     scripts = {d: _gradle_scripts(facts, d, names) for d, names in facts.tree.items() if d not in poms}
     gradle_dirs = {d: found for d, found in scripts.items() if found}
@@ -1140,11 +1156,25 @@ def _deploy_skipped(facts: BuildFacts, poms: Mapping[str, _Build]) -> dict[str, 
 
 def jvm_published(facts: BuildFacts) -> dict[str, str | None]:
     """Every Maven or Gradle module dir, mapped to its artifact when it publishes."""
-    gradle, poms = _jvm_builds(facts)
+    gradle, poms = facts.jvm_builds
     published = _publishing(gradle)
     if gradle and _gradle_build_releases(facts):
         published |= _released_modules(facts, gradle)
     return {**published, **_publishing(poms), **_deploy_skipped(facts, poms)}
+
+
+def jvm_published_apps(facts: BuildFacts) -> dict[str, str | None]:
+    """Every Maven or Gradle module dir, mapped to its name when it is an app that also deploys its jar.
+
+    Ceiling: a Gradle build released only by a CI command, or by a plugin from
+    elsewhere, says nothing of its apps.
+    """
+    gradle, poms = facts.jvm_builds
+    return {
+        **_publishing(gradle, apps=True),
+        **_publishing(poms, apps=True),
+        **_deploy_skipped(facts, poms),
+    }
 
 
 def _released_modules(facts: BuildFacts, gradle: Mapping[str, _Build]) -> dict[str, str | None]:
@@ -1252,7 +1282,7 @@ def jvm_deployed_modules(facts: BuildFacts) -> frozenset[str]:
 
     return frozenset(
         d
-        for builds in _jvm_builds(facts)
+        for builds in facts.jvm_builds
         for d, build in builds.items()
         if build.deployed and path_origin(f"{d}/Module") == "production"
     )
@@ -1486,6 +1516,14 @@ PUBLISHED_ROOTS: dict[str, Callable[[BuildFacts], Mapping[str, str | None]]] = {
     "javascript": npm_published,
     "c": cmake_published,
     "cpp": cmake_published,
+}
+
+
+#: Language -> reader of the applications whose build publishes them too. What one
+#: declares is rarely used from outside, so it stays a finding, but not a sure one.
+PUBLISHED_APPS: dict[str, Callable[[BuildFacts], Mapping[str, str | None]]] = {
+    "java": jvm_published_apps,
+    "kotlin": jvm_published_apps,
 }
 
 
