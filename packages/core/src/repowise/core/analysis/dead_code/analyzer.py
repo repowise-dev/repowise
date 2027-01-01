@@ -47,6 +47,7 @@ from .constants import (
     _PREPROCESSED_LANGUAGES,
     never_flag_path,
 )
+from .csharp_methods import CSharpMethods
 from .csharp_reachability import (
     Discovered,
     build_csharp_named_files,
@@ -386,7 +387,7 @@ class DeadCodeAnalyzer:
             # After the settling, which reads names for the other kinds: this pass
             # searches them itself, member by member.
             if cfg.get("detect_unused_methods", True):
-                findings += UnusedMethodPass(self).run(dynamic_patterns, whitelist)
+                findings += UnusedMethodPass(self, CSharpMethods).run(dynamic_patterns, whitelist)
                 if on_step:
                     on_step("unused_methods")
 
