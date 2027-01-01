@@ -1,14 +1,16 @@
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { FilePageHeader, fileSummary } from "../../src/files/file-page-header.js";
-import { fileTabsFor } from "../../src/files/file-page-tabs.js";
-import type { FileDetailResponse } from "@repowise-dev/types/files";
+import { fileTabsFor, resolveFileTab } from "../../src/files/file-page-tabs.js";
+import type { FileDetailHealth, FileDetailResponse } from "@repowise-dev/types/files";
+
+const NO_HEALTH_YET: FileDetailHealth = { metric: null, breakdown: null, findings: [], trend: null, signals: null };
 
 function makeData(overrides: Partial<FileDetailResponse> = {}): FileDetailResponse {
   return {
     file_path: "packages/ui/src/files/file-page.tsx",
     wiki_page: null,
-    health: { metric: null, breakdown: null, findings: [], trend: null, signals: null },
+    health: NO_HEALTH_YET,
     git: null,
     coverage: null,
     graph: null,
@@ -40,7 +42,7 @@ describe("FilePageHeader health band", () => {
     // read one way here and another on the treemap that links to it.
     render(
       <FilePageHeader
-        data={makeData({ health: { ...makeData().health, metric: metric(6.9) } })}
+        data={makeData({ health: { ...NO_HEALTH_YET, metric: metric(6.9) } })}
         linkPrefix="/repos/r1"
       />,
     );
@@ -51,7 +53,7 @@ describe("FilePageHeader health band", () => {
   it("bands an 8.0 as Good", () => {
     render(
       <FilePageHeader
-        data={makeData({ health: { ...makeData().health, metric: metric(8.0) } })}
+        data={makeData({ health: { ...NO_HEALTH_YET, metric: metric(8.0) } })}
         linkPrefix="/repos/r1"
       />,
     );
@@ -168,6 +170,22 @@ describe("FilePageHeader owner shares", () => {
   });
 });
 
+describe("a file without a health block", () => {
+  const data = makeData({ health: null, file_path: "config/app.toml" });
+
+  it("renders its header without a word about health", () => {
+    const { container } = render(<FilePageHeader data={data} linkPrefix="/repos/r1" />);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("config/app.toml");
+    expect(container.textContent).not.toMatch(/health|score|finding|out of 10|Lines|Tests/i);
+  });
+
+  it("has no Health tab, and a link to it opens Overview", () => {
+    const tabs = fileTabsFor(data);
+    expect(tabs.map((tab) => tab.id)).not.toContain("health");
+    expect(resolveFileTab("health", tabs)).toBe("overview");
+  });
+});
+
 describe("fileTabsFor", () => {
   it("badges only what there is something to say about", () => {
     const tabs = fileTabsFor(makeData());
@@ -177,10 +195,9 @@ describe("fileTabsFor", () => {
   });
 
   it("carries the finding count and coverage percentage as figures", () => {
-    const base = makeData();
     const tabs = fileTabsFor(
       makeData({
-        health: { ...base.health, findings: [{}, {}, {}] as never },
+        health: { ...NO_HEALTH_YET, findings: [{}, {}, {}] as never },
         coverage: { line_coverage_pct: 61.4 } as never,
       }),
     );

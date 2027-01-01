@@ -39,7 +39,7 @@ export function FilePageHeader({
   LinkComponent,
 }: FilePageHeaderProps) {
   const A = LinkComponent ?? "a";
-  const score = data.health.metric?.score;
+  const score = data.health?.metric?.score;
 
   return (
     <header className="flex flex-col gap-6">
@@ -84,8 +84,8 @@ export function FilePageHeader({
           layout="beside"
           figureFooter={
             <ScoreSplit
-              categories={data.health.breakdown?.categories}
-              signals={data.health.signals}
+              categories={data.health?.breakdown?.categories}
+              signals={data.health?.signals}
             />
           }
         >
@@ -116,8 +116,8 @@ function FileProse({
   LinkComponent: React.ElementType;
 }) {
   const A = LinkComponent;
-  const findings = data.health.findings.length;
-  const deduction = data.health.breakdown?.total_deduction;
+  const findings = data.health?.findings.length ?? 0;
+  const deduction = data.health?.breakdown?.total_deduction;
   const owner = data.git?.primary_owner;
   const ownerPct = data.git?.primary_owner_commit_pct;
   const ownerLinePct = data.git?.primary_owner_line_pct;
@@ -162,13 +162,13 @@ function FileProse({
  *  not printed as an em dash. */
 function headerStats(data: FileDetailResponse): RibbonStat[] {
   const stats: RibbonStat[] = [];
-  const nloc = data.health.metric?.nloc;
+  const nloc = data.health?.metric?.nloc;
   // `data.symbols.length`, not `graph.symbol_count`: the latter is a column on
   // the graph node and the former is the extracted-symbol table, and they can
   // disagree — which read as "Symbols 12" here over "All 9 extracted symbols"
   // one section below. This page can enumerate the second one, so it counts it.
   const symbols = data.symbols.length;
-  const coveragePct = data.coverage?.line_coverage_pct ?? data.health.metric?.line_coverage_pct;
+  const coveragePct = data.coverage?.line_coverage_pct ?? data.health?.metric?.line_coverage_pct;
 
   if (nloc != null) stats.push({ label: "Lines", value: formatLOC(nloc) });
   if (symbols > 0) stats.push({ label: "Symbols", value: formatNumber(symbols) });
