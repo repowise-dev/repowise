@@ -5,6 +5,7 @@ from __future__ import annotations
 import click
 
 from repowise.cli.commands import _tool_adapters as _ta
+from repowise.cli.errors import failed_exit
 from repowise.cli.output import emit_json
 
 #: ``include`` blocks the tool accepts, as ``--include`` choices.
@@ -69,9 +70,12 @@ _REPLACED_KEYS = frozenset(
 _LIFTED_DOC_KEYS = ("title", "summary")
 
 
-def _project_one(card: dict) -> dict:
-    """One target's triage card, trimmed."""
-    out: dict = {"target": card.get("target", "")}
+def _project_one(name: str, card: dict) -> dict:
+    """The triage card of the target requested as *name*, trimmed.
+
+    The tool names a target only by its key in ``targets``, not on the card.
+    """
+    out: dict = {"target": name}
     if card.get("type"):
         out["type"] = card["type"]
     if card.get("error"):
@@ -153,7 +157,7 @@ def project(payload: dict, targets: tuple[str, ...]) -> dict:
     """
     cards = payload.get("targets") or {}
     out: dict = {
-        "targets": {key: _project_one(card) for key, card in cards.items()},
+        "targets": {key: _project_one(key, card) for key, card in cards.items()},
     }
     if payload.get("truncated"):
         out["truncated"] = True
@@ -182,6 +186,21 @@ def project(payload: dict, targets: tuple[str, ...]) -> dict:
     if note:
         out["index"] = note
     return out
+
+
+def _exit_if_none_resolved(payload: dict) -> None:
+    """Exit 1 when every card is an error, once the reply has been printed.
+
+    A dropped target counts as found: the budget drops error cards last.
+    """
+    cards = payload.get("targets") or {}
+    if not cards or payload.get("dropped_targets"):
+        return
+    errors = [card.get("error") for card in cards.values()]
+    if all(errors):
+        # The tool catches a lookup that raised and words it this way on the card.
+        crashed = all(error.startswith("Internal error") for error in errors)
+        raise failed_exit("internal" if crashed else "not_found")
 
 
 @click.command("context")
@@ -248,14 +267,16 @@ def context_command(
 
     if full:
         _ta.emit_full(payload)
+        _exit_if_none_resolved(payload)
         return
     _ta.emit_error(payload, fmt, extra={"targets": list(targets)})
     projected = project(payload, targets)
     if fmt == "json":
         emit_json(projected)
-        return
-    _render(projected)
-    _ta.print_index_note(payload, fmt)
+    else:
+        _render(projected)
+        _ta.print_index_note(payload, fmt)
+    _exit_if_none_resolved(payload)
 
 
 def _fix_signal(fix: dict) -> str:
