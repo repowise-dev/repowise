@@ -2194,9 +2194,10 @@ def _unpaged_file_paths(run: UpdateRun) -> list[str]:
 
     if _file_page_cap_reached(run):
         return []
-    missing = file_paths_without_page(
-        run.repo_path, run.parsed_files, run.graph_builder, run.git_meta_map
-    )
+    # The rows the render reads. An untouched file that becomes a hotspot can come to
+    # need a page; a run with a model does not see that flag, and leaves it to the next.
+    rows = {**run.git_meta_map, **run.git_decay_map} if run.index_only else run.git_meta_map
+    missing = file_paths_without_page(run.repo_path, run.parsed_files, run.graph_builder, rows)
     if missing:
         # Recorded so an up-to-date run retries a fill once per commit, not forever.
         run.state[FILE_PAGE_FILL_KEY] = run.sync_point

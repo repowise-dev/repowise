@@ -51,6 +51,8 @@ def test_plan_renders_unpaged_files_past_the_budget(monkeypatch) -> None:
         parsed_files=[],
         graph_builder=None,
         git_meta_map={},
+        git_decay_map={},
+        index_only=True,
         state={},
         cfg={},
         head="h2",
@@ -77,6 +79,7 @@ def _scope_run(file_pages: dict, **state) -> SimpleNamespace:
         head="h1",
         sync_point="h1",
         repair_only=frozenset(),
+        index_only=True,
     )
 
 
@@ -126,6 +129,22 @@ def test_plan_renders_the_near_copy_that_takes_over(monkeypatch, no_config) -> N
     )
     run = _scope_run({**_OMITTED, "omitted": 0})
     run.repo_path, run.graph_builder, run.git_meta_map = "repo", _Builder(), {}
+    run.git_decay_map = {}
     run.parsed_files = [_parsed(f"gen/{name}.py") for name in "bcd"]
 
     assert command._unpaged_file_paths(run) == ["gen/b.py"]
+
+
+def test_plan_renders_an_untouched_file_that_becomes_a_hotspot(monkeypatch, no_config) -> None:
+    monkeypatch.setattr(persistence, "_load_page_paths_and_hotspots", _stored({"a.py"}, set()))
+    run = _scope_run({**_OMITTED, "omitted": 0})
+    run.repo_path, run.graph_builder, run.git_meta_map = "repo", _Builder(), {}
+    run.parsed_files = [_parsed("a.py"), _parsed("shim.py", symbols=())]
+    run.git_decay_map = {}
+    assert command._unpaged_file_paths(run) == []
+
+    run.git_decay_map = {"shim.py": {"is_hotspot": True}}
+    assert command._unpaged_file_paths(run) == ["shim.py"]
+    run.index_only, run.state = False, {}
+    assert command._unpaged_file_paths(run) == []
+    assert command.FILE_PAGE_FILL_KEY not in run.state
