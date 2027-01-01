@@ -179,14 +179,23 @@ async def _write_health(session: Any, repo_id: str, ref: str, status: str, reaso
     return len(ids)
 
 
-async def _leads_next(session: Any, repo_id: str, shown: Any) -> list[Any]:
+async def _open_findings(session: Any, repo_id: str, paths: Iterable[str]) -> dict[str, list[Any]]:
+    """The open findings a list shows, by file."""
+    from repowise.core.persistence.crud.analysis.health.findings import get_health_findings
+
+    out: dict[str, list[Any]] = {}
+    for f in await get_health_findings(session, repo_id, file_paths=sorted(set(paths))):
+        out.setdefault(f.file_path, []).append(f)
+    return out
+
+
+def _leads_next(shown: Any, in_file: Iterable[Any]) -> list[Any]:
     """The other open findings of *shown*'s function that its Fix-first item,
     which is named by file and function, would lead with next."""
     from repowise.core.analysis.health.finding_identity import SYMBOL_INDEX_KEY
     from repowise.core.analysis.health.models import primary_finding, split_by_origin
     from repowise.core.analysis.health.queue.counts import NOT_FILE_LEAD
     from repowise.core.analysis.health.rows import detail_map
-    from repowise.core.persistence.crud.analysis.health.findings import get_health_findings
 
     def function(f: Any) -> tuple[str | None, int]:
         # Same-named functions are told apart by their place in the file.
@@ -198,8 +207,7 @@ async def _leads_next(session: Any, repo_id: str, shown: Any) -> list[Any]:
         # for the lead itself or before the first run judged it.
         return f.queue_reason in (None, NOT_FILE_LEAD) and primary_finding([f]) is not None
 
-    found = await get_health_findings(session, repo_id, file_path=shown.file_path)
-    shape, _history = split_by_origin(found)
+    shape, _history = split_by_origin(in_file)
     return [f for f in shape if f.id != shown.id and function(f) == function(shown) and can_lead(f)]
 
 
@@ -223,7 +231,8 @@ async def _write_fix_finding(
     ).scalars().first()
     if shown is None:
         return 0
-    others = await _leads_next(session, repo_id, shown)
+    in_file = await _open_findings(session, repo_id, [shown.file_path])
+    others = _leads_next(shown, in_file.get(shown.file_path, ()))
     wrong = status == _FINDING["false_positive"]
     for f in (shown, *others):
         if wrong and f is not shown:
@@ -533,7 +542,7 @@ async def _answered_leads(
 
     from repowise.core.persistence.models import HealthFinding
 
-    out: dict[str, str | None] = {}
+    answered: list[Any] = []
     for chunk in _chunks(refs & actions.keys()):
         rows = await session.execute(
             select(HealthFinding).where(
@@ -542,11 +551,17 @@ async def _answered_leads(
                 HealthFinding.status == "open",
             )
         )
-        for row in rows.scalars().all():
-            others = await _leads_next(session, repo_id, row)
-            if all(f.public_id in actions for f in others):
-                out[row.public_id] = actions[row.public_id].note
-    return out
+        answered += rows.scalars().all()
+    if not answered:
+        return {}
+    by_file = await _open_findings(session, repo_id, (row.file_path for row in answered))
+    return {
+        row.public_id: actions[row.public_id].note
+        for row in answered
+        if all(
+            f.public_id in actions for f in _leads_next(row, by_file.get(row.file_path, ()))
+        )
+    }
 
 
 async def _read(session: Any, repo_id: str, items: list[Item]) -> _Stored:
