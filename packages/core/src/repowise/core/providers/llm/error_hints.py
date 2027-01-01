@@ -12,9 +12,11 @@ from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
 
-from repowise.core.providers.llm.base import ProviderError, RateLimitError
+from repowise.core.providers.llm.base import AccountRefusedError, ProviderError, RateLimitError
 
-ProviderIssueKind = Literal["auth", "rate_limit", "unreachable", "model_not_found", "not_found"]
+ProviderIssueKind = Literal[
+    "auth", "account", "rate_limit", "unreachable", "model_not_found", "not_found"
+]
 
 # Status-less SDK and HTTP-client connect failures (openai/anthropic
 # APIConnectionError, httpx ConnectError/ConnectTimeout), matched by name so
@@ -46,7 +48,13 @@ def describe_provider_error(
     failure this recognises (an unknown error keeps its own text)."""
     chain = _exception_chain(exc)
     error = next((e for e in chain if isinstance(e, ProviderError)), None)
-    for classify in (_rate_limit_hint, _auth_hint, _not_found_hint, _unreachable_hint):
+    for classify in (
+        _account_hint,
+        _rate_limit_hint,
+        _auth_hint,
+        _not_found_hint,
+        _unreachable_hint,
+    ):
         hint = classify(chain, error, model)
         if hint is not None:
             return hint
@@ -57,6 +65,20 @@ def _provider(error: ProviderError | None) -> tuple[str | None, str]:
     """The provider's name if known, and how a message names it either way."""
     known = error.provider if error is not None else None
     return known, known or "the provider"
+
+
+def _account_hint(
+    chain: list[BaseException], error: ProviderError | None, model: str | None
+) -> ProviderErrorHint | None:
+    if not any(isinstance(e, AccountRefusedError) for e in chain):
+        return None
+    known, name = _provider(error)
+    return ProviderErrorHint(
+        "account",
+        f"The account at {name} is out of credit or over its usage limit. "
+        "Add credit or raise the limit there, then run it again.",
+        provider=known,
+    )
 
 
 def _rate_limit_hint(

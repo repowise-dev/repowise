@@ -8,6 +8,7 @@ import type { ProviderIssue } from "@repowise-dev/ui/jobs";
  *  server's English message so no sentence renders with a hole in it. */
 const REQUIRED: Record<string, (keyof ProviderIssue)[]> = {
   auth: ["provider"],
+  account: ["provider"],
   rate_limit: ["provider"],
   model_not_found: ["provider", "model"],
   not_found: ["provider", "model"],

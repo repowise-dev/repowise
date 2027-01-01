@@ -318,6 +318,12 @@ Before every API call, the limiter acquires from both buckets. On a 429 response
 it calls `on_rate_limit_error()` which applies exponential backoff and temporarily
 reduces the refill rate. This is transparent to all callers.
 
+An answer that refuses the account itself (no credit, a spend limit reached) raises
+`AccountRefusedError` and is not retried, neither by repowise nor by the SDK. The
+provider holds its next calls for a minute, so a run does not repeat the refusal
+once per page. Each vendor's codes are in `ProviderSpec.account_refusals`; an answer
+that is not listed there is treated as a rate limit.
+
 Default limits come from each provider's `ProviderSpec.rate_limit`. Agent CLI
 providers get no limiter; their own concurrency semaphore bounds them.
 

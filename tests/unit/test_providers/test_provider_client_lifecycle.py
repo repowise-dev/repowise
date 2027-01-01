@@ -140,27 +140,24 @@ def _unretrieved_after_drop(make: Callable[[], BaseProvider], *, close: bool) ->
 
 
 @pytest.fixture
-def sdk_owned_http_client(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make ``OpenAIProvider`` treat the fake server as a remote endpoint.
-
-    For a loopback URL it hands the SDK its own ``httpx.AsyncClient``, which
-    has no ``__del__`` and so never shows the fault. A real endpoint gets the
-    SDK's client wrapper, the one that schedules ``aclose()`` when collected.
-    """
+def remote_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``OpenAIProvider`` treat the fake server as a remote endpoint."""
     monkeypatch.setattr("repowise.core.providers.llm.openai._is_loopback_url", lambda url: False)
 
 
-@pytest.mark.usefixtures("sdk_owned_http_client")
+@pytest.mark.usefixtures("remote_endpoint")
 @pytest.mark.parametrize("name", sorted(_PROVIDERS))
 def test_a_provider_used_across_loops_leaves_no_unretrieved_task(name: str, endpoint: str) -> None:
     assert _unretrieved_after_drop(lambda: _PROVIDERS[name](endpoint), close=True) == []
 
 
-@pytest.mark.usefixtures("sdk_owned_http_client")
-@pytest.mark.parametrize("name", sorted(_PROVIDERS))
-def test_without_the_close_the_stray_task_is_what_the_issue_shows(name: str, endpoint: str) -> None:
-    """The control: the same sequence with nothing closed is the bug."""
-    seen = _unretrieved_after_drop(lambda: _PROVIDERS[name](endpoint), close=False)
+def test_without_the_close_the_stray_task_is_what_the_issue_shows(endpoint: str) -> None:
+    """The control: the same sequence with nothing closed is the bug.
+
+    Only OpenRouter still uses the SDK's own HTTP client, whose ``__del__``
+    schedules the ``aclose()``; the others pass one that has no ``__del__``.
+    """
+    seen = _unretrieved_after_drop(lambda: _PROVIDERS["openrouter"](endpoint), close=False)
     assert any("Event loop is closed" in entry for entry in seen)
 
 
@@ -277,7 +274,7 @@ def test_gemini_leaves_a_client_put_in_its_place() -> None:
     double.close.assert_not_called()
 
 
-@pytest.mark.usefixtures("sdk_owned_http_client")
+@pytest.mark.usefixtures("remote_endpoint")
 @pytest.mark.parametrize("name", sorted(_PROVIDERS))
 def test_two_run_async_steps_with_one_provider_print_nothing(
     name: str, endpoint: str, caplog: pytest.LogCaptureFixture
