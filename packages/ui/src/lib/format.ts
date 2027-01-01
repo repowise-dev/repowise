@@ -253,9 +253,11 @@ export function formatShortDate(date: Timestamp | null | undefined): string {
 }
 
 /** Format a datetime to full: "Mar 19, 2026, 10:30 AM", in the display zone.
+ *  Until a host sets the viewer's zone that is UTC, and the time says so: "10:30 AM UTC".
  *  A missing or unparseable date renders as "—". */
 export function formatDateTime(date: Timestamp | null | undefined): string {
   return formatDateWith(date, {
+    ...(displayTimeZone === "UTC" ? { timeZoneName: "short" as const } : {}),
     month: "short",
     day: "numeric",
     year: "numeric",
