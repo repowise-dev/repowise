@@ -43,6 +43,7 @@ def _read(tmp_path: Path, source: str) -> tuple[list[str], dict[str, int]]:
         "const teamBase = (id) => `/teams/${id}`;",
         "const teamBase = (id: string): string => `/teams/${id}`\n",
         "function teamBase(id: string): string {\n  return `/teams/${id}`;\n}",
+        "const teamBase = (id) => `/teams/${id}`;\nconst other = () => {\n  const id = 'me';\n  return id;\n};",
         "const API = '/teams';\nconst teamBase = (id) => `${API}/${id}`;",
         "// function teamBase(id) { return '/old'; }\nfunction teamBase(id) { return `/teams/${id}` }",
     ],
@@ -63,6 +64,8 @@ def test_a_prefix_written_once_is_read(tmp_path: Path, function: str) -> None:
         "const teamBase = (path) => `/teams/${path}`;",
         "const teamBase = (id) => `/teams/` + id;",
         "const teamBase = (path) => `${path}/teams`;",
+        "const teamBase = (id) => `${on ? '/v1' : '/v2'}/teams/${id}`;",
+        "const root = () => '/v1';\nconst teamBase = (id) => `${root()}/teams/${id}`;",
         "const API = on ? '/v1' : '/v2';\nconst teamBase = (id) => `${API}/teams/${id}`;",
         "const teamBase = (id) => `/teams/${id}`;\nconst run = (teamBase) => teamBase(1);",
     ],
@@ -96,6 +99,18 @@ def test_a_linked_call_does_not_hide_an_unread_one(tmp_path: Path) -> None:
     source = "const teamBase = (t) => t.org ? '/orgs' : '/teams';" + CALL
     source += 'export const all = () => fetch("/members");\n'
     assert _read(tmp_path, source) == (["http::GET::/members"], {UnmatchedReason.UNKNOWN_PREFIX: 1})
+
+
+def test_a_call_with_a_parameter_in_front_does_not_hide_it_either(tmp_path: Path) -> None:
+    source = "const teamBase = (t) => t.org ? '/orgs' : '/teams';" + CALL
+    source += "export const all = (slug) => fetch(`/${slug}/members`);\n"
+    (tmp_path / "client.ts").write_text(source, encoding="utf-8")
+    contracts = [_route("/{param}/members"), *HttpExtractor().extract(tmp_path, "web")]
+    annotate_consumer_targets(contracts, None)
+    links = run_matching(contracts).links
+    assert len(links) == 1
+    reasons = build_diagnostics(contracts, links).unmatched_by_reason
+    assert reasons == {UnmatchedReason.UNKNOWN_PREFIX: 1}
 
 
 def test_an_imported_prefix_that_reaches_nothing_is_unknown(tmp_path: Path) -> None:

@@ -943,7 +943,9 @@ def _unmatched_consumers(
     for c in consumers:
         key = _contract_key(c.repo, c.file_path, c.contract_id)
         # A binding is wiring its queue's consumers are matched through, not a call.
-        if key in matched_consumers or c.meta.get("kind") == TOPIC_KIND_BINDING:
+        # A call with an unread prefix never links, so a link under its key is another call's.
+        linked = key in matched_consumers and c.meta.get(UNREAD_PREFIX_KEY) != PREFIX_ADDS_PATH
+        if linked or c.meta.get("kind") == TOPIC_KIND_BINDING:
             continue
         reason = _classify_unmatched(c, by_id.get(match_id(c, grpc_names), []), scripts)
         row = UnmatchedConsumer(

@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 from ..base import ScanContext
+from ..js_scopes import constants_at
 from ..langs import JS_TS
 from ..strings import JS_SYNTAX, match_paren, resolve_string, string_constants
 
@@ -20,6 +21,8 @@ _RETURN_RE = re.compile(r"\s*return\b[ \t]*")  # a line break ends the statement
 # What may follow an arrow's text on a later line and still belong to it.
 _GOES_ON_RE = re.compile(r"\s*[+?.\[(&|]")
 _HOLE_RE = re.compile(r"\$\{([^{}]*)\}")
+# `API`, `import.meta.env.API_URL`
+_NAME_RE = re.compile(r"[A-Za-z_$][\w$]*(?:\.[\w$]+)*")
 _ROOTED_RE = re.compile(r"/|https?://|\$\{")
 # A hole that may hold several segments, or none that a route names.
 _PATH_HOLE_RE = re.compile(r"(?:path|url|uri|endpoint|route)\)?$", re.IGNORECASE)
@@ -52,13 +55,9 @@ def settle_prefix_call(ctx: ScanContext, url: str) -> tuple[str, bool]:
     sole = len(heads) == 1 and not heads[0]["inner"] and "async" not in heads[0]["words"]
     if sole and bodies and not _named_apart(content, n, heads[0]):
         text = _only_text(*bodies[0])
-        params = content[heads[0].end() - 1 : match_paren(content, heads[0].end() - 1)]
-        if text is not None and not _starts_with_one_of(text, params):
-            text = (
-                resolve_string(f"`{text}`", JS_SYNTAX, string_constants(content, JS_SYNTAX)) or text
-            )
-            if not _starts_with_a_path(content, text):
-                return text + rest[1:], False
+        text = text and _from_its_start(content, heads[0].end() - 1, text)
+        if text:
+            return text + rest[1:], False
     return url, any(_WRITES_A_PATH_RE.search(body) for body, _ in bodies)
 
 
@@ -68,20 +67,26 @@ def _named_apart(content: str, name: str, head: re.Match[str]) -> bool:
     return any(not head.start() <= m.start() < head.end() for m in named)
 
 
-def _starts_with_one_of(text: str, params: str) -> bool:
-    """Whether *text* starts with a value the caller passes, which may be a path."""
+def _from_its_start(content: str, paren: int, text: str) -> str | None:
+    """*text*, of the function whose parameters open at *paren*, with a constant it starts
+    with filled in. None when it starts with what may be a path: a parameter, an
+    expression, or a name that is given one of several."""
     lead = _HOLE_RE.match(text)
-    names = re.findall(r"[A-Za-z_$][\w$]*", lead.group(1)) if lead else []
-    return any(re.search(rf"(?<![\w$]){re.escape(n)}(?![\w$])", params) for n in names)
-
-
-def _starts_with_a_path(content: str, text: str) -> bool:
-    """Whether *text* starts with a name of the file that a path, of several, is given to."""
-    lead = _HOLE_RE.match(text)
-    if lead is None or not lead.group(1).strip().isidentifier():
-        return False
-    given = rf"\b(?:const|let|var)\s+{lead.group(1).strip()}\b[^;]*?(?:;|\n(?=\w)|\Z)"
-    return any(_WRITES_A_PATH_RE.search(m.group()) for m in re.finditer(given, content))
+    if lead is None:
+        return text
+    name = lead.group(1).strip()
+    if not _NAME_RE.fullmatch(name):
+        return None
+    params = content[paren : match_paren(content, paren)]
+    if re.search(rf"(?<![\w$]){re.escape(name.split('.')[0])}(?![\w$])", params):
+        return None
+    constants = constants_at(string_constants(content, JS_SYNTAX), content, paren, JS_SYNTAX)
+    if name in constants:
+        value = resolve_string(constants[name], JS_SYNTAX, constants)
+        return value and _from_its_start(content, paren, value + text[lead.end() :])
+    given = rf"\b(?:const|let|var)\s+{re.escape(name)}(?![\w$.])[^;]*?(?:;|\n(?=\w)|\Z)"
+    several = any(_WRITES_A_PATH_RE.search(m.group()) for m in re.finditer(given, content))
+    return None if several else text
 
 
 def _function_body(content: str, head: re.Match[str]) -> tuple[str, bool] | None:
