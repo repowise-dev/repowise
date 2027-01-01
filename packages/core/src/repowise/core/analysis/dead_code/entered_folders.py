@@ -35,10 +35,12 @@ _ENTERS = re.compile(
 )
 #: A package manager picks a workspace package by its folder. ``dotnet test --filter`` picks tests.
 _PICKS = re.compile(r"(?<=\s)--(?:workspace|filter)[=\s]\s*" + _PATH)
-#: What ends a command, what only prints, and the package managers.
+#: What ends a command, what only prints, a tool that a manager runs, and the package managers.
 _PARTS = re.compile(
-    r"([;&|])|(?i:\b(echo|Write-Host|Write-Output)\b)|\b(?:p?npm|yarn|bun|turbo|lerna)\b"
+    r"([;&|])|(?i:\b(echo|Write-Host|Write-Output)\b)"
+    r"|(\b(?:exec|dlx)\s+(?:--\s+)?(?![\s-]))|\b(?:p?npm|yarn|bun|turbo|lerna)\b"
 )
+_SPACE = re.compile(r"\s*")
 #: The folder an image is built from, in a compose file or a GitHub workflow.
 _IMAGE_FILES = re.compile(r"(?:^|/)(?:docker-)?compose[^/]*\.ya?ml$|^\.github/", re.IGNORECASE)
 _IMAGE_FOLDER = re.compile(r"^\s*(?:-\s+)?(?:context|build)\s*:\s+" + _PATH)
@@ -121,23 +123,24 @@ def _command_folders(line: str) -> Iterator[str]:
     # From each start on: whether the command prints, and where its last package manager is.
     starts, states = [0], [(False, 0)]
     for part in _PARTS.finditer(line):
-        ends, printer = part.groups()
+        ends, printer, runs = part.groups()
         prints, manager = (False, 0) if ends else states[-1]
         starts.append(part.end())
         # A manager that is only printed runs nothing; ``npm run echo`` still does.
-        if not (ends or printer or prints):
+        if runs:
+            manager = 0
+        elif not (ends or printer or prints):
             manager = part.end()
         states.append((prints or bool(printer), manager))
     for match in _ENTERS.finditer(line):
         if match.start() < end and not states[bisect_right(starts, match.start()) - 1][0]:
             yield _unquoted(match)
-    picked = 0
+    picked = after = 0
     for match in _PICKS.finditer(line):
         manager = states[bisect_right(starts, match.start()) - 1][1]
         # A later ``--filter`` may be for the tool that the manager runs.
-        again = picked and not line[picked : match.start()].strip()
-        if match.start() < end and (manager > picked or (manager and again)):
-            picked = match.end()
+        if match.start() < end and manager and (manager > picked or match.start() == after):
+            picked, after = match.end(), _SPACE.match(line, match.end()).end()
             yield _unquoted(match)
 
 

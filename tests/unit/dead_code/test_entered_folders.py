@@ -139,6 +139,9 @@ def test_a_manifest_that_holds_no_scripts_enters_nothing(text: str) -> None:
         ("pnpm --filter ./api --filter ./web build", {"api", "web"}),
         ("pnpm --filter ./api exec dotnet test --filter web", {"api"}),
         ("pnpm --filter api build && dotnet test --filter web", {"api"}),
+        ("pnpm exec dotnet test --filter web", set()),
+        ("npm exec -- tool --workspace web", set()),
+        ("npm exec --workspace web -- tsc", {"web"}),
         ("echo npm --workspace web", set()),
         ("echo done; npm --workspace web test", {"web"}),
         ("npm ci; tool --workspace web", set()),
@@ -154,7 +157,7 @@ def test_spaces_before_a_copy_from_another_stage_are_read_once() -> None:
 
 
 @pytest.mark.timeout(60)
-@pytest.mark.parametrize("unit", ["a", " ", "a ", "cd x ", "npm ", "echo cd x ", "${{ ", "<!--", '"'])
+@pytest.mark.parametrize("unit", ["a", " ", "a ", "cd x ", "npm ", "npm --filter x y", " --filter x", "echo cd x ", "${{ ", "<!--", '"'])
 def test_one_very_long_line_is_read_in_linear_time(unit: str) -> None:
     line = unit * (1_000_000 // len(unit))
     texts = [("a.csproj", line), ("ci.yml", line), ("Dockerfile", f"COPY {line}"), ("a.sh", "cd web")]
