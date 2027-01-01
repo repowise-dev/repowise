@@ -275,6 +275,7 @@ def test_a_require_inside_an_expression_is_one_import(
         "module.exports = require('./svc');\n",
         "Object.assign(module.exports, require('./svc'));\n",
         "Object.assign({}, { a: 1, svc: require('./svc').b }, require('./svc'));\n",
+        "Object.assign({}, { a: 1, f() { return require('./svc'); } }, require('./svc'));\n",
     ],
 )
 def test_a_require_with_its_own_statement_is_not_read_twice(
@@ -290,6 +291,19 @@ def test_a_covered_require_does_not_hide_a_later_one(parser: ASTParser) -> None:
     assert sorted(i.deferred for i in _parse(parser, source).imports) == [False, True]
 
 
-@pytest.mark.parametrize("source", ["loader.require('./svc')(app);\n", "require(name)(app);\n"])
+def test_a_require_made_by_node_is_a_require(parser: ASTParser) -> None:
+    source = "const require = createRequire(import.meta.url);\nrequire('./svc')(app);\n"
+    assert [i.module_path for i in _parse(parser, source).imports] == ["./svc"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "loader.require('./svc')(app);\n",
+        "require(name)(app);\n",
+        "export const require = (key) => registry[key];\nrequire('./svc');\n",
+        "function require(key) { return registry[key]; }\nrequire('./svc')(app);\n",
+    ],
+)
 def test_only_a_plain_require_of_a_literal_is_an_import(parser: ASTParser, source: str) -> None:
     assert _parse(parser, source).imports == []

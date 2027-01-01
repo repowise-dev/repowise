@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+from functools import lru_cache
 
 from tree_sitter import Node
 
@@ -23,6 +24,10 @@ from .generic import _generic_import
 # CommonJS is read for plain TS/JS files only, not the SFC tags.
 _CJS_LANGUAGES = ("javascript", "typescript")
 _CJS_STATEMENTS = ("assignment_expression", "call_expression")
+# A file's own function named ``require``, which Node's ``createRequire`` is not.
+_OWN_REQUIRE = re.compile(
+    r"\b(?:function\s+require\b|(?:const|let|var)\s+require\s*=(?!\s*(?:\w+\.)?createRequire\b))"
+)
 
 
 def _is_dynamic_esm_import(stmt_node: Node) -> bool:
@@ -224,7 +229,7 @@ def _has_its_own_statement(call: Node, src: str) -> bool:
         left = parent.child_by_field_name("left")
         return left is not None and left.type == "member_expression"
     # An ``Object.assign`` given a module collects every ``require()`` inside it.
-    while parent is not None and parent.type not in ("program", "statement_block"):
+    while parent is not None:
         args = parent.child_by_field_name("arguments") if parent.type == "call_expression" else None
         fn = parent.child_by_field_name("function")
         if (
@@ -238,6 +243,11 @@ def _has_its_own_statement(call: Node, src: str) -> bool:
     return False
 
 
+@lru_cache(maxsize=1)
+def _declares_require(src: str) -> bool:
+    return _OWN_REQUIRE.search(src) is not None
+
+
 def _inline_require(
     call: Node, module_text: str, raw: str, language: str, src: str
 ) -> list[Import]:
@@ -246,7 +256,7 @@ def _inline_require(
     The picked name of ``require('./x').fetch()`` is not recorded, or a later plain
     ``fetch()`` would be read as the module's.
     """
-    if language not in _CJS_LANGUAGES or _has_its_own_statement(call, src):
+    if language not in _CJS_LANGUAGES or _has_its_own_statement(call, src) or _declares_require(src):
         return []
     return [
         Import(
