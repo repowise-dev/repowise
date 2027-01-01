@@ -6,12 +6,21 @@ bindings hide outer ones. Only a value with a known local type can add an edge.
 
 from __future__ import annotations
 
+import posixpath
+from bisect import bisect_right
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 from tree_sitter import Node
 
-from .go_selector_types import _SCOPES, _source_tree, _text, _type_parameters
+from .go_selector_types import (
+    _SCOPES,
+    GoFileFacts,
+    _source_tree,
+    _text,
+    _type_parameters,
+    go_file_facts,
+)
 from .specs.go import SPEC as _GO
 
 _FUNCTIONS = {"function_declaration", "method_declaration", "func_literal"}
@@ -52,7 +61,9 @@ def _arguments(node: Node | None) -> Iterator[tuple[str, str]]:
 
 
 @dataclass
-class _Package:
+class PackageTypes:
+    """What a package, or one file of it, says its types, fields and results are."""
+
     aliases: set[str] = field(default_factory=set)
     underlying: dict[str, str] = field(default_factory=dict)
     fields: dict[tuple[str, str], str] = field(default_factory=dict)
@@ -70,6 +81,16 @@ class _Package:
             key = owner, _name(node.child_by_field_name("name"))
             result = node.child_by_field_name("result")
             self.results[key] = () if key in self.results else _returns(result)
+
+    def add(self, other: PackageTypes) -> None:
+        """Take in another file's declarations, as if this one had held them."""
+        self.ambiguous |= other.ambiguous | (self.declared & other.declared)
+        self.declared |= other.declared
+        self.aliases |= other.aliases
+        self.underlying.update(other.underlying)
+        self.fields.update(other.fields)
+        for key, types in other.results.items():
+            self.results[key] = () if key in self.results else types
 
     def _declare_type(self, spec: Node) -> None:
         name = _name(spec.child_by_field_name("name"))
@@ -120,7 +141,7 @@ def _short_declaration(node: Node) -> bool:
 
 @dataclass
 class _Body:
-    package: _Package
+    package: PackageTypes
     sites: dict[int, str]
 
     def value(self, node: Node | None, env: dict[str, str], depth: int = 0) -> str:
@@ -238,60 +259,67 @@ class _Body:
             self.sites[method.start_byte] = typ
 
 
-def _clause(root: Node) -> str:
-    for node in root.named_children:
-        if node.type == "package_clause" and node.named_children:
-            return _text(node.named_children[-1])
-    return ""
-
-
 def declared_shapes(text: str) -> tuple[dict[str, str], dict[tuple[str, str], str]]:
     """What a file's types stand for, and its structs' container fields, for an update to compare.
 
     Another file's receiver is typed through both, and its code may spell neither.
     """
-    root = _source_tree(text) if "type" in text else None
-    package = _Package()
-    for node in root.named_children if root is not None else ():
-        package.declare(node)
+    if "type" not in text:
+        return {}, {}
+    package = go_file_facts(text).declared or PackageTypes()
     # A scalar has no methods, so what stands for one types no call.
     shapes = {n: t for n, t in package.underlying.items() if t.lstrip("[]") not in {"", *_GO.builtin_types}}
     return shapes, {key: typ for key, typ in package.fields.items() if typ.startswith("[]")}
 
 
 class PackageSites:
-    """Retain compact declarations and offsets, never a package of syntax trees."""
+    """The types Go method calls are made on, for every package of a repository.
+
+    Keeps each package's declarations and the syntax tree of one file, the last asked about.
+    """
 
     def __init__(
-        self, files: tuple[str, ...], read: Callable[[str], bytes], *, include_tests: bool
+        self,
+        files_in: Callable[[str], tuple[str, ...]],
+        read: Callable[[str], bytes],
+        facts: Callable[[str], GoFileFacts],
     ) -> None:
-        self.read = read
-        self.packages: dict[str, _Package] = {}
-        self.sites: dict[str, dict[int, str]] = {}
-        for path in files:
-            if not include_tests and path.endswith("_test.go"):
-                continue
-            root = _source_tree(read(path))
-            if root is None:
-                continue
-            package = self.packages.setdefault(_clause(root), _Package())
-            for node in root.named_children:
-                package.declare(node)
+        self._files_in = files_in
+        self._read = read
+        self._facts = facts
+        self._packages: dict[tuple[str, bool], dict[str, PackageTypes]] = {}
+        self._path: str | None = None
+        self._functions: list[Node] = []
+        self._body = _Body(PackageTypes(), {})
 
     def owner(self, path: str, offset: int) -> str | None:
-        if path not in self.sites:
-            self.sites[path] = self._scan(path)
-        return self.sites[path].get(offset)
+        """The type whose method the call at *offset* (its method's name) names."""
+        if path != self._path:
+            self._open(path)
+        at = bisect_right(self._functions, offset, key=lambda fn: fn.start_byte) - 1
+        if at >= 0 and offset < self._functions[at].end_byte:
+            self._body.visit(self._functions.pop(at), {})
+        return self._body.sites.get(offset)
 
-    def _scan(self, path: str) -> dict[int, str]:
-        root = _source_tree(self.read(path))
-        if root is None:
-            return {}
-        package = self.packages.get(_clause(root))
-        if package is None:
-            return {}
-        body = _Body(package, {})
-        for fn in root.named_children:
-            if fn.type in _FUNCTIONS:
-                body.visit(fn, {})
-        return body.sites
+    def _open(self, path: str) -> None:
+        package = self._package(posixpath.dirname(path), path.endswith("_test.go"))
+        root = _source_tree(self._read(path))
+        scope = package.get(self._facts(path).package) if root is not None else None
+        # A function leaves the list once its calls are read.
+        self._functions = (
+            [n for n in root.named_children if n.type in _FUNCTIONS] if scope is not None else []
+        )
+        self._body = _Body(scope or PackageTypes(), {})
+        self._path = path
+
+    def _package(self, directory: str, include_tests: bool) -> dict[str, PackageTypes]:
+        key = directory, include_tests
+        found = self._packages.get(key)
+        if found is None:
+            found = self._packages[key] = {}
+            for path in self._files_in(directory):
+                if include_tests or not path.endswith("_test.go"):
+                    facts = self._facts(path)
+                    if facts.declared is not None:
+                        found.setdefault(facts.package, PackageTypes()).add(facts.declared)
+        return found

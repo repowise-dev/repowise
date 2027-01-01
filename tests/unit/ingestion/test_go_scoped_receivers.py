@@ -147,13 +147,16 @@ def test_element_types(tmp_path, body):
 
 def test_method_offset_is_the_target_token(tmp_path):
     from repowise.core.ingestion.languages.go_scoped_receivers import PackageSites
+    from repowise.core.ingestion.languages.go_selector_types import go_file_facts
     from tests.unit.ingestion.test_chained_receiver_calls import _parse_all
 
     source = SOURCE + "func Process(x Task) { /* ä */ x.Run() }"
     parsed = _parse_all(tmp_path, {"sample.go": ("go", source)})["sample.go"]
     call = next(c for c in parsed.calls if c.target_name == "Run")
     assert call.start_byte == source.encode().index(b"Run() }")
-    sites = PackageSites(("sample.go",), lambda _: source.encode(), include_tests=False)
+    sites = PackageSites(
+        lambda _: ("sample.go",), lambda _: source.encode(), lambda _: go_file_facts(source)
+    )
     assert sites.owner("sample.go", call.start_byte) == "Task"
 
 

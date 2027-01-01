@@ -19,15 +19,14 @@ class GoReturnTypes:
     def _scoped_go_method(self, path: str, call: CallSite, caller_id: str) -> ResolvedCall | None:
         from ..languages.go_scoped_receivers import PackageSites
 
-        if not call.receiver_name or call.target_name not in self._method_names():
-            return None
         package = posixpath.dirname(path)
-        key = package, path.endswith("_test.go")
-        if key not in self._go_sites:
-            self._go_sites[key] = PackageSites(
-                self._go_package_files(package), self._raw_source, include_tests=key[1]
+        if not call.receiver_name or call.target_name not in self._go_package_methods(package):
+            return None
+        if self._go_sites is None:
+            self._go_sites = PackageSites(
+                self._go_package_files, self._raw_source, self._go_selectors().facts
             )
-        owner = self._go_sites[key].owner(path, call.start_byte)
+        owner = self._go_sites.owner(path, call.start_byte)
         if not owner:
             return None
         hit = self._local_go_method(path, owner, call.target_name)
@@ -39,6 +38,16 @@ class GoReturnTypes:
         if source == path:
             return ResolvedCall(caller_id, symbol, 0.93, call.line, "receiver_typed_same_file")
         return ResolvedCall(caller_id, symbol, 0.90, call.line, "receiver_typed_same_package")
+
+    def _go_package_methods(self, package: str) -> set[str]:
+        """The method names the Go files directly in *package* declare, indexed once."""
+        if self._go_methods_by_dir is None:
+            by_dir = self._go_methods_by_dir = {}
+            for (_, method), declared in self._global_methods.items():
+                for source, _symbol in declared:
+                    if source.endswith(".go"):
+                        by_dir.setdefault(posixpath.dirname(source), set()).add(method)
+        return self._go_methods_by_dir.get(package, set())
 
     def _local_go_method(self, path: str, owner: str, method: str) -> tuple[str, str] | None:
         package = posixpath.dirname(path)
