@@ -582,6 +582,23 @@ class CursorTarget:
             # Same distinction as Codex and OpenCode: an agent never wired up
             # must not be reported as merely missing the rewrite hook.
             if not detect(repo_path):
+                if repo_path is not None:
+                    config_path = mcp_config_path(repo_path)
+                    if config_path.exists():
+                        try:
+                            json.loads(config_path.read_text(encoding="utf-8"))
+                        except (OSError, ValueError):
+                            return DoctorReport(
+                                target_id=ID,
+                                status=DoctorStatus.NOT_INSTALLED,
+                                issues=(
+                                    f"{config_path} could not be read as strict JSON, so "
+                                    "whether repowise is registered in it is unknown. "
+                                    "Repair the file or add the entry with "
+                                    "'repowise agents print-config cursor'.",
+                                ),
+                                fix_command="repowise agents print-config cursor",
+                            )
                 return DoctorReport(
                     target_id=ID,
                     status=DoctorStatus.NOT_INSTALLED,

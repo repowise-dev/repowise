@@ -4118,6 +4118,31 @@ def test_codex_and_cursor_doctor_name_an_agent_that_was_never_wired(
     )
 
 
+def test_cursor_doctor_reports_an_unreadable_workspace_config_as_unknown(tmp_path: Path) -> None:
+    """A workspace file that will not parse must not be called "not wired".
+
+    ``cursor.detect`` returns nothing for an unparseable ``.cursor/mcp.json`` by
+    design, because the file may well register repowise. The not-wired branch
+    would turn that silence into a definite claim, so the doctor names the file
+    and says the registration is unknown instead, as OpenCode does.
+    """
+    cursor = _cursor()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    config = repo / ".cursor" / "mcp.json"
+    config.parent.mkdir(parents=True)
+    config.write_text('{\n  // comment\n  "mcpServers": {}\n}\n', encoding="utf-8")
+
+    report = cursor.TARGET.doctor(repo_path=repo)
+
+    assert report.status is DoctorStatus.NOT_INSTALLED
+    assert len(report.issues) == 1
+    assert str(config) in report.issues[0]
+    assert "could not be read as strict JSON" in report.issues[0]
+    assert "unknown" in report.issues[0]
+    assert report.fix_command == "repowise agents print-config cursor"
+
+
 def test_hermes_doctor_in_a_repo_does_not_ask_to_be_run_from_one(
     hermes_home: Path, tmp_path: Path
 ) -> None:
