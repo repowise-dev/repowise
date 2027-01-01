@@ -110,6 +110,8 @@ evidence line.
 - **Its own file uses it**, so only the `export` is unneeded.
 - **It is part of an application whose build publishes its jar too** (Maven and
   Gradle), so another project may use it.
+- **Its declaration runs a call when the file loads**, such as a registration.
+  Deleting it would also remove what the call does.
 - **It carries a mark we do not know to be harmless.** Something may look for an
   attribute, annotation or decorator on it or on one of its members, such as a
   route, a plugin or a serializer. Such a finding needs a look.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from repowise.core.analysis.dead_code import load_time_calls
 from repowise.core.analysis.dead_code.deletion_gate import apply_deletion_gate
 from repowise.core.analysis.dead_code.load_time_calls import mark_load_time_calls
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
@@ -69,17 +70,58 @@ def test_a_value_initialized_by_a_call_runs_at_load(source: str, name: str) -> N
         ("export const run = async (n) => n;\n", "run"),
         ("export const f = function (n) { return n; };\n", "f"),
         ("export const LIMIT = 10;\n", "LIMIT"),
-        ("export const same = a == b(1);\n", "same"),
+        ("export const same = a == b;\n", "same"),
         ("export const typed = (a: number): number => a + 1;\n", "typed"),
         ("export const box: Box<T = string> = [];\n", "box"),
         ("export const TIMEOUT = (60 * 1000);\n", "TIMEOUT"),
         ("export const MASK = (1 << 20) - 1;\n", "MASK"),
         ("export const g = function (n) {\n  return f(n);\n};\n", "g"),
-        ("var handler = func(w int) int {\n\treturn w\n}\n", "handler"),
     ],
 )
 def test_a_literal_or_function_value_does_not(source: str, name: str) -> None:
     assert not _marked(source, name)
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "name", "kind"),
+    [
+        ("a.ts", "export const hook = process.env.AUDIT && register('audit');\n", "hook", "constant"),
+        ("a.ts", "export const hook = on ? register('a') : null;\n", "hook", "constant"),
+        ("a.js", "export const hooks = [register('a')];\n", "hooks", "constant"),
+        ("a.js", "export const hooks = {\n  ok: register('a'),\n};\n", "hooks", "constant"),
+        ("a.py", "HOOK = DEBUG and register('a')\n", "HOOK", "constant"),
+        ("a.ts", "export class Hook {\n  static {\n    register('a');\n  }\n}\n", "Hook", "class"),
+        ("a.tsx", "export class Hook {\n  static done = register('a');\n}\n", "Hook", "class"),
+        ("a.js", "export class Hook {\n  static done = register('a');\n}\n", "Hook", "class"),
+    ],
+)
+def test_a_call_deeper_in_the_declaration_runs_at_load(path, source, name, kind) -> None:
+    assert _marked(source, name, path, kind)
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "name", "kind"),
+    [
+        ("a.ts", "export const api = {\n  get: () => f(),\n  put() { f(); },\n};\n", "api", "constant"),
+        ("a.ts", "export const on = a && b;\n\n\nregister(1);\n", "on", "constant"),
+        ("a.ts", "export class A {\n  x = f();\n  m() { f(); }\n}\n", "A", "class"),
+        ("a.ts", "export class A {\n  static m() { f(); }\n  static n = 1;\n}\n", "A", "class"),
+        ("a.py", "HANDLERS = {'a': lambda: f()}\n", "HANDLERS", "constant"),
+        ("a.py", "class Row:\n    size = field()\n", "Row", "class"),
+        ("h.go", "var handler = func(w int) int {\n\treturn w\n}\n", "handler", "variable"),
+        ("A.java", "public class A { static { f(); } }\n", "A", "class"),
+    ],
+)
+def test_a_call_that_waits_to_be_called_does_not(path, source, name, kind) -> None:
+    assert not _marked(source, name, path, kind)
+
+
+def test_a_finding_for_review_costs_no_parse(monkeypatch) -> None:
+    monkeypatch.setattr(load_time_calls, "_parse", None)
+    finding = _finding("a.ts", "hook", 1)
+    finding.safe_to_delete = False
+    mark_load_time_calls([finding], {"a.ts": b"export const hook = a && f();\n"})
+    assert not finding.runs_at_load
 
 
 def test_a_function_declaration_is_not_a_candidate() -> None:
