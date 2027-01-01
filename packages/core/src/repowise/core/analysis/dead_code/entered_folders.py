@@ -35,12 +35,9 @@ _ENTERS = re.compile(
 )
 #: A package manager picks a workspace package by its folder. ``dotnet test --filter`` picks tests.
 _PICKS = re.compile(r"(?<=\s)--(?:workspace|filter)[=\s]\s*" + _PATH)
-#: What ends a command, what only prints (with its quoted text), up to where a manager starts
-#: another tool, and the package managers.
+#: What ends a command, what only prints, and the package managers.
 _PARTS = re.compile(
-    r"""([;&|])|(?i:\b(echo|Write-Host|Write-Output)\b(?:\s+(?:"[^"]*"|'[^']*'))?)"""
-    r"|(\b(?:exec|dlx)\s+(?:-[^\s;&|]+(?:\s+|$|(?=[;&|])))*+)"
-    r"|\b(?:p?npm|yarn|bun|turbo|lerna)\b"
+    r"([;&|])|(?i:\b(echo|Write-Host|Write-Output)\b)|\b(?:p?npm|yarn|bun|turbo|lerna)\b"
 )
 _SPACE = re.compile(r"\s*")
 #: The folder an image is built from, in a compose file or a GitHub workflow.
@@ -71,7 +68,9 @@ def holds_commands(path: str) -> bool:
 def entered_folders(texts: Iterable[tuple[str, str]], folders: Collection[str]) -> set[str]:
     """Which top-level *folders* one of *texts*, a ``(path, text)`` outside them, enters.
 
-    Ceiling: a path built from a variable in its middle is not followed.
+    Ceiling: a path built from a variable in its middle is not followed. A command after a
+    ``&&`` in a quoted text that is only printed counts, and so does a filter for a tool that
+    ``npm exec`` runs: that hides an unused folder and never reports a used one.
     """
     return {top for path, text in texts for top in _named(path, text) if top in folders}
 
@@ -134,14 +133,11 @@ class _CommandStates:
     def __init__(self, line: str) -> None:
         self._starts, self._states = [0], [(False, 0)]
         for part in _PARTS.finditer(line):
-            ends, printer, runs = part.groups()
+            ends, printer = part.groups()
             prints, manager = (False, 0) if ends else self._states[-1]
-            if runs:
-                manager = 0
-            elif not (ends or printer or prints):
+            if not (ends or printer or prints):
                 manager = part.end()
-            # The text a command prints is part of it; the flags before a tool are the manager's.
-            self._starts.append(part.start() if printer else part.end())
+            self._starts.append(part.end())
             self._states.append((prints or bool(printer), manager))
 
     def at(self, position: int) -> tuple[bool, int]:
