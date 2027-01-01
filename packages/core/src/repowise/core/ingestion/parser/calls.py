@@ -346,6 +346,69 @@ class _Scopes(NamedTuple):
         return self.enclosing.around(site_node)
 
 
+def _method_value_names(
+    language: str, site: Node, names: tuple[str, str | None], src: str
+) -> tuple[str, str | None]:
+    if language != "go" or names[1] is not None:
+        return names
+    function = site.child_by_field_name("function")
+    if function is None or function.type != "identifier":
+        return names
+    return _adjacent_method(site, names[0], src) or names
+
+
+def _previous_go_statement(statement: Node) -> Node | None:
+    previous = statement.prev_named_sibling
+    while previous is not None and previous.type == "comment":
+        previous = previous.prev_named_sibling
+    return previous
+
+
+def _adjacent_method(site: Node, name: str, src: str) -> tuple[str, str] | None:
+    """Follow a local method value only into the immediately following call.
+
+    No control flow, reassignment, nested expression or intervening declaration
+    can change the binding. Keep the invocation's own position and arguments.
+    """
+    statement = site.parent
+    if statement is None or statement.type != "expression_statement":
+        return None
+    declaration = _previous_go_statement(statement)
+    if declaration is None or declaration.type != "short_var_declaration":
+        return None
+    left = _go_items(declaration.child_by_field_name("left"))
+    right = _go_items(declaration.child_by_field_name("right"))
+    if len(left) != len(right):
+        return None
+    names = [node_text(item, src) for item in left]
+    if name not in names:
+        return None
+    return _selector_names(right[names.index(name)], names, src)
+
+
+def _go_items(node: Node | None) -> list[Node]:
+    if node is None:
+        return []
+    return [child for child in node.named_children if child.type != "comment"]
+
+
+def _unparen(node: Node | None) -> Node | None:
+    while node is not None and node.type == "parenthesized_expression":
+        items = _go_items(node)
+        node = items[0] if len(items) == 1 else None
+    return node
+
+
+def _selector_names(value: Node, names: list[str], src: str) -> tuple[str, str] | None:
+    selector = _unparen(value)
+    if selector is None or selector.type != "selector_expression":
+        return None
+    owner = _unparen(selector.child_by_field_name("operand"))
+    if owner is None or owner.type != "identifier" or node_text(owner, src) in names:
+        return None
+    return node_text(selector.child_by_field_name("field"), src), node_text(owner, src)
+
+
 def _call_from_match(
     capture_dict: dict,
     config: LanguageConfig,
@@ -368,7 +431,7 @@ def _call_from_match(
     )
     if names is None:
         return None
-    target_name, receiver_name = names
+    target_name, receiver_name = _method_value_names(language, site_node, names, src)
     # F#: a dotted static path (``Path.Combine(a, b)``) is one identifier node,
     # so it splits on the text, after the builtin check above.
     if language == "fsharp" and receiver_name is None and "." in target_name:
