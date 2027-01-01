@@ -1903,7 +1903,7 @@ repowise workspace add ../shared --no-index           # register only
 | `--save-key` / `--no-save-key` | Save this run's provider key to the repo's git-ignored `.repowise/.env`, so its MCP server can answer. As in `init`. | on |
 | `--verbose`, `-v` | Debug logs. | off |
 
-- Provider, model, embedder and excludes inherit from the primary repo's `.repowise/config.yaml`.
+- Provider, model and embedder inherit from the primary repo's `.repowise/config.yaml`. So do excludes, the commit limit and `follow_renames`, unless the added repo's own config sets them.
 - To make it the default: [`repowise workspace set-default`](#repowise-workspace-set-default-alias).
 - With `--no-index`, a repo outside the workspace folder is skipped until you run `repowise init <path>` ([why](../scale/WORKSPACES.md#repos-outside-the-workspace-folder)).
 
