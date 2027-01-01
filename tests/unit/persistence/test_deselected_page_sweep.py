@@ -141,6 +141,44 @@ class TestDeselectedFilePages:
         assert swept == []
         assert await _ids(async_session) == {shim}
 
+    @pytest.mark.parametrize("dedupe", [True, False])
+    async def test_near_copies_of_a_kept_file_are_retired(
+        self, async_session, repo_id, dedupe
+    ) -> None:
+        copies = [_Parsed(_FileInfo(f"gen/c{i}.py"), [_Symbol("run")]) for i in range(4)]
+        kept = await _add(async_session, repo_id, "file_page", "gen/c2.py")
+        paid = await _add(
+            async_session, repo_id, "file_page", "gen/c0.py", provider_name="openai"
+        )
+        copy = await _add(async_session, repo_id, "file_page", "gen/c1.py")
+
+        swept = await sweep_deselected_pages(
+            async_session,
+            repo_id,
+            copies,
+            _Builder({"gen/c2.py": 1.0}),
+            GenerationConfig(dedupe_near_clones=dedupe),
+        )
+
+        assert swept == ([copy] if dedupe else [])
+        assert await _ids(async_session) == {kept, paid, *(() if dedupe else (copy,))}
+
+    async def test_a_copy_keeps_its_page_until_the_kept_file_has_one(
+        self, async_session, repo_id
+    ) -> None:
+        copies = [_Parsed(_FileInfo(f"gen/c{i}.py"), [_Symbol("run")]) for i in range(4)]
+        old = await _add(async_session, repo_id, "file_page", "gen/c1.py")
+
+        async def sweep():
+            builder = _Builder({"gen/c2.py": 1.0})
+            return await sweep_deselected_pages(
+                async_session, repo_id, copies, builder, GenerationConfig()
+            )
+
+        assert await sweep() == []
+        await _add(async_session, repo_id, "file_page", "gen/c2.py")
+        assert await sweep() == [old]
+
     async def test_model_written_page_is_kept(self, async_session, repo_id) -> None:
         page = await _add(
             async_session, repo_id, "file_page", "tests/test_a.py", provider_name="openai"

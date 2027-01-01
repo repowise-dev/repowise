@@ -673,6 +673,11 @@ def _stamp_scope(repo_path: Any, new_state: dict, failed_steps: list[str]) -> No
     )
 
 
+#: ``state.json`` key: the commit whose run last tried to write the file pages that
+#: are missing. Absent when none is, as after a full index.
+FILE_PAGE_FILL_KEY = "file_page_fill_commit"
+
+
 def stamp_file_page_scope(
     repo_path: Any,
     state: dict,
@@ -691,6 +696,8 @@ def stamp_file_page_scope(
     if counted is None:
         return
     eligible, page_paths = counted
+    if eligible <= page_paths:
+        state.pop(FILE_PAGE_FILL_KEY, None)
     config = load_config(repo_path)
     stamp_index_scope(
         state,
@@ -746,7 +753,9 @@ def _eligible_and_paged(
         return None
     page_paths, hotspots = stored
     for path, meta in (git_meta_map or {}).items():
-        if meta.get("is_hotspot"):
+        if "is_hotspot" not in meta:
+            continue  # an untouched file's row names the flag only when it moved
+        if meta["is_hotspot"]:
             hotspots.add(path)
         else:
             hotspots.discard(path)

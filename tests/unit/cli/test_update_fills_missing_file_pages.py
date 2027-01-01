@@ -51,6 +51,8 @@ def test_plan_renders_unpaged_files_past_the_budget(monkeypatch) -> None:
         parsed_files=[],
         graph_builder=None,
         git_meta_map={},
+        git_decay_map={},
+        index_only=True,
         state={},
         cfg={},
         head="h2",
@@ -77,6 +79,7 @@ def _scope_run(file_pages: dict, **state) -> SimpleNamespace:
         head="h1",
         sync_point="h1",
         repair_only=frozenset(),
+        index_only=True,
     )
 
 
@@ -119,39 +122,38 @@ def test_mode_that_writes_no_pages_does_not_fill(monkeypatch) -> None:
     assert not command._file_pages_to_fill(_scope_run({**_OMITTED, "omitted": 5}), None)
 
 
-def _plan_run(file_pages: dict, diffs: list, regenerate: list) -> SimpleNamespace:
-    run = _scope_run(file_pages)
-    run.affected = SimpleNamespace(regenerate=regenerate)
-    run.file_diffs = [SimpleNamespace(path=p, status=status) for p, status in diffs]
-    return run
-
-
-@pytest.mark.parametrize(
-    ("omitted", "diffs", "regenerate", "looks"),
-    [
-        # Every eligible file had a page and the run adds none: no store read.
-        (0, [("a.py", "modified")], ["a.py"], False),
-        # An added file the plan renders anyway gets its page.
-        (0, [("new.py", "added")], ["new.py"], False),
-        # An added or renamed file past the budget would get none.
-        (0, [("new.py", "added")], [], True),
-        (0, [("moved.py", "renamed")], [], True),
-        # The last stamp counted files without a page, or an older index has no count.
-        (5, [("a.py", "modified")], ["a.py"], True),
-        (None, [("a.py", "modified")], ["a.py"], True),
-    ],
-)
-def test_plan_looks_up_unpaged_files_only_when_one_can_exist(
-    monkeypatch, omitted, diffs, regenerate, looks
-) -> None:
-    looked = []
+def test_plan_renders_the_near_copy_that_takes_over(monkeypatch, no_config) -> None:
+    # a.py had the page of a group of four and is gone; the stored scope omits nothing.
     monkeypatch.setattr(
-        "repowise.cli.commands.update_cmd.persistence.file_paths_without_page",
-        lambda *_a: looked.append(True) or [],
+        persistence, "_load_page_paths_and_hotspots", _stored({"gen/a.py"}, set())
     )
-    run = _plan_run({**_OMITTED, "omitted": omitted}, diffs, regenerate)
-    run.repo_path, run.parsed_files, run.graph_builder, run.git_meta_map = "repo", [], None, {}
+    run = _scope_run({**_OMITTED, "omitted": 0})
+    run.repo_path, run.graph_builder, run.git_meta_map = "repo", _Builder(), {}
+    run.git_decay_map = {}
+    run.parsed_files = [_parsed(f"gen/{name}.py") for name in "bcd"]
 
-    command._unpaged_file_paths(run)
+    assert command._unpaged_file_paths(run) == ["gen/b.py"]
 
-    assert bool(looked) is looks
+
+def test_plan_renders_an_untouched_file_that_becomes_a_hotspot(monkeypatch, no_config) -> None:
+    monkeypatch.setattr(persistence, "_load_page_paths_and_hotspots", _stored({"a.py"}, set()))
+    run = _scope_run({**_OMITTED, "omitted": 0})
+    run.repo_path, run.graph_builder, run.git_meta_map = "repo", _Builder(), {}
+    run.parsed_files = [_parsed("a.py"), _parsed("shim.py", symbols=())]
+    run.git_decay_map = {}
+    assert command._unpaged_file_paths(run) == []
+
+    run.git_decay_map = {"shim.py": {"is_hotspot": True}}
+    assert command._unpaged_file_paths(run) == ["shim.py"]
+    # A hotspot already, left without a page: a row that does not name the flag keeps it.
+    monkeypatch.setattr(
+        persistence, "_load_page_paths_and_hotspots", _stored({"a.py"}, {"shim.py"})
+    )
+    run.git_decay_map = {"shim.py": {"commit_count_90d": 9}}
+    assert command._unpaged_file_paths(run) == ["shim.py"]
+
+    monkeypatch.setattr(persistence, "_load_page_paths_and_hotspots", _stored({"a.py"}, set()))
+    run.git_decay_map = {"shim.py": {"is_hotspot": True}}
+    run.index_only, run.state = False, {}
+    assert command._unpaged_file_paths(run) == []
+    assert command.FILE_PAGE_FILL_KEY not in run.state

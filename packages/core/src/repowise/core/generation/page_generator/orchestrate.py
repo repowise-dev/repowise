@@ -316,6 +316,25 @@ class _GenerationRun:
 
         return [title for page_id, title in stored_titles(prior).items() if not goes(page_id)]
 
+    def _new_near_copies(self, copies: dict[str, str]) -> set[str]:
+        """Of *copies* (file: the one kept for it), those an update writes no page for.
+
+        One with a page is kept current; the sweep after the run decides whether it goes.
+        One whose group has no page, here or stored, is written.
+        """
+        paged = {
+            page_id
+            for page_id, page in self.gen._prior_pages.items()
+            if page.freshness_status != "tombstone"
+        }
+        rendered = {p.file_info.path for p in self.parsed_files}
+        return {
+            path
+            for path, kept in copies.items()
+            if compute_page_id("file_page", path) not in paged
+            and (kept in rendered or compute_page_id("file_page", kept) in paged)
+        }
+
     def _flow_page_count(self) -> int:
         """Flow pages this run will emit; none on a file-pages-only update."""
         if getattr(self.config, "file_pages_only", False):
@@ -389,11 +408,15 @@ class _GenerationRun:
         # scoring budget. Entry points are never dropped.
         parsed_files_for_selection = self.parsed_files
         with timed(self.timings, "generation.setup.near_clones"):
-            drop_paths = near_clone_paths(
-                code_files,
+            # Among the whole repository: an update holds one file of a group and
+            # would take it for the only one.
+            near_copies = near_clone_paths(
+                self.repo_files.values(),
                 self.pagerank,
                 enabled=getattr(self.config, "dedupe_near_clones", True),
             )
+            is_update = len(self.repo_files) > len(self.parsed_files)
+            drop_paths = self._new_near_copies(near_copies) if is_update else set(near_copies)
         if drop_paths:
             log.info("page_selection.clone_dedupe", dropped=len(drop_paths))
             code_files = [p for p in code_files if p.file_info.path not in drop_paths]
