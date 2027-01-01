@@ -189,11 +189,10 @@ def _keep_trailing_noise(match: re.Match[str]) -> str:
     return "".join(lines[cut:])
 
 
-def remove_table(existing_text: str, table_name: str) -> str:
+def remove_table(existing_text: str, table_name: str, *, include_subtables: bool = False) -> str:
     """Strip *table_name* from *existing_text*, keeping every comment.
 
-    Uses the bare-header form of :func:`replace_table`'s pattern (it does not
-    match sub-tables, so a sub-table spelling is kept with a reason), and like it
+    Uses the bare-header form of :func:`replace_table`'s pattern, and like it
     **peels the trailing comments and blank lines back off the match before
     deleting it.**
 
@@ -210,13 +209,21 @@ def remove_table(existing_text: str, table_name: str) -> str:
     trailing run is preserved, because only the trailing run can belong to
     something else.
 
-    The bare ``[table.name]`` spelling is still the only one recognised, so a
-    table written as a quoted key or nested inline under its parent survives
-    silently. Callers must re-parse the result and confirm the key is gone
-    rather than trusting the returned text.
+    With ``include_subtables`` the sub-tables (``[table.name.env]``, and deeper)
+    go with the table. A server whose environment is written as its own table is
+    the same server, and leaving the sub-table behind leaves the key in the
+    parse, so the caller's re-parse refuses the removal and the server stays
+    installed. Off by default: ``[features]`` is Codex's own table, and a
+    ``[features.something]`` under it is the user's, not ours.
+
+    The bare ``[table.name]`` spelling (with its sub-tables, when asked for) is
+    still the only one recognised, so a table written as a quoted key or nested
+    inline under its parent survives silently. Callers must re-parse the result
+    and confirm the key is gone rather than trusting the returned text.
     """
+    header = re.escape(table_name) + (r"(?:\.[^\]\n]+)*" if include_subtables else "")
     table_re = re.compile(
-        r"(?ms)^\s*\[" + re.escape(table_name) + r"\]\s*\n.*?(?=^\s*\[|\Z)",
+        r"(?ms)^\s*\[" + header + r"\]\s*\n.*?(?=^\s*\[|\Z)",
     )
 
     remaining = table_re.sub(_keep_trailing_noise, existing_text)
