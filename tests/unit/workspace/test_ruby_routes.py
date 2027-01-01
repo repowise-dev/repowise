@@ -405,6 +405,25 @@ end
         assert "http::DELETE::/profile" not in ids
         assert "http::GET::/profile/status" in ids
 
+    def test_a_scope_path_option_is_read_after_other_options(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "config/routes.rb",
+            """Rails.application.routes.draw do
+  scope module: 'admin', path: 'backoffice' do
+    resources :users, only: :index
+  end
+  scope module: 'internal' do
+    get 'status', to: 'status#show'
+  end
+end
+""",
+        )
+        assert _provider_ids(tmp_path) == {
+            "http::GET::/backoffice/users",
+            "http::GET::/status",
+        }
+
 
 class TestSinatraRoutes:
     def test_basic_and_modular_sinatra(self, tmp_path: Path) -> None:
