@@ -71,6 +71,29 @@ def test_json_string_and_request_message_shapes() -> None:
     }
 
 
+def test_a_request_message_built_with_an_initializer() -> None:
+    found = _consumers("""
+        public class OrderingService(HttpClient client)
+        {
+            public Task Create(Order order) => client.SendAsync(new HttpRequestMessage
+            {
+                Method = HttpMethod.Post,
+                RequestUri = new Uri("http://ordering/api/orders"),
+                Content = JsonContent.Create(order, options: new() { WriteIndented = true }),
+            });
+            public Task Get(int id) =>
+                client.SendAsync(new HttpRequestMessage() { RequestUri = new Uri($"http://ordering/api/orders/{id}") });
+            public Task Any(HttpMethod m) =>
+                client.SendAsync(new HttpRequestMessage { Method = m, RequestUri = new Uri("http://o/api/any") });
+            public Task Bare() => client.SendAsync(new HttpRequestMessage { Method = HttpMethod.Get });
+        }
+    """)
+    assert found == {
+        4: ("http::POST::/api/orders", ContractOrigin.CLIENT_CALL),
+        11: ("http::GET::/api/orders/{param}", ContractOrigin.CLIENT_CALL),
+    }
+
+
 def test_names_that_do_not_settle_are_refused() -> None:
     found = _consumers("""
         public class Client(HttpClient http)
