@@ -207,7 +207,8 @@ Deletion-ready only at `>= 0.7` with no risk factor.
   parameterless constructor still counts every class reaching its type. A type
   carrying an attribute that a loop over types reads
   (`GetCustomAttribute<FooAttribute>()`, `IsDefined(typeof(FooAttribute))`), or
-  one deriving it, is live, and so are its subclasses. A file a .NET reference assembly (`ref/*.cs`) lists is
+  one deriving it, is live, and so are its subclasses. So is a class with PowerShell's
+  module hooks (`IModuleAssemblyInitializer`, `IModuleAssemblyCleanup`). A file a .NET reference assembly (`ref/*.cs`) lists is
   never reported, and packaged projects are held at `0.30` by
   `published_api.py`.
 - **C# classes a tool or host loads** (`framework_edges/dotnet_roots.py`): a
@@ -262,6 +263,8 @@ A method is left out when something Repowise cannot see may run it:
   delegate
 - a project that ships as a package, for a public or protected method
 - a used overload with as many parameters, since the two are easy to confuse
+- its object given to the script of a page (CefSharp, WebView2, the `WebBrowser`
+  control), which calls each method by name
 - a documentation page that embeds a region of its file (`snippet: name`)
 - a Unity project or package, where the engine and the scenes call methods by name
 
