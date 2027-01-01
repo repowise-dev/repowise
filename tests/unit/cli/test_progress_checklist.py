@@ -316,3 +316,101 @@ def test_generation_done_row_counts_pages_made_including_its_paid_tier() -> None
     assert lines[0].startswith("    ✓ Curating onboarding docs · 4 pages")
     assert lines[1].startswith("    ✓ Writing overview and subsystem pages · 6 pages")
     assert lines[2].startswith("  ✓ Generating pages · 132 pages")
+
+
+def test_split_generation_has_no_structural_eta_while_model_pages_run() -> None:
+    """Infra pages run after modules. The SCC row's average predicts 45s even hours out."""
+    console, buf = _console(terminal=False)
+    clock = _Clock()
+    with make_progress(console, cost=True) as bar:
+        bar.get_time = clock
+        callback = RichProgressCallback(bar, console)
+        callback.on_phase_start("generation", None)
+        callback.on_phase_start("generation", 3288)
+        callback.on_phase_start("generation.llm", 103)
+        for _ in range(3284):
+            callback.on_item_done("generation")
+        callback.on_item_label("generation", "scc-1234")
+        clock.now += 36824
+        estimate = checklist.time_left(3284, 3288, 36824)
+        assert estimate is not None and checklist.format_time_left(estimate) == "about 45s left"
+        for _ in range(67):
+            callback.on_item_done("generation.llm")
+        for _ in range(2):
+            frame = _render(bar)
+            assert "Generating structural pages" in frame
+            assert "3,284/3,288 pages" in frame
+            assert "about 45s left" not in frame
+            assert "left" in frame  # the model row still has an estimate
+            clock.now += 80
+            callback.on_item_done("generation.llm")
+        for _ in range(4):
+            callback.on_item_done("generation")
+        for _ in range(34):
+            callback.on_item_done("generation.llm")
+        callback.on_phase_done("generation.llm")
+        callback.on_phase_done("generation")
+        assert not any(task.visible for task in bar.tasks)
+    assert _render(bar).strip() == ""
+    assert sum("Generating pages · 3,391 pages" in row for row in _done_rows(buf)) == 1
+
+
+@pytest.mark.parametrize(("total", "made"), [(None, 5), (0, 0), (7, 10), (10, 7)])
+def test_generation_counts_actual_pages(total, made) -> None:
+    console, buf = _console(terminal=False)
+    with make_progress(console) as bar:
+        callback = RichProgressCallback(bar, console)
+        callback.on_phase_start("generation", total)
+        for _ in range(made):
+            callback.on_item_done("generation")
+        callback.on_phase_done("generation")
+        assert not any(task.visible for task in bar.tasks)
+    [row] = _done_rows(buf)
+    assert "Generating pages" in row
+    if made:
+        assert f"· {made} pages" in row
+    assert "0/0" not in buf.getvalue()
+
+
+def test_new_generation_does_not_inherit_split_label_eta_or_model_count() -> None:
+    console, buf = _console(terminal=False)
+    with make_progress(console, cost=True) as bar:
+        cb = RichProgressCallback(bar, console)
+        for phase in ("generation", "generation.llm"):
+            cb.on_phase_start(phase, 1)
+            cb.on_item_done(phase)
+        cb.on_phase_done("generation.llm")
+        cb.on_phase_done("generation")
+        cb.on_phase_start("generation", None)
+        cb.on_item_done("generation")
+        cb.on_phase_start("generation", 3)
+        [task] = bar.tasks
+        assert task.visible and task.completed == 1
+        assert not task.fields.get("hide_eta")
+        assert "structural" not in task.description
+        cb.on_phase_done("generation")
+    assert "Generating pages · 1 page" in _done_rows(buf)[-1]
+    assert sum("Writing overview" in row for row in _done_rows(buf)) == 1
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_generation_restart_drops_an_unfinished_model_row(terminal: bool) -> None:
+    console, buf = _console(terminal=terminal)
+    with make_progress(console) as bar:
+        cb = RichProgressCallback(bar, console)
+        cb.on_phase_start("generation", None)
+        cb.on_phase_start("generation.llm", 4)
+        cb.on_item_done("generation.llm")
+        cb.on_phase_start("generation", 3)  # Updating the total is not a restart.
+        assert "1/4 pages" in _render(bar)
+        cb.on_phase_failed("generation")
+
+        cb.on_phase_start("generation", 1)
+        assert "Writing overview" not in _render(bar)
+        cb.on_phase_done("generation.llm")  # No model pages in the new run.
+        cb.on_item_done("generation")
+        cb.on_phase_done("generation")
+        assert not any(task.visible for task in bar.tasks)
+    if not terminal:
+        [row] = _done_rows(buf)
+        assert "Generating pages · 1 page" in row

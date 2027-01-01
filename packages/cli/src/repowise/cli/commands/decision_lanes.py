@@ -82,6 +82,16 @@ def still_pending_after(outcome: DecisionLaneOutcome | None) -> tuple[str, ...] 
     return outcome.still_pending if outcome is not None else None
 
 
+def _report_lane_error(exc: Exception) -> None:
+    # Do not expose exception messages, which can include paths or credentials.
+    if isinstance(exc, TimeoutError):
+        console.print("[yellow]Decision processing timed out.[/yellow]")
+    elif isinstance(exc, PermissionError):
+        console.print("[yellow]Permission denied during decision processing.[/yellow]")
+    elif isinstance(exc, ConnectionError):
+        console.print("[yellow]Connection failed during decision processing.[/yellow]")
+
+
 async def run_and_report_lanes(
     session_factory: Any,
     repo_id: str,
@@ -116,15 +126,18 @@ async def run_and_report_lanes(
     except Exception as exc:
         # Broad on purpose: the pages are already written, so any store or model
         # failure here must leave the lanes pending, not lose the run's state write.
-        logger.warning("decision_lanes_failed", error=str(exc), exc_info=True)
-        console.print(f"[yellow]Decision extraction failed ({exc}).[/yellow]")
+        logger.warning("decision_lanes_failed", error_type=type(exc).__name__)
+        _report_lane_error(exc)
         outcome = DecisionLaneOutcome(found=0, still_pending=plan.lanes)
     if cost_tracker is not None:
         await cost_tracker.flush()
-    console.print(f"Decisions from {label}: [bold]{outcome.found}[/bold] found.")
+    completed = tuple(lane for lane in plan.lanes if lane not in outcome.still_pending)
+    if completed:
+        console.print(f"Decisions from {lanes_label(completed)}: [bold]{outcome.found}[/bold] found.")
     if outcome.still_pending:
         console.print(
-            f"[yellow]Decisions from {lanes_label(outcome.still_pending)} failed.[/yellow] "
-            "The next model run retries them."
+            f"[yellow]Decision extraction failed for {lanes_label(outcome.still_pending)}.[/yellow] "
+            "New architectural decisions from these sources may be missing. "
+            "Failed sources remain pending."
         )
     return outcome

@@ -58,8 +58,10 @@ class TimeLeftColumn(ProgressColumn):
     """Time left, only when the step has a total and a measured rate."""
 
     def render(self, task: Task) -> Text:
+        if task.finished or task.fields.get("hide_eta"):
+            return Text("")
         left = checklist.time_left(task.completed, task.total, task.elapsed)
-        if left is None or task.finished:
+        if left is None:
             return Text("")
         return Text(checklist.format_time_left(left), style=DIM)
 

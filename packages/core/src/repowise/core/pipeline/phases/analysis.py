@@ -535,10 +535,23 @@ async def _run_decision_extraction(
         _phase_done(progress, "decisions")
         return report
     except Exception as exc:
-        if progress:
-            progress.on_message("warning", f"Decision extraction skipped: {exc}")
-        _phase_done(progress, "decisions")
+        _report_extraction_failure(exc, progress, lane_only=only_sources is not None)
         return None
+
+
+def _report_extraction_failure(
+    exc: Exception, progress: ProgressCallback | None, *, lane_only: bool
+) -> None:
+    # Lane runs without a progress sink have a CLI handler for safe categories.
+    if (
+        lane_only
+        and progress is None
+        and isinstance(exc, (TimeoutError, PermissionError, ConnectionError))
+    ):
+        raise exc
+    if progress:
+        progress.on_message("warning", f"Decision extraction skipped: {exc}")
+    _phase_done(progress, "decisions")
 
 
 def _index_sources(policy: Any, only_sources: Container[str] | None) -> tuple[str, ...]:

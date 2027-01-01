@@ -61,7 +61,7 @@ from repowise.cli.helpers import (
     unused_key_note,
 )
 from repowise.cli.providers import is_free_embedder
-from repowise.core.decision_lanes import plan_decision_lanes
+from repowise.core.decision_lanes import lanes_label, plan_decision_lanes
 from repowise.core.index_scope import (
     FAST_TO_FULL_COMMAND,
     file_page_scope,
@@ -443,6 +443,9 @@ async def _run_upgrade(
         cost_tracker=cost_tracker,
     )
 
+    if lanes and lanes.still_pending:
+        console.print("The documentation update will continue.")
+
     # 6. Persist pages + a GenerationJob marker, then build the FTS index.
     retired_page_ids = await _persist_upgrade_pages(
         sf, repo_id, generated_pages, vector_store, stub_fallbacks
@@ -787,14 +790,13 @@ async def _repository_page_count(sf: Any, repo_id: Any, *, fallback: int) -> int
 
 
 def _report_placeholders(count: int, reasons: list[str]) -> None:
-    """Name the pages the model failed and the command that refills them."""
+    """Report structural placeholders and the reasons for them."""
     if not count:
         return
     lines = "".join(f"  [dim]· {r[:160]}[/dim]\n" for r in reasons[:3])
     console.print(
         f"[yellow]{count} page(s) could not be written by the model[/yellow] "
-        f"and kept a placeholder rendered from structure.\n{lines}"
-        "  Run [bold]repowise generate[/bold] to write just those pages."
+        f"and kept a placeholder rendered from structure.\n{lines}".rstrip()
     )
 
 
@@ -1088,11 +1090,26 @@ def _report_upgrade(
 ) -> None:
     failed = outcome.get("stub_fallbacks", 0)
     how = "built from code" if keyless else "written"
+    pending = outcome.get("decision_lanes_pending")
+    title = (
+        "[bold yellow]Upgrade complete with warnings[/]"
+        if pending
+        else "[bold green]Upgrade complete[/]"
+    )
     console.print(
-        f"[bold green]Upgrade complete[/bold green] in {elapsed:.1f} s: "
+        f"{title} in {elapsed:.1f} s: "
         f"{len(generated_pages) - failed} documentation pages {how}, full git history."
     )
     _report_placeholders(failed, outcome.get("stub_reasons", []))
+    if pending:
+        console.print(
+            f"[yellow]Decision extraction incomplete for {lanes_label(pending)}.[/yellow]\n"
+            "  Review pending work: [bold]repowise status[/bold]\n"
+            "  Preview retry from the repository directory: "
+            "[bold]repowise generate --unwritten --cascade none --dry-run[/bold]"
+        )
+    elif failed:
+        console.print("  Run [bold]repowise generate[/bold] to fill in missing pages.")
     if outcome["search"]["semantic"] != "available":
         console.print(
             "[yellow]Semantic search is off.[/yellow] Run "

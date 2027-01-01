@@ -250,6 +250,24 @@ class RichProgressCallback:
         self._show_upcoming(stage)
         self._print_above_live(lambda: print_stage(self._progress.console, stage, total))
 
+    def _prepare_generation(self, phase: str, begins: bool) -> None:
+        if begins and phase in ("generation", "generation.llm"):
+            # A restart owns fresh rows, even if a previous subphase never finished.
+            for name in (phase, *_PHASE_PARTS.get(phase, ())):
+                task_id = self._tasks.pop(name, None)
+                if task_id is not None:
+                    self._progress.remove_task(task_id)
+                self._done.discard(name)
+                self._done_counts.pop(name, None)
+        if phase == "generation.llm" and "generation" in self._tasks:
+            # Infra pages run after model-written modules. The structural rate
+            # cannot predict how long that gap will last.
+            self._progress.update(
+                self._tasks["generation"],
+                description=checklist.running_label("Generating structural pages…"),
+                hide_eta=True,
+            )
+
     def on_phase_start(self, phase: str, total: int | None) -> None:
         label = checklist.running_label(_PHASE_LABELS.get(phase, f"{phase}…"))
         # A pipe or log file never sees the live row, so a long step would
@@ -259,6 +277,7 @@ class RichProgressCallback:
             self._print_above_live(
                 lambda: self._progress.console.print(checklist.start_line(label), highlight=False)
             )
+        self._prepare_generation(phase, begins)
         self._done.discard(phase)
         self._done_counts.pop(phase, None)
         # If phase already has a task, update its total and make visible
@@ -312,7 +331,9 @@ class RichProgressCallback:
         self._done_counts[phase] = count
         line = checklist.done_line(
             checklist.FinishedStep(
-                label=str(task.description),
+                label=checklist.running_label(_PHASE_LABELS[phase])
+                if phase in _PHASE_PARTS
+                else str(task.description),
                 completed=count,
                 total=None,
                 unit=str(task.fields.get("unit", "")),
