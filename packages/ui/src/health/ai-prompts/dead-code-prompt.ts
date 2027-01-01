@@ -12,7 +12,7 @@ import {
 import { formatNumber } from "../../lib/format";
 
 // ─────────────────────────────────────────────────────────────────────
-// Dead-code cleanup prompt (bulk: the safe-to-delete pile)
+// Dead-code prompt: remove what is safe to delete, investigate the rest
 // ─────────────────────────────────────────────────────────────────────
 
 export interface DeadCodePromptFinding {
@@ -23,6 +23,10 @@ export interface DeadCodePromptFinding {
   lines?: number | null;
   confidence?: number | null;
   risk_factors?: string[] | null;
+  /** The engine's verdict. Anything but `true` is for review and never listed for deletion. */
+  safe_to_delete?: boolean | null;
+  /** Why deletion is withheld, for a finding for review. */
+  review_reason?: string | null;
 }
 
 export interface BuildDeadCodePromptOptions {
@@ -34,21 +38,33 @@ export interface BuildDeadCodePromptOptions {
 // Files listed by name; the rest are counted so the scope stays visible.
 const MAX_DEAD_CODE_FILES = 20;
 
-const CONSTRAINTS = [
-  "**Verify before deleting.** Each entry was flagged by static analysis, not proven dead. Search the whole repo (including config, DI containers, string-based imports, templates, and tests) for every symbol before removing it.",
-  "Watch for dynamic access: reflection, `getattr`/`importlib`, dependency-injection registries, plugin discovery, serialization, and public-API re-exports can use code that looks unreferenced.",
+const SAFE_CONSTRAINTS = [
+  "**Verify before deleting.** Static analysis found no use; it did not prove there is none. Search the whole repo (including config, DI containers, string-based imports, templates, and tests) for every symbol before removing it.",
   "Delete in small, reviewable commits grouped by area — not one giant sweep. Keep each commit independently revertible.",
   "Run the full test suite (and a build/type-check) after each group. If anything fails, the symbol wasn't dead — restore it and note why.",
   "Remove now-orphaned imports, fixtures, and tests that only existed for the deleted code.",
-  "If a finding turns out to be reachable, mark it as a false positive in your summary instead of forcing the deletion.",
 ];
 
-const EXPECTED = [
-  "1. A short plan grouping the deletions into safe, independently-revertible commits.",
-  "2. The deletions themselves, with the cross-repo search you ran to confirm each one is unused.",
-  "3. The test/build result after each group.",
-  "4. A list of any findings you skipped as false positives, with the reference that kept them alive.",
+const REVIEW_CONSTRAINTS = [
+  "**Do not delete anything listed for review.** Something speaks against each of those deletions. Find out whether the code is used, and report what you found.",
 ];
+
+const SHARED_CONSTRAINTS = [
+  "Watch for dynamic access: reflection, `getattr`/`importlib`, dependency-injection registries, plugin discovery, serialization, and public-API re-exports can use code that looks unreferenced.",
+  "If a finding turns out to be reachable, mark it as a false positive in your summary.",
+];
+
+const SAFE_EXPECTED = [
+  "A short plan grouping the deletions into safe, independently-revertible commits.",
+  "The deletions themselves, with the cross-repo search you ran to confirm each one is unused.",
+  "The test/build result after each group.",
+];
+
+const REVIEW_EXPECTED = [
+  "For each finding for review: used, unused or cannot tell, with the reference or the searches that show it. I decide what is deleted.",
+];
+
+const SHARED_EXPECTED = ["A list of the false positives, with the reference that keeps each one alive."];
 
 type FileGroup = [path: string, findings: DeadCodePromptFinding[]];
 
@@ -71,12 +87,15 @@ function fileEntry([path, fs]: FileGroup): string {
   const symbols = fs.map((f) => f.symbol_name).filter(Boolean).join(", ");
   const kinds = Array.from(new Set(fs.map((f) => f.kind).filter(Boolean)));
   const reason = fs.map((f) => f.reason).filter(Boolean)[0];
+  const withheld = Array.from(new Set(fs.map((f) => f.review_reason).filter(Boolean)));
   const risk = Array.from(new Set(fs.flatMap((f) => f.risk_factors ?? [])));
   return [
     `- \`${path}\`${symbols ? ` — ${symbols}` : ""}`,
     kinds.length ? `  - Kind: ${kinds.join(", ")}` : null,
     reason ? `  - Why flagged: ${reason}` : null,
-    risk.length
+    withheld.length ? `  - Why not safe to delete: ${withheld.join("; ")}` : null,
+    // The reason names the risk where the host sends one.
+    risk.length && !withheld.length
       ? `  - Runtime-load risk to rule out first: ${risk.map(deadCodeRiskFactorLabel).join(", ")}`
       : null,
   ]
@@ -84,35 +103,66 @@ function fileEntry([path, fs]: FileGroup): string {
     .join("\n");
 }
 
+/** One group of the prompt: its files, the largest first, under its own heading. */
+function groupSection(heading: string, findings: DeadCodePromptFinding[]): string[] {
+  if (findings.length === 0) return [];
+  const files = groupByFile(findings);
+  const hidden = files.length - MAX_DEAD_CODE_FILES;
+  return [
+    `## ${heading} (largest first)`,
+    "",
+    files.slice(0, MAX_DEAD_CODE_FILES).map(fileEntry).join("\n"),
+    hidden > 0
+      ? `…and ${hidden} more file${pluralS(hidden)} in this group (open the dead-code report in repowise for the full list).`
+      : "",
+    "",
+  ];
+}
+
+const numbered = (items: string[]) => items.map((item, i) => `${i + 1}. ${item}`);
+
+function lastWord(flavor: AiPromptFlavor, deletes: boolean): string {
+  const before = deletes ? "before you delete anything" : "before you call it unused";
+  return flavor === "claude-code-mcp"
+    ? `For each file, call \`get_risk([...])\` to see who still imports it and \`get_context([...])\` for its exported surface ${before} — repowise already mapped the dependency graph, so use it instead of grepping blind. A file with live dependents is not dead; surface that and skip it.`
+    : `Start with the largest files. For each, run a repo-wide search for its name and every exported symbol ${before} — the analyzer can't see dynamic or string-based references. A file with live dependents is not dead; skip it and say so.`;
+}
+
 export function buildDeadCodeAiPrompt({
   findings,
   flavor = "generic",
   repoName,
 }: BuildDeadCodePromptOptions): string {
-  const files = groupByFile(findings);
-  const hidden = files.length - MAX_DEAD_CODE_FILES;
+  const safe = findings.filter((f) => f.safe_to_delete === true);
+  const review = findings.filter((f) => f.safe_to_delete !== true);
+  const count = (group: DeadCodePromptFinding[]) =>
+    `**${group.length}** finding${pluralS(group.length)}, ${formatNumber(reclaimableLines(group))} lines`;
 
   return joinSections([
     FLAVOR_PREAMBLE[flavor],
     "",
-    `## Dead-code cleanup${repoSuffix(repoName)}`,
+    `## ${safe.length > 0 ? "Dead-code cleanup" : "Dead-code review"}${repoSuffix(repoName)}`,
     "",
     bulletList([
-      `Files in this pile: **${files.length}**`,
-      `Estimated reclaimable lines: **${formatNumber(reclaimableLines(findings))}**`,
-      "Source: repowise dead-code analysis (high-confidence, safe-to-delete tier).",
+      ...(safe.length > 0 ? [`Safe to delete: ${count(safe)}`] : []),
+      ...(review.length > 0 ? [`For review: ${count(review)}`] : []),
+      "Source: repowise dead-code analysis.",
     ]),
     "",
-    "## Files to clean up (largest first)",
-    "",
-    files.slice(0, MAX_DEAD_CODE_FILES).map(fileEntry).join("\n"),
-    hidden > 0
-      ? `…and ${hidden} more file${pluralS(hidden)} in the same pile (open the dead-code report in repowise for the full list).`
-      : "",
-    "",
-    ...closingSections(CONSTRAINTS, EXPECTED),
-    flavor === "claude-code-mcp"
-      ? "For each file, call `get_risk([...])` to see who still imports it and `get_context([...])` for its exported surface before deleting — repowise already mapped the dependency graph, so use it instead of grepping blind. A file with live dependents is not dead; surface that and skip it."
-      : "Start with the largest files. For each, run a repo-wide search for its name and every exported symbol before you delete anything — the analyzer can't see dynamic or string-based references. A file with live dependents is not dead; skip it and say so.",
+    ...groupSection("Safe to delete: verify, then remove", safe),
+    ...groupSection("For review: investigate, do not delete", review),
+    ...closingSections(
+      [
+        ...(review.length > 0 ? REVIEW_CONSTRAINTS : []),
+        ...(safe.length > 0 ? SAFE_CONSTRAINTS : []),
+        ...SHARED_CONSTRAINTS,
+      ],
+      numbered([
+        ...(safe.length > 0 ? SAFE_EXPECTED : []),
+        ...(review.length > 0 ? REVIEW_EXPECTED : []),
+        ...SHARED_EXPECTED,
+      ]),
+    ),
+    lastWord(flavor, safe.length > 0),
   ]);
 }

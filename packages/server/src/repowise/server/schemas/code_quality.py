@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from repowise.core.analysis.dead_code.deletion_gate import is_safe
+from repowise.core.analysis.dead_code.deletion_gate import deletion_verdict
 from repowise.core.analysis.dead_code.risk_factors import (
     path_risk_factors,
 )
@@ -32,8 +32,10 @@ class DeadCodeFindingResponse(PreviewLabelled, BaseModel):
     # factors, not the raw persisted boolean. A config/bootstrap/database/
     # environment/script file is never deletion-ready even when stored safe.
     safe_to_delete: bool
-    # Why this finding is a review candidate rather than a delete (empty for
-    # ordinary modules). Drives the UI risk chips.
+    #: Why it is for review and not safe to delete; None when it is safe. Not
+    #: ``reason``, which says why it was flagged.
+    review_reason: str | None = None
+    # Runtime-load risk of the path (empty for ordinary modules).
     risk_factors: list[str]
     # Human-readable signals behind the finding (in_degree, commit age, risk).
     evidence: list[str]
@@ -64,6 +66,7 @@ class DeadCodeFindingResponse(PreviewLabelled, BaseModel):
                 evidence = []
         except (AttributeError, TypeError, ValueError):
             evidence = []
+        verdict = deletion_verdict(obj)
         return cls(
             id=obj.id,  # type: ignore[attr-defined]
             kind=obj.kind,  # type: ignore[attr-defined]
@@ -75,7 +78,8 @@ class DeadCodeFindingResponse(PreviewLabelled, BaseModel):
             lines=obj.lines,  # type: ignore[attr-defined]
             start_line=obj.start_line,  # type: ignore[attr-defined]
             end_line=obj.end_line,  # type: ignore[attr-defined]
-            safe_to_delete=is_safe(obj),
+            safe_to_delete=verdict.safe,
+            review_reason=None if verdict.safe else verdict.reasons[0],
             risk_factors=list(path_risk_factors(file_path)),
             evidence=evidence,
             primary_owner=obj.primary_owner,  # type: ignore[attr-defined]

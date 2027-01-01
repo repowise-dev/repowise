@@ -836,7 +836,7 @@ async def _dead_code(c: _Collector) -> None:
 
     No whole file: it is a candidate to check, not work to order.
     """
-    from repowise.core.analysis.dead_code.serving import is_safe
+    from repowise.core.analysis.dead_code.deletion_gate import deletion_verdict
     from repowise.core.analysis.finding_registry import excluded_types
 
     excluded = excluded_types()
@@ -846,7 +846,7 @@ async def _dead_code(c: _Collector) -> None:
         path, kind, symbol = f.file_path, f.kind, f.symbol_name
         if not c.sells("dead-code", "dead_code", kind, language_of(path), path=path, symbol=symbol):
             continue
-        safe = is_safe(f)
+        verdict = deletion_verdict(f)
         lines = int(f.lines or 0)
         ref = dead_code_ref(kind, symbol, path)
         c.add(
@@ -856,15 +856,15 @@ async def _dead_code(c: _Collector) -> None:
             rule=kind,
             layer="dead_code",
             identity=ref,
-            title=f"{'Delete' if safe else 'Verify, then delete'} {symbol} in {path}",
+            title=f"{'Delete' if verdict.safe else 'Check whether anything uses'} {symbol} in {path}",
             path=path,
             locations=[_location(path, symbol, f.start_line, f.end_line)],
             facts=c.facts(path, lines_removed=lines, confidence=float(f.confidence)),
             basis="inferred",
             confidence="high",
             size=size("lines_removed", lines),
-            safe_to_delete=safe,
-            first_step=None if safe else "Check for dynamic or reflective use before deleting.",
+            safe_to_delete=verdict.safe,
+            first_step=None if verdict.safe else f"For review: {verdict.reasons[0]}.",
         )
 
 
