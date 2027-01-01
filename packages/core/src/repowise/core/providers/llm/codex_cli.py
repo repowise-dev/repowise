@@ -441,6 +441,8 @@ class CodexCliProvider(AgentCliProvider):
     concurrency_env = _CONCURRENCY_ENV
     # No validation: the codex catalog decides, and an unlisted slug is passed through.
     validates_model_name = False
+    # Real token counts; the prefixed label prices a subscription seat at $0.00.
+    records_cost = True
 
     def exec_timeout_seconds(self) -> float:
         return _EXEC_TIMEOUT_SECONDS  # a module global, so tests can patch it
@@ -478,6 +480,17 @@ class CodexCliProvider(AgentCliProvider):
 
     def build_stdin(self, system_prompt: str, user_prompt: str) -> str:
         return _combine_prompt(system_prompt, user_prompt)
+
+    def should_record_cost(self, response: GeneratedResponse) -> bool:
+        # A count Codex did not report parses as 0, so a row would understate the
+        # call. The raw usage tells that apart from a reported 0.
+        usage = response.usage
+        return (
+            super().should_record_cost(response)
+            and not usage.get("estimated")
+            and usage.get("input_tokens") is not None
+            and usage.get("output_tokens") is not None
+        )
 
     def parse_output(self, stdout: str, stderr: str) -> GeneratedResponse:
         content, usage = _parse_jsonl(stdout)
