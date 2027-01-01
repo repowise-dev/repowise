@@ -191,4 +191,12 @@ describe("the kind of a finding", () => {
       expect(screen.queryByText("my rule")).toBeNull();
     }
   });
+
+  it("shows the commit column only when a finding has a commit", () => {
+    const plain = finding("src/a.ts", "low");
+    const { rerender } = render(<SecurityFindingsTable findings={[plain]} />);
+    expect(screen.queryByText("Committed")).toBeNull();
+    rerender(<SecurityFindingsTable findings={[plain, { ...finding("src/b.ts", "low"), commit_at: "2026-10-01T00:00:00Z" }]} />);
+    expect(screen.getByText("Committed")).toBeInTheDocument();
+  });
 });
