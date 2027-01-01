@@ -3601,6 +3601,7 @@ export interface MeasuredDriver {
 
 /** What runtime evidence says about one function, from its basis run. */
 export interface MeasuredFunction {
+  own_wait_share?: number | null;
   symbol_id: string;
   file_path: string;
   tier: "measured" | "ranked";
@@ -3693,6 +3694,7 @@ export interface MeasuredRow {
   run_id: string;
   rank: number;
   share: number | null;
+  wait_share?: number | null;
   share_low: number | null;
   share_high: number | null;
   inclusive: number | null;
@@ -5375,6 +5377,7 @@ export interface RouteRow {
   run_id: string;
   rank: number;
   share: number | null;
+  wait_share?: number | null;
   share_low: number | null;
   share_high: number | null;
   inclusive: number | null;
@@ -6097,6 +6100,7 @@ export interface StatementRow {
   run_id: string;
   rank: number;
   share: number | null;
+  wait_share?: number | null;
   share_low: number | null;
   share_high: number | null;
   inclusive: number | null;
