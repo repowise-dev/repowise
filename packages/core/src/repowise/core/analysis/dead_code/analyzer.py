@@ -115,6 +115,7 @@ from .passes.unused_internals import UnusedInternalPass
 from .passes.unused_methods import UnusedMethodPass
 from .passes.zombie_packages import ZombiePackagePass
 from .published_api import BuildFacts, demote_published_api
+from .python_module_reads import withhold_computed_reads
 from .risk_factors import (
     RISK_CAP_CONFIDENCE,
     Doubt,
@@ -518,6 +519,7 @@ class DeadCodeAnalyzer:
         )
 
         findings = mark_load_time_calls(findings, self._source_map, self._repo_root)
+        findings = withhold_computed_reads(findings, self.graph, self._source_map)
         return apply_deletion_gate(findings, self.graph, self._repo_root, self._open)
 
     def _detect_zombie_packages(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
