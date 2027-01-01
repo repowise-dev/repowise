@@ -115,13 +115,14 @@ function LineSuffix({ line }: { line: number | string | null | undefined }) {
 }
 
 /** A directory that clips in the middle: the head gives way, the last folder stays.
- * The head shrinks alone until it is gone: a last folder that loses even part of a pixel is cut too. */
+ * The head shrinks alone, down to a letter and its ellipsis: narrower, one letter stood before the last
+ * folder with no sign of a cut ("tintegration"). Only then the last folder is cut too. */
 function DirClip({ dir, trailingSlash = false }: { dir: string; trailingSlash?: boolean }) {
   const { head, tail } = splitDirTail(dir);
   const end = trailingSlash ? "/" : "";
   return (
     <>
-      {head ? <span className={cn("min-w-0 shrink-[9999] truncate", DIM)}>{head}/</span> : null}
+      {head ? <span className={cn("min-w-[2ch] shrink-[9999] truncate", DIM)}>{head}/</span> : null}
       <span className={cn("min-w-0 truncate", DIM)}>
         {tail}
         {end}
