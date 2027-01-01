@@ -35,31 +35,30 @@ def _key(decl: Any) -> str:
     return package_key(decl.ecosystem, lookup_key(decl.ecosystem, decl.name))
 
 
-def _split_by_import(
-    index: UsageIndex, language: dict[str, str]
-) -> tuple[set[str], set[str], set[str]]:
-    """The declared packages as ``(imported, not imported, not decided)``.
-
-    Not decided where no import is linked and the name does not tell what code imports:
-    NuGet's ``linq2db`` is ``LinqToDB``, and Maven coordinates name no Java package.
-    """
-    used: set[str] = set()
-    absent: set[str] = set()
-    unknown: set[str] = set()
+def _packages_by_file(index: UsageIndex, language: dict[str, str]) -> dict[str, set[str]]:
+    """The declared packages each file imports, by link or by import name."""
+    out: dict[str, set[str]] = {}
+    decl_by_id = {d.id: d for d in index.declarations}
+    for src, dst, _names in index.edges:
+        decl = decl_by_id.get(index.nodes.get(dst))  # type: ignore[arg-type]
+        if decl is not None:
+            out.setdefault(src, set()).add(_key(decl))
     for decl in index.declarations:
-        _found, nodes = index.match(decl.name, decl.ecosystem)
-        told = decl.ecosystem in _IMPORTED_BY_NAME or (
-            decl.ecosystem == "pypi" and pypi_dist_key(decl.name) in PYPI_IMPORT_NAMES
-        )
-        # A name alone can be another ecosystem's: Python's ``glob`` is not npm's.
-        imported = any(
-            basis == "declared"
-            or LANGUAGE_ECOSYSTEM.get(language.get(src, ""), decl.ecosystem) == decl.ecosystem
-            for node, basis in nodes.items()
-            for src, _names in index.by_target.get(node, ())
-        )
-        (used if imported else absent if told else unknown).add(_key(decl))
-    return used, absent - used, unknown - used - absent
+        for node, basis in index.match(decl.name, decl.ecosystem)[1].items():
+            for src, _names in index.by_target.get(node, ()) if basis == "inferred" else ():
+                # A name alone can be another ecosystem's: Python's ``glob`` is not npm's.
+                spoken = LANGUAGE_ECOSYSTEM.get(language.get(src, ""), decl.ecosystem)
+                if spoken == decl.ecosystem:
+                    out.setdefault(src, set()).add(_key(decl))
+    return out
+
+
+def _name_tells_import(decl: Any) -> bool:
+    """Whether the package name says what code imports: NuGet's ``linq2db`` is
+    ``LinqToDB``, and Maven coordinates name no Java package."""
+    return decl.ecosystem in _IMPORTED_BY_NAME or (
+        decl.ecosystem == "pypi" and pypi_dist_key(decl.name) in PYPI_IMPORT_NAMES
+    )
 
 
 async def component_inventory(
@@ -85,12 +84,7 @@ async def component_inventory(
     entries = {n for n, _l, e in nodes if e}
 
     index = await load_usage_index(session, repository_id)
-    decl_by_id = {d.id: d for d in index.declarations}
-    packages_of: dict[str, set[str]] = {}
-    for src, dst, _names in index.edges:
-        decl = decl_by_id.get(index.nodes.get(dst))  # type: ignore[arg-type]
-        if decl is not None:
-            packages_of.setdefault(src, set()).add(_key(decl))
+    packages_of = _packages_by_file(index, language)
 
     components = []
     for comp in found.resolved.components:
@@ -126,17 +120,19 @@ async def component_inventory(
                 row[key] = getattr(comp, key)
         components.append(row)
 
-    used, absent, unknown = _split_by_import(index, language)
+    used = set().union(*packages_of.values())
+    told = {_key(d) for d in index.declarations if _name_tells_import(d)}
+    declared_keys = {_key(d) for d in index.declarations}
     return {
         "kind": "repowise.inventory",
         "version": INVENTORY_VERSION,
         "components": components,
         "unassigned_files": len(found.resolved.unassigned),
         "packages": {
-            "declared": len(used | absent | unknown),
+            "declared": len(declared_keys),
             "imported": len(used),
-            "declared_not_imported": sorted(absent),
-            "import_not_decided": sorted(unknown),
+            "declared_not_imported": sorted(told - used),
+            "import_not_decided": sorted(declared_keys - told - used),
         },
         "catalog_sources": list(found.catalog.sources),
         "directory_issues": list(declared.issues),

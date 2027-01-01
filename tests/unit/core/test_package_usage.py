@@ -168,6 +168,7 @@ async def test_component_inventory(session, tmp_path):  # noqa: F811
     assert app["packages"] == [{"package_key": "pypi:requests", "files": 1}]
     assert comps["jobs"]["owners"]["teams"] == [{"team": "batch-team", "files": 1}]
     # PyYAML is imported as ``yaml``, with no link to its declaration.
+    assert comps["jobs"]["packages"][0] == {"package_key": "pypi:pyyaml", "files": 1}
     assert inv["packages"]["declared_not_imported"] == []
     assert inv["packages"]["import_not_decided"] == ["pypi:pytest"]
     assert inv["packages"]["imported"] == 2
