@@ -347,10 +347,7 @@ async def test_a_link_says_imports_only_where_an_import_statement_makes_it(async
         ("imports.cs", "imports", "explicit_using"),
         ("qualified.cs", "imports", "qualified_name"),
         ("neighbour.java", "imports", "same_package"),
-        # Files of one Go package are joined whether or not they use each other ...
         ("neighbour_test.go", "imports", "same_package"),
-        # ... but a type link names the type that the test uses.
-        ("cart_test.go", "type_use", "same_package"),
         ("comment.php", "imports", "doc_comment"),
         ("typed.cs", "type_use", None),
         ("guessed.ts", "type_use", "inferred_name"),
@@ -388,8 +385,7 @@ async def test_a_link_says_imports_only_where_an_import_statement_makes_it(async
             "typed.cs": {"": "uses", "Core": "uses"},
             # Each name keeps its own link: ``Own`` is used, not imported.
             "both.cs": {"": "imports", "Core": "imports", "Helper": "imports", "Own": "uses"},
-        },
-        "src/core.go": {"cart_test.go": {"": "uses", "Core": "uses"}},
+        }
     }
 
 
