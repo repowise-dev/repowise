@@ -454,6 +454,29 @@ class TestKoa:
         }
         assert {c["framework"] for c in found.values()} == {"koa"}
 
+    def test_typescript_import_forms_keep_the_prefix(self, tmp_path: Path) -> None:
+        # `import * as Router` is how koa-router is imported in TypeScript
+        # without esModuleInterop; `import Router = require(...)` is the other
+        # TS spelling. Both bind the constructor just as a default import does.
+        root = _write(
+            tmp_path,
+            {
+                "src/users.ts": (
+                    "import * as Router from 'koa-router';\n"
+                    "const router = new Router({ prefix: '/users' });\n"
+                    "router.get('/:id', show);\n"
+                ),
+                "src/tags.ts": (
+                    "import Router = require('@koa/router');\n"
+                    "const router = new Router({ prefix: '/tags' });\n"
+                    "router.get('/', list);\n"
+                ),
+            },
+        )
+        found = _providers(root)
+        assert set(found) == {"http::GET::/users/{param}", "http::GET::/tags"}
+        assert {c["framework"] for c in found.values()} == {"koa"}
+
     def test_router_modules_nested_under_a_prefixed_router(self, tmp_path: Path) -> None:
         # The RealWorld Koa layout: route modules export `router.routes()`, an
         # index nests them in `api`, and `api` is served under `/api`.
