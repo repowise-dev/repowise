@@ -48,7 +48,7 @@ to `mcp.tools` in `.repowise/config.yaml` and restart the MCP server.
 ## How to present findings
 
 - Only suggest deletion for findings with `safe_to_delete: true`
-- Everything else is for review, whatever its confidence: present it as "to investigate", with the reason
+- Everything else is for review, whatever its confidence: say so, with the reason
 - Dynamically-loaded code (plugins, handlers, adapters) may appear as dead code but isn't — Repowise filters common patterns but edge cases exist
 
 ## Before deleting anything
