@@ -1838,7 +1838,8 @@ def merge_repeated_runs(docs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                     "endValue": (profile.get("endValue") or 0) / runs,
                 }
             )
-    return {**docs[0], "shared": {"frames": frames}, "profiles": profiles}
+    # Each span is scaled by the repeat count, so none describes a single run.
+    return {**docs[0], "shared": {"frames": frames}, "profiles": profiles, "repowiseAveraged": True}
 
 
 __all__ = [

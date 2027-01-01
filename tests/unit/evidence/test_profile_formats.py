@@ -113,6 +113,55 @@ def test_speedscope_and_collapsed_are_sniffed_by_content() -> None:
     assert detect_profile_format(b"<coverage line-rate='1'/>") is None
 
 
+def test_speedscope_keeps_profile_count_and_longest_span() -> None:
+    base = {"type": "sampled", "unit": "milliseconds", "samples": [[2]]}
+    profiles = [
+        {**base, "name": "Process 7 Thread 1", "startValue": 1000, "endValue": 4140, "weights": [3140]},
+        {**base, "name": "Process 7 Thread 2", "startValue": 9000, "endValue": 11000, "weights": [2000]},
+    ]
+    run = speedscope.read(_bytes({**PYSPY, "profiles": profiles}))
+    assert run.profile_count == 2
+    assert run.longest_profile_span == 3140
+    assert (run.unit, run.processes) == ("ms", 1)
+    conv = _convert(run)
+    assert conv.total == 5140
+    entry = _entries(conv)["pkg.app.App.load"]
+    assert (entry["self"], entry["total"], entry["total_samples"]) == (5140, 5140, 2)
+    assert conv.summary()["repo_self_share"] == 1
+
+
+
+def test_speedscope_declared_spans_are_independent_of_sample_and_event_weights() -> None:
+    sampled = {**PYSPY["profiles"][0], "startValue": 10, "endValue": 12}
+    evented = {**PYINSTRUMENT["profiles"][0], "startValue": 0, "endValue": 5}
+    run = speedscope.read(_bytes({**PYSPY, "profiles": [sampled, evented]}))
+    assert (run.profile_count, run.longest_profile_span, run.processes) == (2, 5, None)
+    assert _convert(run).total == pytest.approx(4)
+    other = speedscope.read(_bytes({**PYSPY, "profiles": [sampled] * 3}))
+    merged = merge_runs([run, other])
+    assert (merged.profile_count, merged.longest_profile_span) == (5, 5)
+
+
+@pytest.mark.parametrize("bounds", [
+    {}, {"startValue": 0}, {"endValue": 4}, {"startValue": 5, "endValue": 4},
+    {"startValue": False, "endValue": 1}, {"startValue": 0, "endValue": float("inf")},
+    {"startValue": 0, "endValue": 10**400}, {"startValue": 10**400, "endValue": 1},
+])
+def test_speedscope_does_not_guess_a_missing_span(bounds) -> None:
+    partial = {"type": "sampled", "unit": "seconds", "samples": [[1]], "weights": [42], **bounds}
+    run = speedscope.read(_bytes({**PYSPY, "profiles": [*PYSPY["profiles"], partial]}))
+    assert (run.profile_count, run.longest_profile_span) == (2, None)
+    assert merge_runs([run, speedscope.read(_bytes(PYSPY))]).longest_profile_span is None
+
+
+def test_speedscope_counts_only_recognised_profiles_and_only_times_clock_units() -> None:
+    base = {"type": "sampled", "unit": "none", "startValue": 1, "endValue": 2, "samples": [[1]]}
+    run = speedscope.read(_bytes({**PYSPY, "profiles": [base, base, {**base, "type": "unknown"}]}))
+    assert (run.profile_count, run.longest_profile_span) == (2, None)
+    assert run.skipped == {"unknown_profile_type": 1}
+
+
+
 def test_sampled_speedscope_keeps_inclusive_and_self_and_explains_by_production() -> None:
     run = profile_formats.get("speedscope").read(_bytes(PYSPY))
     assert (run.unit, run.tool_name, run.tool_version, run.value_kind) == (

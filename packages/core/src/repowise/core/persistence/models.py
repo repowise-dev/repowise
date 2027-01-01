@@ -3275,6 +3275,9 @@ class EvidenceRun(Base):
     # tests per test file and a duration histogram (``evidence.suite_cost.
     # timing_summary``). NULL for other kinds and for runs stored before it.
     timing_summary_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Speedscope profiles and longest declared span in the same unit as total_value.
+    profile_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    longest_profile_span: Mapped[float | None] = mapped_column(Float, nullable=True)
     # The window a production run covers, when its source said (counters run
     # across deploys), and the oldest commit deployed in it: ``commit_sha`` is
     # then the newest, or NULL when the deployed commit is unknown.
@@ -3609,6 +3612,8 @@ class SymbolHotness(Base):
     # The share of the run with a production frame anywhere on the stack (kept
     # for older readers; ``repo_self_share`` is the one surfaces state).
     explained_share: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # A partial newer run can displace this basis run from workload_hotness.
+    own_wait_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     # The basis run's split (``evidence.status.time_split``).
     repo_self_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     wait_share: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -3650,6 +3655,8 @@ class WorkloadHotness(Base):
     tier: Mapped[str] = mapped_column(String(16), nullable=False)
     total_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     self_share: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Own waits as a share of the run, only when they earned the rank.
+    wait_share: Mapped[float | None] = mapped_column(Float, nullable=True)
     # The interval of the self share; NULL without sample counts.
     share_low: Mapped[float | None] = mapped_column(Float, nullable=True)
     share_high: Mapped[float | None] = mapped_column(Float, nullable=True)

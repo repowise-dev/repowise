@@ -225,6 +225,23 @@ async def test_measured_groups_by_class_and_filters_one_run(
 
 
 @pytest.mark.asyncio
+async def test_function_waits_come_only_from_the_basis_run(ev_client: AsyncClient, session_factory) -> None:
+    repo_id = await _repo(ev_client, session_factory)
+    await _seed(session_factory, repo_id)
+    async with session_factory() as session:
+        await replace_symbol_hotness(session, repo_id, [
+            {"symbol_id": LOGIN, "run_id": "r1", "rank": 1, "tier": "ranked",
+             "self_share": 0, "wait_share": 0.9, "own_wait_share": 0.6534, "freshness": "current"},
+        ])
+        # No matching workload row remains for the retained basis.
+        await replace_workload_hotness(session, repo_id, [_ranked(LOGIN, "r2", 1, wait_share=0.4)])
+        await session.commit()
+    base = f"/api/repos/{repo_id}/evidence/functions"
+    (fn,) = (await ev_client.get(base, params={"symbol_id": LOGIN})).json()["functions"]
+    assert (fn["own_wait_share"], fn["wait_share"], fn["self_share"]) == (0.6534, 0.9, 0)
+
+
+@pytest.mark.asyncio
 async def test_functions_by_symbol_and_by_file(ev_client: AsyncClient, session_factory) -> None:
     repo_id = await _repo(ev_client, session_factory)
     await _seed(session_factory, repo_id)
@@ -237,6 +254,7 @@ async def test_functions_by_symbol_and_by_file(ev_client: AsyncClient, session_f
     login = one[0]
     # The uncalibrated lead tier is never claimed: it reads as ranked.
     assert (login["tier"], login["rank"], login["workload_class"]) == ("ranked", 1, "entry_point")
+    assert "own_wait_share" not in login
     assert login["file_path"] == "src/auth/service.py"
     assert login["measured_at"] == "2026-11-15T00:00:00Z"
 
@@ -566,6 +584,7 @@ def test_every_key_an_action_row_can_write_is_a_measured_row_field() -> None:
         "run_id": "r1",
         "rank": 1,
         "share": 0.2,
+        "wait_share": 0.3,
         "share_low": 0.1,
         "share_high": 0.3,
         "inclusive": 0.4,
@@ -734,6 +753,8 @@ def test_a_statement_row_reads_as_statements_in_every_form() -> None:
         " · tests not mapped",
         "verify: compare this row in the next orders-db window",
     ]
+    enriched = {**row, "inclusive": 0.4, "samples": 12}
+    assert "with callees 40% · 12 samples" in row_text(enriched)[0]
 
 
 @pytest.mark.asyncio
@@ -848,6 +869,8 @@ def test_a_route_row_reads_as_requests_in_every_form() -> None:
         " · 12.5 ms p95 · 4 errors · tests not mapped",
         "verify: compare this row in the next api window",
     ]
+    enriched = {**row, "inclusive": 0.4, "samples": 12}
+    assert "with callees 40% · 12 samples" in row_text(enriched)[0]
 
 
 def test_a_callee_sends_called_only_when_the_run_never_ran_it() -> None:
