@@ -215,7 +215,8 @@ def risk_words(risk: FileRisk | None) -> str:
     if risk.fix_pressure:
         parts.append(f"bug-fix weight {risk.fix_pressure:.1f}")
     if risk.dependents:
-        parts.append(plural(risk.dependents, "dependent"))
+        of = f" of its {risk.dependents_of}" if risk.dependents_of else ""
+        parts.append(plural(risk.dependents, "dependent") + of)
     return ", ".join(parts) or "none known"
 
 

@@ -26,6 +26,7 @@
  */
 
 import type { ReactNode } from "react";
+import { dependentsText } from "../files/dependents-text";
 import type {
   PatchCoverageBranches,
   PatchCoverageFile,
@@ -72,7 +73,7 @@ export function riskWords(
   if (risk.basis === "unavailable") return "unknown";
   const parts = [...risk.reasons];
   if (risk.fix_pressure) parts.push(`bug-fix weight ${risk.fix_pressure.toFixed(1)}`);
-  if (risk.dependents) parts.push(plural(risk.dependents, "dependent"));
+  if (risk.dependents) parts.push(dependentsText(risk.dependents, risk.dependents_of));
   return parts.length ? parts.join(", ") : "none known";
 }
 

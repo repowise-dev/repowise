@@ -4249,6 +4249,7 @@ export interface PatchCoverageFileCounts {
 export interface PatchCoverageFileRisk {
   fix_pressure: number | null;
   dependents: number | null;
+  dependents_of?: string | null;
   hotspot: boolean | null;
   bug_magnet: boolean | null;
   basis: "git" | "index" | "git_and_index" | "unavailable";

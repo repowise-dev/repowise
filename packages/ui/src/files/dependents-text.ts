@@ -12,6 +12,12 @@ export function dependVerb(count: number, unit?: string | null): string {
   return `${count === 1 ? "file depends" : "files depend"} on ${dependentsOf(unit)}`;
 }
 
+/** "13 dependents", or "13 dependents of its package". */
+export function dependentsText(count: number, unit?: unknown): string {
+  const noun = count === 1 ? "dependent" : "dependents";
+  return `${count} ${noun}${typeof unit === "string" && unit ? ` of ${dependentsOf(unit)}` : ""}`;
+}
+
 /** True where a zero count does not mean that nothing uses the file. */
 export function usersUnknown(count: number, unit?: string | null): boolean {
   return count === 0 && Boolean(unit);

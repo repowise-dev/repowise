@@ -6,7 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from repowise.core.analysis.health.biomarkers.base import FileContext, users_text
+from repowise.core.analysis.health.biomarkers.brain_method import BrainMethodDetector
+from repowise.core.analysis.health.biomarkers.untested_hotspot import UntestedHotspotDetector
 from repowise.core.analysis.health.fix_first import text
+from repowise.core.analysis.patch_coverage import risk_words
+from repowise.core.analysis.patch_coverage.risk import IndexFacts, assess_file_risk
 from repowise.core.analysis.risk_semantics import dependents_clause
 from repowise.core.generation.page_generator.front_page import _CODE_BUILT
 from repowise.core.ingestion.languages.registry import REGISTRY
@@ -62,3 +67,30 @@ def test_risk_summary_and_coupling_follow_the_unit():
 
 def test_the_package_sentence_still_counts_as_built_from_code():
     assert _CODE_BUILT.search("`user.go` is in a package imported by 13 files.")
+
+
+def _central(path: str) -> FileContext:
+    return FileContext(
+        file_path=path,
+        language="go",
+        nloc=200,
+        has_test_file=False,
+        module=None,
+        dependents_count=13,
+        git_meta={"is_hotspot": True, "commit_count_90d": 9},
+    )
+
+
+def test_a_finding_names_the_package_its_dependents_use():
+    go, py = _central("model/user.go"), _central("a.py")
+    assert users_text(go) == "13 dependents of its package"
+    assert users_text(py) == "13 dependents"
+    assert UntestedHotspotDetector().gate(go)["dependents_of"] == "package"
+    assert "dependents_of" not in UntestedHotspotDetector().gate(py)
+    assert BrainMethodDetector().gate(go)["dependents_of"] == "package"
+
+
+def test_patch_coverage_risk_names_the_package():
+    index = IndexFacts(hotspot=True, bug_magnet=False, dependents=13)
+    assert risk_words(assess_file_risk("model/user.go", None, index)).endswith("dependents of its package")
+    assert assess_file_risk("a.py", None, index).to_dict().get("dependents_of") is None

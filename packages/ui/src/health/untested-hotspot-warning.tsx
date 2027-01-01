@@ -1,6 +1,7 @@
 import { ArrowUpRight } from "lucide-react";
 
 import { coverageBand } from "./tokens";
+import { dependentsText } from "../files/dependents-text";
 import { FilePath } from "../shared/file-path";
 import { RowPromptAction } from "./row-prompt-action";
 import { AGENT_PROMPT_LABEL } from "./ai-prompt-action";
@@ -9,6 +10,8 @@ export interface UntestedHotspotEntry {
   file_path: string;
   line_coverage_pct: number | null;
   dependents_count?: number;
+  /** "package" or "module" where the count is that unit's, not the file's. */
+  dependents_of?: string;
   commit_count_90d?: number | null;
   health_score?: number;
 }
@@ -51,7 +54,7 @@ export function UntestedHotspotWarning({
             <>
               <FilePath path={e.file_path} fold className="flex-1 text-[var(--color-text-primary)]" />
               <span className="shrink-0 tabular-nums text-xs text-[var(--color-text-tertiary)]">
-                {e.dependents_count != null && `${e.dependents_count} dependents`}
+                {e.dependents_count != null && dependentsText(e.dependents_count, e.dependents_of)}
                 {e.dependents_count != null &&
                   e.commit_count_90d != null &&
                   e.commit_count_90d > 0 &&
