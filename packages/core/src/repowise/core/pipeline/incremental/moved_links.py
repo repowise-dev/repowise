@@ -7,6 +7,7 @@ from typing import Any
 
 from repowise.core.ingestion.models import NON_CODE_EDGE_TYPES
 
+from ._common import logger
 from .changes import (
     SHORT_GRAPH,
     FileLink,
@@ -95,7 +96,8 @@ async def _stored_file_links(repo_path: Any) -> set[FileLink] | None:
                 )
             )
             return {tuple(row) for row in rows}
-    except Exception:
+    except Exception as exc:
+        logger.debug("stored_links_unread", error=str(exc))
         return None
     finally:
         if engine is not None:
