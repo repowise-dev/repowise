@@ -753,7 +753,9 @@ def _eligible_and_paged(
         return None
     page_paths, hotspots = stored
     for path, meta in (git_meta_map or {}).items():
-        if meta.get("is_hotspot"):
+        if "is_hotspot" not in meta:
+            continue  # an untouched file's row names the flag only when it moved
+        if meta["is_hotspot"]:
             hotspots.add(path)
         else:
             hotspots.discard(path)

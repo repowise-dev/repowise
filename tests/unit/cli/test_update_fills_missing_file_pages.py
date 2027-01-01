@@ -145,6 +145,15 @@ def test_plan_renders_an_untouched_file_that_becomes_a_hotspot(monkeypatch, no_c
 
     run.git_decay_map = {"shim.py": {"is_hotspot": True}}
     assert command._unpaged_file_paths(run) == ["shim.py"]
+    # A hotspot already, left without a page: a row that does not name the flag keeps it.
+    monkeypatch.setattr(
+        persistence, "_load_page_paths_and_hotspots", _stored({"a.py"}, {"shim.py"})
+    )
+    run.git_decay_map = {"shim.py": {"commit_count_90d": 9}}
+    assert command._unpaged_file_paths(run) == ["shim.py"]
+
+    monkeypatch.setattr(persistence, "_load_page_paths_and_hotspots", _stored({"a.py"}, set()))
+    run.git_decay_map = {"shim.py": {"is_hotspot": True}}
     run.index_only, run.state = False, {}
     assert command._unpaged_file_paths(run) == []
     assert command.FILE_PAGE_FILL_KEY not in run.state
