@@ -26,3 +26,17 @@ export {
   weekendShare,
   type WeekendPreset,
 } from "./weekend";
+export {
+  DEFAULT_STATS_LABELS,
+  statsLabels,
+  joinDayNames,
+  type WeekdayTuple,
+  type TagWrapper,
+  type StatsTimeLabels,
+  type StatsNumbersLabels,
+  type RepoArchetypeLabels,
+  type OriginBlockLabels,
+  type PunchCardLabels,
+  type StatsReportOwnLabels,
+  type StatsLabels,
+} from "./labels";

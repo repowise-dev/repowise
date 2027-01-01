@@ -4,17 +4,17 @@ import * as React from "react";
 import type { StatsPunchCard } from "@repowise-dev/types/stats";
 import { DEFAULT_WEEKEND_PRESET, weekendShare } from "./weekend";
 import { formatNumber } from "../lib/format";
-import { hourLabel, wholePct } from "./numbers";
+import {
+  joinDayNames,
+  statsLabels,
+  type PunchCardLabels,
+  type StatsTimeLabels,
+  type TagWrapper,
+} from "./labels";
+import { wholePct } from "./numbers";
 
-const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
-const WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 // Axis ticks at the quarter-day marks.
-const HOUR_TICKS: Array<[number, string]> = [
-  [0, "12am"],
-  [6, "6am"],
-  [12, "12pm"],
-  [18, "6pm"],
-];
+const HOUR_TICKS = [0, 6, 12, 18] as const;
 /** Height of the hour-total histogram under the lattice. */
 const HIST_HEIGHT = 30;
 /** Width of the longest weekday-total bar in the right margin. */
@@ -104,6 +104,7 @@ export function PunchCard({
   weekendDays = DEFAULT_WEEKEND_PRESET.days,
   scope,
   partialCommits,
+  labels,
 }: {
   data: StatsPunchCard;
   /** Weekday indices (0 = Monday) counted as the weekend. */
@@ -112,6 +113,7 @@ export function PunchCard({
   scope?: string | undefined;
   /** Set when the matrix covers only the latest N commits, not the whole history. */
   partialCommits?: number | undefined;
+  labels?: Partial<PunchCardLabels & StatsTimeLabels> | undefined;
 }) {
   const [hover, setHover] = React.useState<Cell | null>(null);
   const [pinned, setPinned] = React.useState<Cell | null>(null);
@@ -134,11 +136,16 @@ export function PunchCard({
 
   if (!data || data.total === 0 || !data.peak || !derived) return null;
 
+  const l = statsLabels(labels);
+  const bold: TagWrapper = (chunks) => <b className={strong}>{chunks}</b>;
   const peak = data.peak;
   const max = peak.count || 1;
   const weekend = validWeekend(weekendDays);
   const weekendPct = Math.round(weekendShare(data.matrix, weekend));
-  const weekendNames = weekend.map((d) => WEEKDAY_NAMES[d]).join(" and ");
+  const weekendNames = joinDayNames(
+    weekend.map((d) => l.weekdays[d]).filter((d): d is string => Boolean(d)),
+    l.joinTwoDays,
+  );
   const isLocal = data.timezone_mode === "author_local";
   const { hourTotals, dayTotals, hourMax, dayMax } = derived;
   const quiet = data.total >= QUIET_MIN_COMMITS ? derived.quiet : null;
@@ -161,42 +168,38 @@ export function PunchCard({
   let readout: React.ReactNode;
   if (active) {
     const c = data.matrix[active.wd]?.[active.hr] ?? 0;
-    readout = (
-      <>
-        <b className={strong}>
-          {WEEKDAY_NAMES[active.wd]}, {hourLabel(active.hr)}
-        </b>
-        : {formatNumber(c)} commit{c === 1 ? "" : "s"}, {wholePct(c, data.total)}% of all work.
-      </>
-    );
+    readout = l.punchCardCellReadout({
+      day: l.weekdays[active.wd] ?? "",
+      hour: l.hourLabel(active.hr),
+      commits: c,
+      pct: wholePct(c, data.total),
+      bold,
+    });
   } else {
-    readout = (
-      <>
-        Busiest hour:{" "}
-        <b className={strong}>
-          {WEEKDAY_NAMES[peak.weekday]}, {hourLabel(peak.hour)}
-        </b>
-        , {formatNumber(peak.count)} commits. Tap or point at any hour to read it.
-      </>
-    );
+    readout = l.punchCardPeakReadout({
+      day: l.weekdays[peak.weekday] ?? "",
+      hour: l.hourLabel(peak.hour),
+      commits: peak.count,
+      bold,
+    });
   }
 
   return (
-    <section aria-label="Coding rhythm" className="grid grid-cols-1 lg:grid-cols-12">
+    <section aria-label={l.punchCardAriaLabel} className="grid grid-cols-1 lg:grid-cols-12">
       <div className="flex min-w-0 flex-col gap-4 pb-6 lg:col-span-8 lg:pb-0 lg:pr-6">
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <h2 className="text-lg font-semibold text-[var(--color-text-primary)]">
-            When the work happens
+            {l.punchCardTitle}
           </h2>
           <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-            {isLocal ? "Each author's local time" : "Hours in UTC"}
+            {isLocal ? l.punchCardClockLocal : l.punchCardClockUtc}
           </span>
         </div>
 
         <div
           tabIndex={0}
           role="group"
-          aria-label="Commits by weekday and hour. Use the arrow keys to read each hour."
+          aria-label={l.punchCardGridAriaLabel}
           onKeyDown={onKeyDown}
           onBlur={(e) => {
             // Focus leaving the grid drops the pinned hour, so neither the
@@ -207,8 +210,8 @@ export function PunchCard({
           className="rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--color-focus-ring)]"
         >
           <div className="flex flex-col gap-[2px] sm:gap-[3px]">
-            {WEEKDAYS.map((day, wd) => (
-              <div key={day} className="flex items-center gap-1.5 sm:gap-2">
+            {l.weekdaysShort.map((day, wd) => (
+              <div key={wd} className="flex items-center gap-1.5 sm:gap-2">
                 <span className="w-7 shrink-0 text-right font-mono text-[10px] uppercase text-[var(--color-text-tertiary)]">
                   {day}
                 </span>
@@ -281,13 +284,13 @@ export function PunchCard({
           <div className="mt-1.5 flex items-center gap-1.5 sm:gap-2">
             <span className="w-7 shrink-0" />
             <div className="grid min-w-0 flex-1 grid-cols-[repeat(24,minmax(0,1fr))]">
-              {HOUR_TICKS.map(([h, label]) => (
+              {HOUR_TICKS.map((h) => (
                 <span
                   key={h}
                   className="col-span-4 whitespace-nowrap font-mono text-[10px] text-[var(--color-text-tertiary)]"
                   style={{ gridColumnStart: h + 1 }}
                 >
-                  {label}
+                  {l.hourLabel(h)}
                 </span>
               ))}
             </div>
@@ -304,28 +307,37 @@ export function PunchCard({
         </p>
 
         <p className="border-t border-[var(--color-border-default)] pt-3 text-xs text-[var(--color-text-tertiary)]">
-          {scope ? `${scope} ` : ""}
-          {isLocal
-            ? "Each commit sits at its author's own local time, from the UTC offset git recorded with it."
-            : "Too few commits carry a UTC offset, so hours are shown in UTC rather than mixing two clocks."}
+          {scope ? `${scope}${l.sentenceSeparator}` : ""}
+          {isLocal ? l.punchCardFooterLocal : l.punchCardFooterUtc}
         </p>
       </div>
 
       <aside className="flex flex-col gap-4 border-t border-[var(--color-border-default)] pt-6 lg:col-span-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
-        <RailItem label="Weekend share">
-          <b className={strong}>{weekendPct}%</b> of commits land on {weekendNames}.
+        <RailItem label={l.punchCardWeekendShareLabel}>
+          {l.punchCardWeekendShare({ pct: weekendPct, days: weekendNames, bold })}
         </RailItem>
         {quiet && (
-          <RailItem label="Quiet hours">
+          <RailItem label={l.punchCardQuietHoursLabel}>
             {partialCommits
-              ? `None of the latest ${formatNumber(partialCommits)} commits`
-              : "No commit has ever"}{" "}
-            landed between <b className={strong}>{hourLabel(quiet.from)}</b> and{" "}
-            <b className={strong}>{hourLabel((quiet.to + 1) % 24)}</b>.
+              ? l.punchCardQuietHoursPartial({
+                  commits: partialCommits,
+                  from: l.hourLabel(quiet.from),
+                  to: l.hourLabel((quiet.to + 1) % 24),
+                  bold,
+                })
+              : l.punchCardQuietHoursAll({
+                  from: l.hourLabel(quiet.from),
+                  to: l.hourLabel((quiet.to + 1) % 24),
+                  bold,
+                })}
           </RailItem>
         )}
-        <RailItem label="Busiest weekday">
-          <b className={strong}>{WEEKDAY_NAMES[busiestDay]}</b>, with {formatNumber(dayMax)} commits.
+        <RailItem label={l.punchCardBusiestWeekdayLabel}>
+          {l.punchCardBusiestWeekday({
+            day: l.weekdays[busiestDay] ?? "",
+            commits: dayMax,
+            bold,
+          })}
         </RailItem>
       </aside>
     </section>
