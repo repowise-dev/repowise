@@ -166,8 +166,9 @@ def test_a_method_another_package_cannot_see_is_not_overridden(tmp_path: Path) -
             "class Heir extends Base implements Store {\n  public void load() { }\n}\n",
         ),
         ("Ext.java", "class Ext extends lib.Thing implements Store {\n  public void load() { }\n  public void purge(String key) { }\n}\n"),
+        ("By.java", "@Uses(Disk.class)\nclass By { }\n"),
     ],
-    ids=["used", "test", "anonymous", "local", "kotlin", "two-interfaces", "inherited", "outside-base"],
+    ids=["used", "test", "anonymous", "local", "kotlin", "two-interfaces", "inherited", "outside-base", "named-in-annotation"],
 )
 def test_an_interface_method_with_an_implementation_that_must_stay_is_held(
     tmp_path: Path, path: str, text: str
