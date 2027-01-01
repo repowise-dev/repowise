@@ -12,6 +12,7 @@ from repowise.core.analysis.health.queue.order import LEVEL_RANK
 from repowise.core.analysis.health.rows import field
 from repowise.core.analysis.health.scoring import biomarker_dimension
 from repowise.core.analysis.health.worth import low_priority, magnitude
+from repowise.core.ingestion.languages.registry import REGISTRY
 
 from . import text
 from ._files import (
@@ -125,6 +126,7 @@ class _RefactorPlan:
             low=low_priority(marker, shape, function_size=function_size) or _above_bar(details),
             gain=gain,
             ccn_removed=sum(_extraction_worth(plans.get(s.get("plan_id")))[0] for s in steps),
+            path=path,
             dependents=deps,
             credited=credited,
         )
@@ -209,6 +211,7 @@ def _refactor_fields(plan: _RefactorPlan) -> dict[str, Any]:
             int(field(plan.row, "affected_files_total") or 1),
             rank.dependents,
             function=symbol is not None,
+            unit=REGISTRY.import_unit(path),
         ),
         "confidence": FixConfidence(
             plan.confidence, f"{mechanical_n} of {n_steps} proven mechanical by the plan"

@@ -19,6 +19,7 @@ from repowise.core.analysis.health.worth import (
     worst_after,
 )
 from repowise.core.analysis.next_call import ActionCommand
+from repowise.core.ingestion.languages.registry import REGISTRY
 
 from . import text
 from ._files import _action, _Files, _finish_shaped, _health_gain, _ShapeRank, _size_facts
@@ -67,6 +68,7 @@ def _finding_rank(finding: Any, files: _Files) -> _ShapeRank:
         gain=files.gain(finding),
         # Breaking up the whole function takes out its whole CCN.
         ccn_removed=shape.get("ccn", 0) if sized else 0,
+        path=path,
         dependents=deps,
         credited=credited,
     )
@@ -113,7 +115,12 @@ def _finding_unit(lead: Any, files: _Files, first: FixStep | None) -> _Unit:
                 text.first_sentence(suggestion_for(marker)), (first,) if first else (), False
             ),
             "gain": _health_gain(rank.gain, ceiling=True),
-            "risk": _risk(1, files.dependents(path), function=function is not None),
+            "risk": _risk(
+                1,
+                files.dependents(path),
+                function=function is not None,
+                unit=REGISTRY.import_unit(path),
+            ),
             # Unknown until :func:`with_finding_tests`.
             "verify": _verify(None),
             "context": files.context(path, function),

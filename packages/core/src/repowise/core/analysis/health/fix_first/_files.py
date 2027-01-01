@@ -34,6 +34,7 @@ from repowise.core.analysis.health.worth import (
     worth_size,
 )
 from repowise.core.analysis.next_call import ActionCommand
+from repowise.core.ingestion.languages.registry import REGISTRY
 
 from . import text
 from ._parts import (
@@ -300,7 +301,11 @@ class _Files:
         if changes is not None and changes >= MIN_CHURN_COMMITS:
             head += f"; {text.own_changes(changes)}"
         exposure = text.exposure(
-            deps, self.commits(path), self.coverage(path), function=function
+            deps,
+            self.commits(path),
+            self.coverage(path),
+            function=function,
+            unit=REGISTRY.import_unit(path),
         )
         return f"{head}{exposure}."
 
@@ -331,8 +336,7 @@ class _Files:
         out = []
         deps = dependents if dependents is not None else self.dependents(path)
         if deps:
-            label = "files that use its file" if function else "files that use it"
-            out.append(FixFact(label, str(deps)))
+            out.append(FixFact(text.users_label(path, function=function), str(deps)))
         commits = self.commits(path)
         if commits:
             out.append(FixFact("changes in 90 days", str(commits)))
@@ -425,6 +429,8 @@ class _ShapeRank:
     low: str | None
     gain: float
     ccn_removed: int
+    #: The file :attr:`dependents` counts the users of.
+    path: str
     dependents: int | None
     #: The importers the value counts (``_Files.reach``): ``dependents``, or a
     #: function's share of them in a file far larger than it.
@@ -473,7 +479,7 @@ class _ShapeRank:
             FixRankFact("health gain", f"{self.gain:.2f}"),
             FixRankFact("complexity removed", str(self.ccn_removed)),
             FixRankFact("problem size", str(size)),
-            *_reach_facts(self.dependents, self.central, self.credited),
+            *_reach_facts(self.path, self.dependents, self.central, self.credited),
             _history_fact(self.changes, self.churning),
             FixRankFact("duplicate inside", "yes" if self.cloned else "no"),
         ]
@@ -491,15 +497,14 @@ def _finish_shaped(rank: _ShapeRank, **unit: Any) -> _Unit:
     )
 
 
-def _reach_facts(deps: int | None, central: bool, credited: int | None) -> list[FixRankFact]:
+def _reach_facts(
+    path: str, deps: int | None, central: bool, credited: int | None
+) -> list[FixRankFact]:
     """What reach adds: importers lift the band when central. A function
     credited with only its share of its file's importers says so."""
     share = f", {credited} counted for its share of the file" if credited != deps else ""
-    return [
-        FixRankFact(
-            "files that use it", f"{deps or 0}{' (top fifth)' if central else ''}{share}"
-        ),
-    ]
+    label = text.users_label(path)
+    return [FixRankFact(label, f"{deps or 0}{' (top fifth)' if central else ''}{share}")]
 
 
 def _history_fact(changes: int | None, churning: bool) -> FixRankFact:

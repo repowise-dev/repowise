@@ -10,6 +10,7 @@ import { healthBandColor, coverageTextColor } from "../health/tokens";
 import { ScoreSplit } from "../health/score-split";
 import { formatLOC, formatNumber } from "../lib/format";
 import { isMarkdownPath } from "./file-page-tabs";
+import { usersUnknown } from "./dependents-text";
 import { FileMarks } from "./file-marks";
 import { INLINE_LINK } from "../shared/link-styles";
 
@@ -173,7 +174,11 @@ function headerStats(data: FileDetailResponse): RibbonStat[] {
   if (nloc != null) stats.push({ label: "Lines", value: formatLOC(nloc) });
   if (symbols > 0) stats.push({ label: "Symbols", value: formatNumber(symbols) });
   if (data.graph) {
-    stats.push({ label: "Depended on by", value: formatNumber(data.graph.in_degree) });
+    const unit = data.graph.import_unit;
+    if (!usersUnknown(data.graph.in_degree, unit)) {
+      const label = unit ? `Its ${unit} depended on by` : "Depended on by";
+      stats.push({ label, value: formatNumber(data.graph.in_degree) });
+    }
     stats.push({ label: "Depends on", value: formatNumber(data.graph.out_degree) });
   }
   if (coveragePct != null) {

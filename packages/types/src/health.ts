@@ -1221,6 +1221,8 @@ export interface FileSignals {
   recent_owner_commit_pct: number | null;
   // Topology — how connected it is in the dependency graph.
   in_degree: number | null;
+  /** What an import of this file names instead of it ("package", "module"): `in_degree` is then that unit's. */
+  import_unit?: string | null;
   out_degree: number | null;
   // Defect history — how often this file gets bug-fixed, and where in it.
   // `bug_magnet` is the decayed fix mass past its trigger, so it is a recency

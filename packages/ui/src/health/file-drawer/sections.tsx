@@ -162,8 +162,9 @@ function historyHint(s: FileSignals): string | undefined {
 /** One plain fact about the file's place in the graph; the body has the counts. */
 function dependencyHint(s: FileSignals): string {
   if (s.in_degree == null) return "what it depends on";
-  if (s.in_degree === 0) return "nothing depends on it";
-  return s.out_degree === 0 ? "others depend on it, it depends on nothing" : "others depend on it";
+  if (s.in_degree === 0) return s.import_unit ? "its own users are not known" : "nothing depends on it";
+  const inbound = `others depend on ${s.import_unit ? `its ${s.import_unit}` : "it"}`;
+  return s.out_degree === 0 ? `${inbound}, it depends on nothing` : inbound;
 }
 
 /** The total is the body's arithmetic line, so the hint names the categories. */

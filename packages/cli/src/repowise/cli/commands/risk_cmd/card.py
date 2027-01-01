@@ -6,6 +6,7 @@ from rich.markup import escape
 
 from repowise.cli.commands import _tool_adapters as _ta
 from repowise.cli.helpers import console
+from repowise.core.analysis.risk_semantics import dependents_clause
 
 #: Co-change partners printed before the "and N more" line.
 _PARTNERS_SHOWN = 8
@@ -70,9 +71,12 @@ def _print_activity(card: dict) -> None:
     # "stable" as a risk type means no warning, but beside the trend it reads as one.
     risk_type = card.get("risk_type", "unknown")
     risk_note = "" if risk_type == "stable" else f"{risk_type} · "
+    dependents = dependents_clause(
+        card.get("dependents_count", 0), str(card.get("dependents_of") or "")
+    )
     console.print(
         f"  [dim]hotspot {float(card.get('hotspot_score') or 0.0):.0%} ({trend}) · "
-        f"{card.get('dependents_count', 0)} direct dependents · {risk_note}owned "
+        f"{dependents} · {risk_note}owned "
         f"{_ta.owner_share(card.get('owner_pct'))} by "
         f"{owner}[/dim]"
     )

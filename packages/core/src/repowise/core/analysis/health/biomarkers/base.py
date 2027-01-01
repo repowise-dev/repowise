@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from ....ingestion.git_indexer.function_blame import BlameIndex
+from ....ingestion.languages.registry import REGISTRY
 from ....test_paths import is_test_related_path
 from ..complexity import ClassComplexity, ErrorHandlingHit, FunctionComplexity, PerfHit
 from ..duplication import ClonePair
@@ -202,6 +203,19 @@ class BiomarkerResult:
     # carried for display/filtering. Stays fully per-finding attributable, so
     # the linear ``health_impact`` contract holds.
     deduction: float | None = None
+
+
+def users_details(ctx: FileContext) -> dict[str, Any]:
+    """How many files use the file, and ``dependents_of`` where the count is its
+    package's or module's because an import there names that and not the file."""
+    unit = REGISTRY.import_unit(ctx.file_path)
+    return {"dependents_count": ctx.dependents_count, **({"dependents_of": unit} if unit else {})}
+
+
+def users_text(ctx: FileContext) -> str:
+    """``13 dependents``, or ``13 dependents of its package``."""
+    unit = REGISTRY.import_unit(ctx.file_path)
+    return f"{ctx.dependents_count} dependents{f' of its {unit}' if unit else ''}"
 
 
 def shape_details(fn: FunctionComplexity) -> dict[str, Any]:
