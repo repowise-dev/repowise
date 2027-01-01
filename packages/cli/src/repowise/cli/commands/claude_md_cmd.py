@@ -253,9 +253,6 @@ def _generate_workspace(
         co_changes = [asdict(c) for c in overlay.co_changes]
         package_deps = [asdict(d) for d in overlay.package_deps]
 
-    # Sort co-changes by frequency descending so the top entries are most useful
-    co_changes = sorted(co_changes, key=lambda c: c.get("frequency", 0), reverse=True)
-
     # ------------------------------------------------------------------
     # Load contracts
     # ------------------------------------------------------------------

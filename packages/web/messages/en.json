@@ -3600,18 +3600,18 @@
       "searchPlaceholder": "What changes with this file? Type a path",
       "clearPair": "Show all repository pairs",
       "emptyTitle": "No file pairs match",
-      "emptyDescription": "No listed pair touches a path containing \"{query}\". Only the {count} strongest pairs are listed, so a weaker partner may exist that is not shown."
+      "emptyDescription": "No listed pair touches a path containing \"{query}\". Only {count} pairs are listed, those with the most shared sessions first, so another partner may exist that is not shown."
     },
     "scope": {
-      "filteredInPair": "{rows} of {scope} pairs in {repo1} and {repo2} touch a path matching \"{query}\", strongest first.",
-      "filtered": "{rows} of {scope} pairs touch a path matching \"{query}\", strongest first.",
-      "selected": "{rows} file pairs in {repo1} and {repo2}, strongest first.",
-      "all": "{rows} of {total} pairs, strongest first.",
-      "capped": " {rule}, so {dropped} weaker pairs across the workspace are not listed.",
-      "rulePerPair": "only the strongest {cap} are kept for each repository pair",
-      "ruleTotal": "only the strongest {cap} are kept across the workspace",
-      "ruleTotalWithPerPair": "only the strongest {cap} are kept across the workspace, and at most {perPair} for any one repository pair",
-      "ruleUnknown": "only the strongest are kept"
+      "filteredInPair": "{rows} of {scope} pairs in {repo1} and {repo2} touch a path matching \"{query}\", most shared sessions first, tests and docs last.",
+      "filtered": "{rows} of {scope} pairs touch a path matching \"{query}\", most shared sessions first, tests and docs last.",
+      "selected": "{rows} file pairs in {repo1} and {repo2}, most shared sessions first, tests and docs last.",
+      "all": "{rows} of {total} pairs, most shared sessions first, tests and docs last.",
+      "capped": " {rule}, so {dropped} pairs across the workspace are not listed.",
+      "rulePerPair": "only the {cap} with the most shared sessions are kept for each repository pair",
+      "ruleTotal": "only the {cap} with the most shared sessions are kept across the workspace",
+      "ruleTotalWithPerPair": "only the {cap} with the most shared sessions are kept across the workspace, and at most {perPair} for any one repository pair",
+      "ruleUnknown": "only those with the most shared sessions are kept"
     },
     "reason": {
       "repoNotIndexed": "Repository not indexed, so no history",
