@@ -159,6 +159,7 @@ def _parse_deps(
     crate_dir: Path,
     repo: Path,
     ws_deps: dict | None = None,
+    ws_root: Path | None = None,
 ) -> tuple[CargoDep, ...]:
     """Parse a ``[dependencies]`` / ``[dev-dependencies]`` table into ``CargoDep`` tuples.
 
@@ -170,6 +171,7 @@ def _parse_deps(
         if isinstance(spec, str):
             deps.append(CargoDep(name=name, package=name, is_path=False, path=None))
         elif isinstance(spec, dict):
+            dep_base = crate_dir
             # Workspace inheritance: { workspace = true } pulls from
             # [workspace.dependencies] in the root Cargo.toml.
             if spec.get("workspace") and ws_deps is not None:
@@ -178,7 +180,10 @@ def _parse_deps(
                     deps.append(CargoDep(name=name, package=name, is_path=False, path=None))
                     continue
                 elif isinstance(ws_spec, dict):
-                    spec = {**ws_spec, **{k: v for k, v in spec.items() if k != "workspace"}}
+                    member_spec = {k: v for k, v in spec.items() if k != "workspace"}
+                    if "path" in ws_spec and "path" not in member_spec and ws_root is not None:
+                        dep_base = ws_root
+                    spec = {**ws_spec, **member_spec}
                 else:
                     continue
 
@@ -186,7 +191,7 @@ def _parse_deps(
             path_str = spec.get("path")
             resolved_path: str | None = None
             if path_str:
-                abs_path = (crate_dir / path_str).resolve()
+                abs_path = (dep_base / path_str).resolve()
                 try:
                     resolved_path = abs_path.relative_to(repo).as_posix()
                 except ValueError:
@@ -250,11 +255,56 @@ def _lib_name(cargo_data: dict) -> str | None:
     return name if isinstance(name, str) and name else None
 
 
+def _bin_target_paths(cargo_data: dict, member_rel: str, repo: Path) -> tuple[str, ...]:
+    """All ``[[bin]]`` entry-point paths for a manifest.
+
+    Includes explicit-path ``[[bin]]`` entries, pathless ``[[bin]]`` entries
+    resolved by Cargo's naming rule (``src/bin/<name>.rs``,
+    ``src/bin/<name>/main.rs``, or ``src/main.rs`` when ``name`` matches the
+    package name), and convention binaries under ``src/bin/`` unless
+    ``[package] autobins = false``.
+    """
+    paths = list(_parse_target_table(cargo_data, "bin", member_rel, repo))
+    member_dir = repo / member_rel if member_rel else repo
+    prefix = f"{member_rel}/" if member_rel else ""
+    pkg = cargo_data.get("package")
+    pkg = pkg if isinstance(pkg, dict) else {}
+    pkg_name = pkg.get("name") if isinstance(pkg.get("name"), str) else None
+
+    entries = cargo_data.get("bin", [])
+    if isinstance(entries, list):
+        for entry in entries:
+            if not isinstance(entry, dict) or entry.get("path"):
+                continue
+            name = entry.get("name")
+            if not isinstance(name, str) or not name:
+                continue
+            candidates = [f"src/bin/{name}.rs", f"src/bin/{name}/main.rs"]
+            if name == pkg_name:
+                candidates.append("src/main.rs")
+            for rel in candidates:
+                if (member_dir / rel).is_file():
+                    paths.append(f"{prefix}{rel}")
+                    break
+
+    if pkg.get("autobins", True) is not False:
+        bin_dir = member_dir / "src" / "bin"
+        if bin_dir.is_dir():
+            for match in sorted(bin_dir.glob("*.rs")):
+                if match.is_file():
+                    paths.append(f"{prefix}src/bin/{match.name}")
+            for match in sorted(bin_dir.glob("*/main.rs")):
+                if match.is_file():
+                    paths.append(f"{prefix}src/bin/{match.parent.name}/main.rs")
+
+    return tuple(dict.fromkeys(paths))
+
+
 def _parse_entry_targets(
     cargo_data: dict, member_rel: str, repo: Path
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """``(bin_paths, reachability_root_paths)`` for one manifest's target tables."""
-    bin_paths = _parse_target_table(cargo_data, "bin", member_rel, repo)
+    bin_paths = _bin_target_paths(cargo_data, member_rel, repo)
     root_paths = tuple(
         path
         for table in _ROOT_TARGET_TABLES
@@ -389,7 +439,9 @@ def _read_crate(
     return CargoCrate(
         name=str(name),
         src_dir=f"{rel}/src" if rel else "src",
-        dependencies=_parse_deps(dependencies, folder, repo, ws_deps=ws_deps),
+        dependencies=_parse_deps(
+            dependencies, folder, repo, ws_deps=ws_deps, ws_root=workspace
+        ),
         is_proc_macro=bool(lib.get("proc-macro") or lib.get("proc_macro")),
         bin_paths=bin_paths,
         reachability_root_paths=root_paths,

@@ -279,3 +279,89 @@ def test_zombie_package_last_commit_at_from_git_meta():
     assert 25 <= finding.age_days <= 35, (  # 5-day slack for test runtime
         f"Expected age_days ~30, got {finding.age_days}."
     )
+
+
+def test_cargo_bin_and_workspace_hack_are_not_zombies(tmp_path):
+    """A crate with a src/bin binary and a workspace-hack crate depended on via
+    Cargo.toml path/workspace deps are not zombies, while a crates.io dep of
+    the same name does not count and a dependent-free library is still flagged.
+    """
+    from datetime import datetime
+
+    from repowise.core.ingestion.graph import GraphBuilder
+    from repowise.core.ingestion.models import FileInfo
+    from repowise.core.ingestion.parser import ASTParser
+
+    sources = {
+        "Cargo.toml": (
+            '[workspace]\nmembers = ["cli", "workspace-hack", "ws-dep", "same-name", "unused-lib"]\n\n'
+            "[workspace.dependencies]\n"
+            'ws-dep = { path = "ws-dep" }\n'
+        ),
+        "cli/Cargo.toml": (
+            '[package]\nname = "cli"\nversion = "0.1.0"\n\n'
+            "[dependencies]\n"
+            'workspace-hack = { path = "../workspace-hack" }\n'
+            "ws-dep = { workspace = true }\n"
+            'same-name = "1.0"\n'
+        ),
+        "cli/src/bin/tool.rs": "fn main() {}\n",
+        "workspace-hack/Cargo.toml": '[package]\nname = "workspace-hack"\nversion = "0.1.0"\n',
+        "workspace-hack/src/lib.rs": "pub fn hack() {}\n",
+        "ws-dep/Cargo.toml": '[package]\nname = "ws-dep"\nversion = "0.1.0"\n',
+        "ws-dep/src/lib.rs": "pub fn shared() {}\n",
+        "same-name/Cargo.toml": '[package]\nname = "same-name"\nversion = "0.1.0"\n',
+        "same-name/src/lib.rs": "pub fn local() {}\n",
+        "unused-lib/Cargo.toml": '[package]\nname = "unused-lib"\nversion = "0.1.0"\n',
+        "unused-lib/src/lib.rs": "pub fn dead() {}\n",
+    }
+    parser = ASTParser()
+    builder = GraphBuilder(repo_path=tmp_path)
+    for rel, body in sources.items():
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body, encoding="utf-8")
+    for rel in sources:
+        if rel.endswith(".rs"):
+            abs_path = tmp_path / rel
+            file_info = FileInfo(
+                path=rel,
+                abs_path=str(abs_path.resolve()),
+                language="rust",
+                size_bytes=100,
+                git_hash="",
+                last_modified=datetime.now(),
+                is_test=False,
+                is_config=False,
+                is_api_contract=False,
+                is_entry_point=False,
+            )
+            builder.add_file(parser.parse_file(file_info, abs_path.read_bytes()))
+    graph = builder.build()
+    assert graph.nodes["cli/src/bin/tool.rs"].get("is_entry_point") is True
+    main_sym = "cli/src/bin/tool.rs::main"
+    if main_sym not in graph:
+        graph.add_node(
+            main_sym,
+            node_type="symbol",
+            kind="function",
+            name="main",
+            file_path="cli/src/bin/tool.rs",
+            language="rust",
+        )
+        graph.add_edge("cli/src/bin/tool.rs", main_sym, edge_type="defines")
+
+    report = DeadCodeAnalyzer(graph, git_meta_map={}, repo_root=tmp_path).analyze(
+        {
+            "detect_unreachable_files": False,
+            "detect_unused_exports": False,
+            "detect_unused_internals": False,
+            "min_confidence": 0.0,
+        }
+    )
+    zombies = {f.file_path for f in report.findings if f.kind == DeadCodeKind.ZOMBIE_PACKAGE}
+    assert "cli" not in zombies
+    assert "workspace-hack" not in zombies
+    assert "ws-dep" not in zombies
+    assert "same-name" in zombies
+    assert "unused-lib" in zombies

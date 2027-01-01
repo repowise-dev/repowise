@@ -188,6 +188,7 @@ class ZombiePackagePass:
         repo = Path(self.ctx._repo_root) if self.ctx._repo_root is not None else None
         used = {_top(module) for module in jvm_deployed_modules(BuildFacts(repo_root=repo))}
         used |= self._unit_dependencies()
+        used |= self._cargo_path_dependencies(repo)
         paths = (
             str(n)
             for n, data in self.graph.nodes(data=True)
@@ -204,6 +205,49 @@ class ZombiePackagePass:
         for unit in index.units.values() if index is not None else ():
             deps = (index.unit(dep) for dep in unit.deps)
             used |= {_top(d.root) for d in deps if d is not None} - {_top(unit.root)}
+        return used
+
+    def _cargo_path_dependencies(self, repo: Path | None) -> set[str]:
+        """Top-level packages another Cargo member declares as a path dependency.
+
+        Only dependencies the Cargo workspace index resolves to a member folder
+        count; a crates.io dependency with the same name does not.
+        """
+        if repo is None:
+            return set()
+        from types import SimpleNamespace
+
+        from ....ingestion.resolvers.rust_workspace import get_or_build_cargo_workspace_index
+
+        path_set = {
+            str(n)
+            for n, data in self.graph.nodes(data=True)
+            if data.get("node_type") != "symbol" and not _is_synthetic_node(str(n))
+        }
+        if not any(p.endswith(".rs") or p.endswith("Cargo.toml") for p in path_set):
+            return set()
+        index = get_or_build_cargo_workspace_index(
+            SimpleNamespace(repo_path=repo, path_set=path_set)
+        )
+        if index is None:
+            return set()
+        member_dirs = {
+            "" if crate.src_dir == "src" else crate.src_dir.removesuffix("/src")
+            for crate in index.crates
+        }
+        used: set[str] = set()
+        for crate in index.crates:
+            crate_dir = "" if crate.src_dir == "src" else crate.src_dir.removesuffix("/src")
+            crate_pkg = _top(crate_dir)
+            for dep in crate.dependencies:
+                if not dep.is_path or dep.path is None:
+                    continue
+                target_dir = "" if dep.path == "." else dep.path
+                if target_dir not in member_dirs:
+                    continue
+                target_pkg = _top(target_dir)
+                if target_pkg and target_pkg != crate_pkg:
+                    used.add(target_pkg)
         return used
 
     def _package_git_activity(self, files: list[str]) -> dict[str, Any]:
