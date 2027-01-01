@@ -20,9 +20,11 @@ from .method_rules import MethodRules
 from .symbol_rules import _ENTRY_POINT_SYMBOL_NAMES
 
 #: The arguments of an annotation, with one inside another: ``@JsonSerialize(using = Y.class)``.
-_IN_ANNOTATION = re.compile(rb"@[\w.]+\s*\(((?:[^()]|\([^()]*\))*)\)")
+_IN_ANNOTATION = re.compile(rb"@[\w.]+\s*\(((?:\"(?:\\.|[^\"\\\n])*\"|[^()\"]|\([^()]*\))*)\)")
 #: A class written as a value, other than to name a logger.
-_CLASS_LITERAL = re.compile(rb"(?<!getLog\()(?<!getLogger\()\b(\w+)\s*\.\s*class\b")
+_CLASS_LITERAL = re.compile(
+    rb"(?!(?:(?<=getLog\()|(?<=getLogger\())\w+\s*\.\s*class\s*\))\b(\w+)\s*\.\s*class\b"
+)
 _OWN_CLASS = re.compile(rb"(?:(?<![\w.])|\bthis\s*\.\s*)getClass\s*\(")
 #: A whole value: ``"start"``, ``>start<``, ``method: start``.
 _VALUE = re.compile(rb"(?m)(?:[\"'>]|[:=][ \t]*)(\w+)(?=[\"'<]|[ \t]*\r?$)")

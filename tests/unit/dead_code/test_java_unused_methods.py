@@ -107,6 +107,7 @@ def test_the_callers_of_an_override_are_named_on_its_base(tmp_path: Path) -> Non
     [
         ("String key", "Sub this, final String key", True),
         ("String key", "Sub this /* receiver */, String key", True),
+        ("String key", '@Tag("https://x(") String key', True),
         ("T... keys", "String... keys", True),
         ("String [ ] keys", "String key", False),
         ("java.util.Map<String, int[]> m", "Map<String, int[]> m", True),
@@ -225,7 +226,7 @@ def test_the_body_of_an_enum_constant_goes_with_the_enum_method(tmp_path: Path) 
             {"By.java": 'class By { Object o(String k) { return getMethod("do" + k); } }'},
         ),
         ("void kept() { }", {"By.java": "@Uses(Box.class) class By { }"}),
-        ("void kept() { }", {"By.java": "@Uses({Spare.class, Box.class}) class By { }"}),
+        ("void kept() { }", {"By.java": "@Uses(label = \"(\", of = {Spare.class, Box.class}) class By { }"}),
         ("int getId() { return 1; }", {"Main.kt": "fun size(b: Box) = b.id\n"}),
         ("int getURL() { return 1; }", {"Main.kt": "fun size(b: Box) = b.url\n"}),
         ("public static void premain(String args) { }", {}),
@@ -267,8 +268,9 @@ def test_methods_code_enumerates_are_held_with_the_inherited_ones(tmp_path: Path
     files = {
         "Box.java": _BOX.format(""),
         "Crate.java": "class Crate extends Box {\n  void gone() { }\n}\n",
+        "Lid.java": "class Lid {\n  void kept() { }\n}\n",
         "Jar.java": "class Jar {\n  void spare() { }\n}\n",
-        "By.java": "class By {\n  Object log = LogFactory.getLog(Jar.class);\n  Object all = (Crate.class).getMethods();\n}\n",
+        "By.java": "class By {\n  Object log = LogFactory.getLog(Jar.class);\n  Object own = getLog(Lid.class.getMethods());\n  Object all = (Crate.class).getMethods();\n}\n",
         "Own.java": "class Own {\n  Object all() { return getClass().getDeclaredMethods(); }\n  void kept() { }\n}\n"
         "class Heir extends Own {\n  void more() { }\n}\n",
     }

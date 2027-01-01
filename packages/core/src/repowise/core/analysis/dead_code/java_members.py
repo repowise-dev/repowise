@@ -21,7 +21,7 @@ _OF_OBJECT = frozenset({"equals", "hashCode", "toString"})
 #: A type variable and its dimensions: ``T``, ``T[]``.
 _TYPE_VARIABLE = re.compile(r"[A-Z][A-Z0-9]?((?:\[\])*)")
 _PACKAGE = re.compile(rb"(?m)(?:^|\*/)\s*package\s+([\w.]+)")
-_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.DOTALL)
+_NOT_CODE = re.compile(r"\"(?:\\.|[^\"\\\n])*\"|/\*.*?(?:\*/|\Z)|//[^\n]*", re.DOTALL)
 _BRACKETS = re.compile(r"\[\s*\]")
 
 
@@ -178,7 +178,7 @@ class JavaMembers(MethodFamilies):
         """The bare type of each parameter of each method."""
         signatures = {node: data.get("signature") or "" for node, data in self.methods.items()}
         return {
-            node: tuple(_parameter_types(_COMMENT.sub(" ", text).partition("(")[2].rpartition(")")[0]))
+            node: tuple(_parameter_types(_NOT_CODE.sub(" ", text).partition("(")[2].rpartition(")")[0]))
             for node, text in signatures.items()
         }
 
