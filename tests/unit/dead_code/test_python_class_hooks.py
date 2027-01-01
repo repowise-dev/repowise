@@ -115,10 +115,12 @@ def test_a_scan_of_its_base_or_of_any_class_withholds_it(tmp_path, scan, safe):
     assert _found(tmp_path, "", formats, extra).safe_to_delete is safe
 
 
-def test_a_scan_under_an_imported_alias_is_a_scan_of_the_class(tmp_path):
+@pytest.mark.parametrize("line", ["from shop.formats import Base as Plugin", "from shop import Plugin"])
+def test_a_scan_under_an_imported_alias_is_a_scan_of_the_class(tmp_path, line):
     """Another file's class with the alias for a name does not hide it."""
     extra = {
-        "shop/all.py": "from shop.formats import Base as Plugin\n\n\ndef every():\n    return Plugin.__subclasses__()\n",
+        "shop/__init__.py": "from .formats import Base as Plugin\n",
+        "shop/all.py": f"{line}\n\n\ndef every():\n    return Plugin.__subclasses__()\n",
         "other/plugins.py": "class Plugin:\n    pass\n",
     }
     formats = "class Base:\n    pass\n" + USED + TARGET

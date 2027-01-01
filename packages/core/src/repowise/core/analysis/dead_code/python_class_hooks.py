@@ -53,25 +53,28 @@ def withhold_hooked_classes(
 
 
 def _scanned_classes(parsed_files: dict[str, Any], source_map: dict[str, bytes]) -> set[str]:
-    """The classes whose ``__subclasses__()`` some file reads; ``""`` for a name no
-    file declares as a class, such as a variable, which may be any."""
-    names: set[str] = set()
+    """The classes whose ``__subclasses__()`` some file reads; ``""`` for a name that
+    is no class of that file or of the one it is imported from, which may be any."""
+    scanned: set[str] = set()
     for path, source in source_map.items():
         if not path.endswith(".py") or b"__subclasses__" not in source:
             continue
-        read = {m.group(1).decode() for m in _SCAN_RE.finditer(source)}
-        imports = parsed_files[path].imports if path in parsed_files else ()
-        # ``from shop.formats import Exporter as Plugin`` scans ``Exporter``.
-        names |= read | {
-            b.exported_name
-            for i in imports
-            for b in i.bindings
-            if b.local_name in read and b.exported_name
-        }
-    declared = {
-        s.name for p in parsed_files.values() if names for s in p.symbols if s.kind == "class"
-    }
-    return {name if name in declared else "" for name in names}
+        for written in {m.group(1).decode() for m in _SCAN_RE.finditer(source)}:
+            places = [(path, written)]
+            if path in parsed_files:
+                places += [
+                    (binding.source_file, binding.exported_name)
+                    for imported in parsed_files[path].imports
+                    for binding in imported.bindings
+                    if binding.local_name == written
+                ]
+            scanned |= {
+                name
+                for place, name in places
+                if place in parsed_files
+                and any(s.name == name and s.kind == "class" for s in parsed_files[place].symbols)
+            } or {""}
+    return scanned
 
 
 def _owner(name: str, parsed: Any, source: bytes, scanned: set[str]) -> str | None:
