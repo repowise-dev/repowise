@@ -168,10 +168,19 @@ class SocketDialect:
         self.extensions = frozenset().union(*(c.extensions for c in calls))
         self.requires = rows_gate(calls)
 
+    def normalizer(
+        self, ctx: ScanContext, call: SocketCall, m: re.Match[str]
+    ) -> Callable[[str], str | None] | None:
+        """How the call at *m* maps its value to an identity; None when it is not the library's."""
+        return call.normalize
+
     def extract(self, ctx: ScanContext) -> list[Contract]:
         out: list[Contract] = []
         for call, args, m, strings in call_sites(ctx, self.calls):
-            paths, _ = strings.resolve(args, call.name, call.normalize)
+            normalize = self.normalizer(ctx, call, m)
+            if normalize is None:
+                continue
+            paths, _ = strings.resolve(args, call.name, normalize)
             out.extend(
                 _socket_contract(
                     ctx,

@@ -158,6 +158,20 @@ class TestPortedEndpoints:
         rows = _extract(tmp_path, {"S.cs": src})
         assert {c.contract_id for c in rows} == {"socket::/hubs/game"}
 
+    def test_a_fastapi_router_prefixes_its_websockets(self, tmp_path: Path) -> None:
+        src = (
+            "from fastapi import APIRouter, WebSocket\n"
+            'router = APIRouter(prefix="/chat")\n'
+            "feed_router = APIRouter()\n"
+            '@router.websocket("/ws/{room}")\nasync def chat(ws: WebSocket): ...\n'
+            '@feed_router.websocket("/feed")\nasync def feed(ws: WebSocket): ...\n'
+            '@other.websocket("/skipped")\nasync def skipped(ws: WebSocket): ...\n'
+        )
+        assert _ids(_extract(tmp_path, {"ws.py": src})) == {
+            ("provider", "socket::/chat/ws/{param}"),
+            ("provider", "socket::/feed"),
+        }
+
     def test_csharp_escaped_braces_are_refused(self, tmp_path: Path) -> None:
         src = 'var c = new HubConnectionBuilder().WithUrl($"{b}/hubs/{{x}}");'
         assert _extract(tmp_path, {"S.cs": src}) == []
