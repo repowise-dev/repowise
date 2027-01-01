@@ -579,6 +579,20 @@ class CursorTarget:
                 repairable=False,
             )
         if cursor_rewrite_hook_matcher() is None:
+            # Same distinction as Codex and OpenCode: an agent never wired up
+            # must not be reported as merely missing the rewrite hook.
+            if not detect(repo_path):
+                return DoctorReport(
+                    target_id=ID,
+                    status=DoctorStatus.NOT_INSTALLED,
+                    issues=(
+                        "Cursor is not wired at user scope or in this repo."
+                        if repo_path is not None
+                        else "Cursor is not wired at user scope; workspace wiring is "
+                        "repo-local, so run this from a repo to check that half.",
+                    ),
+                    fix_command="repowise agents add --target=cursor",
+                )
             return DoctorReport(
                 target_id=ID,
                 status=DoctorStatus.NOT_INSTALLED,
