@@ -3212,7 +3212,7 @@
       "loading": "正在加载匹配的链接…",
       "allExact": "全部 {count} 条都是精确匹配。",
       "filteredHead": "{count} 条链接符合类型、仓库与搜索条件。",
-      "defaultHead": "每个提供方都与调用它的消费方相连，匹配共同会话最多的排在前面，测试和文档排在最后。",
+      "defaultHead": "每个提供方都与调用它的消费方相连，匹配最强的排在前面。",
       "description": "{head}{basis}打开某一行即可查看提供方及其所有调用方。"
     },
     "breaking": {

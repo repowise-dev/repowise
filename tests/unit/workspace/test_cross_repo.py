@@ -256,19 +256,19 @@ class TestCrossRepoCoChanges:
         day = 86_400
         often = [("x@co.com", now - i * 3 * day, ["api.py", "tests/test_api.py"]) for i in range(1, 5)]
         twice = [("y@co.com", now - i * 3 * day, ["once.py"]) for i in (1, 2)]
-        alone = [("x@co.com", now - i * 3 * day, ["api.py", "client.ts"]) for i in range(5, 9)]
+        apart = [now - i * 3 * day for i in range(5, 12)]
         logs = {
-            "a": _make_commits("a", often + twice + alone),
+            "a": _make_commits("a", often + twice + [("x@co.com", ts, ["api.py"]) for ts in apart]),
             "b": _make_commits(
                 "b",
                 [(who, ts, ["client.ts" if who[0] == "x" else "other.ts"]) for who, ts, _ in often + twice]
-                + alone,
+                + [("x@co.com", ts - 36 * 3600, ["client.ts"]) for ts in apart],
             ),
         }
         found = self._detect_with_mocked_logs(logs, min_score=0.0)
         order = [(r.source_file, r.target_file, r.frequency) for r in found]
         by_pair = {(r.source_file, r.target_file): r for r in found}
-        assert by_pair["once.py", "other.ts"].strength > 0.5
+        assert by_pair["once.py", "other.ts"].strength > by_pair["api.py", "client.ts"].strength
         assert order[0][:2] == ("api.py", "client.ts")
         assert order.index(("once.py", "other.ts", 2)) < order.index(
             ("tests/test_api.py", "client.ts", 4)

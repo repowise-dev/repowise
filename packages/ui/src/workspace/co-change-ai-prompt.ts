@@ -198,7 +198,7 @@ export function buildCoChangePairAiPrompt({
 export interface BuildCoChangeRepoPairPromptOptions {
   repo1: string;
   repo2: string;
-  /** Every file pair shown for this repository pair; ranked here by strength. */
+  /** Every file pair shown for this repository pair, in the order of the page. The prompt keeps it. */
   pairs: WorkspaceCoChangeEntry[];
   flavor?: AiPromptFlavor;
   /** Which cap trimmed the mined pairs, when the server says. */

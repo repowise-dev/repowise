@@ -136,6 +136,7 @@ describe("buildCoChangeRepoPairAiPrompt", () => {
     expect(p).toContain("File pairs: **18** (only the 18 with the most shared sessions are kept for each repository pair, tests and docs last");
     expect(p).toContain("...and 3 more file pairs not listed.");
     // In the order given, whatever the strength.
+    expect(p).toContain("src/f0.ts");
     expect(p.indexOf("src/f0.ts")).toBeLessThan(p.indexOf("src/f1.ts"));
     expect(p).toContain("Strongest pair: 47%");
     expect(p).toContain("`backend` `app/models/schemas/repos.py` appears in 18 pairs");
