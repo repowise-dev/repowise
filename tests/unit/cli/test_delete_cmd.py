@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+from contextlib import closing
 
 import pytest
 from click.testing import CliRunner
@@ -102,3 +104,32 @@ def test_delete_invalid_selection_exits_1(runner, indexed_repo, monkeypatch):
     )
     assert result.exit_code == 1, result.output
     assert "Invalid selection." in result.output
+
+
+def test_delete_help_says_what_selects_the_repository(runner):
+    """The help must not claim the current directory picks the repository (issue #8960)."""
+    result = runner.invoke(cli, ["delete", "--help"])
+    assert result.exit_code == 0, result.output
+
+    # click wraps the help to the terminal width, so compare it on one line.
+    help_text = " ".join(result.output.split())
+    assert "(or the current directory) names the repository" not in help_text
+    assert "REPO_ID or --path selects one repository." in help_text
+    assert "With neither, the command lists" in help_text
+    assert "A --path that matches no repository is an error." in help_text
+    assert "the current directory is only used to find the database" in help_text
+
+
+def test_delete_without_path_lists_repos_and_q_deletes_nothing(runner, indexed_repo, monkeypatch):
+    """Inside an indexed repo, delete still lists and asks, and q leaves the row in place."""
+    monkeypatch.chdir(indexed_repo["repo_dir"])
+
+    result = runner.invoke(cli, ["delete"], input="q\n")
+    assert result.exit_code == 0, result.output
+    assert "Repositories" in result.output
+    assert "sample_repo" in result.output
+    assert "Enter number to delete" in result.output
+    assert "About to delete" not in result.output
+
+    with closing(sqlite3.connect(indexed_repo["db_path"])) as db:
+        assert db.execute("SELECT name FROM repositories").fetchall() == [("sample_repo",)]
