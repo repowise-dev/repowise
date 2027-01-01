@@ -592,9 +592,10 @@ class BaseDefUseDialect:
             return None if outer is None or outer.names else own
         return None if outer.names and mentions_receiver(fn_node, outer.names) else own
 
-    def patterns_named_like_fields(self, fn_node: Node) -> frozenset[str]:
-        """Names of *fn_node* that are a pattern's in one place and a field's in
-        another (Java). Default: none."""
+    def pattern_names(self, fn_node: Node) -> frozenset[str]:
+        """Names a pattern in *fn_node* declares (Java). Outside the pattern's
+        reach the same name can be a field, an inherited one included.
+        Default: none."""
         return frozenset()
 
     def _own_receiver(self, fn_node: Node, lmap: LanguageNodeMap) -> Receiver | None:

@@ -2043,10 +2043,6 @@ class Selector {
         ("", "try { run(); } catch (UriException uri) {", "}", "UriException uri"),
         # No one type names both.
         ("", "try { run(); } catch (A | B uri) {", "}", "<type> uri"),
-        ("", "if (!(log instanceof Parts uri)) { return null; }", "", "Parts uri"),
-        # Assigned again, a pattern's name is still no field.
-        ("", "if (!(log instanceof Parts uri)) { return null; }\nuri = uri.trim();", "", "Parts uri"),
-        ("", "if (!(log instanceof Pair(Parts uri, var b))) { return null; }", "", "Parts uri"),
         # A static field: the helper reads it by name.
         ("", "uri = load();", "", None),
         ("", "URI uri = load();", "", "URI uri"),
@@ -2071,22 +2067,22 @@ def test_java_helper_parameters_are_typed_and_leave_out_fields(
 
 
 @pytest.mark.parametrize(
-    ("field", "test", "offered"),
+    ("member", "test", "offered"),
     [
         ("static int uri;", "log instanceof Parts uri", False),
-        ("static int a, uri;", "log instanceof Pair(Parts uri, var b)", False),
-        ("static int other;", "log instanceof Parts uri", True),
-        # The field alone: no pattern takes its name.
+        ("static int uri;", "log instanceof Pair(Parts uri, var b)", False),
+        # An inherited field is not in the file.
+        ("", "log instanceof Parts uri", False),
         ("static int uri;", "log instanceof Parts other", True),
     ],
 )
-def test_a_java_name_that_is_a_pattern_and_a_field_is_not_passed(
-    field: str, test: str, offered: bool
+def test_a_java_helper_does_not_take_a_name_a_pattern_declares(
+    member: str, test: str, offered: bool
 ):
     src = (
         _URI_PARTS_JAVA.replace("URI uri, ", "")
         .replace("    var out =", f"    if ({test}) {{ run(); }}\n    var out =")
-        .replace("  static Map", f"  {field}\n  static Map")
+        .replace("  static Map", f"  {member}\n  static Map")
         .replace('log.write("port', 'log.write(uri + "port')
     )
     fn = analyze_file("m.java", "java", src.encode(), flagged_only=False).functions[0]
@@ -2094,8 +2090,9 @@ def test_a_java_name_that_is_a_pattern_and_a_field_is_not_passed(
     refused: set[str] = set()
     kept = _writable_spans(fn, spans, "java", refused)
 
-    assert ("pattern_or_field" in refused) == (not offered)
-    assert offered or not any("uri" in x.params for x in kept)
+    assert ("pattern_variable" in refused) == (not offered)
+    assert kept or not offered
+    assert not any("uri" in x.params for x in kept)
 
 
 def test_a_java_case_pattern_inside_the_lifted_lines_is_no_parameter():
