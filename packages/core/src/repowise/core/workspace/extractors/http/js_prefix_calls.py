@@ -24,14 +24,14 @@ _HOLE_RE = re.compile(r"\$\{([^{}]*)\}")
 # `API`, `import.meta.env.API_URL`
 _NAME_RE = re.compile(r"[A-Za-z_$][\w$]*(?:\.[\w$]+)*")
 _ROOTED_RE = re.compile(r"/|https?://|\$\{")
-# A hole that may hold several segments, or none that a route names.
+# The holes that hold one segment: `id`, `team.id`, `encodeURIComponent(id)`.
+_ONE_VALUE_RE = re.compile(r"(?:encodeURIComponent\(\s*)?[A-Za-z_$][\w$]*(?:\.[\w$]+)*\s*\)?")
 _PATH_HOLE_RE = re.compile(r"(?:path|url|uri|endpoint|route)\)?$", re.IGNORECASE)
 _WRITES_A_PATH_RE = re.compile(r"""[`'"](?:\$\{[^{}]*\}|https?://[^/'"`]+)?/[\w$]""")
 
 
 def settle_prefix_call(ctx: ScanContext, url: str) -> tuple[str, bool]:
-    """*url* with the call it starts with replaced by the text its function returns,
-    without its arguments when the function stays unread.
+    """*url* with the call it starts with replaced by the text its function returns.
 
     The second value is True when the function stays unread and writes a path: the call
     then reaches more than *url* shows.
@@ -54,14 +54,15 @@ def settle_prefix_call(ctx: ScanContext, url: str) -> tuple[str, bool]:
     # A function inside another, or a parameter of the same name, may be the one this call
     # sees, and an async one returns no text.
     sole = len(heads) == 1 and not heads[0]["inner"] and "async" not in heads[0]["words"]
-    passes_a_path = "/" in url[m.end() : close]
-    if sole and bodies and not passes_a_path and not _named_apart(ctx, n, heads[0]):
+    arguments = url[m.end() : close]
+    if sole and bodies and "/" not in arguments and not _named_apart(ctx, n, heads[0]):
         text = _only_text(*bodies[0])
         text = text and _from_its_start(content, heads[0].end() - 1, text)
         if text:
             return text + rest[1:], False
-    bare = f"${{{m.group('name')}()}}{rest[1:]}"  # a brace in an argument would end the hole
-    return bare, any(_WRITES_A_PATH_RE.search(body) for body, _ in bodies)
+    if "}" in arguments:  # the brace would end the hole
+        url = f"${{{m.group('name')}()}}{rest[1:]}"
+    return url, any(_WRITES_A_PATH_RE.search(body) for body, _ in bodies)
 
 
 def _named_apart(ctx: ScanContext, name: str, head: re.Match[str]) -> bool:
@@ -135,8 +136,9 @@ def _only_text(body: str, is_block: bool) -> str | None:
 def _holes_are_segments(text: str) -> bool:
     lead = _HOLE_RE.match(text)
     path = text[lead.end() :] if lead else text
-    if any(_PATH_HOLE_RE.search(hole.strip()) for hole in _HOLE_RE.findall(path)):
-        return False
+    for hole in map(str.strip, _HOLE_RE.findall(path)):
+        if not _ONE_VALUE_RE.fullmatch(hole) or _PATH_HOLE_RE.search(hole):
+            return False
     segments = _HOLE_RE.sub("\0", path).split("/")
     return not any("${" in s or "?" in s or ("\0" in s and s != "\0") for s in segments)
 
