@@ -209,6 +209,8 @@ describe("fileTabsFor", () => {
 it("names a file's language the way a reader writes it", () => {
   const data = makeData({ file_path: "src/Api.cs", graph: { language: "csharp" } as never });
   expect(fileSummary(data)).toMatch(/^Undocumented C# file Api\.cs/);
+  const fsharp = makeData({ file_path: "src/Api.fs", graph: { language: "fsharp" } as never });
+  expect(fileSummary(fsharp)).toMatch(/^Undocumented F# file Api\.fs/);
   const unknown = makeData({ file_path: "LICENSE", graph: { language: "unknown" } as never });
   expect(fileSummary(unknown)).toMatch(/^Undocumented file LICENSE/);
 });
