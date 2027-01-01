@@ -63,7 +63,11 @@ def importable_types(parsed: ParsedFile) -> dict[str, tuple[_Type, ...]]:
     found: dict[str, list[_Type]] = defaultdict(list)
     for sym in parsed.symbols:
         if sym.kind in _FITTING["", ""] and sym.name not in elsewhere and _is_exported(sym, parsed):
-            for name in (sym.name, "default") if sym.name == default else (sym.name,):
+            names = {sym.name}
+            if sym.name == default:
+                # Beside ``export *`` the type's own name may mean another file's.
+                names = {"default"} if _passes_on(parsed) else {sym.name, "default"}
+            for name in names:
                 found[name].append((sym.id, sym.kind, sym.parent_name))
     return {name: tuple(types) for name, types in found.items()}
 
@@ -88,9 +92,13 @@ def _is_exported(sym: Symbol, parsed: ParsedFile) -> bool:
     if language in _TOP_LEVEL_IMPORTS and sym.parent_name:
         return False
     if language in TS_JS_LANGUAGES and sym.visibility == "private":
-        # ``export *`` may pass on another file's type of the name.
-        return all(b.local_name != "*" for imp in parsed.imports for b in imp.bindings)
+        return not _passes_on(parsed)
     return not is_local_definition(sym)
+
+
+def _passes_on(parsed: ParsedFile) -> bool:
+    """Whether *parsed*'s file has an ``export *``, which may give a name another file's type."""
+    return any(b.local_name == "*" for imp in parsed.imports for b in imp.bindings)
 
 
 def _atoms(expression: Any) -> set[tuple[Any, ...]]:
@@ -106,7 +114,19 @@ def _python_bases(parsed: ParsedFile) -> dict[str, list[set[tuple[Any, ...]]]]:
     if parsed.file_info.language != "python" or parsed.flow is None:
         return {}
     types = unpack_header(parsed.flow).types
-    return {decl.symbol_id: [_atoms(base) for base in decl.bases] for decl in types if decl.symbol_id}
+    return {decl.symbol_id: [_base_atoms(base) for base in decl.bases] for decl in types if decl.symbol_id}
+
+
+def _base_atoms(base: Any) -> set[tuple[Any, ...]]:
+    """What a base may be, without what stands in its brackets: ``Port[Order]`` is a ``Port``."""
+    if base and base[0] == "slice":  # with a table of its own, which ``use`` points into
+        _, table, written = base
+        while written and written[0] == "item":
+            written = written[1]
+        held = {table[at] for at in written[1]} if written and written[0] == "use" else set()
+        if held and all(atom[0] in ("class", "import") for atom in held):
+            return held
+    return _atoms(base)
 
 
 def _arity(arguments: str) -> int:
@@ -187,6 +207,8 @@ class ImportedParents:
         #: :func:`importable_types` by file, and every type's id by its name in lower case.
         self._importable: dict[str, dict[str, tuple[_Type, ...]]] = {}
         self._folded: dict[str, list[str]] | None = None
+        #: The id and kind of each file's symbols.
+        self._kinds: dict[str, set[tuple[str, str]]] = {}
         #: The ids of each file's top-level types, by their namespace.
         self._namespaces: dict[str, dict[str, set[str]]] = {}
 
@@ -227,14 +249,14 @@ class ImportedParents:
     def _is_import(
         bases: list[set[tuple[Any, ...]]], bound: list[tuple[Import, NamedBinding]]
     ) -> bool:
-        """Whether one of a Python class's *bases* is one of *bound* and no class of the file."""
+        """Whether one of a Python class's *bases* is one of *bound* and nothing else."""
         imported = {
             ("import", module, b.exported_name)
             for imp, b in bound
             # ``from . import Real`` has the path ``.Real`` here.
             for module in (imp.module_path, imp.module_path.removesuffix(b.exported_name or ""))
         }
-        return any(base & imported and all(a[0] != "class" for a in base) for base in bases)
+        return any(base and base <= imported for base in bases)
 
     def _declared_around(self, file_path: str, name: str) -> bool:
         """Whether a C# namespace *file_path* writes into holds the type *name*, which an alias
@@ -332,9 +354,11 @@ class ImportedParents:
         return self._folded.get(name, [])
 
     def is_kind(self, type_id: str, kinds: frozenset[str]) -> bool:
-        parsed = self._parsed_files.get(file_of_symbol(type_id))
-        symbols = parsed.symbols if parsed is not None else ()
-        return any(s.id == type_id and s.kind in kinds for s in symbols)
+        path = file_of_symbol(type_id)
+        if path not in self._kinds:
+            parsed = self._parsed_files.get(path)
+            self._kinds[path] = {(s.id, s.kind) for s in parsed.symbols} if parsed else set()
+        return any((type_id, kind) in self._kinds[path] for kind in kinds)
 
     def _top_level(self, path: str, language: str) -> dict[str, set[str]]:
         """The ids of the types *path* declares in no other type, by their namespace, which

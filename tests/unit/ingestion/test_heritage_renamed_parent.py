@@ -435,13 +435,48 @@ def test_an_import_that_does_not_settle_the_parent_adds_no_edge(
             },
             "src/B.cs::Port",
         ),
+        (
+            {
+                "a.py": "class Real: ...\n",
+                "b.py": "class Other: ...\n",
+                "child.py": "from a import Real as Port\nfrom b import Other\n\n"
+                "Port = Other if __debug__ else Port\n\n\nclass Child(Port): ...\n",
+            },
+            None,
+        ),
+        (
+            {
+                "a.py": "class Real: ...\n",
+                "b.py": "class Item: ...\n",
+                "child.py": "from a import Real as Port\nfrom b import Item\n\n\nclass Child(Port[Item]): ...\n",
+                "c.py": "class Port: ...\n",
+            },
+            "a.py::Real",
+        ),
+        (
+            {
+                "src/more.ts": "export class Real {}\n",
+                "src/a.ts": "export default class Real {}\nexport * from './more';\n",
+                "src/child.ts": "import { Real as Port } from './a';\nexport class Child extends Port {}\n",
+            },
+            None,
+        ),
+        (
+            {
+                "src/A.cs": "namespace A;\npublic class Real {}\n",
+                "src/B.cs": "namespace B;\npublic class Port<T> {}\n",
+                "src/Child.cs": "using Port = A.Real;\nnamespace B;\npublic class Child : Port<int> {}\n",
+            },
+            "src/B.cs::Port",
+        ),
     ],
     ids=[
         "own-type-below", "value-below", "export-star", "same-line", "default-as", "csharp-inner-namespace",
         "csharp-generic", "php-global-class", "php-two-namespaces", "php-function-of-the-name",
         "export-star-spaced", "typescript-namespace", "python-exporter-rebinds", "python-import-below",
         "python-class-body", "csharp-arity", "python-own-type-above", "python-optional-import",
-        "python-other-import", "csharp-own-namespace",
+        "python-other-import", "csharp-own-namespace", "python-either", "python-subscript",
+        "typescript-default-beside-star", "csharp-generic-of-the-alias-name",
     ],
 )
 def test_where_the_alias_stands_decides(
@@ -578,3 +613,8 @@ def test_a_relative_import_renames_a_parent(tmp_path: Path) -> None:
         "class Child(Root, Port): ...\n",
     }
     assert _parents(tmp_path, files) == {("app/child.py::Child", "app/a.py::Real")}
+
+
+def test_a_base_nobody_can_read_is_no_import(tmp_path: Path) -> None:
+    child = "from b import Item\n\n\nclass Child((lambda: 1)[Item], [Item][0], {}[Item]): ...\n"
+    assert _parents(tmp_path, {"b.py": "class Item: ...\n", "child.py": child}) == set()
