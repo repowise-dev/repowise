@@ -30,7 +30,8 @@ _WRITES_A_PATH_RE = re.compile(r"""[`'"](?:\$\{[^{}]*\}|https?://[^/'"`]+)?/[\w$
 
 
 def settle_prefix_call(ctx: ScanContext, url: str) -> tuple[str, bool]:
-    """*url* with the call it starts with replaced by the text its function returns.
+    """*url* with the call it starts with replaced by the text its function returns,
+    without its arguments when the function stays unread.
 
     The second value is True when the function stays unread and writes a path: the call
     then reaches more than *url* shows.
@@ -53,18 +54,22 @@ def settle_prefix_call(ctx: ScanContext, url: str) -> tuple[str, bool]:
     # A function inside another, or a parameter of the same name, may be the one this call
     # sees, and an async one returns no text.
     sole = len(heads) == 1 and not heads[0]["inner"] and "async" not in heads[0]["words"]
-    if sole and bodies and not _named_apart(content, n, heads[0]):
+    passes_a_path = "/" in url[m.end() : close]
+    if sole and bodies and not passes_a_path and not _named_apart(ctx, n, heads[0]):
         text = _only_text(*bodies[0])
         text = text and _from_its_start(content, heads[0].end() - 1, text)
         if text:
             return text + rest[1:], False
-    return url, any(_WRITES_A_PATH_RE.search(body) for body, _ in bodies)
+    bare = f"${{{m.group('name')}()}}{rest[1:]}"  # a brace in an argument would end the hole
+    return bare, any(_WRITES_A_PATH_RE.search(body) for body, _ in bodies)
 
 
-def _named_apart(content: str, name: str, head: re.Match[str]) -> bool:
-    """Whether *content* names the function at *head* other than to declare or call it."""
-    named = re.finditer(rf"(?<![\w$.]){name}(?![\w$])(?!\s*\()", content)
-    return any(not head.start() <= m.start() < head.end() for m in named)
+def _named_apart(ctx: ScanContext, name: str, head: re.Match[str]) -> bool:
+    """Whether the file names the function at *head* other than to declare or call it."""
+    named = re.finditer(rf"(?<![\w$.]){name}(?![\w$])(?!\s*\()", ctx.uncommented)
+    return any(
+        not (head.start() <= m.start() < head.end() or ctx.in_string(m.start())) for m in named
+    )
 
 
 def _from_its_start(content: str, paren: int, text: str) -> str | None:

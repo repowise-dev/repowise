@@ -44,6 +44,7 @@ def _read(tmp_path: Path, source: str) -> tuple[list[str], dict[str, int]]:
         "const teamBase = (id: string): string => `/teams/${id}`\n",
         "function teamBase(id: string): string {\n  return `/teams/${id}`;\n}",
         "const teamBase = (id) => `/teams/${id}`;\nconst other = () => {\n  const id = 'me';\n  return id;\n};",
+        "const teamBase = (id) => `/teams/${id}`;\nlog('teamBase');",
         "const API = '/teams';\nconst teamBase = (id) => `${API}/${id}`;",
         "// function teamBase(id) { return '/old'; }\nfunction teamBase(id) { return `/teams/${id}` }",
     ],
@@ -82,6 +83,17 @@ def test_a_host_function_writes_no_path_of_a_later_statement(tmp_path: Path) -> 
 def test_a_path_in_front_of_the_prefix_is_kept(tmp_path: Path) -> None:
     source = "const API = '/admin';\nconst teamBase = (id) => `${API}/teams/${id}`;" + CALL
     assert _read(tmp_path, source) == ([], {UnmatchedReason.NO_PROVIDER: 1})
+
+
+def test_an_argument_that_is_a_path_is_not_one_segment(tmp_path: Path) -> None:
+    source = "const teamBase = (id) => `/teams/${id}`;" + CALL.replace("(id)}", "('a/b')}")
+    assert _read(tmp_path, source) == ([], {UnmatchedReason.UNKNOWN_PREFIX: 1})
+
+
+def test_an_object_argument_ends_no_hole(tmp_path: Path) -> None:
+    source = "const teamBase = ({ org }) => org ? '/orgs' : '/teams';"
+    source += CALL.replace("(id)}", "({ org: id })}")
+    assert _read(tmp_path, source) == ([], {UnmatchedReason.UNKNOWN_PREFIX: 1})
 
 
 def test_an_imported_function_may_return_only_a_host(tmp_path: Path) -> None:
