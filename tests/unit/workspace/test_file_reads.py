@@ -588,6 +588,20 @@ def test_a_folder_that_cannot_be_entered_keeps_nothing(
     assert MapRouteReads(repo / ".repowise")._path is None
 
 
+def test_an_answer_that_cannot_be_checked_does_not_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = _Asked(None)
+    assert not (_Path(World(tmp_path, None), asked) / "a.rb").is_file()
+    assert World(tmp_path, None).still_says(asked, "all")
+
+    def refused(_path: Path) -> bool:
+        raise PermissionError
+
+    monkeypatch.setattr(Path, "is_file", refused)
+    assert not World(tmp_path, None).still_says(asked, "all")
+
+
 def test_a_path_is_spelled_as_the_platform_does(tmp_path: Path) -> None:
     (tmp_path / "a").mkdir()
     (tmp_path / "a/b.rb").write_bytes(b"x")

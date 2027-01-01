@@ -139,9 +139,8 @@ def _http_links(
         # The map loses its runtime arrows, not its structure.
         log.warning("system_map.http_extraction_failed", error=str(exc))
         return [], set()
-    for reads in (route_reads, call_reads):
-        if reads is not None:
-            reads.save()
+    for reads in filter(None, (route_reads, call_reads)):
+        reads.save()
     # One service per container, so a call between containers counts as a link.
     scoped = [replace(c, service=owner.get(c.file_path)) for c in contracts]
     links = {(link.consumer_file, link.provider_file) for link in match_contracts(scoped)}

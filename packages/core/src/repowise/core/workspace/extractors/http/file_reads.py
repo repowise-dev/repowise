@@ -271,6 +271,13 @@ class World:
                     self._disk[key] = None
         return self._disk[key]
 
+    def _disk_says(self, question: str, rel: str) -> bool | bytes | None:
+        """:meth:`disk`, None for a folder that cannot be entered now: read the file again."""
+        try:
+            return self.disk(question, rel)
+        except OSError:
+            return None
+
     def imported_file(self, rel_path: str, spec: str) -> str | None:
         """The repo file that *spec* names in *rel_path*, resolved as the graph build does."""
         key = (rel_path, spec)
@@ -317,7 +324,7 @@ class World:
         return (
             not asked.lost
             and asked.indexed in (None, self.index is not None)
-            and all(self.disk(*key) == was for key, was in asked.disk.items())
+            and all(self._disk_says(*key) == was for key, was in asked.disk.items())
             and all(self.mounts.get(key) == was for key, was in asked.mounts.items())
             and all(self.imported_file(*key) == was for key, was in asked.imports.items())
             and all(self.symbols(*key) == was for key, was in asked.symbols.items())
