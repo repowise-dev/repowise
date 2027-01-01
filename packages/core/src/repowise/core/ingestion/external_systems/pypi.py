@@ -37,15 +37,28 @@ _REQ_LINE = re.compile(
     r"""^
     \s*
     (?P<name>[A-Za-z0-9_][A-Za-z0-9_.\-]*)
-    (?:\[[^\]]*\])?
+    (?:\s*\[[^\]]*\])?
     \s*
-    (?P<spec>[^;#\s]*)
+    (?P<spec>[^;#]*)
     """,
     re.VERBOSE,
 )
 
 # ``git+https://…``, ``https://…/pkg.whl`` or ``vendor/pkg.whl``: a source, not a package name.
 _SOURCE_LINE = re.compile(r"[\w.+\-]*:?/")
+
+def _requirement_version(raw: str) -> str | None:
+    """The whole specifier in one spelling; None for a bare name or a ``name @ url`` entry."""
+    spec = raw.strip()
+    # A line-continuation backslash is not part of the version.
+    spec = spec.rstrip("\\").rstrip()
+    # A pip option after the requirement (``--hash=...``) is not part of the version.
+    spec = re.split(r"\s+-{1,2}\S", spec, maxsplit=1)[0]
+    spec = re.sub(r"\s+", "", spec)
+    if not spec or spec.startswith("@"):
+        return None
+    return spec
+
 
 #: Optional-dependency groups that hold development tools, not what the project runs with.
 DEV_GROUPS = frozenset({"dev", "test", "tests", "lint", "docs", "typing"})
@@ -218,7 +231,7 @@ def _add_pep508(
     name = match.group("name").strip()
     if not name:
         return
-    version = match.group("spec").strip() or None
+    version = _requirement_version(match.group("spec"))
     _add_simple(records, seen, name, version, declared_in, is_dev=is_dev)
 
 

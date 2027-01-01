@@ -179,6 +179,47 @@ def test_requirements_txt(tmp_path):
     assert names == {"fastapi", "requests"}
 
 
+def test_pyproject_spaced_specifiers_keep_the_whole_version(tmp_path):
+    p = _write(
+        tmp_path,
+        "pyproject.toml",
+        '[project]\nname = "demo"\ndependencies = ["requests >= 2.31", "httpx>=0.27", "rich >=13, <15"]\n',
+    )
+    versions = {r.name: r.version for r in pypi.parse(p, tmp_path)}
+    assert versions == {"requests": ">=2.31", "httpx": ">=0.27", "rich": ">=13,<15"}
+
+
+def test_requirement_versions_keep_spaces_markers_and_pip_options(tmp_path):
+    p = _write(
+        tmp_path,
+        "requirements.txt",
+        "requests >= 2.31\n"
+        "requests [socks] >= 2.31\n"
+        "django == 4.2\n"
+        "rich >=13, <15 ; python_version > '3'\n"
+        "urllib3==2.0 --hash=sha256:abc\n"
+        "flask == 3.0.0 \\\n"
+        "name @ https://example.com/pkg.tar.gz\n",
+    )
+    versions = {r.name: r.version for r in pypi.parse(p, tmp_path)}
+    assert versions["requests"] == ">=2.31"
+    assert versions["django"] == "==4.2"
+    assert versions["rich"] == ">=13,<15"
+    assert versions["urllib3"] == "==2.0"
+    assert versions["flask"] == "==3.0.0"
+    assert versions["name"] is None
+
+
+def test_extras_with_a_space_stay_out_of_the_version(tmp_path):
+    p = _write(
+        tmp_path,
+        "pyproject.toml",
+        '[project]\nname = "demo"\ndependencies = ["requests [socks] >= 2.31"]\n',
+    )
+    versions = {r.name: r.version for r in pypi.parse(p, tmp_path)}
+    assert versions == {"requests": ">=2.31"}
+
+
 def test_requirements_txt_urls_and_paths_are_not_packages(tmp_path):
     p = _write(
         tmp_path,
