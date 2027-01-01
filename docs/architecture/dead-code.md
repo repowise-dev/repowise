@@ -301,7 +301,8 @@ links, the fixpoint and the text holds are the same. `java_methods.py` also hold
   another JVM language writes, and a property an accessor stands for
   (`x.size` for `getSize()`)
 - the open methods of a module the published-package rule names
-  (`published_packages.py`), the same rule as for classes
+  (`published_packages.py`), the same rule as for classes, and of an application that
+  publishes its jar
 - the one abstract method of an interface, which a lambda can implement
 - the methods of a type whose class is written in a file that calls `getMethods()` or
   `getDeclaredMethods()`, and of the file's own types for a bare `getClass()`. An object
@@ -309,9 +310,8 @@ links, the fixpoint and the text holds are the same. `java_methods.py` also hold
 - the methods of an `MBean` or `MXBean` interface, and names a host looks for (`premain`,
   `provider`, `fromString`)
 
-Two cases stay listed at the lower confidence, with the reason: an open method of an
-application that publishes its jar, and a public getter that no field backs, which a
-serializer may read.
+A public getter that no field backs stays listed at the lower confidence, with the
+reason: a serializer may read it.
 
 An unused interface or base method and its overrides are one finding, on the
 topmost declaration, with each override's place in the evidence

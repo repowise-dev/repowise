@@ -83,7 +83,7 @@ class JavaMethods(MethodRules):
         whole value (``init-method="start"``), or by the property an accessor stands for
         (``x.size`` in Kotlin, ``@{form.size}`` in a layout). Also those of a type whose
         methods code asks reflection for."""
-        listed = self._enumerated(texts)
+        listed = {open_only: self._enumerated(texts, open_only) for open_only in (False, True)}
         names = {node: self.members.methods[node]["name"] for node in nodes}
         methods = set(names.values())
         accessors: dict[str, set[str]] = defaultdict(set)
@@ -101,31 +101,36 @@ class JavaMethods(MethodRules):
                     here &= {value.decode() for value in _VALUE.findall(blob)}
                 bound |= here & methods
         return {
-            node for node, name in names.items() if name in bound or self.members.type_of(node) in listed
+            node
+            for node, name in names.items()
+            if name in bound
+            or self.members.type_of(node) in listed[self.members.methods[node].get("visibility") == "public"]
         }
 
     def answers(self, node: str, base: str) -> bool:
         return base in self.members.overridden(node)
 
     def outside_use(self, node: str) -> str | None:
-        """A module whose application publishes its jar, as the class findings ask it, and a
-        property no field backs: a serializer or a mapper reads it from any object it is given."""
+        """A property no field backs: a serializer or a mapper reads it from any object."""
         data = self.members.methods[node]
-        if not _is_open(data):
-            return None
-        if app := package_of(data["file_path"], self._apps):
-            return f"the build publishes this module ('{app}')"
         getter = _GETTER.fullmatch(data["name"])
-        if getter and not self.members.parameters[node] and "static" not in (data.get("modifiers") or ()):
-            return f"a serializer or a template may read the property '{_properties(getter[1])[0]}'"
-        return None
+        if (
+            getter is None
+            or not _is_open(data)
+            or self.members.parameters[node]
+            or "static" in (data.get("modifiers") or ())
+        ):
+            return None
+        return f"a serializer or a template may read the property '{_properties(getter[1])[0]}'"
 
-    def _enumerated(self, texts: NameSearch) -> set[TypeGroup]:
-        """The types whose methods some code may list and call: any whose class is written in a
-        file that lists methods, with what it inherits, and the file's own for ``getClass()``."""
+    def _enumerated(self, texts: NameSearch, public: bool) -> set[TypeGroup]:
+        """The types whose methods, or *public* ones, some code may list and call: any whose class
+        is written in a file that lists methods, with what it inherits, and the file's own for
+        ``getClass()``. ``getMethods`` lists only public ones."""
         names: set[str] = set()
         own: set[str] = set()
-        for path, blob, _ in texts.files_with({"getMethods", "getDeclaredMethods"}):
+        calls = {"getDeclaredMethods", "getMethods"} if public else {"getDeclaredMethods"}
+        for path, blob, _ in texts.files_with(calls):
             if path.endswith(self.members.suffix):
                 names.update(name.decode() for name in _CLASS_LITERAL.findall(blob))
                 if _OWN_CLASS.search(blob):
@@ -149,18 +154,16 @@ class JavaMethods(MethodRules):
         )
 
     def _is_published(self, data: dict, owner: dict) -> bool:
-        """Also by the reader the class findings use, which knows more ways to publish."""
+        """Also by the readers the class findings use, which know more ways to publish. An
+        application that publishes its jar counts too: its methods have no other sign of use."""
         return self._is_exported(data, owner) or (
-            _is_open(data) and package_of(data["file_path"], self._packages) is not None
+            _is_open(data)
+            and any(package_of(data["file_path"], roots) is not None for roots in self._published)
         )
 
     @cached_property
-    def _packages(self) -> Mapping[str, str | None]:
-        return PUBLISHED_ROOTS["java"](self.ctx._build_facts)
-
-    @cached_property
-    def _apps(self) -> Mapping[str, str | None]:
-        return PUBLISHED_APPS["java"](self.ctx._build_facts)
+    def _published(self) -> tuple[Mapping[str, str | None], ...]:
+        return tuple(read["java"](self.ctx._build_facts) for read in (PUBLISHED_ROOTS, PUBLISHED_APPS))
 
     def _is_accessor(self, data: dict, owner: dict) -> bool:
         """An accessor of a field of its own file, or of a record's component: a serializer,

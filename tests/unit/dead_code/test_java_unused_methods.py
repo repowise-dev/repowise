@@ -266,15 +266,21 @@ def test_a_property_no_field_backs_is_less_sure(tmp_path: Path) -> None:
 
 def test_methods_code_enumerates_are_held_with_the_inherited_ones(tmp_path: Path) -> None:
     files = {
-        "Box.java": _BOX.format(""),
-        "Crate.java": "class Crate extends Box {\n  void gone() { }\n}\n",
-        "Lid.java": "class Lid {\n  void kept() { }\n}\n",
+        "Box.java": _BOX.format("").replace("void", "public void"),
+        "Crate.java": "class Crate extends Box {\n  public void gone() { }\n}\n",
+        "Lid.java": "class Lid {\n  public void kept() { }\n}\n",
         "Jar.java": "class Jar {\n  void spare() { }\n}\n",
         "By.java": "class By {\n  Object log = LogFactory.getLog(Jar.class);\n  Object own = getLog(Lid.class.getMethods());\n  Object all = (Crate.class).getMethods();\n}\n",
         "Own.java": "class Own {\n  Object all() { return getClass().getDeclaredMethods(); }\n  void kept() { }\n}\n"
         "class Heir extends Own {\n  void more() { }\n}\n",
     }
     assert set(_methods(tmp_path, files)) == {"Jar.spare"}
+    # ``getMethods`` lists only the public ones.
+    found = _methods(
+        tmp_path / "hidden",
+        {"Lid.java": "class Lid {\n  void unlisted() { }\n}\n", "By.java": files["By.java"]},
+    )
+    assert set(found) == {"Lid.unlisted"}
 
 
 def test_the_methods_of_a_management_interface_are_held(tmp_path: Path) -> None:
@@ -294,21 +300,18 @@ def test_a_type_marked_for_a_reader_holds_its_methods(tmp_path: Path) -> None:
     assert set(_methods(tmp_path / "plain", {"Box.java": _BOX.format("")})) == {"Box.lost"}
 
 
-def test_the_open_methods_of_a_published_module_are_its_interface(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "build",
+    [
+        "plugins { id 'java'\n id 'com.vanniktech.maven.publish' }\n",
+        "plugins { id 'application'\n id 'maven-publish' }\n"
+        "publishing { publications { app(MavenPublication) { from components.java } } }\n",
+    ],
+    ids=["library", "application"],
+)
+def test_the_open_methods_of_a_published_module_are_its_interface(tmp_path: Path, build: str) -> None:
     files = {
-        "lib/build.gradle": "plugins { id 'java'\n id 'com.vanniktech.maven.publish' }\n",
+        "lib/build.gradle": build,
         "lib/src/main/java/Box.java": "public class Box {\n  public void open() { }\n  void inside() { }\n}\n",
     }
     assert set(_methods(tmp_path, files)) == {"Box.inside"}
-
-
-def test_an_open_method_of_an_application_that_publishes_its_jar_is_less_sure(tmp_path: Path) -> None:
-    files = {
-        "build.gradle": "plugins { id 'application'\n id 'maven-publish' }\n"
-        "publishing { publications { app(MavenPublication) { from components.java } } }\n",
-        "src/main/java/Box.java": "public class Box {\n  public void open() { }\n  void inside() { }\n}\n",
-    }
-    found = _methods(tmp_path, files)
-    assert set(found) == {"Box.open", "Box.inside"}
-    assert "the build publishes this module" in found["Box.open"].evidence[0]
-    assert found["Box.inside"].confidence > found["Box.open"].confidence
