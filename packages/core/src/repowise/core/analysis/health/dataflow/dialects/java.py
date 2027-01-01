@@ -51,6 +51,7 @@ _DECLARATOR = "variable_declarator"
 _RESOURCE = "resource"  # ``try (var res = open())``
 _CATCH = "catch_clause"
 _CATCH_PARAM = "catch_formal_parameter"  # ``catch (IOException e)``
+_SPREAD_PARAM = "spread_parameter"  # ``String... names``
 _ENHANCED_FOR = "enhanced_for_statement"
 _METHOD_INVOCATION = "method_invocation"
 _METHOD_REFERENCE = "method_reference"  # ``Integer::parseInt``
@@ -64,11 +65,31 @@ _CONDITIONAL_KINDS = frozenset({"switch_expression", "switch_statement"})
 _SCOPE_BOUNDARIES = frozenset({"lambda_expression", "class_body"})
 
 
+def _caught_type(name: Node) -> str | None:
+    """``IOException`` of ``catch (IOException e)``. ``A | B`` is no parameter type."""
+    param = name.parent
+    if param is None or param.type != _CATCH_PARAM:
+        return None
+    kinds = next((c for c in param.named_children if c.type == "catch_type"), None)
+    return node_text(kinds) if kinds is not None and kinds.named_child_count == 1 else None
+
+
+def _varargs_type(name: Node) -> str | None:
+    """``String[]`` of ``String... names``."""
+    declarator = name.parent
+    param = declarator.parent if declarator is not None else None
+    if declarator is None or param is None or param.type != _SPREAD_PARAM:
+        return None
+    typ = declarator.prev_named_sibling
+    return f"{node_text(typ)}[]" if typ is not None and typ.type != "modifiers" else None
+
+
 class JavaDeclaredTypes(DeclaredTypes):
-    """Java declarations, including explicit types implied by a ``var`` initializer."""
+    """Java declarations, including explicit types implied by a ``var`` initializer,
+    a caught exception and a varargs parameter, which the method sees as an array."""
 
     def of(self, name: Node) -> str | None:
-        declared = super().of(name)
+        declared = super().of(name) or _caught_type(name) or _varargs_type(name)
         if declared is not None:
             return declared
         holder = name.parent
@@ -170,13 +191,14 @@ class JavaDefUseDialect(BaseDefUseDialect):
 
     def _own_receiver(self, fn_node: Node, lmap: LanguageNodeMap) -> Receiver | None:
         """``this`` for an instance method or constructor, where a bare name
-        can also be a field; a ``static`` method has none. A lambda has none
-        of its own: it reaches the enclosing method's (``receiver``)."""
+        can also be a field; a ``static`` method has none, but a bare name can
+        still be a static field. A lambda has none of its own: it reaches the
+        enclosing method's (``receiver``)."""
         if fn_node.type in lmap.lambda_kinds:
             return NO_RECEIVER
         modifiers = next((c for c in fn_node.named_children if c.type == "modifiers"), None)
         if modifiers is not None and any(c.type == "static" for c in modifiers.children):
-            return NO_RECEIVER
+            return self._receiver(frozenset(), implicit=True)
         return self._receiver(lmap.self_identifiers, implicit=True)
 
     def _binder_identifier(self, node: Node) -> Node | None:
@@ -184,6 +206,8 @@ class JavaDefUseDialect(BaseDefUseDialect):
         if named is not None and named.type in self.identifier_kinds:
             return named
         for child in node.named_children:
+            if child.type == "modifiers":  # ``@Ann String... xs``: ``Ann`` binds nothing
+                continue
             found = self._binder_identifier(child)
             if found is not None:
                 return found

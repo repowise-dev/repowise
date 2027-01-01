@@ -336,9 +336,10 @@ def test_java_bare_field_write_makes_writes_unknown():
     assert _span(facts, 12) == (True, ("big", "done", "small"))
 
 
-def test_java_static_method_has_no_receiver():
+def test_java_static_method_has_no_receiver_but_reads_static_fields_by_name():
     fn = _functions("java", "java", _JAVA.format(static="static ", bare="count++;"))[0]
-    assert _receiver("java", fn) is NO_RECEIVER
+    receiver = _receiver("java", fn)
+    assert receiver is not None and not receiver.names and receiver.implicit
 
 
 def test_rust_and_cpp_receivers():

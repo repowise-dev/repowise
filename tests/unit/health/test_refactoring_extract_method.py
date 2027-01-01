@@ -751,6 +751,37 @@ def test_java_extraction_inside_caught_io_exceptions_does_not_add_throws():
     assert sum("catch (IOException e)" in line for line in lifted) == 3
 
 
+@pytest.mark.parametrize(
+    ("param", "before", "after", "slot"),
+    [
+        ("URI... uri, ", "", "", "URI[] uri"),
+        ("final @Ann java.net.URI... uri, ", "", "", "java.net.URI[] uri"),
+        ("", "try { run(); } catch (UriException uri) {", "}", "UriException uri"),
+        # No one type names both.
+        ("", "try { run(); } catch (A | B uri) {", "}", "<type> uri"),
+        # A static field: the helper reads it by name.
+        ("", "uri = load();", "", None),
+        ("", "URI uri = load();", "", "URI uri"),
+    ],
+)
+def test_java_helper_parameters_are_typed_and_leave_out_fields(
+    param: str, before: str, after: str, slot: str | None
+):
+    src = (
+        _URI_PARTS_JAVA.replace("URI uri, ", param)
+        .replace("    var out =", f"    {before}\n    var out =")
+        .replace("    return out;\n", f"    return out;\n    {after}\n")
+        .replace("  static Map", "  static URI uri;\n  static Map")
+        .replace('log.write("port', 'log.write(uri + "port')
+    )
+    symbol = _detect_in("java", "java", src).plan["new_symbol"]
+    header = symbol["signature_text"]
+    inside = header[header.index("(") + 1 : header.index(")")]
+
+    assert [p for p in inside.split(", ") if p.endswith(" uri")] == ([slot] if slot else [])
+    assert ("uri" in {p["name"] for p in symbol["params"]}) == (slot is not None)
+
+
 def test_issue_3823_try_resource_type_flows_through_detector():
     src = _URI_PARTS_JAVA.replace(
         "static Map<String, Object> parts(URI uri, Writer log) throws IOException {",
