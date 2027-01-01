@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import difflib
 import os
+import posixpath
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -141,7 +142,6 @@ class ChangeDetector:
         # or Markdown over the ceiling), so a diff can tell them from failures.
         self._unindexable_documents: set[str] = set()
         self._repo: object = None  # lazy git.Repo
-        self._real_root = Path(os.path.realpath(self.repo_path))
         # Where repo_path sits inside the git working tree ("" when it is the
         # root). Git reports root-relative paths; the index is keyed relative
         # to repo_path, so every path is translated through this prefix.
@@ -245,28 +245,39 @@ class ChangeDetector:
         points at.
         """
         known = {path for diff in diffs for path in (diff.path, diff.old_path) if path}
-        if not known:
-            return []
-        scope = ("--", self._prefix) if self._prefix else ()
-        listing = self._get_repo().git.ls_files("--stage", "-z", *scope)
-        links = (e.partition("\t")[2] for e in listing.split("\0") if e.startswith("120000 "))
         out: list[FileDiff] = []
-        for link in filter(None, map(self._within, links)):
+        for link in self._links_to(known) - known:
             abs_path = self.repo_path / link
-            target = Path(os.path.realpath(abs_path))
-            if link in known or not target.is_relative_to(self._real_root):
-                continue
-            if target.relative_to(self._real_root).as_posix() not in known:
-                continue
-            if target.is_file():
-                out.append(
-                    self._unindexable_as_deleted(
-                        self._added_from_disk(link, abs_path, status="modified")
-                    )
-                )
+            if abs_path.is_file():
+                diff = self._added_from_disk(link, abs_path, status="modified")
+                out.append(self._unindexable_as_deleted(diff))
             else:
                 out.append(FileDiff(link, "deleted", link, None, None, None, unindexable=True))
-        return out
+        return sorted(out, key=lambda diff: diff.path)
+
+    def _links_to(self, paths: set[str]) -> set[str]:
+        """The tracked symbolic links that lead to one of *paths*, through other links too."""
+        if not paths:
+            return set()
+        scope = ("--", self._prefix) if self._prefix else ()
+        listing = self._get_repo().git.ls_files("--stage", "-z", *scope)
+        entries = (e.partition("\t") for e in listing.split("\0") if e.startswith("120000 "))
+        links = filter(None, (self._within(path) for _, _, path in entries))
+        return {link for link in links if not paths.isdisjoint(self._link_steps(link))}
+
+    def _link_steps(self, link: str) -> set[str]:
+        """Each path *link* goes through, the last one included, whether it exists or not."""
+        steps: set[str] = set()
+        path = link
+        while path not in steps and (self.repo_path / path).is_symlink():
+            steps.add(path)
+            target = os.readlink(self.repo_path / path)
+            if os.path.isabs(target):
+                break  # It names a place on one machine, not a file of the repository.
+            path = posixpath.normpath(
+                posixpath.join(posixpath.dirname(path), target.replace("\\", "/"))
+            )
+        return steps | {path}
 
     def get_content_changes(
         self, baseline: dict[str, str], current: dict[str, str]
@@ -385,12 +396,13 @@ class ChangeDetector:
         try:
             # Not ``git status``: it names a staged edit whose file on disk is ``HEAD``'s again.
             differ = repo.git.diff("HEAD", "--name-only", "--no-renames", "-z").split("\0")
-            untracked = self._untracked_files(repo)
+            # git names each path from its root.
+            paths = {path for path in map(self._within, differ) if path}
+            paths.update(self._untracked_files(repo))
+            return paths | self._links_to(paths)
         except Exception as exc:
             log.warning("working tree status failed", error=str(exc))
             return None
-        # git names each path from its root.
-        return {path for path in map(self._within, differ) if path}.union(untracked)
 
     def with_claim_changes(
         self, file_diffs: list[FileDiff], changes: ClaimChanges | None

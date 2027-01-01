@@ -6,13 +6,17 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+import git
 import pytest
+
+from repowise.core.ingestion.change_detector import ChangeDetector
 
 from .test_update_moved_bars import _UPDATE, _Repo
 
 _CORE = "def used(value):\n    return value\n"
 _LONGER = _CORE + "\n\ndef more(value):\n    if value:\n        return 1\n    return 2\n"
 _LINK = "links/alias.py"
+_WHO = ("-c", "user.name=Ada", "-c", "user.email=ada@example.invalid")
 
 
 def _rows(store: Path) -> dict[str, list[tuple]]:
@@ -47,3 +51,32 @@ def test_a_link_follows_the_file_it_points_at(tmp_path, monkeypatch) -> None:
     assert len(longer["symbols"]) == 2
     assert not any(gone.values())
     assert back == first
+
+
+def test_a_link_of_a_nested_module_is_found_through_another_link(tmp_path) -> None:
+    repo = git.Repo.init(tmp_path)
+    module = tmp_path / "svc"
+    module.mkdir()
+    (module / "core.py").write_text(_CORE, encoding="utf-8")
+    try:
+        (module / "middle.py").symlink_to("core.py")
+        (module / "alias.py").symlink_to("middle.py")
+    except OSError:
+        pytest.skip("this machine makes no symbolic links")
+    repo.git.add("-A")
+    repo.git.execute(["git", *_WHO, "commit", "-qm", "start"])
+    detector = ChangeDetector(module)
+    everything = {"alias.py", "core.py", "middle.py"}
+
+    def found() -> dict[str, str]:
+        return {diff.path: diff.status for diff in detector.get_working_tree_changes()}
+
+    assert found() == {}
+    (module / "core.py").write_text(_LONGER, encoding="utf-8")
+    assert found() == dict.fromkeys(everything, "modified")
+    # Each is uncommitted, so a run over commits leaves them for the next one to settle.
+    assert detector.uncommitted_paths() == everything
+    repo.git.checkout("--", "svc/core.py")
+    (module / "middle.py").unlink()
+    assert found() == {"alias.py": "deleted", "middle.py": "deleted"}
+    repo.close()
