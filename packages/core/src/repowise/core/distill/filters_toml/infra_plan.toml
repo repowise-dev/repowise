@@ -42,9 +42,10 @@ keep_lines_matching = [
 # With -no-color an error has no box. Terraform prints errors last, so all that
 # follows the first one explains it, except progress that is still coming in.
 keep_after_matching = ["^Error: "]
+# Both patterns start at a resource address, so quoted source code is kept.
 strip_lines_matching = [
-  ": (?:Refreshing state|Reading|Creating|Modifying|Destroying|Still \\w+)\\.\\.\\.",
-  ": \\w+ complete after ",
+  '''^[A-Za-z_][\w-]*(?:\.[\w-]+|\[(?:\d+|"(?:[^"\\]|\\.)*")\])+(?: \(deposed object \w+\))?: (?:Refreshing state|Reading|Creating|Modifying|Destroying|Still \w+)\.\.\.''',
+  '''^[A-Za-z_][\w-]*(?:\.[\w-]+|\[(?:\d+|"(?:[^"\\]|\\.)*")\])+(?: \(deposed object \w+\))?: \w+ complete after ''',
 ]
 
 # ---- inline tests ------------------------------------------------------------
@@ -260,3 +261,34 @@ Error: Missing required argument
    3: resource "aws_db_instance" "main" {
 
 The argument "instance_class" is required, but no definition was found."""
+
+[[tests.infra_plan]]
+name = "quoted source text that looks like progress is kept"
+input = """
+aws_vpc.main: Refreshing state... [id=vpc-0abc]
+aws_subnet.s0: Refreshing state... [id=subnet-0]
+aws_subnet.s1: Refreshing state... [id=subnet-1]
+aws_subnet.s2: Refreshing state... [id=subnet-2]
+aws_subnet.s3: Refreshing state... [id=subnet-3]
+aws_subnet.s4: Refreshing state... [id=subnet-4]
+aws_subnet.s5: Refreshing state... [id=subnet-5]
+aws_subnet.s6: Refreshing state... [id=subnet-6]
+aws_subnet.s7: Refreshing state... [id=subnet-7]
+
+Error: Unsupported argument
+
+  on main.tf line 12, in resource "aws_instance" "web":
+  12:   bad = "Status: Creating..."
+
+An argument named "bad" is not expected here.
+module.app["eu: west"].aws_instance.db[0]: Still creating... [10s elapsed]
+data.aws_ami.ubuntu: Reading...
+aws_instance.old (deposed object 1a2b3c4d): Destroying... [id=i-0old]
+aws_instance.new: Creation complete after 3s [id=i-0new]
+"""
+expected = """Error: Unsupported argument
+
+  on main.tf line 12, in resource "aws_instance" "web":
+  12:   bad = "Status: Creating..."
+
+An argument named "bad" is not expected here."""
