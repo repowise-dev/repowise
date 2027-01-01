@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import shutil
 from pathlib import Path
@@ -704,22 +705,24 @@ def test_a_seeded_graph_is_the_one_add_edge_builds(tmp_path: Path) -> None:
         ("a.py", "b.py", {"edge_type": "imports", "imported_names": ["x"]}),
         ("a.py", "external:os", {"edge_type": "imports"}),
         ("b.py", "a.py", {"edge_type": "calls", "confidence": 0.9}),
+        ("b.py", "external:os", {"edge_type": "imports"}),
         # The same pair again: its attributes join those already there.
         ("a.py", "b.py", {"edge_type": "imports", "type_only": True}),
     ]
-    builder = GraphBuilder(tmp_path)
-    added = builder.seed_graph_snapshot({"nodes": [("a.py", {}), ("b.py", {})], "edges": rows})
-    graph = builder._graph
     expected = nx.DiGraph()
     for source, target, attrs in rows:
         expected.add_edge(source, target, **attrs)
+    before = copy.deepcopy(rows)
+    builder = GraphBuilder(tmp_path)
+    added = builder.seed_graph_snapshot({"nodes": [("a.py", {}), ("b.py", {})], "edges": rows})
+    graph = builder._graph
 
     assert added == len(rows)
     assert list(graph.edges(data=True)) == list(expected.edges(data=True))
     assert list(graph.in_edges(data=True)) == list(expected.in_edges(data=True))
     assert graph["a.py"]["b.py"] is graph.pred["b.py"]["a.py"]
     graph["b.py"]["a.py"]["confidence"] = 0.5
-    assert rows[2][2]["confidence"] == 0.9
+    assert rows == before
 
 
 def test_full_build_restores_rows_for_unparsed_files_from_prior_snapshot() -> None:
