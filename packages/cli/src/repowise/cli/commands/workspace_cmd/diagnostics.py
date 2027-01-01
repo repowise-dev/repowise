@@ -293,6 +293,7 @@ _HTTP_REASON_SHORT = {
     "unlinked": "match a route that did not link",
     "external_host": "call a third-party host",
     "ambiguous_provider": "match a route two or more repos serve",
+    "unknown_prefix": "start with a prefix that was not read",
 }
 
 _REASON_LABELS = {
@@ -300,6 +301,7 @@ _REASON_LABELS = {
     "unlinked": "matching provider exists but no link formed",
     "external_host": "call a third-party host, outside the workspace",
     "ambiguous_provider": "ambiguous: two or more repos serve the route, nothing names one",
+    "unknown_prefix": "prefix unknown: a function builds the start of the path",
 }
 
 #: Reasons in reading order: dangling calls first, any other reason next,

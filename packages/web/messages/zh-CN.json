@@ -3338,6 +3338,7 @@
         "internal_only": "不是跨仓库链接",
         "external_host": "不在本工作区内",
         "ambiguous_provider": "多个仓库提供该路由",
+        "unknown_prefix": "前缀未知",
         "unknown": "无法匹配"
       },
       "prose": {
@@ -3356,6 +3357,7 @@
         "missingRouteTestsOnly": "{found}只有测试使用 `{name}`。",
         "unmatchedNoProvider": "在本工作区中没有读取到 {contract} 的声明。它可能属于这些仓库之外的服务，或者以 repowise 无法读取的方式编写。路径拼写错误或端点改名看起来也是一样，因此也请检查路径。",
         "unmatchedAmbiguousProvider": "有两个或更多仓库提供该路由，而该调用的主机和基础地址都没有指明它调用的是哪一个，因此不会与其中任何一个建立链接。如需确定目标，请为其主机或基础地址添加 contracts.service_bases 条目，或添加手动链接。",
+        "unmatchedUnknownPrefix": "该路径的开头来自一个函数，其返回结果未被读取，因此此调用的完整路径未知，也不会链接到任何内容。这并不表示该路由不存在。可以用手动链接指定它。",
         "unmatchedUnlinked": "另一个服务中存在具有该 id 的声明，但两者之间没有建立链接。这种情况很少见，它指向匹配器的缺口，而不是代码的问题。",
         "unmatchedDefault": "该调用没有匹配到任何声明，也没有记录原因。原因来自系统图，因此尚未构建系统图的工作区只能报告数量，而无法给出解释。"
       },

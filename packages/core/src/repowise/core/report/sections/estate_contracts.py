@@ -23,6 +23,7 @@ _REASONS = {
     "no_provider": "no provider in the workspace",
     "unlinked": "a provider exists, no link formed",
     "ambiguous_provider": "two or more repos serve it, none named",
+    "unknown_prefix": "the start of its path was not read",
 }
 
 

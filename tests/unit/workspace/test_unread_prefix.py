@@ -1,0 +1,94 @@
+"""A call whose path starts with what a function returns."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from repowise.core.workspace.contracts import Contract
+from repowise.core.workspace.diagnostics import UnmatchedReason, build_diagnostics
+from repowise.core.workspace.extractors.http import HttpExtractor
+from repowise.core.workspace.matching import annotate_consumer_targets, run_matching
+
+CALL = "\nexport const members = (id) => fetch(`${teamBase(id)}/members`);\n"
+
+
+def _route(path: str) -> Contract:
+    return Contract(
+        repo="api",
+        contract_id=f"http::GET::{path}",
+        contract_type="http",
+        role="provider",
+        file_path="routes.py",
+        symbol_name="x",
+        confidence=0.9,
+    )
+
+
+def _read(tmp_path: Path, source: str) -> tuple[list[str], dict[str, int]]:
+    """The routes the calls of *source* are linked to, and the reasons of those with no link."""
+    (tmp_path / "client.ts").write_text(source, encoding="utf-8")
+    calls = HttpExtractor().extract(tmp_path, "web")
+    assert calls
+    contracts = [_route("/teams/{param}/members"), _route("/members"), *calls]
+    annotate_consumer_targets(contracts, None)
+    links = run_matching(contracts).links
+    return [lk.contract_id for lk in links], build_diagnostics(contracts, links).unmatched_by_reason
+
+
+@pytest.mark.parametrize(
+    "function",
+    [
+        "const teamBase = (id) => `/teams/${id}`;",
+        "const teamBase = (id: string): string => `/teams/${id}`\n",
+        "function teamBase(id: string): string {\n  return `/teams/${id}`;\n}",
+        "// function teamBase(id) { return '/old'; }\nfunction teamBase(id) { return `/teams/${id}` }",
+    ],
+)
+def test_a_prefix_written_once_is_read(tmp_path: Path, function: str) -> None:
+    assert _read(tmp_path, function + CALL) == (["http::GET::/teams/{param}/members"], {})
+
+
+@pytest.mark.parametrize(
+    "function",
+    [
+        "const teamBase = (t) => t.org ? `/orgs/${t.org}` : `/teams/${t.id}`;",
+        "const teamBase = (t) => t.org\n  ? `/orgs/${t.org}`\n  : `/teams/${t.id}`;",
+        "function teamBase(t) {\n  if (t.org) return `/orgs/${t.org}`;\n  return `/teams/${t.id}`;\n}",
+        "const teamBase = (t) => t.org ? 'https://api.test/orgs' : 'https://api.test/teams';",
+        "function teamBase() {\n  return\n  '/teams/1';\n}",
+        "const teamBase = (path) => `/teams${path}`;",
+        "const teamBase = (path) => `/teams/${path}`;",
+        "const teamBase = (id) => `/teams/` + id;",
+    ],
+)
+def test_a_prefix_that_is_not_one_text_links_to_nothing(tmp_path: Path, function: str) -> None:
+    assert _read(tmp_path, function + CALL) == ([], {UnmatchedReason.UNKNOWN_PREFIX: 1})
+
+
+def test_an_imported_function_may_return_only_a_host(tmp_path: Path) -> None:
+    source = 'import { teamBase } from "./base";' + CALL
+    assert _read(tmp_path, source) == (["http::GET::/members"], {})
+
+
+def test_a_function_inside_another_is_not_the_one_the_call_sees(tmp_path: Path) -> None:
+    other = "\nexport function other() {\n  const teamBase = (id) => `/teams/${id}`;\n  return teamBase(1);\n}"
+    source = 'import { teamBase } from "./base";' + other + CALL
+    assert _read(tmp_path, source) == ([], {UnmatchedReason.UNKNOWN_PREFIX: 1})
+
+
+def test_a_linked_call_does_not_hide_an_unread_one(tmp_path: Path) -> None:
+    source = "const teamBase = (t) => t.org ? '/orgs' : '/teams';" + CALL
+    source += 'export const all = () => fetch("/members");\n'
+    assert _read(tmp_path, source) == (["http::GET::/members"], {UnmatchedReason.UNKNOWN_PREFIX: 1})
+
+
+def test_an_imported_prefix_that_reaches_nothing_is_unknown(tmp_path: Path) -> None:
+    source = 'import { teamBase } from "./base";' + CALL.replace("/members", "/seats")
+    assert _read(tmp_path, source) == ([], {UnmatchedReason.UNKNOWN_PREFIX: 1})
+
+
+def test_a_base_held_in_a_name_is_no_call(tmp_path: Path) -> None:
+    source = 'export const seats = () => fetch(`${BASE.replace(/x$/, "")}/seats`);\n'
+    assert _read(tmp_path, source) == ([], {UnmatchedReason.NO_PROVIDER: 1})

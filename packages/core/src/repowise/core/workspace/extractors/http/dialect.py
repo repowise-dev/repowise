@@ -17,12 +17,17 @@ from repowise.core.workspace.origins import HANDLER_WRAPS_KEY, ContractOrigin
 from ..dialect import build_contract
 from ..langs import JS_TS
 from ..strings import js_first_parameter_scope
+from .js_prefix_calls import settle_prefix_call
 from .paths import (
+    PREFIX_ADDS_PATH,
+    PREFIX_CALL,
+    UNREAD_PREFIX_KEY,
     absolute_host,
     consumer_meta,
     extract_path_from_url,
     flatten_interpolations,
     host_prefix,
+    is_call,
     is_opaque_url,
     is_unusable_consumer_path,
     names_a_target,
@@ -197,7 +202,13 @@ def build_consumer_contract(
     caller's, read at each call site, so the bare prefix is no route. Ceiling:
     a function whose first parameter is a query string glued on the same way
     (``list(qs)`` requesting `` `/items${qs}` ``) reads as a wrapper too.
+
+    A prefix a function returns is read by :func:`.js_prefix_calls.settle_prefix_call`; one
+    that stays unread is marked (:data:`.paths.UNREAD_PREFIX_KEY`).
     """
+    written, adds_path = url, False
+    if ctx.suffix in JS_TS and url.startswith("${"):
+        url, adds_path = settle_prefix_call(ctx.uncommented, url)
     if is_opaque_url(url):
         return None
     host = absolute_host(url)
@@ -205,6 +216,8 @@ def build_consumer_contract(
     path, base_token = strip_leading_base_expr(path)
     if "${" in path:
         path = flatten_interpolations(path)
+    if adds_path:
+        path = "/${prefix}" + path
     path = _DOUBLED_SLASH_RE.sub("/", path)
     if offset is not None and ctx.suffix in JS_TS:
         tail = trailing_glued_name(path)
@@ -216,13 +229,16 @@ def build_consumer_contract(
         norm_path == "/" and names_a_target(host, base_token, bound_bases)
     ):
         return None
+    meta = consumer_meta(method, norm_path, client, base_token, host, host_prefix(url))
+    if is_call(base_token):
+        meta[UNREAD_PREFIX_KEY] = PREFIX_ADDS_PATH if adds_path else PREFIX_CALL
     return build_contract(
         ctx,
         contract_id=f"http::{method}::{norm_path}",
         contract_type="http",
         role="consumer",
-        symbol_name=f"{client}:{method} {url}",
+        symbol_name=f"{client}:{method} {written}",
         origin=origin,
         line=line,
-        meta=consumer_meta(method, norm_path, client, base_token, host, host_prefix(url)),
+        meta=meta,
     )

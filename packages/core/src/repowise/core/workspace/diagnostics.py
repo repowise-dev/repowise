@@ -31,6 +31,7 @@ from repowise.core.workspace.contracts import (
     normalize_contract_id,
     same_service,
 )
+from repowise.core.workspace.extractors.http.paths import PREFIX_ADDS_PATH, UNREAD_PREFIX_KEY
 from repowise.core.workspace.matching import MATCHERS
 from repowise.core.workspace.matching.common import (
     AMBIGUOUS_PROVIDER,
@@ -77,6 +78,9 @@ class UnmatchedReason:
     #: Two or more repos serve the call's route and neither its host nor its
     #: base says which one it reaches, so it links to none of them.
     AMBIGUOUS_PROVIDER = "ambiguous_provider"
+    #: The path starts with what a function returns and that was not read, so the call's
+    #: full path is unknown. It says nothing about whether the route exists.
+    UNKNOWN_PREFIX = "unknown_prefix"
 
 
 #: The closed set, for the wire copies that have to agree with it.
@@ -86,6 +90,7 @@ UNMATCHED_REASON_VALUES = (
     UnmatchedReason.UNLINKED,
     UnmatchedReason.EXTERNAL_HOST,
     UnmatchedReason.AMBIGUOUS_PROVIDER,
+    UnmatchedReason.UNKNOWN_PREFIX,
 )
 
 
@@ -711,6 +716,9 @@ def _classify_unmatched(
         return UnmatchedReason.EXTERNAL_HOST
     if consumer.meta.get(AMBIGUOUS_PROVIDER):
         return UnmatchedReason.AMBIGUOUS_PROVIDER
+    unread = consumer.meta.get(UNREAD_PREFIX_KEY)
+    if unread == PREFIX_ADDS_PATH or (unread and not candidates):
+        return UnmatchedReason.UNKNOWN_PREFIX
     if not candidates:
         return UnmatchedReason.NO_PROVIDER
     rules = MATCHERS.get(consumer.contract_type)

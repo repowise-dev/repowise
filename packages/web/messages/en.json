@@ -3525,6 +3525,7 @@
         "internal_only": "Not a cross-repo link",
         "external_host": "Outside this workspace",
         "ambiguous_provider": "Several repos serve this route",
+        "unknown_prefix": "Prefix unknown",
         "unknown": "Could not be matched"
       },
       "prose": {
@@ -3543,6 +3544,7 @@
         "missingRouteTestsOnly": "{found} Only tests use `{name}`.",
         "unmatchedNoProvider": "No declaration of {contract} was read in this workspace. It may be in a service outside these repositories, or written in a form repowise does not read. A typo or a renamed endpoint looks the same, so check the path too.",
         "unmatchedAmbiguousProvider": "Two or more repositories serve this route, and neither the host nor the base of the call says which one it reaches, so no link is drawn to any of them. To place it, add a contracts.service_bases entry for its host or base, or a manual link.",
+        "unmatchedUnknownPrefix": "The start of the path comes from a function whose result was not read, so the full path of this call is unknown and it is linked to nothing. This does not mean the route is missing. A manual link places it.",
         "unmatchedUnlinked": "A declaration with this id exists in another service, but no link was formed between the two. That is rare, and it points at a gap in the matcher rather than at the code.",
         "unmatchedDefault": "This call matched no declaration, and no reason was recorded for it. Reasons come from the system graph, so a workspace that has not built one reports the count without the explanation."
       },

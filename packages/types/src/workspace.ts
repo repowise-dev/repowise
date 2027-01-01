@@ -363,7 +363,8 @@ export type UnmatchedReason =
   | "internal_only"
   | "unlinked"
   | "external_host"
-  | "ambiguous_provider";
+  | "ambiguous_provider"
+  | "unknown_prefix";
 
 export interface RepoDiagnostics {
   repo: string;
