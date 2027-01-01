@@ -288,16 +288,18 @@ class TestDeadCodeCountsAreScopedToTheUpdate:
         return SimpleNamespace(
             findings=[
                 _f("changed.py", DeadCodeKind.UNREACHABLE_FILE),
+                # One with its dead file, so not counted again.
                 _f("changed.py", DeadCodeKind.UNUSED_EXPORT),
+                _f("live.py", DeadCodeKind.UNUSED_EXPORT),
                 _f("elsewhere.py", DeadCodeKind.UNREACHABLE_FILE),
                 _f("elsewhere2.py", DeadCodeKind.UNUSED_EXPORT),
                 # Off the default list: neither count holds it.
-                _f("changed.py", DeadCodeKind.UNUSED_EXPORT, 0.4),
+                _f("live.py", DeadCodeKind.UNUSED_EXPORT, 0.4),
             ]
         )
 
     def test_only_the_changed_files_are_counted(self):
-        assert reporting._dead_code_counts(self._report(), ["changed.py"]) == (1, 1, 1)
+        assert reporting._dead_code_counts(self._report(), ["changed.py", "live.py"]) == (1, 1, 1)
 
     def test_no_scope_still_counts_everything(self):
         assert reporting._dead_code_counts(self._report(), None) == (2, 2, 1)
@@ -322,7 +324,7 @@ class TestDeadCodeCountsAreScopedToTheUpdate:
 
     def test_the_panel_line_names_its_scope_and_what_needs_a_look(self):
         # No repo-wide total: the report holds resolved findings too.
-        assert reporting._dead_code_line(self._report(), ["changed.py"]) == (
+        assert reporting._dead_code_line(self._report(), ["changed.py", "live.py"]) == (
             "1 unreachable · 1 unused exports · 1 more needs a look, in changed files"
         )
         assert reporting._dead_code_line(self._report(), ["other.py"]) == (
