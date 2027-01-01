@@ -25,9 +25,10 @@ _COMMAND_RE = re.compile(
 )
 
 # eslint stylish: indented "line:col  severity  message  rule" rows under a
-# file-path header line. Message and rule are separated by 2+ spaces.
+# file-path header line. Message and rule are separated by 2+ spaces; a parse
+# error has no rule.
 _ESLINT_ROW_RE = re.compile(
-    r"^\s+(?P<line>\d+):(?P<col>\d+)\s+(?P<sev>error|warning)\s+(?P<msg>.+?)\s{2,}(?P<rule>\S+)$"
+    r"^\s+(?P<line>\d+):(?P<col>\d+)\s+(?P<sev>error|warning)\s+(?P<msg>.+?)(?:\s{2,}(?P<rule>\S+))?$"
 )
 _ESLINT_SUMMARY_RE = re.compile(r"^[✖✗x] \d+ problems?|potentially fixable")
 
@@ -153,7 +154,7 @@ def _parse_eslint(lines: list[str]) -> tuple[list[_Diag], list[str]]:
         if row:
             diags.append(
                 _Diag(
-                    rule=row.group("rule"),
+                    rule=row.group("rule") or "(uncoded)",
                     anchor=f"{current_file}:{row.group('line')}",
                     severity=row.group("sev"),
                     message=row.group("msg"),
@@ -356,6 +357,7 @@ def _render(raw_lines: list[str], diags: list[_Diag], trailing: list[str]) -> st
         if d.file_header and d.file_header != last_header:
             out.append(d.file_header)
             last_header = d.file_header
+            seen = {}  # the same row in another file is another error
         for ln in d.lines:
             if len(d.lines) == 1 and ln in seen:
                 repeats[seen[ln]] = repeats.get(seen[ln], 0) + 1

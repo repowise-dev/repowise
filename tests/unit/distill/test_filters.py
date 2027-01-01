@@ -438,6 +438,31 @@ def test_eslint_errors_verbatim_warnings_grouped(load_fixture) -> None:
     assert "✖ 19 problems (9 errors, 10 warnings)" in distilled
 
 
+def test_eslint_parse_error_keeps_its_file() -> None:
+    raw = "\n".join(
+        [
+            "/app/src/a.js",
+            "  1:7  error    'x' is assigned a value but never used  no-unused-vars",
+            "  2:7  warning  Unexpected console statement            no-console",
+            "",
+            "/app/src/b.js",
+            "  3:12  error  Parsing error: Unexpected token )",
+            "",
+            "✖ 3 problems (2 errors, 1 warning)",
+        ]
+    )
+    distilled = filter_registry.get("lint_output").distill(raw, command="npm run lint")
+    assert "lint: 3 findings" in distilled
+    assert "/app/src/b.js\n  3:12  error  Parsing error: Unexpected token )" in distilled
+
+
+def test_eslint_same_error_in_two_files_is_shown_under_each() -> None:
+    row = "  3:12  error  Parsing error: Unexpected token )"
+    raw = "\n".join(["/app/a.js", row, row, "", "/app/b.js", row, "", "✖ 3 problems (3 errors)"])
+    distilled = filter_registry.get("lint_output").distill(raw, command="npm run lint")
+    assert f"/app/a.js\n{row}  (×2)\n/app/b.js\n{row}\n" in distilled
+
+
 def test_clippy_error_block_survives_warnings_group(load_fixture) -> None:
     raw, distilled = _distill(load_fixture, "clippy_warnings.txt", "lint_output", "cargo clippy")
     # The compile error block is verbatim, frame included.
