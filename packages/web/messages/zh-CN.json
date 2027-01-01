@@ -3301,7 +3301,7 @@
       },
       "symbolNone": "未记录",
       "howFound": "是如何被找到的",
-      "howFoundDescription": "提取器记录的关于该契约的信息。其中 layer 最值得一读：index 契约来自解析后的符号表，regex 契约来自文本方言，而后者是召回最不确定的地方。",
+      "howFoundDescription": "发现该契约时记录的信息。Layer 表示读取方式：来自符号索引（Symbol index），或来自文本模式匹配（Text pattern），后者可能漏掉写法特殊的调用。",
       "extractorNone": "提取器没有记录任何内容。",
       "noCallerFound": "未找到调用方",
       "callers": "调用方",

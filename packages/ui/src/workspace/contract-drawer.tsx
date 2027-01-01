@@ -334,8 +334,7 @@ function Body({
           </Facts>
           {contract.meta?.extraction_layer === "regex" ? (
             <Quiet>
-              Found by a text pattern rather than the parsed symbol table, which is where recall is
-              least certain.
+              Read from the source text, so a call written in an unusual way can be missed.
             </Quiet>
           ) : null}
         </Section>
