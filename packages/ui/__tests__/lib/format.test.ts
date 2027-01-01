@@ -199,6 +199,8 @@ describe("formatDate / formatDateTime in the viewer's display zone", () => {
     expect(formatDateTime("2026-08-21T02:30:00Z")).toBe("Aug 20, 2026, 10:30 PM");
     setDisplayTimeZone("Asia/Kolkata");
     expect(formatDateTime("2026-08-21T13:23:33")).toBe("Aug 21, 2026, 6:53 PM");
+    // A day with no time is a UTC day in every zone, and says so.
+    expect(formatDateTime("2026-08-21")).toBe("Aug 21, 2026, 12:00 AM UTC");
   });
 
   it("keeps a date-only day on that day in every zone", () => {
