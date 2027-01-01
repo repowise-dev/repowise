@@ -520,7 +520,7 @@ class DeadCodeAnalyzer:
 
         findings = mark_load_time_calls(findings, self._source_map, self._repo_root)
         findings = apply_deletion_gate(findings, self.graph, self._repo_root, self._open)
-        return withhold_hooked_classes(findings, self.graph, self._source_map, self._repo_root)
+        return withhold_hooked_classes(findings, self._parsed_files, self._source_map)
 
     def _detect_zombie_packages(self, whitelist: set[str]) -> list[DeadCodeFindingData]:
         """Detect monorepo packages with no incoming inter_package edges."""

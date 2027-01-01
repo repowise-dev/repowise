@@ -110,10 +110,9 @@ evidence line.
 - **Its own file uses it**, so only the `export` is unneeded.
 - **It is part of an application whose build publishes its jar too** (Maven and
   Gradle), so another project may use it.
-- **It is a Python class its base class may register:** the base has a metaclass or
-  `__init_subclass__`, comes from a package, or the repository calls
-  `__subclasses__()`. A base from the standard library or Pydantic counts only
-  for that last one.
+- **It is a Python class whose base class may register it or list its
+  subclasses.** That is any base but one from the standard library, or a plain
+  class of the same file.
 - **It carries a mark we do not know to be harmless.** Something may look for an
   attribute, annotation or decorator on it or on one of its members, such as a
   route, a plugin or a serializer. Such a finding needs a look.
