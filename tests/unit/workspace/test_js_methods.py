@@ -1,0 +1,155 @@
+"""The verb a JS or TS client call sends, whoever reads the call."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from repowise.core.workspace.extractors.http import HttpExtractor
+
+from .test_index_clients import _index_for
+
+IMPORTED = 'import { apiFetch, apiPost } from "./http";\n'
+AXIOS = 'import axios from "axios";\n'
+METHODS = """\
+export class Api {
+  private async request(path: string, init?: RequestInit) {
+    const res = await fetch(`${BASE}${path}`, init);
+    if (!res.ok) throw new Error("failed");
+    return res;
+  }
+  private async post<T>(path: string, body: unknown): Promise<T> {
+    return (await this.request(path, { method: "POST", body })).json();
+  }
+"""
+
+CASES = [
+    pytest.param(
+        IMPORTED + 'export const pin = (on) => apiFetch("/pin", { method: on ? "PUT" : "DELETE" });',
+        {"PUT /pin", "DELETE /pin"},
+        id="a choice of two verbs is two calls",
+    ),
+    pytest.param(
+        IMPORTED
+        + 'export function save() {\n  const init = { method: "PUT" };\n  return apiFetch("/save", init);\n}',
+        {"PUT /save"},
+        id="options held in a local",
+    ),
+    pytest.param(
+        AXIOS + 'export const pin = (on) => axios({ url: "/pin", method: on ? "put" : "delete" });',
+        {"PUT /pin", "DELETE /pin"},
+        id="axios config",
+    ),
+    pytest.param(
+        IMPORTED
+        + 'export function act() {\n  const method = "PUT";\n  const init = { method };\n'
+        '  {\n    const method = "DELETE";\n    return apiFetch("/act", init);\n  }\n}',
+        {"PUT /act"},
+        id="a name is read where the options are written",
+    ),
+    pytest.param(
+        IMPORTED
+        + 'export function act() {\n  const init = { method: "DELETE" };\n'
+        '  return apiFetch("/act", { method: "PUT", ...init, headers: {}, });\n}',
+        {"DELETE /act"},
+        id="a later spread wins",
+    ),
+    pytest.param(
+        IMPORTED
+        + 'export function act() {\n  const method = "PUT";\n  const init = { method };\n'
+        '  {\n    const method = "DELETE";\n    return apiFetch("/act", { method });\n  }\n}',
+        {"DELETE /act"},
+        id="options like earlier ones are read where they stand",
+    ),
+    pytest.param(
+        IMPORTED
+        + 'export function act() {\n  const method = "PUT";\n  const init = { method };\n'
+        '  {\n    const method = "DELETE";\n    return apiFetch("/act", { ...init });\n  }\n}',
+        {"PUT /act"},
+        id="a spread keeps the verb it was written with",
+    ),
+    pytest.param(
+        IMPORTED
+        + 'export function add(body) {\n  const defaults = { method: "POST" };\n'
+        '  const init = { ...defaults, headers };\n  return apiFetch("/orders", { ...init, body });\n}',
+        {"POST /orders"},
+        id="a spread of a spread",
+    ),
+    pytest.param(
+        AXIOS + 'export function act() {\n  const method = "PUT";\n  const config = { url: "/act", method };\n'
+        '  {\n    const method = "DELETE";\n    return axios(config);\n  }\n}',
+        {"PUT /act"},
+        id="a held axios config keeps the verb it was written with",
+    ),
+    pytest.param(
+        'export function act() {\n  const methodInfo = { method: "POST" };\n  audit("/orders", { sent: { method: "card" } }, methodInfo);\n}',
+        set(),
+        id="a function that is no client",
+    ),
+    pytest.param(
+        IMPORTED + 'export const pay = () => apiFetch("/pay", { method: "card" });',
+        {"GET /pay"},
+        id="a body field called method",
+    ),
+    pytest.param(
+        IMPORTED + 'export const pay = (kind) => apiPost("/pay", { method: kind });',
+        {"POST /pay"},
+        id="the name carries the verb",
+    ),
+    pytest.param(
+        IMPORTED + 'export const later = () => apiFetch("/later", () => go({ method: "POST" }));',
+        {"GET /later"},
+        id="a callback's own call",
+    ),
+]
+
+
+async def _calls(tmp_path: Path, source: str) -> tuple[set[str], int]:
+    """The calls of *source* read with its index, as ``"VERB path"``, and how many were left out."""
+    (tmp_path / "client.ts").write_text(source, encoding="utf-8")
+    index = await _index_for(tmp_path, "client.ts", source)
+    stats: dict[str, int] = {}
+    try:
+        rows = HttpExtractor().extract(tmp_path, "web", repo_index=index, stats=stats)
+    finally:
+        await index.close()
+    return {f"{c.meta['method']} {c.meta['path']}" for c in rows}, stats.get(
+        "http_consumer_unresolved", 0
+    )
+
+
+@pytest.mark.parametrize(("source", "expected"), CASES)
+async def test_the_verb_is_the_one_the_call_sends(
+    tmp_path: Path, source: str, expected: set[str]
+) -> None:
+    found, _ = await _calls(tmp_path, source)
+    assert found == expected
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        IMPORTED + 'export const act = (method) => apiFetch("/act", { method });',
+        IMPORTED + 'export const act = (a) => apiFetch("/act", a ? { method: "PUT" } : undefined);',
+        IMPORTED + 'export const act = (a) => apiFetch("/act", { ...(a ? { method: "PUT" } : {}) });',
+        IMPORTED + 'export const act = (a, verb) => apiFetch("/act", { ...(a && { method: verb }) });',
+        IMPORTED + 'export const act = (a, method) => apiFetch("/act", { ...(a ? { method } : {}) });',
+        AXIOS + 'export const act = () => axios({ url: "/act", method: "propfind" });',
+        AXIOS + 'export const act = (verb) => axios({ url: "/act", method: verb });',
+        'export const act = (verb) => fetch("/act", { method: verb });',
+    ],
+)
+async def test_an_unknown_verb_is_counted_once_and_never_a_get(
+    tmp_path: Path, source: str
+) -> None:
+    assert await _calls(tmp_path, source) == (set(), 1)
+
+
+async def test_a_method_around_the_request_keeps_its_verb(tmp_path: Path) -> None:
+    pin = '  pin(on: boolean) {\n    return this.request("/pin", { method: on ? "PUT" : "DELETE" });\n  }\n'
+    source = METHODS + '  make(b: unknown) {\n    return this.post<Made>("/made", b);\n  }\n' + pin
+    source += '  pay(kind: string) {\n    return this.post<Paid>("/paid", { method: kind });\n  }\n}\n'
+    expected = {"POST /made", "PUT /pin", "DELETE /pin", "POST /paid"}
+    found, _ = await _calls(tmp_path, source)
+    assert found == expected

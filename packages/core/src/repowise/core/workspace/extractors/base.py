@@ -110,7 +110,7 @@ class _FileMemo:
     the offsets of calls located but not named, what :meth:`ScanContext.once`
     read, and whether a dialect failed."""
 
-    __slots__ = ("failed", "lines", "masks", "results", "tokens", "unresolved")
+    __slots__ = ("failed", "lines", "masks", "results", "tokens", "unread_verbs", "unresolved")
 
     def __init__(self) -> None:
         self.tokens: dict[str, bool] = {}
@@ -118,6 +118,7 @@ class _FileMemo:
         self.masks: dict[bool, str | None] = {}
         self.lines: tuple[list[str], list[str]] | None = None
         self.unresolved: set[int] = set()
+        self.unread_verbs: set[int] = set()
         self.results: dict[Callable[[ScanContext], Any], Any] = {}
         self.failed = False
 
@@ -177,6 +178,15 @@ class ScanContext:
     def note_unresolved(self, offset: int) -> None:
         """Record a call at *offset* whose destination this file cannot settle."""
         self._memo.unresolved.add(offset)
+
+    def note_unread_verb(self, offset: int) -> None:
+        """Record an HTTP call at *offset* whose verb this file does not settle."""
+        self._memo.unread_verbs.add(offset)
+
+    @property
+    def unread_verbs(self) -> int:
+        """Calls :meth:`note_unread_verb` recorded: one per site, however many readers met it."""
+        return len(self._memo.unread_verbs)
 
     def note_failure(self) -> None:
         """Record that a dialect raised on this file, so what was read may be short."""

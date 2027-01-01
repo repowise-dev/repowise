@@ -44,8 +44,9 @@ from ..strings import (
     split_top_level,
 )
 from .client_calls import VERBS, is_rooted_url, join_base, method_from_options
-from .dialect import build_consumer_contract
-from .js_clients import based_url, fetch_methods, wrapper_prefixes
+from .dialect import build_consumer_contract, method_from_callee
+from .js_clients import based_url, wrapper_prefixes
+from .js_methods import argument_methods, fetch_methods
 from .node_clients import FieldScope
 from .thin_wrappers import ThinCalls, imported_constants, thin_wrapper_calls
 from .wrappers import (
@@ -188,6 +189,8 @@ def extract_consumers(
     proves the first argument is a URL, so no such gate applies). Those are real
     endpoint calls this layer cannot name; reporting the number is what keeps
     the recall figure honest rather than flattering.
+
+    A call whose verb is not settled is noted on *ctx* instead: the text readers may meet it too.
     """
     is_python = ctx.suffix in PYTHON
     thin = ThinCalls() if is_python else ctx.once(thin_wrapper_calls)
@@ -241,7 +244,7 @@ def extract_consumers(
     # proved, and a call that never parsed proved nothing either way. Gating
     # these would let a scanner failure zero itself out.
     parse_failures = 0
-    method_unread = len(thin.unread)
+    thin_unread = len(thin.unread)
     confirmed_ranges = _confirmed_ranges(symbols, confirmed)
 
     for m in _CALL_RE.finditer(content):
@@ -291,16 +294,19 @@ def extract_consumers(
             unresolved_by_callee[name] = unresolved_by_callee.get(name, 0) + 1
             continue
         path_taking.add(name)
-        if is_sink_call and not is_python:
+        after_url = [a.strip() for a in split_top_level(rest, ",")]
+        if is_python:
+            methods = [method_from_options(after_url)]
+        elif is_sink_call:
             methods = fetch_methods(content, m.start())
         else:
-            methods = [method_from_options([a.strip() for a in split_top_level(rest, ",")])]
+            methods = argument_methods(content, after_url, m.start(), name)
         if "" in methods:
-            method_unread += 1
+            ctx.note_unread_verb(m.start())
             continue
         for method in methods:
             resolved.append(
-                (name, url, method or "GET", line, ContractOrigin.TYPED_CLIENT, m.start())
+                (name, url, method or method_from_callee(name), line, ContractOrigin.TYPED_CLIENT, m.start())
             )
 
     # Pass 1b: calls through a variable bound to an HTTP client instance. No
@@ -348,4 +354,4 @@ def extract_consumers(
     # API method, whose first argument is an id and never was a path — would be
     # reported as an unresolved endpoint, and the number would mean nothing.
     unresolved = sum(n for name, n in unresolved_by_callee.items() if name in path_taking)
-    return out, unresolved + parse_failures + client_unresolved + method_unread
+    return out, unresolved + parse_failures + client_unresolved + thin_unread

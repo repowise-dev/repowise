@@ -26,29 +26,32 @@ from ..langs import JS_COMPONENTS, JS_EXTENSION_RE, JS_TS
 from ..strings import (
     ENV_READ_RE,
     JS_SYNTAX,
-    Arg,
     call_arguments,
     inline_names,
     js_local_value,
     literal_span,
     match_paren,
     resolve_string,
-    select_argument,
     split_top_level,
     string_constants,
 )
 from .angular import environment_mounts
 from .client_calls import (
-    TS_CAST_RE,
     ClientCallMatch,
     consumer_contracts,
     is_rooted_url,
     join_base,
-    method_from_argument,
-    method_from_options,
 )
 from .commonjs import exports_mounts
 from .js_factories import factory_bases, factory_mounts
+from .js_methods import (
+    argument_methods,
+    fetch_methods,
+    option_entries,
+    option_value,
+    verbs_of,
+    written_options,
+)
 from .node_clients import (
     _EXPORT_DEFAULT_RE,
     FieldScope,
@@ -58,7 +61,6 @@ from .node_clients import (
     client_mounts,
 )
 from .thin_wrappers import (
-    METHOD_ENTRY_RE,
     imported_constants,
     thin_wrapper_calls,
     thin_wrapper_mounts,
@@ -337,59 +339,6 @@ def fetch_calls(content: str) -> Iterator[ClientCallMatch]:
             )
 
 
-_BLOCK_COMMENT_RE = re.compile(r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/")
-_TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
-
-
-def fetch_methods(content: str, start: int) -> list[str | None]:
-    """The verbs the options of the ``fetch`` at *start* name, ``[None]`` when they name none
-    and ``[""]`` when the file does not settle the one they name.
-
-    Options handed on whole (``(init) => fetch("/api/orders", init)``) name none: a GET unless
-    a caller says otherwise, as for a wrapper with a route of its own.
-    """
-    args = call_arguments(content, content.index("(", start)) or []
-    options = _written_options(content, args[1:2], start)
-    value = _option_value(options, "method")
-    if value is None:
-        written = not options or options[0].startswith("{")
-        # `on ? { method: 'POST' } : undefined`
-        return [None] if written or METHOD_ENTRY_RE.search(options[0]) is None else [""]
-    return _verbs_of(content, value, start)
-
-
-def _written_options(content: str, args: list[str], start: int) -> list[str]:
-    """The options argument *args* holds, a local name (``const init = {...}``) as its value."""
-    options = [TS_CAST_RE.sub("", a).strip() for a in args]
-    if options and options[0].isidentifier():
-        options = [TS_CAST_RE.sub("", js_local_value(content, options[0], start) or options[0])]
-    return options
-
-
-def _option_value(options: list[str], key: str) -> str | None:
-    """What the options object gives *key*, which is itself for a shorthand (``{ method, body }``)."""
-    value = next(iter(select_argument(options, Arg(keys=(key,)))), None)
-    if value is None and key in (e.strip() for e in _option_entries(options)):
-        return key
-    return value
-
-
-def _option_entries(options: list[str]) -> list[str]:
-    return split_top_level(options[0].strip()[1:-1], ",") if options else []
-
-
-def _verbs_of(content: str, value: str, start: int) -> list[str | None]:
-    """The verbs a method entry's *value* gives the call at *start*, ``[""]`` when unsettled."""
-    value = TS_CAST_RE.sub("", _BLOCK_COMMENT_RE.sub("", value)).strip()
-    if value.isidentifier():
-        value = js_local_value(content, value, start) or value
-    if "${" not in value:
-        value = value.replace("`", "'")
-    both = _TWO_WAY_RE.fullmatch(value)
-    verbs = [method_from_argument(v) for v in (both.groups() if both else (value,))]
-    return [*dict.fromkeys(verbs)] if all(verbs) else [""]
-
-
 _JQUERY_VERBS = ("ajax", "get", "getJSON", "post")
 _JQUERY_RE = re.compile(rf"(?<![\w$.])(?:\$|jQuery)\s*\.\s*({'|'.join(_JQUERY_VERBS)})\s*\(")
 
@@ -406,7 +355,7 @@ def jquery_calls(content: str) -> Iterator[ClientCallMatch]:
         url, options = args[0].strip(), args[1:2]
         if url.startswith("{"):
             options = args[:1]
-            url = (_option_value(options, "url") or "").strip()
+            url = (option_value(options, "url") or "").strip()
         url = _settled_url(content, url, m.start())
         methods: list[str | None] = ["POST" if verb == "post" else "GET"]
         if verb == "ajax":
@@ -435,7 +384,7 @@ def _sets_a_default_verb(content: str) -> bool:
     for m in re.finditer(r"\bajaxSetup\s*\(", content):
         setup = call_arguments(content, m.end() - 1) or []
         written = bool(setup) and setup[0].strip().startswith("{")
-        if not written or _option_value(setup, "method") or _option_value(setup, "type"):
+        if not written or option_value(setup, "method") or option_value(setup, "type"):
             return True
     return False
 
@@ -445,27 +394,39 @@ def _ajax_methods(
 ) -> list[str | None]:
     """The verbs the settings of the ``$.ajax`` at *start* name, *default* when they name none
     and ``[""]`` when they are not all written there."""
-    options = _written_options(content, args, start)
+    options = written_options(content, args, start)
     if options and not options[0].startswith("{"):
         return [""]  # `$.extend(...)`, a parameter
-    value = _option_value(options, "method") or _option_value(options, "type")  # jQuery's order
+    value = option_value(options, "method") or option_value(options, "type")  # jQuery's order
     if value is not None:
-        return _verbs_of(content, value, start)
-    spread = any(e.strip().startswith("...") for e in _option_entries(options))
+        return verbs_of(content, value, start)
+    spread = any(e.strip().startswith("...") for e in option_entries(options))
     return [""] if spread else [default]
 
 
-def _options_method(content: str, paren: int, uncommented: Callable[[], str] | None) -> str | None:
-    """The verb the options after the URL of the call opening at *paren* name.
+def _options_methods(
+    content: str, callee: str, paren: int, uncommented: Callable[[], str] | None
+) -> list[str | None]:
+    """The verbs the options after the URL of the *callee* call opening at *paren* name.
 
     Read with the comments blanked first, as an apostrophe in one opens no string. The mask
     can take ``//`` in JSX text for a comment, so *content* itself is read after it.
     """
+    if "method" not in content:
+        return [None]  # spares most files the argument scan
     for text in (uncommented() if uncommented else content, content):
         args = call_arguments(text, paren)
-        if args and (method := method_from_options(args[1:])):
-            return method
-    return None
+        methods = argument_methods(text, args[1:], paren, callee) if args else [None]
+        if methods != [None]:
+            return methods
+    return [None]
+
+
+def _writes_method(content: str, paren: int) -> bool:
+    """Whether the call opening at *paren* writes a ``method`` itself, not through a local."""
+    args = (call_arguments(content, paren) or [])[1:]
+    written = [a for a in args if a.lstrip().startswith("{")]
+    return bool(argument_methods(content, written, paren)[0])
 
 
 def _callee(content: str, start: int, end: int) -> str:
@@ -483,26 +444,13 @@ def _receiver(content: str, start: int) -> str | None:
     return receiver_name(content, dot) if dot >= 0 and content[dot] == "." else None
 
 
-def _method_after(
-    content: str, paren: int, last_key: int, uncommented: Callable[[], str] | None
-) -> str | None:
-    """:func:`_options_method`, skipped when no ``method`` key follows *paren*.
-
-    *last_key* is where the file's last ``method`` starts. The options are read
-    after the URL, so a call that opens past it names no verb, and the argument
-    scan, the costly part of most string-argument calls, is spared.
-    """
-    return _options_method(content, paren, uncommented) if last_key > paren else None
-
-
 def _outer_wrapper(
     content: str,
     head: re.Match[str],
     clients: frozenset[str],
-    last_key: int,
     uncommented: Callable[[], str] | None,
-) -> tuple[re.Match[str], str | None] | None:
-    """``(callee match, verb)`` of the HTTP call wrapping the call *head* names, or None.
+) -> tuple[re.Match[str], list[str | None]] | None:
+    """``(callee match, verbs)`` of the HTTP call wrapping the call *head* names, or None.
 
     One call outward, as in `request(withQuery(`${base}/x`))`, where the callee
     before the URL literal is the query builder and the HTTP wrapper is the call
@@ -521,7 +469,15 @@ def _outer_wrapper(
         return None
     # The outer call's options carry the verb when there are any:
     # `request(withQuery('/x'), { method: 'POST' })` is a POST.
-    return head2, _method_after(content, outer, last_key, uncommented)
+    return head2, _options_methods(content, head2.group(1), outer, uncommented)
+
+
+def _with_verb(ctx: ScanContext, calls: list[ClientCallMatch]) -> list[ClientCallMatch]:
+    """*calls* without those whose verb the file does not settle, which are noted."""
+    for m in calls:
+        if m.method == "":
+            ctx.note_unread_verb(m.offset)
+    return [m for m in calls if m.method != ""]
 
 
 def _is_http_wrapper_callee(content: str, head: re.Match[str], clients: frozenset[str]) -> bool:
@@ -541,7 +497,6 @@ def wrapper_calls(
 
     *clients* are the client names the file calls, read with their base elsewhere.
     """
-    last_key = content.rfind("method")
     for m in _WRAPPER_ARG_RE.finditer(content):
         head = _callee_before(content, m.start())
         if head is None:
@@ -554,33 +509,34 @@ def wrapper_calls(
         if callee in _JQUERY_VERBS and _receiver(content, head.start(1)) in ("$", "jQuery"):
             continue  # read by `jquery_calls`
         # The options may span lines: `apiRequest(url, {\n  method: 'POST',`.
-        method = _method_after(content, m.start(), last_key, uncommented)
-        # Require an HTTP signal: an HTTP-ish callee name or a method option.
-        if not (_HTTP_NAME_RE.search(callee) or method):
+        methods = _options_methods(content, callee, m.start(), uncommented)
+        # Require an HTTP signal: an HTTP-ish callee name or a method written in the call.
+        if not (_HTTP_NAME_RE.search(callee) or (methods[0] and _writes_method(content, m.start()))):
             # When its own callee is the HTTP signal, the consumer is the outer
             # call's, and the outer call's options carry the verb.
-            outer = _outer_wrapper(content, head, clients, last_key, uncommented)
+            outer = _outer_wrapper(content, head, clients, uncommented)
             if outer is None:
                 continue
-            head, method = outer
+            head, methods = outer
             callee = head.group(1)
         # `createUsersApi('/api/v1')`: an HTTP-sounding factory name with a
         # bare prefix argument and no method option builds a client, it does
         # not call one, adopted from one call outward or not
         # (`createUsersApi(withPrefix('/api/v1'))`). A bare prefix carries no
         # path parameter and no query, so `/overview/${id}?x=1` still reads.
-        if _FACTORY_NAME_RE.search(callee) and not method and _bare_prefix(m.group(1)):
+        if _FACTORY_NAME_RE.search(callee) and methods == [None] and _bare_prefix(m.group(1)):
             continue
         # No `method:` option: the callee name is the only verb evidence there
         # is, and `apiPost`/`apiDelete` carry it.
-        yield ClientCallMatch(
-            client="wrapper",
-            url=_url_argument(content, m, uncommented),
-            offset=head.start(),
-            callee=callee,
-            method=method,
-            origin=ContractOrigin.NAME_HEURISTIC,
-        )
+        for method in methods:
+            yield ClientCallMatch(
+                client="wrapper",
+                url=_url_argument(content, m, uncommented),
+                offset=head.start(),
+                callee=callee,
+                method=method,
+                origin=ContractOrigin.NAME_HEURISTIC,
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -916,10 +872,6 @@ class JsClientsDialect:
         ]
         if ctx.has_any(("$.", "jQuery")) and _JQUERY_RE.search(content):
             fetches += jquery_calls(ctx.uncommented)
-        for m in fetches:
-            if m.method == "":
-                ctx.note_unresolved(m.offset)
-        fetches = [m for m in fetches if m.method != ""]
         wrapped = [
             m
             for m in wrapper_calls(content, clients, lambda: ctx.uncommented)
@@ -929,7 +881,7 @@ class JsClientsDialect:
             ctx,
             with_bases(
                 ctx,
-                [*fetches, *http_resource_calls(content), *wrapped],
+                _with_verb(ctx, [*fetches, *http_resource_calls(content), *wrapped]),
             ),
         )
         # A `${BASE}` interpolation folds when the file binds BASE to a constant.

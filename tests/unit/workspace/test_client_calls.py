@@ -762,12 +762,12 @@ class TestWrapperDetectionGates:
         (row,) = wrapper_calls(content, frozenset())
         assert (row.callee, row.url, row.method) == ("request", "'/x'", "PUT")
 
-    def test_a_method_key_only_before_the_call_names_no_verb(self):
+    def test_options_written_before_the_call_name_its_verb(self):
         from repowise.core.workspace.extractors.http.js_clients import wrapper_calls
 
         content = "const opts = { method: 'POST' };\napiCall('/x', opts)"
         (row,) = wrapper_calls(content, frozenset())
-        assert (row.callee, row.method) == ("apiCall", None)
+        assert (row.callee, row.method) == ("apiCall", "POST")
 
     @pytest.mark.parametrize(
         "call",

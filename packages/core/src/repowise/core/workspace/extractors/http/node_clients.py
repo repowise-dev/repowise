@@ -54,9 +54,10 @@ from ..strings import (
     setting_text,
 )
 from .angular import ANGULAR_HTTP, http_client_receivers, imported_environment
-from .client_calls import VERBS, is_rooted_url, join_base, method_from_argument, method_from_options
+from .client_calls import VERBS, is_rooted_url, join_base, method_from_argument
 from .commonjs import imported_exports
 from .dialect import build_consumer_contract, js_first_parameter_scope
+from .js_methods import options_methods
 from .thin_wrappers import (
     _import_keys,
     _imported_constant,
@@ -530,40 +531,43 @@ def _request(
     client: _Client,
     strings: FileStrings,
     local: Callable[[str], str],
-) -> tuple[str, str] | None:
-    """``(method, url)`` a call names: ``x.post(url)``, ``x(url, { method })``,
+    verbs_in: Callable[[list[str]], list[str | None]],
+) -> tuple[list[str], str] | None:
+    """``(methods, url)`` a call names: ``x.post(url)``, ``x(url, { method })``,
     ``x({ url, method })``, ``x.request('GET', url)``.
 
     A base in the call's own options (``axios.get(url, { baseURL })``) wins over
     the client's, as it does at run time. *local* reads a local name the
-    config object or the URL is held in (``request(options, cb)``).
+    config object or the URL is held in (``request(options, cb)``), and
+    *verbs_in* the verbs an options object names, ``""`` for one not settled.
     """
     if not args:
         return None
-    args = [local(args[0]), *args[1:]]
+    first = args[0]
+    args = [local(first), *args[1:]]
     library = client.library
     if verb is not None and verb != "request":
-        url_raws, method = args[:1], verb.upper()
+        url_raws, methods = args[:1], [verb.upper()]
         options = args[2:3] if library.body_first and verb in _BODY_VERBS else args[1:2]
     elif verb == "request" and library.request == "method":
         named = method_from_argument(args[0])
         if named is None:
             return None  # a variable, or an `HttpRequest` object
-        url_raws, method, options = args[1:2], named, args[2:3]
+        url_raws, methods, options = args[1:2], [named], args[2:3]
     else:
         config = args[0].startswith("{")
         if verb == "request" and not config:
             return None  # `request` takes a config object
         url_raws = select_argument(args[:1], Arg(keys=library.url_keys)) if config else args[:1]
         options = args[:1] if config else args[1:2]
-        method = method_from_options(options) or "GET"
+        methods = ["GET" if v is None else v for v in verbs_in([first] if config else options)]
     url = strings.text(local(url_raws[0])) if url_raws else None
     if url is None:
         return None
     base, found = _base(options, library, strings)
     if base is not None:
         client = _own_setting(_Client(library, base, fallback=found), strings)
-    return method, join_base(client.base, url)
+    return methods, join_base(client.base, url)
 
 
 class FieldScope:
@@ -685,42 +689,62 @@ def _separates_segment(before: str, name: str) -> bool:
     return _LITERAL_SEPARATOR_RE.search(before) is not None and _ID_PARAM_RE.search(name) is not None
 
 
-def _extract_client_call_contract(
+def _passes_its_path_on(content: str, url: str, offset: int) -> bool:
+    """Whether the *url* argument of the call at *offset* ends in its function's first parameter."""
+    url = _unparenthesised(url)
+    glued = re.search(r"\+\s*([A-Za-z_$][\w$]*)\s*$", url)
+    return (
+        glued is not None
+        and not _separates_segment(url[: glued.start()], glued.group(1))
+        and bool(js_first_parameter_scope(content, glued.group(1), offset))
+    )
+
+
+def _extract_client_call_contracts(
     ctx: ScanContext,
     client: _Client,
     verb: str | None,
     args: list[str],
     offset: int,
     strings: FileStrings,
-) -> Contract | None:
+) -> list[Contract]:
     library = client.library
     if (verb in VERBS and not library.verbs) or (verb is None and library.typed):
-        return None
+        return []
     if verb == "request" and not library.request:
-        return None
-    request = _request(verb, args, client, strings, partial(_local, ctx.content, offset))
-    if request is None:
-        return None
-    method, url = request
-    if not is_rooted_url(url):
-        return None  # relative to a base this cannot see
-    url_text = _unparenthesised(args[0])
-    glued = re.search(r"\+\s*([A-Za-z_$][\w$]*)\s*$", url_text)
-    if (
-        glued
-        and not _separates_segment(url_text[: glued.start()], glued.group(1))
-        and js_first_parameter_scope(ctx.content, glued.group(1), offset)
-    ):
-        return None  # the wrapper's own request: its callers name the path
-    return build_consumer_contract(
-        ctx,
-        method=method,
-        url=url,
-        client=library.name,
-        line=line_at(ctx.content, offset),
-        origin=ContractOrigin.INSTANCE_BASE if client.base else ContractOrigin.CLIENT_CALL,
-        offset=offset,
+        return []
+    content = ctx.content
+    request = _request(
+        verb,
+        args,
+        client,
+        strings,
+        partial(_local, content, offset),
+        lambda options: options_methods(content, options, offset),
     )
+    if request is None:
+        return []
+    methods, url = request
+    if not is_rooted_url(url):
+        return []  # relative to a base this cannot see
+    if _passes_its_path_on(content, args[0], offset):
+        return []  # the wrapper's own request: its callers name the path
+    if methods == [""]:
+        ctx.note_unread_verb(offset)
+        return []
+    found = [
+        build_consumer_contract(
+            ctx,
+            method=method,
+            url=url,
+            client=library.name,
+            line=line_at(content, offset),
+            origin=ContractOrigin.INSTANCE_BASE if client.base else ContractOrigin.CLIENT_CALL,
+            offset=offset,
+        )
+        for method in methods
+    ]
+    return [c for c in found if c is not None]
 
 
 def client_calls(
@@ -755,11 +779,9 @@ def client_calls(
             fields.enter(m.start())  # read only for a call whose URL may name a field
         if m.start() in answered or not receiver_at(content, m.start(), _QUALIFIER_RE):
             continue
-        c = _extract_client_call_contract(
+        out += _extract_client_call_contracts(
             ctx, clients[m.group("recv")], m.group("verb"), args, m.start(), here
         )
-        if c is not None:
-            out.append(c)
     return out, frozenset(names)
 
 
