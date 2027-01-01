@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import heapq
 import json
 import math
 from collections import Counter
@@ -469,6 +470,11 @@ _is_support = functools.lru_cache(maxsize=8192)(is_test_support_path)
 
 RankedTest = tuple[tuple[int, ...], str]
 
+# What :func:`_validation_target` says of one file.
+TargetAnswer = tuple[ValidationTarget, set[str], bool, dict[str, RankedTest]]
+# One run's answers for files several plans name (:func:`build_validation_plan`).
+KeptTargets = dict[tuple[str, bool, int, bool], TargetAnswer]
+
 
 # Test names are compared once per plan they guard, like the support check.
 _names_test_for = functools.lru_cache(maxsize=65536)(names_test_for)
@@ -606,6 +612,9 @@ def _rank_target_tests(
     file_reach = reached.reach if reached is not None and reached.reach else {}
     imports = evidence.imports.get(file_path, {})
     out: dict[str, RankedTest] = {}
+    # Most tests of a file rank the same way, and a run keeps them
+    # (:func:`build_validation_plan`): one object for each distinct answer.
+    distinct: dict[RankedTest, RankedTest] = {}
     for label in labels:
         path = label.split("::", 1)[0]
         hits = covered.get(label) or set()
@@ -652,7 +661,7 @@ def _rank_target_tests(
             distance,
             -callers,
         )
-        out[label] = (
+        scored = (
             key,
             _test_reason(
                 name=name,
@@ -667,6 +676,7 @@ def _rank_target_tests(
                 shared=shared,
             ),
         )
+        out[label] = distinct.setdefault(scored, scored)
     return out
 
 
@@ -847,7 +857,7 @@ def _validation_target(
     rank: Callable[[set[str], Mapping[str, set[int]], ReachedBy | None], dict[str, RankedTest]],
     keep: set[str] | None = None,
     test_churn: Mapping[str, int] | None = None,
-) -> tuple[ValidationTarget, set[str], bool, dict[str, RankedTest]]:
+) -> TargetAnswer:
     covered = _measured_hits(measured.get(file_path, []), lines)
     labels = set(covered)
     reached = None
@@ -863,7 +873,8 @@ def _validation_target(
         )
     ranked = rank(labels, covered, reached)
     churn = test_churn or {}
-    ordered = sorted(
+    shown = heapq.nsmallest(
+        cap,
         labels,
         key=lambda label: (
             ranked[label][0],
@@ -877,7 +888,7 @@ def _validation_target(
             basis=basis,
             via=via,
             total=total,
-            tests=ordered[:cap],
+            tests=shown,
             truncated=total > cap or not identities_complete,
         ),
         labels,
@@ -894,12 +905,18 @@ def build_validation_plan(
     test_limit: int = DEFAULT_TEST_LIMIT,
     evidence: ValidationEvidence | None = None,
     order_tests: bool = True,
+    kept: KeptTargets | None = None,
 ) -> ValidationPlan:
     """Resolve target evidence in strict measured/call/import precedence.
 
     Tests are ordered by how directly they exercise what the plan changes
     (:func:`_rank_target_tests`). A test reaching several of the plan's files
     keeps its best evidence, and ties go to the one reaching more of them.
+
+    Pass one empty *kept* dict to every plan built from the same *measured*,
+    *inferred* and *evidence*: a file several plans name is then ranked once. Only
+    a file with no coverage rows, in which the plan names no symbol, is kept: its
+    answer does not depend on the plan's lines or symbols.
     """
     cap = max(0, test_limit)
     facts = evidence or ValidationEvidence()
@@ -937,16 +954,26 @@ def build_validation_plan(
                 plan_has_symbols=plan_has_symbols,
             )
 
-        target, labels, target_complete, ranked = _validation_target(
-            file_path,
-            lines,
-            measured,
-            inferred,
-            cap,
-            rank,
-            _hub_tests(file_path, symbols[file_path], facts),
-            facts.test_churn,
-        )
+        shared = kept is not None and not symbols[file_path] and not measured.get(file_path)
+        kept_key = (file_path, plan_has_symbols, cap, order_tests)
+        answer = kept.get(kept_key) if shared else None
+        if answer is None:
+            answer = _validation_target(
+                file_path,
+                lines,
+                measured,
+                inferred,
+                cap,
+                rank,
+                _hub_tests(file_path, symbols[file_path], facts),
+                facts.test_churn,
+            )
+            if shared:
+                kept[kept_key] = answer
+        target, labels, target_complete, ranked = answer
+        if shared:
+            # The plan owns its list; the kept one stays as it is.
+            target = dataclasses.replace(target, tests=list(target.tests))
         by_file[file_path] = labels
         for test, scored in ranked.items():
             if test not in best or scored[0] < best[test][0]:
@@ -964,7 +991,8 @@ def build_validation_plan(
         None if not vias else next(iter(vias)) if len(vias) == 1 else "mixed"
     )
     reach_count = Counter(test for tests in by_file.values() for test in tests)
-    ordered_tests = sorted(
+    first_tests = heapq.nsmallest(
+        cap,
         best,
         key=lambda test: (
             best[test][0],
@@ -974,7 +1002,7 @@ def build_validation_plan(
         ),
     )
     aggregate_total = (
-        len(ordered_tests)
+        len(best)
         if identities_complete
         else target_rows[0].total
         if len(target_rows) == 1
@@ -997,7 +1025,7 @@ def build_validation_plan(
             runs=facts.test_runs,
         )
     else:
-        shown = ordered_tests[:cap]
+        shown = first_tests
         reasons = {test: best[test][1] for test in shown}
         commands = commands_for_tests(
             shown, total=aggregate_total, runs=facts.test_runs
@@ -1046,6 +1074,7 @@ def with_step_verify(
     *,
     test_limit: int = DEFAULT_TEST_LIMIT,
     evidence: ValidationEvidence | None = None,
+    kept: KeptTargets | None = None,
 ) -> ValidationPlan:
     """*plan* with the ``verify`` of each step of a multi-step plan that differs.
 
@@ -1067,7 +1096,7 @@ def with_step_verify(
             if scoped is None
             else verify_of(
                 build_validation_plan(
-                    scoped, measured, inferred, test_limit=test_limit, evidence=facts
+                    scoped, measured, inferred, test_limit=test_limit, evidence=facts, kept=kept
                 )
             )
         )

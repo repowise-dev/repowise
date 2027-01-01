@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from repowise.core.analysis.health.refactoring.models import RefactoringSuggestion
 from repowise.core.analysis.health.refactoring.recommendations import (
     DEFAULT_TEST_LIMIT,
+    KeptTargets,
     Recommendation,
     RecommendationView,
     SymbolSpan,
@@ -145,6 +146,7 @@ async def _validation_plans(
         checkout=checkout,
         every_symbol=True,
     )
+    kept: KeptTargets = {}
     plans = [
         build_validation_plan(
             suggestion,
@@ -152,6 +154,7 @@ async def _validation_plans(
             inputs.inferred,
             test_limit=test_limit,
             evidence=inputs.evidence,
+            kept=kept,
         )
         for suggestion in suggestions
     ]
@@ -164,6 +167,7 @@ async def _validation_plans(
                 inputs.inferred,
                 test_limit=test_limit,
                 evidence=inputs.evidence,
+                kept=kept,
             )
             for plan, suggestion in zip(plans, suggestions, strict=True)
         ]

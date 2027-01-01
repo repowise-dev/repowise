@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
+from collections import Counter
 from types import SimpleNamespace
 
 from sqlalchemy import event
@@ -10,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import StaticPool
 
 from repowise.core.analysis.health.coverage import TestCoverage
+from repowise.core.analysis.health.refactoring import recommendations
 from repowise.core.analysis.health.refactoring.models import RefactoringSuggestion
 from repowise.core.analysis.health.refactoring.recommendations import (
     ValidationEvidence,
@@ -1015,3 +1018,71 @@ def test_a_split_stands_for_the_steps_it_relocates():
     # Without a split, steps list one by one.
     plain = [{"plan_id": "x", "refactoring_type": "extract_method"}] * 2
     assert listed_steps(plain, 0, 2) == plain
+
+
+def test_plans_sharing_files_are_the_same_when_each_file_is_ranked_once(monkeypatch) -> None:
+    shared = {
+        f"pkg/mod{i}.py": ReachedBy(
+            [f"tests/test_mod{i}.py"],
+            "call-graph",
+            60,
+            tuple(f"tests/{'pkg/' if n % 3 else ''}test_mod{n}.py" for n in range(60)),
+        )
+        for i in range(4)
+    }
+    inferred = {**shared, **_walker_reached()}
+    evidence = _walker_evidence()
+    measured = {"pkg/mod3.py": [{"test_id": "tests/test_mod9.py", "covered_lines": [1]}]}
+    walker = _walker_plan()
+    plans = [
+        # Two plans that change a symbol of one file, and four that name only files.
+        dataclasses.replace(walker, blast_radius={"files": ["pkg/mod0.py", "pkg/mod1.py"]}),
+        dataclasses.replace(walker, blast_radius={"files": ["pkg/mod1.py", "pkg/mod3.py"]}),
+        *(
+            dataclasses.replace(
+                walker,
+                file_path="pkg/mod0.py",
+                target_symbol="",
+                line_start=None,
+                line_end=None,
+                plan={},
+                blast_radius={"files": ["pkg/mod1.py", "pkg/mod2.py", walker.file_path]},
+            )
+            for _ in range(4)
+        ),
+    ]
+
+    def build(kept, limit=5):
+        return [
+            build_validation_plan(
+                plan, measured, inferred, evidence=evidence, test_limit=limit, kept=kept
+            )
+            for plan in plans
+        ]
+
+    alone = build(None)
+    ranked: list[tuple[str, bool]] = []
+    rank = recommendations._rank_target_tests
+
+    def counted(path, *args, plan_has_symbols):
+        ranked.append((path, plan_has_symbols))
+        return rank(path, *args, plan_has_symbols=plan_has_symbols)
+
+    monkeypatch.setattr(recommendations, "_rank_target_tests", counted)
+    kept: dict = {}
+    together = build(kept)
+
+    assert together == alone
+    # Once per file, apart from the symbol's own file and the measured one.
+    counts = Counter(ranked)
+    assert counts[("pkg/mod1.py", True)] == counts[("pkg/mod1.py", False)] == 1
+    assert counts[("pkg/mod2.py", False)] == counts[(walker.file_path, False)] == 1
+    assert counts[(walker.file_path, True)] == 2
+
+    # A plan that changes its own lists leaves the next one's alone, and a
+    # different limit is not answered from the kept lists.
+    for plan in together:
+        for target in plan.targets:
+            target.tests.clear()
+    assert build(kept) == alone
+    assert build(kept, limit=2) == build(None, limit=2)

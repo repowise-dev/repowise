@@ -56,6 +56,7 @@ from repowise.core.analysis.health.refactoring.models import (
 )
 from repowise.core.analysis.health.refactoring.recommendations import (
     DEFAULT_TEST_LIMIT,
+    KeptTargets,
     build_validation_plan,
 )
 from repowise.core.analysis.health.rows import detail_map
@@ -616,6 +617,8 @@ async def _finding_validator(
         checkout=await repository_checkout(session, repo_id),
     )
 
+    kept: KeptTargets = {}
+
     def validate(path: str, function: Any, start: Any, end: Any) -> dict[str, Any] | None:
         plan = build_validation_plan(
             _span_suggestion(path, function, start, end),
@@ -624,6 +627,7 @@ async def _finding_validator(
             test_limit=DEFAULT_TEST_LIMIT,
             evidence=inputs.evidence,
             order_tests=False,
+            kept=kept,
         )
         if plan.total:
             return plan.as_dict()
