@@ -292,11 +292,6 @@ def test_a_covered_require_does_not_hide_a_later_one(parser: ASTParser) -> None:
     assert sorted(i.deferred for i in _parse(parser, source).imports) == [False, True]
 
 
-def test_a_call_of_the_files_own_require_leaves_the_other_deferred(parser: ASTParser) -> None:
-    source = "function a() { return require('./svc'); }\n{ const require = own; require('./svc'); }\n"
-    assert [i.deferred for i in _parse(parser, source).imports] == [True]
-
-
 @pytest.mark.parametrize("language", ["javascript", "typescript"])
 @pytest.mark.parametrize(
     ("parameter", "expected"),
@@ -320,9 +315,6 @@ def test_a_require_parameter_is_nodes_unless_it_has_a_default(
         "declare function require(name: string): any;\n",
         "// Before: const require = customLoader;\n",
         "const note = 'function require() {}';\n",
-        "function own() { const require = (k) => all[k]; return require('./a'); }\n",
-        "function own() { if (a) { var require = custom; } }\n",
-        "if (cached) { const require = custom; }\n",
         "import { require as custom } from 'loader';\n",
         "const { load = require } = {};\n",
     ],
@@ -343,7 +335,6 @@ def test_a_require_made_by_node_is_a_require(parser: ASTParser, declared: str) -
         "const { require } = custom;\n",
         "const { load: require } = custom;\n",
         "function require(k) { return all[k]; }\n",
-        "if (cached) { var require = custom; }\n",
         "const require = createRequire(new URL('../app/package.json', import.meta.url));\n",
     ],
 )

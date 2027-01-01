@@ -229,18 +229,23 @@ def _has_its_own_statement(call: Node, src: str) -> bool:
     if parent is not None and parent.type == "assignment_expression":
         left = parent.child_by_field_name("left")
         return left is not None and left.type == "member_expression"
-    # An ``Object.assign`` given a module collects every ``require()`` inside it.
-    while parent is not None:
-        args = parent.child_by_field_name("arguments") if parent.type == "call_expression" else None
-        fn = parent.child_by_field_name("function")
+    return _in_object_assign(call, src)
+
+
+def _in_object_assign(call: Node, src: str) -> bool:
+    """An ``Object.assign`` given a module collects every ``require()`` inside it."""
+    holder = call.parent
+    while holder is not None:
+        fn = holder.child_by_field_name("function")
+        args = holder.child_by_field_name("arguments")
         if (
-            args is not None
-            and fn is not None
+            fn is not None
+            and args is not None
             and node_text(fn, src) == "Object.assign"
             and any(_is_require_call(arg, src) and _is_literal(arg) for arg in args.named_children)
         ):
             return True
-        parent = parent.parent
+        holder = holder.parent
     return False
 
 
