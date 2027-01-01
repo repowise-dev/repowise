@@ -365,13 +365,11 @@ def spell_apex_names(parsed_files: Iterable[Any]) -> None:
 
     A receiver-less call means its own file's declaration of the name first
     (of the same kind), however another class spells it: ``ContactFromDi(..)``
-    in a class declaring ``contactFromDi`` is that method. A call site does not
-    record ``new``, so a capitalised receiver-less name some type folds to is a
-    constructor (``new OrgConfig()`` inside a method ``orgConfig``), and any
-    other capitalised one matches only its own file's member (``new Contact()``,
-    the sObject, never becomes another class's method ``contact``). Ceilings: a
-    file declaring ``contact()`` reads its own ``new Contact()`` as that method,
-    and a constructor written in lower case (``new accountService()``) misses.
+    in a class declaring ``contactFromDi`` is that method. Calls flagged with
+    ``is_construction`` (``new`` expressions) look up types case-insensitively,
+    even when written in lower case (``new gifts()``) or when the caller's file
+    declares a method of the same folded name (``new Contact()`` beside
+    ``contact()``). Non-``new`` calls stay on the member lookup path.
     """
     apex = [parsed for parsed in parsed_files if parsed.file_info.language == "apex"]
     repo = _Spellings(symbol for parsed in apex for symbol in parsed.symbols)
@@ -397,10 +395,11 @@ class _Spellings:
             kind = self.types if symbol.kind in _TYPE_KINDS else self.members
             kind[symbol.name.lower()].add(symbol.name)
 
-    def spelled(self, name: str, declared: dict[str, set[str]]) -> str:
+    def spelled(self, name: str, declared: dict[str, set[str]], *, any_kind: bool = True) -> str:
         """*name* as *declared* spells it, when that is one spelling and *name* is none."""
         spellings = declared.get(name.lower())
-        if not spellings or name in self.names.get(name.lower(), ()) or len(spellings) > 1:
+        known = self.names.get(name.lower(), ()) if any_kind else (spellings or ())
+        if not spellings or name in known or len(spellings) > 1:
             return name
         return next(iter(spellings))
 
@@ -408,12 +407,18 @@ class _Spellings:
         """The spelling a call's target means; *own* is the caller file's."""
         name = call.target_name
         if call.receiver_name or call.receiver_call:
+            if call.is_construction:
+                return self.spelled(name, self.types, any_kind=False)
             return self.spelled(name, self.names)
         folded = name.lower()
-        if not name[:1].isupper():
-            table, mine = self.members, own.members
-        elif folded in self.types:
-            table, mine = self.types, own.types
-        else:
-            return own.spelled(name, own.members)
-        return own.spelled(name, mine) if folded in mine else self.spelled(name, table)
+        if call.is_construction:
+            return (
+                own.spelled(name, own.types, any_kind=False)
+                if folded in own.types
+                else self.spelled(name, self.types, any_kind=False)
+            )
+        return (
+            own.spelled(name, own.members)
+            if folded in own.members
+            else self.spelled(name, self.members)
+        )

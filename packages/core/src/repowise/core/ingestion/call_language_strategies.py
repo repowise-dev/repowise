@@ -1483,14 +1483,15 @@ class LanguageStrategiesMixin:
     ) -> ResolvedCall | None:
         """``new Foo(..)``: the type its name means in the caller's project.
 
-        A bare Apex name reaches no other class's method, so only a type is
-        looked up. The class and its constructors share the name, which is
-        why the uniqueness-gated global tier refuses this call.
+        A bare Apex name reaches no other class's method, so only a ``new``
+        call looks up a type (case-insensitively). The class and its
+        constructors share the name, which is why the uniqueness-gated global
+        tier refuses this call.
         """
+        if not call.is_construction:
+            return None
         type_id = self._apex_head_type(file_path, caller_id, call.target_name)
-        # Only the type's own spelling: ``execute()`` inherited from a platform
-        # class is not ``new Execute()``.
-        if type_id is None or self._symbols_by_id[type_id].name != call.target_name:
+        if type_id is None:
             return None
         hit = self._apex_type_call(file_path, caller_id, type_id, call.line, "same_package")
         if hit is not None and hit.origin == "receiver_same_file":
@@ -1536,6 +1537,13 @@ class LanguageStrategiesMixin:
         The name as written first: ``X.errors()`` is the method even where
         ``X`` also nests a class ``Errors``, which ``new X.Errors()`` means.
         """
+        if call.is_construction:
+            member = self._get_apex_namespaces().member_type(type_id, call.target_name)
+            if member is None:
+                return None
+            return self._apex_type_call(
+                file_path, caller_id, member, call.line, "receiver_same_package"
+            )
         sym_id = self._declares(type_id, call.target_name)
         if sym_id is None:
             member = self._get_apex_namespaces().member_type(type_id, call.target_name)
