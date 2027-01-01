@@ -320,7 +320,11 @@ def health_command(
         recommendations = _load_recommendations(repo_path, suggestions, metrics_sorted, findings)
         _render_refactoring_targets(metrics_sorted, findings, recommendations, fmt=fmt)
     elif badge_view:
-        _render_badge(report.kpis.get("average_health"), report.kpis.get("analysed_share"))
+        _render_badge(
+            report.kpis.get("average_health"),
+            report.kpis.get("analysed_share"),
+            fmt=fmt,
+        )
     elif fmt == "json":
         _render_json(repo_path, report, metrics_sorted, scored, opts)
     elif fmt == "md":
