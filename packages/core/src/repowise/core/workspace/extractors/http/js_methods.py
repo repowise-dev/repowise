@@ -22,7 +22,8 @@ _NAMES_A_METHOD_RE = re.compile(
 _NAME_RE = re.compile(r"[A-Za-z_$][\w$]*")
 # `apiPost`, `postJson`: in `loadPost` the word is what is read, not how.
 _VERB_NAME_RE = re.compile(
-    r"\$?(?:api|http|request|send|do)?_?(?:get|post|put|patch|delete|head)", re.IGNORECASE
+    r"\$?(?:(?:api|http|rest|ajax|axios|json|request|send|do)_?)*(?:get|post|put|patch|delete|head)",
+    re.IGNORECASE,
 )
 _TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
 
@@ -136,7 +137,8 @@ def argument_methods(
 
     One of them may be a body with a ``method`` of its own (``{ method: 'card' }``), and a
     callback holds calls of its own: neither names the verb. When *callee* names it itself
-    (``apiPost(url, hook)``), only one spelled in the call says otherwise.
+    (``apiPost(url, hook)``), only one spelled in the call says otherwise. A name that may
+    say what is read (``loadPost``) and a ``method`` that says another verb settle nothing.
     """
     if verb_of_name(callee):
         return spelled_methods(args)
@@ -149,7 +151,9 @@ def argument_methods(
             continue
         methods = options_methods(content, [arg], start)
         if methods != [None]:
-            return methods
+            maybe = method_from_callee(callee, "")
+            agree = not maybe or methods == [maybe] or spelled_methods([arg]) != [None]
+            return methods if agree else [""]
     return [None]
 
 

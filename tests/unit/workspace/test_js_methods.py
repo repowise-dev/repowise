@@ -121,9 +121,9 @@ CASES = [
     pytest.param(
         IMPORTED
         + 'export function add(url) {\n  const hook = { url, method: "DELETE" };\n'
-        '  requestPost("/one", hook);\n  send("/two", { method: "POST" }, hook);\n'
+        '  requestPost("/one", hook);\n  restPost("/rest", hook);\n  apiJSONPost("/json", hook);\n  send("/two", { method: "POST" }, hook);\n'
         '  return apiPost("/hooks", { method: "POST", ...hook });\n}',
-        {"POST /one", "POST /two", "POST /hooks"},
+        {"POST /one", "POST /rest", "POST /json", "POST /two", "POST /hooks"},
         id="a verb the call spells wins over one a local holds",
     ),
     pytest.param(
@@ -209,6 +209,7 @@ async def test_the_verb_is_the_one_the_call_sends(
         AXIOS + 'export const act = () => axios({ url: "/act", method: "propfind" });',
         AXIOS + 'export const act = (verb) => axios({ url: "/act", method: verb });',
         'export const act = (verb) => fetch("/act", { method: verb });',
+        IMPORTED + 'export function act(url) {\n  const hook = { url, method: "GET" };\n  return fetchPost("/act", hook);\n}',
     ],
 )
 async def test_an_unknown_verb_is_counted_once_and_never_a_get(
