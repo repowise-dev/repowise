@@ -64,6 +64,11 @@
   [(scoped_identifier) (identifier)] @import.module
 ) @import.statement
 
+; One-segment package: ``import shop.*;`` holds a plain identifier.
+(import_declaration
+  (identifier) @import.module
+) @import.statement
+
 ; ---------------------------------------------------------------------------
 ; Calls
 ; ---------------------------------------------------------------------------

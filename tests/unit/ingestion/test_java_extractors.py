@@ -118,6 +118,12 @@ class TestJavaBindings:
         assert imp.imported_names == ["Foo"]
 
 
+    def test_one_segment_wildcard_import_is_read(self, parser: ASTParser) -> None:
+        src = b"package app;\nimport shop.*;\nimport shop.cart.*;\nimport util.Text;\nclass M {}\n"
+        modules = [imp.module_path for imp in parser.parse_file(_file(), src).imports]
+        assert modules == ["shop.*", "shop.cart.*", "util.Text"]
+
+
 class TestJavaModuleDocstring:
     def test_module_javadoc_extracted(self, parser: ASTParser) -> None:
         src = b"/**\n * Module-level summary line.\n */\npackage x;\npublic class Foo {}\n"
