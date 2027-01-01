@@ -8,7 +8,7 @@ import structlog
 
 from ..models import UNPLACED, CallSite
 from ..open_calls import Undecided
-from ..resolved_call import ResolvedCall
+from ..resolved_call import InitializerSite, ResolvedCall
 from .evaluate import Answer, Receiver
 from .facts import Body, Header, SiteKey, shared_parts, unpack_bodies, unpack_header
 from .frontend import LIBRARY, FrontEnd
@@ -59,8 +59,13 @@ class TypeEngine:
                 ResolvedCall(caller, symbol, 0.90, call.line, origin="self_inherited")
                 for symbol in answer.symbols
             )
+        initializer = None
+        if answer.initializer_id and call.start_byte != UNPLACED and call.edge_type == "calls":
+            initializer = InitializerSite(call.start_byte, answer.initializer_id)
         return tuple(
-            ResolvedCall(caller, symbol, 0.93, call.line, origin="type_engine")
+            ResolvedCall(
+                caller, symbol, 0.93, call.line, origin="type_engine", initializer=initializer
+            )
             for symbol in answer.symbols
         )
 

@@ -3,8 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from .models import CallSiteEdgeType, ResolutionOrigin
+
+
+class InitializerSite(NamedTuple):
+    """The called name's byte offset and the explicit initializer selected there."""
+
+    start_byte: int
+    symbol_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,3 +27,4 @@ class ResolvedCall:
     edge_type: CallSiteEdgeType = "calls"  # carried through from the CallSite
     supplied_props: frozenset[str] | None = None  # prop names supplied in JSX element (None if unknown/spread)
     spawned: bool = False  # carried through from the CallSite
+    initializer: InitializerSite | None = None

@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 
 TRAILING = "{"
 BY_REFERENCE = "&"
+LABEL_ONLY = ":"
 
 _COMMENTS = frozenset({"comment", "multiline_comment", "directive", "diagnostic"})
 TYPE_NODES = frozenset(
@@ -674,7 +675,7 @@ class SwiftBody:
         value = inside[-1] if inside else None
         if value is None or value is at:
             # ``f(x:y:)`` names a function by its labels.
-            return (label, None, None)
+            return (label, LABEL_ONLY, None)
         if value.type == "prefix_expression" and value.children[0].type == "&":
             return (label, BY_REFERENCE, self.read(value.children[-1]))
         return (None if label == "_" else label, None, self.read(value))
@@ -711,7 +712,7 @@ class SwiftBody:
             for at in part.children
             if at.type == "value_argument_label"
         ]
-        given = tuple((None if label == "_" else label, None, None) for label in labels)
+        given = tuple((None if label == "_" else label, LABEL_ONLY, None) for label in labels)
         return ("typed", (("call", read[1], given),), ("n", "Selector", (), None))
 
     def _named(self, node: Any) -> Expr:
