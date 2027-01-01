@@ -5,6 +5,7 @@ from __future__ import annotations
 import click
 
 from repowise.cli.commands import _tool_adapters as _ta
+from repowise.cli.errors import failed_exit
 from repowise.cli.output import emit_json
 
 #: ``include`` blocks the tool accepts, as ``--include`` choices.
@@ -69,9 +70,9 @@ _REPLACED_KEYS = frozenset(
 _LIFTED_DOC_KEYS = ("title", "summary")
 
 
-def _project_one(card: dict) -> dict:
+def _project_one(card: dict, target_key: str = "") -> dict:
     """One target's triage card, trimmed."""
-    out: dict = {"target": card.get("target", "")}
+    out: dict = {"target": card.get("target") or target_key}
     if card.get("type"):
         out["type"] = card["type"]
     if card.get("error"):
@@ -153,7 +154,7 @@ def project(payload: dict, targets: tuple[str, ...]) -> dict:
     """
     cards = payload.get("targets") or {}
     out: dict = {
-        "targets": {key: _project_one(card) for key, card in cards.items()},
+        "targets": {key: _project_one(card, key) for key, card in cards.items()},
     }
     if payload.get("truncated"):
         out["truncated"] = True
@@ -253,9 +254,12 @@ def context_command(
     projected = project(payload, targets)
     if fmt == "json":
         emit_json(projected)
-        return
-    _render(projected)
-    _ta.print_index_note(payload, fmt)
+    else:
+        _render(projected)
+        _ta.print_index_note(payload, fmt)
+    cards = (projected.get("targets") or {}).values()
+    if cards and all(card.get("error") for card in cards):
+        raise failed_exit("not_found")
 
 
 def _fix_signal(fix: dict) -> str:
