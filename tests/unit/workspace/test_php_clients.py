@@ -171,6 +171,15 @@ class TestPhpClientsRecognition:
             ("GET", "laravel-http"),
         ]
 
+    def test_facade_send_reads_the_verb_and_url_arguments(self):
+        source = (
+            "<?php\nuse Illuminate\\Support\\Facades\\Http;\n"
+            "Http::send('PATCH', '/api/jobs/1', ['json' => $job]);\n"
+            "Http::withToken('t')->send('delete', 'https://svc.example.com/api/jobs/2');\n"
+            "Http::send($verb, '/api/any');\n"
+        )
+        assert _ids(source) == ["http::PATCH::/api/jobs/1", "http::DELETE::/api/jobs/2"]
+
     def test_guzzle_shapes_need_a_client_in_the_file(self):
         assert list(guzzle_request_calls(UNGATED)) == []
         assert list(guzzle_verb_calls(UNGATED)) == []

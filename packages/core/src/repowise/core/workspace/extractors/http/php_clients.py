@@ -9,7 +9,7 @@ Recognises the two shapes PHP application code actually uses:
   on anything.
 * The Laravel facade, ``Http::get($url)`` and its chained builders
   (``Http::withToken($t)->post($url)``), read from ``Http::`` forward along the
-  chain to the call that names a verb.
+  chain to the call that names a verb, or to ``send('PATCH', $url)``.
 
 The URL argument is handed to the shared resolver, so a literal, an
 interpolated string and a concatenation onto a folded constant all resolve,
@@ -118,6 +118,17 @@ def laravel_http_calls(content: str) -> Iterator[ClientCallMatch]:
                         url=args[0],
                         offset=m.start(),
                         method=link.group(1).upper(),
+                    )
+                break
+            if link.group(1) == "send":
+                args = call_arguments(content, open_idx, close)
+                method = method_from_argument(args[0]) if args and len(args) > 1 else None
+                if method is not None:
+                    yield ClientCallMatch(
+                        client="laravel-http",
+                        url=args[1],
+                        offset=m.start(),
+                        method=method,
                     )
                 break
             arrow = _CHAIN_ARROW_RE.match(content, close + 1)
