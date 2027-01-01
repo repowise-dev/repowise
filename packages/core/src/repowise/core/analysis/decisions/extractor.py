@@ -378,7 +378,7 @@ class DecisionExtractor:
                 marker = markers[0]  # unambiguous without the hint
             d.evidence_file = file_path
             d.evidence_line = marker["line"] if marker else None
-            d.affected_files = list({file_path} | set(affected))
+            d.affected_files = [file_path, *affected]
             d.affected_modules = self._infer_modules(d.affected_files)
             d.source = "inline_marker"
             d.status = "active"
@@ -402,7 +402,7 @@ class DecisionExtractor:
             confidence=0.7,
             evidence_file=file_path,
             evidence_line=marker["line"],
-            affected_files=list({file_path} | set(affected)),
+            affected_files=[file_path, *affected],
             affected_modules=self._infer_modules([file_path, *affected]),
             tags=_infer_tags(marker["text"]),
             source_quote=marker["text"],
