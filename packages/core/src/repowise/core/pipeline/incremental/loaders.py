@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, MutableMapping
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 
 from ._common import LogFn, _noop_log
+
+_Read = TypeVar("_Read")
 
 
 def _has_store(repo_path: Any) -> bool:
@@ -88,8 +90,8 @@ async def load_stored_git_rows(
 
 
 async def _read_git(
-    repo_path: Any, read: Callable[[Any, str], Awaitable[dict[str, dict[str, Any]]]]
-) -> dict[str, dict[str, Any]] | None:
+    repo_path: Any, read: Callable[[Any, str], Awaitable[_Read]]
+) -> _Read | None:
     """What *read* finds for the repository in its store; ``None`` when unreadable."""
     from sqlalchemy.exc import SQLAlchemyError
 
@@ -148,14 +150,17 @@ async def request_folder_rewalk(repo_path: Any, state: MutableMapping[str, Any])
         GIT_HISTORY_FOLDER_REWALK,
         GIT_HISTORY_VERSION_KEY,
     )
-    from repowise.core.ingestion.git_indexer.index_paths import folder_prefix, keyed_by_git_root
-    from repowise.core.persistence.crud import get_ranked_git_fields
+    from repowise.core.ingestion.git_indexer.index_paths import folder_prefix
+    from repowise.core.pipeline.persist.git import git_rows_keyed_by_root
 
     if not folder_prefix(repo_path):
         return
-    stored = await _read_git(repo_path, get_ranked_git_fields)
+
+    async def keyed_by_root(session: Any, repo_id: str) -> bool:
+        return await git_rows_keyed_by_root(session, repo_id, repo_path)
+
     # Rows that cannot be read may be old ones.
-    if stored is None or keyed_by_git_root(repo_path, stored):
+    if await _read_git(repo_path, keyed_by_root) is not False:
         state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_FOLDER_REWALK
 
 

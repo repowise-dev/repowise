@@ -42,12 +42,14 @@ def _paths(store: Path) -> dict[str, set[str]]:
         }
 
 
-def _key_by_git_root(store: Path) -> None:
+def _key_by_git_root(store: Path, *, file_rows: bool = True) -> None:
     """Spell the stored git rows as an index from before the change did."""
     with closing(sqlite3.connect(store / "wiki.db")) as db, db:
         for table in _TABLES[:3]:
             db.execute(f"UPDATE {table} SET file_path = '{_FOLDER}/' || file_path")
         db.execute("DELETE FROM git_function_blame")
+        if not file_rows:
+            db.execute("DELETE FROM git_metadata")
 
 
 @pytest.fixture
@@ -66,13 +68,16 @@ def _differences(store: Path, fresh: Path) -> list:
 
 
 @pytest.mark.parametrize("args", [_UPDATE, _INIT], ids=["update", "init"])
-def test_rows_stored_under_git_s_paths_leave_with_the_next_run(repo: _Below, args) -> None:
+@pytest.mark.parametrize("file_rows", [True, False], ids=["", "no_file_rows"])
+def test_rows_stored_under_git_s_paths_leave_with_the_next_run(
+    repo: _Below, args, file_rows: bool
+) -> None:
     store = repo.run(repo.folder, _INIT)
     found = _paths(store)
     assert found["git_metadata"] == {"price.py", "tax.py", "total.py"}
     assert found["git_function_blame"] <= found["git_metadata"] and found["git_function_blame"]
     assert found["fix_events"] and found["git_commit_files"]
-    _key_by_git_root(store)
+    _key_by_git_root(store, file_rows=file_rows)
 
     # One file leaves and one changes; ``total.py`` is not touched.
     repo.commit(
