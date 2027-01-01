@@ -394,7 +394,7 @@ def _commit_mentions(
 
 
 def _blame(root: Path, doc: str, lines: Sequence[int]) -> dict[int, str] | None:
-    """The commit that last wrote each of *lines* of *doc*; ``None`` when git did not finish."""
+    """The commit that last wrote each of *lines* of *doc*; ``None`` when git failed."""
     shas: dict[int, str] = {}
     for start in range(0, len(lines), _LINES_PER_BLAME):
         chunk = lines[start : start + _LINES_PER_BLAME]
@@ -402,10 +402,10 @@ def _blame(root: Path, doc: str, lines: Sequence[int]) -> dict[int, str] | None:
         ran = git_run(
             root, "blame", "--porcelain", "-w", *ranges, "--", doc, timeout=_GIT_TIMEOUT_SECONDS
         )
-        if ran is None or ran[0] < 0:
-            return None
-        if ran[0] != 0:  # no commit holds the document
-            return {}
+        if ran is None or ran[0] != 0:
+            # Nobody wrote the lines of a document that is not committed yet.
+            held = git_run(root, "cat-file", "-e", f"HEAD:./{doc}", timeout=_GIT_TIMEOUT_SECONDS)
+            return {} if held is not None and held[0] != 0 else None
         for line in ran[1].decode("utf-8", errors="replace").splitlines():
             parts = line.split(" ")
             if len(parts) in (3, 4) and is_full_sha(parts[0]) and parts[2].isdigit():
