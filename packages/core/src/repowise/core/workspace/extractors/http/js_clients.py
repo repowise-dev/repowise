@@ -45,6 +45,7 @@ from .client_calls import (
 from .commonjs import exports_mounts
 from .js_factories import factory_bases, factory_mounts
 from .js_methods import (
+    HTTP_NAME_RE,
     argument_methods,
     fetch_methods,
     option_entries,
@@ -222,9 +223,6 @@ def _callee_before(content: str, end: int) -> re.Match[str] | None:
         start -= 1
     return _CALLEE_BEFORE_RE.match(content, start, end) if start < i else None
 
-
-# The callee names that read as an HTTP wrapper rather than navigation/util.
-_HTTP_NAME_RE = re.compile(r"(?i)fetch|request|http|api|ajax|rest|rpc")
 
 # Callees already handled elsewhere (`ofetch(` is a fetch call), or never an HTTP wrapper.
 _WRAPPER_SKIP = frozenset(
@@ -477,7 +475,7 @@ def _with_verb(ctx: ScanContext, calls: list[ClientCallMatch]) -> list[ClientCal
 def _is_http_wrapper_callee(content: str, head: re.Match[str], clients: frozenset[str]) -> bool:
     """*head* names an HTTP-ish callee that is no skipped name and none of the file's *clients*."""
     callee = head.group(1)
-    if not _HTTP_NAME_RE.search(callee) or callee in _WRAPPER_SKIP:
+    if not HTTP_NAME_RE.search(callee) or callee in _WRAPPER_SKIP:
         return False
     if _callee(content, head.start(1), head.end(1)) in clients:
         return False
@@ -504,7 +502,7 @@ def wrapper_calls(
             continue  # read by `jquery_calls`
         # Require an HTTP signal: an HTTP-ish callee name or one verb written in the call.
         methods: list[str | None] = [None]
-        http_name = _HTTP_NAME_RE.search(callee) is not None
+        http_name = HTTP_NAME_RE.search(callee) is not None
         if http_name:
             # The options may span lines: `apiRequest(url, {\n  method: 'POST',`.
             methods = _options_methods(content, callee, m.start(), uncommented)
@@ -811,12 +809,12 @@ def _template_prefix(
 def wrapper_mounts(ctx: ScanContext) -> dict[str, str]:
     """Prefixes for exported wrappers defined in *ctx*."""
     content = ctx.content
-    if "export" not in content or not _HTTP_NAME_RE.search(content):
+    if "export" not in content or not HTTP_NAME_RE.search(content):
         return {}
     strings = FileStrings(content, JS_SYNTAX)
     fields = FieldScope(strings)
     names = {m.group("fn") or m.group("var") for m in _EXPORT_NAMES_RE.finditer(content)}
-    http_names = {n for n in names if n and _HTTP_NAME_RE.search(n)}
+    http_names = {n for n in names if n and HTTP_NAME_RE.search(n)}
     if not http_names:
         return {}
     prefixes = wrapper_prefixes(content, http_names, strings, fields)

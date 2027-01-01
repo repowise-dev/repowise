@@ -19,6 +19,8 @@ _NAMES_A_METHOD_RE = re.compile(
     r"""(?<![\w$.])(['"]?)method\1\s*(?:[,}]|:\s*(?!['"`](?!(?:get|post|put|patch|delete|head)\b)))""",
     re.IGNORECASE,
 )
+#: The callee names that read as an HTTP wrapper rather than navigation/util.
+HTTP_NAME_RE = re.compile(r"(?i)fetch|request|http|api|ajax|rest|rpc")
 _NAME_RE = re.compile(r"[A-Za-z_$][\w$]*")
 # `apiPost`, `postJson`: in `loadPost` the word is what is read, not how.
 _VERB_NAME_RE = re.compile(
@@ -137,11 +139,16 @@ def argument_methods(
 
     One of them may be a body with a ``method`` of its own (``{ method: 'card' }``), and a
     callback holds calls of its own: neither names the verb. When *callee* names it itself
-    (``apiPost(url, hook)``), only one spelled in the call says otherwise. A name that may
-    say what is read (``loadPost``) and a ``method`` that says another verb settle nothing.
+    (``apiPost(url, hook)``), only one spelled in the call says otherwise. A ``method`` that is
+    not spelled there may be a body's too, so it settles nothing against the verb such a call
+    has without it, unless *callee* is an HTTP name with no verb in it (``apiFetch``).
     """
-    if verb_of_name(callee):
-        return spelled_methods(args)
+    default = method_from_callee(callee)
+    takes_options = HTTP_NAME_RE.search(callee) and not method_from_callee(callee, "")
+    if not takes_options:
+        spelled = spelled_methods(args)
+        if spelled != [None] or verb_of_name(callee):
+            return spelled
     for arg in reversed(args):
         options, _ = _held(content, arg, start)
         if not options.startswith("{") and _FUNCTION_RE.search(options):
@@ -151,13 +158,12 @@ def argument_methods(
             continue
         methods = options_methods(content, [arg], start)
         if methods != [None]:
-            maybe = method_from_callee(callee, "")
-            agree = not maybe or methods == [maybe] or spelled_methods([arg]) != [None]
-            return methods if agree else [""]
+            return methods if takes_options or methods == [default] else [""]
     return [None]
 
 
 __all__ = [
+    "HTTP_NAME_RE",
     "argument_methods",
     "fetch_methods",
     "option_entries",

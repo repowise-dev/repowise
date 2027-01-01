@@ -128,6 +128,13 @@ CASES = [
     ),
     pytest.param(
         IMPORTED
+        + 'export function add(url) {\n  const hook = { url, method: "GET" };\n'
+        '  return fetchPost("/hooks", { method: "POST", ...hook });\n}',
+        {"POST /hooks"},
+        id="also under a name that may say what is read",
+    ),
+    pytest.param(
+        IMPORTED
         + 'export const add = () => apiPost("/add", { method: HttpMethod.PUT });\n'
         'export const ask = () => apiPost("/ask", { method: "OPTIONS" });\n'
         'export const drop = () => apiPost("/drop", { method: DELETE });',
@@ -227,6 +234,14 @@ async def test_an_unknown_verb_of_a_method_is_counted_once(tmp_path: Path) -> No
     act = '  act(method: string) {\n    return this.request("/act", { method });\n  }\n}\n'
     request_only = METHODS[: METHODS.index("  private async post")]
     assert await _calls(tmp_path, request_only + act) == (set(), 1)
+
+
+async def test_a_local_handed_to_a_call_with_no_http_name_settles_nothing(tmp_path: Path) -> None:
+    source = METHODS[: METHODS.index("  private async post")]
+    source += "  search(path: string, filters: Filters) {\n    return this.request(path + query(filters));\n  }\n"
+    source += '  drops() {\n    const filters = { method: "DELETE" };\n    return this.search("/logs", filters);\n  }\n}\n'
+    found, _ = await _calls(tmp_path, source)
+    assert "DELETE /logs" not in found
 
 
 async def test_a_method_around_the_request_keeps_its_verb(tmp_path: Path) -> None:
