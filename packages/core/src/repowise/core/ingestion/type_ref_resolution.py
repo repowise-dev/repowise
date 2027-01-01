@@ -43,7 +43,7 @@ language tag.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     import networkx as nx
 
     from .resolvers import ResolverContext
+    from .resolvers.go_workspace import GoPackageIndex
 
 log = structlog.get_logger(__name__)
 
@@ -502,9 +503,9 @@ def _resolve_go_type_refs(
     """Resolve Go ``@param.type`` captures via the Go package index.
 
     Go references a type either bare (same package — no import) or
-    package-qualified (``pkg.Type`` — the qualifier was already stripped by
-    the head extractor). The candidate set is therefore the file's own
-    package siblings plus every ``.go`` file in each imported local package.
+    package-qualified (``pkg.Type``). A bare name is looked up in the file's own
+    package and its dot imports, a qualified one only in the imported local
+    package it names, so ``bytes.Buffer`` is never the package's own ``Buffer``.
     The type name is matched against the symbols those files define, and a
     file-level ``type_use`` edge is emitted — which is what lets the
     unused-export pass see a struct used only as a field/param/return type.
@@ -520,26 +521,25 @@ def _resolve_go_type_refs(
     go_builtin_types = get_builtin_types("go")
     from_path = parsed.file_info.path
 
-    # Candidate defining files: same-package siblings (referenced with no
-    # import) + every file in each imported local package (Phase 1 fan-out
-    # means a single import already maps to all of a package's files).
-    candidates: set[str] = set()
+    # Candidate defining files by qualifier; "" holds the same-package siblings
+    # and dot imports, whose types are written bare.
+    candidates: dict[str, set[str]] = {"": set()}
     own_pkg = index.package_for_file(from_path)
     # Siblings are one compilation unit, not dependencies: a Go package's files
     # reference each other freely and cannot form an import cycle. Tracked so
     # the resulting edges can be marked and kept out of cycle detection.
     sibling_files: frozenset[str] = frozenset(own_pkg.files) if own_pkg else frozenset()
     if own_pkg:
-        candidates.update(own_pkg.files)
+        candidates[""].update(own_pkg.files)
     for imp in parsed.imports:
-        files = index.files_for_import(imp.module_path)
+        files: Iterable[str] = index.files_for_import(imp.module_path)
+        if not files and imp.resolved_file and not imp.resolved_file.startswith("external:"):
+            files = (imp.resolved_file,)
         if files:
-            candidates.update(files)
-        elif imp.resolved_file and not imp.resolved_file.startswith("external:"):
-            candidates.add(imp.resolved_file)
-    candidates.discard(from_path)
+            for name in _go_names_of_import(imp, index):
+                candidates.setdefault(name, set()).update(files)
     # Sorted once: set iteration; first-match must be deterministic.
-    sorted_candidates = sorted(candidates)
+    sorted_candidates = {name: sorted(files - {from_path}) for name, files in candidates.items()}
 
     emitted = 0
     seen_targets: set[tuple[str, str]] = set()
@@ -549,7 +549,8 @@ def _resolve_go_type_refs(
         if not name or name in go_builtin_types:
             continue
         # Check cross-file candidates first.
-        target = _find_go_type_file(name, sorted_candidates, defined_names)
+        qualifier = ref.qualifier or ""
+        target = _find_go_type_file(name, sorted_candidates.get(qualifier, []), defined_names)
         if target is not None and target != from_path:
             if (name, target) not in seen_targets:
                 seen_targets.add((name, target))
@@ -566,12 +567,24 @@ def _resolve_go_type_refs(
         # Type not found cross-file — check if it is defined in the same file.
         # Stamp it onto local_type_uses so the dead-code analyzer rescues it
         # (same mechanism used by TS/JS for intra-module type references).
-        if name in defined_names.get(from_path, _EMPTY_NAMES):
+        if not qualifier and name in defined_names.get(from_path, _EMPTY_NAMES):
             same_file_refs.add(name)
 
     _stamp_local_type_uses(graph, from_path, same_file_refs)
 
     return emitted
+
+
+def _go_names_of_import(imp: Import, index: GoPackageIndex) -> set[str]:
+    """The names *imp*'s package goes by in its file; ``""`` for a dot import.
+
+    With no alias that is the package's own name, which its path need not end in.
+    """
+    names = {"" if b.local_name == "*" else b.local_name for b in imp.bindings}
+    package = index.packages.get(index.import_path_to_dir.get(imp.module_path, ""))
+    if package is not None and package.pkg_name and imp.module_path.rsplit("/", 1)[-1] in names:
+        names.add(package.pkg_name)
+    return names
 
 
 def _find_go_type_file(
