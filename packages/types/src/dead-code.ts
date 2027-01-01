@@ -128,6 +128,7 @@ export interface DeadCodeSummary {
   /** Deletion-ready findings, the ones `deletable_lines` sums. Absent from older hosts. */
   safe_to_delete_count?: number | null;
   total_lines: number;
+  /** What the list of each kind holds. A dead file's symbols count here, not in `total_findings`. */
   by_kind: Record<string, number>;
   /**
    * ISO 8601 UTC time dead-code analysis last ran. `null` means no run is

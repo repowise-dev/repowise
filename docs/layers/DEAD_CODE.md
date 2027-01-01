@@ -52,6 +52,10 @@ is below the publishing bar ([Accuracy and limits](#accuracy-and-limits)).
 `repowise dead-code --include-internals` lists it. `include_internals=True` on
 the MCP tool does not, and `summary.withheld_types` counts what was held back.
 
+An unreachable file is one finding. Its row names the unused symbols in it, and
+they are not counted again unless they are safe to delete on their own. Ask for
+their kind to list them.
+
 ### Confidence
 
 Confidence runs from `0.0` to `1.0` and measures how strong the evidence for
