@@ -85,6 +85,8 @@ export interface DeadCodeFinding {
    * factors. Re-derived server-side, not the raw persisted boolean.
    */
   safe_to_delete: boolean;
+  /** Why it is for review and not safe to delete; null when it is safe. Absent from older hosts. */
+  review_reason?: string | null;
   /**
    * Runtime-load risk factors (config / bootstrap / database / environment /
    * script / asset). Non-empty means a review candidate, never

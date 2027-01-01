@@ -522,3 +522,59 @@ def test_infra_page_has_heading(jinja_env, infra_page_ctx):
 def test_infra_page_contains_file_path(jinja_env, infra_page_ctx):
     result = render(jinja_env, "infra_page.j2", infra_page_ctx)
     assert infra_page_ctx.file_path in result
+
+
+# ---------------------------------------------------------------------------
+# language names
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("tag", "shown"), [("csharp", "a C#"), ("fsharp", "an F#"), ("objectivec", "an Objective-C")]
+)
+def test_pages_name_a_language_the_way_a_reader_writes_it(
+    jinja_env, repo_overview_ctx, module_page_ctx, tag, shown
+):
+    from dataclasses import replace
+
+    article, name = shown.split()
+    package = replace(repo_overview_ctx.packages[0], language=tag)
+    overview = replace(repo_overview_ctx, language_distribution={tag: 1.0}, packages=[package])
+
+    page = render(jinja_env, "stub/repo_overview.j2", overview, repo_git_summary=None)
+    assert f"`my-repo` is {article} {name} codebase of 5 files" in page
+    assert f"(`python_pkg`, {name})" in page
+    assert tag not in page
+
+    page = render(
+        jinja_env, "stub/repo_overview.j2", replace(overview, is_monorepo=True), repo_git_summary=None
+    )
+    assert f"`my-repo` is a multi-package {name} codebase" in page
+
+    page = render(jinja_env, "stub/module_page.j2", replace(module_page_ctx, language=tag))
+    assert f"**Language:** {name} |" in page
+    assert f"covers 2 {name} files across" in page
+    assert tag not in page
+
+
+def test_a_module_page_does_not_call_files_unknown(jinja_env, module_page_ctx):
+    from dataclasses import replace
+
+    page = render(jinja_env, "stub/module_page.j2", replace(module_page_ctx, language="unknown"))
+    assert "covers 2 files across" in page
+
+
+def test_infra_and_contract_pages_name_the_language_but_fence_with_its_tag(jinja_env):
+    infra = InfraPageContext(
+        file_path="Makefile", language="makefile", raw_content="all:\n", targets=[]
+    )
+    page = render(jinja_env, "infra_page.j2", infra)
+    assert "(Makefile)" in page
+    assert "```makefile" in page
+
+    contract = ApiContractContext(
+        file_path="Api.cs", language="csharp", raw_content="class Api {}", endpoints=[], schemas=[]
+    )
+    page = render(jinja_env, "api_contract.j2", contract)
+    assert "**Language:** C# |" in page
+    assert "```csharp" in page

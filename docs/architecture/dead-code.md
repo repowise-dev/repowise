@@ -207,7 +207,8 @@ Deletion-ready only at `>= 0.7` with no risk factor.
   parameterless constructor still counts every class reaching its type. A type
   carrying an attribute that a loop over types reads
   (`GetCustomAttribute<FooAttribute>()`, `IsDefined(typeof(FooAttribute))`), or
-  one deriving it, is live, and so are its subclasses. A file a .NET reference assembly (`ref/*.cs`) lists is
+  one deriving it, is live, and so are its subclasses. So is a class with PowerShell's
+  module hooks (`IModuleAssemblyInitializer`, `IModuleAssemblyCleanup`). A file a .NET reference assembly (`ref/*.cs`) lists is
   never reported, and packaged projects are held at `0.30` by
   `published_api.py`.
 - **C# classes a tool or host loads** (`framework_edges/dotnet_roots.py`): a
@@ -249,7 +250,9 @@ of their findings. In order:
 
 Confidence: `0.80` when the name is written once, `0.65` when every other place
 is explained, `0.30` when the type is handed to a library or prose documents a
-call. Always for review (`REVIEW_ONLY_REASONS`).
+call. Always for review (`REVIEW_ONLY_REASONS`). The reason names the unused
+methods that are its only users, and the members that compile only together with
+it: an interface member and each implementation, a base member and each override.
 
 A method is left out when something Repowise cannot see may run it:
 
@@ -262,6 +265,8 @@ A method is left out when something Repowise cannot see may run it:
   delegate
 - a project that ships as a package, for a public or protected method
 - a used overload with as many parameters, since the two are easy to confuse
+- its object given to the script of a page (CefSharp, WebView2, the `WebBrowser`
+  control), which calls each method by name
 - a documentation page that embeds a region of its file (`snippet: name`)
 - a Unity project or package, where the engine and the scenes call methods by name
 
@@ -556,6 +561,10 @@ The code decides. Read the named modules when a list here disagrees.
   than `publishToMavenLocal`, or its root script, `buildSrc` or an included
   build applies `signing` or names a Nexus, Vanniktech, JReleaser or NMCP publishing plugin)
   publishes every production project of its root build that is not an app.
+  A Maven build CI runs `deploy` or `release:perform` on publishes the modules that
+  do not skip it, also when only a parent pom from elsewhere names the repository.
+  CI is read from GitHub workflows and composite actions, CircleCI, GitLab, Travis,
+  Azure, AppVeyor, a `Jenkinsfile`, and the scripts they run by path.
   A project script named for its project (`web/acme-web.gradle`) is read as its
   build file. A JVM type marked internal (`@Internal`, `@ApiStatus.Internal`,
   `@API(status = INTERNAL)`) is never held.

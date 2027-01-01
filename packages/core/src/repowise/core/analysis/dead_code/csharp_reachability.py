@@ -35,7 +35,7 @@ leave a finding as it was before this pass existed.
 A plugin host names no implementation at all: ``GetExports<IScheduledTask>()``
 instantiates every loaded type assignable to the interface. A concrete class
 that inherits, directly or transitively, from a type the repository's source
-scans for (:mod:`.csharp_scans`), or that MEF exports, counts as named too.
+scans for (:mod:`.csharp_scans`) or a host does (PowerShell's module hooks), or that MEF exports, counts as named too.
 A DI registration that names the implementation
 (``AddScoped<IFoo, Foo>()``) needs no rule: the name rescue already sees it.
 """
@@ -115,6 +115,11 @@ _LIBRARY_HERITAGE: Mapping[str, frozenset[str]] = {
     "AutoReversingMigration": frozenset({"MigrationBase"}),
     "MigrationBase": frozenset({"IMigration"}),
 }
+#: Contracts a host outside the repository scans every loaded assembly for: PowerShell runs
+#: these when a binary module is imported and removed.
+_HOST_CONTRACTS: frozenset[str] = frozenset(
+    {"IModuleAssemblyInitializer", "IModuleAssemblyCleanup"}
+)
 #: Every ASP.NET Core tag helper class is named ``*TagHelper``
 #: (see :func:`_parents_by_name`).
 _TAG_HELPER_SUFFIX = "TagHelper"
@@ -644,7 +649,8 @@ def scanned_implementations(
     read_attr_names = spellings({a for a in scans.attributes if unknown_mark("csharp", [a])})
     # Reading an attribute finds it on a derived class too, unless its reader opts out.
     handed_down = spellings(_INHERITED_EXPORT_ATTRIBUTES) | read_attr_names
-    bases = scans.types | {
+    # A type of the repository with a contract's name is no contract of the host's.
+    bases = scans.types | (_HOST_CONTRACTS - {data.get("name") for data in types}) | {
         data.get("name") or "" for data in types if _attributes(data) & handed_down
     }
     if TAG_HELPER_CONTRACT in bases:

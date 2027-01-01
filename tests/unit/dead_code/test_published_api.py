@@ -1112,6 +1112,117 @@ def test_a_build_that_ci_releases_publishes_its_library_projects(tmp_path: Path)
     assert _demoted(tmp_path, "java", *_RELEASED) == [True, False, False, False, False]
 
 
+@pytest.mark.parametrize(
+    "files",
+    [
+        {
+            ".circleci/config.yml": "jobs: {build: {steps: [{run: ./publish.sh}]}}\n",
+            "publish.sh": "./gradlew -P deployUrl=$URL uploadArchives\n",
+        },
+        {
+            ".github/actions/release/action.yml": "    - run: $GITHUB_ACTION_PATH/go.sh\n",
+            ".github/actions/release/go.sh": "bash scripts/upload.sh\n",
+            "scripts/upload.sh": "./gradlew publish\n",
+        },
+        {".travis.yml": "deploy:\n  provider: script\n  script: ./gradlew publish\n"},
+        {"Jenkinsfile": "stage('Release') { steps { sh './gradlew build && ./gradlew publish' } }\n"},
+    ],
+    ids=["circleci-script", "composite-action-script-chain", "travis", "jenkins"],
+)
+def test_a_release_command_is_read_wherever_ci_keeps_it(tmp_path: Path, files: dict[str, str]) -> None:
+    _releasing_build(tmp_path, files)
+    assert _demoted(tmp_path, "java", *_RELEASED[:2]) == [True, False]
+
+
+_ENV_COMMAND = 'echo "MVN=./mvnw --settings s.xml clean deploy -Dgpg.skip" >> "${GITHUB_ENV}"\n'
+_ENV_RUN = "run: ${MVN} -B\n"
+
+
+@pytest.mark.parametrize(
+    ("line", "released"),
+    [
+        ("./mvnw -B -DskipTests deploy", True),
+        ("sh 'mvn clean && mvn release:prepare release:perform'", True),
+        ("sh 'echo starting && mvn deploy'", True),
+        ('run: "mvn -B deploy"', True),
+        (_ENV_COMMAND + _ENV_RUN, True),
+        (_ENV_COMMAND, False),
+        (_ENV_COMMAND.replace("GITHUB_ENV", "NOTES") + _ENV_RUN, False),
+        ("sh 'mvn verify && echo mvn deploy'", False),
+        ("stage('Run mvn deploy') { sh 'mvn verify' }", False),
+        ("mvn verify", False),
+        ("sh 'mvn package && cdk deploy'", False),
+        ("mvn package heroku:deploy", False),
+        ("mvn deploy -Dmaven.deploy.skip=true", False),
+        ("mvn -f tools/pom.xml deploy", False),
+        ("mvn deploy -pl tools", False),
+        ("mvn deploy -rf :tools", False),
+        ("mvn deploy --resume-from=:tools", False),
+        ("mvn deploy -D maven.deploy.skip=true", False),
+        ('mvn -P "release, deploy" deploy', True),
+        ('echo start && bash -c "mvn deploy"', True),
+        ('bash -c "mvn verify" && echo sh "mvn deploy"', False),
+        ('mvn deploy "-Dmaven.deploy.skip=true"', False),
+        ("mvn -P deploy verify", False),
+        ('mvn verify -Dmsg="do not deploy yet"', False),
+    ],
+)
+def test_a_maven_build_that_ci_deploys_publishes_its_libraries(
+    tmp_path: Path, line: str, released: bool
+) -> None:
+    """Its poms only name a parent from elsewhere, which holds the repository to deploy to."""
+    parent = "<parent><artifactId>acme-build</artifactId></parent>"
+    _write(
+        tmp_path,
+        {
+            "pom.xml": f"<project>{parent}<artifactId>root</artifactId><packaging>pom</packaging>"
+            "<modules><module>lib</module><module>off</module></modules></project>",
+            "lib/pom.xml": "<project><artifactId>lib</artifactId></project>",
+            "tools/helper/pom.xml": "<project><artifactId>helper</artifactId></project>",
+            "off/pom.xml": f"<project><artifactId>off</artifactId>{_property('true')}</project>",
+            "Jenkinsfile": line + "\n",
+        },
+    )
+    sources = [f"{module}/src/main/java/A.java" for module in ("lib", "off", "tools/helper")]
+    assert _demoted(tmp_path, "java", *sources) == [released, False, False]
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["env CHECK='gradle test' ./gradlew publish", "./gradlew build && ./gradlew publish"],
+)
+def test_a_quoted_word_beside_a_publish_task_hides_nothing(tmp_path: Path, line: str) -> None:
+    _releasing_build(tmp_path, {".github/workflows/ci.yml": f"      - run: {line}\n"})
+    assert _demoted(tmp_path, "java", _RELEASED[0]) == [True]
+
+
+def test_a_script_no_pipeline_runs_releases_nothing(tmp_path: Path) -> None:
+    _releasing_build(
+        tmp_path,
+        {
+            ".circleci/config.yml": (
+                "      - run: echo ./publish.sh\n      # - run: ./publish.sh\n"
+                "      - run: shellcheck publish.sh\n      - run: chmod +x ./publish.sh\n"
+            ),
+            ".github/workflows/ci.yml": "on: {push: {paths-ignore: [publish.sh]}}\npaths:\n  - publish.sh\n",
+            "publish.sh": "./gradlew publish\n",
+        },
+    )
+    assert _demoted(tmp_path, "java", _RELEASED[0]) == [False]
+
+
+def test_an_action_runs_the_script_of_its_own_folder_only(tmp_path: Path) -> None:
+    _releasing_build(
+        tmp_path,
+        {
+            ".github/actions/check/action.yml": "    - run: ${{ github.action_path }}/go.sh\n",
+            ".github/actions/check/go.sh": "./gradlew check\n",
+            "go.sh": "./gradlew publish\n",
+        },
+    )
+    assert _demoted(tmp_path, "java", _RELEASED[0]) == [False]
+
+
 def test_installing_locally_or_printing_a_publish_task_releases_nothing(tmp_path: Path) -> None:
     _releasing_build(
         tmp_path,

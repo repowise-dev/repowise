@@ -22,8 +22,8 @@ repowise dead-code --kind unused_export --format json
 ```
  Kind              File / Symbol            Confidence  Ready?  Lines  Reason
  unused_export     formatLegacyDate               100%    ✓       14  Public symbol 'formatLegacyDate' has no importers
- unreachable_file  src/legacy/parser.ts            60%    ✗      212  File has no importers (in_degree=0)
- unreachable_file  config/feature_flags.py         60%    ✗       31  File has no importers (in_degree=0)
+ unreachable_file  src/legacy/parser.ts            60%    ✗      212  No file was found that imports this one
+ unreachable_file  config/feature_flags.py         60%    ✗       31  No file was found that imports this one
 
 Cleanup-candidate lines: 14 · findings by confidence: high 1, medium 2
 ```
@@ -256,7 +256,8 @@ There is no allowlist file for dead-code findings. Use the dashboard status.
 
 `unused_method` lists C# methods, private ones included, that nothing in the
 repository uses. A method that only unused methods call is unused too, and its
-evidence names them. A call of an interface or base method counts as a use of
+reason names them. An interface method and its implementations are removed
+together, and the reason names those too. A call of an interface or base method counts as a use of
 every implementation and override. A use in a test counts as a use.
 
 A method is left out when something Repowise cannot see may run it, such as an
