@@ -378,8 +378,8 @@ class ContextAssembler:
         # are sorted: a graph patch re-adds re-resolved files' edges after the
         # seeded ones, so in-edge order differs from a full build's, and the
         # page lists (and caps at 25) importers in this order.
-        in_edges = sorted(file_dependency_neighbors(graph, path, incoming=True))
-        out_edges = file_dependency_neighbors(graph, path, incoming=False)
+        in_edges = sorted(file_dependency_neighbors(graph, path, incoming=True, uses_only=True))
+        out_edges = file_dependency_neighbors(graph, path, incoming=False, uses_only=True)
         importers = file_dependency_neighbors(graph, path, incoming=True, imports_only=True)
         imported = file_dependency_neighbors(graph, path, incoming=False, imports_only=True)
 
