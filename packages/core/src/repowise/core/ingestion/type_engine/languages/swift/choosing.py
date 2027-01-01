@@ -138,7 +138,7 @@ class Chooser:
             return fits()
         # The same for every call with such arguments, where the same type parameters stand
         # for one type.
-        key = ("sw fits", hits.key, tuple(args), wanted, made, self._relate.rigid)
+        key = ("sw fits", hits.key, tuple(args), wanted, made, self._relate.bound_scope)
         path = self._reader.path
         if (known := self._index.known(key)) is not None:
             held: list[Fit] = known
@@ -472,8 +472,8 @@ class Chooser:
         path, key = self._reader.path, owner.key
         return self._index.answer_in(
             path,
-            ("sw extends", key, tuple(fixed.values()), self._relate.rigid, path),
-            lambda: self._program.satisfied(key, asks, fixed, self._relate),
+            ("sw extends", key, tuple(fixed.values()), self._relate.bound_scope, path),
+            lambda: self._program.satisfied(key, asks, fixed, self._relate, extension=True),
             True,
         )
 

@@ -19,6 +19,7 @@ from ...relate import Relations
 from ...types import Type, parameters_in, parts, rebuilt, substitute
 from .known import ABOVE, is_optional, is_unsure
 from .names import Names
+from .relations import meets_bound
 
 if TYPE_CHECKING:
     from ...values import Hit
@@ -684,14 +685,9 @@ class Program:
 
         return self.index.answer(("sw value", member.id), compute, None)
 
-    def keeps(self, info: TypeInfo, t: Type, relations: Relations) -> bool:
-        """Whether *t* is what the ``where`` clause of the extension *info* asks for."""
-        if t is None or info.kind != "impl":
-            return True
-        fixed = self.index.bindings(info, t) if t[0] == "c" else {}
-        return self.satisfied(info.key, info.fragments[0].decl.bounds, fixed, relations)
-
-    def satisfied(self, owner: str, bounds: Any, fixed: Any, relations: Relations) -> bool:
+    def satisfied(
+        self, owner: str, bounds: Any, fixed: Any, relations: Relations, *, extension: bool = False
+    ) -> bool:
         for name in {bound.param for bound in bounds}:
             t = self._bounded(owner, name.removeprefix(EQUAL).split("."), fixed)
             if t is None:
@@ -703,7 +699,7 @@ class Program:
                 if wanted[0] == "x" and (held := self.index.info(t)) is not None and held.library:
                     # An outside module may make a type of the library whatever it declares.
                     continue
-                if relations.converts(t, wanted) is None:
+                if not meets_bound(t, wanted, relations, extension=extension):
                     return False
                 if name.startswith(EQUAL) and relations.converts(wanted, t) is None:
                     return False

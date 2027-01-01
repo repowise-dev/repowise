@@ -30,7 +30,7 @@ from .known import (
 )
 
 if TYPE_CHECKING:
-    from ...index import TypeInfo
+    from ...index import MemberInfo, TypeInfo
     from .program import Program
 
 #: What a value of an outside protocol nobody read of the type may still go as.
@@ -76,7 +76,8 @@ def _whole(a: Any, p: Any, relations: Relations, program: Program) -> int | None
     if a[0] == p[0] == "c":
         return _class(a, p, relations, program)
     if a[0] in ("v", "p") and p[0] in ("c", "x"):
-        return _parameter(a, p, relations)
+        score = _parameter(a, p, relations)
+        return score if score is not None else _unwritten(relations.index.info(p), False)
     return UNDECIDED
 
 
@@ -222,13 +223,39 @@ def _parameter(a: Any, p: Any, relations: Relations) -> int | None:
         return FREE
     if a[1] not in relations.rigid:
         return FREE
-    return _unwritten(relations.index.info(p), False)
+    return None
+
+
+def meets_bound(a: Any, p: Any, relations: Relations, *, extension: bool) -> bool:
+    # An unwritten library conformance can keep a call viable, but cannot
+    # establish that a constrained extension is available on an abstract T.
+    if extension and a[0] == "v" and p[0] == "c":
+        if _parameter(a, p, relations) is not None:
+            return True
+        return isinstance(relations, SwiftRelations) and relations.caller_meets(a, p)
+    return relations.converts(a, p) is not None
 
 
 class SwiftRelations(Relations):
     """The relations inside one member, with what Swift's own types bind."""
 
     program: Program
+    caller: MemberInfo | None = None
+
+    @property
+    def bound_scope(self) -> tuple[Any, ...]:
+        """A method can impose a tighter bound than its enclosing type."""
+        return self.rigid, self.caller.id if self.caller else None
+
+    def caller_meets(self, parameter: Any, protocol: Any) -> bool:
+        caller = self.caller
+        if caller is None or caller.place.params.get(parameter[2]) != parameter:
+            return False
+        local = ("v", caller.id, parameter[2])
+        return any(
+            t is not None and t[:2] == protocol[:2]
+            for t, _, _ in self.index.ancestors(local).chain
+        )
 
     def converts(self, a: Type, p: Type) -> int | None:
         if a is None or p is None:
