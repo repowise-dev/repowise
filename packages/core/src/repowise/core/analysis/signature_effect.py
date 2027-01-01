@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from ..ingestion.return_types import parameter_list_start
 
@@ -873,6 +873,12 @@ def _compare_pair(
     notes: _Notes,
 ) -> None:
     name = q.name
+    # Not in ``_widens``, which also reads ``params`` and return types.
+    if lang == "csharp" and _takes_array(p.type, q.type):
+        notes.add(
+            EFFECT_COMPATIBLE, f"widened the type of {_label(name)} from `{p.type}` to `{q.type}`"
+        )
+        p = replace(p, type=q.type)
     if p.position is not None and q.position is None:
         notes.add(EFFECT_BREAKING, f"made `{name}` keyword-only")
     elif p.position is None and q.position is not None:
@@ -927,6 +933,23 @@ def _compare_type(old: str, new: str, lang: str | None, subject: str | None, not
         notes.add(EFFECT_UNKNOWN, f"changed {what} from `{old}` to `{new}`, which may be an alias")
     else:
         notes.add(EFFECT_BREAKING, f"changed {what} from `{old}` to `{new}`")
+
+
+#: The interfaces of a C# array with one dimension.
+_CS_ARRAY_INTERFACE = re.compile(
+    r"(?P<this>(?:this )?)"
+    r"(?:IEnumerable|IReadOnlyCollection|IReadOnlyList|ICollection|IList)<(?P<item>.+)>"
+)
+#: The brackets that end a C# array type, the outer array first: ``int[][,]`` holds ``int[,]``.
+_CS_RANKS = re.compile(r"(?:\[,*\])*$")
+
+
+def _takes_array(old: str, new: str) -> bool:
+    """Whether the C# type *new* is an interface of the array type *old*."""
+    wide = _CS_ARRAY_INTERFACE.fullmatch(_tight_type(new, "csharp"))
+    return wide is not None and _tight_type(old, "csharp") == wide["this"] + _CS_RANKS.sub(
+        r"[]\g<0>", wide["item"], count=1
+    )
 
 
 #: A bounded Java wildcard, which accepts the bare type argument and more.
