@@ -173,6 +173,14 @@ class TestRabbitMq:
         c = _one(_extract(tmp_path, "p.py", src), "provider")
         assert (c.contract_id, c.meta["kind"]) == ("topic::jobs", "queue")
 
+    def test_pika_basic_publish_positional(self, tmp_path: Path) -> None:
+        src = "channel.basic_publish('', 'jobs', body)\nchannel.basic_publish('orders', 'made', body)\n"
+        rows = _extract(tmp_path, "p.py", src)
+        assert sorted((c.contract_id, c.meta["kind"]) for c in rows) == [
+            ("topic::jobs", "queue"),
+            ("topic::orders", "exchange"),
+        ]
+
     def test_bind_queue_with_an_unreadable_queue_binds_nothing(self, tmp_path: Path) -> None:
         src = "channel.bindQueue(q.queue, 'orders', 'order.*');"
         assert _extract(tmp_path, "w.js", src) == []

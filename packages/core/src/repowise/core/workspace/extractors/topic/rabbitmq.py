@@ -135,10 +135,10 @@ RABBITMQ = TopicDialect(
             role="provider",
             label="basic_publish",
             extensions=PYTHON,
-            name=Arg(keys=("exchange",)),
+            name=Arg(keys=("exchange",), pos=0),
             kind=TOPIC_KIND_EXCHANGE,
             origin=ContractOrigin.NAME_HEURISTIC,  # a variable named `channel`
-            routing_key=Arg(keys=("routing_key",)),
+            routing_key=Arg(keys=("routing_key",), pos=1),
             default_exchange=True,
             requires=("basic_publish",),
         ),
