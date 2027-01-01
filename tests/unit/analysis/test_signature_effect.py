@@ -172,6 +172,32 @@ def test_text_only_changes_have_no_effect(before, after, lang):
             "added optional member `b`",
         ),
         ("func (t *T) M(a int)", "func (t T) M(a int)", "go", "moved to a value receiver"),
+        # A C# array is each of these interfaces.
+        *[
+            (
+                f"F({old} a) -> void",
+                f"F({new} a) -> void",
+                "csharp",
+                f"widened the type of `a` from `{old}` to `{new}`",
+            )
+            for old, new in [
+                ("string[]", "IEnumerable<string>"),
+                ("string[]", "IReadOnlyCollection<string>"),
+                ("string[]", "IReadOnlyList<string>"),
+                ("string[]", "ICollection<string>"),
+                ("string[]", "IList<string>"),
+                ("this string[]", "this IEnumerable<string>"),
+                ("Map<A, B>[]", "IList< Map<A,B> >"),
+                ("int[][]", "IEnumerable<int[]>"),
+                ("int[][,][]", "IEnumerable<int[,][]>"),
+            ]
+        ],
+        (
+            "F(string[] a)",
+            "F(IList<string> a = null)",
+            "csharp",
+            "widened the type of `a` from `string[]` to `IList<string>` and `a` is now optional",
+        ),
     ],
 )
 def test_changes_every_existing_call_survives_are_compatible(before, after, lang, reason):
@@ -366,6 +392,52 @@ def test_changes_every_existing_call_survives_are_compatible(before, after, lang
             "fn f(m: HashMap<String, u16,>)",
             "rust",
             "changed the type of `m` from `HashMap<String, u8>` to `HashMap<String, u16,>`",
+        ),
+        *[
+            (
+                f"F({old} a)",
+                f"F({new} a)",
+                "csharp",
+                f"changed the type of `a` from `{old}` to `{new}`",
+            )
+            for old, new in [
+                ("int[]", "IEnumerable<long>"),
+                ("int[]", "List<int>"),
+                ("IEnumerable<int>", "int[]"),
+                ("List<int>", "IEnumerable<int>"),
+                ("ref int[]", "ref IEnumerable<int>"),
+                ("out int[]", "out IEnumerable<int>"),
+                ("in int[]", "in IEnumerable<int>"),
+                ("int[,]", "IEnumerable<int>"),
+                # Two dimensions that hold ``int[]``.
+                ("int[,][]", "IEnumerable<int[,]>"),
+                ("int[]", "IList<int>[]"),
+                ("this int[]", "IEnumerable<int>"),
+            ]
+        ],
+        (
+            "F(params int[] a)",
+            "F(params IEnumerable<int> a)",
+            "csharp",
+            "changed the type of `...a` from `int[]` to `IEnumerable<int>`",
+        ),
+        (
+            "F() -> int[]",
+            "F() -> IEnumerable<int>",
+            "csharp",
+            "changed its return type from `int[]` to `IEnumerable<int>`",
+        ),
+        (
+            "F() -> IEnumerable<int>",
+            "F() -> int[]",
+            "csharp",
+            "changed its return type from `IEnumerable<int>` to `int[]`",
+        ),
+        (
+            "f(int[] a)",
+            "f(IList<int> a)",
+            "java",
+            "changed the type of `a` from `int[]` to `IList<int>`",
         ),
     ],
 )
