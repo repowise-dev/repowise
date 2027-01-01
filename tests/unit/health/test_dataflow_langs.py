@@ -3445,15 +3445,15 @@ def test_csharp_var_tuple_declares_its_names():
 
 @pytest.mark.parametrize("binder", ["int low = Limit(records);", "var (low, _) = Limits(records);"])
 def test_csharp_span_interface_holds_the_names_of_a_var_tuple(binder):
-    """A tuple's name is a parameter of a span reading it, and a return of the
-    span that declares it, like any other local."""
+    """A tuple's name is a parameter of a span reading it, and one output too
+    many for a span declaring it that already returns the average."""
     src = _CSHARP_PROCESS.replace("int total = 0;", f"{binder}\n        int total = 0;")
     src = src.replace("v > threshold", "v > low").replace("average + errors", "average + errors + low")
     spans = find_extractions(_first("csharp", src), get_language_map("csharp"))
     at = next(i for i, line in enumerate(src.splitlines(), 1) if binder in line)
-    after = [x for x in spans if x.start_line > at]
-    assert after and all("low" in x.params for x in after if x.start_line <= at + 3)
-    assert all("low" in x.returns for x in spans if x.start_line <= at <= x.end_line)
+    reading = [x for x in spans if at < x.start_line <= at + 3]
+    assert reading and all("low" in x.params for x in reading)
+    assert not [x for x in spans if x.start_line <= at <= x.end_line]
 
 
 def test_csharp_lambda_writing_outer_local_records_def():
