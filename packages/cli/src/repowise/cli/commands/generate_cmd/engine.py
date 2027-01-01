@@ -95,6 +95,7 @@ class GenerateOutcome:
     swept_page_ids: list[str] = field(default_factory=list)
     cost_usd: float = 0.0
     tokens: int = 0
+    has_unknown_pricing: bool = False
     #: Model-written pages still stale after the run.
     stale_page_ids: set[str] = field(default_factory=set)
     #: The skipped decision lanes this run filled, when any were pending.
@@ -317,6 +318,7 @@ async def run_scoped_generation(
             swept_page_ids=result.swept_page_ids,
             cost_usd=cost_tracker.session_cost,
             tokens=cost_tracker.session_tokens,
+            has_unknown_pricing=cost_tracker.has_unknown_pricing,
             stale_page_ids=stale_ids,
             decision_lanes=lanes,
         )
