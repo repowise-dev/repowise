@@ -12,12 +12,12 @@ from repowise.core.pipeline.incremental import build_repo_graph
 ACTIONS = "def used(x):\n    return x\n\n\ndef do_export(x):\n    return x\n"
 
 
-def _found(root: Path, run: str):
+def _found(root: Path, run: str, at: str = "tools/run.py"):
     files = {
-        "main.py": "from shop.actions import used\nfrom tools.run import run\n\nprint(used(1), run('x'))\n",
+        "main.py": f"from shop.actions import used\nfrom {at[:-3].replace('/', '.')} import run\n\nprint(used(1), run('x'))\n",
         "shop/__init__.py": "",
         "tools/__init__.py": "",
-        "tools/run.py": run,
+        at: run,
         "shop/actions.py": ACTIONS,
     }
     for rel, text in files.items():
@@ -60,6 +60,10 @@ def _run(line: str, use: str) -> str:
             "dispatch(acts, name)",
         ),
         ("import shop.actions as acts\nprint 'old'", "getattr(acts, name)"),
+        ("import shop.actions as acts", "f'{dispatch(acts, name)}'"),
+        ("import shop.actions as acts", "7 // dispatch(acts, name)"),
+        ("import shop.actions as acts; dispatch(acts)", "acts.used(name)"),
+        ("from shop.actions import used\nfrom shop import actions", "dispatch(actions, used)"),
         ("from shop import (\n    actions as acts,\n)", "dispatch(acts, name)"),
     ],
 )
@@ -84,8 +88,19 @@ def test_a_module_handed_on_keeps_its_names_for_review(tmp_path, line, use):
         ("import shop.actions as acts\nfrom . import actions as own", "acts.used(dispatch(own))"),
         ("from shop.actions import used", "dispatch(used, name)"),
         ("from shop.actions import used\nimport other.actions as acts", "used(dispatch(acts))"),
-        ("from shop.actions import used", "used(1)  # dispatch(actions)"),
+        ("import shop.actions as acts", "acts.used(1)  # dispatch(acts)"),
+        ("import shop.actions as f", "f.used(f'{name}')"),
+        ("if True:\n    import shop.actions as acts", "acts.used(name)"),
+        ("from shop.actions import actions", "dispatch(actions, name)"),
     ],
 )
 def test_an_importer_that_writes_the_names_it_uses_withholds_nothing(tmp_path, line, use):
     assert [f.safe_to_delete for f in _found(tmp_path, _run(line, use))] == [True]
+
+
+def test_a_module_of_the_same_package_is_followed(tmp_path):
+    """``from . import x`` reaches the parser's list as the module ``.x``."""
+    run = _run("from . import actions as acts", "dispatch(acts, name)")
+    (finding,) = _found(tmp_path, run, at="shop/run.py")
+
+    assert finding.safe_to_delete is False
