@@ -7,6 +7,8 @@ extraction (no jammed list bullets) and word-boundary truncation
 
 from __future__ import annotations
 
+import pytest
+
 from repowise.core.generation.editor_files.fetcher import (
     _extract_sentences,
     _signed_by,
@@ -89,15 +91,12 @@ class TestExtractSentences:
 
     def test_joins_new_lines_into_spaces(self) -> None:
         text = (
-            "The accounts module manages\n"
-            "authentication and active user\n"
-            "sessions across requests."
+            "The accounts module manages\nauthentication and active user\nsessions across requests."
         )
         got = _extract_sentences(text, max_sentences=1)
         assert "\n" not in got
         assert got == (
-            "The accounts module manages authentication and active "
-            "user sessions across requests."
+            "The accounts module manages authentication and active user sessions across requests."
         )
 
     def test_keeps_a_single_bold_label_sentence(self) -> None:
@@ -220,3 +219,29 @@ class TestSignedBy:
         # A row written before provenance existed. Rendering nothing would
         # claim a human signed it.
         assert _signed_by(self._sig("")) == " [signer not recorded]"
+
+
+class TestExtractSentencesDropsCitations:
+    @pytest.mark.parametrize(
+        ("text", "want"),
+        [
+            ("Acme is a parser. `README.md:81-102`", "Acme is a parser."),
+            (
+                "Acme is a parser. `src/a.py:3-9`, `src/b.py:12` It runs fast.",
+                "Acme is a parser. It runs fast.",
+            ),
+            (
+                "Acme is a parser. `src/a.py:3-9` holds the rules.",
+                "Acme is a parser. src/a.py holds the rules.",
+            ),
+            ("Acme is a parser (`README.md:81-102`).", "Acme is a parser."),
+            ("Acme is described in `README.md:81-102`.", "Acme is described in README.md."),
+            ("Acme listens on `db.internal:5432`.", "Acme listens on db.internal:5432."),
+            (
+                "Acme runs the image `ghcr.io/acme/app:18`.",
+                "Acme runs the image ghcr.io/acme/app:18.",
+            ),
+        ],
+    )
+    def test_a_citation_never_ends_up_in_the_prose(self, text: str, want: str) -> None:
+        assert _extract_sentences(text, max_sentences=3) == want

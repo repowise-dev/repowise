@@ -631,9 +631,7 @@ class EditorFileDataFetcher:
         that cannot build it."""
         try:
             async with self._session.begin_nested():
-                queue = await load_fix_first(
-                    self._session, self._repo_id, limit=None, part="queue"
-                )
+                queue = await load_fix_first(self._session, self._repo_id, limit=None, part="queue")
                 # No runtime evidence in agent files: see ``without_sources``.
                 hidden = await measured_hotspot_ids(self._session, self._repo_id)
         except Exception:  # an index from before the refactoring or perf tables
@@ -754,6 +752,42 @@ def overview_lead(page: Any, sentences: int = 1) -> str:
     )
 
 
+# One or more backticked `path:lines` in a row, as the page writer cites them.
+_CITE = r"`[^`\s]*[/.][^`\s]*?:\d+(?:-\d+)?`"
+_CITE_RUN_RE = re.compile(
+    rf"[ \t]*(?P<open>[(\[])?(?P<cites>{_CITE}(?:[,;]?[ \t]?{_CITE})*)(?(open)[)\]])"
+)
+_CITE_PARTS_RE = re.compile(r"`([^`\s]+):(\d+(?:-\d+)?)`")
+
+
+def _cites_file(path: str, lines: str) -> bool:
+    """Whether ``path:lines`` names a file's lines, not a host's port or an image's tag."""
+    if "://" in path or not re.search(r"[A-Za-z]", path):
+        return False
+    return "-" in lines or ("/" in path and "." in path.rsplit("/", 1)[-1])
+
+
+def _without_citations(text: str) -> str:
+    """*text* without its source citations, which mean nothing outside the page.
+
+    One in brackets, or after a finished sentence, goes whole. One that is a word
+    of its sentence keeps the file and loses the lines.
+    """
+
+    def drop(run: re.Match[str]) -> str:
+        cited = _CITE_PARTS_RE.findall(run["cites"])
+        if not all(_cites_file(path, lines) for path, lines in cited):
+            return run[0]
+        before = text[: run.start()].rstrip()
+        # A small letter after it goes on with the sentence that it opens.
+        opens_sentence = text[run.end() :].lstrip()[:1].islower()
+        if run["open"] or ((not before or before[-1] in ".!?") and not opens_sentence):
+            return ""
+        return _CITE_PARTS_RE.sub(r"`\1`", run[0])
+
+    return _CITE_RUN_RE.sub(drop, text)
+
+
 def _extract_sentences(text: str, max_sentences: int, *, skip_preamble: bool = False) -> str:
     """Return up to *max_sentences* prose sentences from the start of *text*.
 
@@ -782,6 +816,7 @@ def _extract_sentences(text: str, max_sentences: int, *, skip_preamble: bool = F
     # items were just stripped, so keeping them leaves dangling fragments in
     # the rendered CLAUDE.md.
     text = re.sub(r"^.*:\s*$", "", text, flags=re.MULTILINE)
+    text = _without_citations(text)
     text = re.sub(r"`([^`]+)`", r"\1", text)  # strip backticks, keep text
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)  # links → text
     # Strips Markdown horizontal rules / divider lines (---, ***, ___)
