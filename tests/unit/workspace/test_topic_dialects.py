@@ -43,6 +43,36 @@ class TestKafka:
         )
         assert sorted(c.contract_id for c in rows) == ["topic::orders", "topic::refunds"]
 
+    @pytest.mark.parametrize(
+        "topics",
+        [
+            'List.of("orders", "refunds")',
+            'Set.of("orders", "refunds")',
+            'Arrays.asList("orders", "refunds")',
+        ],
+    )
+    def test_java_consumer_subscribe(self, tmp_path: Path, topics: str) -> None:
+        src = (
+            "import org.apache.kafka.clients.consumer.KafkaConsumer;\n"
+            "KafkaConsumer<String, String> events = new KafkaConsumer<>(props);\n"
+            f"events.subscribe({topics});\n"
+            'other.subscribe(List.of("ignored"));\n'
+        )
+        rows = _extract(tmp_path, "Poller.java", src)
+        assert sorted((c.role, c.contract_id) for c in rows) == [
+            ("consumer", "topic::orders"),
+            ("consumer", "topic::refunds"),
+        ]
+
+    def test_java_consumer_subscribe_to_one_topic(self, tmp_path: Path) -> None:
+        src = (
+            "import org.apache.kafka.clients.consumer.Consumer;\n"
+            "private final Consumer<String, String> consumer;\n"
+            'consumer.subscribe(Collections.singletonList("orders"), listener);\n'
+        )
+        c = _one(_extract(tmp_path, "Poller.java", src), "consumer")
+        assert c.contract_id == "topic::orders"
+
     def test_kafka_template_provider(self, tmp_path: Path) -> None:
         c = _one(
             _extract(tmp_path, "Publisher.java", 'kafkaTemplate.send("orders", p);'), "provider"
