@@ -89,7 +89,7 @@ def test_effective_safe_downgrades_risk_file() -> None:
 
 def test_effective_safe_is_monotonic() -> None:
     """Never upgrades: already-unsafe or low-confidence stays unsafe."""
-    assert effective_safe_to_delete(0.9, "src/foo.py", stored_safe=False) is False
+    assert effective_safe_to_delete(0.9, "src/foo.py", stored_safe=False, kind="unused_export") is False
     assert (
         effective_safe_to_delete(SAFE_CONFIDENCE_THRESHOLD - 0.01, "src/foo.py", stored_safe=True, kind="unused_export")
         is False

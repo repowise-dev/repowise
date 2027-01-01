@@ -57,7 +57,7 @@ NO_CHECKOUT_DESCRIPTIONS: dict[str, str] = {
         "call edges.\n"
         "Args:\n"
         "kind: unreachable_file|unused_export|unused_internal|unused_method|zombie_package.\n"
-        "min_confidence: 0-1 or a tier (high is not \"safe to delete\").\n"
+        "min_confidence: 0-1 or a tier; ranks only.\n"
         "tier: high|medium|low.\n"
         "safe_only: safe to delete only.\n"
         "limit: per tier (max 25).\n"
