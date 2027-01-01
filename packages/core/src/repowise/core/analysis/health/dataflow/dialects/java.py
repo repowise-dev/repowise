@@ -56,6 +56,7 @@ _INSTANCEOF = "instanceof_expression"
 # ``case String s`` and a part of ``case Point(int x, var y)``.
 _PATTERNS = frozenset({"type_pattern", "record_pattern_component"})
 _BINDERS = _PATTERNS | {_CATCH_PARAM, _SPREAD_PARAM, _INSTANCEOF}
+_FIELD_DECLS = frozenset({"field_declaration", "constant_declaration", "formal_parameter"})
 _NO_TYPE = frozenset({"modifiers", "line_comment", "block_comment", _DECLARATOR})
 _ENHANCED_FOR = "enhanced_for_statement"
 _METHOD_INVOCATION = "method_invocation"
@@ -88,6 +89,48 @@ def _bound_type(name: Node) -> str | None:
     if text == "var":
         return None
     return f"{text}[]" if holder.type == _SPREAD_PARAM else text
+
+
+def _pattern_name(node: Node) -> Node | None:
+    """The name a pattern declares, last in ``case String s``."""
+    if node.type in _PATTERNS and node.named_children:
+        return node.named_children[-1]
+    return node.child_by_field_name("name") if node.type == _INSTANCEOF else None
+
+
+def _fields(typ: Node) -> set[str]:
+    """The fields the type *typ* (a class, enum, record or class body) declares."""
+    found: set[str] = set()
+    header = typ.child_by_field_name("parameters")  # a record's components
+    stack = [*typ.named_children, *(header.named_children if header is not None else ())]
+    while stack:
+        node = stack.pop()
+        if node.type in _FIELD_DECLS:
+            names = [c.child_by_field_name("name") for c in (node, *node.named_children)]
+            found.update(node_text(n) for n in names if n is not None)
+        elif node.type == "enum_body_declarations":
+            stack.extend(node.named_children)
+    return found
+
+
+def patterns_named_like_fields(fn_node: Node) -> frozenset[str]:
+    """Names a pattern in *fn_node* declares that are also a field of a type
+    around it: a read where the pattern did not match is the field. Ceiling: an
+    inherited field is not in the file."""
+    names: set[str] = set()
+    stack = [fn_node]
+    while stack:
+        node = stack.pop()
+        name = _pattern_name(node)
+        if name is not None:
+            names.add(node_text(name))
+        stack.extend(node.named_children)
+    fields: set[str] = set()
+    outer = fn_node.parent if names else None
+    while outer is not None:
+        fields |= _fields(outer)
+        outer = outer.parent
+    return frozenset(names & fields)
 
 
 class JavaDeclaredTypes(DeclaredTypes):
@@ -327,9 +370,7 @@ class JavaDefUseDialect(BaseDefUseDialect):
         """``o instanceof String s`` and ``case String s`` declare ``s``."""
         self._process(node.child_by_field_name("left"), defs, uses)
         self._process(node.child_by_field_name("pattern"), defs, uses)
-        name = node.child_by_field_name("name")
-        if node.type in _PATTERNS and node.named_children:
-            name = node.named_children[-1]
+        name = _pattern_name(node)
         start = len(defs)
         if name is not None and name.type in self.identifier_kinds:
             defs.append(self._occ(name))

@@ -120,6 +120,7 @@ from ..complexity.nloc import is_string_stmt
 from ..dataflow import Extraction, find_extractions, get_defuse_dialect
 from ..dataflow.dialects.cpp import sizeof_arrays
 from ..dataflow.dialects.csharp import CSHARP_TAGS, TiedLocals, awaits_context_free, tied_locals
+from ..dataflow.dialects.java import patterns_named_like_fields
 from ..dataflow.dialects.rust import mut_borrow_roots
 from ..dataflow.span import FunctionSpans
 from ..dataflow.stages import STAGE_MAX_CCN, StagePlan, find_stages
@@ -961,6 +962,9 @@ BY_REF_LOST = "by_ref_lost"
 #: Why a span was refused: it awaits, and its C# helper would take or return a
 #: ``Span<T>``, which no async method may.
 ASYNC_STACK_ONLY = "async_stack_only"
+#: Why a span was refused: its Java helper would take or return a name that is
+#: a pattern's in one place and a field's in another, so its type is unsure.
+PATTERN_OR_FIELD = "pattern_or_field"
 #: Why a span was refused: it takes ``sizeof`` of a C / C++ local array its
 #: helper would take as a parameter, where the array is only a pointer.
 ARRAY_DECAYS = "array_decays"
@@ -980,12 +984,13 @@ def _writable_spans(
     borrows = mut_borrow_roots(analysis.fn_node) if language == "rust" else {}
     tied = tied_locals(analysis.fn_node) if language in CSHARP_TAGS else None
     sized = sizeof_arrays(analysis.fn_node) if language in ("c", "cpp") else []
+    shadowing = patterns_named_like_fields(analysis.fn_node) if language == "java" else frozenset()
     narrows = language in _NARROWING_LANGUAGES
     fn_spans = FunctionSpans(analysis.fn_node, get_language_map(language)) if narrows else None
     kept = []
     for x in spans:
         reason = _unwritable(analysis, x, fn_spans, def_lines, borrows) or _passing_refusal(
-            analysis, x, tied, sized
+            analysis, x, tied, sized, shadowing
         )
         if reason is None:
             kept.append(x)
@@ -1017,11 +1022,15 @@ def _passing_refusal(
     x: Extraction,
     tied: TiedLocals | None,
     sized: list[tuple[int, str]],
+    shadowing: frozenset[str],
 ) -> str | None:
     """Why a value cannot pass to *x*'s helper as planned: a C# local tied to
     its caller (*tied*), or a C / C++ local array whose ``sizeof`` the span
     takes (*sized*, from :func:`sizeof_arrays`), which the helper would see as
-    a pointer. None when every value can."""
+    a pointer, or a Java name that may be a pattern's or a field's
+    (*shadowing*). None when every value can."""
+    if shadowing & {*x.params, *x.returns}:
+        return PATTERN_OR_FIELD
     if tied is not None and (reason := _tied_to_caller(analysis, x, tied)):
         return reason
     if any(x.start_line <= line <= x.end_line and name in x.params for line, name in sized):
