@@ -18,7 +18,9 @@ from collections.abc import Iterable, Mapping
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
+from ...ingestion.languages.js_config_values import root_dir_literal
 from ...ingestion.models import TS_JS_LANGUAGES
+from .constants import is_tool_config
 from .token_cache import scanned_sets
 
 #: Identifier shape, matched over raw bytes so nothing has to be decoded — the
@@ -89,9 +91,7 @@ def searchable_token(name: str, path: str | None = None, language: str | None = 
 #: Whether a run names a candidate is decided by the lookup. The lookbehind and
 #: possessive run only skip starts inside a word, which can never be leftmost:
 #: same matches, without rescanning each word from every one of its letters.
-_PATH_TOKEN_RE = re.compile(
-    rb"(?<![A-Za-z0-9_@~+\-])[A-Za-z0-9_@~+\-]*+[./][A-Za-z0-9_.@~+\-/]*"
-)
+_PATH_TOKEN_RE = re.compile(rb"(?<![A-Za-z0-9_@~+\-])[A-Za-z0-9_@~+\-]*+[./][A-Za-z0-9_.@~+\-/]*")
 
 #: Names joined by dashes (``user-avatar``), which the identifier shape splits.
 _DASHED_RE = re.compile(rb"(?<![A-Za-z0-9_$])[A-Za-z0-9_$]++(?:-[A-Za-z0-9_$]++)+")
@@ -327,6 +327,31 @@ class _Spellings:
         return {self._spelled[token] for token in self._spelled.keys() & tokens}
 
 
+def _with_root_dir_spelled(source_map: Mapping[str, bytes]) -> Mapping[str, bytes]:
+    """*source_map* with each tool config's ``<rootDir>/`` spelled as its literal ``rootDir``.
+
+    Jest resolves ``<rootDir>/setup.ts`` against the config's ``rootDir``
+    (``"src"`` makes it ``./src/setup.ts``), so only the spelled-out path names
+    the file the config loads. A config with no literal ``rootDir`` is left as
+    written; so is every other file. The input is never modified.
+    """
+    spelled: dict[str, bytes] = {}
+    for path, blob in source_map.items():
+        if b"<rootDir>/" not in blob or not is_tool_config(path):
+            continue
+        root_dir = root_dir_literal(blob)
+        if root_dir is not None:
+            prefix = (
+                f"{root_dir}/"
+                if root_dir.startswith((".", "/"))
+                else f"./{root_dir}/"
+                if root_dir
+                else "./"
+            ).encode()
+            spelled[path] = blob.replace(b"<rootDir>/", prefix)
+    return {**source_map, **spelled} if spelled else source_map
+
+
 class Mentions:
     """Which files of *source_map* write a name or name a path.
 
@@ -336,7 +361,7 @@ class Mentions:
     """
 
     def __init__(self, source_map: Mapping[str, bytes]) -> None:
-        self.source_map = source_map
+        self.source_map = _with_root_dir_spelled(source_map)
         self._writers: dict[bytes, set[str]] = {}
         self._part_writers: dict[bytes, set[str]] = {}
         self._spellers: dict[bytes, list[str]] = {}
