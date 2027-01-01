@@ -10,6 +10,7 @@ gate reads :attr:`DeadCodeFindingData.runs_at_load`.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,7 @@ _VALUE_KINDS = frozenset({"constant", "variable"})
 #: ``on && register()``, ``[register()]``, a class's ``static`` block or field.
 _TREE_LANGUAGES = frozenset({"javascript", "typescript", "python"})
 
-#: The ones whose class can run a call by being declared. A Python class body is
+#: The ones whose class or enum can run a call by being declared. A Python class body is
 #: full of calls that only describe a field (``Column()``, ``field()``).
 _STATIC_MEMBER_LANGUAGES = frozenset({"javascript", "typescript"})
 
@@ -46,6 +47,9 @@ _NOT_RUN_NODES = frozenset(
     }
 )
 _CLASS_FIELD_NODES = frozenset({"public_field_definition", "field_definition"})
+#: The parts of those that do run with the declaration: a member's computed name
+#: (``[register()]() {}``) and a lambda's default values.
+_RUN_PARTS = frozenset({"computed_property_name", "lambda_parameters"})
 
 #: The assignment of a declaration: one ``=`` that is not part of ``==``,
 #: ``=>``, ``<=``, ``!=`` or ``:=``. A ``>=`` is kept: ``Map<K, V>=new Map()``
@@ -88,7 +92,7 @@ def mark_load_time_calls(
     be read at all is marked, since nothing proves its initializer is inert.
     Mutates in place and returns the same list.
     """
-    roots: dict[str, Any] = {}
+    call_rows: dict[str, list[int] | None] = {}
     for finding in findings:
         if not (finding.kind is DeadCodeKind.UNUSED_EXPORT and finding.is_spanned_symbol):
             continue
@@ -97,7 +101,7 @@ def mark_load_time_calls(
             finding.runs_at_load = True
         # Only what the gate could still pass is worth a parse of its file.
         elif finding.safe_to_delete and _read_as_tree(finding, is_value):
-            finding.runs_at_load = _runs_a_call(finding, source_map, repo_root, roots)
+            finding.runs_at_load = _runs_a_call(finding, source_map, repo_root, call_rows)
     return findings
 
 
@@ -105,7 +109,7 @@ def _read_as_tree(finding: DeadCodeFindingData, is_value: bool) -> bool:
     language = _language(finding.file_path)
     if is_value:
         return language in _TREE_LANGUAGES
-    return finding.symbol_kind == "class" and language in _STATIC_MEMBER_LANGUAGES
+    return finding.symbol_kind in ("class", "enum") and language in _STATIC_MEMBER_LANGUAGES
 
 
 def _language(path: str) -> str | None:
@@ -116,28 +120,37 @@ def _runs_a_call(
     finding: DeadCodeFindingData,
     source_map: dict[str, bytes],
     repo_root: Path | str | None,
-    roots: dict[str, Any],
+    call_rows: dict[str, list[int] | None],
 ) -> bool:
-    """Whether a call inside the finding's lines runs when its file loads."""
+    """Whether a call inside the finding's lines runs when its file loads.
+
+    Each file is parsed and walked once, whatever it declares. Another statement
+    on a line of the declaration counts too: that only withholds.
+    """
     path = finding.file_path
-    if path not in roots:
-        roots[path] = _parse(path, source_map, repo_root)
-    if roots[path] is None:
+    if path not in call_rows:
+        root = _parse(path, source_map, repo_root)
+        call_rows[path] = None if root is None else _load_time_call_rows(root)
+    rows = call_rows[path]
+    if rows is None:
         return True
-    first, last = (finding.start_line or 0) - 1, (finding.end_line or 0) - 1
-    stack = [roots[path]]
+    at = bisect_left(rows, (finding.start_line or 0) - 1)
+    return at < len(rows) and rows[at] <= (finding.end_line or 0) - 1
+
+
+def _load_time_call_rows(root: Any) -> list[int]:
+    """The 0-based rows holding a part of a call that runs when the file loads."""
+    rows: set[int] = set()
+    stack = [root]
     while stack:
         node = stack.pop()
-        if node.end_point[0] < first or node.start_point[0] > last:
-            continue
-        # A node that starts above only holds the declaration.
-        if node.start_point[0] >= first:
-            if node.type in _CALL_NODES:
-                return True
-            if node.type in _NOT_RUN_NODES or _is_instance_field(node):
-                continue
-        stack.extend(node.children)
-    return False
+        if node.type in _CALL_NODES:
+            rows.update(range(node.start_point[0], node.end_point[0] + 1))
+        elif node.type in _NOT_RUN_NODES or _is_instance_field(node):
+            stack.extend(c for c in node.children if c.type in _RUN_PARTS)
+        else:
+            stack.extend(node.children)
+    return sorted(rows)
 
 
 def _is_instance_field(node: Any) -> bool:

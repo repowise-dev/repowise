@@ -93,6 +93,11 @@ def test_a_literal_or_function_value_does_not(source: str, name: str) -> None:
         ("a.ts", "export class Hook {\n  static {\n    register('a');\n  }\n}\n", "Hook", "class"),
         ("a.tsx", "export class Hook {\n  static done = register('a');\n}\n", "Hook", "class"),
         ("a.js", "export class Hook {\n  static done = register('a');\n}\n", "Hook", "class"),
+        ("a.ts", "export class Hook {\n  [register('a')]() {}\n}\n", "Hook", "class"),
+        ("a.ts", "export class Hook {\n  [register('a')] = 1;\n}\n", "Hook", "class"),
+        ("a.ts", "export const api = {\n  [register('a')]() {},\n};\n", "api", "constant"),
+        ("a.ts", "export enum Level {\n  High = register('a'),\n}\n", "Level", "enum"),
+        ("a.py", "HOOK = {'a': lambda n=register('a'): n}\n", "HOOK", "constant"),
     ],
 )
 def test_a_call_deeper_in_the_declaration_runs_at_load(path, source, name, kind) -> None:
@@ -103,6 +108,7 @@ def test_a_call_deeper_in_the_declaration_runs_at_load(path, source, name, kind)
     ("path", "source", "name", "kind"),
     [
         ("a.ts", "export const api = {\n  get: () => f(),\n  put() { f(); },\n};\n", "api", "constant"),
+        ("a.ts", "export enum Level {\n  High = 1,\n}\n", "Level", "enum"),
         ("a.ts", "export const on = a && b;\n\n\nregister(1);\n", "on", "constant"),
         ("a.ts", "export class A {\n  x = f();\n  m() { f(); }\n}\n", "A", "class"),
         ("a.ts", "export class A {\n  static m() { f(); }\n  static n = 1;\n}\n", "A", "class"),
@@ -122,6 +128,21 @@ def test_a_finding_for_review_costs_no_parse(monkeypatch) -> None:
     finding.safe_to_delete = False
     mark_load_time_calls([finding], {"a.ts": b"export const hook = a && f();\n"})
     assert not finding.runs_at_load
+
+
+def test_a_file_is_parsed_once_for_all_its_findings(monkeypatch) -> None:
+    parsed = []
+    real = load_time_calls._parse
+    monkeypatch.setattr(
+        load_time_calls, "_parse", lambda path, *rest: parsed.append(path) or real(path, *rest)
+    )
+    source = "export const a = 1;\n\n\nexport const b = on && f();\n"
+    findings = [_finding("a.ts", "a", 1), _finding("a.ts", "b", 4)]
+
+    mark_load_time_calls(findings, {"a.ts": source.encode()})
+
+    assert [f.runs_at_load for f in findings] == [False, True]
+    assert parsed == ["a.ts"]
 
 
 def test_a_function_declaration_is_not_a_candidate() -> None:
