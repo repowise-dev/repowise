@@ -80,7 +80,6 @@ from .file_reachability import (
     build_package_file_map,
 )
 from .finding_helpers import (  # noqa: F401  (moved helpers re-exported)
-    _LINES_UNKNOWN,
     _csharp_exports,
     _is_synthetic_node,
     _names_by_file,

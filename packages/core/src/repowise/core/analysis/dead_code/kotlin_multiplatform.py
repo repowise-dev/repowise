@@ -195,7 +195,10 @@ def _judge_expects(
                 "uses of a name its platform actuals also declare",
             )
             continue
-        finding.doubt(Doubt.PLATFORM_DECLARATION)
+        finding.doubt(
+            Doubt.PLATFORM_DECLARATION,
+            "It is a multiplatform 'expect' declaration, which its platform actuals need",
+        )
         actuals = sum(1 for d in decls if d.modifier == "actual")
         finding.reason = (
             f"Multiplatform expect '{name}' has no use outside its {actuals} platform actual(s)"

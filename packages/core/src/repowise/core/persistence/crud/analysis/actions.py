@@ -57,7 +57,7 @@ from repowise.core.analysis.actions.facts import CANNOT_TELL_VIA, MOCKED_ONLY_VI
 from repowise.core.analysis.actions.rules.code import FIX_FIRST_ACTIONS
 from repowise.core.analysis.actions.rules.hygiene import PUBLIC_ENV_KIND, SECRET_KINDS
 from repowise.core.analysis.actions.setup import SetupFacts
-from repowise.core.analysis.dead_code.risk_factors import REVIEW_ONLY_KINDS
+from repowise.core.analysis.dead_code.risk_factors import DELETABLE_KINDS
 from repowise.core.analysis.dead_code.serving import (
     CrossRepoLookup,
     is_safe,
@@ -435,7 +435,7 @@ async def _stored_safe_dead(session: AsyncSession, repo_id: str) -> list[Any]:
                     DeadCodeFinding.repository_id == repo_id,
                     DeadCodeFinding.status == "open",
                     DeadCodeFinding.safe_to_delete.is_(True),
-                    DeadCodeFinding.kind.not_in(excluded_types() | REVIEW_ONLY_KINDS),
+                    DeadCodeFinding.kind.in_(DELETABLE_KINDS - excluded_types()),
                 )
             )
         ).all()

@@ -75,23 +75,30 @@ def test_a_decision_naming_the_file_governs_the_plan() -> None:
     assert not annotate_any(plan(), AnnotationFacts(decisions={"svc": [("d1", "Keep handlers flat")]}))
 
 
-def test_a_dead_target_says_delete_it_by_the_fix_first_rule() -> None:
+def test_a_target_is_called_dead_only_when_it_is_safe_to_delete() -> None:
     rows = [
         {
-            "kind": "unused_function",
+            "kind": "unused_export",
             "file_path": "svc/orders.py",
             "symbol_name": "handle",
             "start_line": 18,
             "end_line": 40,
             "confidence": 0.9,
-            "safe_to_delete": False,
+            "safe_to_delete": True,
             "status": "open",
         }
     ]
+    review = {**rows[0], "safe_to_delete": False}
     notes = annotate(plan(), AnnotationFacts(dead=dead_spans(rows)))
     assert notes.risks[0].text == "Nothing reaches `handle`; delete it instead of refactoring it."
+    # As sure, and for review: still no target to refactor, and nobody is told to delete it.
+    notes = annotate(plan(), AnnotationFacts(dead=dead_spans([review])))
+    assert notes.risks[0].text == "`handle` may be unused; check that before refactoring it."
+    # Under both, the safe one speaks.
+    notes = annotate(plan(), AnnotationFacts(dead=dead_spans([review, *rows])))
+    assert notes.risks[0].text.startswith("Nothing reaches `handle`")
     # A finding below the sure bar is not a dead target.
-    unsure = dead_spans([{**rows[0], "confidence": 0.5}])
+    unsure = dead_spans([{**review, "confidence": 0.5}])
     assert not annotate_any(plan(), AnnotationFacts(dead=unsure))
 
 

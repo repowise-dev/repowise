@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_delete
+from repowise.core.analysis.dead_code.deletion_gate import is_safe
 from repowise.core.analysis.dead_code.serving import split_listed
 from repowise.core.analysis.decisions.scope import binds_to_paths
 from repowise.core.analysis.finding_registry import excluded_types, gate_for
@@ -276,9 +276,7 @@ def build_dead_code_map(dead_code_report: Any | None) -> dict[str, list[dict]]:
                     "kind": str(f.kind),
                     "reason": f.reason,
                     "confidence": f.confidence,
-                    "safe_to_delete": effective_safe_to_delete(
-                        f.confidence, f.file_path, f.safe_to_delete, str(f.kind)
-                    ),
+                    "safe_to_delete": is_safe(f),
                 }
             )
     return dead_code_by_file

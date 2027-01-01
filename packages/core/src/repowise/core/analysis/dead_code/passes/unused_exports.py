@@ -464,7 +464,7 @@ class UnusedExportPass:
             symbol_kind=sym.get("kind"),
             confidence=1.0,
             reason=no_importers(sym_name),
-            evidence=[],
+            evidence=[f"No file imports symbol '{sym_name}' from {Path(node).name}"],
             safe_to_delete=True,
             risk_factors=list(path_risk_factors(str(node))),
             **_symbol_span(sym),
@@ -478,7 +478,6 @@ class UnusedExportPass:
                 f"Prop '{guard_prop}' is missing across all call sites of '{caller_name}'",
             )
         else:
-            finding.evidence.append(f"No file imports symbol '{sym_name}' from {Path(node).name}")
             self._doubt_unused_export(finding, file_ctx, sym)
         return finding
 
@@ -511,12 +510,21 @@ class UnusedExportPass:
         node = file_ctx.node
         sym_name = sym.get("name", "")
         if _is_symbol_deprecated(sym_name, sym.get("decorators") or []):
-            finding.doubt(Doubt.DEPRECATED)
+            finding.doubt(
+                Doubt.DEPRECATED, "It is marked deprecated, so it may be kept for outside callers"
+            )
         if not self._import_absence_is_evidence(file_ctx, sym):
-            finding.doubt(Doubt.UNPROVEN_ABSENCE)
+            finding.doubt(
+                Doubt.UNPROVEN_ABSENCE,
+                "A use of it would not show as an import that names it, "
+                "so having no importer is weak evidence",
+            )
 
         if sym.get("kind") == "interface" and not self._file_has_implementors(node):
-            finding.doubt(Doubt.NO_IMPLEMENTOR)
+            finding.doubt(
+                Doubt.NO_IMPLEMENTOR,
+                "No class in the repository is seen to implement it, so one may be out of sight",
+            )
 
         if is_contract_method(
             sym_name,
@@ -524,7 +532,9 @@ class UnusedExportPass:
             sym.get("language", "unknown"),
             modifiers=sym.get("modifiers"),
         ):
-            finding.doubt(Doubt.CONTRACT_METHOD)
+            finding.doubt(
+                Doubt.CONTRACT_METHOD, "Its name is part of a contract a runtime calls by itself"
+            )
 
         language = sym.get("language")
         if language in _WEAK_RESOLVER_LANGUAGES:

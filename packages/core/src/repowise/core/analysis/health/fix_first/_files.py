@@ -277,7 +277,7 @@ class _Files:
         ``path``: the whole file, the line inside the finding's span, or, for a
         finding stored with no lines, the same name as written (``Old.run`` is
         not ``New.run``)."""
-        return dead_target(self.dead, path, symbol, line)
+        return dead_target(self.dead, path, symbol, line) is not None
 
     def why(
         self,

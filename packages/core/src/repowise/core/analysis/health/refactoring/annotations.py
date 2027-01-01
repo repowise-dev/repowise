@@ -168,12 +168,17 @@ def _dead_code_risk(
     suggestion: RefactoringSuggestion, dead: Mapping[str, list[DeadSpan]]
 ) -> PlanRisk | None:
     """A target a sure dead-code finding covers, by the rule Fix first excludes it with."""
-    if not dead_target(
+    found = dead_target(
         dead, suggestion.file_path, suggestion.target_symbol or None, suggestion.line_start
-    ):
+    )
+    if found is None:
         return None
     what = f"`{suggestion.target_symbol}`" if suggestion.target_symbol else "this file"
-    return PlanRisk("dead_code", f"Nothing reaches {what}; delete it instead of refactoring it.")
+    if found.safe:
+        text = f"Nothing reaches {what}; delete it instead of refactoring it."
+    else:
+        text = f"{what[0].upper()}{what[1:]} may be unused; check that before refactoring it."
+    return PlanRisk("dead_code", text)
 
 
 def _public_api_risk(

@@ -15,7 +15,7 @@ a path says otherwise.
 | `analyzer.py` | `DeadCodeAnalyzer`: the four detectors, confidence scoring, caps, rescues. |
 | `constants.py` | Never-flag globs, framework decorator lists, dynamic-dispatch name patterns, non-package directories, language sets. |
 | `risk_factors.py` | Path risk tokens, `SAFE_CONFIDENCE_THRESHOLD` (0.7), `LIST_FLOOR` (0.5, the default list), `WEAK_DOUBT_CONFIDENCE` (0.6, the cap of a weak doubt), `RISK_CAP_CONFIDENCE` (0.4, the stored floor and the cap of a real doubt). |
-| `deletion_gate.py` | The one `safe_to_delete` rule: `apply_deletion_gate` at analysis time, `effective_safe_to_delete` for stored rows. |
+| `deletion_gate.py` | The one `safe_to_delete` rule: `apply_deletion_gate` at analysis time, `deletion_verdict` and `is_safe` for a finding in any shape, with the reasons it is for review. |
 | `serving.py` | Read side shared by MCP, REST and workspace merges: `TIER_FLOORS`, filtering, tiering, cross-repo adjustment. |
 | `ran_veto.py` | Code stored runtime evidence saw run: confidence `* 0.3`, no `safe_to_delete`, one evidence line. Applied to stored rows by `crud/analysis/dead_code_ran.py`. |
 | `file_reachability.py` | The single "can anything reach this file?" answer. |
@@ -57,7 +57,7 @@ the CLI's live path in `cli/commands/dead_code_cmd.py`.
    `resolved` or `false_positive` survive, and a new finding matching one by
    (file, kind, symbol) is not re-inserted. They also outlive their file: see
    [absent files](code-health.md#rows-of-a-file-outside-the-index).
-5. Read time: `effective_safe_to_delete` re-derives safety. It only ever
+5. Read time: `deletion_verdict` re-checks the columns. It only ever
    downgrades a stored flag, so rows written under older rules stay honest.
 
 ## Unreachable files
@@ -95,7 +95,7 @@ name or a path reads them like indexed code. A Python file they import or a head
 they declare from is in doubt, and a C name they write outside its header is used.
 
 A C/C++ source no build file lists has `0.30`. `unreachable_file` is in
-`REVIEW_ONLY_KINDS`, so `safe_to_delete` is always false. `lines` is the
+`REVIEW_ONLY_REASONS`, so `safe_to_delete` is always false. `lines` is the
 physical line count, or unknown when the source was not read.
 
 ### Path risk tokens (`risk_factors.py`)
@@ -249,7 +249,7 @@ of their findings. In order:
 
 Confidence: `0.80` when the name is written once, `0.65` when every other place
 is explained, `0.30` when the type is handed to a library or prose documents a
-call. Never deletion-ready (`REVIEW_ONLY_KINDS`).
+call. Always for review (`REVIEW_ONLY_REASONS`).
 
 A method is left out when something Repowise cannot see may run it:
 

@@ -35,11 +35,6 @@ def _is_synthetic_node(node: str) -> bool:
     return node.startswith("external:") or node.startswith("framework:")
 
 
-# Evidence line for a finding whose ``lines`` is ``None``: the count is
-# omitted rather than estimated.
-_LINES_UNKNOWN = "Line count unavailable: source was not read"
-
-
 def no_importers(name: str) -> str:
     """The reason an unused export starts with, until a step finds a better one."""
     return f"Public symbol '{name}' has no importers"
