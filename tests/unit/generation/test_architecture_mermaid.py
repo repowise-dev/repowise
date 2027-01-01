@@ -115,6 +115,27 @@ def _tier_of(system_map):
     return {n.path or n.id: n.tier for n in system_map.nodes}
 
 
+def test_mermaid_escapes_hash_for_csharp_and_fsharp_labels():
+    """``#`` becomes Mermaid's ``#35;`` entity while ``C++`` and entity-like strings stay safe."""
+    from repowise.core.generation.architecture_map import MapNode, SystemMap
+
+    smap = SystemMap(
+        nodes=(
+            MapNode(id="n_cs", tier="surface", name="Web", path="src/Web", role="2 C# files"),
+            MapNode(id="n_fs", tier="engine", name="Core", path="src/Core", role="1 F# file"),
+            MapNode(id="n_cpp", tier="engine", name="Native", path="src/Native", role="3 C++ files"),
+            MapNode(id="n_ent", tier="shared", name="a#35;b", path="src/Ent", role="1 Python file"),
+        ),
+        edges=(),
+    )
+    body = compile_mermaid(smap)
+    assert "2 C#35; files" in body
+    assert "1 F#35; file" in body
+    assert "3 C++ files" in body
+    assert "a#35;35b" in body
+    assert _compiler_problems(body) == []
+
+
 class TestStructure:
     def test_tiers_follow_how_each_part_is_entered(self):
         tiers = _tier_of(_monorepo())
@@ -567,7 +588,7 @@ class TestCompile:
         )
         body = compile_mermaid(sm)
         assert _compiler_problems(body) == []
-        assert "<b>Core engine bxy</b><br/><small>abc</small>" in body
+        assert "<b>Core engine bxy</b><br/><small>ab#35;c</small>" in body
         assert 'n_services_api ==>|"calls (x)"| n_libs_core' in body or (
             'n_services_api -->|"calls (x)"| n_libs_core' in body
         )
