@@ -52,6 +52,11 @@ _RESOURCE = "resource"  # ``try (var res = open())``
 _CATCH = "catch_clause"
 _CATCH_PARAM = "catch_formal_parameter"  # ``catch (IOException e)``
 _SPREAD_PARAM = "spread_parameter"  # ``String... names``
+_INSTANCEOF = "instanceof_expression"
+# ``case String s`` and a part of ``case Point(int x, var y)``.
+_PATTERNS = frozenset({"type_pattern", "record_pattern_component"})
+_BINDERS = _PATTERNS | {_CATCH_PARAM, _SPREAD_PARAM, _INSTANCEOF}
+_NO_TYPE = frozenset({"modifiers", "line_comment", "block_comment", _DECLARATOR})
 _ENHANCED_FOR = "enhanced_for_statement"
 _METHOD_INVOCATION = "method_invocation"
 _METHOD_REFERENCE = "method_reference"  # ``Integer::parseInt``
@@ -65,31 +70,32 @@ _CONDITIONAL_KINDS = frozenset({"switch_expression", "switch_statement"})
 _SCOPE_BOUNDARIES = frozenset({"lambda_expression", "class_body"})
 
 
-def _caught_type(name: Node) -> str | None:
-    """``IOException`` of ``catch (IOException e)``. ``A | B`` is no parameter type."""
-    param = name.parent
-    if param is None or param.type != _CATCH_PARAM:
+def _bound_type(name: Node) -> str | None:
+    """The type of a name bound outside a typed declaration: a caught exception
+    (``A | B e`` has no one type to write), a varargs parameter, which the
+    method sees as an array, or a pattern (``o instanceof String s``)."""
+    holder = name.parent
+    if holder is not None and holder.type == _DECLARATOR:
+        holder = holder.parent
+    if holder is None or holder.type not in _BINDERS:
         return None
-    kinds = next((c for c in param.named_children if c.type == "catch_type"), None)
-    return node_text(kinds) if kinds is not None and kinds.named_child_count == 1 else None
-
-
-def _varargs_type(name: Node) -> str | None:
-    """``String[]`` of ``String... names``."""
-    declarator = name.parent
-    param = declarator.parent if declarator is not None else None
-    if declarator is None or param is None or param.type != _SPREAD_PARAM:
+    kinds = [c for c in holder.named_children if c.type not in _NO_TYPE and c != name]
+    # ``instanceof`` holds the value it tests before the type.
+    typ = holder.child_by_field_name("right") or next(iter(kinds), None)
+    if typ is None or (typ.type == "catch_type" and typ.named_child_count != 1):
         return None
-    typ = declarator.prev_named_sibling
-    return f"{node_text(typ)}[]" if typ is not None and typ.type != "modifiers" else None
+    text = node_text(typ)
+    if text == "var":
+        return None
+    return f"{text}[]" if holder.type == _SPREAD_PARAM else text
 
 
 class JavaDeclaredTypes(DeclaredTypes):
     """Java declarations, including explicit types implied by a ``var`` initializer,
-    a caught exception and a varargs parameter, which the method sees as an array."""
+    a caught exception, a varargs parameter and a pattern."""
 
     def of(self, name: Node) -> str | None:
-        declared = super().of(name) or _caught_type(name) or _varargs_type(name)
+        declared = super().of(name) or _bound_type(name)
         if declared is not None:
             return declared
         holder = name.parent
@@ -299,6 +305,9 @@ class JavaDefUseDialect(BaseDefUseDialect):
             if first is not None and first.type in self.identifier_kinds:
                 uses.append(self._occ(first))
             return
+        if t == _INSTANCEOF or t in _PATTERNS:
+            self._pattern(node, defs, uses)
+            return
         if t in _CONDITIONAL_KINDS:
             self._process_may_def(node, defs, uses)
             return
@@ -313,6 +322,18 @@ class JavaDefUseDialect(BaseDefUseDialect):
             return
         for child in node.named_children:
             self._process(child, defs, uses)
+
+    def _pattern(self, node: Node, defs: list[Occurrence], uses: list[Occurrence]) -> None:
+        """``o instanceof String s`` and ``case String s`` declare ``s``."""
+        self._process(node.child_by_field_name("left"), defs, uses)
+        self._process(node.child_by_field_name("pattern"), defs, uses)
+        name = node.child_by_field_name("name")
+        if node.type in _PATTERNS and node.named_children:
+            name = node.named_children[-1]
+        start = len(defs)
+        if name is not None and name.type in self.identifier_kinds:
+            defs.append(self._occ(name))
+            self._declare(defs, start, node)
 
     # -- write-target extraction ----------------------------------------------
 

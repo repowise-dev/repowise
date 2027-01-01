@@ -754,11 +754,15 @@ def test_java_extraction_inside_caught_io_exceptions_does_not_add_throws():
 @pytest.mark.parametrize(
     ("param", "before", "after", "slot"),
     [
-        ("URI... uri, ", "", "", "URI[] uri"),
-        ("final @Ann java.net.URI... uri, ", "", "", "java.net.URI[] uri"),
+        (", URI... uri", "", "", "URI[] uri"),
+        (", final @Ann java.net.URI... /* in */ uri", "", "", "java.net.URI[] uri"),
         ("", "try { run(); } catch (UriException uri) {", "}", "UriException uri"),
         # No one type names both.
         ("", "try { run(); } catch (A | B uri) {", "}", "<type> uri"),
+        ("", "if (!(log instanceof Parts uri)) { return null; }", "", "Parts uri"),
+        # Assigned again, a pattern's name is still no field.
+        ("", "if (!(log instanceof Parts uri)) { return null; }\nuri = uri.trim();", "", "Parts uri"),
+        ("", "if (!(log instanceof Pair(Parts uri, var b))) { return null; }", "", "Parts uri"),
         # A static field: the helper reads it by name.
         ("", "uri = load();", "", None),
         ("", "URI uri = load();", "", "URI uri"),
@@ -768,7 +772,7 @@ def test_java_helper_parameters_are_typed_and_leave_out_fields(
     param: str, before: str, after: str, slot: str | None
 ):
     src = (
-        _URI_PARTS_JAVA.replace("URI uri, ", param)
+        _URI_PARTS_JAVA.replace("URI uri, Writer log", "Writer log" + param)
         .replace("    var out =", f"    {before}\n    var out =")
         .replace("    return out;\n", f"    return out;\n    {after}\n")
         .replace("  static Map", "  static URI uri;\n  static Map")
