@@ -257,9 +257,13 @@ async def _incremental_repo_update(
     cfg = load_repo_config(repo_path)
     merged_excludes = await _merged_repo_excludes(repo_path, exclude_patterns)
     from ...ingestion.extractor_claims import resolve_claim_changes
+    from ...ingestion.language_set import resolve_newly_covered_extensions
 
     with timed(timings, "diff"):
         claim_changes = await resolve_claim_changes(repo_path, state)
+        language_changes = await resolve_newly_covered_extensions(
+            repo_path, state, exclude_patterns=merged_excludes
+        )
         file_diffs, working_tree_paths = await asyncio.to_thread(
             _changed_file_diffs,
             repo_path,
@@ -268,6 +272,7 @@ async def _incremental_repo_update(
             include_working_tree,
             merged_excludes,
             claim_changes,
+            language_changes,
         )
     if (
         not file_diffs
@@ -561,6 +566,7 @@ def _changed_file_diffs(
     include_working_tree: bool,
     exclude_patterns: list[str] | None = None,
     claim_changes: Any = None,
+    language_changes: frozenset[str] | None = None,
 ) -> tuple[list, list[str] | None]:
     """The ``base_ref..HEAD`` diffs, plus working-tree ones when asked.
 
@@ -601,6 +607,7 @@ def _changed_file_diffs(
     )
     file_diffs = with_undone(file_diffs, undone_reads(state, detector))
     file_diffs = detector.with_claim_changes(file_diffs, claim_changes)
+    file_diffs = detector.with_newly_covered_extensions(file_diffs, language_changes)
     if not include_working_tree and state.get("working_tree_paths"):
         working_tree_paths = detector.unsettled_working_tree_paths(
             state["working_tree_paths"], file_diffs

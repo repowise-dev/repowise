@@ -505,11 +505,13 @@ def _write_repo_state(
     state["last_sync_commit"] = new_head
     if result.pending_repair is None:
         state.pop("pending_repair", None)
-        # A clean run read every file the extractor set moved; a repair-bound
-        # one keeps the old stamp so the next update re-covers them.
+        # A clean run read every file the extractor or language set moved; a
+        # repair-bound one keeps the old stamps so the next update re-covers them.
         from ...ingestion.extractor_claims import stamp_extractor_claims
+        from ...ingestion.language_set import stamp_supported_extensions
 
         stamp_extractor_claims(state)
+        stamp_supported_extensions(state)
     else:
         state["pending_repair"] = result.pending_repair
     if result.kg_state:

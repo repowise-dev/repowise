@@ -1053,11 +1053,13 @@ def _persist_index_only_update(
     _hold_content_pointers(new_state, state, content_snapshot, clean=content_clean)
     if not (failed_steps or prune_refusals):
         settle_index_ahead(new_state)
-        # Files an extractor change added or dropped are in this persist; a run
-        # that left work behind keeps the old stamp so the next one re-covers them.
+        # Files an extractor or language change added or dropped are in this persist;
+        # a run that left work behind keeps the old stamps so the next one re-covers them.
         from repowise.core.ingestion.extractor_claims import stamp_extractor_claims
+        from repowise.core.ingestion.language_set import stamp_supported_extensions
 
         stamp_extractor_claims(new_state)
+        stamp_supported_extensions(new_state)
     backfill_docs_pointer(new_state, state)
     if template_wiki and pages_rendered and head:
         new_state["last_docs_commit"] = head
