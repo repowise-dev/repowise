@@ -23,6 +23,7 @@ from repowise.core.build_units.adapters import Found
 from repowise.core.build_units.model import BuildUnit
 from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.resolvers.context import ResolverContext
+from repowise.core.ingestion.source_mask import mask_source
 
 log = structlog.get_logger(__name__)
 
@@ -96,7 +97,7 @@ def _gemspec_name(text: str, gemspec: str) -> str:
 def _path_dep_roots(text: str, root: str) -> set[str]:
     """The repo-relative roots each literal ``path:`` gem in *text* points at."""
     roots: set[str] = set()
-    for match in _GEMFILE_PATH_DEP_RE.finditer(text):
+    for match in _GEMFILE_PATH_DEP_RE.finditer(mask_source(text, ".py")):
         rel = posixpath.normpath(posixpath.join(root, match.group(1)))
         roots.add("" if rel == "." else rel)
     return roots
