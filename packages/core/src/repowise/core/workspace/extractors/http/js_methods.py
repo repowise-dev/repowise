@@ -22,6 +22,7 @@ _NAMES_A_METHOD_RE = re.compile(
 _NAME_RE = re.compile(r"[A-Za-z_$][\w$]*")
 # `apiPost`, `postJson`: in `loadPost` the word is what is read, not how.
 _VERB_NAME_RE = re.compile(r"\$?(?:api|http)?_?(?:get|post|put|patch|delete|head)", re.IGNORECASE)
+_VERB_LITERAL_RE = re.compile(r"""['"`](?:get|post|put|patch|delete|head)['"`]""", re.IGNORECASE)
 _TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
 
 
@@ -107,9 +108,10 @@ def verb_of_name(callee: str) -> str | None:
 
 
 def writes_method(arg: str) -> bool:
-    """Whether *arg* is an object with a ``method`` entry of its own, not one it spreads."""
+    """Whether *arg* is an object that spells a verb for ``method``, not through a name."""
     written = TS_CAST_RE.sub("", arg).strip()
-    return written.startswith("{") and option_value([written], "method") is not None
+    value = option_value([written], "method") if written.startswith("{") else None
+    return value is not None and _VERB_LITERAL_RE.search(value) is not None
 
 
 _BODY_FIELD_RE = re.compile(r"""(['"`])[^'"`A-Z]*\1""")
@@ -124,7 +126,7 @@ def argument_methods(
 
     One of them may be a body with a ``method`` of its own (``{ method: 'card' }``), and a
     callback holds calls of its own: neither names the verb. When *callee* names it itself
-    (``apiPost(url, hook)``), only a settled one written in the call says otherwise.
+    (``apiPost(url, hook)``), only one spelled in the call says otherwise.
     """
     named = verb_of_name(callee) is not None
     for arg in reversed(args):

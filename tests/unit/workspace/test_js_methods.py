@@ -112,6 +112,19 @@ CASES = [
         id="nor does one spread into the body, or make a call of a function that is no client",
     ),
     pytest.param(
+        IMPORTED
+        + 'export function add(url) {\n  const method = "GET";\n  logger.info("/hooks", { method });\n'
+        '  return apiPost("/hooks", { url, method });\n}',
+        {"POST /hooks"},
+        id="nor does a field of the body that a local fills",
+    ),
+    pytest.param(
+        AXIOS + 'export function poll() {\n  const defaults = { method: "POST" };\n  const config = {\n'
+        '    ...defaults,\n    // Ask for it\n    method: "GET",\n    url: "/job",\n  };\n  return axios.request(config);\n}',
+        {"GET /job"},
+        id="a comment before the entry",
+    ),
+    pytest.param(
         IMPORTED + 'export const put = () => apiPost("/put", { method: "PUT" } as RequestInit);',
         {"PUT /put"},
         id="a method written in the call, whatever the name",

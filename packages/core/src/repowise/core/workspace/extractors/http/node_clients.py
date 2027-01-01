@@ -720,7 +720,7 @@ def _extract_client_call_contracts(
         client,
         strings,
         partial(_local, content, offset),
-        lambda options: options_methods(content, options, offset),
+        lambda options: options_methods(ctx.uncommented, options, offset),
     )
     if request is None:
         return []
