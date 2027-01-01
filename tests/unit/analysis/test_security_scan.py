@@ -2336,7 +2336,15 @@ class TestNoAlarmOnCodeThatDoesNotShip:
 
     @pytest.mark.parametrize(
         "path",
-        ["web/lib.min.js", "web/__generated__/api.ts", "seed/rows.CSV", "dump/export.ndjson", "notes.txt"],
+        [
+            "web/lib.min.js",
+            "web/__generated__/api.ts",
+            "seed/rows.CSV",
+            "dump/export.ndjson",
+            "notes.txt",
+            "app/run.log",
+            "secrets.baseline",
+        ],
     )
     def test_a_keyword_secret_in_vendored_generated_or_data_text_is_low(self, path: str) -> None:
         """Someone else's text or a data record: a keyword's value there is not this repo's secret."""
@@ -2353,10 +2361,10 @@ class TestNoAlarmOnCodeThatDoesNotShip:
         assert not _is_low_for_path("private_key_pem", False, "data", "bank/creds.json")
         assert _is_low_for_path("private_key_pem", False, "vendored", "third_party/x/key.py")
 
-    @pytest.mark.parametrize("path", ["deploy/compose.yaml", "web/index.html", "src/app.py"])
+    @pytest.mark.parametrize("path", ["deploy/compose.yaml", "web/index.html", "src/app.py", "app/nb.ipynb"])
     def test_a_keyword_secret_in_config_or_markup_keeps_its_severity(self, path: str) -> None:
-        line = 'api_key = "Hj3nB6cX1vM5kS8dQz8vK2mW"\n'
-        assert self._found(path, line) == [("hardcoded_secret", "high")]
+        line = f'api_key = "Hj3nB6cX1vM5kS8dQz8vK2mW", aws = "{self.KEY}"\n'
+        assert self._found(path, line) == [("hardcoded_secret", "high"), ("aws_access_key", "high")]
 
     def test_a_secret_in_a_root_readme_keeps_its_severity(self) -> None:
         """A project's own README is production docs: a key pasted there is a leak."""
