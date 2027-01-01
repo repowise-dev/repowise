@@ -190,8 +190,10 @@ class _Body:
         if node.type in _FUNCTIONS:
             if _type_parameters(node):
                 return
+            around = env.copy()  # a closure's types may be ones the function declares
             for key in ("receiver", "parameters", "result"):
-                env.update(_arguments(node.child_by_field_name(key)))
+                for name, typ in _arguments(node.child_by_field_name(key)):
+                    env[name] = "" if typ.lstrip("[]") in around else typ
         if node.type == "type_case":
             self.case(node, env)
         if node.type == "call_expression":

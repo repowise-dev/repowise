@@ -66,6 +66,7 @@ def test_type_switch_is_scoped_by_case(tmp_path):
         "func Process(q []unknown) { q[0].Run() }",
         "func Process() { t,_ := Load(); t.Run() }",
         "func Process[Task any](q []Task) { q[0].Run() }",
+        "func Process() { type Task = Peer; f := func(q []Task) { q[0].Run() }; f(nil) }",
     ],
 )
 def test_unproven_receiver(tmp_path, body):
