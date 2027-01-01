@@ -23,7 +23,7 @@ from .models import DeadCodeFindingData, DeadCodeKind
 
 #: Called on the module with a written name, these touch that name only: the
 #: built-ins, ``mock.patch.object``, ``monkeypatch.setattr``.
-_NAMED_ACCESS_RE = re.compile(r"(?:[gs]et|has|del)attr|(?:.+\.)?\w*patch\.(?:object|[sd]e[tl]attr)")
+_NAMED_ACCESS_RE = re.compile(r"(?:[gs]et|has|del)attr|(?:.+\.)?(?:monkey)?patch\.(?:object|[sd]e[tl]attr)")
 
 #: Read on the module, these give any of its names.
 _OPEN_ATTRIBUTES = frozenset({"__dict__", "__getattribute__"})

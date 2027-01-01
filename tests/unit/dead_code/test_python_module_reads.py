@@ -55,7 +55,7 @@ def _run(line: str, use: str) -> str:
         ("import shop.actions as acts", "getattr(dispatch(acts, name), 'result')"),
         ("from ..shop import actions as acts", "dispatch(acts, name)"),
         ("import shop.actions as acts", "getattr(acts, '__dict__')[f'do_{name}'](1)"),
-        ("import shop.actions as acts", "registry.object(acts, 'export')"),
+        ("import shop.actions as acts", "dispatch.object(acts, 'export')"),
         ("import shop.actions as acts\nprint 'old'", "getattr(acts, name)"),
         ("import shop.actions as acts", "f'{dispatch(acts, name)}'"),
         ("import shop.actions as acts", "7 // dispatch(acts, name)"),
