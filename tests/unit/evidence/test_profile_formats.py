@@ -1223,3 +1223,45 @@ def test_a_py_spy_leaf_on_a_line_that_calls_time_sleep_waits_in_c() -> None:
 def test_only_a_py_spy_leaf_on_a_sleep_call_reads_as_sleeping(tool, text) -> None:
     conv = _sleeping(tool, text)
     assert (conv.repo_self, conv.waits) == (2, 0)
+
+
+def test_rbspy_speedscope_converts_ruby_frames() -> None:
+    cart_total = _sym("lib/cart.rb", "lib.cart.Cart.total", 3, 9, "method")
+    cart_build = _sym("lib/cart.rb", "lib.cart.Cart.build", 11, 14, "method")
+    cart_cls = _sym("lib/cart.rb", "lib.cart.Cart", 1, 15, "class")
+    doc = {
+        "$schema": "https://www.speedscope.app/file-format-schema.json",
+        "exporter": "rbspy@0.20.0",
+        "shared": {
+            "frames": [
+                {"name": "<class:Cart>", "file": f"{ROOT}/lib/cart.rb", "line": 2},
+                {"name": "Cart.build", "file": f"{ROOT}/lib/cart.rb", "line": 12},
+                {"name": "Cart#total", "file": f"{ROOT}/lib/cart.rb", "line": 4},
+                {"name": "block in Cart#total", "file": f"{ROOT}/lib/cart.rb", "line": 6},
+                {"name": "rescue in Cart#total", "file": f"{ROOT}/lib/cart.rb", "line": 8},
+            ]
+        },
+        "profiles": [
+            {
+                "type": "sampled",
+                "name": "rbspy",
+                "unit": "none",
+                "samples": [[0], [1, 2, 3], [1, 2, 4]],
+                "weights": [1, 3, 2],
+            }
+        ],
+    }
+    run = profile_formats.get("speedscope").read(_bytes(doc))
+    conv = convert_profile(
+        run,
+        root=ROOT,
+        value_kind="cpu",
+        symbols_by_file={"lib/cart.rb": [cart_cls, cart_total, cart_build]},
+    )
+    got = _entries(conv)
+    assert conv.skip_rate == 0.0
+    assert got["lib.cart.Cart.total"]["total"] == pytest.approx(5.0)
+    assert got["lib.cart.Cart.total"]["self"] == pytest.approx(5.0)
+    assert got["lib.cart.Cart.build"]["total"] == pytest.approx(5.0)
+    assert got["lib.cart.Cart.build"]["self"] == pytest.approx(0.0)
+    assert conv.document["skipped"] == {}

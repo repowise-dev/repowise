@@ -302,7 +302,7 @@ def test_line_below_one_is_bad() -> None:
 
 
 def test_unknown_language_is_unsupported() -> None:
-    frame = ProfileFrame(f"{ROOT}/pkg/app.py", 5, "ruby", function="x")  # type: ignore[arg-type]
+    frame = ProfileFrame(f"{ROOT}/pkg/app.py", 5, "php", function="x")  # type: ignore[arg-type]
     assert _resolve(frame).skipped == {"unsupported_language": 1}
 
 
@@ -1551,3 +1551,74 @@ def test_two_functions_starting_on_the_symbols_line_leave_its_own_unknown() -> N
     lines = ["function run() { return [1].map((x) => x.y.z); }"]
     run = _sym("lib/x.js", "x.run", 1, 1)
     assert _placed(_ran_in(lines, [run], 1, 18, "run")) == (run, False)
+
+
+# -- Ruby ----------------------------------------------------------------------
+
+RB_MOD = _sym("lib/cart.rb", "lib.cart.Shop", 1, 20, "module")
+RB_CLS = _sym("lib/cart.rb", "lib.cart.Shop.Cart", 2, 19, "class")
+RB_TOTAL = _sym("lib/cart.rb", "lib.cart.Shop.Cart.total", 4, 10, "method")
+RB_BUILD = _sym("lib/cart.rb", "lib.cart.Shop.Cart.build", 12, 16, "method")
+RB_SYMBOLS = {"lib/cart.rb": (RB_MOD, RB_CLS, RB_TOTAL, RB_BUILD)}
+
+
+def _rb(line: int, name: str, path: str = "lib/cart.rb") -> ProfileFrame:
+    return ProfileFrame(f"{ROOT}/{path}", line, "ruby", function=name)
+
+
+def _rb_resolve(*frames: ProfileFrame):
+    return _resolve(*frames, symbols_by_file=RB_SYMBOLS)
+
+
+@pytest.mark.parametrize(
+    ("line", "name", "expected"),
+    [
+        (5, "Cart#total", RB_TOTAL),
+        (5, "Shop::Cart#total", RB_TOTAL),
+        (13, "Cart.build", RB_BUILD),
+        (13, "Shop::Cart.build", RB_BUILD),
+    ],
+)
+def test_ruby_joins_instance_and_singleton_methods(line: int, name: str, expected: IndexedSymbol) -> None:
+    res = _rb_resolve(_rb(line, name))
+    assert _one(res) is expected
+    assert not res.resolved[0].folded
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["block in Cart#total", "block (2 levels) in Cart#total", "rescue in Cart#total"],
+)
+def test_ruby_folds_block_and_rescue_into_parent(name: str) -> None:
+    res = _rb_resolve(_rb(6, name))
+    assert _one(res) is RB_TOTAL
+    assert res.resolved[0].folded
+
+
+@pytest.mark.parametrize(
+    ("line", "name", "reason"),
+    [
+        (5, "", "no_second_signal"),
+        (5, "Other#total", "second_signal_mismatch"),
+        (6, "block in Cart#build", "second_signal_mismatch"),
+        (3, "total", "no_span"),
+    ],
+)
+def test_ruby_skips_bad_or_mismatched_frames(line: int, name: str, reason: str) -> None:
+    assert _rb_resolve(_rb(line, name)).skipped == {reason: 1}
+
+
+@pytest.mark.parametrize(
+    ("name", "folded"),
+    [
+        ("<class:Cart>", False),
+        ("<module:Shop>", False),
+        ("<main>", False),
+        ("<top (required)>", False),
+        ("block in <class:Cart>", True),
+    ],
+)
+def test_ruby_class_module_and_main_bodies_resolve_to_file(name: str, folded: bool) -> None:
+    res = _rb_resolve(_rb(3, name))
+    assert _one(res) is None
+    assert res.resolved[0].folded is folded
