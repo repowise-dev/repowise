@@ -16,6 +16,7 @@ from pathlib import Path
 import structlog
 
 from repowise.core.config_text import load_json, load_yaml
+from repowise.core.fsutils import link_leaves
 
 from ..declared_versions import DeclaredVersion, json_key_line
 from ..resolvers.pnpm_workspace import PNPM_WORKSPACE_FILENAME
@@ -120,7 +121,7 @@ def _catalog_version(
     catalog = version[len(_CATALOG_PROTOCOL) :].strip() or _DEFAULT_CATALOG
     for folder in (directory, *directory.parents):
         if folder not in cache:
-            cache[folder] = _read_catalogs(folder)
+            cache[folder] = _read_catalogs(folder, repo_root)
         if cache[folder]:
             return _normalize_version(cache[folder].get(catalog, {}).get(name)) or version
         if folder == repo_root:
@@ -128,10 +129,12 @@ def _catalog_version(
     return version
 
 
-def _read_catalogs(folder: Path) -> _Catalogs:
+def _read_catalogs(folder: Path, repo_root: Path) -> _Catalogs:
     import yaml
 
     for filename in (PNPM_WORKSPACE_FILENAME, _YARN_CONFIG):
+        if link_leaves(folder / filename, repo_root):
+            continue
         try:
             text = (folder / filename).read_text(encoding="utf-8")
             # BaseLoader keeps an unquoted ``3.10`` as written instead of the number 3.1.
@@ -140,8 +143,10 @@ def _read_catalogs(folder: Path) -> _Catalogs:
             continue
         if found:
             return found
+    path = folder / "package.json"
+    if link_leaves(path, repo_root):
+        return {}
     try:
-        path = folder / "package.json"
         data = load_json(path.read_text(encoding="utf-8"), path)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return {}

@@ -199,6 +199,19 @@ def test_an_unreadable_workspace_file_leaves_the_catalog_reference(tmp_path):
     assert _catalog_member(tmp_path)["web react"] == "catalog:"
 
 
+@pytest.mark.parametrize("filename", ["pnpm-workspace.yaml", ".yarnrc.yml", "package.json"])
+def test_a_link_that_leaves_the_repository_gives_no_catalog(tmp_path, filename):
+    outside, repo = tmp_path / "outside", tmp_path / "repo"
+    outside.mkdir()
+    repo.mkdir()
+    (outside / filename).write_text('{"catalog": {"react": "^18.3.1"}}', encoding="utf-8")
+    try:
+        (repo / filename).symlink_to(outside / filename)
+    except OSError:
+        pytest.skip("this machine makes no symlinks")
+    assert _catalog_member(repo)["web react"] == "catalog:"
+
+
 def test_a_catalog_edit_refreshes_the_packages():
     for name in ("pnpm-workspace.yaml", ".yarnrc.yml"):
         assert affects_packages(name)
