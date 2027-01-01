@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import ColumnElement, and_, delete, func, or_, select, text, update
@@ -415,6 +416,31 @@ def split_blame_line_shares(connection: Connection) -> int:
             moves,
         )
     return len(moves)
+
+
+async def delete_excluded_git_metadata(
+    session: AsyncSession,
+    repository_id: str,
+    repo_path: Path | str,
+    exclude_patterns: Iterable[str],
+) -> list[str]:
+    """Delete the rows of files the git indexer leaves out; return their paths.
+
+    The ranks of the files left still count them: :func:`recompute_git_percentiles` follows.
+    """
+    from repowise.core.ingestion.traverser import _compile_gitignore, repowise_ignore_lines
+
+    lines = [*repowise_ignore_lines(Path(repo_path)), *exclude_patterns]
+    if not lines:
+        return []
+    spec = _compile_gitignore(lines)
+    of_repo = GitMetadata.repository_id == repository_id
+    stored = await session.scalars(select(GitMetadata.file_path).where(of_repo))
+    excluded = [path for path in stored if spec.match_file(path)]
+    await _batch_delete_in(
+        session, GitMetadata, GitMetadata.file_path, excluded, prefilter=(of_repo,)
+    )
+    return excluded
 
 
 async def recompute_git_percentiles(
