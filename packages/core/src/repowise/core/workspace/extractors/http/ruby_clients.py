@@ -6,7 +6,8 @@ the verb as the method name, so one argument reader serves all of them:
 * ``HTTParty.get(CLEARBIT_ENDPOINT, options)`` and its ``post``/``put``/
   ``patch``/``delete`` siblings, the URL a constant, an interpolated string
   (``"#{BASE_URL}/accounts/#{id}"``) or a concatenation;
-* ``RestClient.post(url, body, headers)``, same shape, label ``restclient``;
+* ``RestClient.post(url, body, headers)``, same shape, label ``restclient``, and
+  ``RestClient::Request.execute(method: :post, url: url)``;
 * ``Faraday.get(url)`` on the module, and ``conn.get("/x")`` on a connection
   the file binds with ``conn = Faraday.new(...)``;
 * ``Net::HTTP.get(URI(url))`` / ``get_response`` / ``post``, and the request
@@ -30,7 +31,15 @@ from typing import TYPE_CHECKING
 from repowise.core.workspace.origins import ContractOrigin
 
 from ..langs import RUBY
-from ..strings import RUBY_SYNTAX, call_arguments, match_paren, split_first_arg, string_constants
+from ..strings import (
+    RUBY_SYNTAX,
+    Arg,
+    call_arguments,
+    match_paren,
+    select_argument,
+    split_first_arg,
+    string_constants,
+)
 from .client_calls import ClientCallMatch, consumer_contracts, method_from_argument
 
 if TYPE_CHECKING:
@@ -44,6 +53,10 @@ _VERBS = r"get|post|put|patch|delete|head|options"
 _MODULE_CLIENTS = {"HTTParty": "httparty", "RestClient": "restclient", "Faraday": "faraday"}
 
 _MODULE_CALL_RE = re.compile(rf"\b(HTTParty|RestClient|Faraday)\.({_VERBS})\b")
+
+# ``RestClient::Request.execute(method: :get, url: url)``, or with ``:method =>``.
+_RESTCLIENT_EXECUTE_RE = re.compile(r"\bRestClient::Request\.execute\s*\(")
+_VERB_VALUE_RE = re.compile(rf"[:'\"]({_VERBS})['\"]?", re.IGNORECASE)
 
 # ``get_response`` leads the alternation so it is not read as ``get``.
 _NET_HTTP_RE = re.compile(rf"\bNet::HTTP\.(get_response|{_VERBS})\b")
@@ -87,6 +100,19 @@ def module_calls(content: str) -> Iterator[ClientCallMatch]:
             url=url,
             offset=m.start(),
             method=m.group(2).upper(),
+        )
+    for m in _RESTCLIENT_EXECUTE_RE.finditer(content):
+        args = [a.lstrip(":") for a in call_arguments(content, m.end() - 1) or []]
+        verbs = select_argument(args, Arg(keys=("method",)))
+        urls = select_argument(args, Arg(keys=("url",)))
+        verb = _VERB_VALUE_RE.fullmatch(verbs[0]) if verbs else None
+        if verb is None or not urls:
+            continue
+        yield ClientCallMatch(
+            client="restclient",
+            url=urls[0],
+            offset=m.start(),
+            method=verb.group(1).upper(),
         )
 
 
