@@ -2508,7 +2508,7 @@ def _prose_before_and_now(run: UpdateRun) -> list[tuple[bool, bytes, bytes]] | N
 def _paths_written(text: Words) -> set[bytes]:
     """The paths of *text*, without the full stop of a sentence, which would make its
     last word one."""
-    written = {token.rstrip(b".") for token in text.paths}
+    written = {token.removesuffix(b".") for token in text.paths}
     return {token for token in written if b"." in token or b"/" in token}
 
 

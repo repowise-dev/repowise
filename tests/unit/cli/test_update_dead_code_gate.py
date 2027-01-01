@@ -66,6 +66,7 @@ def test_prose_only_change_keeps_stored_findings(tmp_path) -> None:
         (b"See a.py", None, False),
         (b"Plain words", None, True),
         (None, b"See a.py", False),
+        (b"See src/a.", b"See src/a..", False),
         # An include loads the file only at the start of its line.
         (b"include::../src/a.py[]", b"Example include::../src/a.py[]", False),
         (b"Example include::../src/a.py[]", b"include::../src/a.py[]", False),
