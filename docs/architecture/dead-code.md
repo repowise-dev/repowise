@@ -21,6 +21,7 @@ a path says otherwise.
 | `file_reachability.py` | The single "can anything reach this file?" answer. |
 | `template_scripts.py` | Browser scripts kept with server templates (themes), capped at `0.40`. |
 | `text_loads.py` | Files a page, markup or AsciiDoc page loads by path, dropped. What each text writes is read by `ingestion/languages/text_loads.py`. |
+| `computed_requires.py` | Files a script loads by a path it computes, dropped through `text_loads.py`. |
 | `entry_shape.py` | Files shaped like programs (shebang, Python main guard, C# `Main`). |
 | `dynamic_markers.py` | Source-text runtime-loader markers per file extension, plus `dynamic_*` graph edges. |
 | `mentions.py` | Which files write a name, exactly or in any casing, or name a path, answered for the whole run by one walk over the indexed texts. |
@@ -483,6 +484,12 @@ The code decides. Read the named modules when a list here disagrees.
   `<jsp:useBean class>`) is used, and so is a class a `<servlet-class>`,
   `<filter-class>`, `<listener-class>` or `<tag-class>` names in the default
   package.
+- **Required by a computed path** (`computed_requires.py`). A script that builds
+  the path of a module (``require(`./handlers/${name}`)``, `import()`,
+  `'./kinds/' + name + '.js'`, `path.join(__dirname, 'handlers', name)`) uses
+  each file that path can mean, whole. Each computed part is read as one name.
+  The path must be relative and start with written text, so one that is a
+  variable, or starts with an alias (`@/views/`), uses nothing.
   A classpath resource a Java or Kotlin file reads by a literal name
   (`getResourceAsStream`, `ClassPathResource`, a Wicket `ResourceReference`,
   `classpath:`) gets a
