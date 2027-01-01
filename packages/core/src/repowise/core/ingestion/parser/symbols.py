@@ -211,6 +211,13 @@ def _parent_type_name(ancestor: Node, src: str) -> str | None:
         return None
     if name_node.type == "template_type":
         return cpp_template_type_name(name_node, src)
+    # Rust ``impl Trait for &'a Foo`` / ``&mut Foo``: the members belong to Foo,
+    # the type the impl block itself is named after.
+    while name_node.type == "reference_type":
+        inner = name_node.child_by_field_name("type")
+        if inner is None:
+            break
+        name_node = inner
     # For Rust impl blocks with generic types (e.g. impl<T> Foo<T>),
     # extract only the base type name, not the full generic signature.
     if name_node.type in ("generic_type", "scoped_type_identifier"):
