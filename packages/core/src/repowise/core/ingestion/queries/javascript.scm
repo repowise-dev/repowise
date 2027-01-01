@@ -271,6 +271,15 @@
   (#eq? @_require_arg "require")
 ) @import.statement
 
+; Any other require('./x') loads the module too: require('./x')(app),
+; require('./x').init(), app.use(require('./x')), a bare require('./x').
+; The extractor leaves the shapes above to their own patterns.
+(call_expression
+  function: (identifier) @_require_inline
+  arguments: (arguments . (string) @import.module)
+  (#eq? @_require_inline "require")
+) @import.statement
+
 ; ---------------------------------------------------------------------------
 ; Calls
 ; ---------------------------------------------------------------------------
