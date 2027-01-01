@@ -398,15 +398,33 @@ class UnusedMethodPass:
         while stack:
             one = stack.pop()
             for other in self._keeps.get(one, set()) - found:
-                if other in self.members.bases(one) or one in self.members.bases(other):
+                if self._answers(one, other) or self._answers(other, one):
                     found.add(other)
                     stack.append(other)
         return found - {node}
+
+    def _answers(self, node: str, base: str) -> bool:
+        """Whether *node* implements or overrides *base*. ``CSharpMembers.bases`` goes by name,
+        so a namesake with other parameters, or one that only hides the base's, is left out."""
+        methods = self.members.methods
+        if base not in self.members.bases(node) or _parameters(methods[node]) != _parameters(
+            methods[base]
+        ):
+            return False
+        owner = self.graph.nodes[self.members.owner(base)]
+        return owner.get("kind") == "interface" or "override" in (methods[node].get("modifiers") or ())
 
     def _listed(self, nodes: AbstractSet[str]) -> str:
         names = sorted({f"{self._type_name(n)}.{self.members.methods[n]['name']}" for n in nodes})
         more = f" and {len(names) - 3} more" if len(names) > 3 else ""
         return ", ".join(names[:3]) + more
+
+
+def _parameters(data: dict) -> list[str]:
+    """The parameter types a method's signature writes, without their names and defaults."""
+    written = (data.get("signature") or "").partition("(")[2].rpartition(")")[0]
+    # A comma inside ``Dictionary<K, V>`` splits it the same way on both sides.
+    return [part.partition("=")[0].rpartition(" ")[0].strip() for part in written.split(",")]
 
 
 class _TypeUses(NamedTuple):

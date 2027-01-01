@@ -143,6 +143,22 @@ def test_the_reason_names_the_other_half_of_an_interface_member(tmp_path: Path) 
     }
 
 
+@pytest.mark.parametrize(
+    ("base", "child"),
+    [("void Load(int a)", "void Load(string a)"), ("void Load(int a)", "new void Load(int b)")],
+    ids=["other-parameters", "hides-it"],
+)
+def test_a_namesake_that_stands_alone_is_no_other_half(tmp_path: Path, base: str, child: str) -> None:
+    source = (
+        f"public class Shelf {{\n  public {base} {{ }}\n}}\n"
+        f"public class Rack : Shelf {{\n  public {child} {{ }}\n}}\n"
+    )
+    found = _findings(tmp_path, {"Shelf.cs": source, "Program.cs": _MAIN.format("")}, 0.0)
+    assert sorted(f.reason for f in found) == [
+        f"Method 'Load' of '{name}' is not used in this repository" for name in ("Rack", "Shelf")
+    ]
+
+
 def test_a_use_of_a_base_member_is_a_use_of_its_override(tmp_path: Path) -> None:
     found = _methods(
         tmp_path,
