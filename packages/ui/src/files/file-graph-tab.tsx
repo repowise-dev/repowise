@@ -1,7 +1,7 @@
 import type { ElementType } from "react";
 import { Network } from "lucide-react";
 import { EmptyState } from "../shared/empty-state";
-import { truncatePath } from "../lib/format";
+import { ordinal, truncatePath } from "../lib/format";
 import { FilePath } from "../shared/file-path";
 import type { FileDetailGraph, FileGraphNeighbor } from "@repowise-dev/types/files";
 import { isExternal, nodeKind } from "@repowise-dev/types";
@@ -155,7 +155,7 @@ export function FileGraphTab({
           <>
             <Inbound graph={graph} />
             {shown(graph.dependents.length, graph.in_degree)}. Its PageRank puts it in the{" "}
-            <Fig>{pct}th</Fig> percentile of the repository, inside {community}.
+            <Fig>{ordinal(pct)}</Fig> percentile of the repository, inside {community}.
           </>
         }
         action={
