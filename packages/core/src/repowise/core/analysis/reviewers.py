@@ -21,6 +21,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from repowise.core.analysis.health.rows import field, json_field
+from repowise.core.author_identity import same_person_on_screen
 from repowise.core.co_change import parse_partners
 
 # Tunable weights.
@@ -48,7 +49,8 @@ def suggest_reviewers(
 
     ``direct_rows`` are the git rows of the touched files; ``cochange_rows``
     those of :func:`cochange_paths`. Each needs ``file_path``,
-    ``top_authors_json`` and ``commit_count_90d``.
+    ``top_authors_json`` and ``commit_count_90d``. One person under several
+    addresses is one row: ``email`` is the strongest, ``other_emails`` the rest.
     """
     direct_rows, cochange_rows = list(direct_rows), list(cochange_rows)
     tally: dict[str, dict] = {}
@@ -111,20 +113,43 @@ def suggest_reviewers(
     _process(direct_rows, weight=_W_DIRECT, owned=True, reason="touched")
     _process(cochange_rows, weight=_W_COCHANGE, owned=False, reason="co-change history")
 
+    slots = [_one_person(group) for group in _by_person(list(tally.values()))]
     suggestions = [
         {
             "name": slot["name"],
             "email": slot["email"],
+            "other_emails": slot["other_emails"],
             "score": round(slot["score"], 4),
             "recent_commits": slot["recent_commits"],
             "owned_paths": sorted(slot["owned_paths"])[:10],
             "co_change_paths": sorted(slot["co_change_paths"])[:10],
             "reasons": sorted(slot["reasons"]),
         }
-        for slot in tally.values()
+        for slot in slots
     ]
     suggestions.sort(key=lambda s: s["score"], reverse=True)
     return suggestions[:limit]
+
+
+def _by_person(slots: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """*slots* grouped by the person a reader sees, each group strongest first."""
+    groups = same_person_on_screen((s["name"], s["email"]) for s in slots)
+    return [sorted((slots[i] for i in g), key=lambda s: -s["score"]) for g in groups]
+
+
+def _one_person(group: list[dict[str, Any]]) -> dict[str, Any]:
+    """One row for the addresses of *group*, led by its strongest."""
+    lead = group[0]
+    return {
+        **lead,
+        "other_emails": [s["email"] for s in group[1:] if s["email"]],
+        "score": sum(s["score"] for s in group),
+        "recent_commits": sum(s["recent_commits"] for s in group),
+        **{
+            field_name: set().union(*(s[field_name] for s in group))
+            for field_name in ("owned_paths", "co_change_paths", "reasons")
+        },
+    }
 
 
 __all__ = ["PARTNERS_PER_FILE", "cochange_paths", "suggest_reviewers"]

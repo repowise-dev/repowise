@@ -1094,6 +1094,7 @@ export interface ChangedOwner {
   email: string;
   name?: string | null;
   files: number;
+  other_emails?: string[];
 }
 
 export interface ChangelogEntryModel {
@@ -3462,6 +3463,7 @@ export interface KnowledgeMatrixAuthor {
   email: string | null;
   last_commit_at: string | null;
   active: boolean;
+  same_as?: string | null;
 }
 
 /** Every code file's top-5 human authors, positional and indexed for size. */
@@ -5237,11 +5239,13 @@ export interface ReviewerEntry {
   files: number;
   ownership_pct: number;
   name?: string | null;
+  other_emails?: string[];
 }
 
 export interface ReviewerSuggestion {
   name: string;
   email: string | null;
+  other_emails?: string[];
   score: number;
   recent_commits: number;
   owned_paths: string[];
