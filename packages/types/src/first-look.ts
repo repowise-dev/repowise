@@ -56,6 +56,7 @@ export interface FirstLookLink {
 export type FirstLookMemberStore =
   | "action"
   | "dead_code"
+  | "fix_finding"
   | "health_finding"
   | "performance"
   | "refactoring_opportunity"
