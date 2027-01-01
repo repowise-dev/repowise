@@ -106,12 +106,41 @@ class RouterBindings:
         return self.prefixes.get(self.key(name, line))
 
 
-def _local_scopes(content: str) -> list[tuple[int, int]]:
+def _factory_exports(tree: ast.Module) -> set[tuple[str, int]]:
+    """Match module-level router = make() to a single direct return of router."""
+    factories = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
+    names = Counter(fn.name for fn in factories)
+    returned = {}
+    for fn in factories:
+        last = fn.body[-1]
+        if names[fn.name] != 1 or not isinstance(last, ast.Return):
+            continue
+        if isinstance(last.value, ast.Name) and not any(
+            isinstance(child, ast.Return)
+            for stmt in fn.body[:-1]
+            if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            for child in ast.walk(stmt)
+        ):
+            returned[fn.name] = (last.value.id, fn.body[0].lineno)
+    exports = set()
+    counts: Counter[str] = Counter()
+    for stmt in tree.body:
+        if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
+            continue
+        target, call = stmt.targets[0], stmt.value
+        if not isinstance(target, ast.Name):
+            continue
+        counts[target.id] += 1
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+            continue
+        pair = returned.get(call.func.id)
+        if pair and target.id == pair[0]:
+            exports.add(pair)
+    return {pair for pair in exports if counts[pair[0]] == 1}
+
+
+def _local_scopes(tree: ast.Module) -> list[tuple[int, int]]:
     """Only function and class bodies introduce a scope, unlike if and try suites."""
-    try:
-        tree = parse_python(textwrap.dedent(content))
-    except (SyntaxError, ValueError):
-        return []
     return [
         (node.body[0].lineno, node.end_lineno)
         for node in ast.walk(tree)
@@ -128,11 +157,20 @@ def _scoped_bindings(content: str, sites: list[tuple[str, int, str | None]]) -> 
     if len(counts) == len(sites):
         return RouterBindings({name: prefix for name, _, prefix in sites if prefix is not None})
 
-    scopes = _local_scopes(content)
+    try:
+        tree = parse_python(textwrap.dedent(content))
+    except (SyntaxError, ValueError):
+        return RouterBindings({name: prefix for name, _, prefix in sites if prefix is not None})
+    scopes = _local_scopes(tree)
+    exports = _factory_exports(tree)
     out = RouterBindings()
     for name, offset, prefix in sites:
         line = line_at(content, offset)
-        if counts[name] > 1 and (scope := _scope_at(scopes, line)):
+        if (
+            counts[name] > 1
+            and (scope := _scope_at(scopes, line))
+            and (name, scope[0]) not in exports
+        ):
             out.scopes.setdefault(name, set()).add(scope)
         if prefix is not None:
             out.prefixes[out.key(name, line)] = prefix

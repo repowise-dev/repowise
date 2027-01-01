@@ -73,3 +73,44 @@ def health(): pass
     ctx = ScanContext("shop", "main.py", ".py", source, mounts)
     (contract,) = FastApiDialect().extract(ctx)
     assert contract.contract_id == "http::GET::/local/health"
+
+
+def test_mount_applies_only_to_the_exported_factory_router():
+    source = """app = FastAPI()
+def make():
+    router = APIRouter(prefix="/admin")
+    @router.get("/users")
+    def users(): return []
+    return router
+def other():
+    router = APIRouter(prefix="/shop")
+    @router.get("/products")
+    def products(): return []
+    return router
+router = make()
+app.include_router(router, prefix="/v1")
+"""
+    dialect = FastApiDialect()
+    mounts = dialect.collect_mounts(ScanContext("shop", "main.py", ".py", source))
+    ctx = ScanContext("shop", "main.py", ".py", source, mounts)
+    assert {route.contract_id for route in dialect.extract(ctx)} == {
+        "http::GET::/v1/admin/users",
+        "http::GET::/shop/products",
+    }
+
+
+def test_reassigned_factory_result_does_not_inherit_the_replacement_mount():
+    source = """def make():
+    router = APIRouter(prefix="/admin")
+    @router.get("/users")
+    def users(): return []
+    return router
+router = make()
+router = APIRouter(prefix="/public")
+app.include_router(router, prefix="/v1")
+"""
+    dialect = FastApiDialect()
+    mounts = dialect.collect_mounts(ScanContext("shop", "main.py", ".py", source))
+    ctx = ScanContext("shop", "main.py", ".py", source, mounts)
+    (route,) = dialect.extract(ctx)
+    assert route.contract_id == "http::GET::/admin/users"
