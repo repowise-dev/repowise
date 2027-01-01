@@ -14,7 +14,7 @@ const PAIR: WorkspaceCoChangeEntry = {
   target_repo: "frontend",
   target_file: "src/lib/api/types.ts",
   strength: 0.69,
-  frequency: 3,
+  frequency: 8,
   last_date: "2026-09-01",
   evidence: null,
 };
@@ -33,6 +33,23 @@ function history(sha: string, date: string): Loadable<CoChangeFileHistory> {
 }
 
 describe("CoChangePairDrawer", () => {
+  it("says a pair seen twice may be a coincidence", () => {
+    render(
+      <CoChangePairDrawer
+        pair={{ ...PAIR, frequency: 2 }}
+        onClose={() => {}}
+        structure={{ state: "ready", data: { pairLinks: [], repoLinksTotal: 0, repoLinksByType: {} } }}
+        sourceHistory={history("aaaaaaaa11", "2026-09-01T10:00:00Z")}
+        targetHistory={history("bbbbbbbb22", "2026-09-01T11:00:00Z")}
+        commits={[]}
+        fileHref={() => null}
+        onGeneratePrompt={() => {}}
+      />,
+    );
+    expect(screen.getByText(/it may be a coincidence/)).toBeInTheDocument();
+    expect(screen.queryByText(/hidden coupling|check the other file/)).toBeNull();
+  });
+
   it("names a hidden coupling, links both files and reconstructs nearby commits", () => {
     const onPrompt = vi.fn();
     render(

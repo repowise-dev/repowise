@@ -3589,7 +3589,7 @@
     "pairs": {
       "title": "Repository pairs",
       "descriptionRanked": "Ranked by their strongest file pair.",
-      "descriptionCapped": "Ranked by their strongest file pair. File pairs stop at {cap} per repository pair because the miner keeps no more."
+      "descriptionCapped": "Ranked by their strongest file pair. At most {cap} file pairs are kept per repository pair."
     },
     "files": {
       "titleAll": "Files that change together",
@@ -3606,10 +3606,10 @@
       "selected": "{rows} file pairs in {repo1} and {repo2}, strongest first.",
       "all": "{rows} of {total} pairs, strongest first.",
       "capped": " {rule}, so {dropped} weaker pairs across the workspace are not listed.",
-      "rulePerPair": "the miner keeps the strongest {cap} for each repository pair",
-      "ruleTotal": "the miner keeps the strongest {cap} across the workspace",
-      "ruleTotalWithPerPair": "the miner keeps the strongest {cap} across the workspace, and at most {perPair} for any one repository pair",
-      "ruleUnknown": "the miner keeps only the strongest"
+      "rulePerPair": "only the strongest {cap} are kept for each repository pair",
+      "ruleTotal": "only the strongest {cap} are kept across the workspace",
+      "ruleTotalWithPerPair": "only the strongest {cap} are kept across the workspace, and at most {perPair} for any one repository pair",
+      "ruleUnknown": "only the strongest are kept"
     },
     "reason": {
       "repoNotIndexed": "Repository not indexed, so no history",

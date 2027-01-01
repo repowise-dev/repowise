@@ -3402,7 +3402,7 @@
     "pairs": {
       "title": "仓库对",
       "descriptionRanked": "按各自最强的文件对排序。",
-      "descriptionCapped": "按各自最强的文件对排序。每个仓库对的文件对数量止于 {cap} 个，因为挖掘器不再保留更多。"
+      "descriptionCapped": "按各自最强的文件对排序。每个仓库对最多保留 {cap} 个文件对。"
     },
     "files": {
       "titleAll": "一起改动的文件",
@@ -3422,7 +3422,7 @@
       "rulePerPair": "每个仓库对只保留最强的 {cap} 个",
       "ruleTotal": "整个工作区只保留最强的 {cap} 对",
       "ruleTotalWithPerPair": "整个工作区只保留最强的 {cap} 对，且任一仓库对最多 {perPair} 个",
-      "ruleUnknown": "挖掘器只保留最强的那些"
+      "ruleUnknown": "只保留最强的那些"
     },
     "reason": {
       "repoNotIndexed": "仓库未索引，因此没有历史记录",
