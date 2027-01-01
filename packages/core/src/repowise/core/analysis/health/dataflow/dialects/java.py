@@ -110,7 +110,9 @@ class JavaDefUseDialect(BaseDefUseDialect):
         if param is None:
             return (), None
         kinds = next((c for c in param.named_children if c.type == "catch_type"), None)
-        types = tuple(node_text(t) for t in kinds.named_children) if kinds else ()
+        types = tuple(
+            node_text(t) for t in (kinds.named_children if kinds else ()) if "comment" not in t.type
+        )
         name = param.child_by_field_name("name")
         return types, node_text(name) if name is not None else None
 
@@ -307,3 +309,46 @@ class JavaDefUseDialect(BaseDefUseDialect):
 
 
 DIALECT = JavaDefUseDialect()
+
+# JDK exceptions no method has to declare. One missing here is declared for
+# nothing, which still compiles.
+_UNCHECKED = frozenset(
+    {
+        "ArithmeticException", "ArrayIndexOutOfBoundsException", "AssertionError",
+        "ClassCastException", "ConcurrentModificationException", "DateTimeException",
+        "DateTimeParseException", "Error", "IllegalArgumentException", "IllegalStateException",
+        "IndexOutOfBoundsException", "LinkageError", "NoClassDefFoundError",
+        "NoSuchElementException", "NullPointerException", "NumberFormatException",
+        "OutOfMemoryError", "PatternSyntaxException", "RejectedExecutionException",
+        "RuntimeException", "SecurityException", "StackOverflowError",
+        "UncheckedIOException", "UnsupportedOperationException",
+    }
+)  # fmt: skip
+_COVERS_ALL = frozenset({"Throwable", "Exception", "java.lang.Throwable", "java.lang.Exception"})
+
+
+def _last_name(typ: str) -> str:
+    return typ.rsplit(".", 1)[-1]
+
+
+def _may_need_declaring(typ: str) -> bool:
+    """False for an unchecked JDK type, written short or in full."""
+    short = _last_name(typ)
+    return short not in _UNCHECKED or (typ != short and not typ.startswith("java."))
+
+
+def declared_types(own: tuple[str, ...], caught: tuple[str, ...]) -> tuple[str, ...]:
+    """What a helper declares: the types its host does (*own*) and, unless
+    those cover them, the checked ones of those *caught* around its lines."""
+    needed = [t for t in caught if _may_need_declaring(t)]
+    if any(t in _COVERS_ALL for t in own):
+        needed = [t for t in needed if _last_name(t) == "Throwable"]
+    return tuple(dict.fromkeys((*own, *needed)))
+
+
+def thrown_types(fn_node: Node) -> tuple[str, ...]:
+    """The types *fn_node*'s own ``throws`` clause names."""
+    clause = next((c for c in fn_node.named_children if c.type == "throws"), None)
+    if clause is None:
+        return ()
+    return tuple(node_text(t) for t in clause.named_children if "comment" not in t.type)

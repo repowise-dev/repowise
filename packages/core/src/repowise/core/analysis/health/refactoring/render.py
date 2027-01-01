@@ -555,6 +555,15 @@ def csharp_async_note(*, returns_value: bool, context_free: bool) -> str:
     return f"{ASYNC_NOTE_LEAD}, so declare the helper {task}, and await its call{call}."
 
 
+def caught_note(types: list[str]) -> str:
+    """Why a Java helper declares *types*, and what the code does not show:
+    which of them its lines throw."""
+    return (
+        f"A `try` around the lines catches {', '.join(types)}, so the helper declares "
+        f"{'it' if len(types) == 1 else 'them'}. Leave out what the lines do not throw."
+    )
+
+
 def brief(name: str | None, params: list[str], returns: list[str], *, is_async: bool) -> str:
     """The helper in one language-neutral phrase for a step sentence:
     ``async _load(path) -> config, awaited at the call site``. A long
