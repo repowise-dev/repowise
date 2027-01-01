@@ -63,6 +63,14 @@ _STRING_RE = re.compile(
     re.DOTALL,
 )
 
+# PHP (``<<<SQL``, ``<<<'SQL'``) and Ruby (``<<~SQL``, ``<<-SQL``) heredocs.
+_HEREDOC_STRING_RE = re.compile(
+    _STRING_RE.pattern
+    + r"""|<<(?:<[ \t]*|[~-]?)(?P<quote>['"]?)(?P<tag>[A-Za-z_]\w*)(?P=quote)[^\n]*\n"""
+    r"(?P<heredoc>.*?)\n[ \t]*(?P=tag)\b",
+    re.DOTALL,
+)
+
 # Comments are tokens so each ends at its first terminator, without gap backtracking.
 _CPP_TOKEN_RE = re.compile(
     r"(?P<comment>//(?:\\\r?\n|[^\n])*|/\*(?:[^*]|\*(?!/))*(?:\*/|\Z))"
@@ -773,10 +781,8 @@ def _candidate_literals(content: str, suffix: str) -> Iterator[tuple[str, int]]:
             (_CPP_REPLACE_INTO_RE.sub(r"\1INSERT", s, count=1) if "REPLACE" in s else s, start)
             for s, start in _cpp_literals(content)
         )
-    return (
-        (next(g for g in m.groups() if g is not None), m.start())
-        for m in _STRING_RE.finditer(content)
-    )
+    strings = _HEREDOC_STRING_RE if suffix in PHP | RUBY else _STRING_RE
+    return ((m[m.lastgroup], m.start()) for m in strings.finditer(content))
 
 
 def _looks_like_sql(s: str, cpp: bool) -> bool:
