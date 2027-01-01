@@ -464,6 +464,20 @@ class TestNats:
     def test_nothing_without_a_nats_client(self, tmp_path: Path, rel: str, src: str) -> None:
         assert _extract(tmp_path, rel, src) == []
 
+    @pytest.mark.parametrize(
+        ("path", "source"),
+        [
+            ("a.go", 'import "github.com/nats-io/nats.go"\nmsg, err := nc.Request("orders.get", b, t)\n'),
+            ("a.ts", "import { connect } from 'nats';\nawait nc.request('orders.get', b);\n"),
+            ("a.py", "import nats\nawait nc.request('orders.get', b)\nclient.request('GET', '/x')\n"),
+        ],
+    )
+    def test_nats_request_publishes_to_its_subject(
+        self, tmp_path: Path, path: str, source: str
+    ) -> None:
+        c = _one(_extract(tmp_path, path, source), "provider")
+        assert c.contract_id == "topic::orders.get"
+
     def test_an_unrelated_receiver_is_not_nats(self, tmp_path: Path) -> None:
         assert _extract(tmp_path, "x.ts", _NATS_TS + "store.subscribe('state', h);") == []
 
