@@ -274,7 +274,7 @@ class ChangeDetector:
         ahead = list(reversed(PurePosixPath(link).parts))
         steps: set[str] = set()
         hops = 0
-        while ahead and hops < 40:  # where Linux gives a loop up
+        while ahead and hops <= 40:  # where Linux gives a loop up
             part = ahead.pop()
             if part == "..":
                 here = here.parent
