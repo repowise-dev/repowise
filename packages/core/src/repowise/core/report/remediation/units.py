@@ -37,6 +37,7 @@ from sqlalchemy import select
 
 from repowise.core.analysis.health.effort import effort_bucket
 from repowise.core.analysis.health.grading import format_score
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.report.first_look.model import (
     Item,
     Link,
@@ -211,7 +212,9 @@ class _Collector:
             if found.commits_90d:
                 lines.append(f"{found.commits_90d} commit(s) in 90 days")
             if found.dependents:
-                lines.append(f"{found.dependents} file(s) depend on it")
+                unit = REGISTRY.import_unit(path)
+                what = f"its {unit}" if unit else "it"
+                lines.append(f"{found.dependents} file(s) depend on {what}")
         return lines
 
     def tests(self, path: str) -> dict[str, Any]:

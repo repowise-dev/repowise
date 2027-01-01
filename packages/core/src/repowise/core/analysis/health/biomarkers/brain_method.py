@@ -27,6 +27,8 @@ simple synchronous API).
 
 from __future__ import annotations
 
+from repowise.core.ingestion.languages.registry import REGISTRY
+
 from ..complexity.dispatch import judged_ccn, judged_leaves_out
 from ..models import Severity
 from .base import BiomarkerResult, FileContext, shape_details
@@ -77,6 +79,9 @@ class BrainMethodDetector:
         if central is None:
             return []
 
+        unit = REGISTRY.import_unit(ctx.file_path) or "file"
+        others = "others" if unit == "file" else "files"
+        used_by = f"in a {unit} used by {ctx.dependents_count} {others}"
         out: list[BiomarkerResult] = []
         for fn in ctx.all_functions:
             judged = judged_ccn(fn)
@@ -107,7 +112,7 @@ class BrainMethodDetector:
                         **central,
                         **shape_details(fn),
                     },
-                    reason=f"{reason}, in a file used by {ctx.dependents_count} others",
+                    reason=f"{reason}, {used_by}",
                 )
             )
         return out

@@ -21,6 +21,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from repowise.core.ingestion.languages.registry import REGISTRY
+
 from ....co_change import parse_partners
 from ..queue.eligibility import DeadSpan, dead_spans, dead_target
 from .extract_helper import ACTIVE_CO_CHANGE
@@ -210,6 +212,12 @@ def _relocation_risk(suggestion: RefactoringSuggestion) -> PlanRisk | None:
     if not dependents:
         return None
     files = "1 file" if dependents == 1 else f"{dependents} files"
+    unit = REGISTRY.import_unit(suggestion.file_path)
+    if unit:
+        # The count is the unit's: which of them use this file is not known.
+        what = "what moves" if kind == "split_file" else "the class that changes shape"
+        text = f"{files} use{'s' if dependents == 1 else ''} its {unit}; check them for {what}."
+        return PlanRisk("public_api", text)
     if kind == "split_file":
         verb = "uses" if dependents == 1 else "use"
         text = f"{files} {verb} this file; update them unless it re-exports what moves."

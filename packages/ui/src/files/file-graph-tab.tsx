@@ -5,6 +5,7 @@ import { truncatePath } from "../lib/format";
 import { FilePath } from "../shared/file-path";
 import type { FileDetailGraph, FileGraphNeighbor } from "@repowise-dev/types/files";
 import { isExternal, nodeKind } from "@repowise-dev/types";
+import { Inbound } from "./file-inbound";
 import { FileSection, Fig } from "./file-section";
 
 interface FileGraphTabProps {
@@ -152,8 +153,7 @@ export function FileGraphTab({
         title="Depended on by"
         description={
           <>
-            <Fig>{graph.in_degree}</Fig> {graph.in_degree === 1 ? "file depends" : "files depend"}{" "}
-            on this one
+            <Inbound graph={graph} />
             {shown(graph.dependents.length, graph.in_degree)}. Its PageRank puts it in the{" "}
             <Fig>{pct}th</Fig> percentile of the repository, inside {community}.
           </>
