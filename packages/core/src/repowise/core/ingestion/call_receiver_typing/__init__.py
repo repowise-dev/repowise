@@ -1412,7 +1412,8 @@ class ReceiverTypingMixin(
         """
         counts = {argument_count, signature_parameter_count(symbol.signature or "")}
         scope = (path, symbol.parent_name, symbol.extension_receiver, symbol.name)
-        return any(len(self._overload_return_types.get((*scope, n), ())) > 1 for n in counts)
+        returned = self._overload_returns_of(path)
+        return any(len(returned.get((*scope, n), ())) > 1 for n in counts)
 
     def _written_returned_class(
         self, symbol: Symbol, path: str, awaited: bool = False

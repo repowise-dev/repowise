@@ -699,6 +699,29 @@ async def test_unreadable_database_means_no_seed_not_a_failed_update(tmp_path: P
     assert await load_seed_edges_for_reconciliation(tmp_path) is None
 
 
+def test_a_seeded_graph_is_the_one_add_edge_builds(tmp_path: Path) -> None:
+    rows = [
+        ("a.py", "b.py", {"edge_type": "imports", "imported_names": ["x"]}),
+        ("a.py", "external:os", {"edge_type": "imports"}),
+        ("b.py", "a.py", {"edge_type": "calls", "confidence": 0.9}),
+        # The same pair again: its attributes join those already there.
+        ("a.py", "b.py", {"edge_type": "imports", "type_only": True}),
+    ]
+    builder = GraphBuilder(tmp_path)
+    added = builder.seed_graph_snapshot({"nodes": [("a.py", {}), ("b.py", {})], "edges": rows})
+    graph = builder._graph
+    expected = nx.DiGraph()
+    for source, target, attrs in rows:
+        expected.add_edge(source, target, **attrs)
+
+    assert added == len(rows)
+    assert list(graph.edges(data=True)) == list(expected.edges(data=True))
+    assert list(graph.in_edges(data=True)) == list(expected.in_edges(data=True))
+    assert graph["a.py"]["b.py"] is graph.pred["b.py"]["a.py"]
+    graph["b.py"]["a.py"]["confidence"] = 0.5
+    assert rows[2][2]["confidence"] == 0.9
+
+
 def test_full_build_restores_rows_for_unparsed_files_from_prior_snapshot() -> None:
     previous_graph = nx.DiGraph()
     previous_graph.add_node("a.py::run", file_path="a.py")
