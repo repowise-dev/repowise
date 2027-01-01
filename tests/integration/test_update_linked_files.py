@@ -98,4 +98,9 @@ def test_a_link_is_found_by_the_file_it_ends_at(tmp_path, absolute) -> None:
     (tmp_path / "pkg" / "core.py").write_text(_LONGER, encoding="utf-8")
     found = {diff.path for diff in ChangeDetector(tmp_path).get_working_tree_changes()}
     assert found == {"alias.py", "pkg/core.py"}
+    if not absolute:  # the folder link itself moves
+        repo.git.checkout("--", "pkg/core.py")
+        (tmp_path / "current").unlink()
+        found = {diff.path for diff in ChangeDetector(tmp_path).get_working_tree_changes()}
+        assert "alias.py" in found
     repo.close()

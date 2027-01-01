@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import difflib
 import os
-import posixpath
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -269,20 +268,25 @@ class ChangeDetector:
         return {link for link in links if not paths.isdisjoint(self._link_steps(link))}
 
     def _link_steps(self, link: str) -> set[str]:
-        """Each path *link* goes through to its file, that one included, if it exists or not."""
+        """Every path of the index that *link* goes through to its file, each link on the
+        way and the file itself included, whether it exists or not."""
+        root = here = Path(os.path.realpath(self.repo_path))
+        ahead = list(reversed(PurePosixPath(link).parts))
         steps: set[str] = set()
-        path = link
-        while path not in steps:
-            steps.add(path)
-            # A folder on the way can be a link as well.
-            steps.update(map(str, PurePosixPath(path).parents))
-            if not (self.repo_path / path).is_symlink():
-                break
-            target = os.readlink(self.repo_path / path).replace("\\", "/")
-            path = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
-        real, root = (os.path.realpath(p) for p in (self.repo_path / link, self.repo_path))
-        if Path(real).is_relative_to(root):
-            steps.add(Path(real).relative_to(root).as_posix())
+        hops = 0
+        while ahead and hops < 40:  # where Linux gives a loop up
+            part = ahead.pop()
+            if part == "..":
+                here = here.parent
+                continue
+            here /= part
+            if here.is_relative_to(root):
+                steps.add(here.relative_to(root).as_posix())
+            if here.is_symlink():
+                hops += 1
+                target = Path(os.readlink(here).removeprefix("\\\\?\\"))
+                here = Path(target.anchor) if target.is_absolute() else here.parent
+                ahead += reversed(target.relative_to(target.anchor).parts)
         return steps
 
     def get_content_changes(
