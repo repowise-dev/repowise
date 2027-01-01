@@ -320,14 +320,12 @@ class HeritageResolver:
 
     def _kind(self, file_path: str, rel: HeritageRelation, parent_id: str) -> str:
         """*rel*'s kind. C# reads it off the parent's name, which an alias hides."""
-        if (
-            rel.kind == "extends"
-            and self._parsed_files[file_path].file_info.language == "csharp"
-            and not parent_id.endswith(f"::{rel.parent_name}")
-            and self._imported_parents.is_kind(parent_id, frozenset({"interface"}))
+        if self._parsed_files[file_path].file_info.language != "csharp" or parent_id.endswith(
+            f"::{rel.parent_name}"
         ):
-            return "implements"
-        return rel.kind
+            return rel.kind
+        interface = self._imported_parents.is_kind(parent_id, frozenset({"interface"}))
+        return "implements" if interface else "extends"
 
     def _child_id(self, file_path: str, rel: HeritageRelation) -> str:
         """The symbol id of the type *rel* is written on."""

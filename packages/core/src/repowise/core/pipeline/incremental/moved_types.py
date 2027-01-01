@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from repowise.core.ingestion.graph._stem import stem_key
+from repowise.core.ingestion.heritage_imports import importable_types
 from repowise.core.ingestion.heritage_resolver import is_shared_type
 from repowise.core.ingestion.models import TS_JS_LANGUAGES
 from repowise.core.ingestion.ts_declarations import is_declaration_file
@@ -54,23 +55,8 @@ def _types(parsed: Any | None) -> dict[str, list[str]]:
     return found
 
 
-def _for_renames(parsed: Any | None) -> dict[str, tuple[Any, ...]]:
-    """What a base imported from *parsed* under another name depends on, per type it declares."""
-    if parsed is None:
-        return {}
-    imported = {b.local_name for imp in parsed.imports for b in imp.bindings}
-    kinds: dict[str, list[str]] = defaultdict(list)
-    for sym in parsed.symbols:
-        if is_shared_type(sym):
-            kinds[sym.name] += (sym.id, sym.kind)
-    return {
-        name: (*held, name in imported, parsed.export_aliases.get(name, name))
-        for name, held in kinds.items()
-    }
-
-
 def _found_by_renames(before: Any | None, after: Any | None) -> frozenset[str]:
-    old, new = _for_renames(before), _for_renames(after)
+    old, new = (importable_types(p) if p is not None else {} for p in (before, after))
     return frozenset(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
 
 

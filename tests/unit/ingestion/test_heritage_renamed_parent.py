@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.heritage_imports import ImportedParents
 
 # The parent's file and text, then the child's, then a decoy's. Each child has its parent's own
 # name, the usual reason for the rename, and the decoy declares the alias as another type.
@@ -244,8 +245,24 @@ def test_a_csharp_alias_names_the_type_of_its_namespace(tmp_path: Path) -> None:
             "two/src/main/kotlin/a/Real.kt": "package a\nopen class Real\n",
             "app/src/main/kotlin/q/Child.kt": "package q\nimport a.Real as Port\nclass Child : Port()\n",
         },
+        {
+            "a.py": "class Box:\n    class Real: ...\n",
+            "child.py": "from a import Real as Port\n\n\nclass Child(Port): ...\n",
+        },
+        {
+            "src/real.ts": "class Real {}\nexport { Real as Case };\n",
+            "src/child.ts": "import { Real as Port } from './real';\nexport class Child extends Port {}\n",
+        },
+        {
+            "src/contracts.rs": "pub mod inner { pub trait Real {} }\n",
+            "src/services.rs": "use crate::contracts::Real as Port;\npub trait Child: Port {}\n",
+            "src/other.rs": "",
+        },
     ],
-    ids=["python-rebound", "scala-block", "csharp-block", "php-block", "rust-derive", "two-of-a-name"],
+    ids=[
+        "python-rebound", "scala-block", "csharp-block", "php-block", "rust-derive",
+        "two-of-a-name", "python-nested", "typescript-not-exported", "rust-inner-module",
+    ],
 )
 def test_an_import_that_does_not_settle_the_parent_adds_no_edge(
     tmp_path: Path, files: dict[str, str]
@@ -267,10 +284,16 @@ def test_a_second_declaration_in_the_tests_keeps_the_autoloaded_parent(tmp_path:
     assert parents == {("app/Api/Api.php::Api", "app/Http/Controller.php::Controller")}
 
 
-def test_a_csharp_alias_of_an_interface_is_implemented(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("alias", "kind", "edge_type"),
+    [("Port", "interface", "implements"), ("IParent", "class", "extends")],
+)
+def test_a_csharp_edge_is_of_the_kind_the_alias_hides(
+    tmp_path: Path, alias: str, kind: str, edge_type: str
+) -> None:
     files = {
-        "src/IMailer.cs": "namespace A;\npublic interface IMailer {}\n",
-        "src/Child.cs": "using Port = A.IMailer;\nnamespace B;\npublic class Child : Port {}\n",
+        "src/Real.cs": f"namespace A;\npublic {kind} Real {{}}\n",
+        "src/Child.cs": f"using {alias} = A.Real;\nnamespace B;\npublic class Child : {alias} {{}}\n",
     }
     for rel, text in files.items():
         (tmp_path / rel).parent.mkdir(exist_ok=True)
@@ -278,8 +301,40 @@ def test_a_csharp_alias_of_an_interface_is_implemented(tmp_path: Path) -> None:
     parser, builder = ASTParser(), GraphBuilder(repo_path=tmp_path)
     for fi in FileTraverser(tmp_path).traverse():
         builder.add_file(parser.parse_file(fi, Path(fi.abs_path).read_bytes()))
-    edge = builder.build().get_edge_data("src/Child.cs::Child", "src/IMailer.cs::IMailer")
-    assert edge is not None and edge["edge_type"] == "implements"
+    edge = builder.build().get_edge_data("src/Child.cs::Child", "src/Real.cs::Real")
+    assert edge is not None and edge["edge_type"] == edge_type
+
+
+def test_a_php_class_is_named_in_any_case(tmp_path: Path) -> None:
+    parents = _parents(
+        tmp_path,
+        {
+            "app/Http/Controller.php": _PHP_CONTROLLER,
+            "app/Api/Api.php": "<?php\nnamespace App\\Api;\nuse App\\HTTP\\CONTROLLER as Port;\n"
+            "class Api extends Port {}\n",
+        },
+    )
+    assert parents == {("app/Api/Api.php::Api", "app/Http/Controller.php::Controller")}
+
+
+def test_a_class_at_the_top_is_imported_and_not_the_nested_one_of_its_name(tmp_path: Path) -> None:
+    parents = _parents(
+        tmp_path,
+        {
+            "a.py": "class Box:\n    class Real: ...\n\n\nclass Real: ...\n",
+            "child.py": "from a import Real as Port\n\n\nclass Child(Port): ...\n",
+        },
+    )
+    assert parents == {("child.py::Child", "a.py::Real")}
+
+
+def test_a_type_of_a_file_without_a_parse_is_no_parent(tmp_path: Path) -> None:
+    child = tmp_path / "Child.cs"
+    child.write_text("using Port = A.Real;\nclass Child : Port {}\n", encoding="utf-8")
+    fi = next(iter(FileTraverser(tmp_path).traverse()))
+    parsed = ASTParser().parse_file(fi, child.read_bytes())
+    parents = ImportedParents({"Child.cs": parsed}, {"Real": ["Gone.cs::Real"]})
+    assert parents.parent("Child.cs", parsed.heritage[0]) == (True, None)
 
 
 def test_a_default_import_keeps_the_name_the_file_gives_it(tmp_path: Path) -> None:

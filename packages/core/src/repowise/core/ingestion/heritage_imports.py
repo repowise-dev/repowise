@@ -5,18 +5,22 @@ up finds an unrelated type really called that. The import says which type is mea
 parent it renames is that type or nothing: no other tier may answer for it. A PHP ``use``
 always says the namespace too, so it settles the parent renamed or not.
 
-Ceilings: no edge through a barrel or a package that only forwards the type, to a type two
-files declare (a C# partial class), or to a C# alias of a nested or generic type or of a
-name without its namespace. Not read here, so left to the other tiers: a default import, a
-C# alias that another file's ``global using`` makes, a ``use`` in a PHP file of several
-namespaces, and a name ``#[derive]`` lists, which is a macro.
+Ceilings: no edge through a barrel or a package that only forwards the type, to a type its
+file exports under another name as well, to one two files declare (a C# partial class), or
+to a C# alias of a nested or generic type or of a name without its namespace. Not read
+here, so left to the other tiers: a default import, a C# alias that another file's
+``global using`` makes, a ``use`` in a PHP file of several namespaces, and a name
+``#[derive]`` lists, which is a macro.
 """
 
 from __future__ import annotations
 
+import re
+from collections import defaultdict
 from collections.abc import Mapping
 from typing import Any
 
+from .lang_helpers.python import is_local_definition
 from .models import TS_JS_LANGUAGES, HeritageRelation, Import, NamedBinding, ParsedFile
 from .symbol_identity import file_of_symbol
 from .type_engine.facts import unpack_header
@@ -34,6 +38,8 @@ _FITTING: dict[tuple[str, str], frozenset[str]] = {
 }
 #: What a file may make of an imported name by assigning to it.
 _VALUES = frozenset({"constant", "variable", "function"})
+#: The languages that import only what stands at the top of a module.
+_TOP_LEVEL_IMPORTS = frozenset({"python"}) | TS_JS_LANGUAGES
 _JVM_IMPORTERS = frozenset({"kotlin", "scala"})
 
 
@@ -41,6 +47,29 @@ def _fitting_kinds(language: str, relation: str) -> frozenset[str]:
     return (
         _FITTING.get((language, relation)) or _FITTING.get((language, "")) or _FITTING["", ""]
     )
+
+
+def importable_types(parsed: ParsedFile) -> dict[str, tuple[tuple[str, str, str | None], ...]]:
+    """What an import that names *parsed*'s file can mean: ``{name: ((id, kind, holder), ...)}``.
+
+    An update compares this to tell whom an edit reaches, so a new condition belongs here.
+    """
+    # Names the file takes from another file, or exports as another name than its own.
+    elsewhere = {b.local_name for imp in parsed.imports for b in imp.bindings}
+    for exported, local in parsed.export_aliases.items():
+        if exported not in ("default", local):
+            elsewhere |= {exported, local}
+    top_only = parsed.file_info.language in _TOP_LEVEL_IMPORTS
+    found: dict[str, list[tuple[str, str, str | None]]] = defaultdict(list)
+    for sym in parsed.symbols:
+        if (
+            sym.kind in _FITTING["", ""]
+            and sym.name not in elsewhere
+            and not (top_only and sym.parent_name)
+            and not is_local_definition(sym)
+        ):
+            found[sym.name].append((sym.id, sym.kind, sym.parent_name))
+    return {name: tuple(types) for name, types in found.items()}
 
 
 class ImportedParents:
@@ -58,6 +87,9 @@ class ImportedParents:
         self._jvm_index = jvm_index
         #: The file last asked about, and what its imports bind.
         self._bound_names: tuple[str, dict[str, list[tuple[Import, NamedBinding]]]] = ("", {})
+        #: :func:`importable_types` by file, and every type's id by its name in lower case.
+        self._importable: dict[str, dict[str, tuple[tuple[str, str, str | None], ...]]] = {}
+        self._folded: dict[str, list[str]] | None = None
         #: The ids of each file's top-level types, by their namespace.
         self._namespaces: dict[str, dict[str, set[str]]] = {}
 
@@ -135,7 +167,7 @@ class ImportedParents:
         """The type *binding* renames, in the file its import resolved to."""
         source, name = binding.source_file or imp.resolved_file or "", binding.exported_name
         parsed = self._parsed_files.get(source)
-        if parsed is None or name is None or parsed.export_aliases.get(name, name) != name:
+        if parsed is None or name is None:
             return None
         if language in _JVM_IMPORTERS and (
             # The resolver may have matched the file by its name alone.
@@ -143,11 +175,13 @@ class ImportedParents:
             or self._jvm_index.files_for_fqn(imp.module_path) != (source,)
         ):
             return None
-        if any(name == b.local_name for i in parsed.imports for b in i.bindings):
-            return None  # the file passes on another file's type of the name
+        if source not in self._importable:
+            self._importable[source] = importable_types(parsed)
+        path = (None, "", *re.split(r"\W+", imp.module_path))
+        found = [t for t in self._importable[source].get(name, ()) if t[2] in path]
         kinds = _fitting_kinds(language, rel.kind)
-        ids = {i for i in self._types_by_name.get(name, ()) if file_of_symbol(i) == source}
-        return ids.pop() if len(ids) == 1 and self.is_kind(min(ids), kinds) else None
+        fits = any(kind in kinds for _, kind, _ in found)
+        return found[0][0] if fits and len({type_id for type_id, *_ in found}) == 1 else None
 
     def _named(
         self,
@@ -161,12 +195,13 @@ class ImportedParents:
         if len(names) != 1:
             return None
         namespace, _, name = names.pop().rpartition(separator)
-        if language == "php":  # its facts hold names in lower case, as PHP compares them
-            namespace = namespace.lower()
+        named = self._types_by_name.get(name, ())
+        if language == "php":  # its names match in any case, and its facts hold them in lower
+            namespace, named = namespace.lower(), self._named_in_any_case(name.lower())
         kinds = _fitting_kinds(language, rel.kind)
         found = {
             type_id
-            for type_id in self._types_by_name.get(name, ())
+            for type_id in named
             if type_id in self._top_level(file_of_symbol(type_id), language).get(namespace, ())
             and self.is_kind(type_id, kinds)
         }
@@ -176,14 +211,22 @@ class ImportedParents:
             found = {type_id for type_id in found if file_of_symbol(type_id) in sources}
         return found.pop() if len(found) == 1 else None
 
+    def _named_in_any_case(self, name: str) -> list[str]:
+        if self._folded is None:
+            self._folded = defaultdict(list)
+            for written, ids in self._types_by_name.items():
+                self._folded[written.lower()] += ids
+        return self._folded.get(name, [])
+
     def is_kind(self, type_id: str, kinds: frozenset[str]) -> bool:
-        symbols = self._parsed_files[file_of_symbol(type_id)].symbols
+        parsed = self._parsed_files.get(file_of_symbol(type_id))
+        symbols = parsed.symbols if parsed is not None else ()
         return any(s.id == type_id and s.kind in kinds for s in symbols)
 
     def _top_level(self, path: str, language: str) -> dict[str, set[str]]:
         """The ids of the types *path* declares in no other type, by their namespace."""
-        parsed = self._parsed_files[path]
-        if parsed.file_info.language != language or parsed.flow is None:
+        parsed = self._parsed_files.get(path)
+        if parsed is None or parsed.file_info.language != language or parsed.flow is None:
             return {}
         held = self._namespaces.get(path)
         if held is None:

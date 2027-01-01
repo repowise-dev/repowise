@@ -651,7 +651,8 @@ def _files_typed_by_name(
     found: set[str] = set()
     for path, parsed in parsed_files.items():
         written = (*(r.parent_name for r in parsed.heritage), *(t.type_name for t in parsed.type_refs))
-        words = {word for name in written for word in _NAME_WORD.findall(name)}
+        # The name whole too: an alias may be a raw identifier of Rust (``r#default``).
+        words = {word for name in written for word in (name, *_NAME_WORD.findall(name))}
         if not words.isdisjoint(names) or any(word.lower() in stems for word in words):
             found.add(path)
     return found

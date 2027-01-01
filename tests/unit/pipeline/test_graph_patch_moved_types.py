@@ -229,6 +229,19 @@ _TS_BASE = {
     "src/use.ts": "import { Shelf as Base } from './shelf';\nexport class Use extends Base {}\n",
 }
 
+_JS_BASE = {
+    "src/other.js": "export class Base { stop() {} }\n",
+    "src/shelf.js": "export class Shelf { run() {} }\n",
+    "src/use.js": "import { Shelf as Base } from './shelf.js';\nexport class Use extends Base {}\n",
+}
+_RS_BASE = {
+    "Cargo.toml": '[package]\nname = "app"\nversion = "0.1.0"\n',
+    "src/lib.rs": "pub mod shelf;\npub mod used;\n",
+    "src/shelf.rs": "pub trait Shelf { fn run(&self); }\n",
+    "src/used.rs": "use crate::shelf::Shelf as Base;\npub trait Use: Base {}\n",
+}
+
+
 @pytest.mark.parametrize("back", [False, True], ids=["forth", "back"])
 @pytest.mark.parametrize(
     ("files", "edits"),
@@ -256,11 +269,37 @@ _TS_BASE = {
             {"src/shelf.ts": "import { Shelf as S } from './x';\nexport class Shelf { run() {} }\n"},
             id="typescript other import",
         ),
+        pytest.param(_JS_BASE, {"src/shelf.js": "export class Case {}\n"}, id="javascript gone"),
+        pytest.param(
+            _JS_BASE,
+            {"src/shelf.js": "class Shelf { run() {} }\nexport { Shelf as Case };\n"},
+            id="javascript export renamed",
+        ),
+        pytest.param(_RS_BASE, {"src/shelf.rs": "pub struct Shelf;\n"}, id="rust kind"),
+        pytest.param(
+            # A plain ``default`` names no trait: the Rust grammar reads it as a keyword.
+            {**_RS_BASE, "src/used.rs": _RS_BASE["src/used.rs"].replace("Base", "r#default")},
+            {"src/shelf.rs": "pub trait Case {}\n"},
+            id="rust raw name gone",
+        ),
     ],
 )
 def test_a_changed_base_imported_under_another_name_equals_a_full_build(
-    tmp_path: Path, files: dict[str, str], edits: dict[str, str | None], back: bool
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    files: dict[str, str],
+    edits: dict[str, str | None],
+    back: bool,
 ) -> None:
+    """Each edit takes the base away, or leaves it alone where it declares it still."""
+    linked = back or any(kept in request.node.name for kept in ("twice", "other import"))
+    start, end = files, {**files, **edits}
     if back:
-        files, edits = {**files, **edits}, {path: files.get(path) for path in edits}
-    _update(tmp_path, files, edits)
+        start, end = end, files
+    repo = PatchedRepo(tmp_path, start)
+    plan, wrong, _ = repo.update({p: t for p, t in end.items() if t is not None})
+    assert plan.eligible, plan.reason
+    assert not wrong, "\n".join(wrong)
+    edges = ((key, dict(data).get("edge_type")) for key, data in repo.full[1].items())
+    bases = {v for (u, v), kind in edges if u.endswith("::Use") and kind in ("extends", "implements")}
+    assert {base.split("::")[1] for base in bases} == ({"Shelf"} if linked else set())
