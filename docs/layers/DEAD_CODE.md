@@ -22,8 +22,8 @@ repowise dead-code --kind unused_export --format json
 ```
  Kind              File / Symbol            Confidence  Ready?  Lines  Reason
  unused_export     formatLegacyDate               100%    ✓       14  Public symbol 'formatLegacyDate' has no importers
- unreachable_file  src/legacy/parser.ts            60%    ✗      212  File has no importers (in_degree=0)
- unreachable_file  config/feature_flags.py         60%    ✗       31  File has no importers (in_degree=0)
+ unreachable_file  src/legacy/parser.ts            60%    ✗      212  No file was found that imports this one
+ unreachable_file  config/feature_flags.py         60%    ✗       31  No file was found that imports this one
 
 Cleanup-candidate lines: 14 · findings by confidence: high 1, medium 2
 ```
@@ -108,6 +108,11 @@ evidence line.
   a JS framework loads from (Next.js, Nuxt, Astro and others).
 - **It is docs or example code**, which a docs build can include by path.
 - **Its own file uses it**, so only the `export` is unneeded.
+- **It is part of an application whose build publishes its jar too** (Maven and
+  Gradle), so another project may use it.
+- **Its declaration runs a call when the file loads**, such as a registration,
+  which deleting it would remove too. In JavaScript and TypeScript any call in the
+  declaration counts, elsewhere a value that starts with one.
 - **It carries a mark we do not know to be harmless.** Something may look for an
   attribute, annotation or decorator on it or on one of its members, such as a
   route, a plugin or a serializer. Such a finding needs a look.
@@ -254,7 +259,8 @@ There is no allowlist file for dead-code findings. Use the dashboard status.
 
 `unused_method` lists C# methods, private ones included, that nothing in the
 repository uses. A method that only unused methods call is unused too, and its
-evidence names them. A call of an interface or base method counts as a use of
+reason names them. An interface method and its implementations are removed
+together, and the reason names those too. A call of an interface or base method counts as a use of
 every implementation and override. A use in a test counts as a use.
 
 A method is left out when something Repowise cannot see may run it, such as an

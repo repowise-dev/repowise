@@ -17,6 +17,9 @@ A script whose name is computed (``js/${key}.js``) loads the files of that
 folder whose name another file writes, which is where the key comes from. A
 script nothing names stays reported.
 
+A script that computes the path of a module it requires loads each file the path
+can mean (:mod:`.computed_requires`), whole, as its exports are read from a variable.
+
 An export of a loaded script is used when a page loading it writes its name.
 Documentation includes a whole class file, so all of it is used.
 """
@@ -37,6 +40,7 @@ from ...ingestion.languages.text_loads import (
     page_loads,
     strip_comments,
 )
+from .computed_requires import files_loaded_by_computed_path
 from .mentions import JS_IDENTIFIER_RE, Mentions
 from .models import DeadCodeFindingData, DeadCodeKind
 from .risk_factors import BROWSER_SCRIPT_SUFFIXES
@@ -65,6 +69,7 @@ def drop_text_loaded(
     index = _PathIndex(mentions, judged, repo_root)
     unread_texts = list(unread())
     whole = _wholly_loaded(index, source_map, unread_texts)
+    whole |= files_loaded_by_computed_path(judged, source_map)
     pages = _pages_loading(index, judged, source_map, unread_texts)
     if not whole and not pages:
         return findings

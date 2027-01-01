@@ -19,6 +19,7 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.test_paths import is_test_related_path
 
 from .structural import api_symbols, as_markdown, code_span, oneline, signature
@@ -193,7 +194,10 @@ def file_facts(ctx: Any) -> dict[str, Any]:
         "purpose": purpose,
         "defines": [code_span(s["name"]) for s in top_level[:named]],
         "defines_more": len(top_level) - len(top_level[:named]),
-        "importers": _importers(list(ctx.dependents), ctx.dependents_not_importing),
+        "importers": {
+            **_importers(list(ctx.dependents), ctx.dependents_not_importing),
+            "unit": REGISTRY.import_unit(ctx.file_path),
+        },
         "imports": _neighbours(
             [p for p in ctx.dependencies if p not in ctx.dependencies_not_imported]
         ),

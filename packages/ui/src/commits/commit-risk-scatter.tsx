@@ -135,7 +135,8 @@ export function CommitRiskScatter({
               key={`x-${d}`}
               x={padding.left + (d / xMaxLog) * innerW}
               y={padding.top + innerH + 14}
-              textAnchor="middle"
+              // A label centred on the right edge would be cut.
+              textAnchor={d / xMaxLog > 0.95 ? "end" : "middle"}
               fontSize="10"
               fill="var(--color-text-tertiary)"
             >

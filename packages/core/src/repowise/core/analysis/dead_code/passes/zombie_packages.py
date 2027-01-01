@@ -22,9 +22,9 @@ from ..constants import (
 )
 from ..entry_shape import defines_main_function, is_program
 from ..file_reachability import _NON_DEPENDENCY_EDGES
-from ..finding_helpers import _LINES_UNKNOWN, _is_synthetic_node
+from ..finding_helpers import _is_synthetic_node
 from ..jvm_reachability import defines_main
-from ..models import DeadCodeFindingData, DeadCodeKind
+from ..models import _LINES_UNKNOWN, DeadCodeFindingData, DeadCodeKind
 from ..risk_factors import path_risk_factors
 
 if TYPE_CHECKING:

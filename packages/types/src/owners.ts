@@ -166,6 +166,11 @@ export interface KnowledgeMatrixAuthor {
   last_commit_at: string | null;
   /** Committed in the 90 days before HEAD. */
   active: boolean;
+  /**
+   * The key this person is listed under first, when the same full name also
+   * commits from another address. Shares stay per key. Absent on older servers.
+   */
+  same_as?: string | null;
 }
 
 /** [index into `authors`, share of the file's human commits (0-1)]. */

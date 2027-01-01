@@ -50,8 +50,21 @@ describe("ContractLinksTable", () => {
     expect(screen.getAllByText("users-client.ts").length).toBeGreaterThan(0);
   });
 
+  it("leaves the confidence out when every link has the same one", () => {
+    render(<ContractLinksTable links={[link(), link({ contract_id: "http::GET::/other" })]} />);
+    expect(screen.queryByText("90%")).toBeNull();
+    expect(screen.queryByText("Confidence")).toBeNull();
+  });
+
   it("renders the type and the confidence as a plain figure", () => {
-    render(<ContractLinksTable links={[link({ confidence: 0.75, contract_type: "socket" })]} />);
+    render(
+      <ContractLinksTable
+        links={[
+          link({ confidence: 0.75, contract_type: "socket" }),
+          link({ contract_id: "http::GET::/other" }),
+        ]}
+      />,
+    );
     expect(screen.getAllByText("Socket").length).toBeGreaterThan(0);
     expect(screen.getAllByText("75%").length).toBeGreaterThan(0);
   });

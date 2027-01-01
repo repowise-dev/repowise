@@ -388,6 +388,7 @@ Per file:
 | `hotspot_score` | 0 to 1 churn percentile |
 | `health_score` | 0 to 10 |
 | `dependents_count` | Direct structural dependents. A floor |
+| `dependents_of` | Go and Swift files only: `package` or `module`. An import there names that and not the file, so the dependent counts and lists are its, and the file's own are not known |
 | `co_change_partners` | Top three: `file_path`, `support` (shared commits), `conf_ab`, `has_import_link`. Shipped code first. `co_change_partners_total` counts all. Correlation only |
 | `co_change_window` | Only with `since`: `since` and `target_commits`, and `support` counts that window. `applied: false` with a `reason` when no checkout could be walked |
 | `primary_owner` | Always, with the owner clause in `risk_summary` |

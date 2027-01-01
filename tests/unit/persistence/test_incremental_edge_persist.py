@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from sqlalchemy import select
+from sqlalchemy import text as sql
 
 from repowise.core.ids import ASSET_NODE_TYPE, framework_asset_id
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
@@ -739,3 +740,26 @@ async def test_a_short_graph_leaves_the_anchor_edges_alone(async_session, tmp_pa
     await async_session.commit()
 
     assert ("framework:nextjs", "a.py", "framework") in await _db_edge_set(async_session, repo.id)
+
+
+async def test_a_full_write_has_edge_statistics_before_it_ends(async_session, tmp_path):
+    """The health rows written next read the edges through the planner."""
+    (tmp_path / "a.py").write_text("import b\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("x = 1\n", encoding="utf-8")
+    repo = await insert_repo(async_session)
+    gb, parsed = _build_graph(tmp_path)
+
+    await persist_ingestion(
+        SimpleNamespace(
+            parsed_files=parsed,
+            graph_builder=gb,
+            external_systems=[],
+            execution_flow_report=None,
+            source_map={},
+        ),
+        async_session,
+        repo.id,
+    )
+
+    rows = await async_session.execute(sql("SELECT DISTINCT tbl FROM sqlite_stat1"))
+    assert [row[0] for row in rows] == ["graph_edges"]

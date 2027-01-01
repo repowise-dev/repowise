@@ -268,11 +268,10 @@ _REACHED = "reliable_entry_reachability"
 
 FINDINGS = (
     Known(
-        "entry-points: the list keeps a file that is no entry point any more, and findings "
-        "keep what they say about being reached from one",
+        "entry-points: findings keep what they say about being reached from a file that is no "
+        "entry point any more",
         (
             f"health_findings[io_in_loop].details_json/{_REACHED}",
-            "kg_project_meta.entry_points_json",
             "performance_opportunities[io_in_loop].details_json/facets",
             f"performance_opportunities[io_in_loop].details_json/{_REACHED}",
             f"refactoring_suggestions.evidence_json/{_REACHED}",

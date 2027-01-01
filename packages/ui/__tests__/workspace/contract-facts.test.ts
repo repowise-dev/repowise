@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { contractMetaEntries, missingRouteProse } from "../../src/workspace/contract-facts.js";
+import { contractMetaEntries, contractMetaText, missingRouteProse } from "../../src/workspace/contract-facts.js";
 
 const place = (n: number) => ({ symbol_id: `app/db.py::Store::f${n}`, verb: "insert", line: n });
 
@@ -7,6 +7,17 @@ it("names the other functions that use a table", () => {
   expect(contractMetaEntries({ places: [place(12)], table: "orders" })).toEqual([
     ["table", "orders"],
     ["places", "Store.f12 (insert, line 12)"],
+  ]);
+});
+
+it("keeps recorded values for a prompt and words them for a reader", () => {
+  const meta = { extraction_layer: "regex", framework: "spring_gateway", table: "user_roles" };
+  const entries = contractMetaEntries(meta);
+  expect(entries.map(([, value]) => value)).toEqual(Object.values(meta));
+  expect(entries.map(([key, value]) => contractMetaText(key, value))).toEqual([
+    "Text pattern",
+    "spring gateway",
+    "user_roles",
   ]);
 });
 

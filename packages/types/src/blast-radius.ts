@@ -46,6 +46,8 @@ export interface CochangeWarning {
 
 export interface ReviewerEntry {
   email: string;
+  /** The same person's further addresses, counted in this row. Absent on older servers. */
+  other_emails?: string[];
   /** Display name from git history; only on a change analysis. */
   name?: string | null;
   files: number;
@@ -196,6 +198,8 @@ export interface AffectedSignal {
 /** Who owns some of the changed files, by primary authorship. */
 export interface ChangedOwner {
   email: string;
+  /** The same person's further addresses, counted in this row. Absent on older servers. */
+  other_emails?: string[];
   name: string | null;
   /** Changed files this person is the primary owner of. */
   files: number;

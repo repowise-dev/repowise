@@ -45,7 +45,7 @@ Row shapes (field names are the SQL columns):
     ``dead_code_findings`` rows: ``kind``, ``file_path``, ``symbol_name``,
     ``start_line``, ``end_line``, ``confidence``, ``safe_to_delete``,
     ``status``. A unit an open row of :data:`DEAD_CONFIDENCE` or more (or one
-    safe to delete) covers is ``unreachable``: the fix is to delete it.
+    safe to delete) covers is ``unreachable``: whether it is used comes first.
 ``function_changes``
     ``git_function_blame`` ``mod_count`` by ``symbol_id`` (``path::name``):
     the commits that changed each function. ``None`` when the repository keeps

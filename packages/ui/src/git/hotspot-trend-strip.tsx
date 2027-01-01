@@ -3,6 +3,7 @@
 import * as React from "react";
 import { TrendingUp, TrendingDown, Minus } from "lucide-react";
 import { cn } from "../lib/cn";
+import { ordinal } from "../lib/format";
 import { FilePath } from "../shared/file-path";
 
 export interface TrendStripHotspot {
@@ -85,7 +86,7 @@ export function HotspotTrendStrip({
               <TrendBadge trend={trend} />
               <FilePath path={h.file_path} fold className="flex-1 text-[var(--color-text-primary)]" />
               <span className="shrink-0 tabular-nums text-[var(--color-text-tertiary)]">
-                {Math.round(h.churn_percentile)}th %ile
+                {ordinal(Math.round(h.churn_percentile))} percentile
               </span>
               {h.bus_factor <= 1 && (
                 <span className="shrink-0 rounded-full border border-[var(--color-error)]/40 bg-[var(--color-error)]/10 px-1.5 py-0.5 text-[10px] font-medium text-[var(--color-error)]">

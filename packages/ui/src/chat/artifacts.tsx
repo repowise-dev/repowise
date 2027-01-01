@@ -40,7 +40,7 @@ import type { Severity } from "../health/tokens";
 import { Markdown } from "../shared/markdown";
 import { MermaidDiagram } from "../wiki/mermaid-diagram";
 import { getPageTypeLabel } from "../lib/page-types";
-import { formatNumber } from "../lib/format";
+import { formatNumber, ordinal } from "../lib/format";
 import { DEFAULT_DEAD_CODE_LEDE_LABELS, notJudgedLanguages } from "../dead-code/dead-code-lede";
 
 // ---------------------------------------------------------------------------
@@ -195,7 +195,7 @@ type NormalizedRiskTarget = {
 };
 
 function formatHotspotPct(score: number): string {
-  return `${Math.round(score * 100)}th`;
+  return ordinal(Math.round(score * 100));
 }
 
 function normalizeRiskTargets(data: RiskReportArtifactData): NormalizedRiskTarget[] {
@@ -1045,7 +1045,7 @@ function DeadCodeRow({
         </span>
       </div>
       <div className="text-xs text-[var(--color-text-tertiary)] mt-0.5">
-        {finding.kind}
+        {finding.kind.replace(/_/g, " ")}
         {showLines && typeof finding.lines === "number" && (
           <> · {finding.lines} lines</>
         )}

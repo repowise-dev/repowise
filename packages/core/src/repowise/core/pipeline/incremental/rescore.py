@@ -211,6 +211,8 @@ async def rescore_health_from_store(
                 f"Health re-score: [cyan]{len(parsed_files)} files[/cyan], "
                 f"[yellow]{len(report.findings)} findings[/yellow]"
             )
+            if report.clone_note:
+                log(f"[yellow]{report.clone_note}[/yellow]")
             await _save_rescore(
                 session,
                 repo,

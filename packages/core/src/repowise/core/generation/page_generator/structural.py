@@ -28,6 +28,7 @@ from typing import Any
 
 import structlog
 
+from ...ingestion.languages.registry import REGISTRY
 from ..models import (
     GENERATION_LEVELS,
     TEMPLATE_PAGE_CONFIDENCE,
@@ -478,6 +479,13 @@ def group_paths(paths: Iterable[str], limit: int = 25) -> list[dict[str, Any]]:
     )
 
 
+def takes_an(name: str) -> bool:
+    """Whether *name* reads with "an": "an Elixir file", "an F# file", but "a C# file"."""
+    letter, following = name[:1], name[1:2]
+    spelled_out = not following.islower()
+    return bool(letter) and (letter in "AEIOaeio" or (spelled_out and letter in "FHLMNRS"))
+
+
 def register_filters(env: Any) -> None:
     """Register every filter the deterministic templates use on *env*.
 
@@ -490,6 +498,8 @@ def register_filters(env: Any) -> None:
 
     for name, fn in (
         ("oneline", oneline),
+        ("language_name", REGISTRY.display_name),
+        ("takes_an", takes_an),
         ("as_markdown", as_markdown),
         ("signature", signature),
         # Page shaping the templates cannot express: the split between

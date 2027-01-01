@@ -1,4 +1,4 @@
-"""What an empty callers/callees/used_by list actually rests on.
+"""What an empty callers/callees/used_by list, or a short callers list, actually rests on.
 
 An empty list from the call graph reads the same whether the resolver bound
 almost every call site in that language or guessed at most of them. These
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Collection
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -190,6 +191,36 @@ def _may_run_as_a_namesake(node: GraphNode) -> bool:
     return json.loads(node.community_meta_json or "{}").get("defined_by", "") is None
 
 
+def _open_callers(calls: StoredOpenCalls, node: GraphNode, listed: Collection[str]) -> int:
+    """How many functions hold an undecided call that may run *node*, less those already
+    *listed*. A call from its own body is no caller, as in the lists this stands beside."""
+    return len({call.caller for call in calls.reaching(node)} - {node.node_id, *listed})
+
+
+def _undecided(count: int) -> str:
+    where = "1 place" if count == 1 else f"{count} places"
+    return f"Could not decide the calls to this name in {where}"
+
+
+async def open_callers(
+    session: AsyncSession, repo_id: str, node: GraphNode, listed: Collection[str]
+) -> int:
+    """The places beyond the *listed* callers that may call *node*; 0 when none is known."""
+    calls = await stored_open_calls(session, repo_id)
+    return _open_callers(calls, node, listed) if calls.recorded else 0
+
+
+async def listed_callers_basis(
+    session: AsyncSession, repo_id: str, node: GraphNode, listed: Collection[str]
+) -> dict[str, Any] | None:
+    """Basis for a callers list that has rows: only the calls that may be missing from it."""
+    count = await open_callers(session, repo_id, node, listed)
+    if not count:
+        return None
+    note = f"{_undecided(count)}, so this list may be short."
+    return {"unresolved_call_sites": count, "note": note}
+
+
 async def callers_basis(
     session: AsyncSession, repo_id: str, node: GraphNode, *, cache_key: str
 ) -> dict[str, Any]:
@@ -198,16 +229,11 @@ async def callers_basis(
     calls = await stored_open_calls(session, repo_id)
     if not calls.recorded:
         return basis
-    # A call from its own body is no caller, as in the list this stands beside.
-    count = len({call.caller for call in calls.reaching(node)} - {node.node_id})
+    count = _open_callers(calls, node, set())
     unread = len(calls.unread_files)
     partly = f"Calls in {unread} file{'s' if unread > 1 else ''} were not read in full" if unread else ""
     if count:
-        where = "1 place" if count == 1 else f"{count} places"
-        note = (
-            f"Could not decide the calls to this name in {where}, "
-            "so an empty list is not proof that nothing calls it."
-        )
+        note = f"{_undecided(count)}, so an empty list is not proof that nothing calls it."
         if partly:
             note += f" {partly}."
         return {**basis, "unresolved_call_sites": count, "note": note}
@@ -231,19 +257,20 @@ async def callers_basis(
     return {**basis, "unresolved_call_sites": 0, "note": note}
 
 
-def same_file_basis(users: int, guessed: int = 0) -> dict[str, Any]:
+def same_file_basis(users: int, guessed: int = 0, undecided: int = 0) -> dict[str, Any]:
     """Basis for an empty ``used_by`` whose only users share the symbol's file.
 
     The resolver-coverage figures answer "could a user have been missed"; here
     users were found, so the zero says only where they are. A use that is not
     a call (a subclass, a reference) is served under ``relations``. *guessed* of the
-    users rest on a guess alone.
+    users rest on a guess alone. *undecided* more places may call it, so the count is no total.
     """
     uses = "1 use" if users == 1 else f"{users} uses"
     note = f" ({guessed} {GUESS_PHRASE})" if guessed else ""
-    return {
-        "note": f'{uses}{note}, all in this file; include=["callers"] lists them in callers or relations.'
-    }
+    listed = 'include=["callers"] lists them in callers or relations.'
+    if undecided:
+        return {"note": f"{uses} found{note}, in this file; {listed} {_undecided(undecided)}."}
+    return {"note": f"{uses}{note}, all in this file; {listed}"}
 
 
 async def call_resolution_bases(

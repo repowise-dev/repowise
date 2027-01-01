@@ -12,7 +12,7 @@ import { OverviewSection } from "../overview/section";
 import { withInlineCode } from "../shared/inline-code";
 import { SlashBreaks } from "../shared/file-path";
 import { FoldedList } from "../shared/folded-list";
-import { formatDateTime } from "../lib/format";
+import { formatDateTime, ordinal } from "../lib/format";
 import {
   NOT_RANKED,
   SIZE_AND_SPREAD_LABEL,
@@ -132,7 +132,7 @@ export function CommitDetailCard({
         className="mt-7"
         title="Risk context"
         description={riskSentence(c)}
-        hint={c.risk_percentile == null ? NOT_RANKED : `${Math.round(c.risk_percentile)}th percentile`}
+        hint={c.risk_percentile == null ? NOT_RANKED : `${ordinal(Math.round(c.risk_percentile))} percentile`}
         collapsible
         // Open only when health has nothing to say: then it is the only signal.
         defaultOpen={read.kind === null}
@@ -143,7 +143,7 @@ export function CommitDetailCard({
               {SIZE_AND_SPREAD_LABEL}:{" "}
               {c.risk_percentile == null
                 ? `${NOT_RANKED}, too few commits before it`
-                : `${Math.round(c.risk_percentile)}th percentile in this repo`}
+                : `${ordinal(Math.round(c.risk_percentile))} percentile in this repo`}
             </span>
             {c.review_priority && <PriorityBadge priority={c.review_priority} />}
           </p>

@@ -28,6 +28,7 @@ from repowise.core.analysis.patch_coverage import file_on_disk_freshness
 from repowise.core.attribution import attribution_enabled
 from repowise.core.exclusion import build_exclude_spec, node_is_excluded
 from repowise.core.ids import is_external
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.models import FILE_DEPENDENCY_EDGE_TYPES
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.shown import ungated
@@ -452,7 +453,7 @@ async def file_detail(
         "findings": [_finding_dict(f, slim=slim) for f in findings],
         "gated": gated,
         "trend": _file_trend_to_dict(file_trend(snapshots, file_path)),
-        "signals": _file_signals_to_dict(file_signals(git_meta, degrees)),
+        "signals": _file_signals_to_dict(file_signals(git_meta, degrees), file_path),
     }
 
     # --- Git history ------------------------------------------------------
@@ -549,6 +550,9 @@ async def file_detail(
             (dependents if inbound else dependencies).append(entry)
         graph = {
             "language": node.language,
+            # What an import of this file names instead of it, if it does: the
+            # inbound count is then that package's or module's.
+            "import_unit": REGISTRY.import_unit(node.node_id) or None,
             "is_entry_point": node.is_entry_point,
             "is_test": node.is_test,
             "symbol_count": node.symbol_count,

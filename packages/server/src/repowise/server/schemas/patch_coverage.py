@@ -30,6 +30,8 @@ class PatchCoverageFileRisk(_Strict):
     fix_pressure: float | None
     #: Files importing this one, from the index graph; null without index data.
     dependents: int | None
+    #: ``package`` or ``module`` where the count is that unit's, not the file's.
+    dependents_of: str | None = None
     hotspot: bool | None
     bug_magnet: bool | None
     #: ``git`` for a file the index has no row for (one the change adds).

@@ -14,6 +14,7 @@ from repowise.core.analysis.health.scoring import unclamped_score
 from repowise.core.analysis.health.signals import FileSignals
 from repowise.core.analysis.health.trends import FileTrend
 from repowise.core.analysis.health.worth import LOW_PRIORITY_LABEL
+from repowise.core.ingestion.languages.registry import REGISTRY
 
 
 def _finding_to_dict(f: Any, lower_priority: str | None = None) -> dict:
@@ -155,10 +156,12 @@ def _file_trend_to_dict(t: FileTrend) -> dict:
     }
 
 
-def _file_signals_to_dict(s: FileSignals) -> dict:
+def _file_signals_to_dict(s: FileSignals, path: str) -> dict:
     """Wire shape for ``FileSignals`` (types/health.ts). Each value is null
     when its source row is absent so the UI shows "no signal", never a
-    misleading zero. ``change_entropy_pct`` is 0-100 (the column is 0-1)."""
+    misleading zero. ``change_entropy_pct`` is 0-100 (the column is 0-1).
+    ``import_unit`` is what an import of the file at *path* names instead of it,
+    if it does: ``in_degree`` is then that package's or module's."""
     return {
         "prior_defect_count": s.prior_defect_count,
         "change_entropy_pct": s.change_entropy_pct,
@@ -173,6 +176,7 @@ def _file_signals_to_dict(s: FileSignals) -> dict:
         "recent_owner_name": s.recent_owner_name,
         "recent_owner_commit_pct": s.recent_owner_commit_pct,
         "in_degree": s.in_degree,
+        "import_unit": REGISTRY.import_unit(path) or None,
         "out_degree": s.out_degree,
         "bug_magnet": s.bug_magnet,
         "last_fix_at": s.last_fix_at,

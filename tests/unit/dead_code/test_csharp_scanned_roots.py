@@ -914,3 +914,18 @@ def test_a_type_whose_inert_attribute_a_scan_reads_is_never_deletion_ready(
     (finding,) = [f for f in _report(tmp_path, sources).findings if f.symbol_name == "Old"]
     assert finding.safe_to_delete is not held, finding.evidence
     assert held is any("Carries [ExcludeFromCodeCoverage]" in e for e in finding.evidence)
+
+
+@pytest.mark.parametrize("contract", ["IModuleAssemblyInitializer", "IModuleAssemblyCleanup"])
+def test_a_module_hook_powershell_runs_is_not_dead(tmp_path: Path, contract: str) -> None:
+    """PowerShell creates it when the binary module is imported or removed."""
+    hook = f"using System.Management.Automation;\nnamespace Module;\npublic class Hook : {contract} {{ }}\n"
+    files = {
+        "Module/Hook.cs": hook.encode(),
+        "Module/Forgotten.cs": b"namespace Module;\npublic class Forgotten : IOther { }\n",
+    }
+    flagged = _flagged(_report(tmp_path / "host", files))
+    assert "Module/Hook.cs" not in flagged
+    assert "Module/Forgotten.cs" in flagged
+    own = {"Own/Contract.cs": f"namespace Own;\npublic interface {contract} {{ }}\n".encode()}
+    assert "Module/Hook.cs" in _flagged(_report(tmp_path / "own", {**files, **own}))

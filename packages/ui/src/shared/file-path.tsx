@@ -115,13 +115,14 @@ function LineSuffix({ line }: { line: number | string | null | undefined }) {
 }
 
 /** A directory that clips in the middle: the head gives way, the last folder stays.
- * The head shrinks alone until it is gone: a last folder that loses even part of a pixel is cut too. */
+ * The head shrinks alone, down to a letter and its ellipsis: narrower, one letter stood before the last
+ * folder with no sign of a cut ("tintegration"). Only then the last folder is cut too. */
 function DirClip({ dir, trailingSlash = false }: { dir: string; trailingSlash?: boolean }) {
   const { head, tail } = splitDirTail(dir);
   const end = trailingSlash ? "/" : "";
   return (
     <>
-      {head ? <span className={cn("min-w-0 shrink-[9999] truncate", DIM)}>{head}/</span> : null}
+      {head ? <span className={cn("min-w-[2ch] shrink-[9999] truncate", DIM)}>{head}/</span> : null}
       <span className={cn("min-w-0 truncate", DIM)}>
         {tail}
         {end}
@@ -194,7 +195,7 @@ function NameFirstPieces({ dir, name, pkg, line, nameClass }: PieceProps) {
       </span>
       {pkg ? <PackageTag pkg={pkg} leads={dir !== ""} /> : null}
       {dir ? (
-        <span className="flex min-w-0">
+        <span className="flex min-w-0 overflow-hidden">
           <DirClip dir={dir} />
         </span>
       ) : null}
@@ -226,7 +227,8 @@ function InlinePieces({ dir, name, pkg, line, nameClass }: PieceProps) {
   return (
     <span className="flex min-w-0 items-baseline whitespace-nowrap">
       {pkg ? <span className="mr-1.5 flex shrink-0"><PackageTag pkg={pkg} leads /></span> : null}
-      {dir ? <DirClip dir={dir} trailingSlash /> : null}
+      {/* Clipped as one box, so its least width never pushes the name out. */}
+      {dir ? <span className="flex min-w-0 overflow-hidden"><DirClip dir={dir} trailingSlash /></span> : null}
       {/* One line: the name stays whole and unwrapped; the directory clips first. */}
       <span className={cn("shrink-0 whitespace-nowrap", nameClass)}>{name}</span>
       <LineSuffix line={line} />

@@ -15,11 +15,12 @@ from __future__ import annotations
 import functools
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol, get_args
+from typing import Any, Literal, NamedTuple, Protocol, get_args
 
 from repowise.core.code_origin import path_origin
 from repowise.core.test_paths import in_test_tree
 
+from ...dead_code.deletion_gate import is_safe
 from ...execution_roles import COLD_ROLES, EXECUTION_ROLES
 from ..perf.actionability import EXPECTED_REASONS, MEASURED_HOTSPOT, NO_STRATEGY_FOR_MARKER
 from ..perf.causal import code_context
@@ -243,16 +244,25 @@ UNAUDITED_KINDS: dict[str, str] = {
 }
 
 
-#: A dead-code finding's ``(symbol, start line, end line)``; no symbol for a whole file.
-DeadSpan = tuple[str | None, int | None, int | None]
-#: A dead-code finding this sure (or marked safe to delete) makes its target
-#: ``unreachable``: no plan beats deleting it.
+class DeadSpan(NamedTuple):
+    """What one dead-code finding covers; no symbol for a whole file."""
+
+    symbol: str | None
+    start: int | None
+    end: int | None
+    #: The finding's own verdict. False is code that may be dead, for review.
+    safe: bool
+
+
+#: A dead-code finding this sure (or stored as safe to delete) makes its target
+#: ``unreachable``: whether it is used comes before any work on it. It does not
+#: make the target safe to delete (:func:`...dead_code.deletion_gate.is_safe`).
 DEAD_CONFIDENCE = 0.8
 
 
 def dead_spans(rows: Iterable[Any]) -> dict[str, list[DeadSpan]]:
-    """Sure, open dead-code findings by file: ``(symbol, start, end)``, the
-    symbol ``None`` for an unreachable file.
+    """Sure, open dead-code findings by file, the symbol ``None`` for an
+    unreachable file.
 
     Ceiling: stored values, without the workspace's cross-repo cut. Fix first
     and plan annotations are built per repository, before the workspace pass
@@ -267,28 +277,28 @@ def dead_spans(rows: Iterable[Any]) -> dict[str, list[DeadSpan]]:
         whole = field(row, "kind") == "unreachable_file"
         name = None if whole else field(row, "symbol_name")
         if (field(row, "status") or "open") == "open" and sure and (whole or name):
-            span = (name, field(row, "start_line"), field(row, "end_line"))
+            span = DeadSpan(name, field(row, "start_line"), field(row, "end_line"), is_safe(row))
             out.setdefault(field(row, "file_path"), []).append(span)
     return out
 
 
 def dead_target(
     spans: Mapping[str, Iterable[DeadSpan]], path: str, symbol: str | None, line: int | None
-) -> bool:
-    """Whether a sure dead-code finding covers ``symbol`` (at ``line``) in
+) -> DeadSpan | None:
+    """The sure dead-code finding, one for review first, that covers ``symbol`` (at ``line``) in
     ``path``: the whole file, the line inside the finding's span, or, for a
     finding stored with no lines, the same name as written (``Old.run`` is
     not ``New.run``)."""
     name_here = symbol.rsplit("::", 1)[-1] if symbol else None
-    for name, start, end in spans.get(path, ()):
-        if name is None:
+
+    def covers(span: DeadSpan) -> bool:
+        if span.symbol is None:
             return True
-        if start and end:
-            if line and start <= line <= end:
-                return True
-        elif name_here and name == name_here:
-            return True
-    return False
+        if span.start and span.end:
+            return bool(line) and span.start <= line <= span.end
+        return bool(name_here) and span.symbol == name_here
+
+    return min(filter(covers, spans.get(path, ())), key=lambda span: span.safe, default=None)
 
 
 class UnitFacts(Protocol):
@@ -326,7 +336,7 @@ def unit_verdict(
 
     A function that is test code in a production file (a Rust ``#[test]``
     or ``#[cfg(test)]`` item) is a test, as a test file's would be, unless
-    ``keep_tests``. Unreachable code is deleted, not fixed. A deprecated function is on its
+    ``keep_tests``. Code that may be dead is settled first, not fixed. A deprecated function is on its
     way out, and a dormant one does not run. A complexity unit on a function
     that is mostly one dispatch on one value is usually fine as it is, unless
     a duplicate also sits in it; one on a small function is not worth an item.

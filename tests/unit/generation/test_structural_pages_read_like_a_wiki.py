@@ -427,6 +427,20 @@ class TestOpening:
         assert "It is imported by `pkg/cli/main.py`." in page
         assert "It imports `pkg/resolvers/go.py` and `pkg/resolvers/ruby.py`." in page
 
+    @pytest.mark.parametrize(
+        ("path", "unit"), [("model/user.go", "package"), ("Models/User.swift", "module")]
+    )
+    def test_importers_of_a_package_or_module_are_not_the_files(self, generator, path, unit):
+        """An import there names the unit, so every file of it gets the same importers."""
+        many = [f"app/f{i}.go" for i in range(13)]
+        page = render(generator, _context(file_path=path, docstring=None, dependents=many))
+        assert f"It is in a {unit} imported by 13 files." in page
+        assert f"## Its {unit} is used by" in page
+        assert "It is imported by" not in page
+
+        page = render(generator, _context(file_path=path, docstring=None, dependents=many[:1]))
+        assert f"It is in a {unit} imported by `app/f0.go`." in page
+
     def test_the_docstring_leads_and_the_facts_follow_it(self, generator):
         page = render(generator, _context(dependents=["pkg/cli/main.py"]))
         overview = page.split("## Overview\n\n", 1)[1].split("\n\n## ", 1)[0]
@@ -541,7 +555,7 @@ class TestOpening:
     def test_the_fallback_uses_the_right_article(self, generator):
         page = render(generator, _context(docstring=None, symbols=[], language="elixir"))
 
-        assert "`walk.py` is an elixir file." in page
+        assert "`walk.py` is an Elixir file." in page
 
     def test_a_directory_is_named_only_when_it_clearly_leads(self, generator):
         spread = ["a/one.py", "b/two.py", "c/three.py", "d/four.py"]
@@ -611,7 +625,9 @@ class TestOpening:
     def test_a_file_the_index_knows_nothing_about_still_gets_a_sentence(self, generator):
         page = render(generator, _context(docstring=None, symbols=[]))
 
-        assert "## Overview\n\n`walk.py` is a python file." in page
+        assert "## Overview\n\n`walk.py` is a Python file." in page
+        page = render(generator, _context(language="fsharp", docstring=None, symbols=[]))
+        assert "`walk.py` is an F# file." in page
 
 
 # A backslash at a line end joins it to the next: the page's paragraphs are

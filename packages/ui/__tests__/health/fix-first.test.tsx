@@ -83,7 +83,7 @@ describe("Fix first header", () => {
       },
     };
     expect(exclusionPhrase(queue.totals.excluded)).toContain(
-      "3 switched off by a constant flag, 2 in dead code (delete it)",
+      "3 switched off by a constant flag, 2 in code that may be unused",
     );
     expect(fixFirstScopeSentence(queue)).toMatch(/Dormant: 1 function behind a disabled flag\.$/);
   });
