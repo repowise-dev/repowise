@@ -1156,6 +1156,12 @@ _ENV_RUN = "run: ${MVN} -B\n"
         ("mvn deploy -Dmaven.deploy.skip=true", False),
         ("mvn -f tools/pom.xml deploy", False),
         ("mvn deploy -pl tools", False),
+        ("mvn deploy -rf :tools", False),
+        ("mvn deploy --resume-from=:tools", False),
+        ("mvn deploy -D maven.deploy.skip=true", False),
+        ('mvn -P "release, deploy" deploy', True),
+        ('echo start && bash -c "mvn deploy"', True),
+        ('bash -c "mvn verify" && echo sh "mvn deploy"', False),
         ('mvn deploy "-Dmaven.deploy.skip=true"', False),
         ("mvn -P deploy verify", False),
         ('mvn verify -Dmsg="do not deploy yet"', False),
@@ -1200,6 +1206,18 @@ def test_a_script_no_pipeline_runs_releases_nothing(tmp_path: Path) -> None:
             ),
             ".github/workflows/ci.yml": "on: {push: {paths-ignore: [publish.sh]}}\npaths:\n  - publish.sh\n",
             "publish.sh": "./gradlew publish\n",
+        },
+    )
+    assert _demoted(tmp_path, "java", _RELEASED[0]) == [False]
+
+
+def test_an_action_runs_the_script_of_its_own_folder_only(tmp_path: Path) -> None:
+    _releasing_build(
+        tmp_path,
+        {
+            ".github/actions/check/action.yml": "    - run: ${{ github.action_path }}/go.sh\n",
+            ".github/actions/check/go.sh": "./gradlew check\n",
+            "go.sh": "./gradlew publish\n",
         },
     )
     assert _demoted(tmp_path, "java", _RELEASED[0]) == [False]

@@ -337,7 +337,7 @@ def _shell_strings(line: str, text: str) -> list[str]:
     strings = [
         match.group(2)
         for match in _SHELL_STRING.finditer(line)
-        if not _NOT_RUN.search(line[: match.start()])
+        if not _NOT_RUN.search(_commands(line[: match.start()])[-1])
     ]
     kept = _KEPT_COMMAND.search(line)
     if kept is not None and re.search(rf"\$\{{?{kept.group(2)}\b", text):
@@ -412,9 +412,15 @@ def _build_scripts(facts: BuildFacts) -> Iterator[str]:
 
 def _called_scripts(text: str, folder: str, tree: Mapping[str, frozenset[str]]) -> set[str]:
     """The scripts in *tree* that a build file in *folder* runs by path, from the root or from there."""
+
+    def before_path(variable: re.Match[str]) -> str:
+        # An action's own folder is this one, never the root.
+        own = "action_path" in variable.group(0).lower()
+        return f" {folder or '.'}/" if own else " "
+
     out: set[str] = set()
     for line in _CONTINUATION.sub(" ", text).splitlines():
-        line = _LEADING_VARIABLE.sub(" ", line)
+        line = _LEADING_VARIABLE.sub(before_path, line)
         # A plain list item of a GitHub file is a path filter, never a command.
         if folder.startswith(".github") and re.match(r"\s*-\s+[^\s:]+$", line):
             continue
@@ -989,8 +995,10 @@ _MAVEN_RUN = re.compile(r"(?:^|[\s(/])mvnw?(?:\.cmd)?(?=\s|$)(.*)")
 #: The goals that upload every module of the build.
 _MAVEN_RELEASE_GOALS = frozenset({"deploy", "release:perform"})
 #: Options that run another build than the root one, or only some of its modules.
-_MAVEN_SCOPED_RUN = re.compile(r"^(?:(?:-f|--file|--projects|-N|--non-recursive)(?:=|$)|-pl)")
-_MAVEN_SKIPS_RUN = re.compile(r"^-Dmaven\.deploy\.skip(?:=true)?$", re.IGNORECASE)
+_MAVEN_SCOPED_RUN = re.compile(
+    r"^(?:(?:-f|--file|--projects|-N|--non-recursive|-rf|--resume-from)(?:=|$)|-pl)"
+)
+_MAVEN_SKIPS_RUN = re.compile(r"^(?:-D)?maven\.deploy\.skip(?:=true)?$", re.IGNORECASE)
 #: Options whose next word is a value, which may be spelled like a goal (``-P deploy``).
 _MAVEN_VALUE_OPTIONS = frozenset({"-P", "--activate-profiles", "-D", "--define"})
 #: Options whose next word is a task Gradle leaves out.
@@ -1343,11 +1351,11 @@ def _deploy_goal(arguments: str) -> bool:
 
 def _words(arguments: str) -> list[str]:
     """The words of one command, up to a comment or the next command, unquoted.
-    A quoted value holding spaces is prose or a list, so it is left out."""
+    A quoted value holding spaces is prose or a list, so it is kept as one plain word."""
 
     def unquoted(match: re.Match[str]) -> str:
         value = match.group(1) or match.group(2) or ""
-        return "" if re.search(r"\s", value) else value
+        return "quoted" if re.search(r"\s", value) else value
 
     return re.split(r"\s(?:#|//)|&&|\|\||[;|]", _QUOTED.sub(unquoted, arguments))[0].split()
 
