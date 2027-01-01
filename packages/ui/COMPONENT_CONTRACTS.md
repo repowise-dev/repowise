@@ -860,8 +860,8 @@ Sortable cross-repo co-change table.
 
 ### `workspace/contract-links-table` — `ContractLinksTable`
 
-Provider/consumer table for matched contract links with confidence
-bars colour-graded against the freshness thresholds.
+Provider/consumer table for matched contract links. The confidence is a
+plain percentage, shown only when the links differ in it.
 
 | Prop | Type | Required |
 |------|------|----------|
