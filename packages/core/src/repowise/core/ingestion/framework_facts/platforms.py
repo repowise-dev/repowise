@@ -16,3 +16,7 @@ LWC = FrameworkFacts(name="Lightning Web Components", anchor="framework:lwc")
 
 #: The HarmonyOS stage runtime that starts abilities and pages declared in ``module.json5``.
 HARMONYOS = FrameworkFacts(name="HarmonyOS", anchor="framework:harmonyos")
+
+#: The Apple runtime (iOS/macOS) that instantiates classes named in ``Info.plist``,
+#: ``.storyboard``, and ``.xib`` files.
+APPLE = FrameworkFacts(name="Apple", anchor="framework:apple")
