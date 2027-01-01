@@ -445,7 +445,8 @@ class CrossRepoEnricher:
             if origin:
                 self._contract_origin_index[key] = origin
             line = contract.get("line")
-            if isinstance(line, int) and line > 0:
+            external = (contract.get("meta") or {}).get("external")  # no link is made of it
+            if isinstance(line, int) and line > 0 and not external:
                 self._contract_lines_index[key].setdefault(line, contract.get("symbol_id"))
 
         self._index_registrars()
