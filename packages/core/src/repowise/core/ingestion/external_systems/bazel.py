@@ -73,7 +73,7 @@ _RULE_CALL_RE = re.compile(
     re.MULTILINE,
 )
 
-_STRING_LIT_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
+_STRING_LIT_RE = re.compile(r"""(["'])((?:\\.|(?!\1)[^\\])*)\1""")
 # A string literal (triple-quoted first), or a ``#`` comment outside one.
 _STRING_OR_COMMENT_RE = re.compile(
     r'"""(?:\\[\s\S]|[^\\])*?"""'
@@ -184,7 +184,7 @@ def _extract_kwargs(call_body: str) -> dict[str, str]:
 
 def _collect_strings(rhs: str) -> list[str]:
     """Return every string literal in *rhs* in source order."""
-    return [m.group(1) for m in _STRING_LIT_RE.finditer(rhs)]
+    return [m.group(2) for m in _STRING_LIT_RE.finditer(rhs)]
 
 
 def _truthy(rhs: str) -> bool:

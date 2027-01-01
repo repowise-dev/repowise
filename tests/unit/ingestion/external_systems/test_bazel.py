@@ -128,6 +128,20 @@ cc_test(
     assert t.deps == [":filter"]
 
 
+def test_single_quoted_strings(tmp_path):
+    _write(tmp_path, "BUILD", """
+cc_library(
+    name = 'strings',
+    srcs = ['str.cc', "it's.cc"],
+    deps = [':base'],
+)
+""")
+    t = bazel.parse_bazel_build(tmp_path / "BUILD", repo_root=tmp_path).targets[0]
+    assert t.name == "strings"
+    assert t.srcs == ["str.cc", "it's.cc"]
+    assert t.deps == [":base"]
+
+
 def test_is_bazel_repo(tmp_path):
     assert bazel.is_bazel_repo(tmp_path) is False
     (tmp_path / "MODULE.bazel").write_text("module(name='x')", encoding="utf-8")
