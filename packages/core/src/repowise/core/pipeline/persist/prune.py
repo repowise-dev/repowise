@@ -378,8 +378,7 @@ async def prune_deleted_file_rows(
     repository. They count as gone whatever the disk says. A link keeps its git
     row, as on a full run: git tracks the link itself.
 
-    Both are relative to the indexed folder, like every table but
-    ``git_metadata``, whose rows are relative to the git root.
+    Both are relative to the indexed folder, like every table.
 
     A file a commit deleted is never held back, however many went with it. Only
     files that are missing with no commit to say so count towards the floor.
@@ -432,7 +431,7 @@ async def prune_deleted_file_rows(
     refusals: list[str] = []
     deleted: set[str] = set()
 
-    def _dead(persisted: set[str], label: str) -> list[str]:
+    def _dead(persisted: set[str], label: str, gone: set[str] = gone) -> list[str]:
         """Paths in *persisted* that no longer exist, or [] if the floor fired."""
         persisted = {p for p in persisted if not _is_synthetic_node(p)}
         dead = [p for p in persisted if p not in hint and (p in gone or not liveness.is_live(p))]
@@ -460,13 +459,15 @@ async def prune_deleted_file_rows(
         deleted.update(dead)
         return dead
 
-    async def _prune_table(model: Any, column: Any, label: str, *where: Any) -> None:
+    async def _prune_table(
+        model: Any, column: Any, label: str, *where: Any, gone: set[str] = gone
+    ) -> None:
         mine = (model.repository_id == repo_id, *where)
         persisted = set(
             (await session.execute(select(column).where(*mine).distinct())).scalars().all()
         )
         persisted.discard(None)
-        dead = _dead(persisted, label)
+        dead = _dead(persisted, label, gone)
         for i in range(0, len(dead), _PRUNE_CHUNK):
             await session.execute(
                 delete(model).where(*mine, column.in_(dead[i : i + _PRUNE_CHUNK]))
@@ -542,8 +543,9 @@ async def prune_deleted_file_rows(
     )
     # git_metadata is keyed off the git indexer on a full run, but an
     # incremental run only indexes the changed files, so the same liveness
-    # question is the only authority available here too.
-    await _prune_table(GitMetadata, GitMetadata.file_path, "git_metadata")
+    # question is the only authority available here too. A link outside
+    # keeps its row.
+    await _prune_table(GitMetadata, GitMetadata.file_path, "git_metadata", gone=left_index or set())
     await _prune_table(GitFunctionBlame, GitFunctionBlame.file_path, "git_function_blame")
 
     if pruned is not None:
