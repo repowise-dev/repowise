@@ -50,6 +50,8 @@ from repowise.core.pipeline.incremental.resolution_cache import _FILENAME as _RE
 from repowise.core.precedent.store import EPISODES_DIRNAME
 from repowise.core.workspace.extractors.http.file_reads import (
     CALL_READS_FILENAME,
+    MAP_CALL_READS_FILENAME,
+    MAP_ROUTE_READS_FILENAME,
     ROUTE_READS_FILENAME,
 )
 from repowise.core.workspace.kept_sites import SITE_READS_FILENAME
@@ -78,6 +80,8 @@ SEALED_FILES: tuple[str, ...] = (
     _CONFTEST_NAMES,
     ROUTE_READS_FILENAME,
     CALL_READS_FILENAME,
+    MAP_ROUTE_READS_FILENAME,
+    MAP_CALL_READS_FILENAME,
     PROBE_HITS_FILENAME,
     SITE_READS_FILENAME,
 )

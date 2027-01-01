@@ -19,10 +19,13 @@ from repowise.core.workspace.extractors.http import HttpExtractor, HttpRouteExtr
 from repowise.core.workspace.extractors.http.express import ExpressDialect
 from repowise.core.workspace.extractors.http.file_reads import (
     CALL_READS_FILENAME,
+    MAP_CALL_READS_FILENAME,
+    MAP_ROUTE_READS_FILENAME,
     ROUTE_READS_FILENAME,
     ROUTE_SOURCES,
     CallReads,
-    MountsOnly,
+    MapCallReads,
+    MapRouteReads,
     RouteReads,
     World,
     _Asked,
@@ -435,7 +438,11 @@ def test_a_second_reader_shares_the_mounts_and_changes_nothing(
 
     of_routes, of_calls = spy_on(ExpressDialect), spy_on(JsClientsDialect)
     shared = HttpExtractor().extract(
-        repo, "r", files=files, route_reads=MountsOnly(routes), call_reads=MountsOnly(calls)
+        repo,
+        "r",
+        files=files,
+        route_reads=MapRouteReads(repo / ".repowise", lender=routes),
+        call_reads=MapCallReads(repo / ".repowise", lender=calls),
     )
 
     assert [c.to_dict() for c in shared] == alone
@@ -451,19 +458,103 @@ def test_a_second_reader_shares_the_mounts_and_changes_nothing(
     assert set(of_calls) <= {left_out}
 
 
+_MAP_EDITS = [
+    _swap("backend/main.py", '"/api"', '"/v2"'),
+    _swap("svc/go.mod", "example.com/svc", "example.com/other"),
+    _swap("web/env.ts", "/base/v1", "/base/v2"),
+    _swap("tsconfig.json", "./web/*", "./other/*"),
+    _swap("web/send.ts", "'PUT'", "'PATCH'"),
+    _drop("web/http.ts"),
+    _drop("web/app.js"),
+    _move("web/shop.js", "web/store.js"),
+]
+
+
+def _map_read(root: Path, *, kept: bool, left_out: str = "") -> tuple[list[dict], list[int]]:
+    """The system map's read: files handed over, no index, mounts lent by the contracts'."""
+    files = [
+        f
+        for f in select_files(root, HttpExtractor.source_extensions(), None, None)
+        if f[0] != left_out
+    ]
+    if not kept:
+        return [c.to_dict() for c in HttpExtractor().extract(root, "r", files=files)], []
+    routes, calls = _kept(root)
+    reads = (
+        MapRouteReads(root / ".repowise", lender=routes),
+        MapCallReads(root / ".repowise", lender=calls),
+    )
+    found = HttpExtractor().extract(
+        root, "r", files=files, route_reads=reads[0], call_reads=reads[1]
+    )
+    rows = [c.to_dict() for c in found]
+    for one in reads:
+        one.save()
+    return rows, [one.read for one in reads]
+
+
+@pytest.mark.parametrize("edit", _MAP_EDITS)
+def test_the_second_readers_kept_rows_follow_an_edit(
+    repo: Path, edit: Callable[[Path], object]
+) -> None:
+    _keep(repo)
+    before, _ = _map_read(repo, kept=True)
+    assert _map_read(repo, kept=True) == (before, [0, 0])
+    edit(repo)
+    after, _ = _map_read(repo, kept=False)
+    assert after != before
+    assert _map_read(repo, kept=True)[0] == after
+    assert _map_read(repo, kept=True) == (after, [0, 0])
+
+
+def test_kept_rows_still_fill_an_empty_lender(repo: Path) -> None:
+    """Contracts turned on after the map was first drawn find every file's mounts there."""
+    _map_read(repo, kept=True)
+    files = select_files(repo, HttpExtractor.source_extensions(), None, None)
+    lender = CallReads(repo / ".repowise", reuse=False)
+    reads = MapCallReads(repo / ".repowise", lender=lender)
+    HttpExtractor().extract(repo, "r", files=files, call_reads=reads)
+    assert reads.read == 0
+    assert lender._fresh.keys() == reads._fresh.keys()
+    assert not any(read.rows for read in lender._fresh.values())
+
+
+def test_a_file_that_leaves_the_second_readers_set_moves_what_asked_about_it(repo: Path) -> None:
+    """A file can stop being production code with no change to its own text."""
+    before, _ = _map_read(repo, kept=True)
+    after, _ = _map_read(repo, kept=False, left_out="backend/main.py")
+    assert after != before
+    assert _map_read(repo, kept=True, left_out="backend/main.py")[0] == after
+
+
+@pytest.mark.parametrize("damage", [b"", b"not a pickle", None])
+def test_damaged_kept_rows_are_read_again(repo: Path, damage: bytes | None) -> None:
+    fresh, _ = _map_read(repo, kept=True)
+    for name in (MAP_ROUTE_READS_FILENAME, MAP_CALL_READS_FILENAME):
+        path = repo / ".repowise" / name
+        path.write_bytes(path.read_bytes()[:-1] + b"?" if damage is None else damage)
+    rows, read = _map_read(repo, kept=True)
+    assert rows == fresh
+    assert all(read)
+    assert _map_read(repo, kept=True) == (fresh, [0, 0])
+
+
 def test_mounts_that_rest_on_another_answer_are_collected_again(tmp_path: Path) -> None:
     """The second reader's world: another file, or none, behind the same import."""
     reads = RouteReads(tmp_path)
 
-    def ask(reader: RouteReads | MountsOnly, *targets: str, collect=None) -> list[dict[str, str]]:
+    def ask(reader: RouteReads, *targets: str, collect=None) -> list[dict[str, str]]:
         world = World(tmp_path, None, lambda: lambda *_import: targets)
         ctx = ScanContext("r", "a.ts", ".ts", "x", imports=world.imported_file)
         return reader.mounts(ctx, world, collect or _mounts_an_import)
 
+    def second() -> MapRouteReads:
+        return MapRouteReads(tmp_path, lender=reads)
+
     assert ask(reads, "b.ts") == [{"a": "b.ts"}]
-    assert ask(MountsOnly(reads), "b.ts", collect=_unasked) == [{"a": "b.ts"}]
-    assert ask(MountsOnly(reads)) == [{"a": "None"}]
-    assert ask(MountsOnly(reads), "b.ts", collect=_unasked) == [{"a": "b.ts"}]  # not replaced
+    assert ask(second(), "b.ts", collect=_unasked) == [{"a": "b.ts"}]
+    assert ask(second()) == [{"a": "None"}]
+    assert ask(second(), "b.ts", collect=_unasked) == [{"a": "b.ts"}]  # not replaced
 
 
 def test_a_component_read_as_a_script_and_as_itself_is_kept_twice(tmp_path: Path) -> None:
@@ -494,6 +585,60 @@ def test_the_noted_answer_is_of_the_text_handed_over(tmp_path: Path) -> None:
     assert asked.disk != later.disk
     assert World(tmp_path, None).still_says(later, "all")
     assert not World(tmp_path, None).still_says(asked, "all")
+    # One file's rows read from both versions rest on neither.
+    assert (_Path(world, asked) / "a.rb").read_text() == "new"
+    assert asked.lost
+
+
+def test_a_folder_that_cannot_be_entered_keeps_nothing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused(_path: Path) -> bool:
+        raise PermissionError
+
+    monkeypatch.setattr(Path, "is_dir", refused)
+    assert MapRouteReads(repo / ".repowise")._path is None
+
+
+def test_an_answer_that_cannot_be_checked_does_not_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = _Asked(None)
+    assert not (_Path(World(tmp_path, None), asked) / "a.rb").is_file()
+    assert World(tmp_path, None).still_says(asked, "all")
+
+    def refused(_path: Path) -> bool:
+        raise PermissionError
+
+    monkeypatch.setattr(Path, "is_file", refused)
+    assert not World(tmp_path, None).still_says(asked, "all")
+
+
+def test_a_path_is_spelled_as_the_platform_does(tmp_path: Path) -> None:
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a/b.rb").write_bytes(b"x")
+    spelled = "a\\b.rb"
+    noted = _Path(World(tmp_path, None), _Asked(False)) / spelled
+    assert noted.is_file() == (tmp_path / spelled).is_file()
+
+
+@pytest.mark.parametrize(
+    "change", [("parser_dependency_versions", lambda: "x"), ("_get_language", lambda _tag: None)]
+)
+def test_a_grammar_released_or_repaired_drops_the_store(
+    monkeypatch: pytest.MonkeyPatch, change: tuple[str, Callable]
+) -> None:
+    from repowise.core.ingestion.parser import grammars
+    from repowise.core.workspace.extractors.http import file_reads
+
+    file_reads._fingerprint.cache_clear()
+    before = file_reads._fingerprint()
+    monkeypatch.setattr(grammars, *change)
+    file_reads._fingerprint.cache_clear()
+    try:
+        assert file_reads._fingerprint() != before
+    finally:
+        file_reads._fingerprint.cache_clear()
 
 
 @pytest.mark.parametrize(
@@ -770,11 +915,11 @@ def test_a_new_service_moves_no_route_read(repo: Path, monkeypatch: pytest.Monke
 def test_only_a_repo_that_reads_its_contracts_keeps_routes(repo: Path) -> None:
     assert repo_routes._reads_for_contracts(repo, reuse=False) is not None
     assert repo_routes._calls_for_contracts(repo) is not None
-    assert None not in repo_routes.shared_mounts(repo, None)
+    assert all(reads._lender for reads in repo_routes.map_reads(repo, None))
     (repo / ".repowise/config.yaml").write_text("contracts:\n  in_repo: false\n", encoding="utf-8")
     assert repo_routes._reads_for_contracts(repo, reuse=False) is None
     assert repo_routes._calls_for_contracts(repo) is None
-    assert repo_routes.shared_mounts(repo, None) == (None, None)
+    assert not any(reads._lender for reads in repo_routes.map_reads(repo, None))
 
 
 def test_calls_an_earlier_run_kept_are_not_replaced_by_mounts(repo: Path) -> None:

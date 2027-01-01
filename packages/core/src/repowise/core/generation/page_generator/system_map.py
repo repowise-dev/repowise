@@ -2,9 +2,9 @@
 
 Everything here is read from what the run already holds: the parsed files and
 their graph, the declared dependencies, the curated entry points and the
-module pages. HTTP links are the one thing computed fresh, by running the
+module pages. HTTP links are the one thing computed here, by running the
 contract extractors over the in-memory sources, since a single-repository
-index does not store them.
+index does not store them. A file's own rows are kept between two maps.
 """
 
 from __future__ import annotations
@@ -119,7 +119,7 @@ def _http_links(
     from repowise.core.workspace.extractors import HttpExtractor
     from repowise.core.workspace.extractors.base import decoded_source
     from repowise.core.workspace.matching import match_contracts
-    from repowise.core.workspace.repo_routes import shared_mounts
+    from repowise.core.workspace.repo_routes import map_reads
 
     owner = assign_containers(services, files)
     suffixes = HttpExtractor.source_extensions()
@@ -131,7 +131,7 @@ def _http_links(
     root = Path(run.repo_path or ".").resolve()
     held = getattr(run.graph_builder, "held_routes", None)
     try:
-        route_reads, call_reads = shared_mounts(root, held) if run.repo_path else (None, None)
+        route_reads, call_reads = map_reads(root, held) if run.repo_path else (None, None)
         contracts = HttpExtractor().extract(
             root, root.name, files=sources, route_reads=route_reads, call_reads=call_reads
         )
@@ -139,6 +139,8 @@ def _http_links(
         # The map loses its runtime arrows, not its structure.
         log.warning("system_map.http_extraction_failed", error=str(exc))
         return [], set()
+    for reads in filter(None, (route_reads, call_reads)):
+        reads.save()
     # One service per container, so a call between containers counts as a link.
     scoped = [replace(c, service=owner.get(c.file_path)) for c in contracts]
     links = {(link.consumer_file, link.provider_file) for link in match_contracts(scoped)}
