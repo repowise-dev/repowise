@@ -54,7 +54,7 @@ export function CommitRiskScatter({
 }) {
   const [hover, setHover] = React.useState<string | null>(null);
 
-  const padding = { top: 12, right: 20, bottom: 30, left: 34 };
+  const padding = { top: 12, right: 12, bottom: 30, left: 34 };
   const width = 480;
   const height = 200;
   const innerW = width - padding.left - padding.right;
@@ -135,7 +135,8 @@ export function CommitRiskScatter({
               key={`x-${d}`}
               x={padding.left + (d / xMaxLog) * innerW}
               y={padding.top + innerH + 14}
-              textAnchor="middle"
+              // A label centred on the right edge would be cut.
+              textAnchor={d / xMaxLog > 0.95 ? "end" : "middle"}
               fontSize="10"
               fill="var(--color-text-tertiary)"
             >

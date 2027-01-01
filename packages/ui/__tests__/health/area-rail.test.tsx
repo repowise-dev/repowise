@@ -217,6 +217,7 @@ describe("the area card", () => {
     };
     const { getByText, queryByTestId } = render(<AreaCard {...props} detail={still} />);
     expect(getByText("No change in 1 day")).toBeInTheDocument();
+    expect(getByText("No change in 1 day").className).toContain("text-tertiary");
     expect(queryByTestId("area-improved")).toBeNull();
   });
 
