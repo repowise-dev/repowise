@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
+from repowise.core.analysis.dead_code.entered_folders import entered_folders
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
 from repowise.core.ingestion.resolvers.dotnet.index import build_index
 
@@ -113,3 +114,27 @@ def test_a_dotnet_program_without_a_main_is_run(tmp_path: Path) -> None:
         },
     )
     assert found == {"Shelf"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[" * 120_000,
+        "[]",
+        '{"scripts": ["cd web"]}',
+        '{"scripts": "cd web"}',
+        '{"scripts": {"build": 5}}',
+        '{"scripts": ',
+    ],
+    ids=["deep", "list", "scripts-list", "scripts-text", "number", "cut"],
+)
+def test_a_manifest_that_holds_no_scripts_enters_nothing(text: str) -> None:
+    assert entered_folders([("tools/package.json", text), ("a.sh", "cd web\n")], {"web"}) == {"web"}
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("unit", ["a", " ", "a ", "cd x ", "npm ", "echo cd x ", "${{ ", "<!--", '"'])
+def test_one_very_long_line_is_read_in_linear_time(unit: str) -> None:
+    line = unit * (1_000_000 // len(unit))
+    texts = [("a.csproj", line), ("ci.yml", line), ("Dockerfile", f"COPY {line}"), ("a.sh", "cd web")]
+    assert entered_folders(texts, {"web"}) == {"web"}

@@ -10,7 +10,10 @@ from __future__ import annotations
 import json
 import posixpath
 import re
+from bisect import bisect_right
 from collections.abc import Collection, Iterable, Iterator
+
+from ...config_text import load_json
 
 _PROJECT_SUFFIXES = (".csproj", ".vbproj", ".fsproj", ".props", ".targets")
 _COMMAND_SUFFIXES = (
@@ -31,8 +34,10 @@ _ENTERS = re.compile(
     re.IGNORECASE,
 )
 #: A package manager picks a workspace package by its folder. ``dotnet test --filter`` picks tests.
-_PICKS = re.compile(
-    r"\b(?:p?npm|yarn|bun|turbo|lerna)\b[^;&|]*?\s--(?:workspace|filter)[=\s]\s*" + _PATH
+_PICKS = re.compile(r"(?<=\s)--(?:workspace|filter)[=\s]\s*" + _PATH)
+#: What ends a command, what only prints, and the package managers.
+_PARTS = re.compile(
+    r"([;&|])|(?i:\b(echo|Write-Host|Write-Output)\b)|\b(?:p?npm|yarn|bun|turbo|lerna)\b"
 )
 #: The folder an image is built from, in a compose file or a GitHub workflow.
 _IMAGE_FILES = re.compile(r"(?:^|/)(?:docker-)?compose[^/]*\.ya?ml$|^\.github/", re.IGNORECASE)
@@ -45,12 +50,11 @@ _NO_COMMAND = re.compile(
     r"(?:^|\s)#|^\s*(?://|rem\b|::|(?:-\s+)?[\"']?(?:name|displayName|title|description|summary)[\"']?\s*:)",
     re.IGNORECASE,
 )
-_PRINTS = re.compile(r"\b(?:echo|Write-Host|Write-Output)\b[^;&|]*$", re.IGNORECASE)
-_EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
+_EXPRESSION = re.compile(r"\$\{\{(?:(?!\$\{\{|\}\}).)*\}\}")
 #: A variable a path starts with: the folder is read after it.
 _VARIABLE = r"(?:\$\{\w+\}|\$\([\w.]+\)|\$(?:env:)?\w+|%[\w~]+%?)"
 _LEADING_VARIABLE = re.compile(rf"(?:\"{_VARIABLE}\"|{_VARIABLE})[/\\]")
-_XML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+_XML_COMMENT = re.compile(r"<!--(?:(?!<!--|-->).)*-->", re.DOTALL)
 
 
 def holds_commands(path: str) -> bool:
@@ -76,7 +80,7 @@ def _named(path: str, text: str) -> set[str]:
     if path.lower().endswith(_PROJECT_SUFFIXES):
         text, bases = _XML_COMMENT.sub("", text), {folder}
     elif posixpath.basename(path) == "package.json":
-        text, bases = _package_scripts(text), {folder}
+        text, bases = _package_scripts(path, text), {folder}
     written_folders = {*_written_folders(text, _IMAGE_FILES.search(path) is not None)}
     if _DOCKERFILE.search(path) is not None:
         written_folders.update(_copied_folders(text))
@@ -87,13 +91,16 @@ def _named(path: str, text: str) -> set[str]:
     } - {path.partition("/")[0]}
 
 
-def _package_scripts(text: str) -> str:
+def _package_scripts(path: str, text: str) -> str:
     """The commands of a ``package.json``, one on each line."""
     try:
-        scripts = json.loads(text).get("scripts") or {}
-        return "\n".join(str(command) for command in scripts.values())
-    except (ValueError, AttributeError):
+        manifest = load_json(text, path)
+    except json.JSONDecodeError:
         return ""
+    scripts = manifest.get("scripts") if isinstance(manifest, dict) else None
+    if not isinstance(scripts, dict):
+        return ""
+    return "\n".join(command for command in scripts.values() if isinstance(command, str))
 
 
 def _written_folders(text: str, image: bool) -> Iterator[str]:
@@ -101,13 +108,27 @@ def _written_folders(text: str, image: bool) -> Iterator[str]:
     names the folders its images are built from."""
     for line in text.splitlines():
         line = _LEADING_VARIABLE.sub("", _EXPRESSION.sub("$E", line)).replace("\\", "/")
-        for match in (*_ENTERS.finditer(line), *_PICKS.finditer(line)):
-            before = line[: match.start()]
-            if not _NO_COMMAND.search(before) and not _PRINTS.search(before):
-                yield _unquoted(match)
+        yield from _command_folders(line)
         built = _IMAGE_FOLDER.match(line) if image else None
         if built is not None:
             yield _unquoted(built)
+
+
+def _command_folders(line: str) -> Iterator[str]:
+    """Each folder a command of *line* enters or picks. Linear: a minified file is one line."""
+    comment = _NO_COMMAND.search(line)
+    end = comment.end() if comment is not None else len(line) + 1
+    starts, states = [0], [(False, False)]
+    for part in _PARTS.finditer(line):
+        ends, printer = part.groups()
+        prints, manages = (False, False) if ends else states[-1]
+        starts.append(part.end())
+        states.append((prints or bool(printer), manages or not (ends or printer)))
+    for pattern in (_ENTERS, _PICKS):
+        for match in pattern.finditer(line):
+            prints, manages = states[bisect_right(starts, match.start()) - 1]
+            if match.start() < end and not prints and (manages or pattern is _ENTERS):
+                yield _unquoted(match)
 
 
 def _copied_folders(text: str) -> Iterator[str]:
