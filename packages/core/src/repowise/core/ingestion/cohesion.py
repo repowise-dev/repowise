@@ -24,7 +24,7 @@ and drop them at the cycle boundary only. Every synthesising pass already stamps
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 #: Hint stamped on an edge between two files of one package / build target.
 SAME_PACKAGE_HINT = "same_package"
@@ -158,6 +158,25 @@ UNWRITTEN_IMPORT_HINTS: frozenset[str] = NON_USE_HINTS | {
 def is_written_import(edge_type: str | None, hint: str | None) -> bool:
     """True if the source file writes this link as an import statement."""
     return edge_type == "imports" and hint not in UNWRITTEN_IMPORT_HINTS
+
+
+#: How a source file refers to a target: by an import statement, or otherwise.
+ReferenceKind = Literal["imports", "uses"]
+
+#: Hints of a link guessed from a name or an order, where no code names the target.
+_GUESSED_HINTS: frozenset[str] = frozenset({INFERRED_NAME_HINT, "spec_mirror", "compile_order"})
+
+
+def reference_kind(
+    edge_type: str | None, hint: str | None, source: str, target: str
+) -> ReferenceKind | None:
+    """How the code of *source* refers to *target*, ``None`` when the link does not
+    show that it does: a framework or configuration link, a guess, or no use."""
+    if edge_type in ("framework", "dynamic_uses") or hint in _GUESSED_HINTS:
+        return None
+    if records_no_use({"hint_source": hint}, source, target):
+        return None
+    return "imports" if is_written_import(edge_type, hint) else "uses"
 
 
 #: Hints that hold only until a real reference shares the edge.
