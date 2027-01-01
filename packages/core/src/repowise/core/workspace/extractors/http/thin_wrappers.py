@@ -72,7 +72,7 @@ from ..strings import (
 from .client_calls import TS_CAST_RE, is_rooted_url, method_from_argument
 from .dialect import build_consumer_contract, method_from_callee
 from .express import _exported_locals
-from .js_methods import options_methods, verbs_of
+from .js_methods import options_methods, verbs_of, written_options
 from .paths import LOCALHOST_HOSTS, absolute_host, candidate_http_path, extract_path_from_url
 from .wrappers import GENERIC_ARGS
 
@@ -1319,9 +1319,9 @@ def _either(ctx: ScanContext, wrapper: Wrapper, args: list[str], offset: int) ->
         return []
     index = wrapper.params.index(hole.group("param"))
     passed = args[index : index + 1]
-    if not passed or hole.group("key") not in (None, "method"):
+    if hole.group("key") not in (None, "method"):
         return []
-    if "..." in passed[0]:
+    if not passed or "..." in written_options(ctx.content, passed, offset)[0]:
         return []  # a spread may hold another
     if hole.group("key"):
         found = options_methods(ctx.content, passed, offset)

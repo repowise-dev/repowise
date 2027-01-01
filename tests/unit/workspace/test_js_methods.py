@@ -237,6 +237,7 @@ async def test_the_verb_is_the_one_the_call_sends(
         IMPORTED + 'export const act = (verb) => apiFetch("/act", { method: `${verb}` });',
         LOCAL + 'export const act = (o) => apiFetch("/act", { method: o.method ?? HttpMethod.POST });',
         LOCAL + 'export const act = (o) => apiFetch("/act", { method: "POST", ...o.init });',
+        LOCAL + 'export function act(o) {\n  const init = { method: "POST", ...o.init };\n  return apiFetch("/act", init);\n}',
         LOCAL + 'const edit = { method: "PUT" };\n'
         'export const act = (on) => apiFetch("/act", { method: "POST", ...(on && edit) });',
         LOCAL + "export function act(verb: string) { return apiFetch('/act', { method: verb }); }",
