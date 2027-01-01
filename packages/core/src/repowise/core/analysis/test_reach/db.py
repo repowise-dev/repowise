@@ -15,6 +15,7 @@ import json
 import logging
 from collections import Counter
 from collections.abc import Collection, Iterator, Mapping
+from dataclasses import dataclass, field
 from io import BytesIO, TextIOWrapper
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
@@ -24,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.dead_code.file_reachability import BARREL_FILENAMES
 from repowise.core.analysis.execution_graph import ExecutionGraphIndex
+from repowise.core.ingestion.cohesion import ReferenceKind, reference_kind
 from repowise.core.ingestion.models import EXECUTION_EDGE_TYPES, FILE_DEPENDENCY_EDGE_TYPES
 from repowise.core.ingestion.symbol_identity import file_of_symbol
 from repowise.core.persistence.index_cache import IndexStampCache, index_stamp
@@ -875,28 +877,62 @@ async def reach_into_symbols(
     return await drive(walk, session, repo_id)
 
 
-async def imported_names_by_test(
-    session: AsyncSession, repo_id: str, files: Collection[str], test_files: set[str]
-) -> dict[str, dict[str, frozenset[str]]]:
-    """The names each test file imports from each of *files*, keyed by file then test.
+#: How a barrel refers to each name of a file, by barrel and file; ``"*"`` is the whole file.
+_BarrelLinks = dict[tuple[str, str], dict[str, ReferenceKind]]
 
-    An empty set is an import of the module itself. One hop, plus one through a
-    re-export barrel (``index.ts``, ``__init__.py``) that imports the file: a
-    test importing ``foo`` from the barrel imports it from the file. What a test
-    names, not what it reaches.
+
+@dataclass(frozen=True, slots=True)
+class ImportsByTest:
+    """What each test takes from a file, keyed by file then test.
+
+    ``names`` holds the names it imports; an empty set is an import of the
+    module itself. ``kinds`` says how the test's code refers to each name, and to
+    the file under ``""``: a test linked only by a framework has none.
     """
+
+    names: dict[str, dict[str, frozenset[str]]] = field(default_factory=dict)
+    kinds: dict[str, dict[str, dict[str, ReferenceKind]]] = field(default_factory=dict)
+
+    def add(
+        self, target: str, test: str, names: frozenset[str], kind: ReferenceKind | None
+    ) -> None:
+        by_test = self.names.setdefault(target, {})
+        by_test[test] = by_test.get(test, frozenset()) | names
+        if kind is not None:
+            _note(self.kinds.setdefault(target, {}).setdefault(test, {}), ("", *names), kind)
+
+
+def _note(
+    kinds: dict[str, ReferenceKind], names: Collection[str], kind: ReferenceKind | None
+) -> None:
+    """Record *kind* for each name; an import statement says more than another use."""
+    if kind is not None:
+        kinds.update({name: kind for name in names if kind == "imports" or name not in kinds})
+
+
+async def imports_by_test(
+    session: AsyncSession, repo_id: str, files: Collection[str], test_files: set[str]
+) -> ImportsByTest:
+    """The names each test file imports from each of *files*, and how it refers to it.
+
+    One hop, plus one through a re-export barrel (``index.ts``, ``__init__.py``)
+    that imports the file: a test importing ``foo`` from the barrel imports it
+    from the file. What a test names, not what it reaches.
+    """
+    out = ImportsByTest()
     targets = sorted({path for path in files if path})
     if not targets or not test_files:
-        return {}
-    out: dict[str, dict[str, frozenset[str]]] = {}
+        return out
     barrels: dict[str, dict[str, frozenset[str]]] = {}
-    for source, target, names in await imported_names(session, repo_id, targets):
+    links: _BarrelLinks = {}
+    for source, target, names, kind in await _import_rows(session, repo_id, targets):
         if source in test_files:
-            _add_names(out, target, source, names)
+            out.add(target, source, names, kind)
         elif PurePosixPath(source).name in BARREL_FILENAMES:
             barrels.setdefault(source, {})[target] = names
+            _note(links.setdefault((source, target), {}), names or ("*",), kind)
     if barrels:
-        await _add_barrel_imports(session, repo_id, barrels, test_files, out)
+        await _add_barrel_imports(session, repo_id, barrels, links, test_files, out)
     return out
 
 
@@ -904,31 +940,46 @@ async def _add_barrel_imports(
     session: AsyncSession,
     repo_id: str,
     barrels: dict[str, dict[str, frozenset[str]]],
+    links: _BarrelLinks,
     test_files: set[str],
-    out: dict[str, dict[str, frozenset[str]]],
+    out: ImportsByTest,
 ) -> None:
     """Credit each test importing a barrel with the names the barrel passes on from each file."""
-    for source, barrel, names in await imported_names(session, repo_id, sorted(barrels)):
+    for source, barrel, names, kind in await _import_rows(session, repo_id, sorted(barrels)):
         if source not in test_files:
             continue
         for target, exported in barrels[barrel].items():
             # ``export *`` passes every name on; otherwise only the ones it re-exports.
             passed = names if not exported or "*" in exported else names & exported
             if passed or not names:
-                _add_names(out, target, source, passed)
+                out.add(target, source, passed, None)
+                link = links[barrel, target]
+                for name in passed or link:
+                    out.add(target, source, passed & {name}, _through_barrel(link, name, kind))
 
 
-def _add_names(
-    out: dict[str, dict[str, frozenset[str]]], target: str, test: str, names: frozenset[str]
-) -> None:
-    by_test = out.setdefault(target, {})
-    by_test[test] = by_test.get(test, frozenset()) | names
+def _through_barrel(
+    link: Mapping[str, ReferenceKind], name: str, kind: ReferenceKind | None
+) -> ReferenceKind | None:
+    """How a test that refers to a barrel by *kind* refers to *name* of the barrel's file:
+    only as strong as the weaker of the two links."""
+    first = {link.get(name), link.get("*")}
+    if kind is None or first == {None}:
+        return None
+    return kind if "imports" in first else "uses"
 
 
 async def imported_names(
     session: AsyncSession, repo_id: str, targets: list[str]
 ) -> list[tuple[str, str, frozenset[str]]]:
     """``(importer, imported file, names)`` for every import edge into *targets*."""
+    return [row[:3] for row in await _import_rows(session, repo_id, targets)]
+
+
+async def _import_rows(
+    session: AsyncSession, repo_id: str, targets: list[str]
+) -> list[tuple[str, str, frozenset[str], ReferenceKind | None]]:
+    """:func:`imported_names`, with how the importer's code refers to the file."""
     shared: dict[str, Any] = {"repo_id": repo_id}
     ets = _in_clause("e", sorted(FILE_DEPENDENCY_EDGE_TYPES), shared)
     targets = list(dict.fromkeys(targets))
@@ -938,13 +989,17 @@ async def imported_names(
         tgt = _in_clause("p", targets[start : start + _IN_BATCH], params)
         rows = await session.execute(
             text(
-                "SELECT source_node_id, target_node_id, imported_names_json FROM graph_edges "
+                "SELECT source_node_id, target_node_id, imported_names_json, edge_type, hint_source "
+                "FROM graph_edges "
                 "WHERE repository_id = :repo_id "
                 f"AND target_node_id IN ({tgt}) AND edge_type IN ({ets})"
             ),
             params,
         )
-        out.extend((source, target, _names_of(names_json)) for source, target, names_json in rows)
+        out.extend(
+            (source, target, _names_of(names), reference_kind(edge_type, hint, source, target))
+            for source, target, names, edge_type, hint in rows
+        )
     return out
 
 
