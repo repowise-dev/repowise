@@ -167,6 +167,9 @@ def test_other_repositories_and_ignored_files_are_not_the_tree(
     assert tree_mentions(repo, _NAMES, _anything, {}, _OWN) == expected == {"tail_name"}
     held = {"forced.log": b"Widget\n", "sub/a.py": b"load_items\n"}
     assert tree_mentions(repo, _NAMES, _anything, held, _OWN) == {"tail_name"}
+    # Nor with the setting that lets git look into submodules.
+    _git(repo, "config", "submodule.recurse", "true")
+    assert tree_mentions(repo, _NAMES, _anything, {}, _OWN) == {"tail_name"}
     # The commit has the forced file, though not what the submodule holds.
     assert commit_mentions(repo, [sha], _NAMES, _anything) == {
         (sha, "tail_name"): {"b.py"},

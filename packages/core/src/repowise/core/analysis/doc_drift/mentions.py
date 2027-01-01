@@ -24,8 +24,14 @@ from .suggest import git_run
 
 #: What one search may take, and how much of it before git's own grep must begin.
 _SEARCH_SECONDS, _SETUP_SECONDS = 60, 10
-#: Settings that would change how the matches are printed.
-_PLAIN = ("--no-color", "--no-full-name", "--no-line-number", "--no-column")
+#: Settings that would change what is searched, or how the matches are printed.
+_PLAIN = (
+    "--no-recurse-submodules",
+    "--no-color",
+    "--no-full-name",
+    "--no-line-number",
+    "--no-column",
+)
 #: Git alone is quicker for fewer names than this.
 _MIN_HELD_NAMES = 200
 #: At fewer commits than this, reading a shared file again is quicker than listing changes.
