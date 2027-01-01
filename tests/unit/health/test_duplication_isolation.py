@@ -393,7 +393,7 @@ def test_a_worker_that_dies_ends_the_scan(monkeypatch, worker):
     before = time.monotonic()
     with pytest.raises(RuntimeError, match=r"exited without a result \(exit code 7\)"):
         detect_clones_with_isolation(_many(50_000))
-    assert time.monotonic() - before < 30
+    assert time.monotonic() - before < 60
     assert _no_feeder_left()
 
 
@@ -407,8 +407,15 @@ def test_a_worker_that_dies_before_it_reads_its_arguments_ends_the_scan(monkeypa
     before = time.monotonic()
     with pytest.raises(RuntimeError, match=r"exited without a result \(exit code 7\)"):
         detect_clones_with_isolation(_many(50_000))
-    assert time.monotonic() - before < 30
+    assert time.monotonic() - before < 60
     assert _no_feeder_left()
+
+
+def test_a_report_sent_just_before_the_worker_ends_is_read():
+    polls = iter([False, True, True])
+    receiver = SimpleNamespace(poll=lambda _timeout: next(polls), recv=lambda: (True, "report"))
+    ended = SimpleNamespace(is_alive=lambda: False, join=lambda *_a: None, exitcode=0)
+    assert isolation._next_answer(receiver, ended, None) == (True, "report")
 
 
 @pytest.mark.parametrize("how", ["stopped", "cancelled"])

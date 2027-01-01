@@ -403,7 +403,8 @@ def _next_answer(receiver: Any, process: Any, stop: ScanStop | None) -> Any:
         check_cancelled()
         if stop is not None and stop.asked:
             raise RuntimeError("duplication scan stopped")
-        if not process.is_alive():
+        # It can have sent its report and ended since the poll.
+        if not process.is_alive() and not _answered(receiver, 0):
             process.join()
             raise RuntimeError(
                 f"duplication worker exited without a result (exit code {process.exitcode})"
@@ -417,9 +418,9 @@ def _next_answer(receiver: Any, process: Any, stop: ScanStop | None) -> Any:
         ) from exc
 
 
-def _answered(receiver: Any) -> bool:
+def _answered(receiver: Any, timeout: float = 0.1) -> bool:
     """Whether the worker sent its report, or closed its end, which ``recv`` tells apart."""
     try:
-        return receiver.poll(0.1)
+        return receiver.poll(timeout)
     except OSError:  # Windows raises for a closed end
         return True
