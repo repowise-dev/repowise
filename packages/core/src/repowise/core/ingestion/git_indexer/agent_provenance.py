@@ -177,8 +177,8 @@ _FOOTER_PATTERNS: list[tuple[str, str]] = [
 # value resolves to a recognized agent (``allow_slug=False``): a bare human
 # name in a misused ``Assisted-by`` must never mint a phantom agent. Generated =
 # agent wrote it (T2); Assisted = human wrote it, agent helped (T3).
-_GENERATED_BY_RE = re.compile(r"^\s*generated-by:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
-_ASSISTED_BY_RE = re.compile(r"^\s*assisted-by:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
+_GENERATED_BY_RE = re.compile(r"^[^\S\n]*generated-by:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
+_ASSISTED_BY_RE = re.compile(r"^[^\S\n]*assisted-by:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
 
 # ``Co-authored-by:`` trailers → agent. Anchored to the trailer position AND
 # the agent's service identity — a name alone is not enough (see module doc).

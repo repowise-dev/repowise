@@ -49,7 +49,7 @@ log = structlog.get_logger(__name__)
 _LUAU_SUFFIXES: tuple[str, ...] = (".luau", ".lua")
 
 # // and /* */ comments are legal in .luaurc (and common in the wild).
-_LINE_COMMENT_RE = re.compile(r"^\s*//.*$", re.MULTILINE)
+_LINE_COMMENT_RE = re.compile(r"^[^\S\n]*//.*$", re.MULTILINE)
 _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 
 

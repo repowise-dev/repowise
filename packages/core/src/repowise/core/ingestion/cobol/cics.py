@@ -41,7 +41,7 @@ _MOVE = re.compile(
 )
 _OTHER_WRITE = re.compile(rf"(?<![\w-])(?:INTO|ACCEPT|INITIALIZE|COMPUTE|SET)\s+({_NAME})", re.I)
 _VALUE = re.compile(
-    rf"^\s*\d\d\s+(?P<name>{_NAME})\b[^.]*?\bVALUE\s+(?:IS\s+)?(?P<lit>{_LITERAL})",
+    rf"^[^\S\n]*\d\d\s+(?P<name>{_NAME})\b[^.]*?\bVALUE\s+(?:IS\s+)?(?P<lit>{_LITERAL})",
     re.IGNORECASE | re.MULTILINE,
 )
 # A paragraph or section header in area A, alone on its line.

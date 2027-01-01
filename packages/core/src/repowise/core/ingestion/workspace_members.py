@@ -94,7 +94,7 @@ def _toml_workspace(repo_root: Path, manifest: str, *table: str) -> set[str] | N
     return _globbed(repo_root, members, exclude if isinstance(exclude, list) else [])
 
 
-_GO_WORK_USE = re.compile(r"^\s*use\s*(?:\(([^)]*)\)|(\S+))", re.MULTILINE)
+_GO_WORK_USE = re.compile(r"^[^\S\n]*use\s*(?:\(([^)]*)\)|(\S+))", re.MULTILINE)
 
 
 def _go_work_members(repo_root: Path) -> set[str] | None:

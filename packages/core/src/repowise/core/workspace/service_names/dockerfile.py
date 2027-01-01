@@ -21,7 +21,7 @@ from collections.abc import Iterable, Iterator
 from .base import Claim, Image, ServiceNameSource, SourceFile, env_claims, port_numbers
 
 _CONTINUATION_RE = re.compile(r"\\\r?\n")
-_ENV_RE = re.compile(r"^\s*ENV\s+(.+)$", re.IGNORECASE | re.MULTILINE)
+_ENV_RE = re.compile(r"^[^\S\n]*ENV\s+(.+)$", re.IGNORECASE | re.MULTILINE)
 
 
 def _pairs(args: str) -> Iterator[tuple[str, str]]:
@@ -41,10 +41,10 @@ def _pairs(args: str) -> Iterator[tuple[str, str]]:
 
 
 _FROM_RE = re.compile(
-    r"^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", re.IGNORECASE | re.MULTILINE
+    r"^[^\S\n]*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?", re.IGNORECASE | re.MULTILINE
 )
-_START_RE = re.compile(r"^\s*(ENTRYPOINT|CMD)\s+(.+)$", re.IGNORECASE | re.MULTILINE)
-_EXPOSE_RE = re.compile(r"^\s*EXPOSE\s+(.+)$", re.IGNORECASE | re.MULTILINE)
+_START_RE = re.compile(r"^[^\S\n]*(ENTRYPOINT|CMD)\s+(.+)$", re.IGNORECASE | re.MULTILINE)
+_EXPOSE_RE = re.compile(r"^[^\S\n]*EXPOSE\s+(.+)$", re.IGNORECASE | re.MULTILINE)
 
 
 def _image(text: str) -> Image | None:

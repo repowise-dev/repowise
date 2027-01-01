@@ -66,7 +66,7 @@ _ASPNET_HOST_TYPES: tuple[str, ...] = (
 # - method name must start with ``Map`` or ``Add`` (the only two
 #   prefixes ASP.NET conventionally uses for host extensions).
 _EXTENSION_DEF_RE = re.compile(
-    r"\bpublic\s+static\s+[\w<>,\s\.\?\[\]]+?\s+"
+    r"\bpublic\s+static\s++[\w<>,\s\.\?\[\]]+?\s+"
     r"(?P<name>(?:Map|Add|Use)[A-Z]\w*)\s*"
     r"(?:<[^>]+>\s*)?"  # optional generic param list
     r"\(\s*this\s+"

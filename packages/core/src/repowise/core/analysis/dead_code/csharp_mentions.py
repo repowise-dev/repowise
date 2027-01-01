@@ -58,7 +58,7 @@ _CONFIG_END = re.compile(rb"$|[\s\"'<,\])(]")
 _LOOKS_COMPOUND = re.compile(rb"_|[a-z][A-Z]")
 _DECLARED_WITHIN = 40
 _SNIPPET = re.compile(rb"\bsnippet:\s*([\w.-]+)")
-_REGION = re.compile(rb"(?m)^\s*(?:#region|//\s*begin-snippet:)\s+([\w.-]+)")
+_REGION = re.compile(rb"(?m)^[^\S\n]*(?:#region|//\s*begin-snippet:)\s+([\w.-]+)")
 
 
 class Mention(NamedTuple):

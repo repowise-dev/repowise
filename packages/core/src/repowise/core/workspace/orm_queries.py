@@ -1320,7 +1320,7 @@ def _subquery_options(text: str) -> set[str]:
 _LATE_PROPERTIES = ("column_property", "query_expression", ".add_propert")
 #: An expression property added to a mapped class outside its body.
 _LATE_PROPERTY_RE = re.compile(
-    r"^\s*\w+\.\w+\s*=\s*(?:\w+\.)*(?:column_property|query_expression)\s*\("
+    r"^[^\S\n]*\w+\.\w+\s*=\s*(?:\w+\.)*(?:column_property|query_expression)\s*\("
     r"|\.add_propert(?:y|ies)\s*\(",
     re.M,
 )

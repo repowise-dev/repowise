@@ -496,7 +496,7 @@ def _subdirs(folder: Path) -> list[Path]:
 _NUKE_PACK = re.compile(r"\bclass\s+\w+\s*:[^{;]*\bIPack\b")
 _NUKE_BUILD = re.compile(r"\bNukeBuild\b")
 #: Where a Nuke target (``Target Pack => _ => _``) or a Cake task (``Task("Pack")``) starts.
-_BUILD_TARGET = re.compile(r"^\s*(?:Target\s+\w+\s*=>|Task\s*\()", re.MULTILINE)
+_BUILD_TARGET = re.compile(r"^[^\S\n]*(?:Target\s+\w+\s*=>|Task\s*\()", re.MULTILINE)
 #: A ``DotNet*`` call other than a pack: ``DotNetBuild(``, ``DotNetTest(``.
 _OTHER_DOTNET_CALL = re.compile(r"\bDotNet(?!(?:Core)?Pack\b)\w+\s*\(")
 #: A Nuke or Cake pack call: ``DotNetPack(s => s.SetProject(...))``, ``DotNetPack("./src/Lib")``.
@@ -879,7 +879,7 @@ def go_published(facts: BuildFacts) -> dict[str, str | None]:
 
 
 #: A blank import of net/http/pprof, which registers its handlers on the default mux.
-_PPROF_IMPORT = re.compile(r'(?m)^\s*(?:import\s+)?_\s+"net/http/pprof"')
+_PPROF_IMPORT = re.compile(r'(?m)^[^\S\n]*(?:import\s+)?_\s+"net/http/pprof"')
 #: A Go program serving requests: an HTTP listener or a server's accept loop.
 _GO_SERVES = re.compile(r"\bListenAndServe(?:TLS)?\(|\bhttp\.Server\s*\{|\.Serve\(")
 
@@ -1090,7 +1090,7 @@ _GRADLE_BUILD_FILES = frozenset({"build.gradle", "build.gradle.kts"})
 #: less ``.gradle(.kts)``, is the id of the plugin it defines.
 _GRADLE_SCRIPT_PLUGIN_DIRS = ("src/main/kotlin", "src/main/groovy")
 _GRADLE_SCRIPT_PLUGIN_RE = re.compile(r"^(.+)\.gradle(?:\.kts)?$")
-_GRADLE_PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)", re.MULTILINE)
+_GRADLE_PACKAGE_RE = re.compile(r"^[^\S\n]*package\s+([\w.]+)", re.MULTILINE)
 #: A ``gradlePlugin { plugins { x { id = ...; implementationClass = ... } } }``
 #: entry: one innermost block, its two keys in either order.
 _GRADLE_INNER_BLOCK_RE = re.compile(r"\{[^{}]*\}")

@@ -173,7 +173,7 @@ class DaprSubscriptionDialect:
             topic = _subscription_topic(doc)
             if not topic:
                 continue
-            found = re.compile(rf"^\s*topic\s*:\s*['\"]?{re.escape(topic)}", re.M).search(
+            found = re.compile(rf"^[^\S\n]*topic\s*:\s*['\"]?{re.escape(topic)}", re.M).search(
                 ctx.content, cursor
             )
             offset = found.start() if found else cursor

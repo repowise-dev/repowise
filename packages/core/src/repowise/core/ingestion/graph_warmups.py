@@ -472,7 +472,7 @@ def _warmup_swift(ctx: ResolverContext) -> None:
     global _SWIFT_ENTRY_RE
     if _SWIFT_ENTRY_RE is None:
         _SWIFT_ENTRY_RE = re.compile(
-            r"^\s*@(?:main|UIApplicationMain|NSApplicationMain)\b", re.MULTILINE
+            r"^[^\S\n]*@(?:main|UIApplicationMain|NSApplicationMain)\b", re.MULTILINE
         )
 
     graph = getattr(ctx, "graph", None)

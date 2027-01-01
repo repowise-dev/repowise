@@ -69,7 +69,7 @@ _CC_RULE_NAMES: frozenset[str] = frozenset({
 # for top-level rule discovery. Nested rule calls inside macros are
 # missed; that's acceptable for the first pass.
 _RULE_CALL_RE = re.compile(
-    r"(?:^|\n)\s*(" + "|".join(re.escape(r) for r in _CC_RULE_NAMES) + r")\s*\(",
+    r"^[^\S\n]*(" + "|".join(re.escape(r) for r in _CC_RULE_NAMES) + r")\s*\(",
     re.MULTILINE,
 )
 
@@ -126,7 +126,7 @@ def _slice_call_body(text: str, open_paren_pos: int) -> str:
 
 
 _KWARG_RE = re.compile(
-    r"\s*,?\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*",
+    r"(?<![A-Za-z_])([A-Za-z_][A-Za-z0-9_]*)\s*=\s*",
 )
 
 

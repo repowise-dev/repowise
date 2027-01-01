@@ -32,14 +32,14 @@ log = structlog.get_logger(__name__)
 # (another gem, gemspec, group, source ...) or a comment, so a `path:` on a
 # later line still belongs to this call.
 _GEMFILE_PATH_DEP_RE = re.compile(
-    r"""^\s*gem\s*\(?\s*["'](?:[A-Za-z0-9_.\-]+)["']\s*,(?:[^\n]|\n(?!\s*(?:gem\b|gemspec\b|source\b|group\b|end\b|plugin\b|eval_gemfile\b|#)))*?"""
+    r"""^[^\S\n]*gem\s*(?:\(\s*)?["'](?:[A-Za-z0-9_.\-]+)["']\s*,(?:[^\n]|\n(?!\s*(?:gem\b|gemspec\b|source\b|group\b|end\b|plugin\b|eval_gemfile\b|#)))*?"""
     r"""(?:path\s*:|:path\s*=>)\s*["']([^"']+)["']""",
     re.MULTILINE,
 )
 # gemspec name:  spec.name = "mygem" / s.name = 'mygem' / spec.name = %q{mygem}, or the
 # first argument of ``Gem::Specification.new "mygem", "1.0" do |s|``.
 _GEMSPEC_NAME_RE = re.compile(
-    r"""^\s*\w+\.name\s*=\s*(?:%q[{(]|["'])([A-Za-z0-9_.\-]+)""", re.MULTILINE
+    r"""^[^\S\n]*\w+\.name\s*=\s*(?:%q[{(]|["'])([A-Za-z0-9_.\-]+)""", re.MULTILINE
 )
 _GEMSPEC_NEW_NAME_RE = re.compile(r"""Specification\.new\s*\(?\s*["']([A-Za-z0-9_.\-]+)["']""")
 
