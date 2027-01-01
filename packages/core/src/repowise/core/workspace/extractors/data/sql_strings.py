@@ -752,6 +752,27 @@ def _is_jpql(
     return False
 
 
+# What joins two literals into one string: ``+``, PHP's ``.``, a Ruby line
+# continuation, and nothing at all in Python.
+_LITERAL_JOIN_RE = re.compile(r"\s*[+.\\]?\s*")
+
+
+def _joined_literals(content: str) -> Iterator[tuple[str, int]]:
+    """``(text, offset)`` of each string literal, those written as one string joined."""
+    text, start, end = "", 0, -1
+    for m in _STRING_RE.finditer(content):
+        literal = next(g for g in m.groups() if g is not None)
+        if end >= 0 and _LITERAL_JOIN_RE.fullmatch(content, end, m.start()):
+            text += literal
+        else:
+            if end >= 0:
+                yield text, start
+            text, start = literal, m.start()
+        end = m.end()
+    if end >= 0:
+        yield text, start
+
+
 _CPP_REPLACE_INTO_RE = re.compile(r"^(\s*)REPLACE(?=\s+INTO\b)")
 
 
@@ -764,8 +785,7 @@ def _jpql_positions(content: str) -> tuple[list[int], list[int]]:
 
 
 def _candidate_literals(content: str, suffix: str) -> Iterator[tuple[str, int]]:
-    """``(text, offset)`` of each string literal. C/C++ joins adjacent literals and reads
-    MySQL ``REPLACE INTO`` as ``INSERT INTO``."""
+    """``(text, offset)`` of each string literal, adjacent ones joined. C/C++ reads MySQL ``REPLACE INTO`` as ``INSERT INTO``."""
     if suffix in RUST:
         return rust_literals(content)
     if suffix in CPP:
@@ -773,10 +793,7 @@ def _candidate_literals(content: str, suffix: str) -> Iterator[tuple[str, int]]:
             (_CPP_REPLACE_INTO_RE.sub(r"\1INSERT", s, count=1) if "REPLACE" in s else s, start)
             for s, start in _cpp_literals(content)
         )
-    return (
-        (next(g for g in m.groups() if g is not None), m.start())
-        for m in _STRING_RE.finditer(content)
-    )
+    return _joined_literals(content)
 
 
 def _looks_like_sql(s: str, cpp: bool) -> bool:

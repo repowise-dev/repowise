@@ -1211,6 +1211,23 @@ class TestOrmProviders:
 
 
 class TestSqlStringConsumers:
+    @pytest.mark.parametrize(
+        ("path", "source"),
+        [
+            ("A.java", 'String q = "SELECT id " +\n    "FROM orders " +\n    "WHERE id = 1";\n'),
+            ("a.ts", "const q = 'SELECT id ' +\n  'FROM orders ' +\n  'WHERE id = 1';\n"),
+            ("a.go", 'package a\n\nvar q = "SELECT id " +\n\t"FROM orders " +\n\t"WHERE id = 1"\n'),
+            ("a.py", "q = (\n    'SELECT id '\n    'FROM orders '\n    'WHERE id = 1'\n)\n"),
+            ("a.php", "<?php\n$q = 'SELECT id '\n    . 'FROM orders '\n    . 'WHERE id = 1';\n"),
+            ("a.rb", "q = 'SELECT id ' \\\n    'FROM orders ' \\\n    'WHERE id = 1'\n"),
+        ],
+    )
+    def test_sql_split_over_joined_literals(self, tmp_path: Path, path: str, source: str) -> None:
+        _write(tmp_path, f"src/{path}", source)
+        contracts = DataExtractor().extract(tmp_path, "app")
+        assert [c.contract_id for c in contracts] == ["data::orders"]
+        assert [c.line for c in contracts] == [source[: source.index("SELECT")].count("\n") + 1]
+
     def test_parseable_select(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
