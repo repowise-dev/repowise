@@ -121,9 +121,11 @@ def _sources(base: str, parsed: Any) -> list[str]:
 
 
 def _is_plain_class(base: str, parsed: Any) -> bool:
-    """Whether *base* can only be a class this file declares at its top level."""
-    kinds = {s.kind for s in parsed.symbols if s.name == base and s.parent_name is None}
-    return kinds == {"class"} and not _sources(base, parsed)
+    """Whether *base* can only be a class this file declares at its top level, with
+    no decorator that may have given it a hook."""
+    found = [s for s in parsed.symbols if s.name == base and s.parent_name is None]
+    plain = all(s.kind == "class" and not s.decorators for s in found)
+    return bool(found) and plain and not _sources(base, parsed)
 
 
 def _is_standard(base: str, parsed: Any) -> bool:

@@ -54,6 +54,7 @@ TARGET = "class Target(Base):\n    pass\n"
         (HOOK + USED + TARGET, "base class `Base`"),
         (HOOK + "\n\nclass Middle(Base):\n    pass\n" + USED + TARGET.replace("Base", "Middle"), "`Middle`"),
         ("class Base:\n    __init_subclass__ = classmethod(add)\n" + USED + TARGET, "`Base`"),
+        ("@plugin_base\nclass Base:\n    pass\n" + USED + TARGET, "base class `Base`"),
         ("from unittest import TestCase as Base\n" + USED + TARGET, "`Base`"),
         (USED + "class Target(metaclass=Registry):\n    pass\n", "metaclass"),
         ("class Base(\n    metaclass=Registry,\n):\n    pass\n" + USED + TARGET, "base class `Base`"),
