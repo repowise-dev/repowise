@@ -528,6 +528,16 @@ class TestRequestSuperagentNeedleAndHttp:
             ("needle", "DELETE", "/api/c", ""),
         }
 
+    def test_del_is_a_delete(self, tmp_path: Path) -> None:
+        text = (
+            "import agent from 'superagent';\nconst request = require('request');\n"
+            "agent.del(`/api/a/${id}`).end(cb);\nrequest.del('/api/b', cb);\n"
+        )
+        assert _calls(_write(tmp_path, {"a.js": text})) == {
+            ("superagent", "DELETE", "/api/a/{param}", ""),
+            ("request", "DELETE", "/api/b", ""),
+        }
+
     def test_request_needs_its_require(self, tmp_path: Path) -> None:
         text = (
             "app.get('/x', (request, res) => { request('/api/nope'); request.get('/api/no'); });\n"

@@ -318,7 +318,7 @@ def _factory_re(names: tuple[str, ...]) -> re.Pattern[str]:
 @lru_cache(maxsize=256)
 def _calls_for(names: tuple[str, ...]) -> tuple[Call, ...]:
     """``x.get(url)``, ``x.request(config)`` and ``x(url)`` on *names*."""
-    verbs = "|".join(sorted(VERBS | {"request"}))
+    verbs = "|".join(sorted(VERBS | {"del", "request"}))
     head = re.compile(
         rf"(?P<recv>{_alternation(names)})\s*(?:\(\s*\)\s*)?(?:\.\s*(?P<verb>{verbs})\s*)?{GENERIC_ARGS}\("
     )
@@ -543,7 +543,7 @@ def _request(
     args = [local(args[0]), *args[1:]]
     library = client.library
     if verb is not None and verb != "request":
-        url_raws, method = args[:1], verb.upper()
+        url_raws, method = args[:1], "DELETE" if verb == "del" else verb.upper()
         options = args[2:3] if library.body_first and verb in _BODY_VERBS else args[1:2]
     elif verb == "request" and library.request == "method":
         named = method_from_argument(args[0])
