@@ -223,7 +223,7 @@
       "id": "dead-dead1",
       "type": "dead_code",
       "title": "old_helper",
-      "description": "Unreachable function (12 lines)",
+      "description": "Unused function, safe to delete (12 lines)",
       "severity": "low",
       "target_id": "src/legacy.py",
       "subtype": "unused_export",
@@ -343,7 +343,7 @@
         "detail": "",
         "lead": {
           "title": "old_helper",
-          "description": "Unreachable function (12 lines)",
+          "description": "Unused function, safe to delete (12 lines)",
           "type": "dead_code",
           "target_id": "src/legacy.py",
           "subtype": "unused_export",
