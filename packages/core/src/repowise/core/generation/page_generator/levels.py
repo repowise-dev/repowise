@@ -740,6 +740,7 @@ async def build_level6_coros(run: _GenerationRun) -> list[tuple[str, Any]]:
                     # Material that failed to build is not an empty repository:
                     # the page renders structurally and stays unwritten.
                     structural_only=unavailable,
+                    repo_path=run.repo_path,
                 ),
             )
         )

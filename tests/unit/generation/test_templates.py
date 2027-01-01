@@ -325,6 +325,103 @@ def test_stub_overview_quotes_the_readme_and_claims_no_complexity(jinja_env, rep
     assert "From the README" not in template.render(ctx=ctx, repo_git_summary=git)
 
 
+def test_stub_overview_description_from_readme_only(
+    tmp_path, jinja_env, sample_config, sample_repo_structure
+):
+    from repowise.core.generation.context_assembler import ContextAssembler
+
+    (tmp_path / "README.md").write_text(
+        "# Datasette\n\nAn open source multi-tool for exploring and publishing data.\n",
+        encoding="utf-8",
+    )
+    ctx = ContextAssembler(sample_config).assemble_repo_overview(
+        sample_repo_structure, {}, [], {}, repo_name="datasette", repo_root=tmp_path
+    )
+    assert ctx.description == "An open source multi-tool for exploring and publishing data."
+    page = jinja_env.get_template("stub/repo_overview.j2").render(ctx=ctx, repo_git_summary=None)
+    desc_idx = page.index(ctx.description)
+    struct_idx = page.index("`datasette` is a ")
+    assert page.index("## Project Summary") < desc_idx < struct_idx
+
+
+def test_stub_overview_description_from_manifest_only(
+    tmp_path, jinja_env, sample_config, sample_repo_structure
+):
+    from repowise.core.generation.context_assembler import ContextAssembler
+
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "datasette"\ndescription = "Explore and publish SQLite data."\n',
+        encoding="utf-8",
+    )
+    ctx = ContextAssembler(sample_config).assemble_repo_overview(
+        sample_repo_structure, {}, [], {}, repo_name="datasette", repo_root=tmp_path
+    )
+    assert ctx.description == "Explore and publish SQLite data."
+    page = jinja_env.get_template("stub/repo_overview.j2").render(ctx=ctx, repo_git_summary=None)
+    desc_idx = page.index(ctx.description)
+    struct_idx = page.index("`datasette` is a ")
+    assert page.index("## Project Summary") < desc_idx < struct_idx
+
+
+def test_stub_overview_description_prefers_manifest_over_readme(
+    tmp_path, jinja_env, sample_config, sample_repo_structure
+):
+    from repowise.core.generation.context_assembler import ContextAssembler
+
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "datasette"\ndescription = "Manifest summary sentence."\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "README.md").write_text(
+        "# Datasette\n\nREADME opening sentence that should lose to the manifest.\n",
+        encoding="utf-8",
+    )
+    ctx = ContextAssembler(sample_config).assemble_repo_overview(
+        sample_repo_structure, {}, [], {}, repo_name="datasette", repo_root=tmp_path
+    )
+    assert ctx.description == "Manifest summary sentence."
+    page = jinja_env.get_template("stub/repo_overview.j2").render(ctx=ctx, repo_git_summary=None)
+    assert "Manifest summary sentence." in page
+    assert "README opening sentence" not in page
+
+
+def test_stub_overview_description_absent_renders_unchanged(
+    tmp_path, jinja_env, sample_config, sample_repo_structure
+):
+    from dataclasses import replace
+
+    from repowise.core.generation.context_assembler import ContextAssembler
+
+    ctx = ContextAssembler(sample_config).assemble_repo_overview(
+        sample_repo_structure, {}, [], {}, repo_name="empty-repo", repo_root=tmp_path
+    )
+    assert ctx.description == ""
+    template = jinja_env.get_template("stub/repo_overview.j2")
+    with_empty = template.render(ctx=ctx, repo_git_summary=None)
+    without_repo_root = template.render(
+        ctx=replace(ctx, description=""), repo_git_summary=None
+    )
+    assert with_empty == without_repo_root
+    assert "## Project Summary\n\n\n\n`empty-repo` is a " in with_empty
+    assert "No description" not in with_empty
+
+
+def test_stub_overview_description_caps_to_two_sentences(
+    tmp_path, sample_config, sample_repo_structure
+):
+    from repowise.core.generation.context_assembler import ContextAssembler
+
+    (tmp_path / "README.md").write_text(
+        "# Tool\n\nFirst sentence. Second sentence. Third sentence should be dropped.\n",
+        encoding="utf-8",
+    )
+    ctx = ContextAssembler(sample_config).assemble_repo_overview(
+        sample_repo_structure, {}, [], {}, repo_name="tool", repo_root=tmp_path
+    )
+    assert ctx.description == "First sentence. Second sentence."
+    assert "Third sentence" not in ctx.description
+
+
 def test_repo_overview_has_heading(jinja_env, repo_overview_ctx):
     result = render(jinja_env, "repo_overview.j2", repo_overview_ctx)
     assert "##" in result
