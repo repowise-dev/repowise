@@ -31,6 +31,8 @@ from collections.abc import Iterable, Iterator
 from typing import Any
 from urllib.parse import urlsplit
 
+from repowise.core.ingestion.source_mask import mask_source
+
 from .base import Claim, Route, ServiceNameSource, SourceFile, host_of, literal_prefix
 from .json_config import field, load_json_config
 
@@ -134,7 +136,7 @@ def _json(file: SourceFile) -> Iterator[Claim]:
 
 def read(file: SourceFile) -> Iterable[Claim]:
     if file.path.suffix.lower() == ".bicep":
-        yield from _bicep(file.text)
+        yield from _bicep(mask_source(file.text, ".js"))
     else:
         yield from _json(file)
 

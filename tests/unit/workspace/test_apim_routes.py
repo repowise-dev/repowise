@@ -106,6 +106,35 @@ def test_bicep_api_shapes() -> None:
     ]
 
 
+def test_bicep_comments_are_not_read() -> None:
+    text = """
+/*
+resource old 'Microsoft.ApiManagement/service/apis@2023-05-01-preview' = {
+  properties: {
+    path: 'old'
+    serviceUrl: 'http://old-service'
+  }
+}
+*/
+resource orders 'Microsoft.ApiManagement/service/apis@2023-05-01-preview' = {
+  // the shop's orders, no backend yet
+  properties: {
+    path: 'orders'
+  }
+}
+resource cart 'Microsoft.ApiManagement/service/apis@2023-05-01-preview' = {
+  properties: {
+    path: 'cart'
+    serviceUrl: 'http://cart-service'
+  }
+}
+"""
+    assert _read(text, "main.bicep") == [
+        ("", Route("/orders", None)),
+        ("cart-service", Route("/cart", "")),
+    ]
+
+
 def test_arm_template_api_shapes() -> None:
     text = """{
       "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
