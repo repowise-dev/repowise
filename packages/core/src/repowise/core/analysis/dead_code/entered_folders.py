@@ -7,6 +7,7 @@ Being listed as a member of an npm workspace does not: every package of one is.
 
 from __future__ import annotations
 
+import json
 import posixpath
 import re
 from collections.abc import Collection, Iterable, Iterator
@@ -20,21 +21,26 @@ _COMMAND_FILES = re.compile(
     r"^(?:(?:.+\.)?dockerfile(?:\..+)?|containerfile|jenkinsfile|(?:gnu)?makefile|justfile|package\.json)$",
     re.IGNORECASE,
 )
-_PATH = r"\\?[\"']?([^\s\"'`;&|(),{}<>]+)"
+_PATH = r"""(?:"([^"]+)"|'([^']+)'|([^\s"'`;&|(),{}<>]+))"""
 #: What changes the folder, or names the one a tool works in.
 _ENTERS = re.compile(
     r"(?:(?<![\w./$-])(?:cd|pushd|Set-Location|Push-Location)\s+(?:-Path\s+|/d\s+)?"
     r"|(?<![\w-])--(?:prefix|cwd|dir|directory|project-dir|workspace|filter)[=\s]\s*"
     r"|(?<!\S)-C\s+"
-    r"|(?<![\w-])working-?directory\s*[:=]\s*"
-    r"|^\s*(?:-\s+)?(?:context|build)\s*:\s+)" + _PATH,
+    r"|(?<![\w-])working-?directory\s*[:=]\s*)" + _PATH,
     re.IGNORECASE,
 )
+#: The folder an image is built from, in a compose file or a GitHub workflow.
+_IMAGE_FILES = re.compile(r"(?:^|/)(?:docker-)?compose[^/]*\.ya?ml$|^\.github/", re.IGNORECASE)
+_IMAGE_FOLDER = re.compile(r"^\s*(?:-\s+)?(?:context|build)\s*:\s+" + _PATH)
 _COPIES = re.compile(r"^\s*(?:COPY|ADD)\s+(?!.*--from=)(.+)$", re.IGNORECASE)
-_NOT_RUN = re.compile(r"^\s*(?:#|//|rem\b|::)|\b(?:echo|Write-Host|Write-Output)\b", re.IGNORECASE)
+_WORD = re.compile(r""""([^"]+)"|'([^']+)'|(\S+)""")
+_COMMENT = re.compile(r"(?:^|\s)#|^\s*(?://|rem\b|::)", re.IGNORECASE)
+_PRINTS = re.compile(r"\b(?:echo|Write-Host|Write-Output)\b[^;&|]*$", re.IGNORECASE)
 _EXPRESSION = re.compile(r"\$\{\{.*?\}\}")
 #: A variable a path starts with: the folder is read after it.
-_LEADING_VARIABLE = re.compile(r"(?:\$\{\w+\}|\$\([\w.]+\)|\$(?:env:)?\w+|%[\w~]+%?)[/\\]")
+_VARIABLE = r"(?:\$\{\w+\}|\$\([\w.]+\)|\$(?:env:)?\w+|%[\w~]+%?)"
+_LEADING_VARIABLE = re.compile(rf"(?:\"{_VARIABLE}\"|{_VARIABLE})[/\\]")
 _XML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 
 
@@ -55,24 +61,56 @@ def entered_folders(texts: Iterable[tuple[str, str]], folders: Collection[str]) 
 
 def _named(path: str, text: str) -> set[str]:
     """The top-level folders the file at *path* enters, other than its own."""
+    folder = posixpath.dirname(path)
+    # A script may be started from the root or from its own folder.
+    bases = {"", folder}
     if path.lower().endswith(_PROJECT_SUFFIXES):
-        text = _XML_COMMENT.sub("", text)
-    bases = {"", posixpath.dirname(path)}
+        text, bases = _XML_COMMENT.sub("", text), {folder}
+    elif posixpath.basename(path) == "package.json":
+        text, bases = _package_scripts(text), {folder}
+    image = _IMAGE_FILES.search(path) is not None
     return {
         posixpath.normpath(posixpath.join(base, written)).partition("/")[0]
-        for written in _written_folders(text)
+        for written in _written_folders(text, image)
         for base in bases
     } - {path.partition("/")[0]}
 
 
-def _written_folders(text: str) -> Iterator[str]:
-    """Each folder a command of *text* goes to, as it is written."""
+def _package_scripts(text: str) -> str:
+    """The commands of a ``package.json``, one on each line."""
+    try:
+        scripts = json.loads(text).get("scripts") or {}
+        return "\n".join(str(command) for command in scripts.values())
+    except (ValueError, AttributeError):
+        return ""
+
+
+def _written_folders(text: str, image: bool) -> Iterator[str]:
+    """Each folder a command of *text* goes to, as it is written. *image*: the file also
+    names the folders its images are built from."""
     for line in text.splitlines():
         line = _LEADING_VARIABLE.sub("", _EXPRESSION.sub("$E", line)).replace("\\", "/")
         for match in _ENTERS.finditer(line):
-            if not _NOT_RUN.search(line[: match.start()]):
-                yield match.group(1)
+            before = line[: match.start()]
+            if not _COMMENT.search(before) and not _PRINTS.search(before):
+                yield _unquoted(match)
+        built = _IMAGE_FOLDER.match(line) if image else None
+        if built is not None:
+            yield _unquoted(built)
         copied = _COPIES.match(line)
         if copied is not None:
             # The last word is where it goes in the image.
-            yield from [word for word in copied.group(1).split() if word[:2] != "--"][:-1]
+            yield from _copied(copied.group(1))[:-1]
+
+
+def _unquoted(match: re.Match[str]) -> str:
+    return next(group for group in match.groups() if group)
+
+
+def _copied(arguments: str) -> list[str]:
+    """The words of a Dockerfile's ``COPY``, in its plain or its JSON form."""
+    words = [_unquoted(match) for match in _WORD.finditer(arguments)]
+    words = [word for word in words if not word.startswith("--")]
+    if words and words[0].startswith("["):
+        return re.findall(r'"([^"]+)"', arguments)
+    return words

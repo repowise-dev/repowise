@@ -45,6 +45,10 @@ def _zombies(root: Path, files: dict[str, str]) -> set[str]:
     [
         ("build-app.sh", "#!/bin/sh\nset -e\ncd web && npm ci\n"),
         ("tools/build.ps1", 'Push-Location "..\\web"\n'),
+        ("build.sh", 'echo Building && cd "$ROOT"/web && npm ci\n'),
+        ("build.sh", "cd 'web' # the front end\n"),
+        ("Dockerfile", 'FROM node\nCOPY "web" /app/\n'),
+        ("Dockerfile", 'FROM node\nCOPY --chown=node ["web", "/app/"]\n'),
         ("ci.sh", 'npm --prefix "$ROOT/web" run build\n'),
         ("Makefile", "web:\n\t$(MAKE) -C web all\n"),
         ("package.json", '{"scripts": {"build": "cd web && npm run build"}}'),
@@ -70,7 +74,11 @@ def test_a_package_a_build_works_in_is_used(tmp_path: Path, path: str, text: str
     ("path", "text"),
     [
         ("build.sh", "# cd web\necho 'now cd web'\ncd website\nabcd web\n"),
+        ("build.sh", "true # cd web\ncd 'web client'\n"),
         ("web/build.sh", "cd ../web\n"),
+        ("settings.yml", "context: web\nbuild: web\n"),
+        ("package.json", '{"description": "Run cd web to get started"}'),
+        ("tools/package.json", '{"scripts": {"build": "cd web && npm ci"}}'),
         ("Dockerfile", "FROM node AS web\nCOPY --from=web web ./\nCOPY src web\n"),
         ("package.json", '{"workspaces": ["web", "lost"]}'),
         ("README.md", "Run `cd web` first.\n"),
