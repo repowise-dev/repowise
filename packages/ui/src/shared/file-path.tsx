@@ -195,7 +195,7 @@ function NameFirstPieces({ dir, name, pkg, line, nameClass }: PieceProps) {
       </span>
       {pkg ? <PackageTag pkg={pkg} leads={dir !== ""} /> : null}
       {dir ? (
-        <span className="flex min-w-0">
+        <span className="flex min-w-0 overflow-hidden">
           <DirClip dir={dir} />
         </span>
       ) : null}
@@ -227,7 +227,8 @@ function InlinePieces({ dir, name, pkg, line, nameClass }: PieceProps) {
   return (
     <span className="flex min-w-0 items-baseline whitespace-nowrap">
       {pkg ? <span className="mr-1.5 flex shrink-0"><PackageTag pkg={pkg} leads /></span> : null}
-      {dir ? <DirClip dir={dir} trailingSlash /> : null}
+      {/* Clipped as one box, so its least width never pushes the name out. */}
+      {dir ? <span className="flex min-w-0 overflow-hidden"><DirClip dir={dir} trailingSlash /></span> : null}
       {/* One line: the name stays whole and unwrapped; the directory clips first. */}
       <span className={cn("shrink-0 whitespace-nowrap", nameClass)}>{name}</span>
       <LineSuffix line={line} />
