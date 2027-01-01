@@ -181,7 +181,9 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
         visibility_fn=ts_visibility,
         modifier_node_types=frozenset({"override_modifier"}),
         parent_extraction="nesting",
-        parent_class_types=frozenset({"class_declaration", "abstract_class_declaration"}),
+        # ``class`` is a class expression, a member of one only when it is bound
+        # at module level (see ``ts_class_expression_name``).
+        parent_class_types=frozenset({"class_declaration", "abstract_class_declaration", "class"}),
         declaration_node_types=frozenset({"function_signature", "method_signature"}),
     ),
     "javascript": LanguageConfig(
@@ -202,7 +204,7 @@ LANGUAGE_CONFIGS: dict[str, LanguageConfig] = {
         export_node_types=["export_statement"],
         visibility_fn=public_by_default,
         parent_extraction="nesting",
-        parent_class_types=frozenset({"class_declaration"}),
+        parent_class_types=frozenset({"class_declaration", "class"}),  # see typescript
     ),
     "go": LanguageConfig(
         symbol_node_types={
