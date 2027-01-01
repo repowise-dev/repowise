@@ -2043,6 +2043,7 @@ class Selector {
         ("", "try { run(); } catch (UriException uri) {", "}", "UriException uri"),
         # No one type names both.
         ("", "try { run(); } catch (A | B uri) {", "}", "<type> uri"),
+        ("", "try { run(); } catch (C uri) { run(); } catch (A | B uri) {", "}", "<type> uri"),
         # A static field: the helper reads it by name.
         ("", "uri = load();", "", None),
         ("", "URI uri = load();", "", "URI uri"),

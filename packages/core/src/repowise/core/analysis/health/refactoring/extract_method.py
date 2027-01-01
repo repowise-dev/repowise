@@ -940,9 +940,11 @@ def _declared_types(
         node = fn_node.descendant_for_point_range((row, d.column), (row, d.column + len(raw)))
         if node is not None and node.text == raw:
             typ = dialect.declared_types.of(node)
-            if typ:
+            # Empty: declared here with no type to write, so an earlier one of
+            # the same name is another variable.
+            if typ is not None:
                 found[d.var] = typ
-    return found
+    return {name: typ for name, typ in found.items() if typ}
 
 
 #: Why a span was refused: a test the span runs under narrows a value it reads
@@ -1027,8 +1029,7 @@ def _passing_refusal(
     """Why a value cannot pass to *x*'s helper as planned: a C# local tied to
     its caller (*tied*), or a C / C++ local array whose ``sizeof`` the span
     takes (*sized*, from :func:`sizeof_arrays`), which the helper would see as
-    a pointer, or a name a Java pattern declares
-    (*patterns*). None when every value can."""
+    a pointer, or a name a Java pattern declares (*patterns*). None when every value can."""
     if patterns & {*x.params, *x.returns}:
         return PATTERN_VARIABLE
     if tied is not None and (reason := _tied_to_caller(analysis, x, tied)):

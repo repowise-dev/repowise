@@ -72,7 +72,7 @@ _SCOPE_BOUNDARIES = frozenset({"lambda_expression", "class_body"})
 
 def _bound_type(name: Node) -> str | None:
     """The type of a name bound outside a typed declaration: a caught exception
-    (``A | B e`` has no one type to write), or a varargs parameter, which the
+    (empty for ``A | B e``, which has no one type to write), or a varargs parameter, which the
     method sees as an array."""
     holder = name.parent
     if holder is not None and holder.type == _DECLARATOR:
@@ -81,8 +81,10 @@ def _bound_type(name: Node) -> str | None:
         return None
     kinds = [c for c in holder.named_children if c.type not in _NO_TYPE and c != name]
     typ = next(iter(kinds), None)
-    if typ is None or (typ.type == "catch_type" and typ.named_child_count != 1):
+    if typ is None:
         return None
+    if typ.type == "catch_type" and sum("comment" not in c.type for c in typ.named_children) != 1:
+        return ""
     text = node_text(typ)
     return f"{text}[]" if holder.type == _SPREAD_PARAM else text
 
@@ -112,7 +114,9 @@ class JavaDeclaredTypes(DeclaredTypes):
     a caught exception and a varargs parameter."""
 
     def of(self, name: Node) -> str | None:
-        declared = super().of(name) or _bound_type(name)
+        declared = super().of(name)
+        if declared is None:
+            declared = _bound_type(name)
         if declared is not None:
             return declared
         holder = name.parent
