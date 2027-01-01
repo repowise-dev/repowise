@@ -173,6 +173,24 @@ class TestRabbitMq:
         c = _one(_extract(tmp_path, "p.py", src), "provider")
         assert (c.contract_id, c.meta["kind"]) == ("topic::jobs", "queue")
 
+    @pytest.mark.parametrize(
+        "listener",
+        [
+            '@RabbitListener(queuesToDeclare = @Queue("jobs"))',
+            '@RabbitListener(queuesToDeclare = @Queue(name = "jobs", durable = "true"))',
+            '@RabbitListener(bindings = @QueueBinding(value = @Queue(value = "jobs", durable = "true"), '
+            'exchange = @Exchange("orders"), key = "made"))',
+        ],
+    )
+    def test_rabbit_listener_reads_a_declared_queue(self, tmp_path: Path, listener: str) -> None:
+        c = _one(_extract(tmp_path, "W.java", listener + "\nvoid f() {}\n"), "consumer")
+        assert c.contract_id == "topic::jobs"
+        assert c.meta["kind"] == "queue"
+
+    def test_rabbit_listener_with_an_anonymous_queue_names_nothing(self, tmp_path: Path) -> None:
+        src = '@RabbitListener(bindings = @QueueBinding(value = @Queue, exchange = @Exchange("orders")))'
+        assert _extract(tmp_path, "W.java", src) == []
+
     def test_bind_queue_with_an_unreadable_queue_binds_nothing(self, tmp_path: Path) -> None:
         src = "channel.bindQueue(q.queue, 'orders', 'order.*');"
         assert _extract(tmp_path, "w.js", src) == []

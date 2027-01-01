@@ -51,6 +51,17 @@ RABBITMQ = TopicDialect(
             requires=("@RabbitListener",),
         ),
         TopicCall(
+            # The queue a listener declares: `queuesToDeclare = @Queue("jobs")`, or
+            # the `value` of a `@QueueBinding`.
+            head=re.compile(r"@Queue\s*\("),
+            role="consumer",
+            label="@RabbitListener",
+            extensions=JAVA,
+            name=Arg(keys=("value", "name"), pos=0),
+            kind=TOPIC_KIND_QUEUE,
+            requires=("@RabbitListener",),
+        ),
+        TopicCall(
             head=re.compile(r"rabbitTemplate\.convertAndSend\s*\("),
             role="provider",
             label="rabbitTemplate.convertAndSend",
