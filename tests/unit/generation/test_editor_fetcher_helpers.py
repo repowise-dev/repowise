@@ -244,6 +244,8 @@ class TestExtractSentencesDropsCitations:
                 "Acme runs the image `ghcr.io/acme/app:18`.",
                 "Acme runs the image ghcr.io/acme/app:18.",
             ),
+            ("Acme uses `db.internal:8000-8010`.", "Acme uses db.internal:8000-8010."),
+            ("Acme runs `ghcr.io/acme/app.v2:18`.", "Acme runs ghcr.io/acme/app.v2:18."),
         ],
     )
     def test_a_citation_never_ends_up_in_the_prose(self, text: str, want: str) -> None:
