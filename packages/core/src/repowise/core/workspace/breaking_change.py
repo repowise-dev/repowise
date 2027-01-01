@@ -966,7 +966,7 @@ def _resolve_impacted(
         # The first link speaks for the file, unless it only names a table
         # alike and a later one shows use.
         if key in seen and (same_name or not seen[key].same_name):
-            if seen[key].same_name == same_name:
+            if (seen[key].same_name, seen[key].match_type) == (same_name, lk.match_type):
                 _add_callers(seen[key], lk)
             continue
         seen[key] = ImpactedConsumer(
@@ -985,7 +985,7 @@ def _resolve_impacted(
 
 
 def _add_callers(consumer: ImpactedConsumer, link: ContractLink) -> None:
-    """Name the functions of a further *link* of *consumer*'s file, such as one of another method."""
+    """Name the functions of a further *link* of *consumer*'s file on the same evidence."""
     for symbol_id in (link.consumer_symbol_id, *link.more_consumer_symbol_ids):
         if symbol_id and symbol_id not in (consumer.symbol_id, *consumer.more_symbol_ids):
             consumer.more_symbol_ids.append(symbol_id)

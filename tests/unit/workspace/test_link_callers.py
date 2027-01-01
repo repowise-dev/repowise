@@ -78,3 +78,10 @@ def test_a_call_that_reaches_another_route_of_the_file_is_no_caller() -> None:
         )
     (link,) = state.links
     assert link.more_consumer_symbol_ids == []
+
+
+def test_a_caller_on_weaker_evidence_is_not_joined_to_an_exact_one() -> None:
+    exact, candidate = (_link(_contract("consumer", name)) for name in ("save", "reset"))
+    candidate.match_type = "candidate"
+    (consumer,) = _resolve_impacted(ROUTE, {ROUTE: [exact, candidate]}, {})
+    assert consumer.more_symbol_ids == []

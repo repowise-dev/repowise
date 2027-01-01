@@ -138,7 +138,9 @@ def test_names_each_function_that_makes_the_call(tmp_path: Path):
     get, post = _link(), _link()
     get.consumer_symbol_id, get.more_consumer_symbol_ids = "src/api.ts::list", ["src/api.ts::first"]
     post.consumer_symbol_id, post.consumer_contract_id = "src/api.ts::add", "http::POST::/orders"
-    (row,) = _block(_enricher(tmp_path, [get, post]), [PROVIDER_FILE])["consumers"]
+    weaker = _link()
+    weaker.consumer_symbol_id, weaker.match_type = "src/api.ts::guess", "candidate"
+    (row,) = _block(_enricher(tmp_path, [get, post, weaker]), [PROVIDER_FILE])["consumers"]
     assert row["symbol_id"] == "src/api.ts::list"
     assert row["more_symbol_ids"] == ["src/api.ts::first", "src/api.ts::add"]
 

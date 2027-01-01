@@ -29,7 +29,7 @@ def _present(key: str, value: Any) -> dict[str, Any]:
 def _cross_repo_consumers(enricher: Any, alias: str, changed_files: list[str]) -> list[dict]:
     """Contract links in other repos whose provider file this change touches."""
     consumers: list[dict[str, Any]] = []
-    seen: dict[tuple[str, str, str, str], list[str]] = {}
+    seen: dict[tuple[str, str, str, str], tuple[Any, list[str]]] = {}
     for path in changed_files:
         for link in enricher.get_contract_links_as_provider(alias, path):
             if link.get("consumer_repo") == alias:
@@ -43,9 +43,11 @@ def _cross_repo_consumers(enricher: Any, alias: str, changed_files: list[str]) -
             )
             callers = link_callers(link)
             if key in seen:
-                seen[key] += [c for c in callers if c not in seen[key]]
+                match_type, named = seen[key]
+                if link.get("match_type") == match_type:  # the row states one
+                    named += [c for c in callers if c not in named]
                 continue
-            seen[key] = callers
+            seen[key] = link.get("match_type"), callers
             consumers.append(
                 {
                     "provider_file": path,
@@ -58,7 +60,7 @@ def _cross_repo_consumers(enricher: Any, alias: str, changed_files: list[str]) -
                     **_present("provider_symbol_id", link.get("provider_symbol_id")),
                 }
             )
-    for row, named in zip(consumers, seen.values(), strict=True):
+    for row, (_, named) in zip(consumers, seen.values(), strict=True):
         row |= {"symbol_id": named[0]} if named else {}
         row |= _present("more_symbol_ids", named[1:])
     return consumers

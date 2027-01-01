@@ -167,9 +167,9 @@ def _sites(store: RepoContracts, links: list[dict], side: str) -> list[dict]:
         file = lk.get(f"{side}_file") or ""
         sites = store.enricher.link_sites(lk, side) or {None: None}
         only = None if any(sites.values()) else lk.get(f"{side}_symbol_id")
-        callers = link_callers(lk) if side == "consumer" else []
+        callers = link_callers(lk)
         for line, symbol_id in sites.items():
-            if callers and symbol_id and symbol_id not in callers:
+            if side == "consumer" and symbol_id and symbol_id not in callers:
                 continue  # the same path on another host
             symbol_id = symbol_id or only
             key = (file, line, lk.get("contract_id") or "")
