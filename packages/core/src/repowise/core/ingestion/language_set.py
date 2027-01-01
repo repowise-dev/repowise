@@ -82,8 +82,8 @@ async def resolve_newly_covered_extensions(
     state: Mapping[str, Any],
     *,
     exclude_patterns: Iterable[str] = (),
-) -> frozenset[str]:
-    """Extensions this update owes a re-parse for *repo_path*.
+) -> frozenset[str] | None:
+    """Extensions this update owes a re-parse for *repo_path*, or ``None`` if unknown.
 
     When *state* carries a stamped extension set, this returns the pure set
     difference ``current - stored``. When *state* predates the stamp, it
@@ -92,6 +92,10 @@ async def resolve_newly_covered_extensions(
     indexes that already hold their repo's languages avoid a wasted re-parse,
     while repos that gained newly supported files (e.g. ``.vb`` after upgrading
     to a release with VB.NET support) automatically index them.
+
+    Returns ``None`` when the tracked-file listing or store read fails so the
+    caller leaves ``supported_extensions`` unstamped and retries on the next
+    update rather than silently marking the set as current.
     """
     current = current_supported_extensions()
     stored = stored_supported_extensions(state)
@@ -99,6 +103,8 @@ async def resolve_newly_covered_extensions(
         return current - stored
 
     candidate = _tracked_supported_extensions(repo_path, current, exclude_patterns=exclude_patterns)
+    if candidate is None:
+        return None
     if not candidate:
         return frozenset()
     try:
@@ -106,10 +112,8 @@ async def resolve_newly_covered_extensions(
 
         indexed = await _indexed_extensions(repo_path, candidate)
     except Exception:
-        # Unreadable store: fall back to no-op rather than forcing an unsafe
-        # full re-parse on a legacy index whose DB could not be inspected.
         _log.debug("language_set_inference_failed", exc_info=True)
-        return frozenset()
+        return None
     return frozenset(candidate - indexed)
 
 
@@ -118,8 +122,12 @@ def _tracked_supported_extensions(
     supported: frozenset[str],
     *,
     exclude_patterns: Iterable[str] = (),
-) -> set[str]:
-    """Subset of *supported* seen among git-tracked files under *repo_path*."""
+) -> set[str] | None:
+    """Subset of *supported* seen among git-tracked files under *repo_path*.
+
+    Returns ``set()`` for non-git paths (no ``git ls-files`` to retry later)
+    and ``None`` when listing a git repo fails unexpectedly.
+    """
     from fnmatch import fnmatch
 
     from git import InvalidGitRepositoryError, NoSuchPathError, Repo
@@ -127,11 +135,11 @@ def _tracked_supported_extensions(
     try:
         repo = Repo(str(repo_path), search_parent_directories=True)
         raw = repo.git.ls_files("-z")
-    except (InvalidGitRepositoryError, NoSuchPathError, OSError):
+    except (InvalidGitRepositoryError, NoSuchPathError):
         return set()
     except Exception:
         _log.debug("language_set_ls_files_failed", exc_info=True)
-        return set()
+        return None
 
     patterns = [p for p in exclude_patterns if p]
     found: set[str] = set()

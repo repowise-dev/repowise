@@ -1411,13 +1411,17 @@ def _newly_covered_language_extensions(run: UpdateRun) -> frozenset[str]:
 
     if not language_set_moved(run.state):
         return frozenset()
-    return run_async(
+    resolved = run_async(
         resolve_newly_covered_extensions(
             run.repo_path,
             run.state,
             exclude_patterns=run.exclude_patterns or list(run.cfg.get("exclude_patterns") or []),
         )
     )
+    if resolved is None:
+        run.language_check_failed = True
+        return frozenset()
+    return resolved
 
 
 def _at_sync_base(run: UpdateRun) -> bool:
@@ -1591,7 +1595,7 @@ def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> None:
         or run.prev_renderer_fp is None
         or not isinstance(state.get("config_dependency_fingerprints"), dict)
         or EXTRACTOR_CLAIMS_KEY not in state
-        or SUPPORTED_EXTENSIONS_KEY not in state
+        or (SUPPORTED_EXTENSIONS_KEY not in state and not run.language_check_failed)
     )
     # Writes only under the single-flight lock; if another update holds it, that
     # run heals instead.
@@ -1621,7 +1625,8 @@ def _heal_up_to_date_store(opts: UpdateOptions, run: UpdateRun) -> None:
             stamp_timings(healed, run.timings.totals, run.timings.cpu_totals)
             # Up to date means no extractor or language change was owed: the sets are current.
             stamp_extractor_claims(healed)
-            stamp_supported_extensions(healed)
+            if not run.language_check_failed:
+                stamp_supported_extensions(healed)
             save_state(repo_path, healed)
         stamp_head_commit(repo_path, head)
         heal_commit_offsets(repo_path)
@@ -1981,7 +1986,8 @@ def _no_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         persisted["last_docs_commit"] = head
     # No file to re-read for an extractor or language change either: record the sets.
     stamp_extractor_claims(persisted)
-    stamp_supported_extensions(persisted)
+    if not run.language_check_failed:
+        stamp_supported_extensions(persisted)
     run.timings.stop("run")
     stamp_timings(persisted, run.timings.totals, run.timings.cpu_totals)
     save_state(repo_path, persisted)
@@ -2027,7 +2033,8 @@ def _config_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
     # Stamps ``run.state``, which both branches below save. This path has no
     # file diffs, so an extractor or language change it sees left no file to re-read.
     stamp_extractor_claims(run.state)
-    stamp_supported_extensions(run.state)
+    if not run.language_check_failed:
+        stamp_supported_extensions(run.state)
     if run.scanner_changed:
         rescan_security_if_changed(
             repo_path, run.state, list(run.cfg.get("exclude_patterns") or [])
@@ -2900,6 +2907,7 @@ def _persist_index_only(run: UpdateRun, pages: _TemplatePages) -> None:
         reconcile_full_scope=config.traversal_changed,
         full_generation_page_ids=_full_generation_page_ids(run, pages, template_wiki),
         stamp_renderer=pages.renderer_render_ok,
+        stamp_languages=not run.language_check_failed,
         dependency_fingerprints=config.curr_dependency_fps,
         vector_store=config_vector_store,
         require_config_rebuild_success=config.rebuild_required,
@@ -3420,7 +3428,8 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
         # A run that left work behind keeps the old stamps, so the next update
         # re-reads the files an extractor or language change moved.
         stamp_extractor_claims(state)
-        stamp_supported_extensions(state)
+        if not run.language_check_failed:
+            stamp_supported_extensions(state)
     # Closed at the state write, as on the index-only path.
     run.timings.stop("run")
     stamp_timings(

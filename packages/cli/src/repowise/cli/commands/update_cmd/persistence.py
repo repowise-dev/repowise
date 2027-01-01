@@ -851,6 +851,7 @@ def _persist_index_only_update(
     reconcile_full_scope: bool = False,
     full_generation_page_ids: set[str] | None = None,
     stamp_renderer: bool = True,
+    stamp_languages: bool = True,
     dependency_fingerprints: dict[str, str] | None = None,
     vector_store: Any | None = None,
     require_config_rebuild_success: bool = False,
@@ -1059,7 +1060,8 @@ def _persist_index_only_update(
         from repowise.core.ingestion.language_set import stamp_supported_extensions
 
         stamp_extractor_claims(new_state)
-        stamp_supported_extensions(new_state)
+        if stamp_languages:
+            stamp_supported_extensions(new_state)
     backfill_docs_pointer(new_state, state)
     if template_wiki and pages_rendered and head:
         new_state["last_docs_commit"] = head

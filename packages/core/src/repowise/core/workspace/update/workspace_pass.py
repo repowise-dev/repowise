@@ -511,7 +511,8 @@ def _write_repo_state(
         from ...ingestion.language_set import stamp_supported_extensions
 
         stamp_extractor_claims(state)
-        stamp_supported_extensions(state)
+        if result.stamp_languages:
+            stamp_supported_extensions(state)
     else:
         state["pending_repair"] = result.pending_repair
     if result.kg_state:

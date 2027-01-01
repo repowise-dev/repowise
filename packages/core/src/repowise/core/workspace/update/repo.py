@@ -156,6 +156,8 @@ class RepoUpdateResult:
     phase_timings: dict[str, float] | None = None
     # CPU seconds beside them (``PhaseTimings.cpu_totals``).
     phase_cpu_seconds: dict[str, float] | None = None
+    # False when inferring newly supported extensions failed, keeping the stamp absent.
+    stamp_languages: bool = True
     # True when this run walked the whole git history and persisted every row,
     # so the caller stamps ``git_history_version``.
     git_history_refreshed: bool = False
@@ -284,7 +286,12 @@ async def _incremental_repo_update(
         # Nothing the index cares about changed: report success so the caller
         # bumps ``last_sync_commit`` instead of re-diffing forever. A re-score
         # or rescan still runs: it is owed for every file, changed or not.
-        return RepoUpdateResult(alias=alias, updated=True, working_tree_paths=working_tree_paths)
+        return RepoUpdateResult(
+            alias=alias,
+            updated=True,
+            working_tree_paths=working_tree_paths,
+            stamp_languages=language_changes is not None,
+        )
 
     # A moved or copied checkout's store still names the old path; adopt its
     # only row before the seed and stored-row lookups key on the new one.
@@ -464,6 +471,7 @@ async def _incremental_repo_update(
         # The re-score reads git rows from the store: scored over rows that did
         # not land, it is not stamped, so the next run re-scores with the walk.
         health_rescored=rescored_report is not None and "Git persist" not in failed_steps,
+        stamp_languages=language_changes is not None,
         health_owed=(rescore_health and rescored_report is None)
         or marker.get("health_analyzer_version") == 0,
         security_rescanned=security_rescanned,
