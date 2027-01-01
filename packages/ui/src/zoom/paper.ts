@@ -10,7 +10,7 @@
  * keeps the two surfaces visually identical, so the zoom map can stand in for the
  * KG without a second texture to maintain.
  *
- * The load is async; `onReady` fires once the image is decoded so the renderer can
+ * The load is async; `onReady` fires once the image is loaded so the renderer can
  * repaint the (already-drawn) first frame with the texture in place.
  */
 
@@ -20,7 +20,6 @@ const PAPER_SRC = "/kg-card-paper.jpg";
 export class PaperTexture {
   private img: HTMLImageElement | null = null;
   private pattern: CanvasPattern | null = null;
-  private loaded = false;
 
   constructor(onReady: () => void) {
     // SSR / no-DOM: stay inert. `get()` returns null and cards fall back to a
@@ -29,21 +28,29 @@ export class PaperTexture {
     const img = new Image();
     img.onload = () => {
       this.img = img;
-      this.loaded = true;
       onReady();
     };
     img.src = PAPER_SRC;
   }
 
   /**
-   * The tiling pattern, built lazily against the drawing context and cached. The
+   * The tiling pattern, built once against the drawing context and cached. An image
+   * that loads can still fail to decode, and `createPattern` then throws: the image is
+   * dropped either way, so cards keep the flat fill and no later frame tries again. The
    * tile is anchored to the canvas (screen space), so cards slide over a
    * continuous paper sheet; camera-anchored parallax (like the dot-grid) is a
    * possible future refinement.
    */
   get(ctx: CanvasRenderingContext2D): CanvasPattern | null {
-    if (!this.loaded || !this.img) return null;
-    if (!this.pattern) this.pattern = ctx.createPattern(this.img, "repeat");
+    const img = this.img;
+    if (img) {
+      this.img = null;
+      try {
+        this.pattern = ctx.createPattern(img, "repeat");
+      } catch {
+        this.pattern = null;
+      }
+    }
     return this.pattern;
   }
 }
