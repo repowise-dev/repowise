@@ -14,6 +14,9 @@ build decides: a sample or test project nested in a packaged library's folder
 is not part of the package. Nor is a file ``code_origin`` calls a
 documentation sample or example: it may ship in the artifact, but nobody
 calls it as API.
+
+An application whose build publishes its jar too is a weaker case: nothing
+outside is likely to use its classes, so they stay listed, for review.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path, PurePosixPath
 
 from ...code_origin import code_origin
-from ..published_packages import PUBLISHED_ROOTS, BuildFacts, package_of
+from ..published_packages import PUBLISHED_APPS, PUBLISHED_ROOTS, BuildFacts, package_of
 from .models import DeadCodeFindingData, DeadCodeKind
 from .risk_factors import Doubt
 
@@ -49,7 +52,7 @@ def demote_published_api(
     languages: Mapping[str, str],
     facts: BuildFacts,
 ) -> list[DeadCodeFindingData]:
-    """Cap unused exports, unreachable files and zombie packages of a published package.
+    """Cap unused exports, unreachable files and zombie packages of a published package or application.
 
     *languages* maps each file or zombie package that may hold published API
     to its language; the caller leaves out an unreachable file that declares
@@ -58,23 +61,42 @@ def demote_published_api(
     Mutates in place and returns the same list.
     """
     roots: dict[Callable[..., Mapping[str, str | None]], Mapping[str, str | None]] = {}
-    for finding in _published_candidates(findings):
-        reader = PUBLISHED_ROOTS.get(languages.get(finding.file_path) or "")
+
+    def published_in(finding: DeadCodeFindingData, readers: Mapping[str, Callable]) -> str | None:
+        reader = readers.get(languages.get(finding.file_path) or "")
         if reader is None:
-            continue
+            return None
         if reader not in roots:
             roots[reader] = reader(facts)
-        package = package_of(finding.file_path, roots[reader])
-        if package is None or code_origin(finding.file_path, repo_root=facts.repo_root) == "docs_example":
+        return package_of(finding.file_path, roots[reader])
+
+    for finding in _published_candidates(findings):
+        package = published_in(finding, PUBLISHED_ROOTS)
+        app = published_in(finding, PUBLISHED_APPS) if package is None else None
+        if (package is None and app is None) or _no_outside_api(finding, languages, facts):
             continue
-        if languages.get(finding.file_path) in _JVM_LANGUAGES and _marked_internal(finding, facts):
-            continue
-        finding.doubt(
-            Doubt.PUBLISHED_API,
-            f"Public API of the published package '{package}': "
-            "code outside this repository can use it",
-        )
+        if package is not None:
+            finding.doubt(
+                Doubt.PUBLISHED_API,
+                f"Public API of the published package '{package}': "
+                "code outside this repository can use it",
+            )
+        else:
+            finding.doubt(
+                Doubt.PUBLISHED_APP,
+                f"The build also publishes the application '{app}' as a package: "
+                "check that no other project uses it",
+            )
     return findings
+
+
+def _no_outside_api(
+    finding: DeadCodeFindingData, languages: Mapping[str, str], facts: BuildFacts
+) -> bool:
+    """Whether a finding of a published module is a sample, or marked internal."""
+    return code_origin(finding.file_path, repo_root=facts.repo_root) == "docs_example" or (
+        languages.get(finding.file_path) in _JVM_LANGUAGES and _marked_internal(finding, facts)
+    )
 
 
 def _published_candidates(findings: Iterable[DeadCodeFindingData]) -> Iterable[DeadCodeFindingData]:
