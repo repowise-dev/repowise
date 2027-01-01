@@ -43,7 +43,7 @@ def _read(tmp_path: Path, source: str) -> tuple[list[str], dict[str, int]]:
         "const teamBase = (id) => `/teams/${id}`;",
         "const teamBase = (id: string): string => `/teams/${id}`\n",
         "function teamBase(id: string): string {\n  return `/teams/${id}`;\n}",
-        "const teamBase = (id) => `/teams/${id}`;\nconst other = () => {\n  const id = 'me';\n  return id;\n};",
+        "const teamBase = () => '/teams/1';",
         "const teamBase = (id) => `/teams/${id}`;\nlog('teamBase');",
         "const teamBase = (id) => `/teams/${encodeURIComponent(id)}`;",
         "const API = process.env.API_URL || 'http://localhost:80';\nconst teamBase = (t) => `${API}/teams/${t.id}`;",
@@ -72,6 +72,8 @@ def test_a_prefix_written_once_is_read(tmp_path: Path, function: str) -> None:
         "let API;\nif (on) API = '/v1';\nelse API = '/v2';\nconst teamBase = (id) => `${API}/teams/${id}`;",
         "const TEAM = on ? 'a/b' : 'c/d';\nconst teamBase = () => `/teams/${TEAM}`;",
         "const teamBase = (ids) => `/teams/${ids.join('/')}`;",
+        "const teamBase = (id) => `/teams/${id}`;\nconst other = () => {\n  const id = 'me';\n  return id;\n};",
+        "const teamBase = (id = 'acme/web') => `/teams/${id}`;",
         "const teamBase = id => id ? '/teams' : '/orgs';",
         "const teamBase: (id: string) => string =\n  id => id ? '/orgs' : '/teams';",
         "const API = on ? '/v1' : '/v2';\nconst teamBase = () => API;",
@@ -112,9 +114,19 @@ def test_an_argument_that_is_a_path_is_not_one_segment(tmp_path: Path) -> None:
     assert _read(tmp_path, source) == ([], {UnmatchedReason.UNKNOWN_PREFIX: 1})
 
 
-def test_an_argument_may_hold_a_path_by_name(tmp_path: Path) -> None:
-    source = "const team = 'acme/web';\nconst teamBase = (id) => `/teams/${id}`;"
-    source += CALL.replace("(id)}", "(team)}")
+@pytest.mark.parametrize(
+    ("before", "argument"),
+    [
+        ("const team = 'acme/web';", "team"),
+        ("const slug = 'acme/web';\nconst team = slug;", "team"),
+        ("", "'me'"),
+    ],
+)
+def test_an_argument_with_a_written_value_is_not_any_segment(
+    tmp_path: Path, before: str, argument: str
+) -> None:
+    source = f"{before}\nconst teamBase = (id) => `/teams/${{id}}`;"
+    source += CALL.replace("(id)}", f"({argument})}}")
     assert _read(tmp_path, source) == ([], {UnmatchedReason.UNKNOWN_PREFIX: 1})
 
 
@@ -128,6 +140,12 @@ def test_an_argument_may_hold_a_path_by_name(tmp_path: Path) -> None:
 )
 def test_a_function_that_chooses_between_hosts_adds_no_path(tmp_path: Path, function: str) -> None:
     assert _read(tmp_path, function + CALL) == (["http::GET::/members"], {})
+
+
+def test_an_awaited_prefix_is_seen(tmp_path: Path) -> None:
+    source = "async function teamBase(id) {\n  return id ? '/teams' : '/orgs';\n}"
+    source += CALL.replace("${teamBase", "${await teamBase")
+    assert _read(tmp_path, source) == ([], {UnmatchedReason.UNKNOWN_PREFIX: 1})
 
 
 def test_an_object_argument_ends_no_hole(tmp_path: Path) -> None:

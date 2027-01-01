@@ -14,7 +14,7 @@ from ..js_scopes import constants_at
 from ..langs import JS_TS
 from ..strings import JS_SYNTAX, match_paren, resolve_string, string_constants
 
-_LEADING_CALL_RE = re.compile(r"\$\{\s*(?P<name>[A-Za-z_$][\w$]*)\s*\(")
+_LEADING_CALL_RE = re.compile(r"\$\{\s*(?:await\s+)?(?P<name>[A-Za-z_$][\w$]*)\s*\(")
 _AFTER_PARAMS_RE = re.compile(r"\s*(?::[^{;=]*)?(?:=>\s*)?")
 _TEXT_RE = re.compile(r"""`(?P<template>[^`]*)`|(?P<quote>['"])(?P<plain>[^'"\n]*)(?P=quote)""")
 _RETURN_RE = re.compile(r"\s*return\b[ \t]*")  # a line break ends the statement
@@ -53,7 +53,7 @@ def settle_prefix_call(ctx: ScanContext, url: str) -> tuple[str, bool]:
     content = ctx.uncommented
     name, arguments = m.group("name"), url[m.end() : close]
     heads = _heads(content, name)
-    if not _holds_a_slash(content, arguments) and _is_the_one_called(ctx, name, heads):
+    if _is_open(content, arguments) and _is_the_one_called(ctx, name, heads):
         body = _function_body(content, heads[0])
         text = _only_text(*body) if body else None
         text = text and _filled(content, heads[0].end() - 1, text)
@@ -96,10 +96,12 @@ def _writes_a_path(content: str, head: re.Match[str]) -> bool:
     return not all(_is_host(content, name) for name in names)
 
 
-def _holds_a_slash(content: str, arguments: str) -> bool:
-    """Whether one of *arguments*, or the value of a name in them, is written with a slash."""
-    values = (v for name in _LOCAL_NAME_RE.findall(arguments) for v in _values(content, name))
-    return any("/" in text for text in (arguments, *values))
+def _is_open(content: str, arguments: str) -> bool:
+    """Whether no value of *arguments* is written in the file: one may be a whole path
+    (``'acme/web'``) or a segment with a route of its own (``'me'``)."""
+    values = [v for name in _LOCAL_NAME_RE.findall(arguments) for v in _values(content, name)]
+    written = (_LOCAL_NAME_RE.fullmatch(v) or re.search("['\"`]", v) for v in values)
+    return not re.search("['\"`/]", arguments) and not any(written)
 
 
 def _named_apart(ctx: ScanContext, name: str, head: re.Match[str]) -> bool:
@@ -114,6 +116,8 @@ def _filled(content: str, paren: int, text: str) -> str | None:
     """*text*, of the function whose parameters open at *paren*, with the module's constants
     filled in. None unless it starts with a path or a host and its other holes are parameters."""
     params = content[paren : match_paren(content, paren)]
+    if re.search("=(?!>)", params):
+        return None  # a default value
     constants = constants_at(string_constants(content, JS_SYNTAX), content, paren, JS_SYNTAX)
     known = {
         name: value
