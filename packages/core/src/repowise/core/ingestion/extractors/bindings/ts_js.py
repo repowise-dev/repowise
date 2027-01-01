@@ -127,6 +127,29 @@ def dynamic_import_bindings(call_node: Node, src: str) -> list[NamedBinding]:
     return _module_pattern_bindings(pattern, src)[1]
 
 
+def _add_named_binding(
+    spec: Node,
+    src: str,
+    type_only: bool,
+    names: list[str],
+    bindings: list[NamedBinding],
+) -> None:
+    name = spec.child_by_field_name("name") or (spec.children[0] if spec.children else None)
+    if name is None:
+        return
+    exported = node_text(name, src)
+    alias = spec.child_by_field_name("alias")
+    names.append(exported)
+    bindings.append(
+        NamedBinding(
+            local_name=node_text(alias, src) if alias else exported,
+            exported_name=exported,
+            source_file=None,
+            type_only=type_only or _is_type_specifier(spec, src),
+        )
+    )
+
+
 def extract_ts_js_bindings(stmt_node: Node, src: str) -> tuple[list[str], list[NamedBinding]]:
     """Extract bindings from TypeScript/JavaScript import and re-export statements.
 
@@ -156,6 +179,7 @@ def extract_ts_js_bindings(stmt_node: Node, src: str) -> tuple[list[str], list[N
     bindings: list[NamedBinding] = []
 
     is_reexport = stmt_node.type == "export_statement"
+    type_only = _statement_type_only(stmt_node, src)
 
     for child in stmt_node.children:
         # --- Re-export (barrel) clauses: ``export { X } from`` / ``export *`` ---
@@ -164,19 +188,7 @@ def extract_ts_js_bindings(stmt_node: Node, src: str) -> tuple[list[str], list[N
                 for spec in child.children:
                     if spec.type != "export_specifier":
                         continue
-                    name_node = spec.child_by_field_name("name") or (
-                        spec.children[0] if spec.children else None
-                    )
-                    alias_node = spec.child_by_field_name("alias")
-                    if name_node:
-                        exported = node_text(name_node, src)
-                        local = node_text(alias_node, src) if alias_node else exported
-                        names.append(exported)
-                        bindings.append(
-                            NamedBinding(
-                                local_name=local, exported_name=exported, source_file=None
-                            )
-                        )
+                    _add_named_binding(spec, src, type_only, names, bindings)
             elif child.type == "namespace_export":
                 # ``export * as ns from "x"`` — forwards the whole module, but
                 # under ``ns`` rather than flattened into this file's own
@@ -203,26 +215,17 @@ def extract_ts_js_bindings(stmt_node: Node, src: str) -> tuple[list[str], list[N
                 names.append(method or local)
                 bindings.append(
                     NamedBinding(
-                        local_name=local, exported_name=method or "default", source_file=None
+                        local_name=local,
+                        exported_name=method or "default",
+                        source_file=None,
+                        type_only=type_only,
                     )
                 )
             elif sub.type == "named_imports":
                 for spec in sub.children:
                     if spec.type != "import_specifier":
                         continue
-                    name_node = spec.child_by_field_name("name") or (
-                        spec.children[0] if spec.children else None
-                    )
-                    alias_node = spec.child_by_field_name("alias")
-                    if name_node:
-                        exported = node_text(name_node, src)
-                        local = node_text(alias_node, src) if alias_node else exported
-                        names.append(exported)
-                        bindings.append(
-                            NamedBinding(
-                                local_name=local, exported_name=exported, source_file=None
-                            )
-                        )
+                    _add_named_binding(spec, src, type_only, names, bindings)
             elif sub.type == "namespace_import":
                 ns_name = None
                 for ns_child in sub.children:
@@ -448,6 +451,14 @@ def _collect_import_clause_specifiers(clause: Node, specifiers: list[Node]) -> b
     return has_non_specifier_import
 
 
+def _statement_type_only(stmt_node: Node, src: str) -> bool:
+    return any(
+        child.type == "type"
+        or (child.type in ("identifier", "ERROR") and node_text(child, src) == "type")
+        for child in stmt_node.children
+    )
+
+
 def is_type_only_ts_js_import(stmt_node: Node, src: str) -> bool:
     """True if a TypeScript import or re-export is purely type-level.
 
@@ -456,11 +467,7 @@ def is_type_only_ts_js_import(stmt_node: Node, src: str) -> bool:
     - Clause-level / Specifier-level: ``import { type A, type B } from '...'``
     Mixed statements with value imports (``import { type A, B } from '...'``) return False.
     """
-    if any(
-        child.type == "type"
-        or (child.type in ("identifier", "ERROR") and node_text(child, src) == "type")
-        for child in stmt_node.children
-    ):
+    if _statement_type_only(stmt_node, src):
         return True
 
     specifiers: list[Node] = []
@@ -484,4 +491,3 @@ def is_type_only_ts_js_import(stmt_node: Node, src: str) -> bool:
 def _is_type_specifier(spec: Node, src: str) -> bool:
     """True for a ``type X`` import or export specifier."""
     return any(c.type == "type" or node_text(c, src) == "type" for c in spec.children)
-

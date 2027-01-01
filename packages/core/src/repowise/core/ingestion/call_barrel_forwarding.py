@@ -18,7 +18,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from ..analysis.public_api import _Resolver, import_reexports
+from ..analysis.public_api import _Resolver, forwards, import_reexports
+from .extractors.synthetic_symbols.sfc_component import component_name
 from .models import TS_JS_LANGUAGES, Import, NamedBinding, ParsedFile
 
 
@@ -64,6 +65,10 @@ def _renames_on_the_way(binding: NamedBinding | None, name: str) -> bool:
     return binding is not None and (binding.exported_name or name) != name
 
 
+def _explicit_binding(parsed: ParsedFile, binding: NamedBinding) -> bool:
+    return any(b is binding for imp in parsed.imports for b in imp.bindings)
+
+
 class BarrelForwardingMixin:
     """Barrel origin maps, built once at construction."""
 
@@ -79,11 +84,62 @@ class BarrelForwardingMixin:
         self._barrel_files = frozenset(
             path for path in self._parsed_files if self._strategies_for(path).follows_barrels
         )
+        self._sfc_reexports: dict[str, dict[str, tuple[str, str, bool]]] = {}
         self._record_direct_barrel_origins()
         self._record_own_exports()
         wildcard_sources = self._record_wildcard_barrel_origins()
         self._forward_barrels_over_barrels(wildcard_sources)
         self._deepen_barrel_chains()
+
+    def _sfc_reexport(self, path: str, name: str) -> tuple[str, str, bool] | None:
+        if path not in self._sfc_reexports:
+            parsed = self._parsed_files[path]
+            self._sfc_reexports[path] = {
+                binding.local_name: (
+                    binding.source_file,
+                    binding.exported_name,
+                    imp.type_only or binding.type_only,
+                )
+                for imp in parsed.imports
+                if forwards(imp, parsed)
+                for binding in imp.bindings
+                if binding.source_file and binding.exported_name and binding.local_name != "*"
+            }
+        return self._sfc_reexports[path].get(name)
+
+    def _sfc_import_target(self, caller: str, binding: NamedBinding) -> tuple[bool, str | None]:
+        path, name = binding.source_file, binding.exported_name
+        seen: set[tuple[str, str]] = set()
+        while path and name and (path, name) not in seen:
+            seen.add((path, name))
+            language = self._language_of(path)
+            if language in ("svelte", "vue"):
+                return True, self._sfc_export(caller, binding, path, name, language)
+            if language not in ("typescript", "javascript"):
+                break
+            forwarded = self._sfc_reexport(path, name)
+            if not forwarded:
+                break
+            path, name, type_only = forwarded
+            if type_only:
+                return True, None
+        return False, None
+
+    def _sfc_export(
+        self, caller: str, binding: NamedBinding, path: str, name: str, language: str
+    ) -> str | None:
+        component = component_name(path, language)
+        wanted = component if name == "default" else name
+        target = self._published(path, wanted, top_level=True) if wanted else None
+        if not target:
+            return None
+        symbol = self._symbols_by_id[target]
+        synthetic = symbol.kind == "class" and symbol.signature == f"<{component} />"
+        if name == "default":
+            return target if synthetic else None
+        if synthetic and _explicit_binding(self._parsed_files[caller], binding):
+            return None
+        return target
 
     def _record_own_exports(self) -> None:
         resolver: _Resolver | None = None
@@ -137,9 +193,7 @@ class BarrelForwardingMixin:
                 self._forward_published_names(path, resolved, file_syms)
         return wildcard_sources
 
-    def _forward_published_names(
-        self, path: str, resolved: str, file_syms: dict[str, str]
-    ) -> None:
+    def _forward_published_names(self, path: str, resolved: str, file_syms: dict[str, str]) -> None:
         source_syms = self._file_symbols.get(resolved, {})
         source_parsed = self._parsed_files.get(resolved)
         # ``export * from`` re-exports every name except ``default``.
