@@ -7,10 +7,11 @@ import signal
 import sys
 from types import SimpleNamespace
 
+import click
 import pytest
 from click.testing import CliRunner
 
-from repowise.cli.commands.init_cmd import _generate, _ingest, command
+from repowise.cli.commands.init_cmd import _generate, _ingest, _interactive, command
 from repowise.cli.commands.init_cmd._exit import exit_on_gaps, run_gaps
 from repowise.cli.exit_codes import EXIT_DEGRADED, EXIT_INTERRUPTED
 from repowise.cli.main import cli
@@ -73,6 +74,107 @@ def test_interrupt_after_indexing_exits_130(repo, monkeypatch):
 
     assert result.exit_code == EXIT_INTERRUPTED, result.output
     assert "repowise init --resume" in result.output
+
+
+def test_prompt_abort_exits_130(repo, monkeypatch):
+    """Ctrl-C inside a Click prompt raises click.Abort and still exits 130."""
+
+    def _abort(*_a, **_k):
+        raise click.Abort
+
+    monkeypatch.setattr(command, "_generate", _abort)
+
+    result = _init(repo, "--no-prose", "--yes")
+
+    assert result.exit_code == EXIT_INTERRUPTED, result.output
+    assert "Interrupted." in result.output
+    assert "repowise init --resume" in result.output
+
+
+def test_prompt_abort_with_json_progress_reports_interrupted(repo, monkeypatch):
+    """With --progress json, a Click abort ends with status 'interrupted'."""
+
+    def _abort(*_a, **_k):
+        raise click.Abort
+
+    monkeypatch.setattr(command, "_generate", _abort)
+
+    result = CliRunner(mix_stderr=False).invoke(
+        cli, ["init", str(repo), "--no-workspace", "--no-prose", "--yes", "--progress", "json"]
+    )
+
+    assert result.exit_code == EXIT_INTERRUPTED, result.output
+    summary = json.loads(result.stdout.strip().splitlines()[-1])
+    assert summary["status"] == "interrupted"
+
+
+def test_prompt_eof_does_not_exit_130(repo, monkeypatch, capsys):
+    """EOF inside a Click prompt stays a plain abort, not exit 130."""
+
+    def _eof(_prompt):
+        raise EOFError
+
+    def _confirm(_run):
+        click.confirm("Continue?", default=False)
+
+    monkeypatch.setattr(click.termui, "visible_prompt_func", _eof)
+    monkeypatch.setattr(command, "_generate", _confirm)
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["init", str(repo), "--no-workspace", "--no-prose", "--yes"])
+
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert "Aborted!" in captured.err
+    assert "Interrupted." not in captured.out + captured.err
+
+
+def test_workspace_hook_prompt_eof_skips_hook(repo, monkeypatch, capsys):
+    """EOF at the optional workspace repo picker must leave a finished init successful."""
+
+    def _eof(_prompt):
+        raise EOFError
+
+    def _offer(_opts):
+        written = _interactive.offer_hook_install(command.console, [repo / "a", repo / "b"])
+        assert written == []
+
+    monkeypatch.delenv("REPOWISE_SKIP_EDITOR_SETUP", raising=False)
+    monkeypatch.setattr(_interactive, "stdin_is_console", lambda: True)
+    monkeypatch.setattr("repowise.cli.hooks.status", lambda _path: "missing")
+    monkeypatch.setattr(click.termui, "visible_prompt_func", _eof)
+    monkeypatch.setattr(command, "_run_init", _offer)
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["init", str(repo)])
+
+    assert exc.value.code == 0
+    captured = capsys.readouterr()
+    assert "Repos [all]" in captured.out
+    assert "Skipped the hook" in captured.out
+    assert "Aborted!" not in captured.err
+
+
+@pytest.mark.parametrize("progress", ["rich", "json"])
+def test_internal_eof_preserves_diagnostic(repo, monkeypatch, capsys, progress):
+    """An internal EOF should reach Click unchanged and keep its diagnostic in JSON."""
+
+    def _fail(_opts):
+        raise EOFError("truncated index")
+
+    monkeypatch.setattr(command, "_run_init", _fail)
+
+    # Invoke the command directly, before Click's main() converts EOFError to Abort.
+    with (
+        command.init_command.make_context("init", [str(repo), "--progress", progress]) as ctx,
+        pytest.raises(EOFError, match="truncated index"),
+    ):
+        command.init_command.invoke(ctx)
+
+    if progress == "json":
+        summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+        assert summary["status"] == "failed"
+        assert summary["error"] == "truncated index"
 
 
 def test_a_run_with_warnings_exits_degraded(repo, monkeypatch):

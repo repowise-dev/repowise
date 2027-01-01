@@ -562,6 +562,11 @@ def init_command(**params: Any) -> None:
     with init_output(params.get("progress", "rich"), resolve_repo_path(params.get("path"))):
         try:
             _run_init(resolve_structural_flags(InitOptions(**params)))
+        except click.Abort as exc:
+            # Click turns both Ctrl-C and end of input at a prompt into Abort.
+            if isinstance(exc.__context__, EOFError):
+                raise
+            exit_interrupted()
         except (PipelineCancelled, KeyboardInterrupt):
             exit_interrupted()
 
