@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **`repowise doctor` fails on a provider address that is not a web address**, such as `localhost:4000/v1` with no `http://`, where its "LLM provider" row used to say OK (#8962).
+
 ## [0.66.0] - 2026-12-29
 
 repowise 0.66 knows which function calls which. Calls are resolved by type in Python, TypeScript, JavaScript, Java, Kotlin, C#, C++, Rust, Swift and PHP, a call it cannot decide gets no link, and the open question is stored and said. On the benchmark repositories 99% of links are correct in 11 languages, checked against compilers and analyzers. Callers, impact, dead code, tests to run and flow pages all rest on that graph.

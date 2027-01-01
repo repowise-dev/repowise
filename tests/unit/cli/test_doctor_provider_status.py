@@ -89,6 +89,64 @@ def test_misconfigured_provider_key_still_fails_its_own_check(
     )
 
 
+@pytest.fixture
+def openai_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A repo that resolves openai, with a made-up key and no address yet."""
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.setenv("REPOWISE_CONFIG_DIR", str(tmp_path / "global"))
+    monkeypatch.setenv("REPOWISE_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "made-up")
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    ("url", "message"),
+    [
+        ("localhost:4000/v1", "Base URL must start with http:// or https://"),
+        ("ftp://x", "Base URL must start with http:// or https://"),
+        ("http://[bad", "Invalid IPv6 URL"),
+    ],
+)
+def test_an_address_that_is_not_a_web_address_fails(
+    openai_repo: Path, monkeypatch: pytest.MonkeyPatch, url: str, message: str
+) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", url)
+
+    ok, detail = _rows(openai_repo)["LLM provider"]
+
+    assert ok is False
+    assert detail.startswith(message)
+
+
+def test_a_web_address_reads_as_resolving(
+    openai_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://localhost:4000/v1")
+
+    assert _rows(openai_repo)["LLM provider"] == (True, "Resolves for this repository")
+
+
+@pytest.mark.parametrize(
+    ("url", "secret"),
+    [
+        ("me:hunter2@localhost:4000", "hunter2"),
+        # urlparse quotes the host in its own message for this one.
+        ("http://me:hunter2@host\uff03", "hunter2"),
+        ("sk-proj-abcdefghijklmnop1234567890", "abcdefghijklmnop"),
+        ("http://sk-proj-abcdefghijklmnop1234567890\uff03", "abcdefghijklmnop"),
+    ],
+)
+def test_a_password_or_key_in_the_address_is_not_printed(
+    openai_repo: Path, monkeypatch: pytest.MonkeyPatch, url: str, secret: str
+) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", url)
+
+    rows = _rows(openai_repo)
+
+    assert rows["LLM provider"][0] is False
+    assert all(secret not in detail for _ok, detail in rows.values())
+
+
 def test_stale_hosted_session_warns_without_failing_doctor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

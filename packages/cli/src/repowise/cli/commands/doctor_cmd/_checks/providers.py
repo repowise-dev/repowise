@@ -116,14 +116,14 @@ def _provider_checks(repo_path: _DoctorPath) -> list[DoctorCheck]:
 
 
 def _llm_provider_check(repo_path: _DoctorPath) -> DoctorCheck:
-    """Whether a provider resolves here, failing on an address ``update`` would stop on."""
+    """Whether a provider resolves here, failing on an address it cannot use."""
     from repowise.core.providers.llm.registry import provider_available_for_repo
 
     name, check_id = "LLM provider", "llm-provider"
-    refusal = _unconfirmed_address(repo_path)
-    if refusal is not None:
-        # No `fix`: the detail names the command, which the user runs themselves.
-        return _check(name, False, refusal, check_id=check_id)
+    problem = _address_problem(repo_path)
+    if problem is not None:
+        # No `fix`: the user confirms or corrects the address themselves.
+        return _check(name, False, problem, check_id=check_id)
     available = provider_available_for_repo(repo_path)
     detail = "Resolves for this repository" if available else _no_provider_detail(repo_path)
     # Keyless operation is supported, so this is informational rather than a
@@ -131,25 +131,31 @@ def _llm_provider_check(repo_path: _DoctorPath) -> DoctorCheck:
     return _check(name, True, detail, check_id=check_id)
 
 
-def _unconfirmed_address(repo_path: _DoctorPath) -> str | None:
-    """The message ``update`` stops with, unless only a key nothing uses here was found."""
+def _address_problem(repo_path: _DoctorPath) -> str | None:
+    """Why the address cannot be used, unless only a key nothing uses here was found."""
     from repowise.core.providers.llm.resolve import (
         answers_allowed,
         resolve_llm,
         unconfirmed_address,
+        validate_base_url,
     )
 
     try:
         selection = resolve_llm(repo_path)
-        refusal = unconfirmed_address(selection, repo_path)
-        if refusal is None:
+        problem = unconfirmed_address(selection, repo_path)
+        if problem is None:
+            try:
+                validate_base_url(selection.base_url)
+            except ValueError as exc:
+                problem = exc
+        if problem is None:
             return None
         used = selection.provider_source != "autodetect" or answers_allowed(
             selection.provider, repo_path
         )
     except Exception:
         return None  # the provider-config row reports a broken config
-    return str(refusal) if used else None
+    return str(problem) if used else None
 
 
 def _provider_extra_check(repo_path: _DoctorPath) -> DoctorCheck | None:
