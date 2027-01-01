@@ -576,3 +576,8 @@ def test_a_map_group_prefix_is_read_to_its_closing_quote():
 def test_a_map_group_prefix_built_from_parts_is_not_cut_to_its_first_part():
     content = 'app.MapGroup("/api/" + version).MapGet("/health", Health);'
     assert set(_extract(content)) == {"http::GET::/health"}
+
+
+def test_a_map_group_prefix_with_a_character_escape_is_not_guessed():
+    content = r'app.MapGroup("/api/\u00761").MapGet("/health", Health);'
+    assert set(_extract(content)) == {"http::GET::/health"}

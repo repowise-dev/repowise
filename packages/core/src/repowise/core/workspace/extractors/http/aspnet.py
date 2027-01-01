@@ -287,6 +287,8 @@ def _chained_groups(content: str, code: str, prefixes: Mapping[str, str]) -> dic
         outer = out.get(paren, prefixes.get(m.group("receiver"), ""))
         literal = m.group("prefix")
         if not m.group("verbatim"):
+            if re.search(r"\\[^\\\"']", literal.replace("\\\\", "")):
+                continue  # an escape that stands for another character, as ``\u0076`` does
             literal = re.sub(r"\\(.)", r"\1", literal)
         prefix = compose_prefix(outer, literal)
         while (close := match_paren(code, paren)) != -1:
