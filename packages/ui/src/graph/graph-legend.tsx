@@ -145,7 +145,7 @@ export const GRAPH_LEGEND_COPY: GraphLegendCopy = {
   toggleCommunity: (label) => `Toggle community ${label}`,
   viewCaptions: {
     dead: "Showing unreachable files",
-    hotfiles: "Most-committed files (30d)",
+    hotfiles: "Most-committed files (30d) and what they use",
     unified: "Dead and high-churn files",
   },
 };
