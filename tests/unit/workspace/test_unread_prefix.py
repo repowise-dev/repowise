@@ -43,6 +43,7 @@ def _read(tmp_path: Path, source: str) -> tuple[list[str], dict[str, int]]:
         "const teamBase = (id) => `/teams/${id}`;",
         "const teamBase = (id: string): string => `/teams/${id}`\n",
         "function teamBase(id: string): string {\n  return `/teams/${id}`;\n}",
+        "const API = '/teams';\nconst teamBase = (id) => `${API}/${id}`;",
         "// function teamBase(id) { return '/old'; }\nfunction teamBase(id) { return `/teams/${id}` }",
     ],
 )
@@ -62,11 +63,22 @@ def test_a_prefix_written_once_is_read(tmp_path: Path, function: str) -> None:
         "const teamBase = (path) => `/teams/${path}`;",
         "const teamBase = (id) => `/teams/` + id;",
         "const teamBase = (path) => `${path}/teams`;",
+        "const API = on ? '/v1' : '/v2';\nconst teamBase = (id) => `${API}/teams/${id}`;",
         "const teamBase = (id) => `/teams/${id}`;\nconst run = (teamBase) => teamBase(1);",
     ],
 )
 def test_a_prefix_that_is_not_one_text_links_to_nothing(tmp_path: Path, function: str) -> None:
     assert _read(tmp_path, function + CALL) == ([], {UnmatchedReason.UNKNOWN_PREFIX: 1})
+
+
+def test_a_host_function_writes_no_path_of_a_later_statement(tmp_path: Path) -> None:
+    source = "const teamBase = () => window.location.origin\n" + CALL + "const x = () => fetch('/x')\n"
+    assert _read(tmp_path, source) == (["http::GET::/members"], {UnmatchedReason.NO_PROVIDER: 1})
+
+
+def test_a_path_in_front_of_the_prefix_is_kept(tmp_path: Path) -> None:
+    source = "const API = '/admin';\nconst teamBase = (id) => `${API}/teams/${id}`;" + CALL
+    assert _read(tmp_path, source) == ([], {UnmatchedReason.NO_PROVIDER: 1})
 
 
 def test_an_imported_function_may_return_only_a_host(tmp_path: Path) -> None:

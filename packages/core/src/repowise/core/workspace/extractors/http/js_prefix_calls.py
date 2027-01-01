@@ -11,7 +11,7 @@ import re
 
 from ..base import ScanContext
 from ..langs import JS_TS
-from ..strings import match_paren
+from ..strings import JS_SYNTAX, match_paren, resolve_string, string_constants
 
 _LEADING_CALL_RE = re.compile(r"\$\{\s*(?P<name>[A-Za-z_$][\w$]*)\s*\(")
 _AFTER_PARAMS_RE = re.compile(r"\s*(?::[^{;=]*)?(?:=>\s*)?")
@@ -46,7 +46,7 @@ def settle_prefix_call(ctx: ScanContext, url: str) -> tuple[str, bool]:
             re.MULTILINE,
         )
     )
-    bodies = [body for h in heads if (body := _function_body(content, h.end() - 1))]
+    bodies = [body for h in heads if (body := _function_body(content, h))]
     # A function inside another, or a parameter of the same name, may be the one this call
     # sees, and an async one returns no text.
     sole = len(heads) == 1 and not heads[0]["inner"] and "async" not in heads[0]["words"]
@@ -54,7 +54,11 @@ def settle_prefix_call(ctx: ScanContext, url: str) -> tuple[str, bool]:
         text = _only_text(*bodies[0])
         params = content[heads[0].end() - 1 : match_paren(content, heads[0].end() - 1)]
         if text is not None and not _starts_with_one_of(text, params):
-            return text + rest[1:], False
+            text = (
+                resolve_string(f"`{text}`", JS_SYNTAX, string_constants(content, JS_SYNTAX)) or text
+            )
+            if not _starts_with_a_path(content, text):
+                return text + rest[1:], False
     return url, any(_WRITES_A_PATH_RE.search(body) for body, _ in bodies)
 
 
@@ -71,15 +75,25 @@ def _starts_with_one_of(text: str, params: str) -> bool:
     return any(re.search(rf"(?<![\w$]){re.escape(n)}(?![\w$])", params) for n in names)
 
 
-def _function_body(content: str, paren: int) -> tuple[str, bool] | None:
-    """The body of the function whose parameters open at *paren*, and whether it is a block."""
-    close = match_paren(content, paren)
+def _starts_with_a_path(content: str, text: str) -> bool:
+    """Whether *text* starts with a name of the file that a path, of several, is given to."""
+    lead = _HOLE_RE.match(text)
+    if lead is None or not lead.group(1).strip().isidentifier():
+        return False
+    given = rf"\b(?:const|let|var)\s+{lead.group(1).strip()}\b[^;]*?(?:;|\n(?=\w)|\Z)"
+    return any(_WRITES_A_PATH_RE.search(m.group()) for m in re.finditer(given, content))
+
+
+def _function_body(content: str, head: re.Match[str]) -> tuple[str, bool] | None:
+    """The body of the function at *head*, and whether it is a block."""
+    close = match_paren(content, head.end() - 1)
     if close < 0:
         return None
     start = _AFTER_PARAMS_RE.match(content, close + 1).end()
     if content[start : start + 1] != "{":
-        end = content.find(";", start)
-        return content[start : end if end >= 0 else len(content)], False
+        # Up to the next statement, which starts no further in than this one.
+        ends = re.compile(rf";|\n(?={head['inner']}[\w$@}}])").search(content, start)
+        return content[start : ends.start() if ends else len(content)], False
     end = match_paren(content, start, closer="}")
     return (content[start + 1 : end], True) if end >= 0 else None
 
