@@ -488,6 +488,9 @@ def _scan_texts(
 
     known = dict(checkout.pytest_texts)  # conftests and pytest configs, read already
     names = {PurePosixPath(p).name for p in asked}
+    # A ``//go:embed`` glob or directory pattern does not hold the file's name.
+    if any(not p.endswith(".go") for p in asked):
+        names.add("go:embed")
     held = checkout.holding(names) if checkout.holding else None
     for p in checkout.tracked:
         if not is_scan_source(p) or _stop(cancelled):

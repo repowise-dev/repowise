@@ -66,6 +66,7 @@ a pipeline must branch on the run-all flag rather than rely on the sentinel.
 
 from __future__ import annotations
 
+import fnmatch
 import functools
 import posixpath
 import re
@@ -391,9 +392,10 @@ def file_namers(
     distinct file name and source. A file *exact* accepts is named only by a mention whose written
     path can mean it (:mod:`~.namer_paths`); any other is
     named by its name alone, since another asset may include it (a stylesheet
-    ``@import``) where no code names its directory. Every namer is listed: a
+    ``@import``) where no code names its directory. A Go ``//go:embed``
+    names each matching file relative to that source. Every namer is listed: a
     caller decides what too many means. Ceiling: code that globs a directory
-    names no file.
+    names no file, except a Go embed pattern.
     """
     by_name: dict[str, list[str]] = {}
     for f in files:
@@ -425,15 +427,18 @@ def _named_in(
     The text is scanned once per name held, whatever the number of files of
     that name. A mention in a comment or docstring names nothing: a widely
     imported module citing a doc there would read as its reader and select
-    every test reaching it. Ceiling: a path read only through a docstring
-    (a doctest) is missed.
+    every test reaching it. A Go ``//go:embed`` is a compiler directive, not
+    an ordinary comment, and names the files it compiles. Ceiling: a path
+    read only through a docstring (a doctest) is missed.
     """
     from .fixture_readers import code_text
     from .namer_paths import any_may_mean, mentions
 
+    embed = path.endswith(".go") and "//go:embed" in text
     folded = text.lower()
-    if not any(name.lower() in folded for name in by_name):
+    if not embed and not any(name.lower() in folded for name in by_name):
         return []  # most sources hold no name: skip the comment strip
+    original = text
     text = code_text(path, text)
     folded = text.lower()
     test_code = is_test_related_path(path)
@@ -452,6 +457,15 @@ def _named_in(
                     out.append(f)
             elif not (exact and exact(f)) or any_may_mean(written, f):
                 out.append(f)
+    if embed:
+        seen = set(out)
+        for same in by_name.values():
+            for f in same:
+                if f == path or f in seen:
+                    continue
+                if _go_embed_reaches(original, path, f):
+                    out.append(f)
+                    seen.add(f)
     return out
 
 
@@ -480,13 +494,183 @@ def _reaches_doc(text: str, path: str, doc: str) -> bool:
     ``"docs/README.md"`` is as often the analysed or served repository's
     file, and the tests reaching such a reader are most of the suite. Ceiling:
     code reading its own repository's doc by a root-relative path at run time
-    runs no test for the doc; a test naming the doc does.
+    runs no test for the doc; a test naming the doc does. A Go ``//go:embed``
+    is decided on the unstripped source (:func:`_go_embed_reaches`).
     """
     base = posixpath.dirname(path)
     return any(
         posixpath.normpath(posixpath.join(base, m.group())) == doc
         for m in _SOURCE_RELATIVE.finditer(_URL.sub("", text))
     )
+
+
+_GO_EMBED = "//go:embed"
+
+
+def _go_embed_reaches(text: str, path: str, target: str) -> bool:
+    """Whether a ``//go:embed`` in *text* at *path* compiles *target*.
+
+    Patterns are relative to the Go source's directory. A glob or a directory
+    pattern names each matching file under that directory; a path with ``.`` or
+    ``..`` elements, or a leading slash, is not a valid embed and names nothing.
+    """
+    rel = _embed_rel(path, target)
+    if rel is None:
+        return False
+    return any(_embed_match(pattern, rel) for pattern in _go_embed_patterns(text))
+
+
+def _embed_rel(source: str, target: str) -> str | None:
+    """*target* relative to *source*'s directory, or ``None`` when it is not under it."""
+    base = posixpath.dirname(source)
+    if not base:
+        return target
+    prefix = f"{base}/"
+    if not target.startswith(prefix):
+        return None
+    return target[len(prefix) :]
+
+
+def _embed_match(pattern: str, rel: str) -> bool:
+    """Whether one embed *pattern* names the source-relative path *rel*."""
+    if pattern.startswith("all:"):
+        pattern = pattern[4:]
+    if not pattern or pattern.startswith("/") or _embed_dot_path(pattern):
+        return False
+    pattern = pattern.rstrip("/")
+    if rel == pattern or rel.startswith(f"{pattern}/"):
+        return True
+    return _embed_glob(pattern, rel)
+
+
+def _embed_dot_path(pattern: str) -> bool:
+    """Whether *pattern* has a ``.`` or ``..`` element, which ``//go:embed`` rejects."""
+    return any(part in (".", "..") for part in pattern.split("/"))
+
+
+def _embed_glob(pattern: str, name: str) -> bool:
+    """Go ``path.Match``: ``*`` does not cross ``/``."""
+    if not any(c in pattern for c in "*?["):
+        return False
+    p_parts, n_parts = pattern.split("/"), name.split("/")
+    if len(p_parts) != len(n_parts):
+        return False
+    return all(fnmatch.fnmatchcase(n, p) for p, n in zip(p_parts, n_parts, strict=True))
+
+
+def _go_embed_patterns(text: str) -> list[str]:
+    """Glob patterns named by real ``//go:embed`` directives in Go *text*.
+
+    A directive is ``//go:embed`` at the start of a line (leading whitespace
+    allowed), not an ordinary comment, and not inside a string or block comment.
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+    only_ws = True
+    while i < n:
+        ch = text[i]
+        if ch == "\n":
+            only_ws = True
+            i += 1
+            continue
+        if ch == "\r":
+            i += 1
+            continue
+        if only_ws and ch in " \t":
+            i += 1
+            continue
+        if only_ws and text.startswith(_GO_EMBED, i):
+            after = i + len(_GO_EMBED)
+            nxt = text[after : after + 1]
+            if nxt in ("", " ", "\t", "\n", "\r"):
+                eol = text.find("\n", after)
+                args = text[after:] if eol < 0 else text[after:eol]
+                out.extend(_parse_go_embed_args(args))
+                i = n if eol < 0 else eol
+                continue
+        only_ws = False
+        if text.startswith("//", i):
+            eol = text.find("\n", i)
+            i = n if eol < 0 else eol
+            continue
+        if text.startswith("/*", i):
+            stop = text.find("*/", i + 2)
+            i = n if stop < 0 else stop + 2
+            continue
+        if ch == '"':
+            i = _go_quoted_end(text, i + 1, '"')
+            continue
+        if ch == "'":
+            i = _go_quoted_end(text, i + 1, "'")
+            continue
+        if ch == "`":
+            stop = text.find("`", i + 1)
+            i = n if stop < 0 else stop + 1
+            continue
+        i += 1
+    return out
+
+
+def _go_quoted_end(text: str, start: int, quote: str) -> int:
+    """Offset just past the closing *quote* of an interpreted Go string or rune."""
+    i, n = start, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            return i + 1
+        if ch == "\n":
+            return i
+        i += 1
+    return n
+
+
+def _parse_go_embed_args(args: str) -> list[str]:
+    """Space-separated embed patterns, including double-quoted and raw-quoted paths."""
+    import ast
+
+    args = args.strip(" \t\r")
+    out: list[str] = []
+    while args:
+        args = args.lstrip(" \t")
+        if not args:
+            break
+        if args[0] == "`":
+            end = args.find("`", 1)
+            if end < 0:
+                break
+            out.append(args[1:end])
+            args = args[end + 1 :]
+        elif args[0] == '"':
+            i = 1
+            while i < len(args):
+                if args[i] == "\\":
+                    i += 2
+                    continue
+                if args[i] == '"':
+                    break
+                i += 1
+            else:
+                break
+            try:
+                parsed = ast.literal_eval(args[: i + 1])
+            except (ValueError, SyntaxError):
+                break
+            if not isinstance(parsed, str):
+                break
+            out.append(parsed)
+            args = args[i + 1 :]
+        else:
+            i = 0
+            while i < len(args) and args[i] not in " \t":
+                i += 1
+            out.append(args[:i])
+            args = args[i:]
+        if args and args[0] not in " \t":
+            break
+    return out
 
 
 def _names_doc(text: str, written: list[str | None], doc: str) -> bool:
