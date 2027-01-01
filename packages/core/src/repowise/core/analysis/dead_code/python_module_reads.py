@@ -15,6 +15,7 @@ import ast
 import re
 import warnings
 from collections import defaultdict
+from collections.abc import Container, Iterator
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -84,24 +85,28 @@ def _handed_on(importer: Any, source: bytes | None) -> set[str]:
             tree = ast.parse(source or b"(")
     except (SyntaxError, ValueError, RecursionError):
         return set().union(*modules.values())
-    found: set[str] = set()
+    return set().union(*(modules[name] for name in _used_whole(tree, modules)))
+
+
+def _used_whole(tree: ast.Module, names: Container[str]) -> Iterator[str]:
+    """Each of *names* where the code reads it, other than for a written attribute."""
     stack: list[ast.AST] = [tree]
     while stack:
         node = stack.pop()
-        if isinstance(node, (ast.Name, ast.Attribute)):
-            if (written := _written(node)) in modules:
-                if isinstance(node.ctx, ast.Load):
-                    found |= modules[written]
-                continue
-            if isinstance(node, ast.Attribute) and (owner := _written(node.value)) in modules:
-                if node.attr in _OPEN_ATTRIBUTES:
-                    found |= modules[owner]
-                continue
+        written = _written(node)
+        if written in names:
+            if isinstance(node.ctx, ast.Load):
+                yield written
+            continue
+        owner = _written(node.value) if isinstance(node, ast.Attribute) else ""
+        if owner in names:
+            if node.attr in _OPEN_ATTRIBUTES:
+                yield owner
+            continue
         children = list(ast.iter_child_nodes(node))
-        if _touches_a_written_name(node) and _written(node.args[0]) in modules:
+        if _touches_a_written_name(node) and _written(node.args[0]) in names:
             children.remove(node.args[0])
         stack.extend(children)
-    return found
 
 
 def _is_module(imported: Any, binding: Any) -> bool:
