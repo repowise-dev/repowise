@@ -19,7 +19,7 @@ import {
   getWorkspaceConformance,
   getWorkspaceArchitecture,
 } from "@/lib/api/workspace";
-import { folderBeside } from "@repowise-dev/ui/workspace/system-map";
+import { folderBeside, labeller } from "@repowise-dev/ui/workspace/system-map";
 import { ConformanceAiPrompt } from "./conformance-ai-prompt";
 import { RuleNames, emptyRules } from "./rule-names";
 
@@ -76,6 +76,9 @@ export default async function ConformancePage() {
   // Cycle *membership* comes from the report, but the count is recomputed from
   // the graph on every request, so it stays true even when nothing has run.
   const cycles = report?.cycles ?? [];
+  const nodes = graph?.nodes ?? [];
+  const labelOf = labeller(nodes);
+  const serviceName = new Map(nodes.map((n) => [n.id, labelOf(n)]));
   // Null when the graph's evidence is insufficient: a count of zero over a
   // graph with no edges would read as "no cycles", which nothing measured.
   const undetermined = metrics != null && metrics.score === null;
@@ -281,7 +284,7 @@ export default async function ConformancePage() {
                   {t("cycleServices", { count: c.length })}
                 </p>
                 <p className="mt-1 text-sm text-[var(--color-text-primary)] [overflow-wrap:anywhere]">
-                  {c.nodes.join(" → ")} → {c.nodes[0]}
+                  {[...c.nodes, c.nodes[0]!].map((id) => serviceName.get(id) ?? id).join(" → ")}
                 </p>
               </li>
             ))}
