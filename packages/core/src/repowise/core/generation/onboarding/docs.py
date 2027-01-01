@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from pathlib import Path
 
+from ...code_origin import UNMAINTAINED_ORIGINS, path_origin
 from ..flow_entries import DocSection, doc_files, split_sections
 from ..languages import SUPPORTED_LANGUAGES
 from ..prose import rest_document
@@ -52,7 +53,7 @@ _LOCALE = re.compile(
     re.IGNORECASE,
 )
 _DOC_ROOTS = frozenset({"docs", "doc", "documentation"})
-_SKIP_SEGMENTS = frozenset({"node_modules", "tests", "test", "fixtures", "vendor"})
+_SKIP_SEGMENTS = frozenset({"tests", "test", "fixtures"})
 _README_NAMES = frozenset({"readme.md", "readme.rst"})
 #: Lines that open most READMEs and say nothing: badges, images, raw HTML,
 #: link definitions.
@@ -142,7 +143,13 @@ def is_source_doc(path: str) -> bool:
     name = low.rsplit("/", 1)[-1]
     if "changelog" in name or name.startswith(("changes", "history", "release")):
         return False
-    return not any(seg in _SKIP_SEGMENTS for seg in low.split("/"))
+    if any(seg in _SKIP_SEGMENTS for seg in low.split("/")):
+        return False
+    normalized = path.replace("\\", "/")
+    if normalized.startswith(("external/", "externals/")):
+        # Root external/ can hold first-party docs; only skip nested vendored folders inside it.
+        normalized = f"_root_/{normalized}"
+    return path_origin(normalized) not in UNMAINTAINED_ORIGINS
 
 
 def doc_sources(repo_path: Path | None, source_map: Mapping[str, bytes]) -> dict[str, bytes]:
