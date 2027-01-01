@@ -15,8 +15,12 @@ from typing import Any
 
 from sqlalchemy import select
 
-from repowise.core.analysis.external_systems import package_key
-from repowise.core.analysis.external_systems.pypi_imports import PYPI_IMPORT_NAMES, pypi_dist_key
+from repowise.core.analysis.external_systems import EXTERNAL_NODE_PREFIX, package_key
+from repowise.core.analysis.external_systems.pypi_imports import (
+    PYPI_IMPORT_NAMES,
+    pypi_dist_key,
+    pypi_import_names,
+)
 from repowise.core.inventory.usage import UsageIndex, load_usage_index, lookup_key
 
 INVENTORY_VERSION = 1
@@ -32,18 +36,21 @@ def _key(decl: Any) -> str:
 
 def _packages_by_file(index: UsageIndex, language: dict[str, str]) -> dict[str, set[str]]:
     """The declared packages each file imports: by link, and in Python by module name."""
-    out: dict[str, set[str]] = {}
     decl_by_id = {d.id: d for d in index.declarations}
+    # Only PyPI packages are imported under another name we know (Pillow as PIL).
+    by_module: dict[str, set[str]] = {}
+    for decl in index.declarations:
+        for module in pypi_import_names(decl.name) if decl.ecosystem == "pypi" else ():
+            by_module.setdefault(module, set()).add(_key(decl))
+    out: dict[str, set[str]] = {}
     for src, dst, _names in index.edges:
         decl = decl_by_id.get(index.nodes.get(dst))  # type: ignore[arg-type]
         if decl is not None:
             out.setdefault(src, set()).add(_key(decl))
-    # Only PyPI packages are imported under another name we know (Pillow as PIL).
-    for decl in (d for d in index.declarations if d.ecosystem == "pypi"):
-        for node, basis in index.match(decl.name, decl.ecosystem)[1].items():
-            for src, _names in index.by_target.get(node, ()) if basis == "inferred" else ():
-                if language.get(src) == "python":
-                    out.setdefault(src, set()).add(_key(decl))
+        elif language.get(src) == "python":
+            parts = dst.removeprefix(EXTERNAL_NODE_PREFIX).split(".")
+            for end in range(1, len(parts) + 1):
+                out.setdefault(src, set()).update(by_module.get(".".join(parts[:end]), ()))
     return out
 
 
