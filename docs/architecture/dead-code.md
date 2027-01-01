@@ -385,6 +385,13 @@ is stored. A `min_confidence` of `0.4` or less asks for everything stored: it
 also returns rows a cut lowered under `0.4` (`passes_floor`). A lookup by id is
 never filtered. `finding_order` is the one sort: confidence, lines, path.
 
+`fold_dead_files` makes one dead file one row. The unused exports, internals and
+methods of an unreachable file are not listed or counted again: the file's
+reason names up to five of them. It runs on the rows a read kept, so
+`--kind unused_export` or `--no-unreachable` still lists them. A row that is safe to
+delete is never folded, nor is one on the default list whose file is not. The
+store, `repowise export` and a list of answered findings keep every row.
+
 `serve_findings` is the one read every surface shares (MCP, REST, CLI, and
 the file, attention, actions, related-work, graph, chat, export and report
 readers): it applies `cross_repo_cut` to each stored row, then the filters, and

@@ -95,11 +95,15 @@ def split_listed(served: Iterable[Any]) -> tuple[list, list]:
     lowered counts under what it is shown with. A dead file counts once
     (:func:`fold_dead_files`).
     """
-    listed: list = []
-    rest: list = []
-    for f in fold_dead_files(served):
-        (listed if (field(f, "confidence") or 0.0) >= LIST_FLOOR else rest).append(f)
-    return listed, rest
+    served = list(served)
+    listed = [f for f in served if _is_listed(f)]
+    # Over all of them, so a doubtful symbol of a listed dead file is in neither.
+    rest = [f for f in fold_dead_files(served) if not _is_listed(f)]
+    return fold_dead_files(listed), rest
+
+
+def _is_listed(f: Any) -> bool:
+    return (field(f, "confidence") or 0.0) >= LIST_FLOOR
 
 
 def finding_order(f: Any) -> tuple:
@@ -139,7 +143,9 @@ def fold_dead_files(findings: Iterable[Any]) -> list:
     for f in findings:
         holder = files.get(field(f, "file_path"))
         if holder is not None and _is_covered_by(f, holder):
-            inside.setdefault(field(f, "file_path"), set()).add(field(f, "symbol_name", None) or "")
+            # Its own file uses an export-only one, so the row does not call it unused.
+            name = "" if field(f, "export_only", False) else field(f, "symbol_name", None) or ""
+            inside.setdefault(field(f, "file_path"), set()).add(name)
         else:
             kept.append(f)
     return [
@@ -153,9 +159,7 @@ def fold_dead_files(findings: Iterable[Any]) -> list:
 def _is_covered_by(f: Any, dead_file: Any) -> bool:
     if field(f, "kind") not in SYMBOL_KINDS or is_safe(f):
         return False
-    return (field(dead_file, "confidence") or 0.0) >= LIST_FLOOR or (
-        (field(f, "confidence") or 0.0) < LIST_FLOOR
-    )
+    return _is_listed(dead_file) or not _is_listed(f)
 
 
 def _naming(dead_file: Any, names: list[str]) -> Any:
@@ -225,6 +229,9 @@ class FindingFilters:
     withheld_kinds: frozenset[str] = frozenset()
     # Shows the findings a language gate holds back (``LANGUAGE_GATES``).
     include_unverified: bool = False
+    # False lists the symbols of a dead file as rows of their own, for a list of
+    # answered findings: each was answered by itself.
+    fold: bool = True
 
     def split_gated(self, findings: list) -> tuple[list, dict[str, dict]]:
         """``(shown rows, {gated language: count/reason})``."""
@@ -294,7 +301,8 @@ def apply_filters(findings: list, filters: FindingFilters) -> list:
     """Keep the findings that pass the kind/safety/confidence/directory/owner
     filters, a dead file as one row (:func:`fold_dead_files`)."""
     checks = _predicates(filters)
-    return fold_dead_files(f for f in findings if all(check(f) for check in checks))
+    kept = [f for f in findings if all(check(f) for check in checks)]
+    return fold_dead_files(kept) if filters.fold else kept
 
 
 def summary_counts(served: list) -> dict[str, Any]:

@@ -384,6 +384,24 @@ def test_a_listed_symbol_stays_when_its_file_only_needs_a_look() -> None:
     assert _rows(rest) == [("unreachable_file", None)]
 
 
+def test_the_default_row_names_no_symbol_the_default_list_leaves_out() -> None:
+    rows = [_finding(FILE, "a.py"), _finding(EXPORT, "a.py", "doubtful", 0.4)]
+
+    (row,), rest = split_listed(rows)
+
+    assert row.reason == "Nothing imports it."
+    assert rest == []
+
+
+def test_an_export_its_own_file_uses_is_not_called_unused() -> None:
+    used_inside = _finding(EXPORT, "a.py", "SITE_URL")
+    used_inside.export_only = True
+
+    (row,) = fold_dead_files([_finding(FILE, "a.py"), used_inside])
+
+    assert row.reason == "Nothing imports it."
+
+
 def test_the_counts_are_those_of_the_lists() -> None:
     rows = [
         _finding(FILE, "a.py"),
