@@ -351,8 +351,8 @@ The Conformance page shows the same as a matrix of services, and lists the rules
 | Figure | Meaning |
 |---|---|
 | Architecture score | 1 to 10, higher is better. It falls with the three figures below and with broken rules |
-| Propagation cost | The share of other services the average service reaches. Lower is better |
-| Cyclic core | The largest group of services that depend on each other in a circle |
+| Propagation cost | The share of other services the average service reaches. Lower is better. The page calls it the reach of a change |
+| Cyclic core | The largest group of services that depend on each other in a circle. The page calls it the largest circular group |
 | Cycles | How many circles there are |
 | Role | **Core**: in the cyclic core. **Shared**: many depend on it. **Control**: it depends on many. **Peripheral**: few links either way |
 
