@@ -201,6 +201,11 @@ class JpaDialect:
     requires = ("@Table", "@Entity")
 
     _TABLE_RE = re.compile(r"@Table\s*\(\s*name\s*=\s*\"([^\"]+)\"")
+    # Room names the table on the entity: `@Entity(tableName = "users")`.
+    # The indices and foreign keys before it are calls of their own.
+    _ROOM_TABLE_RE = re.compile(
+        r"@Entity\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*?\btableName\s*=\s*\"([^\"]+)\""
+    )
     # @Entity (optionally parameterized) followed by its class declaration.
     _ENTITY_CLASS_RE = re.compile(
         r"@Entity\b(?:\s*\([^)]*\))?[\s\S]{0,200}?\bclass\s+(\w+)",
@@ -208,6 +213,7 @@ class JpaDialect:
 
     def extract(self, ctx: ScanContext) -> list[Contract]:
         found = found_names(self._TABLE_RE, ctx.content, ContractOrigin.EXPLICIT_TABLE)
+        found += found_names(self._ROOM_TABLE_RE, ctx.content, ContractOrigin.EXPLICIT_TABLE)
         if not found:
             # Only fall back to the class-name convention when no explicit
             # @Table names the table (one entity per file is the JPA norm).
