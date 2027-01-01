@@ -10,11 +10,13 @@ import pytest
 
 from repowise.core.analysis.health import engine
 from repowise.core.analysis.health.duplication.fallback import (
+    LAST_SEARCH_CUT,
     SEARCH_CUT,
     SEARCH_FAILED,
     SEARCH_FAILED_KEPT,
 )
 from repowise.core.analysis.health.duplication.limits import DuplicationLimits
+from repowise.core.analysis.health.duplication.token_cache import _CACHE_FILENAME, _DELTA_FILENAME
 from repowise.core.analysis.health.engine import HealthAnalyzer
 from repowise.core.ingestion import ASTParser, FileTraverser
 from repowise.core.pipeline.phases import analysis
@@ -111,6 +113,18 @@ def test_a_search_cut_at_its_limit_is_partial_and_owes_nothing(repo, monkeypatch
     report = _report(repo)
     assert report.clone_note == SEARCH_CUT
     assert not report.incomplete
+
+    # The kept findings are then a partial search's, and the note says so.
+    _fails(monkeypatch)
+    assert _report(repo).clone_note.endswith(LAST_SEARCH_CUT)
+
+
+def test_the_last_findings_stay_without_the_token_cache(repo, monkeypatch) -> None:
+    whole = _report(repo)
+    for name in (_CACHE_FILENAME, _DELTA_FILENAME):
+        (repo / ".repowise" / name).unlink(missing_ok=True)
+    _fails(monkeypatch)
+    assert _clones(_report(repo)) == _clones(whole)
 
 
 @pytest.mark.parametrize(

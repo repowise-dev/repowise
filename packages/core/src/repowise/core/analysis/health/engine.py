@@ -52,7 +52,7 @@ from .crossfn_perf import CrossFunctionPerfStage
 from .dataflow import FileDataflowCache
 from .duplication import ClonePair, DuplicationReport, drop_clone_caches
 from .duplication.detector import clone_ranges, clones_against_index, union_line_count
-from .duplication.fallback import SEARCH_CUT, SEARCH_FAILED, SEARCH_FAILED_KEPT, last_search
+from .duplication.fallback import SEARCH_CUT, SEARCH_FAILED, last_search
 from .duplication.isolation import CloneScanAhead
 from .duplication.isolation import detect_clones_with_isolation as detect_clones
 from .file_evaluator import FileEvaluator, _read_source_lines, _RunConfig, _stamp_symbol_lines
@@ -636,10 +636,10 @@ class HealthAnalyzer:
     def _last_clones(self, idle_git_meta: Mapping[str, dict] | None) -> DuplicationReport:
         """The last search's pairs for a run whose own search failed, so the findings
         they made stay; empty when there are none to read."""
-        report = None
+        kept = None
         if self.duplication_cache_dir is not None:
             try:
-                report = last_search(
+                kept = last_search(
                     self.parsed_files,
                     {**(idle_git_meta or {}), **self.git_meta_map},
                     Path(self.duplication_cache_dir),
@@ -647,8 +647,8 @@ class HealthAnalyzer:
                 )
             except Exception as exc:
                 log.warning("health_last_clones_failed", error=repr(exc))
-        self.clone_note = SEARCH_FAILED if report is None else SEARCH_FAILED_KEPT
-        return report or DuplicationReport()
+        report, self.clone_note = kept or (DuplicationReport(), SEARCH_FAILED)
+        return report
 
     def _duplication_off(self, run: _RunConfig) -> bool:
         """Whether the pass skips clone detection, and with the switch off, drop its caches.
