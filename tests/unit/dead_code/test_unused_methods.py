@@ -173,6 +173,34 @@ def test_a_method_something_unseen_may_run_is_not_reported(
     assert not {"Kept", "SetKept"} & set(found)
 
 
+@pytest.mark.parametrize(
+    "given",
+    [
+        'var bridge = new Bridge(); browser.JavascriptObjectRepository.Register("app", bridge, true);',
+        'browser.RegisterJsObject("app", new Bridge());',
+        'Bridge bridge = Make(); view.AddHostObjectToScript("app", bridge);',
+        "browser.ObjectForScripting = new App.Bridge();",
+        'browser.RegisterAsyncJsObject("app", Factory.Create());',
+    ],
+    ids=["cefsharp", "created", "webview2", "web-browser", "type-not-shown"],
+)
+def test_what_a_page_may_call_is_not_reported(tmp_path: Path, given: str) -> None:
+    """The script writes ``app.openFolder()`` in a page, or nowhere in the repository."""
+    source = (
+        "namespace App {{\n  public class Bridge {{\n    public void OpenFolder() {{ }}\n  }}\n"
+        "  public class Window {{\n    public static Bridge Make() {{ return null; }}\n"
+        "    public static void Show() {{ {} }}\n  }}\n"
+        "  public class Panel {{\n    public void Lost() {{ }}\n  }}\n}}\n"
+    )
+    files = {"Window.cs": source.format(given), "Program.cs": _MAIN.format("App.Window.Show();")}
+    found = _methods(tmp_path, files)
+    assert "OpenFolder" not in found
+    # Only the type that is given away is held, when the file shows which one it is.
+    assert ("Lost" in found) is ("Async" not in given)
+    other = _methods(tmp_path / "other", {**files, "Window.cs": source.format('Log.Register("app", x);')})
+    assert {"OpenFolder", "Lost"} <= set(other)
+
+
 def test_an_undecided_call_holds_every_method_it_could_run(tmp_path: Path) -> None:
     found = _methods(
         tmp_path,

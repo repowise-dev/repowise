@@ -914,3 +914,21 @@ def test_a_type_whose_inert_attribute_a_scan_reads_is_never_deletion_ready(
     (finding,) = [f for f in _report(tmp_path, sources).findings if f.symbol_name == "Old"]
     assert finding.safe_to_delete is not held, finding.evidence
     assert held is any("Carries [ExcludeFromCodeCoverage]" in e for e in finding.evidence)
+
+
+def test_a_module_hook_powershell_runs_is_not_dead(tmp_path: Path) -> None:
+    """PowerShell creates it when the binary module is imported; nothing in the repository does."""
+    source = (
+        "using System.Management.Automation;\nnamespace Module;\n"
+        "public class OnImport : IModuleAssemblyInitializer, IModuleAssemblyCleanup {\n"
+        "    public void OnImport() { }\n    public void OnRemove(PSModuleInfo module) { }\n}\n"
+    )
+    hook, other = "Module/OnImport.cs", "Module/Forgotten.cs"
+    flagged = _flagged(
+        _report(
+            tmp_path,
+            {hook: source.encode(), other: b"namespace Module;\npublic class Forgotten : IOther { }\n"},
+        )
+    )
+    assert hook not in flagged
+    assert other in flagged
