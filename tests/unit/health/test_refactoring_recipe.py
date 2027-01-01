@@ -8,7 +8,11 @@ from __future__ import annotations
 
 import json
 import pathlib
+from typing import get_args
 
+import pytest
+
+from repowise.core.analysis.health.perf.actionability import FixStrategy
 from repowise.core.analysis.health.refactoring.recipe import (
     PRECONDITION_KINDS,
     RECIPE_ACTIONS,
@@ -186,3 +190,63 @@ def test_an_awaiting_helper_without_a_header_is_told_to_be_async_once() -> None:
     assert "`async Task`," in csharp_async_note(returns_value=False, context_free=False)
     (planned,) = build_recipe(_untexted_async([csharp]))["steps"]
     assert [n for n in planned["new_symbol"]["notes"] if "await" in n] == [csharp]
+
+
+@pytest.mark.parametrize("strategy", get_args(FixStrategy))
+def test_a_performance_plan_states_the_gain_of_its_own_strategy(strategy: str) -> None:
+    detail = {
+        "refactoring_type": "performance_fix",
+        "file_path": "a.py",
+        "target_symbol": "a.py::load",
+        "plan": {"strategy": strategy, "steps": []},
+        "blast_radius": {"call_sites": 2},
+    }
+    (gain,) = [p["text"] for p in build_recipe(detail)["postconditions"] if p["kind"] == "metric"]
+    per_item = {"batch_or_prefetch_io", "eager_load_relationship"}
+    assert ("once per item" in gain) is (strategy in per_item)
+    assert "{" not in gain
+
+
+def test_an_unknown_strategy_promises_no_gain() -> None:
+    detail = {"refactoring_type": "performance_fix", "plan": {}, "blast_radius": {"call_sites": 2}}
+    assert [p["kind"] for p in build_recipe(detail)["postconditions"]] == ["verify"]
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "link", "local"),
+    [
+        ("app/a/Session.java", "app/a/Listener.java", "use", False),
+        ("app/a/Session.java", "app/b/Listener.java", "import", False),
+        ("app/a/Session.cs", "app/b/Listener.cs", "use", False),
+        ("app/a/session.py", "app/a/listener.py", "import", True),
+    ],
+)
+def test_a_cycle_plan_names_an_import_only_where_one_exists(
+    source: str, target: str, link: str, local: bool
+) -> None:
+    edge, back = {"from": source, "to": target}, {"from": target, "to": source}
+    plan = {"cycle": [source, target], "cut_edges": [edge], "equal_cuts": [back]}
+    recipe = build_recipe({"refactoring_type": "break_cycle", "file_path": source, "plan": plan})
+    (step,) = recipe["steps"]
+    assert step["text"].startswith(f"Remove the {link} of `{target}`")
+    assert f"Cutting the {link} of `{source}`" in step["text"]
+    assert ("function-local import" in step["text"]) is local
+    assert recipe["summary"].endswith("1 import." if link == "import" else "1 link.")
+
+
+def test_an_overload_number_is_left_out_of_the_text_but_keeps_two_steps_apart() -> None:
+    steps = [
+        {"action": f"Batch {name}", "symbol": "A::save#3", "file_path": "A.java", "line": 7}
+        for name in ("get#1", "get#2(String,int)")
+    ]
+    detail = {
+        "refactoring_type": "performance_fix",
+        "file_path": "A.java",
+        "target_symbol": "A.java::A::get#2(String,int)",
+        "plan": {"strategy": "batch_or_prefetch_io", "steps": steps},
+    }
+    recipe = build_recipe(detail)
+    assert [s["text"] for s in recipe["steps"]] == ["Batch get in `save`."] * 2
+    assert recipe["summary"].endswith("in `get`.")
+    # The id a tool looks the symbol up by is unchanged.
+    assert recipe["target"]["symbol"] == "A.java::A::get#2(String,int)"
