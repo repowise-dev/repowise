@@ -126,10 +126,10 @@ the tier cuts are in the same file.
 safe_to_delete = (confidence >= SAFE_CONFIDENCE_THRESHOLD)   # 0.7
                  AND (not matches_dynamic_patterns)
                  AND (no runtime-load risk factors on the path)
-                 AND (kind in DELETABLE_KINDS)   # whole files, packages, private symbols, methods
+                 AND (kind in DELETABLE_KINDS)   # unused exports only
 ```
 
-An unreachable file is always a review candidate, never marked safe to delete, whatever its confidence. A symbol is only marked safe to delete if we're confident it's dead, its name doesn't match a dynamic-loading pattern (plugin, handler, adapter), and its file's path doesn't look like config / bootstrap / database / environment / script / runtime-asset code. That last condition is re-derived at read time by `deletion_verdict`, so a finding persisted before the risk factors existed is still evaluated against them.
+An unreachable file is always a review candidate, never marked safe to delete, whatever its confidence. A symbol is only marked safe to delete if we're confident it's dead, its name doesn't match a dynamic-loading pattern (plugin, handler, adapter), and its file's path doesn't look like config / bootstrap / database / environment / script / runtime-asset code. That last condition is re-derived at read time by `is_safe`, so a finding persisted before the risk factors existed is still evaluated against them.
 
 #### Strategy 2: Unused Exports
 

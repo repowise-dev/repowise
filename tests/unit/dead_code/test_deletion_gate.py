@@ -363,7 +363,7 @@ def test_every_doubt_of_an_export_is_said(tmp_path):
         builder.graph(), {}, source_map=source_map, repo_root=tmp_path
     ).analyze({"min_confidence": 0.0})
     [finding] = [f for f in report.findings if f.symbol_name == "gone_DEPRECATED"]
-    assert deletion_verdict(finding).reasons[0].startswith("It is marked deprecated")
+    assert deletion_verdict(finding).reasons[0].startswith("Its name or a mark")
 
 
 def test_analyzer_runs_the_gate():

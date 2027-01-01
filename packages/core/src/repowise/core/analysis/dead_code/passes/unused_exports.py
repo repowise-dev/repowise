@@ -464,7 +464,7 @@ class UnusedExportPass:
             symbol_kind=sym.get("kind"),
             confidence=1.0,
             reason=no_importers(sym_name),
-            evidence=[f"No file imports symbol '{sym_name}' from {Path(node).name}"],
+            evidence=[],
             safe_to_delete=True,
             risk_factors=list(path_risk_factors(str(node))),
             **_symbol_span(sym),
@@ -473,11 +473,14 @@ class UnusedExportPass:
         if unsatisfied_guard:
             guard_prop, caller_name = unsatisfied_guard
             finding.reason = f"Public symbol '{sym_name}' is rendered behind prop guard '{guard_prop}' which is never supplied"
+            finding.evidence.append(
+                f"Prop '{guard_prop}' is missing across all call sites of '{caller_name}'"
+            )
             finding.doubt(
-                Doubt.PROP_GUARD,
-                f"Prop '{guard_prop}' is missing across all call sites of '{caller_name}'",
+                Doubt.PROP_GUARD, "The prop may be passed in a way the source does not spell out"
             )
         else:
+            finding.evidence.append(f"No file imports symbol '{sym_name}' from {Path(node).name}")
             self._doubt_unused_export(finding, file_ctx, sym)
         return finding
 
@@ -511,13 +514,14 @@ class UnusedExportPass:
         sym_name = sym.get("name", "")
         if _is_symbol_deprecated(sym_name, sym.get("decorators") or []):
             finding.doubt(
-                Doubt.DEPRECATED, "It is marked deprecated, so it may be kept for outside callers"
+                Doubt.DEPRECATED, "Its name or a mark on it says it is kept for older callers"
             )
         if not self._import_absence_is_evidence(file_ctx, sym):
             finding.doubt(
                 Doubt.UNPROVEN_ABSENCE,
-                "A use of it would not show as an import that names it, "
-                "so having no importer is weak evidence",
+                "A use of it need not show as an import that names it"
+                if file_ctx.importers_name_symbols
+                else "No import names any symbol of its file, so its missing name says little",
             )
 
         if sym.get("kind") == "interface" and not self._file_has_implementors(node):

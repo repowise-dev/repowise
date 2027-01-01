@@ -94,9 +94,14 @@ def test_a_target_is_called_dead_only_when_it_is_safe_to_delete() -> None:
     # As sure, and for review: still no target to refactor, and nobody is told to delete it.
     notes = annotate(plan(), AnnotationFacts(dead=dead_spans([review])))
     assert notes.risks[0].text == "`handle` may be unused; check that before refactoring it."
-    # Under both, the safe one speaks.
-    notes = annotate(plan(), AnnotationFacts(dead=dead_spans([review, *rows])))
-    assert notes.risks[0].text.startswith("Nothing reaches `handle`")
+    # Inside a safe class, a method for review is not one to delete.
+    safe_class = {**rows[0], "symbol_name": "Orders", "start_line": 1, "end_line": 90}
+    notes = annotate(plan(), AnnotationFacts(dead=dead_spans([safe_class, review])))
+    assert notes.risks[0].text.startswith("`handle` may be unused")
+    # A row an older index stored as safe keeps its target out of the queue.
+    old = {**rows[0], "file_path": "config/orders.py", "confidence": 0.75}
+    [span] = dead_spans([old])["config/orders.py"]
+    assert not span.safe
     # A finding below the sure bar is not a dead target.
     unsure = dead_spans([{**review, "confidence": 0.5}])
     assert not annotate_any(plan(), AnnotationFacts(dead=unsure))

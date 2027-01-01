@@ -255,8 +255,8 @@ def is_safe(finding: Any) -> bool:
 def effective_safe_to_delete(
     confidence: float,
     file_path: str,
-    stored_safe: bool = True,
-    kind: str | None = None,
+    stored_safe: bool,
+    kind: str | None,
 ) -> bool:
     """:func:`is_safe` for a caller that holds the columns and no row."""
     return is_safe(

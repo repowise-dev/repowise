@@ -254,7 +254,7 @@ class DeadSpan(NamedTuple):
     safe: bool
 
 
-#: A dead-code finding this sure (or safe to delete) makes its target
+#: A dead-code finding this sure (or stored as safe to delete) makes its target
 #: ``unreachable``: whether it is used comes before any work on it. It does not
 #: make the target safe to delete (:func:`...dead_code.deletion_gate.is_safe`).
 DEAD_CONFIDENCE = 0.8
@@ -271,12 +271,13 @@ def dead_spans(rows: Iterable[Any]) -> dict[str, list[DeadSpan]]:
     """
     out: dict[str, list[DeadSpan]] = {}
     for row in rows:
-        safe = is_safe(row)
-        sure = safe or float(field(row, "confidence") or 0.0) >= DEAD_CONFIDENCE
+        sure = float(field(row, "confidence") or 0.0) >= DEAD_CONFIDENCE or field(
+            row, "safe_to_delete"
+        )
         whole = field(row, "kind") == "unreachable_file"
         name = None if whole else field(row, "symbol_name")
         if (field(row, "status") or "open") == "open" and sure and (whole or name):
-            span = DeadSpan(name, field(row, "start_line"), field(row, "end_line"), safe)
+            span = DeadSpan(name, field(row, "start_line"), field(row, "end_line"), is_safe(row))
             out.setdefault(field(row, "file_path"), []).append(span)
     return out
 
@@ -284,7 +285,7 @@ def dead_spans(rows: Iterable[Any]) -> dict[str, list[DeadSpan]]:
 def dead_target(
     spans: Mapping[str, Iterable[DeadSpan]], path: str, symbol: str | None, line: int | None
 ) -> DeadSpan | None:
-    """The sure dead-code finding, a safe one first, that covers ``symbol`` (at ``line``) in
+    """The sure dead-code finding, one for review first, that covers ``symbol`` (at ``line``) in
     ``path``: the whole file, the line inside the finding's span, or, for a
     finding stored with no lines, the same name as written (``Old.run`` is
     not ``New.run``)."""
@@ -297,7 +298,7 @@ def dead_target(
             return bool(line) and span.start <= line <= span.end
         return bool(name_here) and span.symbol == name_here
 
-    return max(filter(covers, spans.get(path, ())), key=lambda span: span.safe, default=None)
+    return min(filter(covers, spans.get(path, ())), key=lambda span: span.safe, default=None)
 
 
 class UnitFacts(Protocol):

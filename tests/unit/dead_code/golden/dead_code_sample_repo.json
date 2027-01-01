@@ -242,7 +242,7 @@
         "lines": 14,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.cs",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "Used in its own file at csharp_pkg/Calculator.cs:6; at most it need not be public",
           "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
@@ -267,7 +267,7 @@
         "lines": 7,
         "evidence": [
           "No file imports symbol 'Operation' from Models.cs",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "Used in its own file at csharp_pkg/Models.cs:13; at most it need not be public",
           "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
@@ -292,7 +292,7 @@
         "lines": 7,
         "evidence": [
           "No file imports symbol 'CalculationRecord' from Models.cs",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
           "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
@@ -317,7 +317,7 @@
         "lines": 4,
         "evidence": [
           "No file imports symbol 'IComputable' from Models.cs",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "No class in the repository is seen to implement it, so one may be out of sight",
           "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
@@ -342,7 +342,7 @@
         "lines": 3,
         "evidence": [
           "No file imports symbol 'orphaned_function' from unreachable_module.py",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence"
+          "No import names any symbol of its file, so its missing name says little"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -365,7 +365,7 @@
         "lines": 4,
         "evidence": [
           "No file imports symbol 'OrphanedClass' from unreachable_module.py",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence"
+          "No import names any symbol of its file, so its missing name says little"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -388,7 +388,7 @@
         "lines": 65,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.java",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
         "safe_to_delete": false,
@@ -412,7 +412,7 @@
         "lines": 21,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.kt",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
         "safe_to_delete": false,
@@ -436,7 +436,7 @@
         "lines": 14,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.php",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
           "Its file may be in use. No php file in its folder is reached, so something may load the folder"
@@ -462,7 +462,7 @@
         "lines": 5,
         "evidence": [
           "No file imports symbol 'Operation' from Models.php",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Operation' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
           "Its file may be in use. No php file in its folder is reached, so something may load the folder"
@@ -488,7 +488,7 @@
         "lines": 9,
         "evidence": [
           "No file imports symbol 'CalculationRecord' from Models.php",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
           "Its file may be in use. No php file in its folder is reached, so something may load the folder"
@@ -514,7 +514,7 @@
         "lines": 4,
         "evidence": [
           "No file imports symbol 'Computable' from Models.php",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "No class in the repository is seen to implement it, so one may be out of sight",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Computable' is written at php_pkg/Calculator.php, so the absence of an import does not establish disuse",
@@ -607,7 +607,7 @@
         "lines": 19,
         "evidence": [
           "No file imports symbol 'Calculator' from calculator.rb",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "Some ruby references resolve to no declaration, so having no importer is weak evidence",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
@@ -656,7 +656,7 @@
         "lines": 3,
         "evidence": [
           "No file imports symbol 'used_by_nobody_else' from helpers.py",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence"
+          "No import names any symbol of its file, so its missing name says little"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1009,7 +1009,7 @@
         "lines": 7,
         "evidence": [
           "No file imports symbol 'CalculationRecord' from Models.cs",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
           "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
@@ -1034,7 +1034,7 @@
         "lines": 4,
         "evidence": [
           "No file imports symbol 'IComputable' from Models.cs",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "No class in the repository is seen to implement it, so one may be out of sight",
           "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
@@ -1059,7 +1059,7 @@
         "lines": 3,
         "evidence": [
           "No file imports symbol 'orphaned_function' from unreachable_module.py",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence"
+          "No import names any symbol of its file, so its missing name says little"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1082,7 +1082,7 @@
         "lines": 4,
         "evidence": [
           "No file imports symbol 'OrphanedClass' from unreachable_module.py",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence"
+          "No import names any symbol of its file, so its missing name says little"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1105,7 +1105,7 @@
         "lines": 65,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.java",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
         "safe_to_delete": false,
@@ -1129,7 +1129,7 @@
         "lines": 21,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.kt",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
         "safe_to_delete": false,
@@ -1153,7 +1153,7 @@
         "lines": 14,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.php",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
           "Its file may be in use. No php file in its folder is reached, so something may load the folder"
@@ -1179,7 +1179,7 @@
         "lines": 5,
         "evidence": [
           "No file imports symbol 'Operation' from Models.php",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Operation' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
           "Its file may be in use. No php file in its folder is reached, so something may load the folder"
@@ -1205,7 +1205,7 @@
         "lines": 9,
         "evidence": [
           "No file imports symbol 'CalculationRecord' from Models.php",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
           "Its file may be in use. No php file in its folder is reached, so something may load the folder"
@@ -1231,7 +1231,7 @@
         "lines": 4,
         "evidence": [
           "No file imports symbol 'Computable' from Models.php",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "No class in the repository is seen to implement it, so one may be out of sight",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Computable' is written at php_pkg/Calculator.php, so the absence of an import does not establish disuse",
@@ -1324,7 +1324,7 @@
         "lines": 19,
         "evidence": [
           "No file imports symbol 'Calculator' from calculator.rb",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "Some ruby references resolve to no declaration, so having no importer is weak evidence",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
@@ -1349,7 +1349,7 @@
         "lines": 3,
         "evidence": [
           "No file imports symbol 'used_by_nobody_else' from helpers.py",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence"
+          "No import names any symbol of its file, so its missing name says little"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1627,7 +1627,7 @@
         "lines": 14,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.cs",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "Used in its own file at csharp_pkg/Calculator.cs:6; at most it need not be public",
           "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
@@ -1652,7 +1652,7 @@
         "lines": 7,
         "evidence": [
           "No file imports symbol 'Operation' from Models.cs",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "Used in its own file at csharp_pkg/Models.cs:13; at most it need not be public",
           "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
@@ -1677,7 +1677,7 @@
         "lines": 7,
         "evidence": [
           "No file imports symbol 'CalculationRecord' from Models.cs",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
           "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
@@ -1702,7 +1702,7 @@
         "lines": 4,
         "evidence": [
           "No file imports symbol 'IComputable' from Models.cs",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "No class in the repository is seen to implement it, so one may be out of sight",
           "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
@@ -1727,7 +1727,7 @@
         "lines": 65,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.java",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
         "safe_to_delete": false,
@@ -1751,7 +1751,7 @@
         "lines": 21,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.kt",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
         "safe_to_delete": false,
@@ -1775,7 +1775,7 @@
         "lines": 14,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.php",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
           "Its file may be in use. No php file in its folder is reached, so something may load the folder"
@@ -1801,7 +1801,7 @@
         "lines": 5,
         "evidence": [
           "No file imports symbol 'Operation' from Models.php",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Operation' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
           "Its file may be in use. No php file in its folder is reached, so something may load the folder"
@@ -1827,7 +1827,7 @@
         "lines": 9,
         "evidence": [
           "No file imports symbol 'CalculationRecord' from Models.php",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
           "Its file may be in use. No php file in its folder is reached, so something may load the folder"
@@ -1853,7 +1853,7 @@
         "lines": 4,
         "evidence": [
           "No file imports symbol 'Computable' from Models.php",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "No class in the repository is seen to implement it, so one may be out of sight",
           "Some php references resolve to no declaration, so having no importer is weak evidence",
           "'Computable' is written at php_pkg/Calculator.php, so the absence of an import does not establish disuse",
@@ -1946,7 +1946,7 @@
         "lines": 19,
         "evidence": [
           "No file imports symbol 'Calculator' from calculator.rb",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence",
+          "No import names any symbol of its file, so its missing name says little",
           "Some ruby references resolve to no declaration, so having no importer is weak evidence",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
@@ -1995,7 +1995,7 @@
         "lines": 3,
         "evidence": [
           "No file imports symbol 'used_by_nobody_else' from helpers.py",
-          "A use of it would not show as an import that names it, so having no importer is weak evidence"
+          "No import names any symbol of its file, so its missing name says little"
         ],
         "safe_to_delete": false,
         "primary_owner": null,

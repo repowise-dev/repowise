@@ -57,7 +57,7 @@ the CLI's live path in `cli/commands/dead_code_cmd.py`.
    `resolved` or `false_positive` survive, and a new finding matching one by
    (file, kind, symbol) is not re-inserted. They also outlive their file: see
    [absent files](code-health.md#rows-of-a-file-outside-the-index).
-5. Read time: `deletion_verdict` re-checks the columns. It only ever
+5. Read time: `is_safe` re-checks the columns. It only ever
    downgrades a stored flag, so rows written under older rules stay honest.
 
 ## Unreachable files

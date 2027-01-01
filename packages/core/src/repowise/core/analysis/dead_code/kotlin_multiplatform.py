@@ -197,7 +197,7 @@ def _judge_expects(
             continue
         finding.doubt(
             Doubt.PLATFORM_DECLARATION,
-            "It is a multiplatform 'expect' declaration, which its platform actuals need",
+            "Platform code can use a multiplatform 'expect' without an import the graph binds",
         )
         actuals = sum(1 for d in decls if d.modifier == "actual")
         finding.reason = (
