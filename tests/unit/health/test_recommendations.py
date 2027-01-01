@@ -1032,12 +1032,26 @@ def test_plans_sharing_files_are_the_same_when_each_file_is_ranked_once(monkeypa
     }
     inferred = {**shared, **_walker_reached()}
     evidence = _walker_evidence()
-    measured = {"pkg/mod3.py": [{"test_id": "tests/test_mod9.py", "covered_lines": [1]}]}
+    # Only the full ranking reads imports, so the two orders differ for this file.
+    evidence = dataclasses.replace(
+        evidence,
+        imports={**evidence.imports, "pkg/mod1.py": {"tests/pkg/test_mod50.py": frozenset()}},
+    )
+    measured = {
+        "pkg/mod3.py": [
+            {"test_id": f"tests/test_mod{n}.py", "covered_lines": [n]} for n in (8, 9)
+        ]
+    }
     walker = _walker_plan()
     plans = [
         # Two plans that change a symbol of one file, and four that name only files.
         dataclasses.replace(walker, blast_radius={"files": ["pkg/mod0.py", "pkg/mod1.py"]}),
         dataclasses.replace(walker, blast_radius={"files": ["pkg/mod1.py", "pkg/mod3.py"]}),
+        # Two plans on different covered lines of one file.
+        *(
+            dataclasses.replace(_plan(""), file_path="pkg/mod3.py", line_start=n, line_end=n)
+            for n in (8, 9)
+        ),
         *(
             dataclasses.replace(
                 walker,
@@ -1052,10 +1066,16 @@ def test_plans_sharing_files_are_the_same_when_each_file_is_ranked_once(monkeypa
         ),
     ]
 
-    def build(kept, limit=5):
+    def build(kept, limit=5, order_tests=True):
         return [
             build_validation_plan(
-                plan, measured, inferred, evidence=evidence, test_limit=limit, kept=kept
+                plan,
+                measured,
+                inferred,
+                evidence=evidence,
+                test_limit=limit,
+                order_tests=order_tests,
+                kept=kept,
             )
             for plan in plans
         ]
@@ -1080,9 +1100,10 @@ def test_plans_sharing_files_are_the_same_when_each_file_is_ranked_once(monkeypa
     assert counts[(walker.file_path, True)] == 2
 
     # A plan that changes its own lists leaves the next one's alone, and a
-    # different limit is not answered from the kept lists.
+    # different limit or order is not answered from the kept lists.
     for plan in together:
         for target in plan.targets:
             target.tests.clear()
     assert build(kept) == alone
     assert build(kept, limit=2) == build(None, limit=2)
+    assert build(kept, order_tests=False) == build(None, order_tests=False)
