@@ -15,6 +15,7 @@ Key design decisions:
 from __future__ import annotations
 
 import difflib
+import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -140,6 +141,7 @@ class ChangeDetector:
         # or Markdown over the ceiling), so a diff can tell them from failures.
         self._unindexable_documents: set[str] = set()
         self._repo: object = None  # lazy git.Repo
+        self._real_root = Path(os.path.realpath(self.repo_path))
         # Where repo_path sits inside the git working tree ("" when it is the
         # root). Git reports root-relative paths; the index is keyed relative
         # to repo_path, so every path is translated through this prefix.
@@ -172,7 +174,8 @@ class ChangeDetector:
             log.warning("git diff failed", base=base_ref, until=until_ref, error=str(exc))
             raise
 
-        return [self._file_diff_from_item(item) for item in diff_items if self._item_in_scope(item)]
+        diffs = [self._file_diff_from_item(i) for i in diff_items if self._item_in_scope(i)]
+        return diffs + self._link_diffs(diffs)
 
     def get_working_tree_changes(self) -> list[FileDiff]:
         """Return FileDiffs for changes that are in the working tree, not in git.
@@ -233,7 +236,37 @@ class ChangeDetector:
                 continue
             results.append(self._added_from_disk(path, abs_path))
 
-        return results
+        return results + self._link_diffs(results)
+
+    def _link_diffs(self, diffs: list[FileDiff]) -> list[FileDiff]:
+        """A diff for each tracked symbolic link to a file of *diffs*.
+
+        The index holds a link as a file of its own, and git reports only the file it
+        points at.
+        """
+        known = {path for diff in diffs for path in (diff.path, diff.old_path) if path}
+        if not known:
+            return []
+        scope = ("--", self._prefix) if self._prefix else ()
+        listing = self._get_repo().git.ls_files("--stage", "-z", *scope)
+        links = (e.partition("\t")[2] for e in listing.split("\0") if e.startswith("120000 "))
+        out: list[FileDiff] = []
+        for link in filter(None, map(self._within, links)):
+            abs_path = self.repo_path / link
+            target = Path(os.path.realpath(abs_path))
+            if link in known or not target.is_relative_to(self._real_root):
+                continue
+            if target.relative_to(self._real_root).as_posix() not in known:
+                continue
+            if target.is_file():
+                out.append(
+                    self._unindexable_as_deleted(
+                        self._added_from_disk(link, abs_path, status="modified")
+                    )
+                )
+            else:
+                out.append(FileDiff(link, "deleted", link, None, None, None, unindexable=True))
+        return out
 
     def get_content_changes(
         self, baseline: dict[str, str], current: dict[str, str]
