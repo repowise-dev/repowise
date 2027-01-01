@@ -576,6 +576,8 @@ def test_csharp_anonymous_locals():
         var either = flag ? one : null;
         foreach (var each in query) { }
         var keys = rows.GroupBy(r => new { r.Id });
+        var task = Task.FromResult(new { A = 1 });
+        var fixedRows = Enumerable.Where(query, x => x.r.Ok);
 
         var count = query.Count();
         var ids = query.Select(x => x.r.Id).ToList();
@@ -592,7 +594,7 @@ def test_csharp_anonymous_locals():
     tied = tied_locals(_functions("csharp", "cs", src)[0].fn_node)
     assert tied.anonymous == {
         *("one", "items", "query", "groups", "found"),
-        *("lookup", "body", "either", "each", "keys"),
+        *("lookup", "body", "either", "each", "keys", "task", "fixedRows"),
     }
 
 
@@ -600,12 +602,13 @@ def test_csharp_local_function_uses():
     src = """
     class C { int F(Row row) {
         Add(1);
-        this.Add(2);
+        this.Add(2, new { Add = 1 }, new T { Add = 1 }, Add: 1);
         rows.ForEach(r => Add(r.Id));
         return Count(3, out var x);
         void Add(int x) { Count(x, out var y); }
         int Count(int n, out int m) => m = n == 0 ? 0 : Same<int>(n);
         T Same<T>(T t) => Same(t);
+        ref int Slot() => ref Slot();
     } }
     """
     uses = tied_locals(_functions("csharp", "cs", src)[0].fn_node).local_functions
@@ -616,4 +619,5 @@ def test_csharp_local_function_uses():
         (7, "Count", 8, False),
         (8, "Same", 9, False),
         (9, "Same", 9, False),
+        (10, "Slot", 10, False),
     ]

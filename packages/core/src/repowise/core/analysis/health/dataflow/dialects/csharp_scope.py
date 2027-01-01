@@ -38,6 +38,8 @@ _SELECTS = frozenset({"Select", "SelectMany", "Join", "GroupJoin", "Zip", "Aggre
 # Calls keyed by their first selector, holding the source's elements unless a
 # second selector replaces them.
 _GROUPS = frozenset({"GroupBy", "ToDictionary", "ToLookup"})
+# Types whose static methods take the values they hand on as arguments.
+_STATIC_SOURCES = frozenset({"Enumerable", "Queryable", "Task", "ValueTask"})
 # Calls whose result is no element of their source.
 _MEASURES = frozenset(
     {
@@ -102,10 +104,13 @@ def local_function_uses(fn_node: Node) -> tuple[LocalFunctionUse, ...]:
 
 def _delegable(fn: Node) -> bool:
     """Whether ``Func`` / ``Action`` can spell local function *fn*'s signature:
-    neither holds a type parameter, a ``ref`` / ``out`` / ``params`` modifier
-    or an optional parameter."""
+    neither holds a type parameter, a ``ref`` result, a ``ref`` / ``out`` /
+    ``params`` modifier or an optional parameter."""
     params = fn.child_by_field_name("parameters")
-    return fn.child_by_field_name("type_parameters") is None and not any(
+    returns = fn.child_by_field_name("type")
+    if fn.child_by_field_name("type_parameters") is not None or returns.type == "ref_type":
+        return False
+    return not any(
         c.type in ("modifier", "=", "params") for p in params.children for c in (p, *p.children)
     )
 
@@ -121,12 +126,16 @@ def _walk(root: Node, skip: frozenset[str] = frozenset()) -> Iterator[Node]:
 
 
 def _is_member(node: Node) -> bool:
-    """Whether *node* is the ``F`` of ``x.F`` or ``x?.F``."""
+    """Whether *node* names a member or a parameter, not a variable: the ``F``
+    of ``x.F``, ``new { F = 1 }``, ``new T { F = 1 }`` and ``Call(F: 1)``."""
     parent = node.parent
-    return (
-        parent is not None
-        and parent.type in ("member_access_expression", "member_binding_expression")
-        and parent.child_by_field_name("name") == node
+    if parent.type in ("member_access_expression", "member_binding_expression", "argument"):
+        return parent.child_by_field_name("name") == node
+    follower = node.next_sibling
+    if follower is None or follower.type != "=":
+        return False
+    return parent.type == "anonymous_object_creation_expression" or (
+        parent.type == "assignment_expression" and parent.parent.type == "initializer_expression"
     )
 
 
@@ -166,13 +175,11 @@ def _call(node: Node, names: set[str]) -> bool:
     name = node_text(method).removesuffix("Async")
     if name in _MEASURES:
         return False
-    held = _anonymous(source, names)
     args = node.child_by_field_name("arguments")
-    selectors = [
-        arg.named_children[-1]
-        for arg in (args.named_children if args is not None else ())
-        if arg.named_children and arg.named_children[-1].type == _LAMBDA
-    ]
+    values = [a.named_children[-1] for a in args.named_children if a.named_children]
+    selectors = [v for v in values if v.type == _LAMBDA]
+    static = node_text(source) in _STATIC_SOURCES
+    held = any(_anonymous(v, names) for v in (values if static else (source,)))
     if name in _SELECTS:
         return bool(selectors) and _selected(selectors[-1], names, held)
     if name in _GROUPS:
