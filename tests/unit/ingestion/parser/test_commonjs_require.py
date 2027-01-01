@@ -239,3 +239,53 @@ def test_method_call_named_require_is_still_a_symbol(parser: ASTParser) -> None:
     """``loader.require(...)`` is an ordinary method call, not CommonJS."""
     result = _parse(parser, "const cfg = loader.require('./thing');\n")
     assert "cfg" in {s.name for s in result.symbols}
+
+
+@pytest.mark.parametrize("language", ["javascript", "typescript"])
+@pytest.mark.parametrize(
+    ("source", "names"),
+    [
+        ("require('./svc')(app);\n", []),
+        ("var out = require('./svc')(app);\n", []),
+        ("app.use(require('./svc')());\n", []),
+        ("require('./svc').init();\n", ["init"]),
+        ("var out = require('./svc').make(1);\n", ["make"]),
+        ("app.use(require('./svc'));\n", []),
+        ("module.exports = { svc: require('./svc') };\n", []),
+        ("require('./svc');\n", []),
+        ("function load() { return require('./svc'); }\n", []),
+    ],
+)
+def test_a_require_inside_an_expression_is_one_import(
+    parser: ASTParser, source: str, names: list[str], language: str
+) -> None:
+    found = _parse(parser, source, language).imports
+    assert [(i.module_path, i.imported_names, i.is_reexport) for i in found] == [
+        ("./svc", names, False)
+    ]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "const svc = require('./svc');\n",
+        "var pick = require('./svc').pick;\n",
+        "module.exports = require('./svc');\n",
+        "Object.assign(module.exports, require('./svc'));\n",
+    ],
+)
+def test_a_require_with_its_own_statement_is_not_read_twice(
+    parser: ASTParser, source: str
+) -> None:
+    assert len(_parse(parser, source).imports) == 1
+
+
+def test_each_inline_require_of_one_module_keeps_what_it_takes(parser: ASTParser) -> None:
+    source = "const svc = require('./svc');\nrequire('./svc').a();\nrequire('./svc').b();\n"
+    names = {n for i in _parse(parser, source).imports for n in i.imported_names}
+    assert names == {"svc", "a", "b"}
+
+
+@pytest.mark.parametrize("source", ["loader.require('./svc')(app);\n", "require(name)(app);\n"])
+def test_only_a_plain_require_of_a_literal_is_an_import(parser: ASTParser, source: str) -> None:
+    assert _parse(parser, source).imports == []

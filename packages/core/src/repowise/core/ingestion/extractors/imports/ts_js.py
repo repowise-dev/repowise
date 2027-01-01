@@ -208,6 +208,50 @@ def _cjs_imports(stmt_node: Node, raw: str, src: str) -> list[Import]:
     ]
 
 
+def _is_require_call(node: Node, src: str) -> bool:
+    fn = node.child_by_field_name("function") if node.type == "call_expression" else None
+    return fn is not None and fn.type == "identifier" and node_text(fn, src) == "require"
+
+
+def _inline_require_names(call: Node, src: str) -> list[str] | None:
+    """What a ``require()`` in an expression takes of its module; ``None`` if the
+    declaration, assignment or ``Object.assign`` around it is an import statement itself.
+
+    ``require('./x').init()`` takes ``init``. Anywhere else the module itself is called,
+    passed on or only run, which names nothing, as ``const x = require('./x')`` does not.
+    """
+    parent = call.parent
+    picked = parent if parent is not None and parent.type == "member_expression" else None
+    holder = picked.parent if picked is not None else parent
+    if holder is not None and holder.type == "variable_declarator":
+        return None
+    if picked is not None:
+        name = picked.child_by_field_name("property")
+        return [node_text(name, src)] if name is not None else []
+    if parent is not None and parent.type == "assignment_expression":
+        left = parent.child_by_field_name("left")
+        return None if left is not None and left.type == "member_expression" else []
+    if parent is not None and parent.type == "arguments" and parent.parent is not None:
+        fn = parent.parent.child_by_field_name("function")
+        return None if fn is not None and node_text(fn, src) == "Object.assign" else []
+    return []
+
+
+def _inline_require(call: Node, module_text: str, raw: str, src: str) -> list[Import]:
+    names = _inline_require_names(call, src)
+    if names is None:
+        return []
+    return [
+        Import(
+            raw_statement=raw,
+            module_path=module_text,
+            imported_names=names,
+            is_relative=module_text.startswith("."),
+            resolved_file=None,
+        )
+    ]
+
+
 def _ts_js_statement(
     stmt_node: Node, module_node: Node, module_text: str, raw: str, language: str, src: str
 ) -> list[Import]:
@@ -229,6 +273,8 @@ def _ts_js_statement(
         ]
     if _is_dynamic_esm_import(stmt_node):
         return _dynamic_import(stmt_node, module_node, module_text, raw, src)
+    if _is_require_call(stmt_node, src):
+        return _inline_require(stmt_node, module_text, raw, src) if language in _CJS_LANGUAGES else []
     if language in _CJS_LANGUAGES and stmt_node.type in _CJS_STATEMENTS:
         return _cjs_imports(stmt_node, raw, src)
     return [_generic_import(stmt_node, module_text, raw, language, src)]
@@ -238,6 +284,9 @@ def _ts_js_dedup_key(stmt_node: Node, raw: str, src: str) -> str:
     # Two ``import('./m')`` calls share their text but not the names each one binds.
     if _is_dynamic_esm_import(stmt_node):
         return f"{raw}|at={stmt_node.start_byte}"
+    # And two ``require('./m')`` calls not what each one takes.
+    if _is_require_call(stmt_node, src):
+        return f"{raw}|takes={_inline_require_names(stmt_node, src)}"
     return raw
 
 
