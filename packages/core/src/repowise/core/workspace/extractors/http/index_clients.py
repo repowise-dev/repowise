@@ -261,9 +261,11 @@ def extract_consumers(
         if (line, name) in declarations:
             continue  # the wrapper's own signature, not a call to it
         if m.start() in thin.requests:  # read with the wrapper's own base and method
-            method, url = thin.requests[m.start()]
             path_taking.add(name)
-            resolved.append((name, url, method, line, ContractOrigin.TYPED_CLIENT, m.start()))
+            resolved += [
+                (name, url, method, line, ContractOrigin.TYPED_CLIENT, m.start())
+                for method, url in thin.requests[m.start()]
+            ]
             continue
         if m.start() in thin.answered:
             continue

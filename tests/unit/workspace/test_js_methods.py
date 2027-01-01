@@ -180,6 +180,17 @@ CASES = [
         {"GET /later"},
         id="a callback's own call",
     ),
+    pytest.param(
+        IMPORTED + "export const add = () => apiFetch('/add', { method: `post` });",
+        {"POST /add"},
+        id="a verb in backticks",
+    ),
+    pytest.param(
+        "function apiFetch(path, init) { return fetch(path, init); }\n"
+        'export const pin = (on) => apiFetch("/pin", { method: on ? "PUT" : "DELETE" });',
+        {"PUT /pin", "DELETE /pin"},
+        id="two verbs for a wrapper of this file",
+    ),
 ]
 
 
@@ -216,6 +227,8 @@ async def test_the_verb_is_the_one_the_call_sends(
         AXIOS + 'export const act = () => axios({ url: "/act", method: "propfind" });',
         AXIOS + 'export const act = (verb) => axios({ url: "/act", method: verb });',
         'export const act = (verb) => fetch("/act", { method: verb });',
+        IMPORTED + 'export const act = (verb) => apiFetch("/act", { method: `${verb}` });',
+        IMPORTED + 'export function act(o) {\n  const init = { method: o.method ?? HttpMethod.POST };\n  return apiFetch("/act", init);\n}',
         IMPORTED + 'export function act(url) {\n  const hook = { url, method: "GET" };\n  return fetchPost("/act", hook);\n}',
     ],
 )

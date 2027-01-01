@@ -27,6 +27,8 @@ _VERB_NAME_RE = re.compile(
     r"\$?(?:(?:api|http|rest|ajax|axios|json|request|send|do)_?)*(?:get|post|put|patch|delete|head)",
     re.IGNORECASE,
 )
+# `'PUT'`, `HttpMethod.PUT`: the last name of `given ?? HttpMethod.PUT` is not its value.
+_ONE_NAME_RE = re.compile(r"[\w$.]+|(['\"])\w+\1")
 _TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
 
 
@@ -108,7 +110,8 @@ def _written_verbs(value: str) -> list[str | None]:
     if "${" not in value:
         value = value.replace("`", "'")
     both = _TWO_WAY_RE.fullmatch(value)
-    verbs = [method_from_argument(v) for v in (both.groups() if both else (value,))]
+    parts = [v.strip() for v in (both.groups() if both else (value,))]
+    verbs = [method_from_argument(v) if _ONE_NAME_RE.fullmatch(v) else None for v in parts]
     return [*dict.fromkeys(verbs)] if all(verbs) else [""]
 
 
@@ -127,7 +130,7 @@ def spelled_methods(args: list[str]) -> list[str | None]:
     return [None]
 
 
-_BODY_FIELD_RE = re.compile(r"""(['"`])[^'"`A-Z]*\1""")
+_BODY_FIELD_RE = re.compile(r"""(['"`])[^'"`$A-Z]*\1""")
 _FUNCTION_RE = re.compile(r"=>|\bfunction\b")
 
 
@@ -154,7 +157,7 @@ def argument_methods(
         if not options.startswith("{") and _FUNCTION_RE.search(options):
             continue
         value = option_value([options], "method")
-        if value and _BODY_FIELD_RE.fullmatch(value) and method_from_argument(value) is None:
+        if value and _BODY_FIELD_RE.fullmatch(value) and _written_verbs(value) == [""]:
             continue
         methods = options_methods(content, [arg], start)
         if methods != [None]:

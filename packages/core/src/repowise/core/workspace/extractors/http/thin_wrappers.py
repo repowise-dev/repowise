@@ -72,6 +72,7 @@ from ..strings import (
 from .client_calls import TS_CAST_RE, is_rooted_url, method_from_argument
 from .dialect import build_consumer_contract, method_from_callee
 from .express import _exported_locals
+from .js_methods import options_methods, verbs_of
 from .paths import LOCALHOST_HOSTS, absolute_host, candidate_http_path, extract_path_from_url
 from .wrappers import GENERIC_ARGS
 
@@ -1228,14 +1229,14 @@ class ThinCalls:
 
     ``answered`` holds where each such call starts and where its last name does
     (``api.get(``), a call that names no route or whose method is unread
-    included, so no other reader guesses at it. ``requests`` holds the method
-    and URL of each that made a contract, and ``unread`` those whose method is
+    included, so no other reader guesses at it. ``requests`` holds each method
+    and URL of those that made a contract, and ``unread`` those whose method is
     unread, both by where the call starts.
     """
 
     contracts: list[Contract] = field(default_factory=list)
     answered: set[int] = field(default_factory=set)
-    requests: dict[int, tuple[str, str]] = field(default_factory=dict)
+    requests: dict[int, list[tuple[str, str]]] = field(default_factory=dict)
     unread: set[int] = field(default_factory=set)
 
 
@@ -1286,24 +1287,41 @@ def _read_call(
     owner, _, name = callee.rpartition(".")
     out.answered |= {offset, file.code.index(name, offset + len(owner))}
     method, url, lead = request
-    if method is None:
+    methods = [method] if method is not None else _either(ctx, file.wrappers[callee], args, offset)
+    if not methods:
         out.unread.add(offset)
-        return
-    method = _settled_method(method, url, lead, scope)
-    if method is None or not is_rooted_url(url):
-        return  # a layer, or a relative path on a base this file does not show
-    contract = build_consumer_contract(
-        ctx,
-        method=method,
-        url=url,
-        client=callee,
-        line=line_at(ctx.content, offset),
-        origin=ContractOrigin.TYPED_CLIENT,
-        offset=offset,
-    )
-    if contract is not None:
-        out.contracts.append(contract)
-        out.requests[offset] = method, url
+    for named in methods:
+        settled = _settled_method(named, url, lead, scope)
+        if settled is None or not is_rooted_url(url):
+            return  # a layer, or a relative path on a base this file does not show
+        contract = build_consumer_contract(
+            ctx,
+            method=settled,
+            url=url,
+            client=callee,
+            line=line_at(ctx.content, offset),
+            origin=ContractOrigin.TYPED_CLIENT,
+            offset=offset,
+        )
+        if contract is not None:
+            out.contracts.append(contract)
+            out.requests.setdefault(offset, []).append((settled, url))
+
+
+def _either(ctx: ScanContext, wrapper: Wrapper, args: list[str], offset: int) -> list[str]:
+    """Both methods of a call that chooses one (``{ method: on ? 'PUT' : 'DELETE' }``), or none."""
+    hole = _METHOD_HOLE_RE.fullmatch(wrapper.method)
+    if hole is None or hole.group("param") not in wrapper.params:
+        return []
+    index = wrapper.params.index(hole.group("param"))
+    passed = args[index : index + 1]
+    if not passed or hole.group("key") not in (None, "method"):
+        return []
+    if hole.group("key"):
+        found = options_methods(ctx.content, passed, offset)
+    else:
+        found = verbs_of(ctx.content, passed[0], offset)
+    return [m for m in found if m]
 
 
 def _enclosing_params(file: _File, offset: int) -> tuple[str, ...]:
