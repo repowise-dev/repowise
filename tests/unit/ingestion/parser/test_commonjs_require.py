@@ -292,6 +292,11 @@ def test_a_covered_require_does_not_hide_a_later_one(parser: ASTParser) -> None:
     assert sorted(i.deferred for i in _parse(parser, source).imports) == [False, True]
 
 
+def test_a_call_of_the_files_own_require_leaves_the_other_deferred(parser: ASTParser) -> None:
+    source = "function a() { return require('./svc'); }\n{ const require = own; require('./svc'); }\n"
+    assert [i.deferred for i in _parse(parser, source).imports] == [True]
+
+
 @pytest.mark.parametrize(
     "declared",
     [

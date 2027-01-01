@@ -330,6 +330,10 @@ def _is_own_require(call: Node) -> bool:
     )
 
 
+def _is_not_inline(call: Node, src: str) -> bool:
+    return _has_its_own_statement(call, src) or _is_own_require(call)
+
+
 def _inline_require(
     call: Node, module_text: str, raw: str, language: str, src: str
 ) -> list[Import]:
@@ -338,7 +342,7 @@ def _inline_require(
     The picked name of ``require('./x').fetch()`` is not recorded, or a later plain
     ``fetch()`` would be read as the module's.
     """
-    if language not in _CJS_LANGUAGES or _has_its_own_statement(call, src) or _is_own_require(call):
+    if language not in _CJS_LANGUAGES or _is_not_inline(call, src):
         return []
     return [
         Import(
@@ -383,8 +387,8 @@ def _ts_js_dedup_key(stmt_node: Node, raw: str, src: str) -> str:
     # Two ``import('./m')`` calls share their text but not the names each one binds.
     if _is_dynamic_esm_import(stmt_node):
         return f"{raw}|at={stmt_node.start_byte}"
-    # A ``require()`` that its declaration covers must not hide a later one of its text.
-    if _is_require_call(stmt_node, src) and _has_its_own_statement(stmt_node, src):
+    # A ``require()`` that records nothing must not hide or change another of its text.
+    if _is_require_call(stmt_node, src) and _is_not_inline(stmt_node, src):
         return f"{raw}|covered"
     return raw
 
