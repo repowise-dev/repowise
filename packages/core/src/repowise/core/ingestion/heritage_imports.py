@@ -11,7 +11,9 @@ to a C# alias of a nested type or of a name without its namespace. Not read here
 to the other tiers: a default import of a file that declares no default type, a C# alias
 that another file's ``global using`` makes, a plain ``use`` in a PHP file of several
 namespaces, and a name ``#[derive]`` lists, which is a macro. A PHP file that opens one
-namespace twice is read as one block, so a ``use`` of the first holds in the second.
+namespace twice is read as one block, so a ``use`` of the first holds in the second. A TypeScript ``const`` of the alias' name in
+a namespace or function around the class, and a JavaScript class assigned another value, are
+not seen.
 """
 
 from __future__ import annotations
@@ -104,17 +106,19 @@ def _passes_on(parsed: ParsedFile) -> bool:
     return any(b.local_name == "*" for imp in parsed.imports for b in imp.bindings)
 
 
-def _may_be(expression: Any, table: Any = (), seen: frozenset[int] = frozenset()) -> set[Any]:
+def _may_be(expression: Any, table: Any = (), seen: set[int] | None = None) -> set[Any]:
     """What a type engine expression may be: classes, imports, and as it stands what is neither.
 
     Without None, the stand-in for an import that failed.
     """
+    seen = set() if seen is None else seen  # each definition of a table once
     head, *rest = expression or ("unread",)
     if head == "slice":  # with a table of its own, which ``use`` points into
         return _may_be(rest[1], rest[0])
     if head == "use":
-        new = frozenset(rest[0]) - seen
-        return {one for at in new for one in _may_be(table[at], table, seen | new)}
+        new = set(rest[0]) - seen
+        seen |= new
+        return {one for at in new for one in _may_be(table[at], table, seen)}
     if head in ("any", "choice", "loop"):
         parts = rest[0] if head == "any" else rest
         return {one for part in parts for one in _may_be(part, table, seen)}
@@ -224,7 +228,7 @@ class ImportedParents:
         language = self._file.language
         bound = self._file.bound(rel)
         if language in ("php", "csharp"):
-            return self._by_full_name(file_path, rel, bound)
+            return self._by_full_name(file_path, rel, child_id, bound)
         if not bound or not all(self._renames(imp, binding) for imp, binding in bound):
             return False, None
         bases = self._file.bases.get(child_id)
@@ -234,7 +238,11 @@ class ImportedParents:
         return True, found.pop() if len(found) == 1 else None
 
     def _by_full_name(
-        self, file_path: str, rel: HeritageRelation, bound: list[tuple[Import, NamedBinding]]
+        self,
+        file_path: str,
+        rel: HeritageRelation,
+        child_id: str,
+        bound: list[tuple[Import, NamedBinding]],
     ) -> tuple[bool, str | None]:
         """:meth:`parent` where an import gives a full name and no file."""
         if self._file.language == "php":
@@ -242,7 +250,7 @@ class ImportedParents:
                 return any(_php_renames(b) for _, b in bound), None
             return bool(bound), self._named(bound, rel, "php", "\\")
         aliases = [(imp, b) for imp, b in bound if b.is_module_alias]
-        if not aliases or self._declared_around(file_path, rel.parent_name):
+        if not aliases or self._declared_around(file_path, child_id, rel.parent_name):
             return False, None
         return True, self._named(aliases, rel, "csharp", ".")
 
@@ -259,14 +267,17 @@ class ImportedParents:
         }
         return any(base and base <= imported for base in bases)
 
-    def _declared_around(self, file_path: str, name: str) -> bool:
+    def _declared_around(self, file_path: str, child_id: str, name: str) -> bool:
         """Whether a C# namespace *file_path* writes into holds the type *name*, which an alias
-        above the namespace does not hide."""
+        above the namespace does not hide. So may a parent of the class around the child."""
+        ids = self._types_by_name.get(name, ())
+        if child_id.count("::") > 1 and any(type_id.count("::") > 1 for type_id in ids):
+            return True
         around = [f"{space}." for space in self._top_level(file_path, "csharp")]
         return any(
-            space and type_id in ids and any(own.startswith(f"{space}.") for own in around)
-            for type_id in self._types_by_name.get(name, ())
-            for space, ids in self._top_level(file_of_symbol(type_id), "csharp").items()
+            space and type_id in held and any(own.startswith(f"{space}.") for own in around)
+            for type_id in ids
+            for space, held in self._top_level(file_of_symbol(type_id), "csharp").items()
         )
 
     def _renames(self, imp: Import, binding: NamedBinding) -> bool:

@@ -500,6 +500,15 @@ def test_an_import_that_does_not_settle_the_parent_adds_no_edge(
             },
             "a.py::Real",
         ),
+        (
+            {
+                "src/A.cs": "namespace A;\npublic class Real {}\n",
+                "src/P.cs": "namespace B;\npublic class Parent {\n  public class Port {}\n}\n",
+                "src/Child.cs": "using Port = A.Real;\nnamespace B;\npublic class Outer : Parent {\n"
+                "  public class Child : Port {}\n}\n",
+            },
+            "src/P.cs::Parent::Port",
+        ),
     ],
     ids=[
         "own-type-below", "value-below", "export-star", "same-line", "default-as", "csharp-inner-namespace",
@@ -509,6 +518,7 @@ def test_an_import_that_does_not_settle_the_parent_adds_no_edge(
         "python-other-import", "csharp-own-namespace", "python-either", "python-subscript",
         "typescript-default-beside-star", "csharp-generic-of-the-alias-name",
         "python-star-below", "python-exporter-star-below", "python-other-value", "python-decorated",
+        "csharp-inherited-nested-type",
     ],
 )
 def test_where_the_alias_stands_decides(
