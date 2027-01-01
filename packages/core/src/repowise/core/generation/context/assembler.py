@@ -320,14 +320,16 @@ class ContextAssembler:
         kg_context: Any | None = None,
         symbol_index: dict[str, list[tuple[Any, dict]]] | None = None,
         own_page: bool = True,
+        call_graph: bool = True,
     ) -> FilePageContext:
         """Assemble context for the file_page template.
 
         *symbol_index* (see :func:`build_symbol_index`) makes the call-graph /
         heritage extraction a dict lookup instead of a full graph-node scan —
         pass it when assembling context for many files against one graph.
-        *own_page* False leaves out the search vocabulary and the call graph,
-        most of the cost: a module page reads neither of its members.
+        *own_page* False leaves out the search vocabulary, most of the cost: a
+        module page does not read it of its members. *call_graph* False leaves
+        out the call graph, which no built-in template reads.
         """
         path = parsed.file_info.path
         budget = self._config.token_budget
@@ -421,7 +423,7 @@ class ContextAssembler:
         ][:_MAX_CO_CHANGE_PARTNERS]
 
         # Graph intelligence: call graph, heritage, community metadata
-        call_graph_entries = extract_call_graph(path, graph, symbol_index) if own_page else []
+        call_graph_entries = extract_call_graph(path, graph, symbol_index) if call_graph else []
         heritage_entries = extract_heritage(path, graph, symbol_index)
         community_label, community_cohesion = extract_community_meta(path, graph)
 
@@ -524,20 +526,14 @@ class ContextAssembler:
         child_pages: list[dict] | None = None,
         packages: list[dict] | None = None,
         public_api: list[dict] | None = None,
-        parsed_files: dict[str, ParsedFile] | None = None,
-        source_map: dict[str, bytes] | None = None,
-        execution_flows: Sequence[Any] = (),
-        target_path: str | None = None,
         full_material: bool = False,
-        symbol_index: dict[str, list[tuple[Any, dict]]] | None = None,
     ) -> ModulePageContext:
         """Assemble context for the module_page template.
 
         *public_api* (see :func:`~.public_api.compute_public_api`) has first
         claim on the excerpt budget; entries past it keep only their name.
-        With *parsed_files* and *source_map*, code excerpts take what it leaves,
-        from the files no part page below this one covers. *full_material*
-        (the default style) sizes the budget and the page by the module.
+        *full_material* (the default style) sizes the budget and the page by
+        the module. What only a model reads is :meth:`add_writing_material`.
         """
         total_symbols = sum(len(fc.symbols) for fc in file_contexts)
         public_symbols = sum(
@@ -657,26 +653,13 @@ class ContextAssembler:
             most_fixed_file,
         ) = self._module_git_enrichment(files, set(files), git_meta_map)
 
-        own = _not_under(files, child_pages)
-        budget = module_budget(len(files), len(own), full_material)
+        budget = module_budget(len(files), len(_not_under(files, child_pages)), full_material)
         cap = budget.excerpt_tokens
         budget = budget._replace(
             excerpt_tokens=self._config.material_budget(cap, cap + _MODULE_FRAME_TOKENS)
         )
         api_rows, api_cost = self._excerpt_public_api(public_api or [], budget.excerpt_tokens)
-        excerpts = _own_excerpts(
-            own,
-            public_api or [],
-            parsed_files or {},
-            [fc.file_path for fc in by_rank],
-            source_map or {},
-            budget._replace(excerpt_tokens=max(0, budget.excerpt_tokens - api_cost)),
-            symbol_weight(graph, own, execution_flows, symbol_index),
-            {row["id"] for row in api_rows if row.get("id")},
-        )
-
-        unread, unread_omitted = files_not_read(self._repo_path, files)
-        ctx = ModulePageContext(
+        return ModulePageContext(
             title=title,
             directories=directories,
             language=language,
@@ -702,34 +685,67 @@ class ContextAssembler:
             packages=packages or [],
             public_api=api_rows,
             public_api_omitted=len(public_api or ()) - len(api_rows),
-            code_excerpts=[
-                {
-                    "file": item.path,
-                    "symbol": item.symbol,
-                    "lines": f"{item.start_line}-{item.end_line}",
-                    "truncated": item.truncated,
-                    "code": item.text,
-                }
-                for item in excerpts.selection.included
-            ],
-            declared_files=excerpts.declared,
-            unshown_symbols=excerpts.unshown,
-            unshown_symbols_omitted=excerpts.unshown_omitted,
-            files_not_read=unread,
-            files_not_read_omitted=unread_omitted,
+            code_budget=budget._replace(excerpt_tokens=max(0, budget.excerpt_tokens - api_cost)),
             hotspot_count=hotspot_count,
             stable_count=stable_count,
             single_owner_files=single_owner_files,
             coupled_modules=coupled_modules,
             bugfix_total=bugfix_total,
             most_fixed_file=most_fixed_file,
-            readmes=module_readmes(self._repo_path, [target_path, *directories]),
-            tests=importing_tests(graph, files, parsed_files),
-            git_activity=git_activity(files, git_meta_map, module_base(files)),
             words=budget.words,
         )
+
+    def add_writing_material(
+        self,
+        ctx: ModulePageContext,
+        file_contexts: list[FilePageContext],
+        graph: Any,  # nx.DiGraph
+        *,
+        public_api: list[dict] | None,
+        parsed_files: dict[str, ParsedFile] | None,
+        source_map: dict[str, bytes] | None,
+        git_meta_map: dict[str, dict] | None,
+        execution_flows: Sequence[Any],
+        target_path: str | None,
+        symbol_index: dict[str, list[tuple[Any, dict]]] | None,
+    ) -> None:
+        """Put on *ctx* what only a model reads: the facts its prompt is written from.
+
+        Code excerpts take what the public API left of the budget, from the
+        files no part page below this one covers. A page built without a model
+        by a built-in template prints none of this, so it is not gathered for one.
+        """
+        files = ctx.files
+        own = _not_under(files, ctx.child_pages)
+        by_rank = sorted(file_contexts, key=lambda fc: (-fc.pagerank_score, fc.file_path))
+        excerpts = _own_excerpts(
+            own,
+            public_api or [],
+            parsed_files or {},
+            [fc.file_path for fc in by_rank],
+            source_map or {},
+            ctx.code_budget,
+            symbol_weight(graph, own, execution_flows, symbol_index),
+            {row["id"] for row in ctx.public_api if row.get("id")},
+        )
+        ctx.code_excerpts = [
+            {
+                "file": item.path,
+                "symbol": item.symbol,
+                "lines": f"{item.start_line}-{item.end_line}",
+                "truncated": item.truncated,
+                "code": item.text,
+            }
+            for item in excerpts.selection.included
+        ]
+        ctx.declared_files = excerpts.declared
+        ctx.unshown_symbols = excerpts.unshown
+        ctx.unshown_symbols_omitted = excerpts.unshown_omitted
+        ctx.files_not_read, ctx.files_not_read_omitted = files_not_read(self._repo_path, files)
+        ctx.readmes = module_readmes(self._repo_path, [target_path, *ctx.directories])
+        ctx.tests = importing_tests(graph, files, parsed_files)
+        ctx.git_activity = git_activity(files, git_meta_map, module_base(files))
         ctx.facts = build_module_facts(ctx, file_contexts, graph, execution_flows)
-        return ctx
 
     def _excerpt_public_api(
         self, api: list[dict], budget: int

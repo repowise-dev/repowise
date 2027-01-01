@@ -50,6 +50,26 @@ def _sources(repo: Path, parsed: dict) -> dict[str, bytes]:
     return {p: (repo / p).read_bytes() for p in parsed}
 
 
+def _written(config, title, language, contexts, *, public_api=None, parsed=None, sources=None):
+    """A module context with what a model writes the page from."""
+    assembler = ContextAssembler(config)
+    graph = nx.DiGraph()
+    ctx = assembler.assemble_module_page(title, language, contexts, graph, public_api=public_api)
+    assembler.add_writing_material(
+        ctx,
+        contexts,
+        graph,
+        public_api=public_api,
+        parsed_files=parsed,
+        source_map=sources,
+        git_meta_map=None,
+        execution_flows=(),
+        target_path=None,
+        symbol_index=None,
+    )
+    return ctx
+
+
 def _excerpt_share(ctx) -> int:
     """Tokens the facts spend on Public API rows, declarations and excerpts."""
     return estimate_tokens(
@@ -121,14 +141,14 @@ async def test_budget_drops_bodies_first_and_keeps_every_public_name(
     api = _api(parsed, "pkg/")
     budget = 1_500
     monkeypatch.setattr(facts_mod, "_FIXED_BUDGET", facts_mod.ModuleBudget(budget, 3, (500, 800)))
-    ctx = ContextAssembler(sample_config).assemble_module_page(
+    ctx = _written(
+        sample_config,
         "Pkg",
         "python",
         [_context(p) for p in files if p.endswith(".py")],
-        nx.DiGraph(),
         public_api=api,
-        parsed_files=parsed,
-        source_map=_sources(tmp_path, parsed),
+        parsed=parsed,
+        sources=_sources(tmp_path, parsed),
     )
     assert [e["name"] for e in ctx.public_api] == [e["name"] for e in api]
     # Section headings and instructions sit outside the budget; allow for them.
@@ -140,13 +160,13 @@ async def test_budget_drops_bodies_first_and_keeps_every_public_name(
 
 async def test_a_long_body_is_capped_at_sixty_lines(tmp_path, sample_config):
     parsed = _index(tmp_path, {"big.py": _many_functions(1, 100)})
-    ctx = ContextAssembler(sample_config).assemble_module_page(
+    ctx = _written(
+        sample_config,
         "Big",
         "python",
         [_context("big.py")],
-        nx.DiGraph(),
-        parsed_files=parsed,
-        source_map=_sources(tmp_path, parsed),
+        parsed=parsed,
+        sources=_sources(tmp_path, parsed),
     )
     [excerpt] = ctx.code_excerpts
     assert (excerpt["symbol"], excerpt["lines"], excerpt["truncated"]) == (
@@ -169,9 +189,7 @@ def test_public_api_names_past_the_hard_cap_are_counted(sample_config):
         }
         for i in range(6_000)
     ]
-    ctx = ContextAssembler(sample_config).assemble_module_page(
-        "A", "typescript", [_context("a.ts")], nx.DiGraph(), public_api=api
-    )
+    ctx = _written(sample_config, "A", "typescript", [_context("a.ts")], public_api=api)
     assert ctx.public_api_omitted == len(api) - len(ctx.public_api) > 0
     assert _excerpt_share(ctx) <= assembler_mod._MODULE_EXCERPT_HARD_CAP
 

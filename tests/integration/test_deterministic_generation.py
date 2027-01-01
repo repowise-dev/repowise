@@ -9,6 +9,7 @@ loudly rather than silently costing tokens.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from repowise.core.ingestion.graph import GraphBuilder
 from repowise.core.ingestion.models import PackageInfo, ParsedFile, RepoStructure
 from repowise.core.ingestion.parser import ASTParser
 from repowise.core.ingestion.traverser import FileTraverser
+from repowise.core.providers.llm.mock import MockProvider
 from repowise.core.providers.llm.template import TemplateProvider
 
 SAMPLE_REPO = Path(__file__).parents[1] / "fixtures" / "sample_repo"
@@ -272,9 +274,64 @@ class TestOnlyPageIds:
         pages = await _run_deterministic(tmp_path_factory, "only_onefile", only_page_ids={a_file})
         assert {p.page_id for p in pages} == {a_file}
 
+    async def test_a_module_page_written_alone_gets_the_prompt_of_a_full_run(
+        self, tmp_path_factory, full_ids
+    ):
+        # A wiki built without a model can have single pages written by one.
+        module = next(pid for pid in sorted(full_ids) if pid.startswith("module_page:"))
+        full, alone = MockProvider(), MockProvider()
+        await _run_generation(tmp_path_factory, "written_full", full)
+        await _run_generation(tmp_path_factory, "written_one", alone, only_page_ids={module})
+
+        (prompt,) = _module_prompts(alone)
+        assert '"code_excerpts"' in prompt
+        assert prompt in _module_prompts(full)
+
+    async def test_a_style_can_print_the_calls_of_a_file(
+        self, tmp_path_factory, tmp_path, full_ids
+    ):
+        style = tmp_path / ".repowise" / "styles" / "ours"
+        (style / "templates").mkdir(parents=True)
+        (style / "style.yaml").write_text("name: ours\nsystem_note: Be brief.\n")
+        (style / "templates" / "file_page.j2").write_text(
+            "{% for call in ctx.call_graph %}calls {{ call.callee }}\n{% endfor %}"
+        )
+        files = {pid for pid in full_ids if pid.startswith("file_page:")}
+        pages = await _run_generation(
+            tmp_path_factory,
+            "own_style",
+            TemplateProvider(),
+            deterministic=True,
+            only_page_ids=files,
+            style_root=tmp_path,
+        )
+        assert any(page.content.startswith("calls ") for page in pages)
+
+
+def _module_prompts(provider: MockProvider) -> list[str]:
+    """Every module page prompt, without the summaries of file pages the same run wrote."""
+    prompts = [call["user_prompt"] for call in provider._calls]
+    return [
+        re.sub(r'"summary": ".*"', '"summary": ""', p)
+        for p in prompts
+        if "Structural facts about" in p
+    ]
+
 
 async def _run_deterministic(tmp_path_factory, name, *, only_page_ids=None):
     """Run a full deterministic generate_all over the fixture repo."""
+    return await _run_generation(
+        tmp_path_factory,
+        name,
+        TemplateProvider(),
+        deterministic=True,
+        only_page_ids=only_page_ids,
+    )
+
+
+async def _run_generation(
+    tmp_path_factory, name, provider, *, deterministic=False, only_page_ids=None, style_root=None
+):
     tmp = tmp_path_factory.mktemp(name)
     traverser = FileTraverser(SAMPLE_REPO)
     parser = ASTParser()
@@ -300,11 +357,12 @@ async def _run_deterministic(tmp_path_factory, name, *, only_page_ids=None):
         entry_points=[],
     )
     config = GenerationConfig(
-        deterministic=True,
+        deterministic=deterministic,
         max_concurrency=3,
         jobs_dir=str(tmp / "jobs"),
+        **({"wiki_style": "ours"} if style_root else {}),
     )
-    generator = PageGenerator(TemplateProvider(), ContextAssembler(config), config)
+    generator = PageGenerator(provider, ContextAssembler(config), config, repo_path=style_root)
     return await generator.generate_all(
         parsed_files,
         source_map,
