@@ -706,6 +706,20 @@ def test_terraform_literal_addresses_and_services_link_without_host_guessing(
     assert link.strategy == LinkStrategy.SERVICE_MAPPED
 
 
+def test_terraform_reads_an_object_written_with_colons(tmp_path: Path) -> None:
+    from repowise.core.workspace.service_names.base import SourceFile
+    from repowise.core.workspace.service_names.terraform import read
+
+    text = """resource "aws_ecs_task_definition" "web" {
+  container_definitions = jsonencode([{
+    "name": "web",
+    "environment": [{ "name": "ORDERS_URL", "value": "http://orders" }]
+  }])
+}"""
+    [claim] = read(SourceFile(tmp_path / "main.tf", text))
+    assert (claim.name, claim.ref) == ("orders_url", "orders")
+
+
 @pytest.mark.parametrize(
     "value",
     [
