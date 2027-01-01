@@ -297,6 +297,17 @@ def test_a_call_of_the_files_own_require_leaves_the_other_deferred(parser: ASTPa
     assert [i.deferred for i in _parse(parser, source).imports] == [True]
 
 
+@pytest.mark.parametrize("language", ["javascript", "typescript"])
+@pytest.mark.parametrize(
+    ("parameter", "expected"), [("require", ["./svc"]), ("require = custom", [])]
+)
+def test_a_require_parameter_is_nodes_unless_it_has_a_default(
+    parser: ASTParser, parameter: str, expected: list[str], language: str
+) -> None:
+    source = f"function build({parameter}) {{ require('./svc').run(); }}\n"
+    assert [i.module_path for i in _parse(parser, source, language).imports] == expected
+
+
 @pytest.mark.parametrize(
     "declared",
     [

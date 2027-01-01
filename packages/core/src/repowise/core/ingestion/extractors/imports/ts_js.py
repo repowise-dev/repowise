@@ -271,7 +271,7 @@ def _has_its_own_statement(call: Node, src: str) -> bool:
 def _own_require_scopes(root: Node) -> tuple[tuple[int, int], ...]:
     """The byte ranges in which ``require`` is one that the file declares itself.
 
-    A parameter is none: bundler and AMD wrappers pass the real one in. Nor are Node's
+    A plain parameter is none: bundler and AMD wrappers pass the real one in. Nor are Node's
     ``createRequire`` for this file and an ambient ``declare const require``.
     """
     scopes = []
@@ -292,6 +292,13 @@ def _scope_declaring(name: Node) -> Node | None:
         if owner.child_by_field_name("right") == node:
             return None
         node, owner = owner, owner.parent
+    if owner is None:
+        return None
+    if owner.child_by_field_name("value") is not None and owner.type == "required_parameter":
+        node, owner = owner, owner.parent
+    if owner is not None and owner.type == "formal_parameters":
+        # ``(require = custom) => ..`` chooses its own, a plain parameter is given one.
+        return owner.parent if node.type in ("assignment_pattern", "required_parameter") else None
     if owner is None:
         return None
     if owner.type == "variable_declarator":
