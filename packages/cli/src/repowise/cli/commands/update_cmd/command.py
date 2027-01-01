@@ -169,6 +169,7 @@ from .wiki_refresh import give_up_wiki_refresh, plan_wiki_refresh, record_wiki_r
 from .workspace import _print_member_error, _workspace_update
 
 if TYPE_CHECKING:
+    from repowise.core.analysis.dead_code.mentions import Words
     from repowise.core.persistence.vector_store import EmbedOutcome
     from repowise.core.workspace.repo_contracts import WalkedTree
     from repowise.core.workspace.repo_index import StoredSymbols
@@ -2461,30 +2462,85 @@ def _left_out_health(
     )
 
 
-def _prose_paths_moved(run: UpdateRun) -> bool:
-    """Whether the changed prose names other files by path than it did at the last index."""
+def _prose_names_moved(run: UpdateRun) -> bool:
+    """Whether the changed prose names a file, or a symbol with a finding, it did not before."""
+    if not run.file_diffs:
+        return False
+    texts = _prose_before_and_now(run)
+    if texts is None:
+        return True
+    names: set[bytes] = set()
+    for moved, then, now in texts:
+        # A relative path means another file once its writer has moved.
+        if _paths_written(then) != (paths := _paths_written(now)) or (paths and moved):
+            return True
+        # A finding also says which document writes its name.
+        names |= then.names | now.names if moved else then.names ^ now.names
+    if not names:
+        return False
+    judged = _names_judged_dead(run)
+    return judged is None or not names.isdisjoint(judged)
+
+
+def _prose_before_and_now(run: UpdateRun) -> list[tuple[bool, Words, Words]] | None:
+    """``(moved, words at the last index, words now)`` of each changed document;
+    ``None`` when the last index's text cannot be read."""
     from repowise.core.analysis.change_health.sources import read_blobs
     from repowise.core.analysis.dead_code.mentions import split_words
 
-    if not run.file_diffs:
-        return False
     was = {fd.path: fd.old_path or fd.path for fd in run.file_diffs}
     base = run.base_ref or ""
     before = read_blobs(str(run.repo_path), [(base, old) for old in was.values()]) if base else None
     if before is None:
-        return True
+        return None
+    return [
+        (
+            path != old,
+            split_words(before.get((base, old)) or b"", is_js=False),
+            split_words(run.source_map.get(path) or b"", is_js=False),
+        )
+        for path, old in was.items()
+    ]
 
-    def paths(blob: bytes | None) -> set[bytes]:
-        # Without the full stop of a sentence, which would make its last word a path.
-        written = {token.rstrip(b".") for token in split_words(blob or b"", is_js=False).paths}
-        return {token for token in written if b"." in token or b"/" in token}
 
-    for path, old in was.items():
-        written, now = paths(before.get((base, old))), paths(run.source_map.get(path))
-        # A relative path means another file once its writer has moved.
-        if written != now or (now and path != old):
-            return True
-    return False
+def _paths_written(text: Words) -> set[bytes]:
+    """The paths of *text*, without the full stop of a sentence, which would make its
+    last word one."""
+    written = {token.rstrip(b".") for token in text.paths}
+    return {token for token in written if b"." in token or b"/" in token}
+
+
+def _names_judged_dead(run: UpdateRun) -> set[bytes] | None:
+    """The names a mention in a document speaks for: those of the symbols with a stored
+    finding, and those an unreachable file declares. ``None`` when the store cannot be read.
+
+    Ceiling: a file left out because a page loads it by a computed name, which only a
+    document writes, has no finding and is not asked about.
+    """
+    from repowise.core.persistence.crud import get_dead_code_findings
+    from repowise.core.persistence.crud.repository import read_repo_store
+
+    async def _read(session: Any, repo: Any) -> list[tuple[str, str | None]]:
+        rows = await get_dead_code_findings(
+            session, repo.id, status=None, include_withheld=True, include_unverified=True
+        )
+        return [(row.file_path, row.symbol_name) for row in rows]
+
+    try:
+        found = read_repo_store(run.repo_path, _read)
+    except Exception as exc:
+        log.debug("dead_code_names_unread", error=str(exc))
+        return None
+    if found is None:
+        return None
+    unreached = {path for path, name in found if not name}
+    declared = (
+        symbol.name
+        for pf in run.parsed_files
+        if pf.file_info.path in unreached
+        for symbol in pf.symbols
+    )
+    return {name.encode() for name in (*(name for _, name in found if name), *declared)}
 
 
 def _dead_code_unchanged(run: UpdateRun) -> bool:
@@ -2507,7 +2563,7 @@ def _dead_code_unchanged(run: UpdateRun) -> bool:
     if changed and any(path.endswith(".cs") for path in run.source_map):
         return False
     # A path in a doc is a doubt about an unreachable file.
-    if _prose_paths_moved(run):
+    if _prose_names_moved(run):
         return False
     # Index-only renders template wikis only.
     if run.index_only and resolve_docs_mode(run.state) != "deterministic":
