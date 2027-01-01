@@ -112,7 +112,8 @@ evidence line.
   Gradle), so another project may use it.
 - **It is a Python class whose base class may register it or list its
   subclasses.** That is any base but one from the standard library, or a plain
-  class of the same file.
+  class of the same file. A metaclass counts too, and so does a base whose
+  `__subclasses__()` the repository reads.
 - **It carries a mark we do not know to be harmless.** Something may look for an
   attribute, annotation or decorator on it or on one of its members, such as a
   route, a plugin or a serializer. Such a finding needs a look.

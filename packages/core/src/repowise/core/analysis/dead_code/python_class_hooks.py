@@ -32,77 +32,91 @@ def withhold_hooked_classes(
     """
     scanned: set[str] | None = None
     for finding in findings:
+        path = finding.file_path
         if not (
             finding.safe_to_delete
             and finding.kind is DeadCodeKind.UNUSED_EXPORT
             and finding.symbol_kind == "class"
-            and finding.file_path.endswith(".py")
+            and path.endswith(".py")
         ):
             continue
         if scanned is None:
-            scanned = _scanned_classes(source_map)
-        parsed = parsed_files.get(finding.file_path)
-        source = source_map.get(finding.file_path)
-        if parsed is None or source is None:
-            base = "base class"
-        else:
-            base = _unknown_base(finding.symbol_name or "", parsed, source, scanned, set())
-        if base is not None:
+            scanned = _scanned_classes(parsed_files, source_map)
+        owner = "base class"
+        if path in parsed_files and path in source_map:
+            owner = _owner(finding.symbol_name or "", parsed_files[path], source_map[path], scanned)
+        if owner:
             finding.safe_to_delete = False
-            finding.evidence.append(f"Its {base} may register it or list its subclasses")
+            finding.evidence.append(f"Its {owner} may register it or list its subclasses")
     return findings
 
 
-def _scanned_classes(source_map: dict[str, bytes]) -> set[str]:
-    """The classes whose ``__subclasses__()`` some file reads; ``""`` for one held
-    in a variable, which may be any."""
+def _scanned_classes(parsed_files: dict[str, Any], source_map: dict[str, bytes]) -> set[str]:
+    """The classes whose ``__subclasses__()`` some file reads; ``""`` for a name no
+    file declares as a class, such as a variable, which may be any."""
     names = {
         m.group(1).decode()
         for path, source in source_map.items()
         if path.endswith(".py")
         for m in _SCAN_RE.finditer(source)
     }
-    return {name if name[:1].isupper() else "" for name in names}
+    declared = {
+        s.name for p in parsed_files.values() if names for s in p.symbols if s.kind == "class"
+    }
+    return {name if name in declared else "" for name in names}
 
 
-def _unknown_base(
-    name: str, parsed: Any, source: bytes, scanned: set[str], seen: set[str]
-) -> str | None:
-    """The first base of class *name*, or of its bases in this file, that may know
-    its subclasses; None when there is none."""
-    seen.add(name)
-    header = rb"\bclass\s+" + re.escape(name.encode()) + rb"\b[^:]*\bmetaclass\s*="
-    if re.search(header, source):
-        return "metaclass"
-    for relation in parsed.heritage:
-        if relation.child_name != name or relation.parent_name in seen | {"object"}:
-            continue
-        base = relation.written or relation.parent_name
-        same_file = [s for s in parsed.symbols if s.name == base]
-        if "" in scanned or relation.parent_name in scanned:
-            return f"base class `{base}`"
-        if same_file:
-            if b"__init_subclass__" in source or any(s.kind != "class" for s in same_file):
+def _owner(name: str, parsed: Any, source: bytes, scanned: set[str]) -> str | None:
+    """What may know class *name*: its metaclass, or the first such base of it or of
+    its bases in this file."""
+    lines = source.splitlines()
+    todo, seen = [name], {name}
+    while todo:
+        child = todo.pop()
+        declared = [s for s in parsed.symbols if s.name == child and s.parent_name is None]
+        if any(b"metaclass" in b"\n".join(lines[s.start_line - 1 : s.end_line]) for s in declared):
+            return "metaclass" if child == name else f"base class `{child}`"
+        for relation in parsed.heritage:
+            base = relation.written or relation.parent_name
+            if relation.child_name != child or base.startswith("#"):
+                continue
+            if not scanned.isdisjoint({"", relation.parent_name}):
                 return f"base class `{base}`"
-            if found := _unknown_base(base, parsed, source, scanned, seen):
-                return found
-        elif not _is_standard(base, parsed):
-            return f"base class `{base}`"
+            if _is_standard(base, parsed):
+                continue
+            if b"__init_subclass__" in source or not _is_plain_class(base, parsed):
+                return f"base class `{base}`"
+            if base not in seen:
+                seen.add(base)
+                todo.append(base)
     return None
 
 
-def _is_standard(base: str, parsed: Any) -> bool:
-    """Whether *base*, as this file writes it, comes from the standard library."""
-    first = base.partition(".")[0]
-    sources = [
+def _sources(base: str, parsed: Any) -> list[str]:
+    """What each import that may bind *base* in this file resolves to."""
+    names = {base.partition(".")[0], "*"}
+    return [
         str(imported.resolved_file or "")
         for imported in parsed.imports
-        if not {first, "*"}.isdisjoint(imported.local_names)
+        if not names.isdisjoint(n.partition(".")[0] for n in imported.local_names)
     ]
-    if not sources:  # a name the file binds no other way is the built-in one
+
+
+def _is_plain_class(base: str, parsed: Any) -> bool:
+    """Whether *base* can only be a class this file declares at its top level."""
+    kinds = {s.kind for s in parsed.symbols if s.name == base and s.parent_name is None}
+    return kinds == {"class"} and not _sources(base, parsed)
+
+
+def _is_standard(base: str, parsed: Any) -> bool:
+    """Whether *base* can only be a built-in or standard library class."""
+    if not base.replace(".", "").isidentifier() or any(s.name == base for s in parsed.symbols):
+        return False
+    sources = _sources(base, parsed)
+    if not sources:
         return hasattr(builtins, base)
     # A package of this repository may have a standard name, so the resolver decides.
-    return all(
+    return not any("*" in i.local_names for i in parsed.imports) and all(
         s.startswith("external:") and s[len("external:") :].partition(".")[0] in _INERT_PACKAGES
         for s in sources
     )

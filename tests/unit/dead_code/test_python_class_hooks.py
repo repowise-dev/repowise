@@ -56,7 +56,20 @@ TARGET = "class Target(Base):\n    pass\n"
         ("class Base:\n    __init_subclass__ = classmethod(add)\n" + USED + TARGET, "`Base`"),
         ("from unittest import TestCase as Base\n" + USED + TARGET, "`Base`"),
         (USED + "class Target(metaclass=Registry):\n    pass\n", "metaclass"),
-        ("class Base(\n    metaclass=Registry,\n):\n    pass\n" + USED + TARGET, "metaclass"),
+        ("class Base(\n    metaclass=Registry,\n):\n    pass\n" + USED + TARGET, "base class `Base`"),
+        ("from shop import base\n" + USED + TARGET.replace("Base", "base.Target"), "`base.Target`"),
+        (
+            "try:\n    from shop.base import Base\nexcept ImportError:\n    class Base:\n        pass\n"
+            + USED + TARGET,
+            "`Base`",
+        ),
+        (  # a class inside another is not the one the name means
+            "from shop.base import Base\n\n\nclass Other:\n    class Base:\n        pass\n" + USED + TARGET,
+            "`Base`",
+        ),
+        ("import typing\n" + USED + TARGET.replace("Base", "typing.cast(type, x)"), "base class"),
+        (USED + 'class Target(tag=":", metaclass=Registry):\n    pass\n', "metaclass"),
+        ("from abc import *\n\nif x:\n    Base = make()\n" + USED + TARGET, "`Base`"),
         (  # the name is the standard one only when the first import works
             "try:\n    from abc import ABC as Base\nexcept ImportError:\n    from shop.base import Base\n"
             + USED + TARGET,
@@ -81,6 +94,8 @@ def test_a_class_its_base_may_know_is_for_review(tmp_path, formats, says):
         USED + "class Target(ValueError):\n    pass\n",
         "import enum\n" + USED + "class Target(enum.Enum):\n    A = 1\n",
         "from abc import ABC as Base\n" + USED + TARGET,
+        "import collections.abc\n" + USED + TARGET.replace("Base", "collections.abc.Sized"),
+        USED + "class Target(\n    ValueError,  # the loader's own\n):\n    pass\n",
         "from typing import Generic, TypeVar\n\nT = TypeVar('T')\n" + USED + TARGET.replace("Base", "Generic[T]"),
         "class Base(ValueError):\n    pass\n" + USED + TARGET,
     ],
@@ -90,10 +105,10 @@ def test_a_class_with_standard_or_plain_bases_stays_safe(tmp_path, formats):
 
 
 @pytest.mark.parametrize(
-    ("scan", "safe"), [("Base", False), ("cls", False), ("Plugin", True)]
+    ("scan", "safe"), [("Base", False), ("cls", False), ("Alias", False), ("Plugin", True)]
 )
 def test_a_scan_of_its_base_or_of_any_class_withholds_it(tmp_path, scan, safe):
-    extra = {"shop/all.py": f"def every(cls):\n    return {scan}.__subclasses__()\n"}
+    extra = {"shop/all.py": f"class Plugin:\n    pass\n\n\ndef every(cls):\n    return {scan}.__subclasses__()\n"}
     formats = "class Base:\n    pass\n" + USED + TARGET
 
     assert _found(tmp_path, "", formats, extra).safe_to_delete is safe
@@ -104,3 +119,13 @@ def test_a_package_named_like_a_standard_one_is_not_standard(tmp_path):
     extra = {"platform/__init__.py": "", "platform/base.py": HOOK}
 
     assert _found(tmp_path, "", formats, extra).safe_to_delete is False
+
+
+def test_a_very_deep_chain_of_bases_ends(tmp_path):
+    chain = "class Base:\n    pass\n" + "".join(
+        f"class B{n}({f'B{n - 1}' if n else 'Base'}):\n    pass\n" for n in range(1200)
+    )
+
+    found = _found(tmp_path, "", chain + USED + TARGET.replace("Base", "B1199"))
+
+    assert found.safe_to_delete is True
