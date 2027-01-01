@@ -1200,6 +1200,28 @@ class TestOrmProviders:
         assert "data::blog_posts" in ids
         assert "data::old_stuff" in ids
 
+    def test_activerecord_abstract_class_has_no_table(self, tmp_path: Path) -> None:
+        _write(
+            tmp_path,
+            "app/models/application_record.rb",
+            "class ApplicationRecord < ActiveRecord::Base\n"
+            "  primary_abstract_class\n"
+            "end\n",
+        )
+        _write(
+            tmp_path,
+            "app/models/records.rb",
+            "class AnalyticsRecord < ApplicationRecord\n"
+            "  connects_to database: { writing: :analytics }\n"
+            "  self.abstract_class = true\n"
+            "end\n"
+            "\n"
+            "class Visit < ApplicationRecord\n"
+            "end\n",
+        )
+        contracts = DataExtractor().extract(tmp_path, "app")
+        assert {c.contract_id for c in contracts} == {"data::visits"}
+
     def test_eloquent_table_property(self, tmp_path: Path) -> None:
         _write(
             tmp_path,
