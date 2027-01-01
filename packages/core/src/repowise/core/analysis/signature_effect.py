@@ -504,7 +504,7 @@ def _parse_signature(sig: str, lang: str | None, kind: str | None) -> _Signature
     if lang == "go":
         _group_go(params)
     if params and lang == "rust" and _RUST_RECEIVER.match(raw[0]):
-        receiver = raw[0]
+        receiver = re.sub(r"^mut\s+", "", raw[0])  # a local binding, not the contract
         params = params[1:]
     elif params and lang == "python" and kind != "function" and params[0].name in _PY_RECEIVERS:
         receiver = params[0].name
