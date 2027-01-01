@@ -356,10 +356,74 @@ def test_an_import_that_does_not_settle_the_parent_adds_no_edge(
             },
             "a.php::Real",
         ),
+        (
+            {
+                "src/more.ts": "export class Real {}\n",
+                "src/a.ts": "class Real {}\nexport  *  from './more';\n",
+                "src/child.ts": "import { Real as Port } from './a';\nexport class Child extends Port {}\n",
+            },
+            None,
+        ),
+        (
+            {
+                "src/a.ts": "export interface Real {}\n",
+                "src/child.ts": "import { Real as Port } from './a';\nexport namespace N {\n"
+                "  export interface Child extends Port {}\n  export interface Port {}\n}\n",
+            },
+            "src/child.ts::Port",
+        ),
+        (
+            {
+                "a.py": "class Real: ...\n\n\nReal = dict\n",
+                "child.py": "from a import Real as Port\n\n\nclass Child(Port): ...\n",
+            },
+            None,
+        ),
+        (
+            {
+                "a.py": "class Real: ...\n",
+                "b.py": "class Port: ...\n",
+                "child.py": "from b import *\n\n\nclass Child(Port): ...\n\n\n"
+                "from a import Real as Port\n",
+            },
+            "b.py::Port",
+        ),
+        (
+            {
+                "a.py": "class Real: ...\n",
+                "child.py": "from a import Real as Port\n\n\nclass Box:\n    Port = dict\n\n"
+                "    class Child(Port): ...\n",
+            },
+            None,
+        ),
+        (
+            {
+                "src/A.cs": "namespace A;\npublic class Real<T, U> {}\n",
+                "src/Child.cs": "using Port = A.Real<A.Map<int, int>>;\nclass Child : Port {}\n",
+            },
+            None,
+        ),
+        (
+            {
+                "a.py": "class Real: ...\n",
+                "child.py": "class Port: ...\n\n\nfrom a import Real as Port\n\n\nclass Child(Port): ...\n",
+            },
+            "a.py::Real",
+        ),
+        (
+            {
+                "a.py": "class Real: ...\n",
+                "child.py": "try:\n    from a import Real as Port\nexcept ImportError:\n    Port = None\n\n\n"
+                "class Child(Port): ...\n",
+            },
+            "a.py::Real",
+        ),
     ],
     ids=[
         "own-type-below", "value-below", "export-star", "same-line", "default-as", "csharp-inner-namespace",
         "csharp-generic", "php-global-class", "php-two-namespaces", "php-function-of-the-name",
+        "export-star-spaced", "typescript-namespace", "python-exporter-rebinds", "python-import-below",
+        "python-class-body", "csharp-arity", "python-own-type-above", "python-optional-import",
     ],
 )
 def test_where_the_alias_stands_decides(
@@ -433,7 +497,7 @@ def test_a_type_of_a_file_without_a_parse_is_no_parent(tmp_path: Path) -> None:
     fi = next(iter(FileTraverser(tmp_path).traverse()))
     parsed = ASTParser().parse_file(fi, child.read_bytes())
     parents = ImportedParents({"Child.cs": parsed}, {"Real": ["Gone.cs::Real"]})
-    assert parents.parent("Child.cs", parsed.heritage[0]) == (True, None)
+    assert parents.parent("Child.cs", parsed.heritage[0], "Child.cs::Child") == (True, None)
 
 
 def test_a_default_import_keeps_the_name_the_file_gives_it(tmp_path: Path) -> None:

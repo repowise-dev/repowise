@@ -37,8 +37,6 @@ _FITTING: dict[tuple[str, str], frozenset[str]] = {
     ("rust", ""): frozenset({"trait"}),
     ("", ""): frozenset({"class", "interface", "trait", "type_alias"}),
 }
-#: What a file may make of an imported name by assigning to it.
-_VALUES = frozenset({"constant", "variable", "function"})
 #: The languages that import only what stands at the top of a module.
 _TOP_LEVEL_IMPORTS = frozenset({"python"}) | TS_JS_LANGUAGES
 _JVM_IMPORTERS = frozenset({"kotlin", "scala"})
@@ -65,9 +63,17 @@ def importable_types(parsed: ParsedFile) -> dict[str, tuple[_Type, ...]]:
         if exported not in ("default", local):
             elsewhere |= {exported, local}
     default = parsed.export_aliases.get("default")
+    language = parsed.file_info.language
+    if language == "python":  # the last statement to bind a name decides what it exports
+        header = unpack_header(parsed.flow) if parsed.flow is not None else None
+        for member in header.members if header is not None else ():
+            # A second class of the name is ``Real#1`` there.
+            means = {a[1].partition("#")[0] for a in _atoms(member.value) if a[0] == "class"}
+            if member.name not in means:
+                elsewhere.add(member.name)
     # A name the file does not export may be one that ``export *`` passes on.
-    forwards = any(imp.raw_statement.lstrip().startswith("export *") for imp in parsed.imports)
-    top_only = parsed.file_info.language in _TOP_LEVEL_IMPORTS
+    forwards = language in TS_JS_LANGUAGES and "*" in elsewhere
+    top_only = language in _TOP_LEVEL_IMPORTS
     found: dict[str, list[_Type]] = defaultdict(list)
     for sym in parsed.symbols:
         if (
@@ -82,6 +88,31 @@ def importable_types(parsed: ParsedFile) -> dict[str, tuple[_Type, ...]]:
     return {name: tuple(types) for name, types in found.items()}
 
 
+def _atoms(expression: Any) -> set[tuple[Any, ...]]:
+    """The classes and imports a type engine expression leads to."""
+    if not isinstance(expression, tuple):
+        return set()
+    if expression and expression[0] in ("class", "import"):
+        return {expression}
+    return {atom for part in expression for atom in _atoms(part)}
+
+
+def _python_bases(parsed: ParsedFile) -> dict[str, set[tuple[Any, ...]]]:
+    if parsed.file_info.language != "python" or parsed.flow is None:
+        return {}
+    types = unpack_header(parsed.flow).types
+    return {decl.symbol_id: _atoms(decl.bases) for decl in types if decl.symbol_id}
+
+
+def _arity(arguments: str) -> int:
+    """How many type arguments ``int, Map<A, B>>`` holds, the text behind the first ``<``."""
+    depth, count = 0, 1
+    for char in arguments:
+        depth += (char in "<([") - (char in ">)]")
+        count += char == "," and depth == 0
+    return count
+
+
 def _php_renames(binding: NamedBinding) -> bool:
     return (binding.exported_name or "").rpartition("\\")[2].lower() != binding.local_name.lower()
 
@@ -94,10 +125,10 @@ class _ImportingFile:
     language: str
     #: The imports that bind a name, by that name.
     bindings: dict[str, list[tuple[Import, NamedBinding]]]
-    #: The line where a file assigns or declares a value of the name, the first one.
-    values: dict[str, int]
     #: The lines of each declaration that may hold an import.
     spans: list[tuple[int, int]]
+    #: What the bases of each Python class mean where it stands, by the class's id.
+    bases: dict[str, set[tuple[Any, ...]]]
     #: The spans around each import asked about, by its line.
     around: dict[int, list[tuple[int, int]]] = field(default_factory=dict)
 
@@ -111,12 +142,8 @@ class _ImportingFile:
             for binding in imp.bindings:
                 local = binding.local_name
                 names[local.lower() if language == "php" else local].append((imp, binding))
-        values: dict[str, int] = {}
-        for sym in parsed.symbols if language in _TOP_LEVEL_IMPORTS else ():
-            if sym.name in names and sym.kind in _VALUES and not sym.parent_name:
-                values[sym.name] = min(sym.start_line, values.get(sym.name, sym.start_line))
         spans = [(s.start_line, s.end_line) for s in parsed.symbols if s.start_line < s.end_line]
-        return cls(path, language, names, values, spans)
+        return cls(path, language, names, spans, _python_bases(parsed))
 
     def bound(self, rel: HeritageRelation) -> list[tuple[Import, NamedBinding]]:
         """The imports that bind *rel*'s parent name where it is written."""
@@ -151,14 +178,16 @@ class ImportedParents:
         self._types_by_name = types_by_name
         self._jvm_index = jvm_index
         #: The file last asked about: parents come file by file.
-        self._file = _ImportingFile("", "", {}, {}, [])
+        self._file = _ImportingFile("", "", {}, [], {})
         #: :func:`importable_types` by file, and every type's id by its name in lower case.
         self._importable: dict[str, dict[str, tuple[_Type, ...]]] = {}
         self._folded: dict[str, list[str]] | None = None
         #: The ids of each file's top-level types, by their namespace.
         self._namespaces: dict[str, dict[str, set[str]]] = {}
 
-    def parent(self, file_path: str, rel: HeritageRelation) -> tuple[bool, str | None]:
+    def parent(
+        self, file_path: str, rel: HeritageRelation, child_id: str
+    ) -> tuple[bool, str | None]:
         """What the imports of *file_path* make *rel*'s parent, as ``(settled, id)``."""
         if rel.written not in ("", rel.parent_name) or rel.kind == "derive":
             return False, None  # a member of something else, or a macro
@@ -175,10 +204,19 @@ class ImportedParents:
             return bool(aliases), self._named(aliases, rel, language, ".")
         if not bound or not all(self._renames(imp, binding) for imp, binding in bound):
             return False, None
-        if self._file.values.get(rel.parent_name, rel.line) < rel.line:
-            return True, None  # the file gave the name another value by then
+        base = self._file.bases.get(child_id)
+        if base is not None and not self._is_import(base, bound):
+            return False, None  # another statement gave the name its value at that line
         found = {self._in_its_file(imp, b, rel, language) for imp, b in bound}
         return True, found.pop() if len(found) == 1 else None
+
+    @staticmethod
+    def _is_import(base: set[tuple[Any, ...]], bound: list[tuple[Import, NamedBinding]]) -> bool:
+        """Whether *base*, what a Python class extends, is one of *bound* and no class of the file."""
+        names = {binding.exported_name for _, binding in bound}
+        return any(atom[0] == "import" and atom[-1] in names for atom in base) and not any(
+            atom[0] == "class" for atom in base
+        )
 
     def _renames(self, imp: Import, binding: NamedBinding) -> bool:
         if binding.exported_name == "default":
@@ -225,9 +263,10 @@ class ImportedParents:
         names = {binding.exported_name or "" for _, binding in bound}
         if len(names) != 1:
             return None
-        written, generic, arguments = names.pop().partition("<")
+        written, _, arguments = names.pop().partition("<")
         if ">." in arguments:
             return None  # a member of a generic type
+        generic = f"<{_arity(arguments)}" if arguments else ""
         namespace, _, name = written.rpartition(separator)
         named = self._types_by_name.get(name, ())
         if language == "php":  # its names match in any case, and its facts hold them in lower
@@ -262,7 +301,7 @@ class ImportedParents:
 
     def _top_level(self, path: str, language: str) -> dict[str, set[str]]:
         """The ids of the types *path* declares in no other type, by their namespace, which
-        ends in ``<`` for the generic ones."""
+        ends in ``<`` and the number of type parameters for a generic one."""
         parsed = self._parsed_files.get(path)
         if parsed is None or parsed.file_info.language != language or parsed.flow is None:
             return {}
@@ -271,7 +310,8 @@ class ImportedParents:
             held = self._namespaces[path] = {}
             for decl in unpack_header(parsed.flow).types:
                 # A generic C# type is another type than the plain one of its name.
-                generic = "<" if language == "csharp" and decl.tparams else ""
+                arity = len(decl.tparams) if language == "csharp" else 0
+                generic = f"<{arity}" if arity else ""
                 if decl.symbol_id and decl.outer is None:
                     held.setdefault(decl.space + generic, set()).add(decl.symbol_id)
         return held
