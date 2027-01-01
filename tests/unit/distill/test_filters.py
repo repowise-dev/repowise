@@ -797,6 +797,28 @@ def test_ls_long_compacts_columns(load_fixture) -> None:
     assert _pct(raw, distilled) >= 60.0
 
 
+def test_git_diff_counts_a_file_with_a_quoted_name() -> None:
+    raw = "\n".join(
+        [
+            "diff --git a/package-lock.json b/package-lock.json",
+            "--- a/package-lock.json",
+            "+++ b/package-lock.json",
+            "@@ -1,200 +1,200 @@",
+            *(f'-"dep{i}": "1.0.{i}",' for i in range(200)),
+            *(f'+"dep{i}": "2.0.{i}",' for i in range(200)),
+            'diff --git "a/r\\303\\251sum.py" "b/r\\303\\251sum.py"',
+            '--- "a/r\\303\\251sum.py"',
+            '+++ "b/r\\303\\251sum.py"',
+            "@@ -1 +1 @@",
+            "-x = 1",
+            "+x = 2",
+        ]
+    )
+    distilled = filter_registry.get("git_diff").distill(raw, command="git diff")
+    assert distilled.splitlines()[0] == "diff: 2 files changed, +201 -201"
+    assert "+x = 2" in distilled
+
+
 # -- logs ------------------------------------------------------------------------
 
 

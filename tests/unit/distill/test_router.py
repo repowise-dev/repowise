@@ -156,6 +156,12 @@ def test_a_leading_cd_matches_the_command_after_it(command: str, filter_name: st
     assert chosen is not None and chosen.name == filter_name
 
 
+def test_quoted_diff_after_a_log_goes_to_the_diff_filter() -> None:
+    output = 'commit abc\n\ndiff --git "a/r\\303\\251.py" "b/r\\303\\251.py"\n@@ -1 +1 @@\n-x\n+y\n'
+    chosen = select_filter("git log -1 && git diff", output)
+    assert chosen is not None and chosen.name == "git_diff"
+
+
 @pytest.mark.parametrize("command", ["cd a && echo hi", "cd a", "cdk deploy && pytest"])
 def test_a_cd_prefix_alone_matches_nothing_new(command: str) -> None:
     assert select_filter(command, "") is None
