@@ -80,3 +80,22 @@ def test_a_link_of_a_nested_module_is_found_through_another_link(tmp_path) -> No
     (module / "middle.py").unlink()
     assert found() == {"alias.py": "deleted", "middle.py": "deleted"}
     repo.close()
+
+
+@pytest.mark.parametrize("absolute", [False, True], ids=["folder_link", "absolute"])
+def test_a_link_is_found_by_the_file_it_ends_at(tmp_path, absolute) -> None:
+    repo = git.Repo.init(tmp_path)
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "core.py").write_text(_CORE, encoding="utf-8")
+    try:
+        (tmp_path / "current").symlink_to("pkg", target_is_directory=True)
+        target = tmp_path / "pkg" / "core.py" if absolute else Path("current", "core.py")
+        (tmp_path / "alias.py").symlink_to(target)
+    except OSError:
+        pytest.skip("this machine makes no symbolic links")
+    repo.git.add("-A")
+    repo.git.execute(["git", *_WHO, "commit", "-qm", "start"])
+    (tmp_path / "pkg" / "core.py").write_text(_LONGER, encoding="utf-8")
+    found = {diff.path for diff in ChangeDetector(tmp_path).get_working_tree_changes()}
+    assert found == {"alias.py", "pkg/core.py"}
+    repo.close()

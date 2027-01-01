@@ -243,6 +243,9 @@ class ChangeDetector:
 
         The index holds a link as a file of its own, and git reports only the file it
         points at.
+
+        Ceiling: an uncommitted edit of a file no index would read (``data.dat``) is not
+        in *diffs*, so a link that gives it a source name waits for the commit.
         """
         known = {path for diff in diffs for path in (diff.path, diff.old_path) if path}
         out: list[FileDiff] = []
@@ -266,18 +269,21 @@ class ChangeDetector:
         return {link for link in links if not paths.isdisjoint(self._link_steps(link))}
 
     def _link_steps(self, link: str) -> set[str]:
-        """Each path *link* goes through, the last one included, whether it exists or not."""
+        """Each path *link* goes through to its file, that one included, if it exists or not."""
         steps: set[str] = set()
         path = link
-        while path not in steps and (self.repo_path / path).is_symlink():
+        while path not in steps:
             steps.add(path)
-            target = os.readlink(self.repo_path / path)
-            if os.path.isabs(target):
-                break  # It names a place on one machine, not a file of the repository.
-            path = posixpath.normpath(
-                posixpath.join(posixpath.dirname(path), target.replace("\\", "/"))
-            )
-        return steps | {path}
+            # A folder on the way can be a link as well.
+            steps.update(map(str, PurePosixPath(path).parents))
+            if not (self.repo_path / path).is_symlink():
+                break
+            target = os.readlink(self.repo_path / path).replace("\\", "/")
+            path = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+        real, root = (os.path.realpath(p) for p in (self.repo_path / link, self.repo_path))
+        if Path(real).is_relative_to(root):
+            steps.add(Path(real).relative_to(root).as_posix())
+        return steps
 
     def get_content_changes(
         self, baseline: dict[str, str], current: dict[str, str]
