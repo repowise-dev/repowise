@@ -10,8 +10,7 @@ the verb as the method name, so one argument reader serves all of them:
 * ``Faraday.get(url)`` on the module, and ``conn.get("/x")`` on a connection
   the file binds with ``conn = Faraday.new(...)``;
 * ``Net::HTTP.get(URI(url))`` / ``get_response`` / ``post``, and the request
-  object form ``http.request(Net::HTTP::Get.new(uri))`` where the verb is a
-  class name.
+  object ``Net::HTTP::Get.new(uri)`` where the verb is a class name.
 
 Ruby allows the parentheses to be omitted, so an argument list that does not
 start with ``(`` is read to the first top-level comma or the end of the line.
@@ -48,8 +47,9 @@ _MODULE_CALL_RE = re.compile(rf"\b(HTTParty|RestClient|Faraday)\.({_VERBS})\b")
 # ``get_response`` leads the alternation so it is not read as ``get``.
 _NET_HTTP_RE = re.compile(rf"\bNet::HTTP\.(get_response|{_VERBS})\b")
 
-# ``http.request(Net::HTTP::Get.new(uri))``: the verb is the class name.
-_REQUEST_OBJECT_RE = re.compile(r"\.request\s*\(\s*(Net::HTTP::\w+)\.new\s*\(")
+# ``Net::HTTP::Get.new(uri)``, handed to ``http.request`` there or later: the
+# verb is the class name.
+_REQUEST_OBJECT_RE = re.compile(r"\b(Net::HTTP::\w+)\.new\s*\(")
 
 _FARADAY_NEW_RE = re.compile(r"(?<![.\w])(@?[a-z_]\w*)\s*=\s*Faraday\.new\b")
 
