@@ -3,9 +3,9 @@ import { deadCodeRiskFactorLabel } from "@repowise-dev/types/dead-code";
 import {
   bulletList,
   closingSections,
-  FLAVOR_PREAMBLE,
   joinSections,
   pluralS,
+  preamble,
   repoSuffix,
   type AiPromptFlavor,
 } from "./shared";
@@ -87,7 +87,10 @@ function fileEntry([path, fs]: FileGroup): string {
   const symbols = fs.map((f) => f.symbol_name).filter(Boolean).join(", ");
   const kinds = Array.from(new Set(fs.map((f) => f.kind).filter(Boolean)));
   const reason = fs.map((f) => f.reason).filter(Boolean)[0];
-  const withheld = Array.from(new Set(fs.map((f) => f.review_reason).filter(Boolean)));
+  // Each reason belongs to one symbol, so a file with several names them.
+  const withheld = fs
+    .filter((f) => f.review_reason)
+    .map((f) => (fs.length > 1 && f.symbol_name ? `${f.symbol_name}: ` : "") + f.review_reason);
   const risk = Array.from(new Set(fs.flatMap((f) => f.risk_factors ?? [])));
   return [
     `- \`${path}\`${symbols ? ` — ${symbols}` : ""}`,
@@ -139,7 +142,11 @@ export function buildDeadCodeAiPrompt({
     `**${group.length}** finding${pluralS(group.length)}, ${formatNumber(reclaimableLines(group))} lines`;
 
   return joinSections([
-    FLAVOR_PREAMBLE[flavor],
+    preamble(flavor, {
+      source: "The findings below come from repowise's dead-code analysis.",
+      open: "the files they name",
+      mcpTail: "Ask repowise's MCP tools who uses each symbol before you read by hand.",
+    }),
     "",
     `## ${safe.length > 0 ? "Dead-code cleanup" : "Dead-code review"}${repoSuffix(repoName)}`,
     "",
