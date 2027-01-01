@@ -1,0 +1,102 @@
+"""A package a script, a pipeline or a project file works in is used, though nothing imports it."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from repowise.core.analysis.dead_code import DeadCodeAnalyzer, DeadCodeKind
+from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
+from repowise.core.ingestion.resolvers.dotnet.index import build_index
+
+_WEB = {
+    f"{name}/{file}": text
+    for name in ("web", "lost")
+    for file, text in {
+        "package.json": f'{{"name": "{name}"}}',
+        "src/index.ts": f"export const {name}Value = 1;\n",
+    }.items()
+}
+
+
+def _zombies(root: Path, files: dict[str, str]) -> set[str]:
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8")
+    parser, builder, parsed, sources = ASTParser(), GraphBuilder(root), {}, {}
+    for info in FileTraverser(root).traverse():
+        sources[info.path] = Path(info.abs_path).read_bytes()
+        parsed[info.path] = parser.parse_file(info, sources[info.path])
+        builder.add_file(parsed[info.path])
+    analyzer = DeadCodeAnalyzer(
+        builder.build(),
+        parsed_files=parsed,
+        repo_root=root,
+        source_map=sources,
+        dotnet_index=build_index(root),
+    )
+    report = analyzer.analyze({"min_confidence": 0.0})
+    return {f.file_path for f in report.findings if f.kind is DeadCodeKind.ZOMBIE_PACKAGE}
+
+
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        ("build-app.sh", "#!/bin/sh\nset -e\ncd web && npm ci\n"),
+        ("tools/build.ps1", 'Push-Location "..\\web"\n'),
+        ("ci.sh", 'npm --prefix "$ROOT/web" run build\n'),
+        ("Makefile", "web:\n\t$(MAKE) -C web all\n"),
+        ("package.json", '{"scripts": {"build": "cd web && npm run build"}}'),
+        (
+            ".github/workflows/ci.yml",
+            "jobs: {b: {steps: [{run: npm test, working-directory: web}]}}\n",
+        ),
+        ("azure-pipelines.yml", "  - script: npm test\n    workingDirectory: $(Build.SourcesDirectory)/web\n"),
+        ("docker-compose.yml", "services:\n  web:\n    build:\n      context: ./web\n"),
+        ("docker/Dockerfile", "FROM node\nCOPY --chown=node web/package.json web/src ./\n"),
+        (
+            "Plugin/Plugin.csproj",
+            '<Project Sdk="Microsoft.NET.Sdk"><Target Name="Web">'
+            '<Exec WorkingDirectory="$(MSBuildProjectDirectory)\\..\\web" Command="npm ci"/></Target></Project>',
+        ),
+    ],
+)
+def test_a_package_a_build_works_in_is_used(tmp_path: Path, path: str, text: str) -> None:
+    assert _zombies(tmp_path, {**_WEB, path: text}) & {"web", "lost"} == {"lost"}
+
+
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        ("build.sh", "# cd web\necho 'now cd web'\ncd website\nabcd web\n"),
+        ("web/build.sh", "cd ../web\n"),
+        ("Dockerfile", "FROM node AS web\nCOPY --from=web web ./\nCOPY src web\n"),
+        ("package.json", '{"workspaces": ["web", "lost"]}'),
+        ("README.md", "Run `cd web` first.\n"),
+        ("Plugin/Plugin.csproj", '<Project Sdk="Microsoft.NET.Sdk"><!-- WorkingDirectory="..\\web" --></Project>'),
+    ],
+)
+def test_a_package_that_is_only_named_stays_listed(tmp_path: Path, path: str, text: str) -> None:
+    assert {"web", "lost"} <= _zombies(tmp_path, {**_WEB, path: text})
+
+
+def test_a_dotnet_program_without_a_main_is_run(tmp_path: Path) -> None:
+    """Top-level statements declare no ``Main``; the project says it builds a program."""
+
+    def project(name: str, sdk: str, output: str = "") -> dict[str, str]:
+        return {
+            f"{name}/{name}.csproj": f'<Project Sdk="{sdk}"><PropertyGroup>{output}</PropertyGroup></Project>',
+            f"{name}/Start.cs": f"var x = new {name}.Thing();\nSystem.Console.WriteLine(x);\n",
+            f"{name}/Thing.cs": f"namespace {name};\npublic class Thing {{ }}\n",
+        }
+
+    found = _zombies(
+        tmp_path,
+        {
+            **project("Site", "Microsoft.NET.Sdk.Web"),
+            **project("Tool", "Microsoft.NET.Sdk", "<OutputType>Exe</OutputType>"),
+            **project("Shelf", "Microsoft.NET.Sdk"),
+        },
+    )
+    assert found == {"Shelf"}
