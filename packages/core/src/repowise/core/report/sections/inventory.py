@@ -59,7 +59,11 @@ async def collect(ctx: ReportContext) -> list[dict[str, Any]]:
             ),
             details=capped(
                 [
-                    *(f"declared, no linked import: {k}" for k in packages["declared_not_imported"]),
+                    *(
+                        f"declared, no linked import: {p['package_key']}"
+                        + (" (dev)" if p["dev"] else "")
+                        for p in packages["declared_not_imported"]
+                    ),
                     *(f"team directory: {issue}" for issue in inv["directory_issues"]),
                 ]
             ),
