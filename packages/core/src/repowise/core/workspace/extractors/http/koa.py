@@ -15,6 +15,7 @@ unread rather than placed at a guessed path.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from repowise.core.ingestion.framework_routes import (
@@ -22,7 +23,12 @@ from repowise.core.ingestion.framework_routes import (
     JS_DEFAULT_ROUTER_NAMES,
     express_routes,
 )
-from repowise.core.ingestion.framework_routes_js import js_imports, module_key, resolve_module
+from repowise.core.ingestion.framework_routes_js import (
+    call_arg_spans,
+    js_imports,
+    module_key,
+    resolve_module,
+)
 from repowise.core.ingestion.framework_routes_koa import koa_router_file, koa_routers, koa_uses
 
 from ..base import line_at
@@ -39,6 +45,7 @@ from .mounts import (
 )
 
 if TYPE_CHECKING:
+    from repowise.core.ingestion.framework_routes import RouteMatch
     from repowise.core.ingestion.framework_routes_koa import KoaUse
     from repowise.core.workspace.contracts import Contract
 
@@ -49,6 +56,7 @@ _NAMESPACE = "koa"
 _MAX_DEPTH = 16
 # koa-router's `del` is its name for DELETE.
 _VERB_ALIASES = {"DEL": "DELETE"}
+_STRING_RE = re.compile(r"""\s*(['"])(?P<path>[^'"]*)\1\s*""")
 
 
 class _File:
@@ -88,6 +96,13 @@ class _File:
         return compose_prefix(placed.pop() or "", own)
 
 
+def _path(content: str, route: RouteMatch) -> str | None:
+    """The path of *route*, which follows its name in ``router.get('user', '/users/:id', show)``."""
+    spans = call_arg_spans(content, route.paren_offset) or []
+    second = _STRING_RE.fullmatch(content, *spans[1]) if len(spans) > 1 else None
+    return second["path"] if second else route.path
+
+
 class KoaDialect:
     name = "koa"
     extensions = JS_TS
@@ -123,7 +138,8 @@ class KoaDialect:
         for route in outside_comments(ctx, express_routes(ctx.content)):
             verb = _VERB_ALIASES.get(route.verb, route.verb)
             receiver = route.receiver or ""
-            if verb not in HTTP_METHODS or not route.path:
+            path = _path(ctx.content, route)
+            if verb not in HTTP_METHODS or not path:
                 continue
             if receiver not in f.own and receiver not in JS_DEFAULT_ROUTER_NAMES:
                 continue
@@ -134,7 +150,7 @@ class KoaDialect:
             c = build_provider_contract(
                 ctx,
                 method=verb,
-                path_raw=compose_prefix(compose_prefix(module, within), route.path),
+                path_raw=compose_prefix(compose_prefix(module, within), path),
                 framework="koa",
                 line=line_at(ctx.content, route.offset),
                 handler=handler.name,
