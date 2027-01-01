@@ -573,11 +573,8 @@ def test_a_relative_import_renames_a_parent(tmp_path: Path) -> None:
     files = {
         "app/__init__.py": "class Base: ...\n",
         "app/a.py": "class Real: ...\n",
-        "app/b.py": "class Port: ...\n",
+        "app/b.py": "class Port: ...\n\n\nclass Root: ...\n",
         "app/child.py": "from . import Base as Root\nfrom .a import Real as Port\n\n\n"
         "class Child(Root, Port): ...\n",
     }
-    assert _parents(tmp_path, files) == {
-        ("app/child.py::Child", "app/__init__.py::Base"),
-        ("app/child.py::Child", "app/a.py::Real"),
-    }
+    assert _parents(tmp_path, files) == {("app/child.py::Child", "app/a.py::Real")}

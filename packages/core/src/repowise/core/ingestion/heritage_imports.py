@@ -200,15 +200,8 @@ class ImportedParents:
             self._file = _ImportingFile.of(file_path, self._parsed_files[file_path])
         language = self._file.language
         bound = self._file.bound(rel)
-        if language == "php":
-            if len(self._top_level(file_path, language)) > 1:  # whose ``use`` it is, is not told
-                return any(_php_renames(b) for _, b in bound), None
-            return bool(bound), self._named(bound, rel, language, "\\")
-        if language == "csharp":
-            aliases = [(imp, b) for imp, b in bound if b.is_module_alias]
-            if not aliases or self._declared_around(file_path, rel.parent_name):
-                return False, None
-            return True, self._named(aliases, rel, language, ".")
+        if language in ("php", "csharp"):
+            return self._by_full_name(file_path, rel, bound)
         if not bound or not all(self._renames(imp, binding) for imp, binding in bound):
             return False, None
         bases = self._file.bases.get(child_id)
@@ -217,12 +210,30 @@ class ImportedParents:
         found = {self._in_its_file(imp, b, rel, language) for imp, b in bound}
         return True, found.pop() if len(found) == 1 else None
 
+    def _by_full_name(
+        self, file_path: str, rel: HeritageRelation, bound: list[tuple[Import, NamedBinding]]
+    ) -> tuple[bool, str | None]:
+        """:meth:`parent` where an import gives a full name and no file."""
+        if self._file.language == "php":
+            if len(self._top_level(file_path, "php")) > 1:  # whose ``use`` it is, is not told
+                return any(_php_renames(b) for _, b in bound), None
+            return bool(bound), self._named(bound, rel, "php", "\\")
+        aliases = [(imp, b) for imp, b in bound if b.is_module_alias]
+        if not aliases or self._declared_around(file_path, rel.parent_name):
+            return False, None
+        return True, self._named(aliases, rel, "csharp", ".")
+
     @staticmethod
     def _is_import(
         bases: list[set[tuple[Any, ...]]], bound: list[tuple[Import, NamedBinding]]
     ) -> bool:
         """Whether one of a Python class's *bases* is one of *bound* and no class of the file."""
-        imported = {("import", imp.module_path, binding.exported_name) for imp, binding in bound}
+        imported = {
+            ("import", module, b.exported_name)
+            for imp, b in bound
+            # ``from . import Real`` has the path ``.Real`` here.
+            for module in (imp.module_path, imp.module_path.removesuffix(b.exported_name or ""))
+        }
         return any(base & imported and all(a[0] != "class" for a in base) for base in bases)
 
     def _declared_around(self, file_path: str, name: str) -> bool:
