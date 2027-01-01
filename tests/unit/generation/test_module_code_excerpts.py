@@ -254,6 +254,7 @@ def test_ranked_overloads_select_one_implementation_before_the_file_cap(tmp_path
     candidates = excerpt_candidates([], parsed, [path])
     assert [s.name for s in candidates] == ["encode", "first", "second"]
     assert not candidates[0].is_declaration
+    assert excerpt_candidates([], parsed, [path, path]) == candidates
     sources = _sources(tmp_path, parsed)
     for api in ([], [{"name": "encode", "id": candidates[0].id, "file": path}]):
         selection, *_ = module_excerpts(api, parsed, [path], sources, 10_000)

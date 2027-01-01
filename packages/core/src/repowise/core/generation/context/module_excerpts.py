@@ -55,15 +55,14 @@ def excerpt_candidates(
             seen.add(sym.id)
     listed = Counter(file_of_symbol(s.id) for s in out)
     for path in ranked_paths:
-        room = per_file - listed[path]
         for s in _by_weight(_worth_excerpting(parsed.get(path)), weight):
-            if room <= 0:
+            if listed[path] >= per_file:
                 break
             if s.id in seen:
                 continue
             out.append(symbols_of(path)[s.id])
             seen.add(s.id)
-            room -= 1
+            listed[path] += 1
     return out
 
 
