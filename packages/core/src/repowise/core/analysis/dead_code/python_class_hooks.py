@@ -271,12 +271,7 @@ class _BaseHooks:
         """What an import of *path* names as *dotted*. A name its module does not bind
         cannot be followed, unless it came from a *star*."""
         inert = dotted.partition(".")[0] in _INERT_PACKAGES
-        module, name = _absolute(path, dotted), ""
-        files: list[str] = []
-        while not files and "." in module:  # ``shop.base.Outer.Base``: shop.base holds it
-            module, _, last = module.rpartition(".")
-            name = f"{last}.{name}" if name else last
-            files = self._files_of(module, path)
+        files, name = self._holders(path, dotted)
         found: _Classes = []
         bound = False
         # Several files may fit the name, each of them the one meant.
@@ -294,6 +289,17 @@ class _BaseHooks:
         if star and files and not bound:
             raise _NotBoundError
         return found if bound else None
+
+    def _holders(self, path: str, dotted: str) -> tuple[list[str], str]:
+        """The files *dotted* may point into, and the name it has there:
+        ``shop.base.Outer.Base`` is ``Outer.Base`` of ``shop/base.py``."""
+        module, name = _absolute(path, dotted), ""
+        files: list[str] = []
+        while not files and "." in module:
+            module, _, last = module.rpartition(".")
+            name = f"{last}.{name}" if name else last
+            files = self._files_of(module, path)
+        return files, name
 
     def _files_of(self, module: str, importer: str) -> list[str]:
         """The files an import of *module* in *importer* may mean (``src.shop.base``
