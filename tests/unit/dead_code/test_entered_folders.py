@@ -79,6 +79,7 @@ def test_a_package_a_build_works_in_is_used(tmp_path: Path, path: str, text: str
         ("build.sh", "true # cd web\ncd 'web client'\n"),
         ("web/build.sh", "cd ../web\n"),
         ("settings.yml", "context: web\nbuild: web\n"),
+        ("pack.cmd", "copy web out\r\n"),
         ("settings.yml", "description: Run cd web to get started\n"),
         ("build.sh", "dotnet build -c web\ndotnet test --filter web\n"),
         ("package.json", '{"description": "Run cd web to get started"}'),

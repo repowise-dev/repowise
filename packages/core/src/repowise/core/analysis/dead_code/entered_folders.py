@@ -37,7 +37,8 @@ _PICKS = re.compile(
 #: The folder an image is built from, in a compose file or a GitHub workflow.
 _IMAGE_FILES = re.compile(r"(?:^|/)(?:docker-)?compose[^/]*\.ya?ml$|^\.github/", re.IGNORECASE)
 _IMAGE_FOLDER = re.compile(r"^\s*(?:-\s+)?(?:context|build)\s*:\s+" + _PATH)
-_COPIES = re.compile(r"^\s*(?:COPY|ADD)\s+(?!.*--from=)(.+)$", re.IGNORECASE)
+_COPIES = re.compile(r"^[ \t]*(?:COPY|ADD)[ \t]+(?!.*--from=)(.+)$", re.IGNORECASE | re.MULTILINE)
+_DOCKERFILE = re.compile(r"(?:^|/)(?:[^/]+\.)?(?:dockerfile|containerfile)(?:\.[^/]+)?$", re.IGNORECASE)
 _WORD = re.compile(r""""([^"]+)"|'([^']+)'|(\S+)""")
 #: A comment, or a text of a YAML file that only describes.
 _NO_COMMAND = re.compile(
@@ -76,10 +77,12 @@ def _named(path: str, text: str) -> set[str]:
         text, bases = _XML_COMMENT.sub("", text), {folder}
     elif posixpath.basename(path) == "package.json":
         text, bases = _package_scripts(text), {folder}
-    image = _IMAGE_FILES.search(path) is not None
+    written_folders = {*_written_folders(text, _IMAGE_FILES.search(path) is not None)}
+    if _DOCKERFILE.search(path) is not None:
+        written_folders.update(_copied_folders(text))
     return {
         posixpath.normpath(posixpath.join(base, written)).partition("/")[0]
-        for written in _written_folders(text, image)
+        for written in written_folders
         for base in bases
     } - {path.partition("/")[0]}
 
@@ -105,10 +108,13 @@ def _written_folders(text: str, image: bool) -> Iterator[str]:
         built = _IMAGE_FOLDER.match(line) if image else None
         if built is not None:
             yield _unquoted(built)
-        copied = _COPIES.match(line)
-        if copied is not None:
-            # The last word is where it goes in the image.
-            yield from _copied(copied.group(1))[:-1]
+
+
+def _copied_folders(text: str) -> Iterator[str]:
+    """Each path the Dockerfile *text* copies into its image."""
+    for copied in _COPIES.finditer(text):
+        # The last word is where it goes in the image.
+        yield from _copied(copied.group(1))[:-1]
 
 
 def _unquoted(match: re.Match[str]) -> str:
