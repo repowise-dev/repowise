@@ -101,6 +101,29 @@ def ensure_valid_toml(merged_text: str, config_path: Path) -> dict:
         ) from exc
 
 
+def ensure_rest_kept(existing: dict | None, merged: dict, table_name: str, config_path: Path) -> None:
+    """Abort before writing if the merge changed anything but *table_name*.
+
+    :func:`replace_table` reads text, so a line inside a multi-line string that
+    looks like our header would be cut out of the user's value and still parse.
+    """
+
+    def rest(doc: dict) -> dict:
+        *parents, last = table_name.split(".")
+        out = here = dict(doc)
+        for key in parents:
+            here[key] = here = dict(here.get(key) or {})
+        here.pop(last, None)
+        return out
+
+    if not json_deep_equal(rest(existing or {}), rest(merged)):
+        raise reasoned_error(
+            f"Cannot update {config_path}: merging the repowise entry would change "
+            "another part of the file. No changes were written.",
+            reason="editor_config_unmergeable",
+        )
+
+
 def load_toml_document(config_path: Path, existing_text: str) -> dict:
     """Parse *existing_text*, refusing to overwrite a file we cannot read."""
     try:
@@ -137,7 +160,7 @@ def replace_table(existing_text: str, table_name: str, block: str) -> str:
     removed table stay.
     """
     table_re = re.compile(
-        r"(?ms)^\s*\[" + re.escape(table_name) + r"(?:\.[^\]\n]+)?\]\s*\n.*?(?=^\s*\[|\Z)",
+        r"(?ms)^\s*\[" + re.escape(table_name) + r"(?:\.[^\]\n]+)?\][ \t]*(?:#[^\n]*)?\r?\n.*?(?=^\s*\[|\Z)",
     )
     merged_text = table_re.sub(_keep_trailing_noise, existing_text).rstrip()
     return f"{merged_text}\n\n{block}\n" if merged_text else f"{block}\n"

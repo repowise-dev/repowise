@@ -2247,7 +2247,7 @@ def test_codex_rewrites_an_odd_env_name_and_keeps_the_comments_after_it(tmp_path
     config_path.parent.mkdir()
     config_path.write_text(
         '[mcp_servers.repowise]\ncommand = "old"\n\n'
-        '[mcp_servers.repowise.env]\n"log.level" = "debug"\n\n'
+        '[mcp_servers.repowise.env] # mine\n"log.level" = "debug"\n\n'
         '# my own server\n[mcp_servers.other]\ncommand = "x"\n',
         encoding="utf-8",
     )
@@ -2258,6 +2258,31 @@ def test_codex_rewrites_an_odd_env_name_and_keeps_the_comments_after_it(tmp_path
     servers = tomllib.loads(text)["mcp_servers"]
     assert servers["repowise"]["env"] == {"log.level": "debug"}
     assert "# my own server\n[mcp_servers.other]" in text
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        '[mcp_servers.other]\ncommand = """\n[mcp_servers.repowise.env]\nkept\n[next]\n"""\n',
+        '[mcp_servers.repowise.env]\nX = """\n[abc]\n# """\nY = "kept"\n',
+    ],
+    ids=["header inside a string", "string inside the sub-table"],
+)
+def test_codex_refuses_a_merge_that_changes_the_rest_of_the_file(
+    tmp_path: Path, config: str
+) -> None:
+    import click
+
+    from repowise.cli.agent_targets.targets import codex as codex_target
+
+    config_path = tmp_path / ".codex" / "config.toml"
+    config_path.parent.mkdir()
+    config_path.write_text(config, encoding="utf-8")
+
+    with pytest.raises(click.ClickException, match="another part of the file"):
+        codex_target.write_server_config(tmp_path)
+
+    assert config_path.read_text(encoding="utf-8") == config
 
 
 def test_codex_refuses_a_value_it_cannot_rewrite_without_a_traceback(tmp_path: Path) -> None:

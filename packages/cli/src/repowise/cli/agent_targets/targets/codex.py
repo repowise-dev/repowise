@@ -394,6 +394,7 @@ def write_server(repo_path: Path, spec: ServerSpec) -> tuple[str, FileWrite]:
     """
 
     from ..formats.toml_merge import (
+        ensure_rest_kept,
         ensure_valid_toml,
         load_toml_document,
         replace_table,
@@ -457,6 +458,7 @@ def write_server(repo_path: Path, spec: ServerSpec) -> tuple[str, FileWrite]:
         ) from exc
     merged_text = replace_table(existing_text, table, block)
     merged_doc = ensure_valid_toml(merged_text, config_path)
+    ensure_rest_kept(doc, merged_doc, table, config_path)
     action = write_if_changed(config_path, merged_text, merged_doc, doc)
     return name, FileWrite(path=config_path, action=action, reason=spec.repointed_from(stored))
 
@@ -469,6 +471,7 @@ def write_server_config(repo_path: Path) -> FileWrite:
 def enable_hooks_feature(repo_path: Path) -> FileWrite:
     """Switch on ``features.hooks``, without which the hooks file is inert."""
     from ..formats.toml_merge import (
+        ensure_rest_kept,
         ensure_valid_toml,
         load_toml_document,
         replace_table,
@@ -490,6 +493,7 @@ def enable_hooks_feature(repo_path: Path) -> FileWrite:
     features["hooks"] = True
     merged_text = replace_table(existing_text, "features", table_block("features", features))
     merged_doc = ensure_valid_toml(merged_text, config_path)
+    ensure_rest_kept(doc, merged_doc, "features", config_path)
     action = write_if_changed(config_path, merged_text, merged_doc, doc)
     return FileWrite(path=config_path, action=action)
 
