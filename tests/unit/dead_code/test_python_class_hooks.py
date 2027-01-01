@@ -115,7 +115,10 @@ def test_a_scan_of_its_base_or_of_any_class_withholds_it(tmp_path, scan, safe):
     assert _found(tmp_path, "", formats, extra).safe_to_delete is safe
 
 
-@pytest.mark.parametrize("line", ["from shop.formats import Base as Plugin", "from shop import Plugin"])
+FALLBACK = "try:\n    from shop import Plugin\nexcept ImportError:\n    class Plugin:\n        pass"
+
+
+@pytest.mark.parametrize("line", ["from shop.formats import Base as Plugin", "from shop import Plugin", FALLBACK])
 def test_a_scan_under_an_imported_alias_is_a_scan_of_the_class(tmp_path, line):
     """Another file's class with the alias for a name does not hide it."""
     extra = {

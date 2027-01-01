@@ -60,20 +60,17 @@ def _scanned_classes(parsed_files: dict[str, Any], source_map: dict[str, bytes])
         if not path.endswith(".py") or b"__subclasses__" not in source:
             continue
         for written in {m.group(1).decode() for m in _SCAN_RE.finditer(source)}:
-            places = [(path, written)]
-            if path in parsed_files:
-                places += [
-                    (binding.source_file, binding.exported_name)
-                    for imported in parsed_files[path].imports
-                    for binding in imported.bindings
-                    if binding.local_name == written
-                ]
-            scanned |= {
-                name
-                for place, name in places
-                if place in parsed_files
-                and any(s.name == name and s.kind == "class" for s in parsed_files[place].symbols)
-            } or {""}
+            imports = parsed_files[path].imports if path in parsed_files else ()
+            places = [
+                (binding.source_file, binding.exported_name)
+                for imported in imports
+                for binding in imported.bindings
+                if binding.local_name == written
+            ]
+            for place, name in places or [(path, written)]:
+                symbols = parsed_files[place].symbols if place in parsed_files else ()
+                declared = any(s.name == name and s.kind == "class" for s in symbols)
+                scanned.add(name if name and declared else "")
     return scanned
 
 
