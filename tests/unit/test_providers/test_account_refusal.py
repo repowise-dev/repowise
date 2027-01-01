@@ -28,6 +28,7 @@ from repowise.core.providers.llm.base import (
     is_account_refusal,
     rate_limit_error_from,
 )
+from repowise.core.providers.llm.deepseek import DeepSeekProvider
 from repowise.core.providers.llm.gemini import _gemini_error
 from repowise.core.providers.llm.kimi import KimiProvider
 from repowise.core.providers.llm.openai import OpenAIProvider
@@ -104,7 +105,7 @@ def vendor() -> Iterator[_Vendor]:
 def _provider(name: str, url: str) -> Any:
     if name == "anthropic":
         return AnthropicProvider(api_key="k", base_url=url)
-    return {"openai": OpenAIProvider, "kimi": KimiProvider}[name](api_key="k", base_url=f"{url}/v1")
+    return {"openai": OpenAIProvider, "kimi": KimiProvider, "deepseek": DeepSeekProvider}[name](api_key="k", base_url=f"{url}/v1")
 
 
 _REFUSALS = [
@@ -112,7 +113,7 @@ _REFUSALS = [
     pytest.param("anthropic", 400, _ANTHROPIC_NO_CREDIT, id="anthropic-no-credit"),
     pytest.param("openai", 429, _OPENAI_NO_CREDIT, id="openai"),
     pytest.param("kimi", 429, _KIMI_NO_CREDIT, id="kimi"),
-    pytest.param("openai", 402, {"error": {"message": "Payment required"}}, id="status-402"),
+    pytest.param("deepseek", 402, {"error": {"message": "Insufficient Balance"}}, id="deepseek"),
 ]
 
 
@@ -223,6 +224,8 @@ async def test_embed_batches_stop_at_a_refused_account(
         # A listed phrase with a wait attached is a limit that lifts.
         ("anthropic", "enforced_spend_limit_reached", 429, 20.0),
         ("openrouter", "This request requires more credits, or fewer max_tokens.", 402, None),
+        ("openrouter", "Insufficient credits for the requests in flight", 402, 5.0),
+        ("openai", "Payment required", 402, None),
         # Another vendor's code proves nothing about this account.
         ("openrouter", "upstream: insufficient_quota", 429, None),
         ("openai", "insufficient_quota", 500, None),

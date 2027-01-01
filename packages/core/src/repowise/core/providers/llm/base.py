@@ -529,7 +529,7 @@ class AccountHold:
 
 
 # ``None``: an error inside a stream, which carries no status.
-_ACCOUNT_REFUSAL_STATUS = frozenset({None, 400, 403, 429})
+_ACCOUNT_REFUSAL_STATUS = frozenset({None, 400, 402, 403, 429})
 
 
 def is_account_refusal(
@@ -542,13 +542,10 @@ def is_account_refusal(
     """
     if retry_after is not None:
         return False
-    text = text.lower()
-    if status_code == 402:
-        # OpenRouter asks for a smaller request this way; the next one may fit.
-        return "fewer max_tokens" not in text
     spec = PROVIDER_SPECS.get(provider)
     if spec is None or status_code not in _ACCOUNT_REFUSAL_STATUS:
         return False
+    text = text.lower()
     return any(marker in text for marker in spec.account_refusals)
 
 

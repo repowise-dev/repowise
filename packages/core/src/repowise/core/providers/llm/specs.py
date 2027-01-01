@@ -148,6 +148,9 @@ _OPENAI_REFUSALS = (
 )
 _GEMINI_REFUSALS = ("prepayment credits are depleted", "exceeded its monthly spending cap")
 _KIMI_REFUSALS = ("exceeded_current_quota_error",)
+# OpenRouter also answers 402 to one request too large for the balance; a smaller one may fit.
+_OPENROUTER_REFUSALS = ("insufficient credits", "openrouter_key_limit")
+_DEEPSEEK_REFUSALS = ("insufficient balance",)
 
 # Rate limits are FLOOD GUARDS, not throttles. The provider's own 429s are the
 # authoritative signal, and every provider retries them patiently (retry-after
@@ -227,6 +230,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         package="openai",
         autodetect_rank=2,
         signup_url="https://openrouter.ai/keys",
+        account_refusals=_OPENROUTER_REFUSALS,
     ),
     ProviderSpec(
         name="deepseek",
@@ -242,6 +246,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         package="openai",
         autodetect_rank=5,
         signup_url="https://platform.deepseek.com/api_keys",
+        account_refusals=_DEEPSEEK_REFUSALS,
     ),
     ProviderSpec(
         name="kimi",
@@ -319,7 +324,12 @@ _SPECS: tuple[ProviderSpec, ...] = (
         signup_url="https://docs.litellm.ai/docs/providers",
         account_refusals=(
             # It passes on what the vendor behind it answers.
-            _ANTHROPIC_REFUSALS + _OPENAI_REFUSALS + _GEMINI_REFUSALS + _KIMI_REFUSALS
+            _ANTHROPIC_REFUSALS
+            + _OPENAI_REFUSALS
+            + _GEMINI_REFUSALS
+            + _KIMI_REFUSALS
+            + _OPENROUTER_REFUSALS
+            + _DEEPSEEK_REFUSALS
         ),
     ),
     ProviderSpec(
