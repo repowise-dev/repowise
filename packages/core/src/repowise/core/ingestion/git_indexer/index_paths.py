@@ -81,16 +81,12 @@ def folder_prefix(repo_path: Path | str) -> str:
 def keyed_by_git_root(repo_path: Path | str, paths: Iterable[str]) -> bool:
     """Whether *paths*, the stored git rows of a subfolder's index, still carry git's names.
 
-    Such rows join nothing else in the index. One file decides: it is there under
-    git's reading of its key and not under the index's.
+    Such rows join nothing else in the index. One key decides: it leads with the
+    folder and names no file in it. A file deleted from a folder of that name inside
+    the indexed one reads the same, which costs one more walk and no row.
     """
     prefix = folder_prefix(repo_path)
     if not prefix:
         return False
-    folder = Path(repo_path).resolve()
-    top = folder.parents[prefix.count("/")]
-    return any(
-        (top / path).exists() and not (folder / path).exists()
-        for path in paths
-        if path.startswith(f"{prefix}/")
-    )
+    folder = Path(repo_path)
+    return any(path.startswith(f"{prefix}/") and not (folder / path).exists() for path in paths)

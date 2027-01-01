@@ -154,7 +154,8 @@ async def request_folder_rewalk(repo_path: Any, state: MutableMapping[str, Any])
     if not folder_prefix(repo_path):
         return
     stored = await _read_git(repo_path, get_ranked_git_fields)
-    if stored and keyed_by_git_root(repo_path, stored):
+    # Rows that cannot be read may be old ones.
+    if stored is None or keyed_by_git_root(repo_path, stored):
         state[GIT_HISTORY_VERSION_KEY] = GIT_HISTORY_FOLDER_REWALK
 
 

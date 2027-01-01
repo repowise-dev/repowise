@@ -34,7 +34,7 @@ from .generation import (
 )
 from .git import (
     _rebuild_changes,
-    git_rows_keyed_by_root,
+    drop_rows_keyed_by_root,
     persist_git,
     persist_git_refresh,
     replace_git_history,
@@ -358,8 +358,9 @@ async def persist_pipeline_result(
         for gm in result.git_metadata_list
     }
     current_git_file_paths.discard("")
-    # Asked before the prune below drops the rows that tell.
-    root_keyed = result.git_summary is not None and await git_rows_keyed_by_root(session, repo_id)
+    # Before the prune below drops the rows that tell. A walk that read nothing drops none.
+    if result.git_metadata_list:
+        await drop_rows_keyed_by_root(session, repo_id)
     swept_page_ids = await reconcile_full_index_scope(
         session,
         repo_id,
@@ -376,7 +377,6 @@ async def persist_pipeline_result(
         from repowise.core.persistence.crud import purge_proposed_decisions_by_source
 
         await purge_proposed_decisions_by_source(session, repo_id, "git_archaeology")
-    if replace_full_git_history or root_keyed:
         await replace_git_history(
             session,
             repo_id,
@@ -387,7 +387,6 @@ async def persist_pipeline_result(
                 for gm in result.git_metadata_list
             },
             result.git_summary,
-            keep_commit_health=not replace_full_git_history,
         )
     else:
         await persist_git(result, session, repo_id)

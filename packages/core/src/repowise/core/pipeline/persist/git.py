@@ -34,6 +34,7 @@ async def persist_git(
     from repowise.core.pipeline.phase_timing import timed
 
     if result.git_metadata_list:
+        await drop_rows_keyed_by_root(session, repo_id)
         await upsert_git_metadata_bulk(session, repo_id, result.git_metadata_list)
 
     summary = getattr(result, "git_summary", None)
@@ -124,16 +125,22 @@ async def _rebuild_changes(session: Any, repo_id: str, commit_limit: int | None)
         )
 
 
-async def git_rows_keyed_by_root(session: Any, repo_id: str) -> bool:
-    """Whether this index of a subfolder stored its git rows under the repository's paths.
+async def drop_rows_keyed_by_root(session: Any, repo_id: str) -> bool:
+    """Delete the history an index of a subfolder stored under the repository's paths.
 
-    Rows written beside them would leave every commit file and fix twice, so they
-    are replaced whole.
+    For a caller about to write a whole walk: beside the old rows it would leave
+    every commit file and fix twice. Returns whether there was any.
     """
-    from sqlalchemy import select
+    from sqlalchemy import delete, select
 
     from repowise.core.ingestion.git_indexer.index_paths import folder_prefix, keyed_by_git_root
-    from repowise.core.persistence.models import GitMetadata, Repository
+    from repowise.core.persistence.models import (
+        FixEvent,
+        GitCommit,
+        GitCommitFile,
+        GitMetadata,
+        Repository,
+    )
 
     repo = await session.get(Repository, repo_id)
     if repo is None or not repo.local_path or not folder_prefix(repo.local_path):
@@ -141,7 +148,11 @@ async def git_rows_keyed_by_root(session: Any, repo_id: str) -> bool:
     paths = await session.scalars(
         select(GitMetadata.file_path).where(GitMetadata.repository_id == repo_id)
     )
-    return keyed_by_git_root(repo.local_path, paths)
+    if not keyed_by_git_root(repo.local_path, paths):
+        return False
+    for model in (FixEvent, GitCommit, GitCommitFile, GitMetadata):
+        await session.execute(delete(model).where(model.repository_id == repo_id))
+    return True
 
 
 async def replace_git_history(

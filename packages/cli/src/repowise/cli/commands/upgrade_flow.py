@@ -191,7 +191,7 @@ async def _backfill_git(
     )
     from repowise.core.persistence.crud.issue_links import load_tracker_fixes
     from repowise.core.persistence.stores.sql_job_store import SqlJobStore
-    from repowise.core.pipeline.persist.git import git_rows_keyed_by_root, replace_git_history
+    from repowise.core.pipeline.persist.git import drop_rows_keyed_by_root, persist_git
 
     async with get_session(sf) as session:
         tracker_fixes = await load_tracker_fixes(session, repo_id)
@@ -212,9 +212,10 @@ async def _backfill_git(
                 "[dim]Found an interrupted git backfill — resuming (re-running FULL tier).[/dim]"
             )
         summary, git_results = await backfill_full_tier(indexer, repo_id, job_store=job_store)
-        if git_results and await git_rows_keyed_by_root(session, repo_id):
-            rows = {m["file_path"]: m for m in git_results}
-            await replace_git_history(session, repo_id, rows, summary, keep_commit_health=True)
+        if git_results and await drop_rows_keyed_by_root(session, repo_id):
+            # The commit files and fixes went too: store all the walk read.
+            walked = SimpleNamespace(git_metadata_list=git_results, git_summary=summary)
+            await persist_git(walked, session, repo_id)
         elif git_results:
             await upsert_git_metadata_bulk(session, repo_id, git_results)
         await delete_excluded_git_metadata(session, repo_id, repo_path, exclude_patterns)

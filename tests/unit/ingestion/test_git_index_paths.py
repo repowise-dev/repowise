@@ -163,6 +163,6 @@ def test_old_rows_are_told_from_new_ones(below: Path, top: Path) -> None:
     assert keyed_by_git_root(below, ["pkg/lib/a.py", "pkg/notes.md"])
     # ``pkg/a.py`` is a file of the folder ``pkg``, under its new name.
     assert not keyed_by_git_root(below, ["lib/a.py", "pkg/a.py", "notes.md"])
-    # A file that is gone under both names says nothing.
-    assert not keyed_by_git_root(below, ["lib/a.py", "pkg/gone.py"])
+    # Also when the files the old rows name are gone.
+    assert keyed_by_git_root(below, ["pkg/lib/renamed.py"])
     assert not keyed_by_git_root(top, ["pkg/lib/a.py"])
