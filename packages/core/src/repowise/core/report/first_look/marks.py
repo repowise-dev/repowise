@@ -11,6 +11,7 @@ with (``roll_up_status``), so a group answers as one item.
 | ``action`` | ``set_action_state`` (reason as its note) | done | dismissed | dismissed | snoozed, with an end |
 | ``dead_code`` | ``update_dead_code_status`` (reason as its note) | resolved | acknowledged | false_positive | the item's own snooze |
 | ``health_finding``, ``performance`` | ``update_health_finding_status`` (reason as its status note) | resolved | acknowledged | false_positive | the item's own snooze |
+| ``fix_finding`` | as ``health_finding``, on every open finding of the function the item can lead with | resolved | acknowledged | false_positive on the finding shown; the others stay open and the item answered | the item's own snooze |
 | ``refactoring_opportunity`` | ``update_refactoring_opportunity_status`` (reason on its member plans) | resolved | acknowledged | false_positive | the item's own snooze |
 | ``refactoring_plan`` | ``update_refactoring_suggestion_status`` (reason as its status note) | resolved | acknowledged | false_positive | the item's own snooze |
 | none (an item only the report holds) | ``set_action_state`` under the item's ``answer_key`` (reason as its note) | done | dismissed | dismissed | snoozed, with an end |
@@ -178,6 +179,65 @@ async def _write_health(session: Any, repo_id: str, ref: str, status: str, reaso
     return len(ids)
 
 
+async def _leads_next(session: Any, repo_id: str, shown: Any) -> list[Any]:
+    """The other open findings of *shown*'s function that its Fix-first item,
+    which is named by file and function, would lead with next."""
+    from repowise.core.analysis.health.finding_identity import SYMBOL_INDEX_KEY
+    from repowise.core.analysis.health.models import primary_finding, split_by_origin
+    from repowise.core.analysis.health.rows import detail_map
+    from repowise.core.persistence.crud.analysis.health.findings import get_health_findings
+
+    def function(f: Any) -> tuple[str | None, int]:
+        # Same-named functions are told apart by their place in the file.
+        index = detail_map(f).get(SYMBOL_INDEX_KEY, 0) if f.function_name else 0
+        return f.function_name, index
+
+    found = await get_health_findings(session, repo_id, file_path=shown.file_path)
+    shape, _history = split_by_origin(found)
+    return [
+        f
+        for f in shape
+        if f.id != shown.id and function(f) == function(shown) and primary_finding([f]) is not None
+    ]
+
+
+async def _write_fix_finding(
+    session: Any, repo_id: str, ref: str, status: str, reason: Any
+) -> int:
+    from sqlalchemy import select
+
+    from repowise.core.persistence.crud.analysis.actions import set_action_state
+    from repowise.core.persistence.crud.analysis.health.findings import (
+        update_health_finding_status,
+    )
+    from repowise.core.persistence.models import HealthFinding
+
+    shown = (
+        await session.execute(
+            select(HealthFinding).where(
+                HealthFinding.repository_id == repo_id, HealthFinding.public_id == ref
+            )
+        )
+    ).scalars().first()
+    if shown is None:
+        return 0
+    others = await _leads_next(session, repo_id, shown)
+    wrong = status == _FINDING["false_positive"]
+    for f in (shown, *others):
+        if wrong and f is not shown:
+            # The verdict is on the detector shown, so another detector's
+            # finding stays open and only its lead of this item is answered.
+            if f.public_id:
+                await set_action_state(
+                    session, repo_id, f.public_id, state=_ACTION["false_positive"], note=reason
+                )
+            continue
+        await update_health_finding_status(session, f.id, status, note=reason)
+        if f.public_id:
+            await set_action_state(session, repo_id, f.public_id, state=None)
+    return 1 + len(others)
+
+
 async def _write_performance(
     session: Any, repo_id: str, ref: str, status: str, reason: Any
 ) -> int:
@@ -249,11 +309,16 @@ async def _write_plan(session: Any, repo_id: str, ref: str, status: str, reason:
 
 _WRITERS = {
     "dead_code": _write_dead_code,
+    "fix_finding": _write_fix_finding,
     "health_finding": _write_health,
     "performance": _write_performance,
     "refactoring_opportunity": _write_opportunity,
     "refactoring_plan": _write_plan,
 }
+
+
+#: The store a member's rows live in, where it is not the member's own name.
+_ROW_STORE = {"fix_finding": "health_finding"}
 
 
 async def _write(
@@ -297,7 +362,7 @@ async def _write(
             raise MarkError(
                 "unknown_item", f"{item.id}: its findings are no longer in this index."
             )
-        stores += sorted({m.store for m in findings})
+        stores += sorted({_ROW_STORE.get(m.store, m.store) for m in findings})
     return ",".join(dict.fromkeys(stores))
 
 
@@ -452,6 +517,34 @@ class _Stored:
     opportunities: Mapping[str, list[tuple[str, str | None]]]
     #: ``{ref: (status, status_reason, note)}``.
     plans: Mapping[str, tuple[str, str | None, str | None]]
+    #: ``{ref: reason}`` of open findings a false positive on another detector
+    #: answered (:func:`_answered_leads`).
+    leads: Mapping[str, str | None]
+
+
+async def _answered_leads(
+    session: Any, repo_id: str, refs: set[str], actions: Mapping[str, Any]
+) -> dict[str, str | None]:
+    """The open findings in *refs* whose lead of an item a person answered,
+    unless the function has gained a finding that answer never saw."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import HealthFinding
+
+    out: dict[str, str | None] = {}
+    for chunk in _chunks(refs & actions.keys()):
+        rows = await session.execute(
+            select(HealthFinding).where(
+                HealthFinding.repository_id == repo_id,
+                HealthFinding.public_id.in_(chunk),
+                HealthFinding.status == "open",
+            )
+        )
+        for row in rows.scalars().all():
+            others = await _leads_next(session, repo_id, row)
+            if all(f.public_id in actions for f in others):
+                out[row.public_id] = actions[row.public_id].note
+    return out
 
 
 async def _read(session: Any, repo_id: str, items: list[Item]) -> _Stored:
@@ -491,11 +584,13 @@ async def _read(session: Any, repo_id: str, items: list[Item]) -> _Stored:
         for row_id, public_id, status, reason, note in rows.all():
             plans[public_id if public_id in chunk else row_id] = (status, reason, note)
     hf = HealthFinding
+    actions = await get_action_states(session, repo_id)
     return _Stored(
-        actions=await get_action_states(session, repo_id),
+        actions=actions,
         dead_code=dead,
         health=await _grouped(
-            session, hf.status, hf.status_note, hf.public_id, refs.get("health_finding", set()),
+            session, hf.status, hf.status_note, hf.public_id,
+            refs.get("health_finding", set()) | refs.get("fix_finding", set()),
             hf.repository_id == repo_id,
         ),
         performance=await _grouped(
@@ -507,6 +602,7 @@ async def _read(session: Any, repo_id: str, items: list[Item]) -> _Stored:
             session, repo_id, refs.get("refactoring_opportunity", set())
         ),
         plans=plans,
+        leads=await _answered_leads(session, repo_id, refs.get("fix_finding", set()), actions),
     )
 
 
@@ -555,11 +651,15 @@ def _member_status(
         status, why, note = found
         return (_GONE if plan_is_gone(status, why) else status), note, None
     rows = {
+        "fix_finding": stored.health,
         "health_finding": stored.health,
         "performance": stored.performance,
         "refactoring_opportunity": stored.opportunities,
     }[m.store].get(m.ref)
-    return (*_rows_status(rows, missing), None)
+    status, note = _rows_status(rows, missing)
+    if m.store == "fix_finding" and status == "open" and m.ref in stored.leads:
+        return "acknowledged", stored.leads[m.ref], None
+    return status, note, None
 
 
 def _rolled_up(found: list[tuple[str, str | None, datetime | None]]) -> ItemStatus:

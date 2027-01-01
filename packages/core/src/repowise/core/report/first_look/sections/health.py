@@ -38,6 +38,7 @@ from ..model import (
     PromptRef,
     file_link,
     first_look_sections,
+    fix_members,
     item_id,
 )
 from ._common import TIER_SEVERITY, confidence, effort, short_symbol
@@ -78,17 +79,6 @@ def _sizes(
         "importers": facts.dependents if facts is not None else None,
         "changes_90d": facts.commits_90d if facts is not None else None,
     }
-
-
-def _members(fix: Any) -> tuple[Member, ...]:
-    """The stored rows a Fix-first item stands for: a refactor's opportunity
-    (its plans follow it), else its plans; a finding's health findings."""
-    source = fix.source
-    if fix.kind == "refactor":
-        if source.opportunity_id:
-            return (Member("refactoring_opportunity", source.opportunity_id),)
-        return tuple(Member("refactoring_plan", p) for p in source.plan_ids)
-    return tuple(Member("health_finding", f) for f in source.finding_ids)
 
 
 def _start_file(ctx: FirstLookContext, action: Any) -> str | None:
@@ -232,7 +222,7 @@ async def _fix_items(ctx: FirstLookContext, queue: Any) -> list[Item]:
                 # The queue's own order breaks ties inside a priority.
                 weight=float(-fix.rank),
                 place=ctx.fix_place(fix.id),
-                members=_members(fix),
+                members=fix_members(fix),
             )
         )
     return items

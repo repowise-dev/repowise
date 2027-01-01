@@ -44,6 +44,7 @@ from repowise.core.report.first_look.model import (
     Member,
     PromptRef,
     dead_code_ref,
+    fix_members,
 )
 from repowise.core.report.model import ReportContext
 
@@ -639,17 +640,6 @@ def _lead_plan_id(details_json: Any) -> str | None:
     )
 
 
-def _fix_members(fix: Any) -> tuple[Member, ...]:
-    if fix.kind == "perf_fix":
-        ref = fix.source.opportunity_id
-        return (Member("performance", ref),) if ref else ()
-    if fix.kind == "refactor" and fix.source.opportunity_id:
-        return (Member("refactoring_opportunity", fix.source.opportunity_id),)
-    if fix.kind == "refactor":
-        return tuple(Member("refactoring_plan", p) for p in fix.source.plan_ids)
-    return tuple(Member("health_finding", f) for f in fix.source.finding_ids)
-
-
 def _fix_unit(c: _Collector, fix: Any, theme: str, kind: str, layer: str, **fields: Any) -> None:
     t = fix.target
     # The lines Fix first sized the item from; the target's span where it has none.
@@ -657,7 +647,7 @@ def _fix_unit(c: _Collector, fix: Any, theme: str, kind: str, layer: str, **fiel
     path = t.file_path
     first = fix.action.steps[0].text if fix.action.steps else fix.action.summary or None
     c.add(
-        _fix_members(fix),
+        fix_members(fix),
         theme=theme,
         kind=kind,
         layer=layer,
