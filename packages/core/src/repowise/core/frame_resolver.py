@@ -536,18 +536,35 @@ def _relative_path(frame: ProfileFrame) -> str | None:
     return None if path in (".", "..") or path.startswith("../") else path
 
 
+#: Line terminators by language: V8 also counts U+2028 and U+2029, while
+#: CPython, Jinja, Pascal and C/C++ count only CRLF, CR and LF.
+_LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")
+_JS_LINE_BREAK_RE = re.compile(r"\r\n|\r|\n|\u2028|\u2029")
+_JS_LINE_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx")
+
+
+def split_frame_lines(text: str, path: str = "") -> list[str]:
+    """*text* split on the line terminators the runtime of *path* counts.
+
+    Python, Jinja, Pascal and C/C++ count only ``\\r\\n``, ``\\r`` and ``\\n``;
+    JavaScript and TypeScript (V8) also count U+2028 and U+2029. Unlike
+    ``str.splitlines``, form feeds (``\\x0c``) and U+0085 never break a line.
+    """
+    pattern = _JS_LINE_BREAK_RE if path.lower().endswith(_JS_LINE_SUFFIXES) else _LINE_BREAK_RE
+    return pattern.split(text)
+
+
 def checkout_reader(root: str | Path) -> Callable[[str], list[str] | None]:
     """A ``read_lines`` for :func:`resolve_frames` that reads files under *root*."""
-    from repowise.core.analysis.security.masking import source_lines
-
     base = Path(root)
 
     def read_lines(rel: str) -> list[str] | None:
-        # Split where git and compilers do: ``str.splitlines`` also breaks on a
-        # form feed, which C sources hold between sections, and shifts every
-        # later line off the profile's.
+        # Read raw bytes so universal newlines do not rewrite separators before
+        # split_frame_lines applies the language's own line-terminator rule.
         try:
-            return source_lines((base / rel).read_text(encoding="utf-8", errors="replace"))
+            return split_frame_lines(
+                (base / rel).read_bytes().decode("utf-8", errors="replace"), rel
+            )
         except OSError:
             return None
 
@@ -870,8 +887,7 @@ def jinja_template_line(
     built-in extensions. An app whose Jinja version lays out compiled code
     differently, whose environment changes the syntax, or whose own filter
     Jinja folds into a constant (called with constant arguments) maps to
-    another line; so does a template holding a form feed or a Unicode line
-    separator, which the checkout reader splits on and Jinja does not. The
+    another line. The
     function check catches a shift across functions, not one inside a
     function. Upgrade path: record the Jinja version with the profile, then
     compile with exactly that version.
@@ -976,7 +992,7 @@ def _jinja_compiled(
     walk(tree, "")
     parents: dict[int, int] = {}
     loaded: int | None = None
-    for number, text in enumerate(code.splitlines(), start=1):
+    for number, text in enumerate(split_frame_lines(code), start=1):
         if "parent_template = environment.get_template(" in text:
             loaded = number
         elif "parent_template.root_render_func(" in text and loaded is not None:
@@ -3358,4 +3374,5 @@ __all__ = [
     "python_runtime_path",
     "relative_frame_paths",
     "resolve_frames",
+    "split_frame_lines",
 ]

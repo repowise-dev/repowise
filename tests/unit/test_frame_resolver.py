@@ -995,6 +995,57 @@ def test_checkout_reader_numbers_lines_as_git_does_past_a_form_feed(tmp_path) ->
     assert lines is not None and lines[2] == "int f(void) {" and lines[3] == "  return 1;"
 
 
+def test_form_feed_before_a_python_decorator_keeps_its_line(tmp_path) -> None:
+    source = "x = 1\x0c\n@dec\ndef f():\n    return 1\n"
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "dec.py").write_bytes(source.encode("utf-8"))
+    sym = _sym("pkg/dec.py", "pkg.dec.f", 3, 4)
+    frame = _py(2, "f", path="pkg/dec.py")
+    res = resolve_frames(
+        [frame],
+        root=ROOT,
+        symbols_by_file={"pkg/dec.py": [sym]},
+        read_lines=checkout_reader(tmp_path),
+    )
+    assert _one(res) is sym
+
+
+def test_javascript_counts_u2028_and_u2029_as_line_terminators(tmp_path) -> None:
+    source = "// note\u2028function send(body) { return 1; }\u2029function next(x) { return x; }\n"
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib" / "sep.js").write_bytes(source.encode("utf-8"))
+    send = _sym("lib/sep.js", "lib.sep.send", 2, 2)
+    nxt = _sym("lib/sep.js", "lib.sep.next", 3, 3)
+    res = resolve_frames(
+        [_js(2, 14, path="lib/sep.js"), _js(3, 14, path="lib/sep.js")],
+        root=ROOT,
+        symbols_by_file={"lib/sep.js": [send, nxt]},
+        read_lines=checkout_reader(tmp_path),
+    )
+    assert [r.symbol for r in res.resolved] == [send, nxt]
+
+
+def test_commit_reader_splits_by_language_like_checkout_reader(tmp_path) -> None:
+    import subprocess
+    from repowise.core.evidence.add import _commit_reader
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
+    (tmp_path / "a.py").write_bytes(b"a = 1\r\nb = 2\rc = 3\x0c\n@dec\ndef f(): pass\n")
+    (tmp_path / "a.js").write_bytes("// note\u2028function send() {}\u2029return;\n".encode("utf-8"))
+    subprocess.run(["git", "add", "a.py", "a.js"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_path, check=True)
+    rev = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tmp_path, text=True).strip()
+
+    from_disk: set[str] = set()
+    commit_read = _commit_reader(tmp_path, rev, from_disk)
+    disk_read = checkout_reader(tmp_path)
+    assert commit_read("a.py") == disk_read("a.py") == ["a = 1", "b = 2", "c = 3\x0c", "@dec", "def f(): pass", ""]
+    assert commit_read("a.js") == disk_read("a.js") == ["// note", "function send() {}", "return;", ""]
+    assert from_disk == set()
+
+
 CPP_VALUE = _sym("lib/vfvalue.h", "lib.vfvalue.Value", 48, 90, "class")
 CPP_VALUE_SYMBOLS = {
     "lib/vfvalue.h": [CPP_VALUE, _sym("lib/vfvalue.h", "lib.vfvalue.Value.isKnown", 60, 62, "method")]

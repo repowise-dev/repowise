@@ -457,3 +457,18 @@ def test_the_parent_render_maps_to_the_extends_line() -> None:
     render = next(i for i, t in enumerate(code, 1) if "parent_template.root_render_func(" in t)
     # Jinja's own table gives the import's line 2; the work is the parent template's render.
     assert jinja_template_line(source, "root", render) == 1
+
+
+def test_a_u2028_in_a_template_does_not_shift_the_mapped_line(tmp_path) -> None:
+    from repowise.core.frame_resolver import checkout_reader
+
+    source = "before\u2028after\n{% block content %}\n{{ officer.job_title() }}\n{% endblock %}\n"
+    (tmp_path / "u2028.html").write_bytes(source.encode("utf-8"))
+    frame = _tpl("u2028.html", _compiled_line(source, 3), "block_content")
+    res = resolve_frames(
+        [SYNC_RENDER, frame],
+        root=ROOT,
+        symbols_by_file={},
+        read_lines=checkout_reader(tmp_path),
+    )
+    assert [r.template_line for r in res.resolved] == [3]
