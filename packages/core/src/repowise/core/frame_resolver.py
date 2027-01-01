@@ -148,6 +148,8 @@ class ProfileFrame:
     column: int | None = None
     start_line: int | None = None
     calls: int | None = None
+    #: StackProf records the definition line and distinguishes Foo#bar from Foo.bar.
+    ruby_definition: bool = False
 
 
 @dataclass(frozen=True)
@@ -694,6 +696,77 @@ def _resolve(
     return (rel, outcome) if on_disk is None else _unchanged_hit(rel, outcome, on_disk)
 
 
+def _check_ruby_definition(
+    frame: ProfileFrame,
+    outcome: _Hit | _Nested | SkipReason,
+    lines: Callable[[], list[str] | None],
+) -> _Hit | _Nested | SkipReason:
+    """Only StackProf requires an exact declaration in addition to the language match."""
+    if not frame.ruby_definition or not isinstance(outcome, tuple):
+        return outcome
+    symbol, folded = outcome
+    if symbol is None or folded or not _ruby_definition_matches(frame, symbol, lines()):
+        return "second_signal_mismatch"
+    return outcome
+
+
+def _ruby_definition_matches(
+    frame: ProfileFrame, symbol: IndexedSymbol, lines: list[str] | None
+) -> bool:
+    """Check the Ruby join against StackProf's stronger definition-site signal.
+
+    A span alone accepts a body line, and the index spells both kinds of
+    method with a dot. Only accept declarations whose receiver we can verify.
+    """
+    from repowise.core.ingestion.symbol_identity import local_symbol_id
+
+    if frame.line != symbol.start_line or not lines or not 1 <= frame.line <= len(lines):
+        return False
+    owner, _, name = local_symbol_id(symbol.symbol_id).rpartition("::")
+    if not owner or name != symbol.name:
+        return False
+    receiver = _ruby_receiver(lines, frame.line - 1, name)
+    return receiver is not None and frame.function == owner + receiver + name
+
+
+def _ruby_method_at(lines: list[str], row: int) -> Any:
+    """The method declared at the start of this source row, if unambiguous."""
+    root = _source_tree("ruby", "\n".join(lines))
+    if root is None or root.has_error:
+        return None
+    col = len(lines[row]) - len(lines[row].lstrip(" \t"))
+    token = root.descendant_for_point_range((row, col), (row, col + 3))
+    if token is None or token.type != "def":
+        return None
+    return token.parent
+
+
+def _ruby_receiver(lines: list[str], row: int, name: str) -> str | None:
+    """Distinguish def self.foo and def foo, refusing ambiguous singleton scopes."""
+    method = _ruby_method_at(lines, row)
+    if method is None:
+        return None
+    identifier = method.child_by_field_name("name")
+    if identifier is None or identifier.text != name.encode():
+        return None
+    if _inside_ruby_singleton_class(method):
+        return None
+    if method.type == "method":
+        return "#"
+    obj = method.child_by_field_name("object")
+    return "." if obj is not None and obj.type == "self" else None
+
+
+def _inside_ruby_singleton_class(method: Any) -> bool:
+    """In a class << self body even a plain def declares a singleton method."""
+    scope = method.parent
+    while scope is not None:
+        if scope.type == "singleton_class":
+            return True
+        scope = scope.parent
+    return False
+
+
 def _by_language(
     frame: ProfileFrame,
     rel: str,
@@ -719,7 +792,7 @@ def _by_language(
         outcome = _cpp(frame, symbols, lines)
     else:
         outcome = _python(frame, symbols, lines)
-    return outcome
+    return _check_ruby_definition(frame, outcome, lines)
 
 
 def _source_path(frame: ProfileFrame, paths: _PathMap) -> str | None:
@@ -2887,7 +2960,7 @@ def _js_own_position(
     text = lines()
     if symbol is None or text is None:
         return "ambiguous"
-    root = _js_tree(_js_grammar(symbol.file_path), "\n".join(text))
+    root = _source_tree(_js_grammar(symbol.file_path), "\n".join(text))
     if root is None or _js_has_error(root, symbol.start_line - 1, symbol.end_line - 1):
         return "ambiguous"
     own = _js_own_node(root, symbol, text)
@@ -2989,7 +3062,7 @@ def _js_grammar(path: str) -> str:
 
 
 @functools.lru_cache(maxsize=8)
-def _js_tree(grammar: str, source: str) -> Any:
+def _source_tree(grammar: str, source: str) -> Any:
     """*source*'s tree root under *grammar*, or None when it cannot be parsed."""
     try:
         from tree_sitter import Parser

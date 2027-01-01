@@ -28,7 +28,7 @@ from repowise.core.persistence.models import (
     WikiSymbol,
 )
 from tests.unit._cli_runner import split_runner
-from tests.unit.evidence.test_profile_formats import _pprof
+from tests.unit.evidence.test_profile_formats import _STACKPROF, _STACKPROF_DIR, _pprof
 
 
 def _git_repo(root: Path) -> str:
@@ -532,6 +532,95 @@ def test_entries_in_files_edited_since_the_commit_are_skipped(indexed) -> None:
     payload = _json(result)
     assert payload["dirty"] is True
     assert payload["skipped"]["dirty_file"] == 1
+
+
+@pytest.mark.parametrize(("mode", "samples", "expected"), [
+    # Repowise charges Array#sum to its innermost maintained caller, Cart#total.
+    ("cpu", 42, {"add": (22, 22), "total": (9, 9), "empty": (1, 4), "initialize": (3, 3)}),
+    ("wall", 82, {"add": (12, 12), "total": (44, 44)}),
+])
+def test_stackprof_cart_costs(indexed, mode, samples, expected) -> None:
+    import git as gitpython
+
+    from repowise.core.ingestion.parser import ASTParser
+    from tests.unit.ingestion.parser._helpers import _make_file_info
+
+    source = _STACKPROF_DIR.parent / "rbspy" / "cart.rb"
+    if not source.exists():
+        pytest.skip("Requires the Ruby frame join and Cart fixture from #6384")
+    root, _ = indexed
+    rel = "lib/cart.rb"
+    (root / "lib").mkdir()
+    shutil.copyfile(source, root / rel)
+    with gitpython.Repo(root) as repo:
+        repo.index.add([rel])
+        head = repo.index.commit("Add Cart").hexsha
+
+    parsed = ASTParser().parse_file(_make_file_info(rel, "ruby"), source.read_bytes())
+
+    async def index_cart(session) -> None:
+        session.add(HealthFileMetric(repository_id="r1", file_path=rel))
+        for symbol in parsed.symbols:
+            session.add(WikiSymbol(
+                repository_id="r1", file_path=rel, symbol_id=symbol.id, name=symbol.name,
+                qualified_name=symbol.qualified_name, kind=symbol.kind,
+                start_line=symbol.start_line, end_line=symbol.end_line,
+            ))
+
+    _db(root, index_cart)
+    path = _STACKPROF_DIR / f"cart.{mode}.stackprof.json"
+    result = _add(str(path), "--workload", "cart", "--class", "entry_point",
+                  "--runtime-root", "/private/tmp/repowise-6877-app", "--commit", head,
+                  "--format", "json")
+    assert result.exit_code == 0, result.output
+    payload = _json(result)
+    (run,), costs = _stored(root)
+    assert payload["skipped"] == json.loads(run.skipped_json) == {"outside_repo": 12}
+    assert payload["conversion"]["samples"] == samples
+    assert payload["input_format"] == "stackprof"
+    assert payload["conversion"]["skip_rate"] == 0
+    assert (run.value_kind, run.unit, run.total_value) == (mode, "us", samples * 1000)
+    ids = {s.name: s.id for s in parsed.symbols}
+    assert {c.symbol_id: (c.self_samples, c.total_samples, c.self_value, c.total_value)
+            for c in costs} == {
+        ids[name]: (own, total, own * 1000, total * 1000)
+        for name, (own, total) in expected.items()
+    }
+
+
+@pytest.mark.parametrize("problem", ["object", "missing", "truncated"])
+@pytest.mark.parametrize("options", [(), ("--input-format", "stackprof")])
+def test_stackprof_refuses_unusable_profiles_before_storage(indexed, problem, options) -> None:
+    root, head = indexed
+    doc = _STACKPROF.copy()
+    if problem == "missing":
+        del doc["raw"]
+    elif problem == "object":
+        doc["mode"] = "object"
+    else:
+        doc["raw"] = [2, 10, 20]
+    path = root / "report.json"
+    path.write_text(json.dumps(doc))
+    result = _add(str(path), *options, "--workload", "cart", "--class", "entry_point",
+                  "--commit", head, "--format", "json")
+    assert result.exit_code != 0
+    payload = _json(result)
+    assert payload["error"] == "invalid_evidence"
+    expected = {"object": "allocations", "missing": "raw: true", "truncated": "truncated"}
+    assert expected[problem] in result.output
+    assert _stored(root) == ([], [])
+
+
+def test_stackprof_unmatched_repo_frames_store_nothing(indexed) -> None:
+    root, head = indexed
+    path = root / "report.json"
+    path.write_text(json.dumps(_STACKPROF))
+    result = _add(str(path), "--workload", "cart", "--class", "entry_point", "--runtime-root",
+                  "/app", "--commit", head, "--format", "json")
+    payload = _json(result)
+    assert payload["input_format"] == "stackprof"
+    assert payload["reason"] == "nothing_matched"
+    assert _stored(root) == ([], [])
 
 
 def _frames_profile(root: Path, frames: list[tuple[str, str, int]]) -> Path:
