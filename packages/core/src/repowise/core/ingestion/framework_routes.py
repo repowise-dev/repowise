@@ -2289,6 +2289,31 @@ def spring_route_prefixes(
     return found
 
 
+def spring_class_verbs(
+    content: str, annotations: set[int] | None = None, family: SpringMappingFamily = SPRING_MVC
+) -> list[tuple[int, int, tuple[str, ...]]]:
+    """``(body start, body end, verbs)`` per type-level mapping of *family*, ascending."""
+    if family.type_marker not in content:
+        return []
+    code = micronaut_annotations(content) if annotations is None else annotations
+    out: list[tuple[int, int, tuple[str, ...]]] = []
+    for name_end, start, end in _spring_type_bodies(content, code, family.type_):
+        verbs = _spring_verbs(family.generic, _spring_args(content, name_end), family.generic)
+        out.append((start, end, verbs))
+    return out
+
+
+def spring_route_verbs(
+    class_verbs: list[tuple[int, int, tuple[str, ...]]], offset: int
+) -> tuple[str, ...]:
+    """The verbs of the innermost mapped type around *offset*; ``("ALL",)`` under none."""
+    found: tuple[str, ...] = ("ALL",)
+    for start, end, verbs in class_verbs:
+        if start < offset < end:
+            found = verbs
+    return found
+
+
 def spring_feign_clients(
     content: str, annotations: set[int] | None = None
 ) -> list[tuple[int, int, str]]:
