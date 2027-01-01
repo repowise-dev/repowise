@@ -955,11 +955,18 @@ async def _add_barrel_imports(
                 out.add(target, source, passed, None)
                 link = links[barrel, target]
                 for name in passed or link:
-                    # Only as strong as the weaker of the two links.
-                    first = {link.get(name), link.get("*")}
-                    if kind is not None and first != {None}:
-                        both = kind if "imports" in first else "uses"
-                        out.add(target, source, passed & {name}, both)
+                    out.add(target, source, passed & {name}, _through_barrel(link, name, kind))
+
+
+def _through_barrel(
+    link: Mapping[str, ReferenceKind], name: str, kind: ReferenceKind | None
+) -> ReferenceKind | None:
+    """How a test that refers to a barrel by *kind* refers to *name* of the barrel's file:
+    only as strong as the weaker of the two links."""
+    first = {link.get(name), link.get("*")}
+    if kind is None or first == {None}:
+        return None
+    return kind if "imports" in first else "uses"
 
 
 async def imported_names(
