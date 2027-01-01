@@ -287,6 +287,26 @@ class TestOnlyPageIds:
         assert '"code_excerpts"' in prompt
         assert prompt in _module_prompts(full)
 
+    async def test_a_style_can_print_the_calls_of_a_file(
+        self, tmp_path_factory, tmp_path, full_ids
+    ):
+        style = tmp_path / ".repowise" / "styles" / "ours"
+        (style / "templates").mkdir(parents=True)
+        (style / "style.yaml").write_text("name: ours\nsystem_note: Be brief.\n")
+        (style / "templates" / "file_page.j2").write_text(
+            "{% for call in ctx.call_graph %}calls {{ call.callee }}\n{% endfor %}"
+        )
+        files = {pid for pid in full_ids if pid.startswith("file_page:")}
+        pages = await _run_generation(
+            tmp_path_factory,
+            "own_style",
+            TemplateProvider(),
+            deterministic=True,
+            only_page_ids=files,
+            style_root=tmp_path,
+        )
+        assert any(page.content.startswith("calls ") for page in pages)
+
 
 def _module_prompts(provider: MockProvider) -> list[str]:
     """Every module page prompt, without the summaries of file pages the same run wrote."""
@@ -310,7 +330,7 @@ async def _run_deterministic(tmp_path_factory, name, *, only_page_ids=None):
 
 
 async def _run_generation(
-    tmp_path_factory, name, provider, *, deterministic=False, only_page_ids=None
+    tmp_path_factory, name, provider, *, deterministic=False, only_page_ids=None, style_root=None
 ):
     tmp = tmp_path_factory.mktemp(name)
     traverser = FileTraverser(SAMPLE_REPO)
@@ -340,8 +360,9 @@ async def _run_generation(
         deterministic=deterministic,
         max_concurrency=3,
         jobs_dir=str(tmp / "jobs"),
+        **({"wiki_style": "ours"} if style_root else {}),
     )
-    generator = PageGenerator(provider, ContextAssembler(config), config)
+    generator = PageGenerator(provider, ContextAssembler(config), config, repo_path=style_root)
     return await generator.generate_all(
         parsed_files,
         source_map,

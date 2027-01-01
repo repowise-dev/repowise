@@ -56,7 +56,16 @@ def _written(config, title, language, contexts, *, public_api=None, parsed=None,
     graph = nx.DiGraph()
     ctx = assembler.assemble_module_page(title, language, contexts, graph, public_api=public_api)
     assembler.add_writing_material(
-        ctx, contexts, graph, public_api=public_api, parsed_files=parsed, source_map=sources
+        ctx,
+        contexts,
+        graph,
+        public_api=public_api,
+        parsed_files=parsed,
+        source_map=sources,
+        git_meta_map=None,
+        execution_flows=(),
+        target_path=None,
+        symbol_index=None,
     )
     return ctx
 

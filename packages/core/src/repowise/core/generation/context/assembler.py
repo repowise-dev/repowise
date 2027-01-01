@@ -701,13 +701,13 @@ class ContextAssembler:
         file_contexts: list[FilePageContext],
         graph: Any,  # nx.DiGraph
         *,
-        public_api: list[dict] | None = None,
-        parsed_files: dict[str, ParsedFile] | None = None,
-        source_map: dict[str, bytes] | None = None,
-        git_meta_map: dict[str, dict] | None = None,
-        execution_flows: Sequence[Any] = (),
-        target_path: str | None = None,
-        symbol_index: dict[str, list[tuple[Any, dict]]] | None = None,
+        public_api: list[dict] | None,
+        parsed_files: dict[str, ParsedFile] | None,
+        source_map: dict[str, bytes] | None,
+        git_meta_map: dict[str, dict] | None,
+        execution_flows: Sequence[Any],
+        target_path: str | None,
+        symbol_index: dict[str, list[tuple[Any, dict]]] | None,
     ) -> None:
         """Put on *ctx* what only a model reads: the facts its prompt is written from.
 

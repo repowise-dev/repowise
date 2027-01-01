@@ -97,13 +97,32 @@ async def test_a_page_built_without_a_model_gathers_none_of_it(
     )
 
 
-async def test_a_style_with_its_own_stub_can_print_it(tmp_path, sample_config):
+def _own_style(tmp_path: Path, templates: dict[str, str]) -> None:
     style = tmp_path / ".repowise" / "styles" / "ours"
     (style / "templates" / "stub").mkdir(parents=True)
     (style / "style.yaml").write_text("name: ours\nsystem_note: Be brief.\n")
-    (style / "templates" / "stub" / "module_page.j2").write_text(
-        "{{ ctx.readmes | length }} readme, {{ ctx.tests | length }} test\n"
+    for name, text in templates.items():
+        (style / "templates" / name).write_text(text)
+
+
+async def test_a_style_with_its_own_stub_can_print_it(tmp_path, sample_config):
+    _own_style(
+        tmp_path,
+        {
+            "stub/module_page.j2": "{{ ctx.readmes | length }} readme, {{ ctx.tests | length }} test\n"
+        },
     )
     config = replace(sample_config, deterministic=True, wiki_style="ours")
     page = await _module_page(tmp_path, config, _RecordingProvider())
     assert "1 readme, 1 test" in page.content
+
+
+async def test_the_built_in_stub_prints_none_of_it(tmp_path, sample_config):
+    config = replace(sample_config, deterministic=True)
+    without = await _module_page(tmp_path, config, _RecordingProvider())
+    # Any templates folder makes the page gather it all; this one replaces nothing.
+    _own_style(tmp_path, {})
+    gathered = await _module_page(
+        tmp_path, replace(config, wiki_style="ours"), _RecordingProvider()
+    )
+    assert (gathered.content, gathered.digest) == (without.content, without.digest)
