@@ -2853,6 +2853,7 @@
     },
     "issue": {
       "auth": "API key rejected by {provider}. Update it in Settings.",
+      "account": "The account at {provider} is out of credit or over its usage limit. Add credit or raise the limit there, then run it again.",
       "rate_limit": "{provider} is rate limiting requests. Wait a few minutes, then run it again.",
       "model_not_found": "Model {model} was not found at {provider}. Choose another model in Settings.",
       "not_found": "Model {model} or the base URL path was not found at {provider}. Check both in Settings.",

@@ -19,9 +19,10 @@ from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 
 import structlog
-from tenacity import RetryError, retry
+from tenacity import RetryError
 
 from repowise.core.providers.llm.base import (
+    AccountRefusedError,
     BaseProvider,
     ChatStreamEvent,
     ChatToolCall,
@@ -31,11 +32,10 @@ from repowise.core.providers.llm.base import (
     RateLimitError,
     ensure_reasoning_supported,
     fallback_model_option,
+    is_account_refusal,
     normalize_stop_reason,
     parse_tool_arguments,
-    provider_retry_stop,
-    provider_retry_wait,
-    provider_should_retry,
+    provider_retry,
     record_generation_cost,
 )
 from repowise.core.providers.llm.specs import PROVIDER_SPECS
@@ -236,12 +236,15 @@ def _gemini_error(exc: Exception) -> ProviderError:
     """
     exc_str = str(exc)
     status_code = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+    retry_after = _gemini_retry_delay(exc_str)
+    if is_account_refusal("gemini", exc_str, status_code, retry_after):
+        return AccountRefusedError("gemini", exc_str, status_code=status_code)
     if status_code == 429 or "429" in exc_str or "quota" in exc_str.lower():
         return RateLimitError(
             "gemini",
             exc_str,
             status_code=429,
-            retry_after=_gemini_retry_delay(exc_str),
+            retry_after=retry_after,
         )
     return ProviderError(
         "gemini",
@@ -325,8 +328,7 @@ class GeminiProvider(BaseProvider):
             model=self._model,
             base_url=self._base_url,
         )
-        if self._rate_limiter:
-            await self._rate_limiter.acquire(estimated_tokens=max_tokens)
+        await self._admit(max_tokens)
 
         log.debug(
             "gemini.generate.start",
@@ -350,12 +352,7 @@ class GeminiProvider(BaseProvider):
                 f"All retries exhausted: {exc}",
             ) from exc
 
-    @retry(
-        retry=provider_should_retry,
-        stop=provider_retry_stop,
-        wait=provider_retry_wait,
-        reraise=True,
-    )
+    @provider_retry
     async def _generate_with_retry(
         self,
         system_prompt: str,

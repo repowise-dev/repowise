@@ -1141,6 +1141,16 @@ async def test_a_session_without_a_provider_ends_with_a_setup_message(store):
     assert (await session.send("hi")).error == NO_PROVIDER_MESSAGE
 
 
+async def test_an_account_out_of_credit_is_told_to_add_credit_not_to_wait(store):
+    from repowise.core.providers.llm.base import AccountRefusedError
+
+    provider = ScriptedProvider([AccountRefusedError("openai", "insufficient_quota", 429)])
+    result = await (await _open(store, provider)).send("hi")
+
+    assert "out of credit" in result.error and "Add credit" in result.error
+    assert "Wait a moment" not in result.error
+
+
 async def test_a_citation_line_that_is_not_a_number_is_dropped_not_fatal(store):
     from repowise.server.schemas.chat import ChatTurnResultResponse
 

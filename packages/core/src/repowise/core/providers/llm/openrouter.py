@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from openai import APIStatusError as _OpenAIAPIStatusError
 from openai import AsyncOpenAI
-from tenacity import RetryError, retry
+from tenacity import RetryError
 
 from repowise.core.providers.llm.base import (
     BaseProvider,
@@ -32,9 +32,7 @@ from repowise.core.providers.llm.base import (
     ensure_reasoning_supported,
     fallback_model_option,
     is_temperature_rejection,
-    provider_retry_stop,
-    provider_retry_wait,
-    provider_should_retry,
+    provider_retry,
     record_generation_cost,
     remember_temperature_rejection,
     temperature_kwargs,
@@ -265,8 +263,7 @@ class OpenRouterProvider(SdkClientOwner, BaseProvider):
         reasoning_mode = _resolve_openrouter_reasoning_mode(
             reasoning, model=self._model, base_url=self._base_url
         )
-        if self._rate_limiter:
-            await self._rate_limiter.acquire(estimated_tokens=max_tokens)
+        await self._admit(max_tokens)
 
         log.debug(
             "openrouter.generate.start",
@@ -300,12 +297,7 @@ class OpenRouterProvider(SdkClientOwner, BaseProvider):
         )
         return result
 
-    @retry(
-        retry=provider_should_retry,
-        stop=provider_retry_stop,
-        wait=provider_retry_wait,
-        reraise=True,
-    )
+    @provider_retry
     async def _generate_with_retry(
         self,
         system_prompt: str,

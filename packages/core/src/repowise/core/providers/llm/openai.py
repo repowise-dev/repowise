@@ -20,10 +20,12 @@ from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
+import openai
 import structlog
 from openai import AsyncOpenAI
-from tenacity import RetryError, retry
+from tenacity import RetryError
 
+from repowise.core.providers._sdk_http import async_http_client
 from repowise.core.providers.llm.base import (
     LOCAL_CONTEXT_WINDOW,
     LOCAL_SERVER_API_KEY,
@@ -36,9 +38,7 @@ from repowise.core.providers.llm.base import (
     SdkClientOwner,
     ensure_reasoning_supported,
     fallback_model_option,
-    provider_retry_stop,
-    provider_retry_wait,
-    provider_should_retry,
+    provider_retry,
     record_generation_cost,
 )
 from repowise.core.providers.llm.openai_compat import (
@@ -340,15 +340,12 @@ class OpenAIProvider(SdkClientOwner, BaseProvider):
         loopback = bool(resolved_base_url and _is_loopback_url(resolved_base_url))
 
         def _new_client() -> AsyncOpenAI:
-            http_client = None
-            if loopback:
-                import httpx
-
-                http_client = httpx.AsyncClient(trust_env=False)
+            # A local server is never behind the machine's proxy.
+            options = {"trust_env": False} if loopback else {}
             return AsyncOpenAI(
                 api_key=resolved_key,
                 base_url=resolved_base_url,
-                http_client=http_client,
+                http_client=async_http_client(openai, "openai", **options),
             )
 
         self._open_client(_new_client)
@@ -394,8 +391,7 @@ class OpenAIProvider(SdkClientOwner, BaseProvider):
         # informational only, so we accept and discard them.
         del cache_hints
         reasoning_mode = _resolve_openai_reasoning_mode(reasoning, model=self._model)
-        if self._rate_limiter:
-            await self._rate_limiter.acquire(estimated_tokens=max_tokens)
+        await self._admit(max_tokens)
 
         log.debug(
             "openai.generate.start",
@@ -419,12 +415,7 @@ class OpenAIProvider(SdkClientOwner, BaseProvider):
                 f"All retries exhausted: {exc}",
             ) from exc
 
-    @retry(
-        retry=provider_should_retry,
-        stop=provider_retry_stop,
-        wait=provider_retry_wait,
-        reraise=True,
-    )
+    @provider_retry
     async def _generate_with_retry(
         self,
         system_prompt: str,
