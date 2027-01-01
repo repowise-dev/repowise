@@ -131,16 +131,19 @@ DOUBT_CONFIDENCE: dict[Doubt, float] = {
     Doubt.OUTSIDE_USE: 0.3,
 }
 
-# Finding kinds that are never deletion-ready, whatever their confidence. A
-# whole file with no importers was measured well below the deletion-ready bar
-# (files read by build scripts, manifests and runtime loaders by path), so it
-# is a review candidate until path mentions and entry-shape evidence exist. A
-# whole package and a private symbol the graph saw no call to are the same kind
-# of claim, so neither may be issued as a deletion. An unused method stays here
-# until a language's hand-read sample on unseen repositories clears the bar.
-REVIEW_ONLY_KINDS: frozenset[str] = frozenset(
-    {"unreachable_file", "zombie_package", "unused_internal", "unused_method"}
-)
+# The kinds that can be safe to delete. Any other, an unknown one included, is for review.
+DELETABLE_KINDS: frozenset[str] = frozenset({"unused_export"})
+
+# The kinds that are for review at any confidence, each with the reason a reader gets.
+# One joins ``DELETABLE_KINDS`` when its hand-read samples on unseen repositories clear
+# the bar.
+REVIEW_ONLY_REASONS: dict[str, str] = {
+    "unreachable_file": "A build script, a manifest or a loader may read a whole file by its path",
+    "zombie_package": "A build, a deployment or another repository may use a whole package",
+    "unused_internal": "A private symbol may be used in a way the graph does not see",
+    "unused_method": "A method may be called in a way the graph does not see",
+}
+REVIEW_ONLY_KINDS: frozenset[str] = frozenset(REVIEW_ONLY_REASONS)
 
 # Filename-stem tokens → risk-factor tag. Matched against the basename split on
 # ``. _ -`` so ``environment.db.js`` yields {environment, db, js} → environment

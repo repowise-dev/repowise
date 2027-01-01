@@ -846,7 +846,7 @@ async def _dead_code(c: _Collector) -> None:
         path, kind, symbol = f.file_path, f.kind, f.symbol_name
         if not c.sells("dead-code", "dead_code", kind, language_of(path), path=path, symbol=symbol):
             continue
-        safe = bool(f.safe_to_delete) and is_safe(f)
+        safe = is_safe(f)
         lines = int(f.lines or 0)
         ref = dead_code_ref(kind, symbol, path)
         c.add(

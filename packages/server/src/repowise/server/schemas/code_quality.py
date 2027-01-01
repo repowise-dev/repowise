@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_delete
+from repowise.core.analysis.dead_code.deletion_gate import is_safe
 from repowise.core.analysis.dead_code.risk_factors import (
     path_risk_factors,
 )
@@ -58,7 +58,6 @@ class DeadCodeFindingResponse(PreviewLabelled, BaseModel):
     def from_orm(cls, obj: object) -> DeadCodeFindingResponse:
         file_path: str = obj.file_path  # type: ignore[attr-defined]
         confidence: float = obj.confidence  # type: ignore[attr-defined]
-        stored_safe: bool = obj.safe_to_delete  # type: ignore[attr-defined]
         try:
             evidence = json.loads(obj.evidence_json)  # type: ignore[attr-defined]
             if not isinstance(evidence, list):
@@ -76,12 +75,7 @@ class DeadCodeFindingResponse(PreviewLabelled, BaseModel):
             lines=obj.lines,  # type: ignore[attr-defined]
             start_line=obj.start_line,  # type: ignore[attr-defined]
             end_line=obj.end_line,  # type: ignore[attr-defined]
-            safe_to_delete=effective_safe_to_delete(
-                confidence,
-                file_path,
-                stored_safe,
-                obj.kind,  # type: ignore[attr-defined]
-            ),
+            safe_to_delete=is_safe(obj),
             risk_factors=list(path_risk_factors(file_path)),
             evidence=evidence,
             primary_owner=obj.primary_owner,  # type: ignore[attr-defined]

@@ -559,7 +559,10 @@ def settle_apex_findings(
         if _apex_symbol_used(f, liveness, source_map, headers, token_lines):
             continue
         if f.kind is DeadCodeKind.UNUSED_EXPORT:
-            f.doubt(Doubt.UNPROVEN_ABSENCE)
+            f.doubt(
+                Doubt.UNPROVEN_ABSENCE,
+                "Apex has no imports, so it is judged by its name alone",
+            )
             if f.symbol_kind == "method":
                 # Nothing imports a method, so state the search that was made.
                 f.reason = f"Public method '{f.symbol_name}' is not named by any live code or metadata"

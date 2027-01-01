@@ -9,7 +9,6 @@ from typing import Any
 from sqlalchemy import delete, not_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from repowise.core.analysis.dead_code.deletion_gate import effective_safe_to_delete
 from repowise.core.analysis.dead_code.models import DeadCodeFindingData, DeadCodeKind
 from repowise.core.analysis.dead_code.risk_factors import path_risk_factors
 from repowise.core.analysis.dead_code.serving import (
@@ -94,9 +93,7 @@ def finding_data_from_row(row: DeadCodeFinding) -> DeadCodeFindingData:
         commit_count_90d=row.commit_count_90d,
         lines=row.lines,
         evidence=json.loads(row.evidence_json or "[]"),
-        safe_to_delete=effective_safe_to_delete(
-            row.confidence, row.file_path, row.safe_to_delete, row.kind
-        ),
+        safe_to_delete=is_safe(row),
         primary_owner=row.primary_owner,
         age_days=row.age_days,
         risk_factors=list(path_risk_factors(row.file_path)),

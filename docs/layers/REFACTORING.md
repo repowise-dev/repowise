@@ -150,7 +150,7 @@ earlier step moves a symbol to another file, the later step carries
 
 Plan detail also lists `risks`, one sentence each, to read before applying:
 an accepted decision that governs the file, callers or importers of what the
-plan moves, a target nothing reaches (delete it instead), recent commits on
+plan moves, a target that is or may be unused (settle that first), recent commits on
 the same lines, a test that asserts on the function's own source text, or a
 symbol a package exports to its consumers. A governed plan's steps are
 `judgment`.

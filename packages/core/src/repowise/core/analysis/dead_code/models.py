@@ -9,6 +9,10 @@ from enum import StrEnum
 
 from .risk_factors import DOUBT_CONFIDENCE, LIST_FLOOR, SAFE_CONFIDENCE_THRESHOLD, Doubt
 
+# Evidence line for a finding whose ``lines`` is ``None``: the count is
+# omitted rather than estimated.
+_LINES_UNKNOWN = "Line count unavailable: source was not read"
+
 
 class DeadCodeKind(StrEnum):
     UNREACHABLE_FILE = "unreachable_file"
@@ -31,6 +35,8 @@ class DeadCodeFindingData:
     # Physical lines the finding covers; ``None`` when it could not be
     # counted (the evidence says why) — never an estimate.
     lines: int | None
+    # The first line says why it was flagged, each later one what speaks against it.
+    # ``deletion_gate.deletion_verdict`` reads an export's and a file's that way.
     evidence: list[str]
     safe_to_delete: bool
     primary_owner: str | None
@@ -56,7 +62,7 @@ class DeadCodeFindingData:
         confidence, any doubt clears ``safe_to_delete``, and *line* says why.
 
         Doubts may come in any order. *line* is None only for a doubt whose
-        pass words it elsewhere (the reason, the first evidence line), or not yet.
+        pass words it elsewhere (the reason, the first evidence line).
         """
         self.confidence = min(self.confidence, DOUBT_CONFIDENCE[doubt])
         self.safe_to_delete = False
