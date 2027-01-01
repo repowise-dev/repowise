@@ -220,6 +220,15 @@ _STATUS = {"m/Status.java": _java("m", "public class Status { public interface A
         ),
         pytest.param(
             {
+                "javax/x/Api.java": "public interface Api {}",
+                "t/Out.java": "import javax.x.Api;\n"
+                "class Out { interface Api {} class C implements Api {} }",
+            },
+            set(),
+            id="a-class-around-the-child-declares-the-name-of-the-import",
+        ),
+        pytest.param(
+            {
                 "t/Api.java": "public interface Api {}",
                 "t/C.java": "import static lib.Dsl.Api;\nclass C implements Api {}",
             },

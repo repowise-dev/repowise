@@ -396,6 +396,9 @@ class HeritageResolver:
         # relation belongs to, and a member type's parent would go to the other.
         if index is None or rel.child_name in self._file_ambiguous_types.get(file_path, ()):
             return None
+        head = dotted_type_segments(rel.written)[0]
+        if named.binding != "qualified" and head in self._file_types.get(file_path, {}):
+            return None  # a class around the child may declare it, which hides the import
         path = dotted_type_segments(named.fqn.removeprefix(f"{named.package}."))
         return index.type_id_in_package(named.package, *path)
 
