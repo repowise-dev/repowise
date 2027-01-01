@@ -638,6 +638,38 @@ def test_no_configured_database_means_no_store_row(repo: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_plan_table_names_the_agent_on_shared_file_rows(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two agents on one file were identical rows: group, path, empty note (#8983)."""
+    CliRunner().invoke(
+        cli,
+        ["agents", "add", str(repo), "--target", "opencode,hermes", "-y"],
+        catch_exceptions=False,
+    )
+    monkeypatch.setattr("repowise.cli.commands.uninstall_cmd.console._width", 120)
+
+    payload = _payload(["uninstall", str(repo), "--dry-run"])
+    shared = [
+        item
+        for item in payload["plan"]["items"]
+        if item["group"] == "agents" and item["path"].endswith("AGENTS.md")
+    ]
+    assert {item["target_id"] for item in shared} >= {"opencode", "hermes"}, payload["plan"][
+        "items"
+    ]
+    assert len(shared) >= 2
+
+    shown = _invoke(["uninstall", str(repo), "--dry-run"]).output
+    agent_rows = [
+        line for line in shown.splitlines() if "│ agents" in line and "│ AGENTS.md " in line
+    ]
+    assert len(agent_rows) >= 2, shown
+    assert len(set(agent_rows)) == len(agent_rows), shown
+    assert any("OpenCode" in line for line in agent_rows), shown
+    assert any("Hermes" in line for line in agent_rows), shown
+
+
 def test_a_batch_removal_clears_the_shared_agents_block(repo: Path) -> None:
     """Three targets manage the distill block; removing them together frees it."""
     CliRunner().invoke(
@@ -699,6 +731,73 @@ class TestPostCommitHookRemoval:
 
         assert result.exit_code == 0
         assert hooks.status(repo) == "not installed"
+        for name in hooks.SYNC_HOOK_NAMES:
+            assert not (hooks._hooks_dir(repo) / name).exists()
+
+    def test_dry_run_names_every_installed_sync_hook(self, repo: Path) -> None:
+        """init writes three hooks; the plan used to name only post-commit (#8983)."""
+        from repowise.cli import hooks
+
+        _git("init", "-q", cwd=repo)
+        assert hooks.install(repo) == "installed"
+
+        payload = _payload(["uninstall", str(repo), "--all", "--dry-run"])
+        hook_items = [
+            item
+            for item in payload["plan"]["items"]
+            if item["group"] == "repo-files" and item["label"].endswith("auto-sync hook")
+        ]
+        names = {Path(item["path"]).name for item in hook_items}
+        assert names == set(hooks.SYNC_HOOK_NAMES), payload["plan"]["items"]
+        assert all(item["exists"] for item in hook_items)
+
+        shown = _invoke(["uninstall", str(repo), "--all", "--dry-run"]).output
+        for name in hooks.SYNC_HOOK_NAMES:
+            assert name in shown, shown
+
+    def test_plan_names_a_sibling_left_without_post_commit(self, repo: Path) -> None:
+        """A leftover post-merge still runs update; naming post-commit hid it (#8983)."""
+        from repowise.cli import hooks
+
+        _git("init", "-q", cwd=repo)
+        assert hooks.install(repo) == "installed"
+        (hooks._hooks_dir(repo) / "post-commit").unlink()
+        (hooks._hooks_dir(repo) / "post-rewrite").unlink()
+
+        payload = _payload(["uninstall", str(repo), "--all", "--dry-run"])
+        hook_items = [
+            item
+            for item in payload["plan"]["items"]
+            if item["group"] == "repo-files"
+            and "auto-sync hook" in item["label"]
+            and item["exists"]
+        ]
+        names = {Path(item["path"]).name for item in hook_items}
+        assert names == {"post-merge"}, payload["plan"]["items"]
+
+        result = _invoke(["uninstall", str(repo), "--all"])
+        assert result.exit_code == 0
+        assert not (hooks._hooks_dir(repo) / "post-merge").exists()
+
+    def test_a_sync_hook_that_is_not_ours_is_not_listed_as_present(self, repo: Path) -> None:
+        from repowise.cli import hooks
+
+        _git("init", "-q", cwd=repo)
+        hooks_dir = hooks._hooks_dir(repo)
+        hooks_dir.mkdir(parents=True, exist_ok=True)
+        foreign = hooks_dir / "post-merge"
+        foreign.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+
+        payload = _payload(["uninstall", str(repo), "--all", "--dry-run"])
+        present = [
+            Path(item["path"]).name
+            for item in payload["plan"]["items"]
+            if item["group"] == "repo-files"
+            and "auto-sync hook" in item["label"]
+            and item["exists"]
+        ]
+        assert "post-merge" not in present, payload["plan"]["items"]
+        assert foreign.read_text(encoding="utf-8") == "#!/bin/sh\necho mine\n"
 
     def test_keep_index_also_removes_the_hook(self, repo: Path) -> None:
         """It is grouped with the generated blocks, not the index (Raghav's call)."""

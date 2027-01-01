@@ -124,10 +124,12 @@ def _print_table(table: Table, repo_path: Path) -> None:
 
 
 def _render_plan(plan: Plan, groups: frozenset[Group], *, heading: str) -> None:
+    from rich.markup import escape
     from rich.table import Table
 
     table = Table(title=heading)
     table.add_column("Group", style="cyan")
+    table.add_column("Label", overflow="fold")
     table.add_column("Path", overflow="fold")
     table.add_column("Note")
 
@@ -141,7 +143,12 @@ def _render_plan(plan: Plan, groups: frozenset[Group], *, heading: str) -> None:
                 note = "[dim]not found[/dim]"
             else:
                 note = _human_size(item.size) if item.size else ""
-            table.add_row(group.value, _shown_path(item.path, plan.repo_path), note)
+            table.add_row(
+                group.value,
+                escape(item.label),
+                _shown_path(item.path, plan.repo_path),
+                note,
+            )
     _print_table(table, plan.repo_path)
 
 
