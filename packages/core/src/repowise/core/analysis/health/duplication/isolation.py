@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import threading
 import traceback
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +49,12 @@ _IN_PROCESS_SPLICE_MAX_CHANGED = 256
 # The same bound for what a changed block pulls in: a few changed files can
 # share windows with thousands. A typical edit reads a handful.
 _IN_PROCESS_SPLICE_MAX_READ = 512
+
+# Files, or rows of git data, in one message to the worker.
+_ROWS_PER_MESSAGE = 1_000
+
+_FileRow = tuple[str, str, str, bool | None]
+_GitMeta = dict[str, dict[str, Any]]
 
 
 def runs_apart(file_count: int, threshold: int = _ISOLATION_FILE_THRESHOLD) -> bool:
@@ -94,13 +102,11 @@ class ScanStop:
 
 def _worker(
     sender: Any,
-    files: list[tuple[str, str, str, bool | None]],
-    git_meta_map: dict[str, dict[str, Any]],
+    inbox: Any,
     window_tokens: int,
     min_lines: int,
     limits: DuplicationLimits | None,
     cache_dir: Path | None,
-    changed_files: set[str] | None,
     splice: bool,
 ) -> None:
     """Run in a fresh interpreter and return only the compact report."""
@@ -108,6 +114,8 @@ def _worker(
         from repowise.core.worker_logging import quiet_worker_logs
 
         quiet_worker_logs()
+        sender.send(None)
+        files, git_meta_map, changed_files = _receive_inputs(inbox)
         parsed_files = [_ParsedFile(_FileInfo(*file_info)) for file_info in files]
         report = detect_clones(
             parsed_files,
@@ -124,6 +132,41 @@ def _worker(
         sender.send((False, traceback.format_exc()))
     finally:
         sender.close()
+
+
+def _input_messages(
+    files: list[_FileRow], git_meta_map: _GitMeta, changed_files: set[str] | None
+) -> Iterator[Any]:
+    """What :func:`_receive_inputs` reads, in parts so no second copy of it all is made."""
+    yield changed_files
+    for start in range(0, len(files), _ROWS_PER_MESSAGE):
+        yield files[start : start + _ROWS_PER_MESSAGE]
+    rows = iter(git_meta_map.items())
+    while part := dict(islice(rows, _ROWS_PER_MESSAGE)):
+        yield part
+    yield None
+
+
+def _receive_inputs(inbox: Any) -> tuple[list[_FileRow], _GitMeta, set[str] | None]:
+    changed_files = inbox.recv()
+    files: list[_FileRow] = []
+    git_meta_map: _GitMeta = {}
+    while (part := inbox.recv()) is not None:
+        if isinstance(part, list):
+            files += part
+        else:
+            git_meta_map.update(part)
+    return files, git_meta_map, changed_files
+
+
+def _send_inputs(outbox: Any, messages: Iterator[Any]) -> None:
+    try:
+        for message in messages:
+            outbox.send(message)
+    except OSError:
+        pass  # the worker is gone, which the thread that watches it reports
+    finally:
+        outbox.close()
 
 
 def _splices_in_process(
@@ -295,17 +338,19 @@ def _detect_in_worker(
 
     context = spawn_context()
     receiver, sender = context.Pipe(duplex=False)
+    inbox, outbox = context.Pipe(duplex=False)
+    # Small arguments only. ``start`` writes them into a pipe whose other end this
+    # process holds too, so with more than the pipe takes it would wait for ever on a
+    # worker that died; the inputs follow on a pipe that breaks with the worker.
     process = context.Process(
         target=_worker,
         args=(
             sender,
-            files,
-            compact_git_meta,
+            inbox,
             window_tokens,
             min_lines,
             limits,
             cache_dir,
-            changed_files,
             splice,
         ),
         name="repowise-duplication",
@@ -313,29 +358,27 @@ def _detect_in_worker(
     try:
         process.start()
     except BaseException:
-        receiver.close()
-        sender.close()
+        for end in (receiver, sender, inbox, outbox):
+            end.close()
         raise
     sender.close()
+    inbox.close()
+    # A thread, as a worker that lives but does not read blocks the write.
+    feeder = threading.Thread(
+        target=_send_inputs,
+        args=(outbox, _input_messages(files, compact_git_meta, changed_files)),
+        name="clone-scan-inputs",
+        daemon=True,
+    )
 
     try:
         if stop is not None:
             stop.watch(process)
-        while not receiver.poll(0.1):
-            check_cancelled()
-            if stop is not None and stop.asked:
-                raise RuntimeError("duplication scan stopped")
-            if not process.is_alive():
-                process.join()
-                raise RuntimeError(
-                    f"duplication worker exited without a result (exit code {process.exitcode})"
-                )
-        try:
-            succeeded, result = receiver.recv()
-        except EOFError as exc:
-            raise RuntimeError(
-                f"duplication worker closed without a result (exit code {process.exitcode})"
-            ) from exc
+        answer = _next_answer(receiver, process, stop)
+        if answer is None:  # not before: until a worker takes it, Windows holds its end open here
+            feeder.start()
+            answer = _next_answer(receiver, process, stop)
+        succeeded, result = answer
         process.join()
         if not succeeded:
             raise RuntimeError(f"duplication worker failed:\n{result}")
@@ -348,3 +391,36 @@ def _detect_in_worker(
             if process.is_alive():
                 process.kill()
                 process.join()
+        if feeder.ident is None:
+            outbox.close()
+        else:
+            feeder.join(timeout=5)  # its pipe broke with the worker
+
+
+def _next_answer(receiver: Any, process: Any, stop: ScanStop | None) -> Any:
+    """What the worker sends next: ``None`` once it can read its inputs, then its report."""
+    while not _answered(receiver):
+        check_cancelled()
+        if stop is not None and stop.asked:
+            raise RuntimeError("duplication scan stopped")
+        # It can have sent its report and ended since the poll.
+        if not process.is_alive() and not _answered(receiver, 0):
+            process.join()
+            raise RuntimeError(
+                f"duplication worker exited without a result (exit code {process.exitcode})"
+            )
+    try:
+        return receiver.recv()
+    except (EOFError, OSError) as exc:
+        process.join(timeout=5)
+        raise RuntimeError(
+            f"duplication worker exited without a result (exit code {process.exitcode})"
+        ) from exc
+
+
+def _answered(receiver: Any, timeout: float = 0.1) -> bool:
+    """Whether the worker sent its report, or closed its end, which ``recv`` tells apart."""
+    try:
+        return receiver.poll(timeout)
+    except OSError:  # Windows raises for a closed end
+        return True
