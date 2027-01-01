@@ -1221,12 +1221,42 @@ class _PerfWalk:
             return False
         return not self._runs_once(call.node)
 
+    def _on_other_receiver(self, call: _Call, loops: list[Node]) -> bool:
+        """Each pass makes *call* on another provider or listener. In a loop around
+        that one the calls could still be one per element, so it does not count."""
+        return (
+            len(loops) == 1
+            and self.dialect.asks_collaborator(call.node, loops[0])
+            and self.source(loops[0]).iterates not in ROW_SOURCES
+        )
+
+    def _clear_refusal(self, call: _Call, start: int, line: int, loops: list[Node]) -> None:
+        """The call kept at *line* stands for every loop call of its name, so it is
+        not batchable only while the later ones are not either."""
+        receivers = self.other_receivers.get(start, set())
+        facts = self.call_facts.get(start, {})
+        kept = facts.get(line)
+        refused = kept is not None and kept.not_batchable
+        if not refused and (call.method, line) not in receivers:
+            return
+        if self._on_other_receiver(call, loops) or (
+            loops and self.dialect.not_batchable(call.node, loops[0], self.loop_kinds)
+        ):
+            return
+        receivers.discard((call.method, line))
+        if refused:
+            facts[line] = replace(kept, not_batchable=None)
+
     def _record_loop_call(self, call: _Call, cur: _Frame, nxt: _Frame) -> None:
         """A loop-nested helper call, kept at the first line it is seen, or at the
         first per-item one when a loop over batches calls the helper before it."""
         targets = self._acc(nxt.start, nxt.func)[0]
         line, start = call.line, nxt.start
+        loops = _enclosing_loops(
+            call.node, self.dialect, self.loop_kinds, self.fn_kinds, self.do_block_loop
+        )
         if call.method in targets:
+            self._clear_refusal(call, start, targets[call.method], loops)
             kept = self.call_facts.get(start, {}).get(targets[call.method])
             if kept is None or not kept.chunked or line == targets[call.method]:
                 return
@@ -1239,15 +1269,7 @@ class _PerfWalk:
         facts = self.loop_facts(call.node, sink=False, per_call=True)
         # Same innermost loop ``loop_facts`` just read. A keyed call clears
         # ``key_unused`` for the whole line, even when its own facts are default.
-        loops = _enclosing_loops(
-            call.node, self.dialect, self.loop_kinds, self.fn_kinds, self.do_block_loop
-        )
-        # In a loop around this one the calls could still be one per element.
-        if (
-            len(loops) == 1
-            and self.dialect.asks_collaborator(call.node, loops[0])
-            and self.source(loops[0]).iterates not in ROW_SOURCES
-        ):
+        if self._on_other_receiver(call, loops):
             self.other_receivers.setdefault(start, set()).add((call.method, line))
         this_keyed = bool(loops) and _loop_key_feeds(call.node, loops[0])
         if this_keyed:

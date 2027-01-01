@@ -53,6 +53,17 @@ def _java_reason(tmp_path: Path, body: str) -> str | None:
         # A key loop around the providers leaves a batch per provider.
         ("for (String i : ids) { for (UserProvider p : all) { p.deleteUser(i); } }", None),
         ("for (String i : ids) { store.deleteUser(i); }", None),
+        # One finding stands for both loops, and the second can be batched.
+        (
+            "for (UserProvider p : all) { p.deleteUser(id); }\n"
+            "for (String i : ids) { store.deleteUser(i); }",
+            None,
+        ),
+        (
+            "for (String i : ids) { return store.deleteUser(i); }\n"
+            "for (String i : ids) { store.deleteUser(i); }",
+            None,
+        ),
     ],
 )
 def test_a_call_on_each_provider_is_not_batchable(
@@ -136,3 +147,16 @@ def test_a_plan_leaves_out_the_site_no_batch_can_hold() -> None:
     assert [loc["file_path"] for loc in plan.plan["affected_locations"]] == ["b.py"]
     assert plan.plan["affected_locations_total"] == 1
     assert "a.py" not in {step["file_path"] for step in plan.plan["steps"]}
+    assert [path[0] for path in plan.plan["paths"]] == ["b.py::run"]
+    assert plan.plan["paths_total"] == 1
+    assert plan.blast_radius == {"files": ["b.py"], "file_count": 1, "call_sites": 1}
+
+
+def test_a_site_that_can_be_batched_is_within_the_evidence_cap() -> None:
+    sink = "core/db.py::delete"
+    rows = [
+        _finding("a.py", 10, call_path=("a.py::run", sink), loop_not_batchable="other_receiver"),
+        _finding("b.py", 20, call_path=("b.py::run", sink)),
+    ]
+    (plan,) = performance_fix_suggestions(build_performance_opportunities(rows, evidence_limit=1))
+    assert [loc["file_path"] for loc in plan.plan["affected_locations"]] == ["b.py"]

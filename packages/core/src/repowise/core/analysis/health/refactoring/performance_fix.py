@@ -354,6 +354,8 @@ def _suggestion(
     locations = _site_locations(evidence)
     left_out = len(_site_locations(opportunity.evidence)) - len(locations)
     total = opportunity.affected_call_sites_total - left_out
+    files = {item["file_path"] for item in evidence}
+    files_left_out = len({item["file_path"] for item in opportunity.evidence} - files)
     # A bulk form belongs on the per-key callee: the shared helper, else the one
     # sink the loop reaches. The loop's own function is where the keys are
     # collected, never what gains the bulk form.
@@ -389,8 +391,9 @@ def _suggestion(
             "intervention_symbol": intervention,
             "affected_locations": locations,
             "affected_locations_total": total,
-            "paths": [item["path"] for item in opportunity.evidence if item.get("path")],
-            "paths_total": opportunity.observations_total,
+            "paths": [item["path"] for item in evidence if item.get("path")],
+            "paths_total": opportunity.observations_total
+            - (len(opportunity.evidence) - len(evidence)),
             "evidence_truncated": opportunity.evidence_truncated,
             "steps": steps,
             "mechanical_steps": mechanical,
@@ -415,9 +418,9 @@ def _suggestion(
         effort_bucket=_MEASURED_EFFORT.get(fix.strategy)
         or edit_effort(sites + (len(intro) + per_site > len(locations))),
         blast_radius={
-            "files": sorted({item["file_path"] for item in opportunity.evidence}),
-            "file_count": opportunity.affected_files_total,
-            "call_sites": opportunity.affected_call_sites_total,
+            "files": sorted(files),
+            "file_count": opportunity.affected_files_total - files_left_out,
+            "call_sites": total,
         },
         confidence=confidence,
         source_biomarker=opportunity.biomarker_type,
