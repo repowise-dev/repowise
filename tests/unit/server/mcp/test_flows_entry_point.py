@@ -64,6 +64,33 @@ async def test_unknown_entry_point_still_reports_not_found(symbol_node):
     assert result["error"] == "Symbol not found: 'NoSuchThing'"
 
 
+@pytest.mark.asyncio
+async def test_trace_follows_the_callee_that_calls_more_when_edges_are_equally_sure(
+    symbol_node, session, repo_id
+):
+    from repowise.server.mcp_server.tool_flows import get_execution_flows
+
+    receipt, to_pay = "src/shop/receipt.py::receipt", "src/shop/prices.py::to_pay"
+    calls = [(_SYMBOL_ID, "src/shop/cart.py::Cart"), (_SYMBOL_ID, receipt), (receipt, to_pay)]
+    session.add_all(
+        GraphEdge(
+            repository_id=repo_id,
+            source_node_id=caller,
+            target_node_id=callee,
+            edge_type="calls",
+            confidence=0.93,
+            resolution_origin="type_engine",
+            created_at=datetime.now(UTC),
+        )
+        for caller, callee in calls
+    )
+    await session.commit()
+
+    result = await get_execution_flows(entry_point=_SYMBOL_ID)
+
+    assert result["flows"][0]["trace"] == [_SYMBOL_ID, receipt, to_pay]
+
+
 async def _effects(entry_point: str = _SYMBOL_ID) -> dict:
     from repowise.server.mcp_server.tool_flows import get_execution_flows
 
