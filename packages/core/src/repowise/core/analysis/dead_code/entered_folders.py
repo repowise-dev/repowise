@@ -35,10 +35,12 @@ _ENTERS = re.compile(
 )
 #: A package manager picks a workspace package by its folder. ``dotnet test --filter`` picks tests.
 _PICKS = re.compile(r"(?<=\s)--(?:workspace|filter)[=\s]\s*" + _PATH)
-#: What ends a command, what only prints, a tool that a manager runs, and the package managers.
+#: What ends a command, what only prints (with its quoted text), up to where a manager starts
+#: another tool, and the package managers.
 _PARTS = re.compile(
-    r"([;&|])|(?i:\b(echo|Write-Host|Write-Output)\b)"
-    r"|(\b(?:exec|dlx)\s+(?:--\s+)?(?![\s-]))|\b(?:p?npm|yarn|bun|turbo|lerna)\b"
+    r"""([;&|])|(?i:\b(echo|Write-Host|Write-Output)\b(?:\s+(?:"[^"]*"|'[^']*'))?)"""
+    r"|(\b(?:exec|dlx)\s+(?:-[^\s;&|]+(?:\s+|$|(?=[;&|])))*+)"
+    r"|\b(?:p?npm|yarn|bun|turbo|lerna)\b"
 )
 _SPACE = re.compile(r"\s*")
 #: The folder an image is built from, in a compose file or a GitHub workflow.
@@ -120,28 +122,48 @@ def _command_folders(line: str) -> Iterator[str]:
     """Each folder a command of *line* enters or picks. In one pass: a minified file is one line."""
     comment = _NO_COMMAND.search(line)
     end = comment.end() if comment is not None else len(line) + 1
-    # From each start on: whether the command prints, and where its last package manager is.
-    starts, states = [0], [(False, 0)]
-    for part in _PARTS.finditer(line):
-        ends, printer, runs = part.groups()
-        prints, manager = (False, 0) if ends else states[-1]
-        starts.append(part.end())
-        # A manager that is only printed runs nothing; ``npm run echo`` still does.
-        if runs:
-            manager = 0
-        elif not (ends or printer or prints):
-            manager = part.end()
-        states.append((prints or bool(printer), manager))
-    for match in _ENTERS.finditer(line):
-        if match.start() < end and not states[bisect_right(starts, match.start()) - 1][0]:
+    states = _CommandStates(line)
+    for match in (*_entering(line, states), *_picking(line, states)):
+        if match.start() < end:
             yield _unquoted(match)
+
+
+class _CommandStates:
+    """Where the commands of a line only print, and where a package manager reads the flags."""
+
+    def __init__(self, line: str) -> None:
+        self._starts, self._states = [0], [(False, 0)]
+        for part in _PARTS.finditer(line):
+            ends, printer, runs = part.groups()
+            prints, manager = (False, 0) if ends else self._states[-1]
+            if runs:
+                manager = 0
+            elif not (ends or printer or prints):
+                manager = part.end()
+            # The text a command prints is part of it; the flags before a tool are the manager's.
+            self._starts.append(part.start() if printer else part.end())
+            self._states.append((prints or bool(printer), manager))
+
+    def at(self, position: int) -> tuple[bool, int]:
+        """Whether the command at *position* prints, and where its package manager ends (or 0)."""
+        return self._states[bisect_right(self._starts, position) - 1]
+
+
+def _entering(line: str, states: _CommandStates) -> Iterator[re.Match[str]]:
+    for match in _ENTERS.finditer(line):
+        prints, _ = states.at(match.start())
+        if not prints:
+            yield match
+
+
+def _picking(line: str, states: _CommandStates) -> Iterator[re.Match[str]]:
     picked = after = 0
     for match in _PICKS.finditer(line):
-        manager = states[bisect_right(starts, match.start()) - 1][1]
+        _, manager = states.at(match.start())
         # A later ``--filter`` may be for the tool that the manager runs.
-        if match.start() < end and manager and (manager > picked or match.start() == after):
+        if manager and (manager > picked or match.start() == after):
             picked, after = match.end(), _SPACE.match(line, match.end()).end()
-            yield _unquoted(match)
+            yield match
 
 
 def _copied_folders(text: str) -> Iterator[str]:

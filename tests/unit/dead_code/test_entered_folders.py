@@ -142,12 +142,19 @@ def test_a_manifest_that_holds_no_scripts_enters_nothing(text: str) -> None:
         ("pnpm exec dotnet test --filter web", set()),
         ("npm exec -- tool --workspace web", set()),
         ("npm exec --workspace web -- tsc", {"web"}),
+        ("npm exec --workspace=web", {"web"}),
+        ("npm exec --workspace=web; npm ci", {"web"}),
+        ("npm exec --yes -- dotnet test --filter web", set()),
+        ('echo "build && cd web && npm ci"', set()),
+        ("echo 'npm --workspace web test'", set()),
+        ('sh -c "echo start && cd web"', {"web"}),
+        ('echo "start" && cd web', {"web"}),
         ("echo npm --workspace web", set()),
         ("echo done; npm --workspace web test", {"web"}),
         ("npm ci; tool --workspace web", set()),
     ],
 )
-def test_a_package_manager_picks_by_folder(command: str, folders: set[str]) -> None:
+def test_a_command_names_a_folder_only_where_it_works_in_it(command: str, folders: set[str]) -> None:
     assert entered_folders([("a.sh", command)], {"api", "web"}) == folders
 
 
@@ -157,7 +164,7 @@ def test_spaces_before_a_copy_from_another_stage_are_read_once() -> None:
 
 
 @pytest.mark.timeout(60)
-@pytest.mark.parametrize("unit", ["a", " ", "a ", "cd x ", "npm ", "npm --filter x y", " --filter x", "echo cd x ", "${{ ", "<!--", '"'])
+@pytest.mark.parametrize("unit", ["a", " ", "a ", "cd x ", "npm ", "npm --filter x y", " --filter x", "echo cd x ", 'echo "a ', "npm exec -a ", "exec -", "${{ ", "<!--", '"'])
 def test_one_very_long_line_is_read_in_linear_time(unit: str) -> None:
     line = unit * (1_000_000 // len(unit))
     texts = [("a.csproj", line), ("ci.yml", line), ("Dockerfile", f"COPY {line}"), ("a.sh", "cd web")]
