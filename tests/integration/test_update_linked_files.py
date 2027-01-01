@@ -104,3 +104,24 @@ def test_a_link_is_found_by_the_file_it_ends_at(tmp_path, absolute) -> None:
         committed = {diff.path for diff in ChangeDetector(tmp_path).get_changed_files()}
         assert committed == {"alias.py", "current", "pkg/core.py"}
     repo.close()
+
+
+def test_a_link_that_now_leaves_the_folder_is_dropped_unread(tmp_path) -> None:
+    repo = git.Repo.init(tmp_path)
+    module = tmp_path / "svc"
+    for folder in (module / "pkg", tmp_path / "other"):
+        folder.mkdir(parents=True)
+        (folder / "core.py").write_text(_CORE, encoding="utf-8")
+    try:
+        (module / "current").symlink_to("pkg", target_is_directory=True)
+        (module / "alias.py").symlink_to(Path("current", "core.py"))
+    except OSError:
+        pytest.skip("this machine makes no symbolic links")
+    repo.git.add("-A")
+    repo.git.execute(["git", *_WHO, "commit", "-qm", "start"])
+    (module / "current").unlink()
+    (module / "current").symlink_to(Path("..", "other"), target_is_directory=True)
+    repo.git.execute(["git", *_WHO, "commit", "-qam", "another folder"])
+    (alias,) = (d for d in ChangeDetector(module).get_changed_files() if d.path == "alias.py")
+    assert (alias.status, alias.new_parsed) == ("deleted", None)
+    repo.close()

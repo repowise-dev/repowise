@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Literal
 import structlog
 
 from ..author_identity import clean_git_text
+from ..fsutils import link_leaves
 from .models import FileInfo, ParsedFile, Symbol
 from .traverser import _detect_language, is_candidate_source_path, is_repowise_output
 
@@ -250,7 +251,7 @@ class ChangeDetector:
         out: list[FileDiff] = []
         for link in self._links_to(known) - known:
             abs_path = self.repo_path / link
-            if abs_path.is_file():
+            if abs_path.is_file() and not link_leaves(abs_path, self.repo_path):
                 diff = self._added_from_disk(link, abs_path, status="modified")
                 out.append(self._unindexable_as_deleted(diff))
             else:
