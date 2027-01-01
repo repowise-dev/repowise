@@ -2237,6 +2237,29 @@ def test_codex_preserves_an_env_sub_table(tmp_path: Path) -> None:
     assert servers["other"] == {"command": "x"}
 
 
+def test_codex_rewrites_an_odd_env_name_and_keeps_the_comments_after_it(tmp_path: Path) -> None:
+    """A name with a dot is a path unless it is quoted, and the comment is the next table's."""
+    import tomllib
+
+    from repowise.cli.agent_targets.targets import codex as codex_target
+
+    config_path = tmp_path / ".codex" / "config.toml"
+    config_path.parent.mkdir()
+    config_path.write_text(
+        '[mcp_servers.repowise]\ncommand = "old"\n\n'
+        '[mcp_servers.repowise.env]\n"log.level" = "debug"\n\n'
+        '# my own server\n[mcp_servers.other]\ncommand = "x"\n',
+        encoding="utf-8",
+    )
+
+    codex_target.TARGET.install(Scope.PROJECT, repo_path=tmp_path)
+
+    text = config_path.read_text(encoding="utf-8")
+    servers = tomllib.loads(text)["mcp_servers"]
+    assert servers["repowise"]["env"] == {"log.level": "debug"}
+    assert "# my own server\n[mcp_servers.other]" in text
+
+
 def test_codex_refuses_a_value_it_cannot_rewrite_without_a_traceback(tmp_path: Path) -> None:
     """This runs inside ``init`` with no try around it, so it must not raise raw.
 

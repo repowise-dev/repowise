@@ -35,6 +35,11 @@ from ..types import FileAction
 from .json_merge import json_deep_equal
 
 
+def _toml_key(key: str) -> str:
+    """*key* bare where TOML allows it, else quoted: an ``env`` name may hold a dot."""
+    return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else json.dumps(key)
+
+
 def toml_value(value: object) -> str:
     """Encode a scalar, list or inline table as TOML.
 
@@ -62,7 +67,7 @@ def toml_value(value: object) -> str:
     if isinstance(value, float):
         return repr(value)
     if isinstance(value, dict) and all(isinstance(key, str) for key in value):
-        rendered = ", ".join(f"{key} = {toml_value(item)}" for key, item in value.items())
+        rendered = ", ".join(f"{_toml_key(key)} = {toml_value(item)}" for key, item in value.items())
         return f"{{ {rendered} }}" if rendered else "{}"
     if isinstance(value, list) and all(isinstance(item, str) for item in value):
         return f"[{', '.join(json.dumps(item) for item in value)}]"
@@ -72,7 +77,7 @@ def toml_value(value: object) -> str:
 def table_block(table_name: str, values: dict[str, object]) -> str:
     """Render ``[table_name]`` and its key/value lines, without a trailing newline."""
     lines = [f"[{table_name}]"]
-    lines.extend(f"{key} = {toml_value(value)}" for key, value in values.items())
+    lines.extend(f"{_toml_key(key)} = {toml_value(value)}" for key, value in values.items())
     return "\n".join(lines)
 
 
@@ -128,12 +133,13 @@ def replace_table(existing_text: str, table_name: str, block: str) -> str:
     Matches the table header at a line start through to the next header or end
     of input, so sibling tables and everything between them survive verbatim.
     A sub-table (``[table_name.env]``) goes too: the parsed table the caller
-    renders into *block* already holds it as an inline value.
+    renders into *block* already holds it as an inline value. The comments after a
+    removed table stay.
     """
     table_re = re.compile(
         r"(?ms)^\s*\[" + re.escape(table_name) + r"(?:\.[^\]\n]+)?\]\s*\n.*?(?=^\s*\[|\Z)",
     )
-    merged_text = table_re.sub("", existing_text).rstrip()
+    merged_text = table_re.sub(_keep_trailing_noise, existing_text).rstrip()
     return f"{merged_text}\n\n{block}\n" if merged_text else f"{block}\n"
 
 
@@ -146,18 +152,26 @@ def replace_table(existing_text: str, table_name: str, block: str) -> str:
 _TRAILING_NOISE = re.compile(r"^[ \t]*(#.*)?$")
 
 
+def _keep_trailing_noise(match: re.Match[str]) -> str:
+    """The comments and blank lines that end a matched table: they may belong to the next one."""
+    lines = match.group(0).splitlines(keepends=True)
+    cut = len(lines)
+    while cut > 0 and _TRAILING_NOISE.match(lines[cut - 1].rstrip("\r\n")):
+        cut -= 1
+    return "".join(lines[cut:])
+
+
 def remove_table(existing_text: str, table_name: str) -> str:
     """Strip *table_name* from *existing_text*, keeping every comment.
 
     Uses the bare-header form of :func:`replace_table`'s pattern (it does not
-    match sub-tables, so a sub-table spelling is kept with a reason), and then does
-    something that function does not: **peels the trailing comments and blank
-    lines back off the match before deleting it.**
+    match sub-tables, so a sub-table spelling is kept with a reason), and like it
+    **peels the trailing comments and blank lines back off the match before
+    deleting it.**
 
     That step is the whole function. The shared pattern runs to the next table
     header, and ``\\s`` does not match a ``#``, so a comment line never ends the
-    span. On the merge path the consequence is a lost comment. On this path it
-    was far worse: everything from our header to the next live header was
+    span. Without the step, everything from our header to the next live header was
     consumed, so a file whose remainder was a commented-out server and the
     user's notes came back empty, and the caller read empty as "this file was
     ours" and deleted it. An empty parse is not an empty file, and an emptiness
@@ -176,13 +190,6 @@ def remove_table(existing_text: str, table_name: str) -> str:
     table_re = re.compile(
         r"(?ms)^\s*\[" + re.escape(table_name) + r"\]\s*\n.*?(?=^\s*\[|\Z)",
     )
-
-    def _keep_trailing_noise(match: re.Match[str]) -> str:
-        lines = match.group(0).splitlines(keepends=True)
-        cut = len(lines)
-        while cut > 0 and _TRAILING_NOISE.match(lines[cut - 1].rstrip("\r\n")):
-            cut -= 1
-        return "".join(lines[cut:])
 
     remaining = table_re.sub(_keep_trailing_noise, existing_text)
     if not remaining.strip():
