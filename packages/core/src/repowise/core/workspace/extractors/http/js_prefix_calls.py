@@ -34,6 +34,9 @@ _SETTING = (
     r"|['\"`](?:https?://[^/'\"`]+/?)?['\"`])"
 )
 _HOST_VALUE_RE = re.compile(rf"{_SETTING}(?:\s*(?:\|\||\?\?)\s*{_SETTING})*")
+_TYPE = r"(?::(?:[^=;\n]|=>)*?)?"  # of a declared name, a function type too
+_LOCAL_NAME_RE = re.compile(r"(?<![\w$.])[A-Za-z_$][\w$]*")
+_STRING_RE = re.compile(r"""(['"])[^'"\n]*\1""")
 _WRITES_A_PATH_RE = re.compile(r"""[`'"](?:\$\{[^{}]*\}|https?://[^/'"`]+)?/[\w$]""")
 
 
@@ -50,7 +53,7 @@ def settle_prefix_call(ctx: ScanContext, url: str) -> tuple[str, bool]:
     content = ctx.uncommented
     name, arguments = m.group("name"), url[m.end() : close]
     heads = _heads(content, name)
-    if "/" not in arguments and _is_the_one_called(ctx, name, heads):
+    if not _holds_a_slash(content, arguments) and _is_the_one_called(ctx, name, heads):
         body = _function_body(content, heads[0])
         text = _only_text(*body) if body else None
         text = text and _filled(content, heads[0].end() - 1, text)
@@ -64,7 +67,7 @@ def settle_prefix_call(ctx: ScanContext, url: str) -> tuple[str, bool]:
 def _heads(content: str, name: str) -> list[re.Match[str]]:
     """Where *content* declares *name*, each up to the parameters it opens, if it does."""
     declared = rf"function\s+{re.escape(name)}\s*(?:<[^<>()]*>\s*)?(?P<paren>\()"
-    held = rf"(?:const|let|var)\s+{re.escape(name)}\s*(?::[^=\n]*)?=(?![=>])\s*(?P<arrow>\()?"
+    held = rf"(?:const|let|var)\s+{re.escape(name)}\s*{_TYPE}=(?![=>])\s*(?P<arrow>\()?"
     head = rf"^(?P<inner>[ \t]*)(?P<words>(?:\w+[ \t]+)*?)(?:{declared}|{held})"
     return list(re.finditer(head, content, re.MULTILINE))
 
@@ -82,15 +85,21 @@ def _is_the_one_called(ctx: ScanContext, name: str, heads: list[re.Match[str]]) 
 
 
 def _writes_a_path(content: str, head: re.Match[str]) -> bool:
-    """Whether what *head* declares writes a path, itself or through a constant of the file."""
+    """Whether what *head* declares writes a path, or uses a name that may hold one."""
     body = _function_body(content, head) if head["paren"] or head["arrow"] else None
     if body is None:  # `id => ...`: up to the next line that starts no further in
         end = re.compile(rf"\n(?={head['inner']}[\w$@}}])").search(content, head.end())
         body = content[head.end() : end.start() if end else len(content)], False
     if _WRITES_A_PATH_RE.search(body[0]):
         return True
-    constants = string_constants(content, JS_SYNTAX).items()
-    return any(_WRITES_A_PATH_RE.match(v) and _names(body[0], k) for k, v in constants)
+    names = set(_LOCAL_NAME_RE.findall(_STRING_RE.sub("", body[0])))
+    return not all(_is_host(content, name) for name in names)
+
+
+def _holds_a_slash(content: str, arguments: str) -> bool:
+    """Whether one of *arguments*, or the value of a name in them, is written with a slash."""
+    values = (v for name in _LOCAL_NAME_RE.findall(arguments) for v in _values(content, name))
+    return any("/" in text for text in (arguments, *values))
 
 
 def _named_apart(ctx: ScanContext, name: str, head: re.Match[str]) -> bool:
@@ -146,11 +155,16 @@ def _is_host(content: str, name: str) -> bool:
     name = name.strip()
     if not _NAME_RE.fullmatch(name):
         return False
-    root = re.escape(name.split(".")[0])
-    if re.search(rf"\b(?:const|let|var)\s*[{{\[][^}}\]=]*(?<![\w$]){root}(?![\w$])", content):
-        return False
-    given = rf"(?<![\w$.]){root}\s*(?::[^=;\n]+)?(?:[+|&?]{{1,2}})?=(?![=>])\s*([^;]*?)\s*(?:;|\n(?=\w)|\Z)"
-    return all(_HOST_VALUE_RE.fullmatch(m.group(1)) for m in re.finditer(given, content))
+    name = name.split(".")[0]
+    root = re.escape(name)
+    taken = rf"\b(?:const|let|var)\s*[{{\[][^}}\]=]*(?<![\w$]){root}(?![\w$])|\bfunction\s+{root}\b"
+    return not re.search(taken, content) and all(map(_HOST_VALUE_RE.fullmatch, _values(content, name)))
+
+
+def _values(content: str, name: str) -> list[str]:
+    """What *content* gives *name*, where it declares it and wherever it changes it."""
+    given = rf"(?<![\w$.]){re.escape(name)}\s*{_TYPE}(?:[+|&?]{{1,2}})?=(?![=>])\s*([^;]*?)\s*(?:;|\n(?=\w)|\Z)"
+    return [m.group(1) for m in re.finditer(given, content)]
 
 
 def _function_body(content: str, head: re.Match[str]) -> tuple[str, bool] | None:
