@@ -59,7 +59,40 @@ describe("PackageDepsTable (virtualized)", () => {
 
     expect(screen.getByText("com.acme:shared")).toBeInTheDocument();
     expect(screen.getByText("maven_coordinate")).toBeInTheDocument();
-    expect(screen.getByText("unique_workspace_coordinate")).toBeInTheDocument();
+    expect(screen.getByText("Matched by Maven coordinate")).toBeInTheDocument();
+  });
+
+  it("formats known, unknown, custom-labelled, and missing resolution bases", () => {
+    render(
+      <PackageDepsTable
+        deps={[
+          dep({
+            source_repo: "a",
+            resolution_basis: "unique_workspace_package_name",
+          }),
+          dep({
+            source_repo: "b",
+            resolution_basis: "custom_workspace_signal",
+          }),
+          dep({
+            source_repo: "c",
+            resolution_basis: "",
+          }),
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("Matched by package name")).toBeInTheDocument();
+    expect(screen.getByText("custom workspace signal")).toBeInTheDocument();
+    expect(screen.queryByText("unique_workspace_package_name")).not.toBeInTheDocument();
+
+    render(
+      <PackageDepsTable
+        deps={[dep({ source_repo: "d", resolution_basis: "unique_workspace_package_name" })]}
+        basisLabels={{ unique_workspace_package_name: "Custom host label" }}
+      />,
+    );
+    expect(screen.getByText("Custom host label")).toBeInTheDocument();
   });
 
   it("keeps distinct Maven artifacts as distinct virtual rows", () => {
