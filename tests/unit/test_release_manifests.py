@@ -14,6 +14,9 @@ Deliberately out of scope:
   correct for it to differ here.
 * ``packages/vscode/package.json`` is an independent version line with its own
   tag namespace.
+* ``plugins/claude-directory/.claude-plugin/plugin.json`` is the hosted-only
+  plugin for the Claude directory. It ships no engine code, so it is bumped
+  only when its own skills, commands or manifest change.
 
 ``server.json`` also has to stay factually true about the CLI it describes, not
 just current. It told installers the repository path was required while
