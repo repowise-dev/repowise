@@ -5,7 +5,8 @@ Recognises ``reqwest`` method calls whose URL is recoverable at the call site:
 * string literals: ``client.get("http://host/path")`` / ``reqwest::get("...")``;
 * ``format!`` templates: ``client.get(format!("{}/systems/{}", base, id))``,
   where the leading ``{}`` is the base placeholder and interior ``{}`` collapse
-  to ``{param}``.
+  to ``{param}``;
+* ``client.request(Method::PUT, ...)`` with either URL.
 
 Calls with a bare variable URL (``client.get(&url)``) are left unmatched. Hyper
 is lower level, its method is set apart from the URI, and is not modelled.
@@ -38,16 +39,23 @@ _FREE_LIT_RE = re.compile(rf"""\breqwest::({_VERBS})\s*\(\s*&?\s*"([^"]*)\"""")
 _METHOD_FMT_RE = re.compile(rf"""\.({_VERBS})\s*\(\s*&?\s*(format!\s*\(\s*"[^"]*")""")
 # reqwest::get(format!("...", ...))
 _FREE_FMT_RE = re.compile(rf"""\breqwest::({_VERBS})\s*\(\s*&?\s*(format!\s*\(\s*"[^"]*")""")
+# client.request(Method::PUT, "...") and its format! form.
+_REQUEST_LIT_RE = re.compile(
+    r"""\.request\s*\(\s*(?:reqwest::)?Method::([A-Z]+)\s*,\s*&?\s*"([^"]*)\""""
+)
+_REQUEST_FMT_RE = re.compile(
+    r"""\.request\s*\(\s*(?:reqwest::)?Method::([A-Z]+)\s*,\s*&?\s*(format!\s*\(\s*"[^"]*")"""
+)
 
 _ORIGIN = ContractOrigin.NAME_HEURISTIC  # `.get(` on any receiver
 
 
 def reqwest_calls(content: str) -> Iterator[ClientCallMatch]:
-    for rx in (_METHOD_LIT_RE, _FREE_LIT_RE):
+    for rx in (_METHOD_LIT_RE, _FREE_LIT_RE, _REQUEST_LIT_RE):
         yield from matches_in(
             content, rx, client="reqwest", url_group=2, method_group=1, origin=_ORIGIN
         )
-    for rx in (_METHOD_FMT_RE, _FREE_FMT_RE):
+    for rx in (_METHOD_FMT_RE, _FREE_FMT_RE, _REQUEST_FMT_RE):
         for m in rx.finditer(content):
             # Only the template is read; the closing paren completes the call
             # expression for the resolver without scanning the arguments.

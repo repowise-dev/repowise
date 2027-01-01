@@ -875,6 +875,21 @@ async def me(): ...
         assert consumers[0].contract_id == "http::GET::/systems/{param}"
         assert consumers[0].meta.get("base_stripped") is True
 
+    def test_rust_reqwest_request_names_its_method(self, tmp_path: Path) -> None:
+        self._write_file(tmp_path, "src/client.rs", """
+            use reqwest::Method;
+            let a = client.request(Method::PUT, "http://svc/api/users").send().await?;
+            let b = client
+                .request(reqwest::Method::DELETE, format!("{}/api/users/{}", base, id))
+                .send();
+            let c = client.request(method, "http://svc/api/any").send();
+        """)
+        contracts = HttpExtractor().extract(tmp_path, "web")
+        assert {c.contract_id for c in contracts} == {
+            "http::PUT::/api/users",
+            "http::DELETE::/api/users/{param}",
+        }
+
     def test_rust_reqwest_ignores_map_get(self, tmp_path: Path) -> None:
         # A HashMap-style .get("key") has no slash and must not look like a route.
         self._write_file(tmp_path, "src/lookup.rs", """
