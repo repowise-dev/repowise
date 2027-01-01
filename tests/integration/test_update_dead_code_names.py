@@ -31,6 +31,11 @@ _FILES = {
     ),
     "docs/guide.md": "# Guide\n\nPlain words.\n",
 }
+# The page computes which script it loads: ``numberFormat`` is one while a file names it.
+_FILES |= {
+    "web/page.ftl": '<script src="js/${key}.js"></script>\n',
+    "web/js/numberFormat.js": "export function start() {\n  return 1;\n}\n",
+}
 _NAMING = {"docs/guide.md": "# Guide\n\nCall `old_total` and read OldReport.\n"}
 _PLAIN = {"docs/guide.md": "# Guide\n\nOther plain words.\n"}
 
@@ -68,3 +73,23 @@ def test_a_documents_edit_moves_the_findings_it_names(
     ):
         assert before[key] != after[key]
     assert bool(after["pkg/totals.py", "old_total", "unused_export"][1]) is safe
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["named", "not-named-any-more"])
+def test_a_document_that_names_a_computed_script_moves_its_finding(
+    tmp_path, monkeypatch, named
+) -> None:
+    """The script has no finding while the document names it, so no stored row tells."""
+    naming, plain = ({"docs/guide.md": f"# Guide\n\n{t}\n"} for t in ("Set numberFormat.", "Plain."))
+    start, edit = (plain, naming) if named else (naming, plain)
+    repo = _Repo(tmp_path, monkeypatch)
+    repo.commit(_FILES)
+    repo.init()
+    repo.commit(start)
+    script = ("web/js/numberFormat.js", None, "unreachable_file")
+    assert (script in _findings(repo.run(repo.path, _UPDATE))) is named
+
+    repo.commit(edit)
+    after = _findings(repo.run(repo.path, _UPDATE))
+    assert after == _findings(repo.fresh())
+    assert (script in after) is not named

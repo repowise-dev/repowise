@@ -2479,7 +2479,7 @@ def _prose_names_moved(run: UpdateRun) -> bool:
     if not names:
         return False
     judged = _names_judged_dead(run)
-    return judged is None or not names.isdisjoint(judged)
+    return judged is None or not names.isdisjoint(judged) or _names_a_computed_script(run, names)
 
 
 def _prose_before_and_now(run: UpdateRun) -> list[tuple[bool, Words, Words]] | None:
@@ -2510,12 +2510,22 @@ def _paths_written(text: Words) -> set[bytes]:
     return {token for token in written if b"." in token or b"/" in token}
 
 
+def _names_a_computed_script(run: UpdateRun, names: set[bytes]) -> bool:
+    """Whether one of *names* picks a script a page loads by a computed name: such a
+    script has no finding while a document writes its name."""
+    from repowise.core.analysis.dead_code.analyzer import unread_texts
+    from repowise.core.analysis.dead_code.text_loads import computed_script_named
+
+    stats = getattr(run.graph_builder, "traversal_stats", None)
+    unread = stats.unindexed_source_files() if stats is not None else []
+    return computed_script_named(
+        names, run.source_map, unread_texts(run.repo_path, unread, pages_too=True)
+    )
+
+
 def _names_judged_dead(run: UpdateRun) -> set[bytes] | None:
     """The names a mention in a document speaks for: those of the symbols with a stored
     finding, and those an unreachable file declares. ``None`` when the store cannot be read.
-
-    Ceiling: a file left out because a page loads it by a computed name, which only a
-    document writes, has no finding and is not asked about.
     """
     from repowise.core.persistence.crud import get_dead_code_findings
     from repowise.core.persistence.crud.repository import read_repo_store

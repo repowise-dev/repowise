@@ -45,6 +45,7 @@ def _run(tmp_path, *paths: str, **overrides) -> SimpleNamespace:
         "affected": SimpleNamespace(regenerate=[]),
         "stale_deterministic_ids": set(),
         "docs_base_lost": False,
+        "graph_builder": None,
         "index_only": False,
         "source_map": {"src/a.py": b""},
         "state": {"docs_mode": "deterministic"},
