@@ -883,8 +883,13 @@ class DecisionExtractor:
         *,
         on_step: Any | None = None,
         enabled_sources: Collection[str] | None = None,
+        timeout: float | None = None,
     ) -> DecisionExtractionReport:
         """Run all capture sources in parallel. LLM failures are caught per-source.
+
+        *timeout* is how many seconds the sources get together. One still
+        running then is stopped and named in ``failures``; the finished ones
+        keep what they found.
 
         *on_step* is an optional callable invoked with the source name as each
         sub-extractor finishes (the names in :data:`SOURCE_NAMES`). Used by the
@@ -901,22 +906,26 @@ class DecisionExtractor:
 
         failures: dict[str, str] = {}
         self._failed_calls.clear()
+        # One moment for all: a source that starts late gets no extra time.
+        deadline = None if timeout is None else asyncio.get_running_loop().time() + timeout
 
         async def _safe_source(name: str, coro_fn: Any) -> list[ExtractedDecision]:
+            limit = asyncio.timeout_at(deadline)
             try:
                 logger.info("decision_extractor.starting", source=name)
-                result = await coro_fn()
+                async with limit:
+                    result = await coro_fn()
                 logger.info("decision_extractor.finished", source=name, count=len(result))
                 return result
             except Exception as exc:
                 # Recorded as well as logged: the CLI pins core logging to
                 # ERROR, so the report is where a failed source shows up.
-                failures[name] = f"{type(exc).__name__}: {redact_secrets(str(exc))}"
-                logger.warning(
-                    "decision_extractor.source_failed",
-                    source=name,
-                    error=redact_secrets(str(exc)),
-                )
+                if limit.expired():
+                    error = f"stopped at the {timeout:g} s limit"
+                else:
+                    error = f"{type(exc).__name__}: {redact_secrets(str(exc))}"
+                failures[name] = error
+                logger.warning("decision_extractor.source_failed", source=name, error=error)
                 return []
             finally:
                 if on_step:

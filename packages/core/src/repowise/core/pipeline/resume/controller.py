@@ -81,6 +81,11 @@ async def _refresh_planner_stats(session_factory: Any, timings: Any | None) -> N
         logger.warning("resume_checkpoint_planner_stats_failed", error=str(exc))
 
 
+def _every_source_finished(decision_report: Any | None) -> bool:
+    """Whether extraction ran and no source failed or was stopped at the limit."""
+    return decision_report is not None and not getattr(decision_report, "failures", None)
+
+
 class ResumeController:
     """Coordinates skip/persist/rehydrate for one pipeline run."""
 
@@ -268,7 +273,6 @@ class ResumeController:
         decision_report: Any | None,
         git_metadata_list: list[dict],
         dead_code_failed: bool = False,
-        decisions_deferred: bool = False,
         doc_drift_report: Any | None = None,
         vector_store: Any | None = None,
         repo_path: str | None = None,
@@ -321,16 +325,12 @@ class ResumeController:
         # A best-effort step the write logged and skipped is retried by the
         # final persist, which writes the analysis rows again only then.
         self._analysis_persisted = complete is not False
-        extraction_completed = decision_report is not None
-        decisions_count = (
-            len(getattr(decision_report, "decisions", []) or []) if extraction_completed else 0
-        )
+        decisions_count = len(getattr(decision_report, "decisions", None) or [])
         await self._ledger.mark_completed(
             ResumePhase.ANALYSIS,
             metadata={
-                "decision_extraction_completed": extraction_completed,
+                "decision_extraction_completed": _every_source_finished(decision_report),
                 "decisions_count": decisions_count,
-                "decisions_deferred": decisions_deferred,
             },
         )
         logger.info("resume_checkpoint_analysis", repo_id=self._repo_id)
@@ -341,15 +341,14 @@ class ResumeController:
         return job.metadata.get("decisions_read") if job is not None else None
 
     async def has_completed_decision_extraction(self) -> bool:
-        """True iff the completed ANALYSIS phase recorded that decision extraction ran."""
+        """True iff the completed ANALYSIS phase recorded that every decision source finished."""
         job = await self._ledger.get_completed_job(ResumePhase.ANALYSIS)
         if job is None:
             return False
-        if job.metadata.get("decision_extraction_completed") is True:
-            return True
-        if job.metadata.get("decisions_deferred") is True:
-            # Rows in the store are an earlier run's, not this one's.
-            return False
+        recorded = job.metadata.get("decision_extraction_completed")
+        if recorded is not None:
+            return recorded is True
+        # A ledger from before the mark was kept: stored rows are the only sign.
         from repowise.core.persistence import get_session
         from repowise.core.persistence.crud import list_decisions
 
@@ -372,7 +371,8 @@ class ResumeController:
         repo_path: str | None = None,
         decisions_read: str | None = None,
     ) -> bool:
-        """Persist decisions extracted after the analysis checkpoint and record completion.
+        """Persist decisions extracted after the analysis checkpoint and record completion,
+        unless a source failed: a resumed run then reads them again.
 
         False when the write failed, which was then said to the user.
         """
@@ -393,7 +393,10 @@ class ResumeController:
                 await persist_analysis(view, session, self._repo_id)
             decisions_count = len(getattr(decision_report, "decisions", []) or [])
             # Only on a completed analysis: the mark must not stand in for a failed one.
-            if await self._ledger.get_completed_job(ResumePhase.ANALYSIS) is not None:
+            if (
+                _every_source_finished(decision_report)
+                and await self._ledger.get_completed_job(ResumePhase.ANALYSIS) is not None
+            ):
                 await self.mark_decision_extraction_completed(
                     decisions_count, decisions_read=decisions_read
                 )
