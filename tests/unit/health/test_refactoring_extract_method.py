@@ -751,6 +751,59 @@ def test_java_extraction_inside_caught_io_exceptions_does_not_add_throws():
     assert sum("catch (IOException e)" in line for line in lifted) == 3
 
 
+def _uri_parts_in_try(opening: str, handlers: str, throws: str = "") -> str:
+    """``_URI_PARTS_JAVA`` with its lines after the guard in ``opening ... handlers``."""
+    return (
+        _URI_PARTS_JAVA.replace(" throws IOException", throws)
+        .replace('    out.put("host", host);', f'    {opening}\n    out.put("host", host);')
+        .replace("    return out;\n", f"    {handlers}\n    return out;\n")
+    )
+
+
+@pytest.mark.parametrize(
+    ("opening", "handlers", "host", "expected"),
+    [
+        ("try {", "} catch (IOException e) { log(e); }", "", "throws IOException"),
+        ("try {", "} catch (IOException | java.sql.SQLException e) { log(e); }", "",
+         "throws IOException, java.sql.SQLException"),
+        ("try {", "} catch (SQLException e) { log(e); }", " throws IOException",
+         "throws IOException, SQLException"),
+        ("try {", "} catch (IOException | /* db */ SQLException e) { log(e); }", "",
+         "throws IOException, SQLException"),
+        # Nothing passes the inner handler, which catches everything and keeps it.
+        ("try { try {", "} catch (Exception e) { log(e); } } catch (SQLException e) { log(e); }",
+         " throws IOException", "throws IOException, Exception"),
+        # The host's own clause covers what is caught.
+        ("try {", "} catch (SQLException e) { log(e); }", " throws Exception", "throws Exception"),
+        ("try {", "} catch (SQLException e) { log(e); }", " throws app.Exception",
+         "throws app.Exception, SQLException"),
+        ("try { try {", "} catch (IOException e) { log(e); } } catch (SQLException e) { log(e); }",
+         "", "throws IOException, SQLException"),
+        # Re-raised: the host already declares whatever passes.
+        ("try {", "} catch (Exception e) { log(e); throw e; }", " throws IOException",
+         "throws IOException"),
+        ("try {", "} catch (Exception e) {\ntry { log(e); } catch (Oops x) { throw e; }\n}",
+         " throws IOException", "throws IOException"),
+        # The handler re-raises another exception than its own.
+        ("try {", "} catch (IOException e) {\ntry { log(e); } catch (Oops x) { throw x; }\n}", "",
+         "throws IOException"),
+        ("try {", "} catch (NumberFormatException | java.lang.Error e) { log(e); }", "", None),
+        ("try {", "} catch (app.SecurityException e) { log(e); }", "",
+         "throws app.SecurityException"),
+        ("try {", "} finally { log(out); }", "", None),
+    ],
+)  # fmt: skip
+def test_java_helper_declares_what_a_try_around_its_lines_catches(
+    opening: str, handlers: str, host: str, expected: str | None
+):
+    plan = _detect_in("java", "java", _uri_parts_in_try(opening, handlers, host)).plan
+    header = plan["new_symbol"]["signature_text"]
+
+    assert header.partition(") ")[2] == (f"{expected} {{" if expected else "{")
+    notes = [n for n in plan["new_symbol"].get("notes", ()) if "catches" in n]
+    assert bool(notes) == (expected is not None and expected != host.strip())
+
+
 def test_issue_3823_try_resource_type_flows_through_detector():
     src = _URI_PARTS_JAVA.replace(
         "static Map<String, Object> parts(URI uri, Writer log) throws IOException {",

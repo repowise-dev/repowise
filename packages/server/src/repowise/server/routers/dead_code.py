@@ -89,7 +89,12 @@ async def list_dead_code(
     elif min_confidence is None:
         min_confidence = LIST_FLOOR if status == "open" else EVERYTHING_STORED
     filters = FindingFilters(
-        kind=None, safe_only=safe_only, min_confidence=min_confidence, directory=None, owner=None
+        kind=None,
+        safe_only=safe_only,
+        min_confidence=min_confidence,
+        directory=None,
+        owner=None,
+        fold=status == "open",
     )
     findings = serve_findings(rows, **cross_repo_cut_inputs(request, repo_id), filters=filters)
     # Production code only, as the summary counts it.

@@ -314,6 +314,16 @@ export function DeadCodeView({
     }
   };
 
+  // The list names the symbols of an unreachable file in its row, so an answer
+  // to that row can bring them back as rows of their own.
+  const refreshAfter = (changed: (DeadCodeFinding | undefined)[]) => {
+    void mutateSummary();
+    if (changed.some((f) => f?.kind === "unreachable_file")) {
+      void mutateFindings();
+      void mutateNeedALook();
+    }
+  };
+
   // Row-level patch with optimistic undo toast; injected into the table.
   const handlePatch = async (id: string, patch: { status: DeadCodeStatus }) => {
     // Look in the slice on screen: reopening acts on the review list,
@@ -324,7 +334,7 @@ export function DeadCodeView({
     setOverrides((prev) => ({ ...prev, [id]: updated }));
     // The lede is a server-derived count of the open slice; without this it
     // drifts by one on every row action and quietly disagrees with the table.
-    void mutateSummary();
+    refreshAfter([finding]);
     toast.success(`Finding ${patch.status.replace(/_/g, " ")}`, {
       action: {
         label: "Undo",
@@ -334,7 +344,7 @@ export function DeadCodeView({
             // Put the row back on screen; a server-confirmed revert that only
             // lands in the database is indistinguishable from a failed undo.
             setOverrides((prev) => ({ ...prev, [id]: reverted }));
-            void mutateSummary();
+            refreshAfter([finding]);
           } catch (err) {
             toast.error(`Couldn't undo: ${toFriendlyMessage(err)}`);
           }
@@ -366,7 +376,9 @@ export function DeadCodeView({
         return next;
       });
     }
-    if (succeededIds.length > 0) void mutateSummary();
+    if (succeededIds.length > 0) {
+      refreshAfter(tableFindings.filter((f) => succeededIds.includes(f.id)));
+    }
     const succeeded = succeededIds.length;
     if (succeeded === ids.length) {
       toast.success(`Resolved ${succeeded} finding${succeeded === 1 ? "" : "s"}`);

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from repowise.core.workspace.extractors.base import ScanContext
 from repowise.core.workspace.extractors.http import HttpExtractor
-from repowise.core.workspace.extractors.http.aspnet import AspNetDialect
+from repowise.core.workspace.extractors.http.aspnet import _MAP_GROUP_RE, AspNetDialect
 
 
 def _extract(content: str, rel_path: str = "Controllers/OrdersController.cs") -> dict[str, str]:
@@ -539,3 +539,45 @@ public class Statscontroller : ControllerBase
         "http::GET::/healthz": "aspnet:GET healthz",
         "http::GET::/stats": "aspnet:GET Stats",
     }
+
+
+def test_a_route_chained_on_map_group_keeps_the_prefix():
+    content = """\
+var api = app.MapGroup("/api");
+api.MapGroup("/orders").MapGet("/{id}", GetOrder);
+app.MapGroup("/v1").RequireAuthorization(p => p.RequireRole("(admin)"))
+    .MapGroup("/users")
+    .MapPost("/", AddUser).WithName("add");
+app.MapGet("/health", Health);
+"""
+    assert set(_extract(content)) == {
+        "http::GET::/api/orders/{param}",
+        "http::POST::/v1/users",
+        "http::GET::/health",
+    }
+
+
+def test_the_map_group_scan_starts_only_at_the_front_of_a_word():
+    # Starting at every letter makes a long word quadratic. Checked by where a
+    # match may start, not by the clock.
+    call = 'orders.MapGroup("/v1")'
+    starts = [i for i in range(len(call)) if _MAP_GROUP_RE.match(call, i)]
+    assert starts == [0]
+
+
+def test_a_map_group_prefix_is_read_to_its_closing_quote():
+    match = _MAP_GROUP_RE.match(r'app.MapGroup("/a\"b").MapGet("/c", Get)')
+    assert match is not None
+    assert match["prefix"] == r"/a\"b"
+    content = r'app.MapGroup("/a\"b/{id:regex(^\\d+$)}").MapGet("/c", Get);'
+    assert set(_extract(content)) == {'http::GET::/a"b/{param}/c'}
+
+
+def test_a_map_group_prefix_built_from_parts_is_not_cut_to_its_first_part():
+    content = 'app.MapGroup("/api/" + version).MapGet("/health", Health);'
+    assert set(_extract(content)) == {"http::GET::/health"}
+
+
+def test_a_map_group_prefix_with_a_character_escape_is_not_guessed():
+    content = r'app.MapGroup("/api/\u00761").MapGet("/health", Health);'
+    assert set(_extract(content)) == {"http::GET::/health"}

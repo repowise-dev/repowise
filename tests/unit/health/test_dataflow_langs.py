@@ -3420,6 +3420,42 @@ def test_csharp_update_expression_inside_if_records_def():
     assert not any(x.start_line <= 5 and x.end_line >= 8 for x in extractions)
 
 
+def test_csharp_var_tuple_declares_its_names():
+    """``var (a, _) = F();`` binds its names, nested ones too, and reads none."""
+    fn = _first(
+        "csharp",
+        """
+        class Demo {
+            async Task M(Api api) {
+                var (one, _) = await api.Get();
+                var (two, (three, four)) = api
+                    .Nested();
+                Use(one, two, three, four);
+            }
+        }
+        """,
+    )
+    names = {"one", "two", "three", "four"}
+    defs = {d.var: d for d in fn.def_use.definitions if d.var in names | {"_"}}
+    assert set(defs) == names
+    assert all(d.declares for d in defs.values())
+    reads = {(u.name, u.line) for b in fn.def_use.blocks.values() for u in b.uses}
+    assert {r for r in reads if r[0] in names} == {(n, 7) for n in names}
+
+
+@pytest.mark.parametrize("binder", ["int low = Limit(records);", "var (low, _) = Limits(records);"])
+def test_csharp_span_interface_holds_the_names_of_a_var_tuple(binder):
+    """A tuple's name is a parameter of a span reading it, and one output too
+    many for a span declaring it that already returns the average."""
+    src = _CSHARP_PROCESS.replace("int total = 0;", f"{binder}\n        int total = 0;")
+    src = src.replace("v > threshold", "v > low").replace("average + errors", "average + errors + low")
+    spans = find_extractions(_first("csharp", src), get_language_map("csharp"))
+    at = next(i for i, line in enumerate(src.splitlines(), 1) if binder in line)
+    reading = [x for x in spans if at < x.start_line <= at + 3]
+    assert reading and all("low" in x.params for x in reading)
+    assert not [x for x in spans if x.start_line <= at <= x.end_line]
+
+
 def test_csharp_lambda_writing_outer_local_records_def():
     src = """
         class Demo {

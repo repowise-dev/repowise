@@ -4,7 +4,9 @@ Read off the lookups themselves, not off who spells a changed name:
 
 * a base (``HeritageResolver._parent_by_name``) is a type its own file declares, one
   that a file it imports declares (tiers 2a and 2b read that file's own types and follow
-  no re-export), or the only type of its name in the repository (tier 3);
+  no re-export), or the only type of its name in the repository (tier 3). Where an import
+  renames it, it is the one type of its real name there, if its kind fits and that file
+  does not import the name too (:mod:`repowise.core.ingestion.heritage_imports`);
 * a type reference of TypeScript or JavaScript (``_resolve_ts_type_refs``) goes to the
   file its import resolves to, whatever that file declares, else to the only ambient
   declaration of the name, else to the only file named after it. Python has none.
@@ -21,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from repowise.core.ingestion.graph._stem import stem_key
+from repowise.core.ingestion.heritage_imports import importable_types
 from repowise.core.ingestion.heritage_resolver import is_shared_type
 from repowise.core.ingestion.models import TS_JS_LANGUAGES
 from repowise.core.ingestion.ts_declarations import is_declaration_file
@@ -39,6 +42,8 @@ class MovedTypes:
     lone: frozenset[str] = frozenset()
     #: Names a type reference finds by file name or among the ambient declarations.
     by_file_name: frozenset[str] = frozenset()
+    #: Per edited file, the names a base imported from it under another name finds differently.
+    renamed: Mapping[str, frozenset[str]] = field(default_factory=dict)
 
 
 def _types(parsed: Any | None) -> dict[str, list[str]]:
@@ -48,6 +53,11 @@ def _types(parsed: Any | None) -> dict[str, list[str]]:
         if is_shared_type(sym):
             found[sym.name].append(sym.id)
     return found
+
+
+def _found_by_renames(before: Any | None, after: Any | None) -> frozenset[str]:
+    old, new = (importable_types(p) if p is not None else {} for p in (before, after))
+    return frozenset(name for name in old.keys() | new.keys() if old.get(name) != new.get(name))
 
 
 def _named_by_file(path: str, before: Any | None, after: Any | None) -> set[str]:
@@ -87,6 +97,7 @@ def moved_types(
         {path: names for path, names in by_file.items() if names},
         frozenset(name for name in touched if only(name, 0) != only(name, 1)),
         frozenset().union(*(_named_by_file(path, *pair) for path, pair in surface_edits.items())),
+        {path: names for path, pair in surface_edits.items() if (names := _found_by_renames(*pair))},
     )
 
 
@@ -102,9 +113,15 @@ def files_led_elsewhere(
     found: set[str] = set()
     for path, parsed in parsed_files.items():
         bases = {rel.parent_name for rel in parsed.heritage}
-        in_reach = moved.lone.union(*(moved.by_file.get(t, ()) for t in targets_of.get(path, ())))
+        targets = targets_of.get(path, ())
+        in_reach = moved.lone.union(*(moved.by_file.get(t, ()) for t in targets))
+        renamed = frozenset().union(*(moved.renamed.get(t, ()) for t in targets))
         refs = parsed.type_refs if parsed.file_info.language in TS_JS_LANGUAGES else ()
         if not bases.isdisjoint(in_reach) or any(
+            b.exported_name in renamed and b.local_name in bases
+            for imp in (parsed.imports if renamed else ())
+            for b in imp.bindings
+        ) or any(
             ref.type_name in moved.by_file_name or ref.type_name.lower() in stems
             for ref in refs
             if ref.type_name

@@ -33,6 +33,7 @@ from repowise.core.analysis.dead_code.serving import (
     ServedFinding,
     coverage_line,
     finding_order,
+    fold_dead_files,
     is_safe,
     judged_split,
     need_a_look_text,
@@ -260,9 +261,10 @@ def _with_cut(served: ServedFinding) -> DeadCodeFindingData:
 
 
 def _cut_cross_repo(findings: list, lookup: CrossRepoLookup | None, alias: str | None) -> tuple:
-    """The cross-repo cut every surface applies, and how many findings it touched."""
+    """The cross-repo cut every surface applies, and how many rows it touched."""
     served = serve_findings(findings, lookup, alias)
-    return [_with_cut(s) for s in served], sum(1 for s in served if s.cross_repo_note)
+    touched = sum(1 for s in fold_dead_files(served) if s.cross_repo_note)
+    return [_with_cut(s) for s in served], touched
 
 
 def _held_back_lines(below: int, min_confidence: float, kind: str | None, unseen: int) -> list[str]:
@@ -430,10 +432,12 @@ def dead_code_command(
             f"[dim]{touched} finding(s) not cleanup-ready: another workspace repo may use "
             "their file.[/dim]"
         )
-    findings = sorted((f for f in served if passes_floor(f, min_confidence)), key=finding_order)
-    held_back = _held_back_lines(
-        len(served) - len(findings), min_confidence, kind, report.hidden_below_threshold
-    )
+    # After the kind, cross-repo cut and confidence filters, for both paths: a symbol
+    # whose file a filter left out is still listed.
+    shown = fold_dead_files(f for f in served if passes_floor(f, min_confidence))
+    below = sum(1 for f in fold_dead_files(served) if not passes_floor(f, min_confidence))
+    held_back = _held_back_lines(below, min_confidence, kind, report.hidden_below_threshold)
+    findings = sorted(shown, key=finding_order)
     lines_ready = sum(f.lines or 0 for f in findings if f.safe_to_delete)
     tier_counts = Counter(tier_of(f.confidence) for f in findings)
 

@@ -8,7 +8,8 @@ lines serving one target beats a dependency whose failure modes you inherit.
 The merge strategy is regex table replacement over the *source text*, not a
 parse-and-reserialize. That is what preserves the user's comments, key order and
 formatting everywhere outside the one table we own. The cost is that the regex
-only recognises the bare ``[table.name]`` spelling, so every merged result is
+only recognises the bare ``[table.name]`` spelling (and, when replacing, its
+``[table.name.sub]`` sub-tables), so every merged result is
 re-parsed before it is written: a user who spelled the same key differently
 (quoted, or inline under a parent) slips past the regex, and appending our block
 would produce a duplicate-key file. Re-parsing turns each of those into a clean
@@ -34,11 +35,20 @@ from ..types import FileAction
 from .json_merge import json_deep_equal
 
 
+def _toml_string(text: str) -> str:
+    """A basic string. Characters stay as they are: TOML has no surrogate pair escapes."""
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def _toml_key(key: str) -> str:
+    """*key* bare where TOML allows it, else quoted: an ``env`` name may hold a dot."""
+    return key if re.fullmatch(r"[A-Za-z0-9_-]+", key) else _toml_string(key)
+
+
 def toml_value(value: object) -> str:
     """Encode a scalar, list or inline table as TOML.
 
-    Strings go through ``json.dumps``, whose escaping for basic strings is
-    TOML-compatible. Anything outside the types handled here raises, because a
+    Strings go through :func:`_toml_string`. Anything outside the types handled here raises, because a
     silent wrong encoding in a config file is far more expensive to diagnose
     than a crash.
 
@@ -55,23 +65,23 @@ def toml_value(value: object) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, str):
-        return json.dumps(value)
+        return _toml_string(value)
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float):
         return repr(value)
     if isinstance(value, dict) and all(isinstance(key, str) for key in value):
-        rendered = ", ".join(f"{key} = {toml_value(item)}" for key, item in value.items())
+        rendered = ", ".join(f"{_toml_key(key)} = {toml_value(item)}" for key, item in value.items())
         return f"{{ {rendered} }}" if rendered else "{}"
     if isinstance(value, list) and all(isinstance(item, str) for item in value):
-        return f"[{', '.join(json.dumps(item) for item in value)}]"
+        return f"[{', '.join(_toml_string(item) for item in value)}]"
     raise TypeError(f"Unsupported TOML value: {value!r}")
 
 
 def table_block(table_name: str, values: dict[str, object]) -> str:
     """Render ``[table_name]`` and its key/value lines, without a trailing newline."""
     lines = [f"[{table_name}]"]
-    lines.extend(f"{key} = {toml_value(value)}" for key, value in values.items())
+    lines.extend(f"{_toml_key(key)} = {toml_value(value)}" for key, value in values.items())
     return "\n".join(lines)
 
 
@@ -93,6 +103,29 @@ def ensure_valid_toml(merged_text: str, config_path: Path) -> dict:
             "No changes were written.",
             reason="editor_config_unmergeable",
         ) from exc
+
+
+def ensure_rest_kept(existing: dict | None, merged: dict, table_name: str, config_path: Path) -> None:
+    """Abort before writing if the merge changed anything but *table_name*.
+
+    :func:`replace_table` reads text, so a line inside a multi-line string that
+    looks like our header would be cut out of the user's value and still parse.
+    """
+
+    def rest(doc: dict) -> dict:
+        *parents, last = table_name.split(".")
+        out = here = dict(doc)
+        for key in parents:
+            here[key] = here = dict(here.get(key) or {})
+        here.pop(last, None)
+        return out
+
+    if not json_deep_equal(rest(existing or {}), rest(merged)):
+        raise reasoned_error(
+            f"Cannot update {config_path}: merging the repowise entry would change "
+            "another part of the file. No changes were written.",
+            reason="editor_config_unmergeable",
+        )
 
 
 def load_toml_document(config_path: Path, existing_text: str) -> dict:
@@ -126,11 +159,14 @@ def replace_table(existing_text: str, table_name: str, block: str) -> str:
 
     Matches the table header at a line start through to the next header or end
     of input, so sibling tables and everything between them survive verbatim.
+    A sub-table (``[table_name.env]``) goes too: the parsed table the caller
+    renders into *block* already holds it as an inline value. The comments after a
+    removed table stay.
     """
     table_re = re.compile(
-        r"(?ms)^\s*\[" + re.escape(table_name) + r"\]\s*\n.*?(?=^\s*\[|\Z)",
+        r"(?ms)^\s*\[" + re.escape(table_name) + r"(?:\.[^\]\n]+)?\][ \t]*(?:#[^\n]*)?\r?\n.*?(?=^\s*\[|\Z)",
     )
-    merged_text = table_re.sub("", existing_text).rstrip()
+    merged_text = table_re.sub(_keep_trailing_noise, existing_text).rstrip()
     return f"{merged_text}\n\n{block}\n" if merged_text else f"{block}\n"
 
 
@@ -143,17 +179,27 @@ def replace_table(existing_text: str, table_name: str, block: str) -> str:
 _TRAILING_NOISE = re.compile(r"^[ \t]*(#.*)?$")
 
 
+def _keep_trailing_noise(match: re.Match[str]) -> str:
+    """The comments and blank lines that end a matched table: they may belong to the next one."""
+    # Not ``splitlines``: it cuts a string value at characters that end no line in TOML.
+    lines = re.findall(r"[^\n]*\n|[^\n]+", match.group(0))
+    cut = len(lines)
+    while cut > 0 and _TRAILING_NOISE.match(lines[cut - 1].rstrip("\r\n")):
+        cut -= 1
+    return "".join(lines[cut:])
+
+
 def remove_table(existing_text: str, table_name: str) -> str:
     """Strip *table_name* from *existing_text*, keeping every comment.
 
-    Shares :func:`replace_table`'s regex for finding the table, and then does
-    something that function does not: **peels the trailing comments and blank
-    lines back off the match before deleting it.**
+    Uses the bare-header form of :func:`replace_table`'s pattern (it does not
+    match sub-tables, so a sub-table spelling is kept with a reason), and like it
+    **peels the trailing comments and blank lines back off the match before
+    deleting it.**
 
     That step is the whole function. The shared pattern runs to the next table
     header, and ``\\s`` does not match a ``#``, so a comment line never ends the
-    span. On the merge path the consequence is a lost comment. On this path it
-    was far worse: everything from our header to the next live header was
+    span. Without the step, everything from our header to the next live header was
     consumed, so a file whose remainder was a commented-out server and the
     user's notes came back empty, and the caller read empty as "this file was
     ours" and deleted it. An empty parse is not an empty file, and an emptiness
@@ -172,13 +218,6 @@ def remove_table(existing_text: str, table_name: str) -> str:
     table_re = re.compile(
         r"(?ms)^\s*\[" + re.escape(table_name) + r"\]\s*\n.*?(?=^\s*\[|\Z)",
     )
-
-    def _keep_trailing_noise(match: re.Match[str]) -> str:
-        lines = match.group(0).splitlines(keepends=True)
-        cut = len(lines)
-        while cut > 0 and _TRAILING_NOISE.match(lines[cut - 1].rstrip("\r\n")):
-            cut -= 1
-        return "".join(lines[cut:])
 
     remaining = table_re.sub(_keep_trailing_noise, existing_text)
     if not remaining.strip():
@@ -291,7 +330,7 @@ def table_is_bare(existing_text: str, table_name: str) -> bool:
         return False
     return all(
         _TRAILING_NOISE.match(line.rstrip("\r\n")) and not line.strip().startswith("#")
-        for line in match.group(1).splitlines()
+        for line in match.group(1).split("\n")
     )
 
 

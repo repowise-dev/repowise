@@ -161,6 +161,10 @@ behavior. Spans it cannot prove are dropped, so it under-reports by design.
   finishes the job. The mark is set when the repository is indexed, so a plan
   ranked live is not marked.
 
+- Java exceptions: the helper's header repeats the host's `throws` types and
+  adds the checked ones a `try` around the lines catches, since the lines may
+  throw them. A note says which were added, and to leave out what the lines do
+  not throw.
 - Language refusals: a TypeScript span is not offered when the helper would
   lose a narrowing the span relies on (`if (!tc.result) continue;` before
   `tc.result.id`), or would assign an outer name without taking or returning

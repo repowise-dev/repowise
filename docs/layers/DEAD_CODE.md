@@ -52,6 +52,10 @@ is below the publishing bar ([Accuracy and limits](#accuracy-and-limits)).
 `repowise dead-code --include-internals` lists it. `include_internals=True` on
 the MCP tool does not, and `summary.withheld_types` counts what was held back.
 
+An unreachable file is one finding. Its row names the unused symbols in it, and
+they are not counted again unless they are safe to delete on their own. Ask for
+their kind to list them.
+
 ### Confidence
 
 Confidence runs from `0.0` to `1.0` and measures how strong the evidence for
@@ -113,6 +117,10 @@ evidence line.
 - **Its declaration runs a call when the file loads**, such as a registration,
   which deleting it would remove too. In JavaScript and TypeScript any call in the
   declaration counts, elsewhere a value that starts with one.
+- **It is a Python class whose base class may register it or list its
+  subclasses.** That is any base but one from the standard library, or a plain
+  class of the same file. A metaclass counts too, and so does a base whose
+  `__subclasses__()` the repository reads.
 - **A Python file imports its module and hands it on as a value**
   (`getattr(module, name)`, `dispatch(module)`), so any name in it may be read.
 - **It carries a mark we do not know to be harmless.** Something may look for an

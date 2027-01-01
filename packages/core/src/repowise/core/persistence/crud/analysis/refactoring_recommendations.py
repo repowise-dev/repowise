@@ -43,7 +43,7 @@ from repowise.core.analysis.test_collection import narrow_scopes, read_once
 from repowise.core.analysis.test_reachability import (
     cached_file_paths,
     cached_test_files,
-    imported_names_by_test,
+    imports_by_test,
     reach_into_symbols,
     tests_matching_by_name,
     tests_reaching_by_tier,
@@ -283,13 +283,15 @@ async def _validation_evidence(
         for file_path, lines in _line_ranges(suggestion).items()
         for symbol in target_symbol_ids(suggestion, file_path, lines, spans.get(file_path, ()))
     }
+    imports = await imports_by_test(session, repository_id, target_files, test_files)
     return dataclasses.replace(
         base,
         symbols=spans,
         symbol_reach=await reach_into_symbols(
             session, repository_id, symbol_ids, test_files, avoid=base.hubs
         ),
-        imports=await imported_names_by_test(session, repository_id, target_files, test_files),
+        imports=imports.names,
+        import_kinds=imports.kinds,
     )
 
 
