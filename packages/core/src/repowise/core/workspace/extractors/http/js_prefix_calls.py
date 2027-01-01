@@ -83,7 +83,7 @@ def _filled(content: str, paren: int, text: str) -> str | None:
         return re.search(rf"(?<![\w$]){re.escape(name.split('.')[0])}(?![\w$])", params) is not None
 
     constants = constants_at(string_constants(content, JS_SYNTAX), content, paren, JS_SYNTAX)
-    known = {name: value for name, value in constants.items() if not passed(name)}
+    known = {n: v for n, v in constants.items() if not passed(n) and _is_top_level(content, n)}
     text = resolve_string(f"`{text}`", JS_SYNTAX, known) or ""
     lead = _HOLE_RE.match(text)
     if lead is not None:
@@ -103,9 +103,15 @@ def _filled(content: str, paren: int, text: str) -> str | None:
     return text if whole else None
 
 
+def _is_top_level(content: str, name: str) -> bool:
+    """Whether the module itself declares *name*, not a function of it."""
+    declared = rf"^(?:export\s+)?(?:const|let|var)\s+{re.escape(name)}(?![\w$])"
+    return re.search(declared, content, re.MULTILINE) is not None
+
+
 def _is_given(content: str, name: str, value: re.Pattern[str]) -> bool:
-    """Whether the file declares *name* with a text like *value* in what it is given."""
-    given = rf"\b(?:const|let|var)\s+{re.escape(name)}(?![\w$.])[^;]*?(?:;|\n(?=\w)|\Z)"
+    """Whether the file ever gives *name* a text like *value*."""
+    given = rf"(?<![\w$.]){re.escape(name)}\s*(?::[^=;\n]+)?=(?!=)[^;]*?(?:;|\n(?=\w)|\Z)"
     return any(value.search(m.group()) for m in re.finditer(given, content))
 
 

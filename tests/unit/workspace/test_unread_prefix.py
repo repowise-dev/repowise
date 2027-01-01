@@ -64,6 +64,7 @@ def test_a_prefix_written_once_is_read(tmp_path: Path, function: str) -> None:
         "function teamBase() {\n  return\n  '/teams/1';\n}",
         "const teamBase = (path) => `/teams${path}`;",
         "const teamBase = (path) => `/teams/${path}`;",
+        "let API;\nif (on) API = '/v1';\nelse API = '/v2';\nconst teamBase = (id) => `${API}/teams/${id}`;",
         "const TEAM = on ? 'a/b' : 'c/d';\nconst teamBase = () => `/teams/${TEAM}`;",
         "const teamBase = (ids) => `/teams/${ids.join('/')}`;",
         "const teamBase = (id) => `/teams/` + id;",
@@ -104,6 +105,12 @@ def test_an_object_argument_ends_no_hole(tmp_path: Path) -> None:
     source = "const teamBase = ({ org }) => org ? '/orgs' : '/teams';"
     source += CALL.replace("(id)}", "({ org: id })}")
     assert _read(tmp_path, source) == ([], {UnmatchedReason.UNKNOWN_PREFIX: 1})
+
+
+def test_a_local_of_another_function_is_not_the_imported_name(tmp_path: Path) -> None:
+    source = 'import { API } from "./config";\nconst teamBase = (id) => `${API}/${id}`;\n'
+    source += "function other() {\n  const API = '/teams';\n  return API;\n}" + CALL
+    assert _read(tmp_path, source)[0] == []
 
 
 def test_an_imported_function_may_return_only_a_host(tmp_path: Path) -> None:
