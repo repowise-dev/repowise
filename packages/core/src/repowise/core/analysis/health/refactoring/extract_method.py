@@ -1040,7 +1040,8 @@ def _tied_to_caller(analysis: FunctionAnalysis, x: Extraction, tied: TiedLocals)
     by-ref name the span declares itself stays inside the helper."""
     if x.needs_async and tied.stack_only & {*x.params, *x.returns}:
         return ASYNC_STACK_ONLY
-    if tied.anonymous & {*x.params, *x.returns}:
+    passed = {*x.params, *x.returns}
+    if any(a.name in passed and a.start_line <= x.start_line <= a.end_line for a in tied.anonymous):
         return ANONYMOUS_TYPE
     inside = range(x.start_line, x.end_line + 1)
     called = [u for u in tied.local_functions if u.line in inside and u.declared_at not in inside]

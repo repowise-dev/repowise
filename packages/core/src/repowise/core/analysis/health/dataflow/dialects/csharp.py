@@ -28,7 +28,12 @@ import re
 from typing import TYPE_CHECKING, NamedTuple
 
 from .base import BaseDefUseDialect, HandlerHead, Occurrence, StatementDefUse, node_text
-from .csharp_scope import LocalFunctionUse, anonymous_locals, local_function_uses
+from .csharp_scope import (
+    AnonymousLocal,
+    LocalFunctionUse,
+    anonymous_locals,
+    local_function_uses,
+)
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -417,7 +422,7 @@ class TiedLocals(NamedTuple):
     #: ``Span<T>`` / ``ReadOnlySpan<T>`` names, illegal in an async signature.
     stack_only: frozenset[str]
     #: Locals of an anonymous type, which no signature can write.
-    anonymous: frozenset[str] = frozenset()
+    anonymous: tuple[AnonymousLocal, ...] = ()
     #: Uses of local functions, which only the method declaring them can call.
     local_functions: tuple[LocalFunctionUse, ...] = ()
 

@@ -557,6 +557,29 @@ def test_csharp_helper_out_of_reach_is_refused(before: str, use: str, after: str
     assert plans == [] and reason in refused
 
 
+def test_csharp_anonymous_local_refuses_only_in_its_own_block():
+    """A sibling block's variable of the same name is another one."""
+    before = "if (rows.Count > 9) { var q = new { A = 1 }; Log(q.A); }\n if (ready) { var q = 1;"
+    src = _cs_locals(before, "Log(q);", "}\n return 0;")
+    plans, refused = _csharp_refusals(src)
+    assert "anonymous_type" not in refused
+    assert ["q" in p.plan["params"] for p in plans] == [True]
+
+    _, refused = _csharp_refusals(src.replace("var q = 1;", "var q = new { B = 1 };"))
+    assert "anonymous_type" in refused
+
+
+def test_csharp_anonymous_local_is_read_in_its_own_block():
+    src = """
+    class C { void F(bool ok, int kind) {
+        if (ok) { var q = new { A = 1 }; } else { var q = 1; var copy = q; }
+        switch (kind) { case 1: var s = new { A = 1 }; break; default: s = null; var t = s; break; }
+    } }
+    """
+    tied = tied_locals(_functions("csharp", "cs", src)[0].fn_node)
+    assert [a.name for a in tied.anonymous] == ["q", "s", "t"]
+
+
 def test_csharp_local_function_taken_as_a_delegate_is_offered():
     plans, refused = _csharp_refusals(_cs_locals("void Add(R r) { Log(r); }", "Add(r);", ""))
     assert "local_function" not in refused
@@ -581,6 +604,7 @@ def test_csharp_anonymous_locals():
         var pairs = query.Zip(numbers);
         var flipped = Enumerable.Zip(numbers, query);
         var second = numbers.Zip(query, (n, x) => x);
+        var many = numbers.SelectMany(n => new[] { new { N = n } }, (n, x) => x).ToList();
         var inner = Enumerable.Join(numbers, query, n => n, x => x.r.Id, (n, x) => x);
 
         var count = query.Count();
@@ -601,10 +625,10 @@ def test_csharp_anonymous_locals():
     } }
     """
     tied = tied_locals(_functions("csharp", "cs", src)[0].fn_node)
-    assert tied.anonymous == {
+    assert {a.name for a in tied.anonymous} == {
         *("one", "items", "query", "groups", "found"),
         *("lookup", "body", "either", "each", "keys", "task", "fixedRows"),
-        *("pairs", "flipped", "second", "inner"),
+        *("pairs", "flipped", "second", "inner", "many"),
     }
 
 

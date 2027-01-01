@@ -62,16 +62,43 @@ class LocalFunctionUse(NamedTuple):
     delegable: bool
 
 
-def anonymous_locals(fn_node: Node) -> frozenset[str]:
+class AnonymousLocal(NamedTuple):
+    """A local of an anonymous type and the lines of the block it lives in:
+    another block can use the name for another variable."""
+
+    name: str
+    start_line: int
+    end_line: int
+
+
+def anonymous_locals(fn_node: Node) -> tuple[AnonymousLocal, ...]:
     """The ``var`` locals of *fn_node* whose type is anonymous or built on one
-    (``List`` of it), by name over the function, which can only refuse more. A
-    nested function's locals are its own."""
-    names: set[str] = set()
+    (``List`` of it). A nested function's locals are its own."""
+    found: list[tuple[str, Node]] = []
     for node in _walk(fn_node, skip=_NESTED):
         typ = node.child_by_field_name("type")
-        if typ is not None and typ.type == "implicit_type":
-            names |= {node_text(n) for n, value in _bindings(node) if _anonymous(value, names)}
-    return frozenset(names)
+        if typ is None or typ.type != "implicit_type":
+            continue
+        for name, value in _bindings(node):
+            at = name.start_byte
+            names = {n for n, scope in found if scope.start_byte <= at < scope.end_byte}
+            if _anonymous(value, names):
+                found.append((node_text(name), _scope(node)))
+    return tuple(
+        AnonymousLocal(n, scope.start_point[0] + 1, scope.end_point[0] + 1) for n, scope in found
+    )
+
+
+def _scope(declaration: Node) -> Node:
+    """The node a local of *declaration* lives in: its block, or the ``for``,
+    ``foreach`` or ``using`` whose header declares it."""
+    if declaration.type == "foreach_statement":
+        return declaration
+    scope = declaration.parent
+    # The sections of a ``switch`` share one scope.
+    while scope.type in ("local_declaration_statement", "switch_section"):
+        scope = scope.parent
+    return scope
 
 
 def _bindings(node: Node) -> list[tuple[Node, Node]]:
@@ -193,6 +220,8 @@ def _result(name: str, lambdas: list[Node], holds: list[bool], names: set[str]) 
     # A later argument can be keys (``ExceptBy``), not elements.
     held = holds[0]
     selected = [_selected(v, names, [held]) for v in lambdas]
+    if name == "SelectMany" and len(lambdas) == 2:  # its second takes what the first returns
+        return _selected(lambdas[1], names, [held, selected[0]])
     if name in _SELECTS:
         return selected[-1:] == [True]
     if name in _GROUPS:
