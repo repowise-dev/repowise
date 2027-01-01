@@ -179,7 +179,13 @@ UNINDEXED_SUBMODULES_KEY = "unindexed_submodules"
 
 TECH_STACK_KEY = "tech_stack"
 
-SERVER_OWNED_SETTINGS_KEYS = frozenset({ANALYSIS_RAN_KEY, UNINDEXED_SUBMODULES_KEY, TECH_STACK_KEY})
+#: ``{name: failed runs}`` of the names in documents the last doc drift check got
+#: no answer for from git. Absent when there are none.
+UNANSWERED_DOC_NAMES_KEY = "unanswered_doc_names"
+
+SERVER_OWNED_SETTINGS_KEYS = frozenset(
+    {ANALYSIS_RAN_KEY, UNINDEXED_SUBMODULES_KEY, TECH_STACK_KEY, UNANSWERED_DOC_NAMES_KEY}
+)
 
 
 def keep_analysis_ran(old_json: str | None, new_settings: dict) -> dict:
@@ -203,10 +209,27 @@ def unindexed_submodules(repo: Repository | None) -> list[dict[str, str]]:
 
 def record_unindexed_submodules(repo: Repository, submodules: list[dict[str, str]]) -> None:
     """Store *submodules* on *repo*'s settings; an empty list clears the key."""
+    _record_or_clear(repo, UNINDEXED_SUBMODULES_KEY, list(submodules))
+
+
+def unanswered_doc_names(repo: Repository | None) -> dict[str, int]:
+    """What :func:`record_unanswered_doc_names` stored on *repo*."""
+    stored = _settings_dict(getattr(repo, "settings_json", None)).get(UNANSWERED_DOC_NAMES_KEY)
+    if not isinstance(stored, dict):
+        return {}
+    return {name: tries for name, tries in stored.items() if isinstance(tries, int)}
+
+
+def record_unanswered_doc_names(repo: Repository, names: dict[str, int]) -> None:
+    """Store the names the next update looks up again; an empty dict clears the key."""
+    _record_or_clear(repo, UNANSWERED_DOC_NAMES_KEY, names)
+
+
+def _record_or_clear(repo: Repository, key: str, value: list | dict) -> None:
     settings = _settings_dict(repo.settings_json)
-    if submodules:
-        settings[UNINDEXED_SUBMODULES_KEY] = list(submodules)
-    elif settings.pop(UNINDEXED_SUBMODULES_KEY, None) is None:
+    if value:
+        settings[key] = value
+    elif settings.pop(key, None) is None:
         return
     repo.settings_json = json.dumps(settings)
 

@@ -80,6 +80,7 @@ from .loaders import (
     load_stored_git_rows,
     load_stored_model_reads,
     load_stored_performance_callers,
+    load_unanswered_doc_names,
 )
 from .persist_index import (
     persist_incremental_index,
@@ -117,6 +118,7 @@ __all__ = [
     "load_stored_git_rows",
     "load_stored_model_reads",
     "load_stored_performance_callers",
+    "load_unanswered_doc_names",
     "logger",
     "persist_incremental_commits",
     "persist_incremental_fix_events",

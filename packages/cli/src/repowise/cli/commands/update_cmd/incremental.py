@@ -298,6 +298,13 @@ def _load_stored_file_signals(repo_path: Any) -> dict[str, Any] | None:
     return run_async(load_stored_file_signals(repo_path, log=console.print))
 
 
+def _load_unanswered_doc_names(repo_path: Any) -> dict[str, int] | None:
+    """The names in documents the last run could not look up."""
+    from repowise.core.pipeline.incremental import load_unanswered_doc_names
+
+    return run_async(load_unanswered_doc_names(repo_path, log=console.print))
+
+
 def _load_stored_performance_callers(repo_path: Any, file_diffs: list[Any]) -> set[str] | None:
     """Old-side caller evidence for changed/deleted performance sinks."""
     from repowise.core.pipeline.incremental import load_stored_performance_callers
@@ -385,6 +392,7 @@ def _run_doc_drift_partial(
     timings: PhaseTimings | None = None,
     base_ref: str | None = None,
     file_diffs: Sequence[Any] = (),
+    unanswered_names: dict[str, int] | None,
 ) -> Any | None:
     """Re-check the repo's markdown against the tree. Delegates to core."""
     from repowise.core.pipeline.incremental import DocDriftUpdate, run_doc_drift_partial
@@ -395,5 +403,5 @@ def _run_doc_drift_partial(
         repo_path=repo_path,
         log=console.print,
         timings=timings,
-        update=DocDriftUpdate.from_file_diffs(base_ref, file_diffs),
+        update=DocDriftUpdate.from_file_diffs(base_ref, file_diffs, unanswered_names),
     )

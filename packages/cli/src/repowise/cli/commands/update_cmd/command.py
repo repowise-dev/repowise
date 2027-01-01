@@ -117,6 +117,7 @@ from .incremental import (
     _load_stored_function_mod_p80,
     _load_stored_git_meta,
     _load_stored_performance_callers,
+    _load_unanswered_doc_names,
     _rebuild_graph_and_git,
     _refresh_knowledge_graph,
     _replace_changed_model,
@@ -2384,6 +2385,7 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         stored_performance_callers = _load_stored_performance_callers(repo_path, run.file_diffs)
         repo_function_mod_p80 = _load_stored_function_mod_p80(repo_path)
         stored_file_signals = _load_stored_file_signals(repo_path)
+        unanswered_names = _load_unanswered_doc_names(repo_path)
     dead_code = not _dead_code_unchanged(run)
     analyze = functools.partial(
         _run_partial_analysis,
@@ -2425,6 +2427,7 @@ def _run_partial_analyses(run: UpdateRun) -> None:
         timings=run.timings,
         base_ref=run.base_ref,
         file_diffs=run.file_diffs,
+        unanswered_names=unanswered_names,
     )
 
 
