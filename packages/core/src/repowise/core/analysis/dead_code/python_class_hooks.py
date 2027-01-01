@@ -17,8 +17,9 @@ from typing import Any
 from ...ingestion.languages.python_modules import STDLIB_NAMES
 from .models import DeadCodeFindingData, DeadCodeKind
 
-#: ``unittest`` collects every ``TestCase`` of a module it loads.
-_INERT_PACKAGES = STDLIB_NAMES - {"unittest"}
+#: ``unittest`` collects every ``TestCase`` of a module it loads, and
+#: ``typing_extensions`` is ``typing`` for older Pythons.
+_INERT_PACKAGES = (STDLIB_NAMES - {"unittest"}) | {"typing_extensions"}
 
 _SCAN_RE = re.compile(rb"(\w*)\s*\.\s*__subclasses__")
 

@@ -94,6 +94,7 @@ def test_a_class_its_base_may_know_is_for_review(tmp_path, formats, says):
         USED + "class Target(ValueError):\n    pass\n",
         "import enum\n" + USED + "class Target(enum.Enum):\n    A = 1\n",
         "from abc import ABC as Base\n" + USED + TARGET,
+        "from typing_extensions import TypedDict\n" + USED + TARGET.replace("Base", "TypedDict"),
         "import collections.abc\n" + USED + TARGET.replace("Base", "collections.abc.Sized"),
         USED + "class Target(\n    ValueError,  # the loader's own\n):\n    pass\n",
         "from typing import Generic, TypeVar\n\nT = TypeVar('T')\n" + USED + TARGET.replace("Base", "Generic[T]"),
