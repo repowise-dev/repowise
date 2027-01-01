@@ -42,6 +42,17 @@ def test_find_changelog_ignores_cwd(monkeypatch, tmp_path):
     assert found is not None
 
 
+def test_find_changelog_reads_the_checkout_else_the_bundled_copy(monkeypatch, tmp_path):
+    monkeypatch.delenv("REPOWISE_CHANGELOG", raising=False)
+    source = tmp_path / "docs" / "CHANGELOG.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("## [1.0.0] - x\n", encoding="utf-8")
+    monkeypatch.setattr(wn, "checkout_root", lambda: tmp_path)
+    assert wn.find_changelog_path() == source
+    monkeypatch.setattr(wn, "checkout_root", lambda: None)
+    assert wn.find_changelog_path() == wn._BUNDLED_CHANGELOG
+
+
 def test_load_changelog_entries_from_override(monkeypatch, tmp_path):
     cl = tmp_path / "CHANGELOG.md"
     cl.write_text(SAMPLE, encoding="utf-8")

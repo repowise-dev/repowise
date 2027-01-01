@@ -5,6 +5,7 @@ import { getTranslations } from "next-intl/server";
 import type { ExtractionDiagnostics, UnmatchedCounts } from "@repowise-dev/types/workspace";
 import { PageShell } from "@repowise-dev/ui/shared";
 import { PageLede } from "@repowise-dev/ui/shared/page-lede";
+import { ReleaseNotice } from "@/components/layout/release-notice";
 import { OverviewSection } from "@repowise-dev/ui/overview";
 import { StatRibbon, type RibbonStat } from "@repowise-dev/ui/stats/stat-ribbon";
 import { groupOrphanProviders } from "@repowise-dev/ui/workspace/contract-facts";
@@ -66,6 +67,7 @@ type Props = {
  */
 export default async function ContractsPage({ searchParams }: Props) {
   const t = await getTranslations("contracts");
+  const tc = await getTranslations("common");
   const tLinks = await getTranslations("linkCoverage");
   const sp = await searchParams;
   const deepLink =
@@ -164,6 +166,15 @@ export default async function ContractsPage({ searchParams }: Props) {
       icon={<Link2 />}
       description={t("description")}
     >
+      <ReleaseNotice
+        id="workspace-contracts"
+        version="0.66.0"
+        title={t("releaseNoticeTitle")}
+        dismissLabel={tc("dismiss")}
+      >
+        {t("releaseNoticeLine")}
+      </ReleaseNotice>
+
       <PageLede
         label={t("links.title")}
         value={diagnostics ? formatNumber(diagnostics.total_links) : t("ledeUnknown")}

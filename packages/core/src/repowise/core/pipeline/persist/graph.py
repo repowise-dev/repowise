@@ -5,14 +5,18 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from repowise.core.entry_candidacy import is_reachability_root
+from repowise.core.ingestion.languages.families import C_LINKAGE_LANGUAGES
 from repowise.core.ingestion.symbol_identity import make_symbol_id
 
 from .prune import _PRUNE_CHUNK
+
+if TYPE_CHECKING:
+    from repowise.core.pipeline.incremental.changes import GraphDelta
 
 logger = structlog.get_logger("repowise.core.pipeline.persist")
 
@@ -210,6 +214,10 @@ async def persist_graph_nodes(
         _stamp_betweenness_commit(node_dict, node_type, bc, sym_bc, bt_commits)
 
         community_meta = _community_meta(node_id, node_type, cd, sc, ci, ep_scores)
+        if data.get("language") in C_LINKAGE_LANGUAGES and data.get("kind") in ("function", "method"):
+            # The body of a prototype, for readers not to pair the two by name again. None is
+            # written too: an index without the key is from before.
+            community_meta["defined_by"] = data.get("defined_by")
         node_dict["community_meta_json"] = json.dumps(community_meta)
 
         if node_type == "symbol":
@@ -333,16 +341,23 @@ async def stored_symbol_complexity(session: Any, repo_id: str) -> dict[str, int]
 
 
 def apply_stored_complexity(
-    parsed_files: list[Any] | None, stored: dict[str, int], skip_paths: set[str] | frozenset = frozenset()
+    parsed_files: list[Any] | None,
+    stored: dict[str, int],
+    skip_paths: set[str] | frozenset = frozenset(),
+    *,
+    repo_path: Any | None = None,
 ) -> None:
     """Set each symbol's ``complexity_estimate`` from *stored*, outside *skip_paths*.
 
     A parse leaves every symbol at the parser default and only health analysis
     measures complexity. An update analyses the changed files alone, so they go
-    in *skip_paths* and keep the values this run measured.
+    in *skip_paths* and keep the values this run measured. With *repo_path*, files
+    where symbols share an id are measured instead: *stored* has one value for them all.
     """
-    for pf in parsed_files or []:
-        if pf.file_info.path in skip_paths:
+    files = [pf for pf in parsed_files or [] if pf.file_info.path not in skip_paths]
+    measured = _measure_shared_ids(repo_path, files) if repo_path is not None else set()
+    for pf in files:
+        if pf.file_info.path in measured:
             continue
         for sym in pf.symbols:
             sid = getattr(sym, "id", None) or make_symbol_id(pf.file_info.path, sym.name)
@@ -350,8 +365,39 @@ def apply_stored_complexity(
                 sym.complexity_estimate = value
 
 
+def _measure_shared_ids(repo_path: Any, files: list[Any]) -> set[str]:
+    """Measure the *files* where symbols share an id (an overload set, a function defined
+    twice); returns those measured. Best effort: the others read the stored value."""
+    shared = [pf for pf in files if len({s.id for s in pf.symbols}) < len(pf.symbols)]
+    if not shared:
+        return set()
+    from pathlib import Path
+
+    import networkx as nx
+
+    from repowise.core.analysis.health import HealthAnalyzer
+    from repowise.core.analysis.health.config import HealthConfig
+
+    paths = [pf.file_info.path for pf in shared]
+    try:
+        return HealthAnalyzer(
+            nx.DiGraph(),
+            parsed_files=shared,
+            duplication_cache_dir=Path(repo_path) / ".repowise",
+            repo_root=repo_path,
+        ).measure_complexity(HealthConfig.analyzer_config(repo_path, paths), set(paths))
+    except Exception as exc:
+        logger.debug("shared_id_complexity_not_measured", error=str(exc))
+        return set()
+
+
 async def restore_stored_complexity(
-    session: Any, repo_id: str, parsed_files: list[Any] | None, measured_paths: list[str]
+    session: Any,
+    repo_id: str,
+    parsed_files: list[Any] | None,
+    measured_paths: list[str],
+    *,
+    repo_path: Any | None = None,
 ) -> None:
     """Give the symbols outside *measured_paths* the complexity their last health run measured.
 
@@ -362,7 +408,9 @@ async def restore_stored_complexity(
     """
     if parsed_files:
         stored = await stored_symbol_complexity(session, repo_id)
-        apply_stored_complexity(parsed_files, stored, set(measured_paths or ()))
+        apply_stored_complexity(
+            parsed_files, stored, set(measured_paths or ()), repo_path=repo_path
+        )
 
 
 async def persist_symbol_analysis(
@@ -408,6 +456,7 @@ def _changed_file_edges(
     having them wrongly wiped on a transient failure.
     """
     from repowise.core.ingestion.models import TARGET_OWNED_HINTS
+    from repowise.core.pipeline.incremental.changes import owner_file
 
     changed = set(changed_paths or [])
     parsed = {pf.file_info.path for pf in parsed_files or []}
@@ -417,7 +466,7 @@ def _changed_file_edges(
 
     graph = graph_builder.graph()
     owned = [
-        node for node, path in _edge_owners(graph.nodes(data=True)).items() if path in reconcile
+        node for node, attrs in graph.nodes(data=True) if owner_file(node, attrs) in reconcile
     ]
     owned_set = set(owned)
     # Out-edges of the owned nodes, plus target-owned edges into them from
@@ -454,6 +503,8 @@ async def prune_absent_graph_rows(
     repo_id: str,
     node_ids: set[str],
     edge_rows: list[dict],
+    *,
+    keep_edge_types: frozenset[str] = frozenset(),
 ) -> tuple[int, int]:
     """Delete this repo's ``graph_edges`` / ``graph_nodes`` the fresh graph lacks.
 
@@ -464,7 +515,10 @@ async def prune_absent_graph_rows(
     ``external:...`` target sat beside its resolved edge. Full runs only: the
     authority is "absent from this run's complete graph", the same rule as
     :func:`_prune_stale_file_rows`. Incremental updates use the file-scoped
-    reconcilers instead and never call this.
+    reconcilers instead, except one that has no snapshot
+    (:func:`prune_graph_rows_without_snapshot`).
+
+    An absent edge of *keep_edge_types* stays while both its ends are in the graph.
 
     Runs in the caller's session, so the prune commits or rolls back together
     with the upsert it follows. Edges go before nodes (no FK cascade between
@@ -501,6 +555,7 @@ async def prune_absent_graph_rows(
         edge_id
         for edge_id, source, target, edge_type in edge_rows_db
         if (source, target, edge_type) not in fresh_edges
+        and not (edge_type in keep_edge_types and source in node_ids and target in node_ids)
     ]
     for i in range(0, len(stale_edge_ids), _PRUNE_CHUNK):
         await session.execute(
@@ -524,6 +579,40 @@ async def prune_absent_graph_rows(
             nodes=len(stale_node_ids),
         )
     return len(stale_edge_ids), len(stale_node_ids)
+
+
+async def prune_graph_rows_without_snapshot(
+    session: Any, repo_id: str, graph_builder: Any, parsed_files: list[Any], uncommitted: set[str]
+) -> None:
+    """Match the stored graph to an update's full build that had no snapshot to compare with.
+
+    A file that leaves the index but not the disk keeps its rows, which the next
+    snapshot carries. Without one nothing can: the counts differ, no snapshot is
+    saved, and every later update rebuilds in full. A short graph prunes nothing, nor
+    does a file that left through an *uncommitted* edit: undone, no diff would name it.
+    """
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import GraphNode
+
+    from .co_change_edges import _CO_CHANGES
+
+    if not _graph_is_complete(graph_builder, parsed_files):
+        return
+    graph = graph_builder.graph()
+    if unsettled := uncommitted - set(graph.nodes):
+        stored = select(GraphNode.node_id).where(GraphNode.repository_id == repo_id)
+        if not unsettled.isdisjoint((await session.execute(stored)).scalars()):
+            return
+    # A walk that found no pair to replace leaves the graph without the stored ones.
+    walked = getattr(graph_builder, "co_change_edges_complete", False)
+    await prune_absent_graph_rows(
+        session,
+        repo_id,
+        set(graph.nodes),
+        [_edge_row(u, v, data) for u, v, data in graph.edges(data=True)],
+        keep_edge_types=frozenset() if walked else frozenset({_CO_CHANGES}),
+    )
 
 
 async def prune_absent_symbol_rows(
@@ -684,6 +773,8 @@ async def persist_incremental_edges(
     graph_builder: Any,
     parsed_files: list[Any] | None,
     changed_paths: list[str],
+    *,
+    symbols_written: bool = True,
 ) -> None:
     """Make ``graph_edges`` match the rebuilt graph on an incremental update.
 
@@ -745,8 +836,9 @@ async def persist_incremental_edges(
     # caller before the commit) leaves the old stamp, so the next update retries
     # rather than stranding the files it never reached.
     # A short graph skipped the files outside the change set, so they still
-    # hold the old parser's edges.
-    if parser_changed and _graph_is_complete(graph_builder, parsed_files):
+    # hold the old parser's edges. Nor when the symbols, which read the same stamp,
+    # were not written.
+    if parser_changed and symbols_written and _graph_is_complete(graph_builder, parsed_files):
         await stamp_edges_parser_fingerprint(session, repo_id, fingerprint)
 
 
@@ -813,18 +905,20 @@ async def _reconcile_unchanged_files(
     are left to the co-change sync.
     """
     from repowise.core.persistence.crud import reconcile_edges_for_files
+    from repowise.core.pipeline.incremental.changes import GraphDelta
 
     from .co_change_edges import _CO_CHANGES
 
     if not _graph_is_complete(graph_builder, parsed_files):
         return []
     others = {pf.file_info.path for pf in parsed_files} - changed
-    # Narrowed only against a snapshot of the stored graph. Without one the
+    # Narrowed only by a comparison with the stored graph. Without one the
     # rebuilt graph alone cannot show a call that stopped resolving, so every
     # file is reconciled; the snapshot this run then saves makes the next one
     # cheap again.
-    if not widen and getattr(graph_builder, "previous_seed_edges", None) is not None:
-        others &= await _drifted_files(session, repo_id, graph_builder, changed)
+    delta = getattr(graph_builder, "graph_delta", None)
+    if not widen and isinstance(delta, GraphDelta):
+        others &= await _drifted_files(session, repo_id, graph_builder.graph(), delta, changed)
     if not others:
         return []
     paths, edges = _changed_file_edges(graph_builder, parsed_files, sorted(others))
@@ -837,17 +931,6 @@ async def _reconcile_unchanged_files(
             keep_edge_types=frozenset({_CO_CHANGES}),
         )
     return paths
-
-
-def _edge_owners(nodes: Any) -> dict[str, str | None]:
-    """``{node_id: owning file}`` over ``(node_id, attrs)`` pairs.
-
-    A file node owns itself, a symbol node its ``file_path``.
-    """
-    return {
-        node_id: node_id if attrs.get("node_type", "file") == "file" else attrs.get("file_path")
-        for node_id, attrs in nodes
-    }
 
 
 # The in-memory edge fields that reach a ``graph_edges`` row (see _edge_row).
@@ -871,68 +954,46 @@ def _edge_signature(data: dict) -> tuple:
 
 
 async def _drifted_files(
-    session: Any, repo_id: str, graph_builder: Any, changed: set[str]
+    session: Any, repo_id: str, graph: Any, delta: GraphDelta, changed: set[str]
 ) -> set[str]:
     """Files whose stored edges may no longer match the rebuilt graph.
 
     The owners of every stored row into a changed file (indexed lookups on the
-    changed files' node ids, the old ids included), and of every edge that
-    differs from the last persisted graph (``previous_seed_edges``), which also
-    catches a call that stopped resolving without gaining a target in a
-    changed file. The store is read only for the changed files and the
-    rest is a dictionary diff, so no step reads the whole edge table.
+    changed files' node ids, the old ids included), and of every edge in
+    *delta* whose row moved, which also catches a call that stopped resolving
+    without gaining a target in a changed file. The store is read only for the
+    changed files, so no step reads the whole edge table.
     """
     from repowise.core.ingestion.models import TARGET_OWNED_HINTS
-    from repowise.core.ingestion.symbol_identity import file_of_symbol
+    from repowise.core.pipeline.incremental.changes import owner_file
 
-    graph = graph_builder.graph()
-    owner = _edge_owners(graph.nodes(data=True))
     drifted: set[str] = set()
 
-    def mark(source: str, target: str, hint: Any, owners: dict) -> None:
-        drifted.add(owners.get(source) or file_of_symbol(source))
+    def mark(hint: Any, source_file: str, target_file: str) -> None:
+        drifted.add(source_file)
         if hint in TARGET_OWNED_HINTS:
-            drifted.add(owners.get(target) or file_of_symbol(target))
+            drifted.add(target_file)
 
-    previous = graph_builder.previous_seed_edges
-    targets = {node for node, path in owner.items() if path in changed} | changed
-    for source, target, hint in await _stored_edges_into(session, repo_id, targets, changed):
-        mark(source, target, hint, owner)
+    nodes = graph.nodes
+    targets = {node for node, attrs in nodes(data=True) if owner_file(node, attrs) in changed}
+    for source, target, hint in await _stored_edges_into(
+        session, repo_id, targets | changed, changed
+    ):
+        mark(
+            hint,
+            owner_file(source, nodes.get(source)),
+            owner_file(target, nodes.get(target)),
+        )
 
-    added, removed = _snapshot_diff(graph, previous)
-    for u, v, hint in added:
-        mark(u, v, hint, owner)
-    prev_owner = _edge_owners(previous["nodes"])
-    for u, v, hint in removed:
-        mark(u, v, hint, prev_owner)
-    drifted.discard(None)
-    return drifted
-
-
-def _snapshot_diff(
-    graph: Any, previous: dict[str, list]
-) -> tuple[list[tuple[str, str, Any]], list[tuple[str, str, Any]]]:
-    """``(added_or_changed, removed)`` edges of *graph* against *previous*, as
-    ``(source, target, hint_source)``. Co-change pairs are left to their sync."""
-    from .co_change_edges import _CO_CHANGES
-
-    prev_edges = {
-        (u, v, attrs.get("edge_type", "imports")): attrs for u, v, attrs in previous["edges"]
-    }
-    added: list[tuple[str, str, Any]] = []
-    for u, v, data in graph.edges(data=True):
-        if data.get("edge_type") == _CO_CHANGES:
+    for edge in delta.edges:
+        before, after = edge.before, edge.after
+        # A field no column holds leaves the row as it is.
+        if before is not None and after is not None and _edge_signature(before) == _edge_signature(after):
             continue
-        before = prev_edges.pop((u, v, data.get("edge_type", "imports")), None)
-        # Whole-dict equality first: it is the common case and runs in C.
-        if before is None or (before != data and _edge_signature(before) != _edge_signature(data)):
-            added.append((u, v, data.get("hint_source")))
-    removed = [
-        (u, v, attrs.get("hint_source"))
-        for (u, v, edge_type), attrs in prev_edges.items()
-        if edge_type != _CO_CHANGES
-    ]
-    return added, removed
+        for attrs in (before, after):
+            if attrs is not None:
+                mark(attrs.get("hint_source"), edge.source_file, edge.target_file)
+    return drifted
 
 
 async def _stored_edges_into(
@@ -982,7 +1043,8 @@ def _graph_is_complete(graph_builder: Any, parsed_files: list[Any]) -> bool:
     last persisted graph (``previous_seed_edges``) shows which rows a file
     had. A file that never parsed had none, a bare file node with no edge
     carries nothing a caller can lose, and rows the update restored
-    (``restore_unparsed_graph_rows``) are not lost; without that snapshot any
+    (``restore_unparsed_graph_rows``) are not lost. Without that snapshot the
+    file's stored rows show it (``stored_unparsed_rows``); without either, any
     unparsed file counts as short.
     """
     if not getattr(graph_builder, "synthetic_edges_complete", True):
@@ -992,6 +1054,8 @@ def _graph_is_complete(graph_builder: Any, parsed_files: list[Any]) -> bool:
     if not unparsed:
         return True
     previous = getattr(graph_builder, "previous_seed_edges", None)
+    if previous is None:
+        previous = getattr(graph_builder, "stored_unparsed_rows", None)
     if previous is None:
         return False
     return not _lost_unparsed_rows(graph_builder.graph(), previous, unparsed)

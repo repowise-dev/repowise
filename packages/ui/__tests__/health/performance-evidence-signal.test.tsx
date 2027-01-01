@@ -293,10 +293,10 @@ describe("Runtime evidence: the run's header", () => {
     const split = within(block).getByRole("list", {
       name: "Time split of the repowise init --mode fast run",
     });
-    expect(within(split).getByText("Repo code")).toBeTruthy();
+    expect(within(split).getByText("Your code")).toBeTruthy();
     expect(within(split).getByText("13% · 131 s")).toBeTruthy();
     expect(within(split).getByText("Waiting")).toBeTruthy();
-    expect(within(split).getByText("Unattributed")).toBeTruthy();
+    expect(within(split).getByText("Unknown")).toBeTruthy();
     expect(within(split).getByText("29% · 281 s")).toBeTruthy();
     expect(within(split).queryByText("Libraries")).toBeNull();
 

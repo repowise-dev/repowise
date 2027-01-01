@@ -27,6 +27,7 @@ from repowise.core.generation.cost_tracker import _PRICING, get_model_pricing
 
 _SHARED_MODELS = sorted(set(_COST_TABLE_EXACT) & set(_PRICING))
 
+
 def test_the_two_tables_actually_overlap() -> None:
     """Otherwise the parametrised test below would vacuously pass on zero cases."""
     assert len(_SHARED_MODELS) >= 5, _SHARED_MODELS
@@ -66,3 +67,43 @@ def test_the_default_model_is_priced_by_both() -> None:
 
     assert default in _COST_TABLE_EXACT, f"{default} missing from the estimator table"
     assert default in _PRICING, f"{default} missing from the live cost table"
+
+
+# Router slugs name a point release with a dot where our tables use a dash, so
+# the exact row was missed and the family prefix answered instead. For Haiku
+# that prefix is $1/$5, ten times the real $0.10/$0.50.
+_DOTTED_CLAUDE_IDS = [
+    "claude-haiku-5.5",
+    "claude-sonnet-5.5",
+    "claude-opus-5.6",
+    "claude-fable-5.2",
+]
+
+
+@pytest.mark.parametrize("model", _DOTTED_CLAUDE_IDS)
+def test_a_dotted_claude_id_prices_as_its_dashed_row(model: str) -> None:
+    dashed = model.replace(".", "-")
+    assert lookup_cost(model) == lookup_cost(dashed), model
+    assert get_model_pricing(model) == get_model_pricing(dashed), model
+
+
+@pytest.mark.parametrize("model", _DOTTED_CLAUDE_IDS)
+def test_a_routed_dotted_claude_id_prices_as_its_dashed_row(model: str) -> None:
+    """The same id behind the vendor prefix a router puts in front of it."""
+    routed, dashed = f"anthropic/{model}", model.replace(".", "-")
+    assert lookup_cost(routed) == lookup_cost(dashed), routed
+    assert get_model_pricing(routed) == get_model_pricing(dashed), routed
+
+
+def test_a_dotted_id_does_not_land_on_the_family_rate() -> None:
+    """The regression itself: $1/$5 for a model that bills $0.10/$0.50."""
+    assert get_model_pricing("anthropic/claude-haiku-5.5") == {"input": 0.1, "output": 0.5}
+    assert lookup_cost("anthropic/claude-haiku-5.5") == (0.0001, 0.0005)
+
+
+def test_fable_5_and_5_1_have_a_row() -> None:
+    """Fable 5 and 5.1 are $10/$50 and were absent, which priced them as nothing."""
+    for suffix in ("5", "5-1"):
+        model = f"claude-fable-{suffix}"
+        assert get_model_pricing(model) == {"input": 10.0, "output": 50.0}, model
+        assert lookup_cost(model) == (0.01, 0.05), model

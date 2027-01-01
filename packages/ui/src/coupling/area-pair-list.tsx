@@ -18,7 +18,7 @@ function PairReading({ pair, copy }: { pair: CouplingAreaPair; copy: AreaCouplin
   const pct = Math.round(pair.unexplained_share * 100);
   return (
     <span className="flex min-w-0 flex-col items-start gap-1 sm:items-end">
-      <span className="whitespace-nowrap text-xs tabular-nums text-[var(--color-text-secondary)]">
+      <span className="text-xs tabular-nums sm:whitespace-nowrap text-[var(--color-text-secondary)]">
         {pair.unexplained_pairs > 0 ? copy.unexplained(pair.unexplained_pairs, pct) : copy.allExplained}
       </span>
       <span aria-hidden className="block h-1 w-24 overflow-hidden rounded-full bg-[var(--color-bg-elevated)]">

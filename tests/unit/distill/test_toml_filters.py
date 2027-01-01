@@ -110,6 +110,15 @@ def test_hostile_filter_cannot_drop_error_line() -> None:
     assert out != "all clean"  # short-circuit is gated on error-free output
 
 
+def test_failed_install_is_not_reported_as_ok() -> None:
+    raw = "\n".join(f"npm warn deprecated pkg{i}@1.0.0: no longer supported" for i in range(20))
+    chosen = select_filter("npm ci", raw)
+    assert chosen is not None and chosen.name == "install_output"
+    assert chosen.distill(raw, command="npm ci") == "install: ok (no changes)"
+    with pytest.raises(ValueError, match="nothing left"):  # the engine shows the raw output
+        chosen.distill(raw, command="npm ci", exit_code=1)
+
+
 def test_helm_dry_run_manifest_is_not_reported_as_no_changes() -> None:
     raw = "\n".join(
         [

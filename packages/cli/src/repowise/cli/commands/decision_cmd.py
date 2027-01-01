@@ -57,6 +57,7 @@ from repowise.core.analysis.decisions.lifecycle import (
 )
 from repowise.core.analysis.decisions.provenance import LISTABLE_SOURCES
 from repowise.core.precedent.currency import describe_decision_currency
+from repowise.core.redaction import redact_secrets
 
 #: Every source a stored record can carry, plus the no-filter sentinel.
 _SOURCE_CHOICES: tuple[str, ...] = (*LISTABLE_SOURCES, "all")
@@ -850,7 +851,7 @@ async def _embed_decision(
         # Covers resolving and building the store. The embed call itself
         # swallows its own failures, so this does not see those.
         structlog.get_logger(__name__).debug(
-            "decision.embed_skipped", decision_id=decision_id, error=str(err)
+            "decision.embed_skipped", decision_id=decision_id, error=redact_secrets(str(err))
         )
     return False
 

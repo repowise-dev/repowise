@@ -290,3 +290,36 @@ def test_the_plan_stores_its_runs_and_batches_reuse_them() -> None:
     batches = stage_batches(detail, [{"n": n, "action": "extract"} for n in range(1, 8)])
     assert batches is not None
     assert batches[0]["commands"] == ["go test ./internal/cart"]
+
+
+def test_python_tests_in_one_run_keep_their_own_packages(tmp_path: Path) -> None:
+    """The package is looked up once per directory: nested, sibling and root tests differ."""
+    config = "[tool.pytest.ini_options]\n"
+    _write(
+        tmp_path,
+        {
+            "pyproject.toml": config,
+            "libs/core/pyproject.toml": config,
+            "libs/core/plugins/extra/pyproject.toml": "[project]\nname = 'extra'\n",
+            "libs/core/plugins/extra/pytest.ini": "[pytest]\n",
+            "libs/docs/pyproject.toml": "[project]\nname = 'docs'\n",
+        },
+    )
+    tests = [
+        "libs/core/plugins/extra/tests/test_x.py",
+        "libs/core/tests/test_a.py",
+        "libs/core/tests/test_b.py",
+        "libs/docs/tests/test_d.py",
+        "test_root.py",
+    ]
+
+    assert runs_for_tests(tmp_path, scan_package_manifests(tmp_path), tests) == {
+        "libs/core/plugins/extra/tests/test_x.py": [
+            "cd libs/core/plugins/extra && pytest",
+            "tests/test_x.py",
+        ],
+        "libs/core/tests/test_a.py": ["cd libs/core && pytest", "tests/test_a.py"],
+        "libs/core/tests/test_b.py": ["cd libs/core && pytest", "tests/test_b.py"],
+        "libs/docs/tests/test_d.py": ["pytest", "libs/docs/tests/test_d.py"],
+        "test_root.py": ["pytest", "test_root.py"],
+    }

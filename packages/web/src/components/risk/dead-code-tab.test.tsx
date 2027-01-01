@@ -65,3 +65,22 @@ describe("dead-code lede coverage", () => {
     );
   });
 });
+
+describe("dead-code lede with findings that need a look", () => {
+  const EMPTY = { ...NONE_READY, total_findings: 0, total_lines: 0, need_a_look: 12 };
+
+  it("counts them instead of calling the list clear, in both catalogs", () => {
+    const { container } = render(
+      <>
+        <Lede summary={EMPTY} />
+        <NextIntlClientProvider locale="zh-CN" messages={zhMessages}>
+          <Lede summary={EMPTY} />
+        </NextIntlClientProvider>
+      </>,
+    );
+    expect([...container.querySelectorAll("p:has(> span)")].map((p) => p.textContent)).toEqual([
+      "Nothing is deletion-ready right now. 12 more need a look.",
+      "目前没有可删除的代码。另有 12 项需要确认。",
+    ]);
+  });
+});

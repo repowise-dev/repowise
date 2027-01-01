@@ -14,6 +14,7 @@ from functools import cache
 
 from .call_receiver_typing import _FUNCTION_KINDS, _TYPE_KINDS
 from .language_data import get_builtin_types
+from .languages.families import C_LINKAGE_LANGUAGES
 from .languages.receiver_types import _CPP_TYPE, external_type_name
 from .models import CallSite, ParsedFile, Symbol
 from .resolved_call import ResolvedCall
@@ -28,10 +29,6 @@ from .symbol_identity import (
     pair_overloads,
     split_symbol_id,
 )
-
-# Languages whose prototypes and bodies pair member by member, and whose
-# ``static`` (or anonymous-namespace) symbols no other translation unit sees.
-C_LINKAGE_LANGUAGES = ("c", "cpp", "objectivec")
 
 
 def is_cpp_header(path: str, language: str | None) -> bool:
@@ -101,7 +98,7 @@ def _exact_apex_fit(
     exact = [member for member, parameters in members if takes(parameters, str.__eq__)]
     if len(exact) != 1:
         return None
-    if _untyped_agree(members, argument_types, False):
+    if _untyped_agree(members, argument_types):
         # The untyped arguments cannot tell the members apart.
         return exact[0]
     others = [parameters for member, parameters in members if member != exact[0]]
@@ -135,24 +132,18 @@ def _apex_builtin_types() -> frozenset[str]:
 
 
 def _untyped_agree(
-    members: list[tuple[str, list[str]]], argument_types: tuple[str | None, ...], expanded: bool
+    members: list[tuple[str, list[str]]], argument_types: tuple[str | None, ...]
 ) -> bool:
     """Whether every member takes each untyped argument as the same parameter type."""
     return all(
-        len({_parameter_at(parameters, index, expanded) for _, parameters in members}) == 1
+        len({_parameter_at(parameters, index) for _, parameters in members}) == 1
         for index, argument in enumerate(argument_types)
         if argument is None
     )
 
 
-def _parameter_at(parameters: list[str], index: int, expanded: bool) -> str | None:
-    """The parameter type that takes argument *index*.
-
-    Through *expanded* varargs, the trailing array's element type takes the
-    argument at its position and every one after it.
-    """
-    if expanded and parameters and index >= len(parameters) - 1:
-        return parameters[-1].removesuffix("[]")
+def _parameter_at(parameters: list[str], index: int) -> str | None:
+    """The parameter type that takes argument *index*."""
     return parameters[index] if index < len(parameters) else None
 
 
@@ -167,27 +158,12 @@ def _jvm_member_refusing(symbol: Symbol | None, argument_count: int | None) -> b
         return False
     if symbol.kind not in _FUNCTION_KINDS:
         return False
-    if symbol.language == "kotlin" and "override" in symbol.modifiers:
-        admitted = signature_parameter_range(symbol.signature or "", "kotlin")
-        return admitted is not None and admitted[1] is not None and argument_count > admitted[1]
-    return not _takes(symbol, argument_count)
-
-
-def _could_recurse(symbol: Symbol | None, argument_count: int | None) -> bool:
-    """Whether a call of *argument_count* arguments to *symbol*'s own name may be *symbol*.
-
-    Not where arity binds (C++) and *symbol* cannot take the count: the call
-    means another overload of the name, an inherited one.
-    """
-    if symbol is None or argument_count is None:
-        return True
-    return symbol.language != "cpp" or _takes(symbol, argument_count)
-
-
-def _takes(symbol: Symbol, argument_count: int) -> bool:
-    """Whether *symbol*'s parameters admit *argument_count*; an unread signature does."""
     admitted = signature_parameter_range(symbol.signature or "", symbol.language)
-    return admitted is None or _overload_phase(admitted, argument_count) is not None
+    if admitted is None:
+        return False
+    if symbol.language == "kotlin" and "override" in symbol.modifiers:
+        return admitted[1] is not None and argument_count > admitted[1]
+    return _overload_phase(admitted, argument_count) is None
 
 
 _CPP_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
@@ -422,13 +398,12 @@ class OverloadSelectionMixin:
         )
         return (resolved.caller_id,) if resolved.caller_id in variants else variants
 
-    def _refuses_recursion(self, sym_id: str | None, caller_id: str, call: CallSite) -> bool:
+    def _refuses_recursion(self, sym_id: str | None, caller_id: str) -> bool:
         """Is *sym_id* the caller itself, with nothing to prove the call recursion?
 
-        Proof is a function that alone answers to its id and can take the
-        arguments. Otherwise the call may mean a twin of the id (an explicit
-        interface member, a generic or trait overload) or an inherited
-        overload, so an own-scope tier declines it as it always has.
+        Proof is a function that alone answers to its id. Otherwise the call
+        may mean a twin of the id (an explicit interface member, a generic or
+        trait overload), so an own-scope tier declines it as it always has.
         """
         if sym_id != caller_id:
             return False
@@ -437,7 +412,6 @@ class OverloadSelectionMixin:
             caller is None
             or caller.kind not in _FUNCTION_KINDS
             or caller_id in self._shared_ids
-            or not _could_recurse(caller, call.argument_count)
         )
 
     def _narrow_overload(self, resolved: ResolvedCall, call: CallSite) -> ResolvedCall | None:
@@ -493,7 +467,7 @@ class OverloadSelectionMixin:
         """Do the arguments pick the caller from its own set, at a site that reads as recursion?"""
         if caller_id != self._pick_overload(rep, call.argument_count, call.argument_types):
             return False
-        if self._refuses_recursion(caller_id, caller_id, call):
+        if self._refuses_recursion(caller_id, caller_id):
             return False
         return self._site_shows_recursion(call)
 
@@ -567,13 +541,10 @@ class OverloadSelectionMixin:
             phase = _overload_phase(admitted, argument_count)
             if phase is not None:
                 phases[phase].append(member)
-        phase = min(phases, default=None)
-        found = phases[phase] if phases else []
-        return self._typed_tie_break(found, argument_types, expanded=phase == 2)
+        found = phases[min(phases)] if phases else []
+        return self._typed_tie_break(found, argument_types)
 
-    def _typed_tie_break(
-        self, found: list[str], argument_types: _ArgumentTypes, *, expanded: bool
-    ) -> list[str]:
+    def _typed_tie_break(self, found: list[str], argument_types: _ArgumentTypes) -> list[str]:
         """*found* narrowed to the one member its typed arguments fit closest, if one does."""
         if len(found) < 2 or not argument_types:
             return found
@@ -597,7 +568,7 @@ class OverloadSelectionMixin:
     def _typed_arguments(self, file_path: str, call: CallSite) -> CallSite:
         """*call* with each named argument's declared type beside its literals' types.
 
-        So ``f(start, n)`` is judged as ``f(1L, 2)`` is, in Apex and C++. Asked
+        So ``f(start, n)`` is judged as ``f(1L, 2)`` is, in Apex. Asked
         only of a call to a name an overload set carries.
         """
         if call.target_name not in self._overloaded_names:

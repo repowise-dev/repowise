@@ -23,6 +23,10 @@ _CALLING_FAMILY: dict[str, str] = {
     "arkts": "typescript",
 }
 
+#: Languages whose prototypes and bodies pair member by member, and whose
+#: ``static`` (or anonymous-namespace) symbols no other translation unit sees.
+C_LINKAGE_LANGUAGES = ("c", "cpp", "objectivec")
+
 #: Pairs of two families where the first calls the second and never the reverse: a Kotlin
 #: Multiplatform module is a framework to Swift and Objective-C.
 _ALSO_CALLS = frozenset({("swift", "kotlin"), ("objectivec", "kotlin")})

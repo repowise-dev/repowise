@@ -103,6 +103,26 @@ describe("ContractDrawer", () => {
     expect(screen.getByRole("button", { name: "Copy prompt" })).toBeInTheDocument();
   });
 
+  it("says the same about a typed client that was read from the source text", () => {
+    render(
+      <ContractDrawer
+        contract={contract({
+          origin: "typed_client",
+          meta: { extraction_layer: "regex", framework: "spring_gateway", table: "user_roles" },
+        })}
+        open
+        onOpenChange={() => {}}
+        fullPageHref="/workspace/contracts/detail?id=x"
+      />,
+    );
+    expect(screen.getByText("The receiver is a known HTTP client.")).toBeInTheDocument();
+    expect(screen.getByText("Text pattern")).toBeInTheDocument();
+    expect(screen.getByText("spring gateway")).toBeInTheDocument();
+    expect(screen.getByText("user_roles")).toBeInTheDocument();
+    expect(screen.getByText(/Read from the source text/)).toBeInTheDocument();
+    expect(screen.queryByText(/symbol index|symbol table|regex/i)).toBeNull();
+  });
+
   it("links the file and the counterpart code, and swaps to the counterpart", () => {
     const c = contract();
     const onSelectContract = vi.fn();

@@ -260,6 +260,26 @@ def _tight(text: str, lang: str | None) -> str:
     )
 
 
+#: A comma after the last part of a type. ``int[,]`` and ``Map<,>`` have no such part.
+_LAST_COMMA = re.compile(r"(?<![,(<\[]),(?=[>\])])")
+
+
+def _tight_type(text: str, lang: str | None) -> str:
+    """:func:`_tight` without the comma a formatter adds after the last part of a
+    long type. One that is alone in its parentheses stays: ``(u8,)`` is a tuple."""
+    tight = _tight(text, lang)
+
+    def dropped(m: re.Match[str]) -> str:
+        if tight[m.end()] != ")":
+            return ""
+        opens = (i for i in range(m.start() - 1, -1, -1) if tight[i] == "(")
+        at = next((i for i in opens if _close_paren(tight, i, lang) == m.end()), None)
+        parts = None if at is None else _split(tight[at + 1 : m.start()], lang)
+        return "" if parts and len(parts) > 1 else ","
+
+    return _sub_outside_strings(_LAST_COMMA, dropped, tight, lang)
+
+
 def _normalize(signature: str, lang: str | None) -> str:
     text = _sub_outside_strings(_SPACES, " ", _strip_comments(signature or "", lang), lang).strip()
     if lang == "go":
@@ -876,12 +896,20 @@ def _compare_pair(
         p.has_default and q.has_default and _tight(p.default, lang) != _tight(q.default, lang)
     ):
         notes.add(EFFECT_COMPATIBLE, f"changed the default of `{name}`")
+    # Not for a ``vararg``: a spread ``IntArray`` does not fit ``vararg Int?``. One
+    # behind another modifier (``private vararg val xs``) has it in its name here.
+    if lang == "kotlin" and "vararg " not in name and _now_nullable(p.type, q.type):
+        notes.add(
+            EFFECT_COMPATIBLE,
+            f"widened the type of {_label(name)} from `{p.type}` to `{q.type}`",
+        )
+        return
     _compare_type(p.type, q.type, lang, _label(name), notes)
 
 
 def _compare_type(old: str, new: str, lang: str | None, subject: str | None, notes: _Notes) -> None:
     """A parameter's type (``subject`` names it) or, with ``subject=None``, the return."""
-    tight_old, tight_new = _tight(old, lang), _tight(new, lang)
+    tight_old, tight_new = _tight_type(old, lang), _tight_type(new, lang)
     if tight_old == tight_new:
         return
     if lang in _LENIENT_TYPE_LANGUAGES:
@@ -936,6 +964,21 @@ def _widens(narrow: str, wide: str, lang: str | None) -> bool:
             return len(has) > len(had) and had.items() <= has.items()
     lhs, rhs = _split(narrow, lang, seps="|"), _split(wide, lang, seps="|")
     return lhs is not None and rhs is not None and set(lhs) < set(rhs)
+
+
+def _now_nullable(old: str, new: str) -> bool:
+    """Whether the Kotlin type *new* is all of *old* or ``null``.
+
+    A function or intersection type takes the mark on parentheses, as in
+    ``(() -> Unit)?``: the ``?`` of ``() -> Unit?`` belongs to the result.
+    """
+    bare, wide = _tight(old, "kotlin"), _tight(new, "kotlin")
+    top = _top_level_mask(bare, "kotlin")
+    if not bare or top is None:
+        return False
+    if any(ch in "-&" and top[i] for i, ch in enumerate(bare)):
+        return wide == f"({bare})?"
+    return not bare.endswith("?") and wide in (f"{bare}?", f"({bare})?")
 
 
 def _members(literal: str, lang: str | None) -> dict[str, tuple[bool, str]] | None:

@@ -31,9 +31,9 @@ describe("PackageDepsTable (virtualized)", () => {
     expect(screen.getByText("web-app")).toBeInTheDocument();
     expect(screen.getByText("shared-lib")).toBeInTheDocument();
     expect(screen.getByText("package.json")).toBeInTheDocument();
-    expect(screen.getByText("dependency")).toBeInTheDocument();
+    expect(screen.getAllByText("dependency").length).toBeGreaterThan(0);
     expect(screen.getByText("pyproject.toml")).toBeInTheDocument();
-    expect(screen.getByText("devDependency")).toBeInTheDocument();
+    expect(screen.getAllByText("devDependency").length).toBeGreaterThan(0);
   });
 
   it("shows the empty state when there are no deps", () => {
@@ -43,7 +43,7 @@ describe("PackageDepsTable (virtualized)", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows Maven coordinate and resolution evidence", () => {
+  it("shows the kind and its evidence in words, under the package name on a phone", () => {
     render(
       <PackageDepsTable
         deps={[
@@ -58,8 +58,17 @@ describe("PackageDepsTable (virtualized)", () => {
     );
 
     expect(screen.getByText("com.acme:shared")).toBeInTheDocument();
-    expect(screen.getByText("maven_coordinate")).toBeInTheDocument();
-    expect(screen.getByText("unique_workspace_coordinate")).toBeInTheDocument();
+    const kinds = screen.getAllByText("Maven package");
+    expect(kinds).toHaveLength(2);
+    expect(kinds[0]!.closest("td")).toHaveTextContent("com.acme:shared");
+    expect(kinds[0]!.parentElement!.className).toContain("md:hidden");
+    expect(screen.getAllByText("Only one repo here has a package with this group and name")).toHaveLength(2);
+    expect(screen.queryByText(/_coordinate/)).toBeNull();
+  });
+
+  it("reads a kind it does not know as words", () => {
+    render(<PackageDepsTable deps={[dep({ kind: "bazel_module_ref" })]} />);
+    expect(screen.getAllByText("bazel module ref").length).toBeGreaterThan(0);
   });
 
   it("keeps distinct Maven artifacts as distinct virtual rows", () => {

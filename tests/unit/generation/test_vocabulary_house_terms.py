@@ -12,12 +12,14 @@ that defines each one and where it was read from. Nothing consumes it yet.
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 import pytest
 
 from repowise.core.generation.concept_tree.vocabulary import (
     _doc_paths,
+    _fold_case,
     _scan_tree,
     extract_house_terms,
     extract_terms,
@@ -1249,3 +1251,21 @@ def test_scan_tree_reads_a_source_package_named_coverage(tmp_path: Path) -> None
     assert [path for path, _ in prose] == ["pkg/coverage/__init__.py"]
     assert "coverage" in dir_names
     assert "dist" not in dir_names
+
+
+def test_a_term_is_found_in_code_that_writes_its_letters_in_another_case(tmp_path: Path) -> None:
+    """The word check before a term's pattern folds case as the pattern does."""
+    (tmp_path / "README.md").write_text(
+        "# Demo\n\n## Arama İndeksi\n\nArama İndeksi belgeleri bulur ve sıralar, her aramada.\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "a.py").write_text('"""Arama indeksi burada kurulur."""\n', encoding="utf-8")
+    assert "Arama İndeksi" in by_term(tmp_path)
+
+
+def test_letters_a_pattern_takes_as_one_fold_to_one() -> None:
+    cased = "".join(
+        c for c in map(chr, range(0x20000)) if len({c, c.lower(), c.upper(), c.casefold()}) > 1
+    )
+    for c in cased:
+        assert {_fold_case(m) for m in re.findall(re.escape(c), cased, re.I)} == {_fold_case(c)}, c

@@ -33,13 +33,13 @@ from repowise.cli.state_persistence import build_kg_state, save_knowledge_graph_
 from repowise.cli.ui import OK, mascot, print_stage, progress_steps
 from repowise.cli.ui.glyphs import glyph
 from repowise.core.analysis.decisions import mining_state
-from repowise.core.decision_lanes import record_decision_lanes
+from repowise.core.decision_lanes import record_decision_lanes, record_decisions_read
 from repowise.core.docs_mode import docs_mode_state_fields
 from repowise.core.generation.styles import DEFAULT_STYLE
 from repowise.core.pipeline.held_files import tree_of_result
+from repowise.core.pipeline.phase_timing import stamp_timings
 from repowise.core.settings.model import flag
 
-from ._ingest import decision_llm_client
 from ._interactive import (
     offer_distill_rewrite_hook,
     offer_hook_install,
@@ -82,12 +82,19 @@ def persist_index(run: InitRun) -> None:
         if cache_incremental_graph and run.result.graph_builder is not None:
             from repowise.core.pipeline.incremental.graph_seed import save_seed_edge_cache
 
-            run_async(save_seed_edge_cache(run.repo_path, run.result.graph_builder))
+            run_async(
+                save_seed_edge_cache(
+                    run.repo_path,
+                    run.result.graph_builder,
+                    health_report=run.result.health_report,
+                )
+            )
         # Persistence has its own callback; fold its warnings into the run record.
         run.run_warnings.extend(persist_callback.warnings)
         # Read last: every stage writes into the one table.
         recorder.table.stop("run")
         run.phase_timings = recorder.timings
+        run.phase_cpu_seconds = recorder.table.cpu_totals
         with steps.step("savings"):
             catch_up_savings(run.repo_path)
     save_run_config(run)
@@ -305,8 +312,12 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     apply_git_history_coverage_state(base_state, result)
     _stamp_scope(run, base_state, docs_mode)
     record_decision_lanes(
-        base_state, repo_path, ran_with_model=decision_llm_client(run) is not None
+        base_state,
+        repo_path,
+        getattr(result, "decision_report", None),
+        ran_with_model=run.spend_accepted or run.decisions_read is not None,
     )
+    record_decisions_read(base_state, run.decisions_read)
     # The ledger has to read "ran" from the first status page: init's
     # extraction is the only one this index has had (#6031).
     mining_state.record_extraction_report(
@@ -317,8 +328,7 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     from repowise.core.pipeline.incremental.feature import stamp_graph_update
 
     stamp_graph_update(base_state)
-    if run.phase_timings:
-        base_state["phase_timings"] = run.phase_timings
+    stamp_timings(base_state, run.phase_timings, run.phase_cpu_seconds)
     # Never inherit the previous run's degradation report.
     base_state.pop("degraded", None)
     if run.run_warnings:
@@ -373,6 +383,7 @@ def write_run_state(run: InitRun) -> None:
             result=run.result,
             provider=run.provider,
             phase_timings=run.phase_timings,
+            phase_cpu_seconds=run.phase_cpu_seconds,
             degraded=run.run_warnings,
             embedder_name_resolved=run.embedder_name_resolved,
             exclude_patterns=run.exclude_patterns,
@@ -383,7 +394,7 @@ def write_run_state(run: InitRun) -> None:
             include_submodules=opts.include_submodules,
             save_key=opts.save_key,
         )
-        _stamp_test_run(run)
+        _stamp_model_run(run)
     from repowise.core.ingestion.content_baseline import drop_baseline, save_baseline
 
     if run.content_snapshot is None:
@@ -393,8 +404,8 @@ def write_run_state(run: InitRun) -> None:
         save_baseline(run.repo_path, run.content_snapshot)
 
 
-def _stamp_test_run(run: InitRun) -> None:
-    """Record ``--test-run`` on the model path, which re-reads state from disk.
+def _stamp_model_run(run: InitRun) -> None:
+    """Record ``--test-run`` and the decisions read, as the model path re-reads state from disk.
 
     Stamped every run, so a whole-repo init clears an earlier sample's mark.
     """
@@ -402,6 +413,7 @@ def _stamp_test_run(run: InitRun) -> None:
 
     state = load_state(run.repo_path)
     stamp_index_scope(state, load_config(run.repo_path), test_run=run.opts.test_run)
+    record_decisions_read(state, run.decisions_read)
     save_state(run.repo_path, state, full_index=True)
 
 
@@ -451,11 +463,12 @@ def _write_editor_files(run: InitRun, steps: Any) -> list[Path]:
     """
     repo_path = run.repo_path
     editor_setup = run.opts.editor_setup
+    walked = tree_of_result(run.result)
     # Before the editor files, which quote Fix first from these views.
     with steps.step("views"):
-        refresh_read_snapshots(repo_path)
+        refresh_read_snapshots(repo_path, walked)
     # No step row of its own: a repo without contracts would show one for nothing.
-    refresh_repo_contracts(repo_path, tree_of_result(run.result))
+    refresh_repo_contracts(repo_path, walked)
     if not editor_setup:
         return write_editor_project_files(
             console, repo_path, options=run.editor_options, no_editor_setup=True
@@ -504,7 +517,11 @@ def _write_first_look(run: InitRun, steps: Any) -> Any:
 
 async def _first_look(run: InitRun, settings: Any) -> Any:
     from repowise.cli.commands.serve_cmd._lock import live_web_url
-    from repowise.cli.helpers import repo_index_session
+    from repowise.cli.helpers import (
+        cross_repo_cut_inputs,
+        find_workspace_root,
+        repo_index_session,
+    )
     from repowise.cli.ui.finish_panel import FirstLook
     from repowise.core.report.first_look.context import repository_scope
     from repowise.core.report.first_look.marks import item_statuses
@@ -524,7 +541,13 @@ async def _first_look(run: InitRun, settings: Any) -> Any:
         if report is None and provider is not None and run.cost_tracker is not None:
             provider._cost_tracker = run.cost_tracker
         report = report or await write_first_look(
-            session, repo_id, root, provider=provider, settings=settings, app_url=web
+            session,
+            repo_id,
+            root,
+            provider=provider,
+            settings=settings,
+            app_url=web,
+            cross_repo=cross_repo_cut_inputs(root, find_workspace_root(root)),
         )
         statuses = await item_statuses(session, repo_id, report.items())
     if provider is not None and run.cost_tracker is not None:

@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from ...evaluate import MAX_DEPTH, MAX_STEPS, OUTSIDE, Answer, LimitError
-from ...facts import Body, Expr, TRef
+from ...facts import Body, Bound, Expr, TRef
 from ...frontend import Place
 from ...index import Index, MemberInfo, TypeInfo
 from ...reads import PAIRED
@@ -108,14 +108,22 @@ class CppReader:
             if param.name:
                 self._scopes[0][param.name] = lvalue(None if param.mode is not None else t)
         self._this = self._object(member.decl.mods)
-        if "unread" in member.decl.mods and params and self._this is None:
-            first = bare(params[0])
+        if self._this is None:
+            first = self._made_part_of(member, params)
             if first is not None and first[0] == "c":
                 self._fixture, self._this = first, ("a", first)
                 info = self._index.info(first)
                 if info is not None:
                     # What the class calls by a short name is called that here too.
                     self._at = replace(self._at, owner=info)
+
+    def _made_part_of(self, member: MemberInfo, params: tuple[Type, ...]) -> Type:
+        """The class that a macro in front of the body, as ``TEST_F(Fixture, name)``, derives
+        the one around it from."""
+        for bound in member.decl.bounds:
+            if bound.param == "this":
+                return self._names.read(bound.type, self._at)
+        return bare(params[0]) if "unread" in member.decl.mods and params else None
 
     # -- Scopes ----------------------------------------------------------------------
 
@@ -914,7 +922,7 @@ class CppReader:
         self._note(site, _UNKNOWN)
         if is_unseen(scope) and scope[2] and name in _MAKES:
             return scope
-        return self._cast_by_name(ref)
+        return self._given_by_name(ref, given)
 
     def _call_param(self, callee: Any, args: list[Argument], given: Sequence[Expr]) -> Type:
         """A call of a name that stands for a type here, as a type parameter does."""
@@ -964,11 +972,16 @@ class CppReader:
         self._note(site, _NOT_FOUND)
         if t is not None and self._names.is_ahead(ref[1], self._at):
             return t
-        return self._cast_by_name(ref)
+        return self._given_by_name(ref, given)
 
-    def _cast_by_name(self, ref: Any) -> Type:
-        """What ``some_cast<T>(x)`` of a library gives: named like the casts of the language,
-        it makes a ``T`` as they do."""
+    def _given_by_name(self, ref: Any, given: Sequence[Expr]) -> Type:
+        """What a function that the repo does not hold gives, where its name says it: a text of
+        Qt, or a ``T`` for ``some_cast<T>(x)``, named like the casts of the language."""
+        if ref[1].startswith('operator""') and (len(given) < 2 or self._names.is_declared(ref[1])):
+            # Of a number or a character, or the repo's own in a header out of reach.
+            return None
+        if ref[1] in _QT_TEXTS:
+            return self._type(("n", _QT_TEXTS[ref[1]], None, None))
         return self._type(ref[2][0]) if ref[2] and ref[1].endswith("_cast") else None
 
     def _macros(self, name: str, site: int | None) -> tuple[MemberInfo, ...]:
@@ -1020,7 +1033,7 @@ class CppReader:
             if macro.id in seen:
                 continue
             seen.add(macro.id)
-            for name, ref, _ in macro.decl.bounds:
+            for name, ref, _ in filter(_is_variable, macro.decl.bounds):
                 if name:
                     found.setdefault(name, set()).add(self._type(ref))
                 elif ref is not None:
@@ -1199,6 +1212,18 @@ def _is_open_class(value: tuple[Any, ...], args: Iterable[Argument]) -> bool:
     return is_loose(value) or any(is_loose(a.type) for a in args)
 
 
+def _is_variable(bound: Bound) -> bool:
+    """Whether a macro declares *bound* in a body, itself or by a macro in it. The others are
+    what it names where it stands in a class."""
+    return not bound.param or bound.param.isidentifier()
+
+
+#: The class of a text that Qt makes.
+_QT_TEXTS = {
+    **dict.fromkeys(("QString", "QStringLiteral", "tr", "qtTrId", 'operator""_s'), "QString"),
+    **dict.fromkeys(("QLatin1String", "QLatin1StringView"), "QLatin1String"),
+    'operator""_L1': "QLatin1String",
+}
 #: What makes a ``Pointer<T>`` as its static member.
 _MAKES = frozenset({"create", "make"})
 _GIVES_POINTER = frozenset({"data", "get"})

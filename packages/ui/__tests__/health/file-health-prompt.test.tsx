@@ -115,6 +115,13 @@ describe("buildFileHealthAiPrompt", () => {
     expect(out).toContain("14 files depend on this one");
   });
 
+  it("does not give a file the dependents of its package", () => {
+    const signals = { in_degree: 14, import_unit: "package" };
+    const out = buildFileHealthAiPrompt({ file, findings: [finding()], signals });
+    expect(out).toContain("14 files depend on its package");
+    expect(out).not.toContain("reaches all of them");
+  });
+
   it("names an untested file as untested", () => {
     const out = buildFileHealthAiPrompt({ file, findings: [finding()] });
     expect(out).toMatch(/No test file/i);

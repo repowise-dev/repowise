@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from repowise.core.fsutils import repo_relative
+
 #: Root-anchored, and only these two. A ``docs/*.md`` glob matches a path tail,
 #: which is how vendored and scratch documents reached the mined terms once
 #: already; see ``concept_tree/vocabulary.py``.
@@ -80,6 +82,8 @@ def _opening_paragraph(lines: list[str], start: int, *, past_headings: bool = Fa
 def readme_opening(repo_root: Path) -> str:
     """The README's first prose paragraph, headed or not; "" when there is none."""
     for rel in _DIGEST_DOCS:
+        if repo_relative(repo_root / rel, repo_root, resolve=True) is None:
+            continue
         try:
             text = (repo_root / rel).read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -126,6 +130,8 @@ def module_readmes(repo_root: Path | str | None, directories: list[str | None]) 
 def _first_readme(repo_root: Path, directory: str) -> tuple[str, str]:
     for name in _MODULE_README_NAMES:
         rel = f"{directory}/{name}"
+        if repo_relative(repo_root / rel, repo_root, resolve=True) is None:
+            continue
         try:
             return (repo_root / rel).read_text(encoding="utf-8", errors="replace"), rel
         except OSError:

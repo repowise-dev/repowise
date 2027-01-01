@@ -6,6 +6,7 @@ Shared by ``repowise update`` and the workspace update, which write the same
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from repowise.core.git_sha import is_sha_prefix
@@ -15,6 +16,16 @@ from repowise.core.git_sha import is_sha_prefix
 # change-sized. Bounding it is what stops a step that fails on every run from
 # pinning the window open forever.
 _REPAIR_MAX_COMMITS = 500
+
+
+#: The steps whose failure leaves health rows a fresh index has not, or a queue without them.
+_HEALTH_STEPS = frozenset({"Health analysis", "Health persist", "Refactoring queue"})
+
+
+def settle_health(failed_steps: list[str]) -> None:
+    """Drop what health owes after a stored re-score of every file in the same run: a step
+    that fails each time would make each update owe the next one another."""
+    failed_steps[:] = [step for step in failed_steps if step not in _HEALTH_STEPS]
 
 
 def record_repair_marker(new_state: dict, prior_state: dict, failed_steps: list[str]) -> None:
@@ -39,10 +50,17 @@ def record_repair_marker(new_state: dict, prior_state: dict, failed_steps: list[
     if not failed_steps:
         new_state.pop("pending_repair", None)
         return
+    if not _HEALTH_STEPS.isdisjoint(failed_steps):
+        # No range describes these rows: a revert takes a file out of it whose rows this
+        # run wrote. 0 makes the next update score every file.
+        new_state["health_analyzer_version"] = 0
     prior = prior_state.get("pending_repair")
     if not isinstance(prior, dict):  # a hand-edited or truncated state file
         prior = {}
     from_commit = prior.get("from_commit") or prior_state.get("last_sync_commit")
+    if from_commit == new_state.get("last_sync_commit"):
+        # HEAD was reset to the marker's commit: what is unrepaired starts at the old pointer.
+        from_commit = prior_state.get("last_sync_commit") or from_commit
     if not from_commit:
         # Nothing to diff back to (a first index, or a state file with no
         # pointer). Widening from an unknown base is not something we can do
@@ -61,6 +79,57 @@ def record_repair_marker(new_state: dict, prior_state: dict, failed_steps: list[
         "from_commit": from_commit,
         "steps": sorted({*prior_steps, *failed_steps}),
     }
+
+
+def repair_is_owed(state: dict) -> bool:
+    """Whether *state* names a commit range an update can still redo. A marker at the
+    synced commit names none."""
+    marker = state.get("pending_repair")
+    base = marker.get("from_commit") if isinstance(marker, dict) else None
+    readable = isinstance(base, str) and is_sha_prefix(base.lower())
+    return readable and base != state.get("last_sync_commit")
+
+
+def _path_argument(repo_path: Path) -> str:
+    """*repo_path* as a command names it: nothing when the command runs there."""
+    from repowise.core.workspace.members import quoted_path
+
+    here = repo_path.resolve() == Path.cwd().resolve()
+    return "" if here else f" {quoted_path(repo_path)}"
+
+
+def owed_repair_line(state: dict, repo_path: Path) -> str | None:
+    """What an update failed to store and the command that settles it, or None.
+
+    That update redoes the range, or says why it cannot (``dropped_repair_line``).
+
+    ``--index-only``: at an unmoved HEAD a
+    documentation update leaves the marker as it is.
+    """
+    from .prune import PRUNE_REFUSED_AT
+
+    if PRUNE_REFUSED_AT in state:
+        return (
+            "The last update is on hold: many indexed files are missing from this checkout. "
+            f"`repowise update{_path_argument(repo_path)}` says how to settle it."
+        )
+    if not repair_is_owed(state):
+        return None
+    steps = state["pending_repair"].get("steps")
+    named = ", ".join(map(str, steps)) if isinstance(steps, list) else ""
+    failed = f" ({named})" if named else ""
+    return (
+        f"An earlier update could not store everything{failed}. "
+        f"`repowise update{_path_argument(repo_path)} --index-only` settles it."
+    )
+
+
+def dropped_repair_line(reason: str, repo_path: Path) -> str:
+    """What an update that gave a repair up tells the user: why, and the full re-index."""
+    return (
+        f"Dropping the pending repair of an earlier update: {reason}. "
+        f"Run `repowise init{_path_argument(repo_path)} --force` to rebuild the index."
+    )
 
 
 def resolve_repair_base(

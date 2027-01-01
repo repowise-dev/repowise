@@ -28,7 +28,7 @@ from repowise.core.ingestion.models import (
 )
 from repowise.core.ingestion.resolution_basis import is_guess, supports_claim
 from repowise.core.ingestion.symbol_identity import file_of_symbol, make_symbol_id
-from repowise.core.persistence.crud import get_page
+from repowise.core.persistence.crud import get_graph_node, get_page
 from repowise.core.persistence.crud.tombstoned_pages import TOMBSTONE, file_backed_page
 from repowise.core.persistence.models import (
     GraphEdge,
@@ -37,7 +37,7 @@ from repowise.core.persistence.models import (
     Repository,
     WikiSymbol,
 )
-from repowise.server.mcp_server._basis import call_resolution_basis, same_file_basis
+from repowise.server.mcp_server._basis import call_resolution_basis, open_callers, same_file_basis
 from repowise.server.mcp_server._budget import OmissionCollector, cap_collection
 from repowise.server.mcp_server._helpers import (
     LIKE_ESCAPE,
@@ -53,6 +53,7 @@ from repowise.server.mcp_server._index_state import index_state_key
 from repowise.server.mcp_server._references import path_identity, symbol_identity
 from repowise.server.mcp_server._symbol_facts import symbol_card_facts
 from repowise.server.mcp_server._symbol_lookup import (
+    declared_bodies,
     is_header_declaration,
     match_note,
     spotlight_owners,
@@ -544,18 +545,21 @@ async def _match_fields(card: CardState, sym: Any, matches: int, docs: dict[str,
     declaration's ``definition``."""
     if note := match_note(card.query.target, sym, matches):
         docs["match_note"] = note
-    if is_header_declaration(sym.file_path, sym.kind, sym.language) and (
-        definition := await _source_definition(card, sym)
-    ):
+    if not is_header_declaration(sym.file_path, sym.kind, sym.language):
+        return
+    pairing = await declared_bodies(card.session, card.repo_id, [sym])
+    if sym.symbol_id not in pairing:
+        definition = await _definition_by_name(card, sym)
+    elif definition := pairing[sym.symbol_id]:
+        spec = card.query.exclude_spec
+        definition = None if is_excluded(file_of_symbol(definition), spec) else symbol_identity(definition)
+    if definition:
         docs["definition"] = definition
 
 
-async def _source_definition(card: CardState, sym: Any) -> str | None:
-    """The id of the C/C++ source definition a header declaration *sym* names.
-
-    The call graph attaches callers to the definition, so the declaration's own
-    callers read empty; this points at the symbol that holds them.
-    """
+async def _definition_by_name(card: CardState, sym: Any) -> str | None:
+    """The id of the one C/C++ source definition with the name of the header declaration *sym*,
+    for an index from before its pairings were stored."""
     res = await card.session.execute(
         select(WikiSymbol.symbol_id, WikiSymbol.file_path, WikiSymbol.kind, WikiSymbol.language)
         .where(
@@ -767,8 +771,12 @@ async def _symbol_used_by(card: CardState, sym: Any, docs: dict[str, Any]) -> No
     # of this language's call graph the resolver actually bound. Same-file
     # users make the zero a fact about other files instead.
     if not docs.get("used_by") and same_file_users and not other_file_users:
+        node = await get_graph_node(card.session, card.repo_id, sym_node_id)
+        undecided = (
+            await open_callers(card.session, card.repo_id, node, same_file_users) if node else 0
+        )
         docs["used_by_basis"] = same_file_basis(
-            len(same_file_users), len(same_file_users & guessed)
+            len(same_file_users), len(same_file_users & guessed), undecided
         )
     elif not docs.get("used_by"):
         docs["used_by_basis"] = await call_resolution_basis(

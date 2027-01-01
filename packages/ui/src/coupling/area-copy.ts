@@ -33,7 +33,7 @@ export const DEFAULT_AREA_COUPLING_COPY = {
   coChanges: (n: number) => plural(n, "co-change", "co-changes"),
   lastTogether: (date: string) => `last ${date}`,
   unexplained: (n: number, pct: number) =>
-    `${plural(n, "file pair", "file pairs")} with no direct import (${pct}%)`,
+    `${plural(n, "pair", "pairs")} of source files with no import found between them (${pct}%)`,
   allExplained: "All explained",
   promptLabel: "Copy prompt",
   bulkPromptLabel: (n: number) => `Copy prompt for these ${fmt(n)}`,
@@ -42,7 +42,7 @@ export const DEFAULT_AREA_COUPLING_COPY = {
     "A ready-to-paste prompt asking your agent to find why these areas change together with no dependency between them, and to decouple what is accidental.",
   backToAreas: "All area pairs",
   pairHeadline: (unexplained: number, pairs: number) =>
-    `${fmt(unexplained)} of ${plural(pairs, "file pair has", "file pairs have")} no direct import.`,
+    `${fmt(unexplained)} of ${plural(pairs, "file pair", "file pairs")} ${unexplained === 1 ? "is two source files" : "are source files"} with no import found between them.`,
   allFilePairs: "Every file pair",
   browseFilePairs: "Browse every file pair",
   workspaceLink: "Coupling across repositories",

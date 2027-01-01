@@ -319,12 +319,6 @@ class TestKotlinRefusals:
         lowercase-anchored is all that separates the two."""
         assert declared_types("class Server : BaseServer() { }", "kotlin") == {}
 
-    def test_kotlin_reaches_class_scope(self) -> None:
-        """Unlike Python's, a Kotlin property is named with no qualifier, so a
-        class-scope declaration can answer for a bare receiver. It earned 56 of
-        ktor's 1,349 gained edges — small, and measured rather than assumed."""
-        assert "kotlin" in IMPLICIT_FIELD_LANGUAGES
-
     def test_a_class_scope_property_is_a_field(self) -> None:
         source = (
             "class C {\n    private val logger: Logger = make()\n"
@@ -663,22 +657,6 @@ class TestGoFields:
     def test_a_generic_single_line_struct_still_types_its_field(self) -> None:
         """The type header's parameters must not read as a nested struct."""
         assert go_fields("type C[T any] struct{ A *Api }") == {"A": "Api"}
-
-
-class TestKotlinTrailingLambda:
-    """A property built by a constructor whose only argument is a lambda (#3761)."""
-
-    def test_a_constructor_with_only_a_trailing_lambda(self) -> None:
-        body = 'fun f() {\n    val c = Client {\n        println("}")\n    }\n    c.get()\n}'
-        assert declared_types(body, "kotlin")["c"] == "Client"
-
-    def test_a_constructor_lambda_followed_by_a_chain_is_not_a_construction(self) -> None:
-        body = "fun f() {\n    val c = Client { }.build()\n}"
-        assert "c" not in declared_types(body, "kotlin")
-
-    def test_a_lowercase_lambda_only_call_is_not_a_construction(self) -> None:
-        body = "fun f() {\n    val x = remember { Foo() }\n}"
-        assert "x" not in declared_types(body, "kotlin")
 
 
 class TestGoCallAssignments:

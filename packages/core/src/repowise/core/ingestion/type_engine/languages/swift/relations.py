@@ -13,13 +13,20 @@ from .known import (
     ANY_HASHABLE,
     ANY_OBJECT,
     ARRAY,
+    CGFLOAT,
     COVARIANT,
+    DOUBLE,
+    INT,
     LITERALS,
     POINTERS,
     RAW_POINTER,
     SET,
+    STATED,
     is_optional,
+    is_unsure,
     stripped,
+    sure,
+    unsure,
 )
 
 if TYPE_CHECKING:
@@ -28,6 +35,10 @@ if TYPE_CHECKING:
 
 #: What a value of an outside protocol nobody read of the type may still go as.
 _LIKELY = 8
+#: A ``CGFloat`` where a ``Double`` is asked for, or the reverse: behind every function that
+#: takes the value as it is, even as ``Any``.
+BY_VALUE = 30
+_TWO_REALS = frozenset({DOUBLE, CGFLOAT})
 #: Kept for two types of which one never goes as the other.
 _NEVER = -1
 
@@ -40,6 +51,8 @@ def converts(a: Any, p: Any, relations: Relations, program: Program) -> int | No
             return SAME if a == p else FREE
     if p == ANY:
         return TO_ROOT
+    if is_unsure(a) or is_unsure(p):
+        return None if relations.converts(stripped(a), stripped(p)) is None else FREE
     if a[0] == "l":
         return _literal(a, p, relations, program)
     if is_optional(p) or is_optional(a) or a == NULL:
@@ -111,11 +124,18 @@ def _written_as(base: Any, protocols: Any, p: Any, relations: Relations) -> int 
     if info is None:
         return FREE if p[0] == "x" else None
     if info.kind == "protocol":
-        return relations.converts(base, p)
+        return _value_as(base, p, relations)
     chain = relations.index.ancestors(p)
     if any(i is not None and i.name in protocols for _, i, _ in chain.chain):
         return 2
     return FREE if chain.unseen else None
+
+
+def _value_as(base: Any, p: Any, relations: Relations) -> int | None:
+    """How well the value of a literal goes as the protocol *p*. A whole number is written for
+    a ``Double`` too."""
+    score = relations.converts(base, p)
+    return relations.converts(DOUBLE, p) if score is None and base == INT else score
 
 
 def _arguments(a: Any, p: Any, relations: Relations, program: Program) -> int | None:
@@ -160,8 +180,15 @@ def _unsaid(a: Any, p: Any, wanted: TypeInfo, unseen: bool, relations: Relations
         return 1 if _has_raw_type(a, relations) else None
     if wanted.kind != "protocol":
         return FREE if unseen and wanted.library and not _is_library(a, relations) else None
-    # What a type is without saying so (``Sendable``), or what the stubs leave out.
-    return _LIKELY if wanted.library else None
+    return _unwritten(wanted, unseen)
+
+
+def _unwritten(protocol: TypeInfo | None, unseen: bool) -> int | None:
+    """How well a type goes as *protocol* that is not written to be one: it may be without
+    saying so (``Sendable``), or the stubs leave it out. *unseen*: so may what it derives from."""
+    if protocol is None or not protocol.library or protocol.kind != "protocol":
+        return None
+    return None if protocol.name in STATED and not unseen else _LIKELY
 
 
 def _has_raw_type(a: Any, relations: Relations) -> bool:
@@ -195,8 +222,7 @@ def _parameter(a: Any, p: Any, relations: Relations) -> int | None:
         return FREE
     if a[1] not in relations.rigid:
         return FREE
-    info = relations.index.info(p)
-    return _LIKELY if info is not None and info.library and info.kind == "protocol" else None
+    return _unwritten(relations.index.info(p), False)
 
 
 class SwiftRelations(Relations):
@@ -219,13 +245,21 @@ class SwiftRelations(Relations):
         score = super().converts(a, p)
         return _NEVER if score is None else score
 
+    def passes(self, a: Type, p: Type) -> int | None:
+        """:meth:`converts` for an argument *a* itself, and not for a part of its type: a
+        ``CGFloat`` goes for a ``Double``, but an array of them for no array of those."""
+        score = self.converts(a, p)
+        if score is not None or is_optional(a) or {sure(a), stripped(p)} != _TWO_REALS:
+            return score
+        return BY_VALUE + is_optional(p)
+
     def unify(self, p: Type, a: Type, owner: str, bound: Bindings) -> None:
         if p is None or a is None:
             return
         if a[0] == "l" and p[0] != "v":
             a = a[1]
         if p[0] == "v" and p[1] == owner:
-            return self._bind(p, self.program.reduced(a), bound)
+            return self._bind(p, self._by_itself(a, p), bound)
         if p[0] == "p" or not mentions(p, owner):
             return
         if is_optional(p) and not is_optional(a):
@@ -234,6 +268,13 @@ class SwiftRelations(Relations):
             super().unify(p, a, owner, bound)
         elif a is not None and a[0] == "y":
             self.unify(p[1], a[1], owner, bound)
+
+    def _by_itself(self, a: Type, p: Any) -> Type:
+        """The type an *a* has as a *p*: ``1`` is a ``Double`` where an ``Int`` does not go."""
+        t = self.program.reduced(a)
+        if a == t or t != INT or None not in [self.converts(t, b) for b in self.index.bounds(p)]:
+            return t
+        return DOUBLE
 
     def _bind(self, p: Any, a: Type, bound: Bindings) -> None:
         before = bound.get(p)
@@ -250,6 +291,9 @@ def common(relations: Relations, program: Program, arms: list[Type]) -> Type:
         return None
     if len(known) == len(arms) and all(t == known[0] for t in known):
         return known[0]
+    if any(map(is_unsure, known)):
+        held = common(relations, program, [sure(t) for t in arms])
+        return held if held is None or is_optional(held) else unsure(held)
     held = known[0]
     if None in arms:
         return None
@@ -275,4 +319,4 @@ def starts_with_dot(expr: Expr) -> bool:
     return expr is not None and expr[0] == "dot"
 
 
-__all__ = ["ARRAY", "SwiftRelations", "common", "converts", "starts_with_dot"]
+__all__ = ["ARRAY", "BY_VALUE", "SwiftRelations", "common", "converts", "starts_with_dot"]

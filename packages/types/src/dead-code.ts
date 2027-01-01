@@ -18,9 +18,9 @@ export type DeadCodeStatus = "open" | "acknowledged" | "resolved" | "false_posit
  * `HIGH` is `SAFE_CONFIDENCE_THRESHOLD` in
  * `core/analysis/dead_code/risk_factors.py`: below it nothing is ever
  * deletion-ready, and the summary endpoint counts the same way
- * (`persistence/crud/analysis/dead_code.py`). `MEDIUM` is the list endpoint's
- * default `min_confidence` floor, so anything under it is normally never
- * fetched at all.
+ * (`persistence/crud/analysis/dead_code.py`). `MEDIUM` is `LIST_FLOOR`, the
+ * list endpoint's default `min_confidence`: a stored finding under it needs a
+ * look and is only counted (`need_a_look`) until `STORED` is asked for.
  *
  * Three surfaces used to disagree about these numbers, which put one 0.72
  * finding in "high" on the summary card, "Medium" in the breakdown grid, and
@@ -29,12 +29,10 @@ export type DeadCodeStatus = "open" | "acknowledged" | "resolved" | "false_posit
 export const DEAD_CODE_CONFIDENCE = {
   /** Deletion-ready floor; matches SAFE_CONFIDENCE_THRESHOLD. */
   HIGH: 0.7,
-  /**
-   * The list endpoint & CLI's default `min_confidence` floor (0.4); mirrors
-   * `RISK_CAP_CONFIDENCE` in `core/analysis/dead_code/risk_factors.py`. Below this
-   * findings are not fetched.
-   */
-  MEDIUM: 0.4,
+  /** Floor of the default list; matches LIST_FLOOR. */
+  MEDIUM: 0.5,
+  /** The `min_confidence` that lists every stored finding; matches RISK_CAP_CONFIDENCE. */
+  STORED: 0.4,
 } as const;
 
 /** Which tier a confidence falls in, using the boundaries above. */
@@ -87,6 +85,8 @@ export interface DeadCodeFinding {
    * factors. Re-derived server-side, not the raw persisted boolean.
    */
   safe_to_delete: boolean;
+  /** Why it is for review and not safe to delete; null when it is safe. Absent from older hosts. */
+  review_reason?: string | null;
   /**
    * Runtime-load risk factors (config / bootstrap / database / environment /
    * script / asset). Non-empty means a review candidate, never
@@ -119,7 +119,10 @@ export interface DeadCodePatchInput {
 }
 
 export interface DeadCodeSummary {
+  /** The default list; the counts below cover it too. */
   total_findings: number;
+  /** Stored findings the default list leaves out. Absent from older hosts. */
+  need_a_look?: number;
   confidence_summary: Record<string, number>;
   deletable_lines: number;
   /** Deletion-ready findings, the ones `deletable_lines` sums. Absent from older hosts. */

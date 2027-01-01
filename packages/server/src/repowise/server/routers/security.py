@@ -123,11 +123,9 @@ def _read_lines(
     A history finding's file may have been deleted since; that is a None, and
     the caller degrades the line rather than failing the row.
 
-    Guarded the same way ``/file-content`` is (``routers/repos.py``), and for
-    the same reason: containment alone is not enough, because ``.repowise/.env``
-    and ``.git/config`` live inside the root too. History findings make this
-    load-bearing rather than theoretical — their paths come from git tree
-    entries, not from the indexer's own file list.
+    The lines only place a finding and never leave the server, so a credential
+    file is read here. ``.git`` and ``.repowise`` are not: history findings take
+    their paths from git tree entries, not from the indexer's file list.
     """
     if repo_root is None:
         return None

@@ -58,3 +58,14 @@ def test_change_review_says_when_gated_findings_were_not_compared():
     assert "precision" not in note
     # Kotlin is gated for dead code only, so its health findings are compared.
     assert len(_limits([finding("app/A.kt")])) == 1
+
+
+def test_wiki_pages_carry_the_default_list_only():
+    def finding(path: str, confidence: float) -> SimpleNamespace:
+        return SimpleNamespace(
+            kind="unused_export", reason="no imports", confidence=confidence,
+            safe_to_delete=False, symbol_name="x", symbol_kind="function", file_path=path,
+        )
+
+    report = SimpleNamespace(findings=[finding("a.py", 0.5), finding("b.py", 0.4)])
+    assert set(build_dead_code_map(report)) == {"a.py"}

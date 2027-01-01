@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import os
 import subprocess
 import threading
@@ -26,6 +25,7 @@ import structlog
 from repowise.core.analysis.changed_lines import shallow_roots
 from repowise.core.author_identity import clean_git_text
 from repowise.core.forges import detect_forge
+from repowise.core.git_row import add_measured
 from repowise.core.procutils import available_memory_bytes as _available_memory_bytes
 from repowise.core.settings.model import flag
 
@@ -47,6 +47,7 @@ from ._full_index import (
 from ._incremental import (
     IdleRefresh,
     SignalPass,
+    apply_line_shares,
     co_change_stage,
     fallback_note_agents_for,
     idle_refresh_paths,
@@ -911,6 +912,7 @@ class GitIndexer:
         )
         # The code signals below (prior defects, co-change) skip history-tier rows.
         code_results = [m for m in results if m["file_path"] not in history_changed]
+        apply_line_shares(code_results, trace_index)
 
         sp = SignalPass(
             repo=repo,
@@ -943,6 +945,7 @@ class GitIndexer:
                     prior_defects,
                     history_files,
                     people,
+                    trace_index,
                 ),
             )
 
@@ -1149,7 +1152,8 @@ class GitIndexer:
         walk: CoChangeWalk,
         prior_defects: PriorDefects,
         history_files: set[str],
-        people: IdentityResolver | None = None,
+        people: IdentityResolver | None,
+        trace_index: Any,
     ) -> dict[str, dict]:
         """Decay-only partial rows for *idle_paths* (see ``index_changed_files``).
 
@@ -1199,33 +1203,28 @@ class GitIndexer:
                 # This file keeps its stored row; the others still age.
                 logger.warning("idle_refresh_failed", path=fp, error=repr(exc))
                 continue
-            meta["change_entropy"] = walk.entropy.get(fp, 0.0)
-            meta["co_change_partners_json"] = json.dumps(walk.partners.get(fp, []))
-            meta["co_change_partner_count"] = walk.partner_count.get(fp, 0)
-            meta["co_change_mass"] = walk.partner_mass.get(fp, 0.0)
             meta["prior_defect_count"] = prior_defects.counts.get(fp, 0)
             meta["prior_defect_raw_count"] = prior_defects.raw_counts.get(fp, 0)
-            out[fp] = {"file_path": fp, **{k: meta[k] for k in DECAY_REFRESH_KEYS}}
+            row = {"file_path": fp, **{k: meta[k] for k in DECAY_REFRESH_KEYS}}
+            add_measured(row, walk.row_fields(fp) | trace_index.row_fields(fp))
+            out[fp] = row
         return out
 
     def capture_new_commit_rows(
         self,
         *,
-        since_ts: int | None = None,
         file_rows_sink: list[dict] | None = None,
         known_shas: set[str] | None = None,
     ) -> list[dict]:
-        """Build ``git_commits`` rows for commits newer than *since_ts*.
+        """Build ``git_commits`` rows for the window's commits *known_shas* lacks.
 
         *file_rows_sink*, when given, is extended with the matching
         ``git_commit_files`` rows from the same walk.
-        When *known_shas* is supplied, commits sharing *since_ts* whose shas
-        are not in *known_shas* are retained (#6150).
 
         The incremental counterpart to the ``commit_sink`` capture on
         ``index_repo``: walks the repo-wide commit index (one ``git log`` pass,
-        bounded to commits newer than the newest already-persisted one) and
-        turns the sunk commits into rows via :func:`build_commit_rows`. Empty in
+        bounded to the deepest commit not persisted yet) and turns the sunk
+        commits into rows via :func:`build_commit_rows`. Empty in
         rename-tracking mode (no batched commit index — same limitation as the
         full index). Failure-isolated: returns ``[]`` on any error.
         """
@@ -1249,8 +1248,9 @@ class GitIndexer:
                 self.commit_limit,
                 set(),
                 commit_sink=sink,
-                since_ts=since_ts,
                 known_shas=known_shas,
+                cache_dir=self._window_cache_dir(),
+                cache_writable=not self.read_only,
                 provenance_classifier=self._provenance_classifier(),
             )
             rows = build_commit_rows(sink, self._risk_excludes())
@@ -1266,13 +1266,14 @@ class GitIndexer:
         finally:
             repo.close()
 
-    def list_reachable_shas(self) -> set[str] | None:
-        """Shas reachable from HEAD, or ``None`` when that cannot be trusted.
+    def list_reachable_shas(self) -> list[str] | None:
+        """Non-merge shas reachable from HEAD, or ``None`` when that cannot be trusted.
 
-        The commit walk is ``git log --no-merges`` from HEAD, so this is exactly
-        the set a full index would produce. An update run on a feature branch
-        captures that branch's commits; once the branch is squash-merged or
-        rebased those shas stop being reachable, and nothing else prunes them.
+        In the order of the commit walk (``git log --no-merges`` from HEAD), so
+        the first ``commit_limit`` are exactly the set a full index would
+        produce. An update run on a feature branch captures that branch's
+        commits; once the branch is squash-merged or rebased those shas stop
+        being reachable, and nothing else prunes them.
 
         ``None`` means "do not prune": a shallow clone only knows part of its
         history, so every commit below the graft point would look unreachable
@@ -1292,7 +1293,7 @@ class GitIndexer:
         finally:
             with contextlib.suppress(Exception):
                 repo.close()
-        shas = {line.strip() for line in out.split("\n") if line.strip()}
+        shas = out.split()
         # An empty result on a repo that has rows is far more likely to be a
         # broken call than a genuinely empty history.
         return shas or None
@@ -1528,7 +1529,7 @@ class GitIndexer:
             logger.debug("agent_trace_index_failed", error=str(exc))
             from .agent_provenance import AgentTraceIndex
 
-            return AgentTraceIndex()
+            return AgentTraceIndex(read=False)
 
     def _resolve_as_of_ts(self, repo: Any) -> float | None:
         """Reference 'now' for every history window (90d/30d, age, decay, blame).

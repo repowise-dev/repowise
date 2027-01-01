@@ -95,6 +95,7 @@ PAGE_IDS = {"wiki_pages": "id", "page_fts": "page_id"}
 
 FILES = (
     "contracts.json",
+    "events.jsonl",
     "knowledge-graph.json",
     "run_view.json",
     "state.json",
@@ -102,7 +103,9 @@ FILES = (
     "reports/first-look.json",
 )
 # How the run went, not what it stored.
-STATE_RUN_KEYS = frozenset({"phase_timings", "graph_update", "decision_mining"})
+STATE_RUN_KEYS = frozenset(
+    {"phase_timings", "phase_cpu_seconds", "pages_rendered", "graph_update", "decision_mining"}
+)
 # Read by later runs only. A stale one shows as stale rows after a later step.
 CACHE_FILE = re.compile(
     r".*\.pkl|.*_cache\.json|.*\.lock|\.gitignore|config\.yaml|setup\.json|mcp\.json|events\.key"

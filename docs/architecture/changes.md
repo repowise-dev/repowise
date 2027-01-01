@@ -410,6 +410,8 @@ renderer are plugin seams (`remediation-sizer`, `remediation-renderer`). A unit 
   layer, a kind and a language family (`jvm`, `dotnet`, `python`, `js_ts`, `go`, `cobol`, `c_cpp`, `other`) to
   `sized` or `observation`. Measured facts are sized wherever they are computed. An inferred claim is sized
   only when its row carries a labelled sample with at least 95% precision on 50 or more findings.
+- Dead code units are unused exports of the high tier. A whole file is a candidate to check, so it is never
+  a unit.
 - A refactoring plan is attached to a unit only when its plan type is cleared for the language.
 - What is not sized is counted under `observations` by theme, kind and reason.
 - `repowise mark` takes a unit id as it takes a repo report item id. The answer goes to the same stored rows,

@@ -6,6 +6,7 @@ SPEC = LanguageSpec(
     tag="go",
     display_name="Go",
     file_loops_ordinary=True,
+    import_unit="package",
     import_support="full",
     test_stem_suffixes=("_test",),
     # golang-standards layout: internal/ and pkg/ hold application-internal

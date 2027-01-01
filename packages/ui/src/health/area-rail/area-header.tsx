@@ -59,7 +59,11 @@ export function AreaHeader({
             <span className={`text-xs font-medium ${healthBandTextColor(band)}`}>{HEALTH_BAND_LABEL[band]}</span>
           </span>
           <span className={`mt-1 font-mono text-xs tabular-nums ${deltaColor(delta)}`}>
-            {delta == null ? labels.noDelta : labels.deltaWindow(formatDelta(delta), days)}
+            {delta == null
+              ? labels.noDelta
+              : Number(delta.toFixed(2)) === 0
+                ? labels.unchanged(days)
+                : labels.deltaWindow(formatDelta(delta), days)}
           </span>
         </div>
         {trend.length > 1 ? (
@@ -68,7 +72,7 @@ export function AreaHeader({
           </span>
         ) : null}
       </div>
-      {delta != null && delta > 0 ? (
+      {delta != null && Number(delta.toFixed(2)) > 0 ? (
         <p data-testid="area-improved" className="text-xs text-[var(--color-success)]">
           {labels.improved(formatDelta(delta), days)}
         </p>

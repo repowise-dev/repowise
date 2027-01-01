@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { cn } from "../lib/cn";
+import { ordinal } from "../lib/format";
 
 export interface ScatterHotspot {
   file_path: string;
@@ -234,7 +235,7 @@ export function ChurnVsBusFactorScatter({
               >
                 <title>
                   {p.file_path}
-                  {"\n"}churn: {Math.round(p._x)}th, bus factor: {p.bus_factor}
+                  {"\n"}churn: {ordinal(Math.round(p._x))}, bus factor: {p.bus_factor}
                   {", "}commits 90d: {p.commit_count_90d}
                   {p.primary_owner ? `\nowner: ${p.primary_owner}` : ""}
                 </title>
@@ -267,7 +268,7 @@ export function ChurnVsBusFactorScatter({
                 {p.file_path}
               </button>
               <span className="shrink-0 tabular-nums text-[var(--color-text-tertiary)]">
-                bus {p.bus_factor} · churn {Math.round(p._x)}th
+                bus {p.bus_factor} · churn {ordinal(Math.round(p._x))}
               </span>
             </li>
           ))}

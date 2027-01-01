@@ -259,10 +259,6 @@ async def sweep_absent_symbol_spotlights(
     return stale
 
 
-# Hysteresis: a spotlight is retired only past this multiple of the selection's cut.
-SPOTLIGHT_RETIRE_MARGIN = 1.5
-
-
 async def sweep_deselected_pages(
     session: Any,
     repo_id: str,
@@ -275,16 +271,15 @@ async def sweep_deselected_pages(
 
     An update renders only changed files, so nothing else revisits these. Only
     files in this run's parse are judged; model-written pages are left alone.
+    Spotlights go only once every pick that replaces them is written.
     *git_meta_map* (this run's rows) overrides the stored hotspot flags.
     """
     from sqlalchemy import select
 
-    from repowise.core.generation.page_generator.helpers import _select_clone_representatives
     from repowise.core.generation.selection.selector import (
-        SelectionInputs,
-        _is_code_file,
         file_page_eligible,
-        rank_symbol_candidates,
+        near_clone_paths,
+        select_spotlights,
     )
     from repowise.core.persistence.models import GitMetadata, Page
 
@@ -298,16 +293,16 @@ async def sweep_deselected_pages(
 
     rows = (
         await session.execute(
-            select(Page.id, Page.page_type, Page.target_path).where(
+            select(Page.id, Page.page_type, Page.target_path, Page.provider_name).where(
                 Page.repository_id == repo_id,
                 Page.page_type.in_(("file_page", "symbol_spotlight")),
                 Page.freshness_status != "tombstone",
-                Page.provider_name == "template",
             )
         )
     ).all()
-    file_rows = [(pid, t) for pid, kind, t in rows if kind == "file_page" and t in parsed_by_path]
-    spot_rows = [(pid, t) for pid, kind, t in rows if kind == "symbol_spotlight"]
+    built = [(pid, kind, t) for pid, kind, t, provider in rows if provider == "template"]
+    file_rows = [(pid, t) for pid, kind, t in built if kind == "file_page" and t in parsed_by_path]
+    spot_rows = [(pid, t) for pid, kind, t in built if kind == "symbol_spotlight"]
 
     retired: list[str] = []
     if file_rows:
@@ -328,34 +323,29 @@ async def sweep_deselected_pages(
                 hotspots.add(path)
             else:
                 hotspots.discard(path)
-        retired += [
-            pid
-            for pid, path in file_rows
-            if not file_page_eligible(parsed_by_path[path], is_hotspot=path in hotspots)
-        ]
+        copies = near_clone_paths(
+            parsed_by_path.values(),
+            pagerank,
+            enabled=getattr(config, "dedupe_near_clones", True),
+        )
+
+        def eligible(path: str) -> bool:
+            return file_page_eligible(parsed_by_path[path], is_hotspot=path in hotspots)
+
+        # A run that renders no page leaves the file now kept unwritten: the copy's
+        # page is then the only one its group has, and stays until the other exists.
+        paged = {t for _, kind, t, _ in rows if kind == "file_page"}
+        superseded = {p for p, kept in copies.items() if kept in paged or not eligible(kept)}
+        retired += [pid for pid, path in file_rows if path in superseded or not eligible(path)]
 
     if spot_rows:
-        # The same candidate pool generation ranks: near-clone losers out first.
-        parsed = list(parsed_by_path.values())
-        if getattr(config, "dedupe_near_clones", True):
-            losers = _select_clone_representatives(
-                [p for p in parsed if _is_code_file(p)], pagerank
-            )
-            parsed = [p for p in parsed if p.file_info.path not in losers]
-        ranked, keep = rank_symbol_candidates(
-            SelectionInputs(
-                parsed_files=parsed,
-                pagerank=pagerank,
-                betweenness={},
-                community={},
-                community_info=None,
-                git_meta_map={},
-                config=config,
-                symbol_uses=graph_builder.symbol_uses(),
-            )
-        )
-        kept = {target for _, target in ranked[: int(keep * SPOTLIGHT_RETIRE_MARGIN)]}
-        for pid, target in spot_rows:
+        kept = getattr(graph_builder, "spotlight_picks", None)
+        if kept is None:  # this run rendered no page
+            kept = select_spotlights(graph_builder, parsed_by_path.values(), config)
+        # A run that writes no page leaves the new picks unwritten: retiring the
+        # old ones then would only shrink the wiki.
+        written = {tuple((t or "").partition("::")[::2]) for _, kind, t, _ in rows if kind == "symbol_spotlight"}
+        for pid, target in spot_rows if kept.keys() <= written else ():
             path, sep, name = (target or "").partition("::")
             if sep and path in parsed_by_path and (path, name) not in kept:
                 retired.append(pid)

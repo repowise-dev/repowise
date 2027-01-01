@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+
+from rich.markup import escape
 
 from repowise.cli.helpers import (
     console,
     find_workspace_root,
-    resolve_max_file_pages,
     resolve_reasoning,
     run_async,
     warn,
 )
 from repowise.core.docs_mode import DocsMode, resolve_docs_mode
 from repowise.core.index_scope import fast_to_full_command
+from repowise.core.redaction import redact_secrets
 
 if TYPE_CHECKING:
     from repowise.core.workspace.config import WorkspaceConfig
@@ -119,8 +123,10 @@ def _run_index_for_repo(
     base commit), saves provider/model into ``config.yaml`` when docs ran,
     and re-runs cross-repo hooks so contracts/co-changes are fresh.
     """
-    from repowise.cli.commands.init_cmd.workspace import _RepoDocs
-    from repowise.cli.helpers import ensure_repowise_dir
+    from repowise.cli.commands._index_outcome import refresh_read_snapshots
+    from repowise.cli.commands.init_cmd.workspace import _save_repo_config
+    from repowise.cli.helpers import ensure_repowise_dir, save_config_partial
+    from repowise.core.pipeline.held_files import tree_of_result
 
     console.print(f"  Indexing [cyan]{alias}[/cyan]…")
 
@@ -136,74 +142,47 @@ def _run_index_for_repo(
     ensure_repowise_dir(repo_path)
     _inherit_distill_verdict(repo_path, primary_cfg)
 
-    ctx = _added_repo_ctx(provider, ws_config, primary_cfg, concurrency=concurrency, save_key=save_key)
-    index = _index_added_repo(repo_path, alias, ctx)
-    if index is None:
+    ctx = _added_repo_ctx(
+        repo_path, provider, ws_config, primary_cfg, concurrency=concurrency, save_key=save_key
+    )
+    indexed = _index_added_repo(SimpleNamespace(path=repo_path, alias=alias), ctx, docs_mode)
+    if indexed is None:
         return
-    docs = _RepoDocs(docs_mode=docs_mode, skip_reason=docs_skip_reason)
-    _document_added_repo(repo_path, ctx, index, docs)
-    _save_added_repo_config(repo_path, ctx, primary_cfg)
-    state = _save_added_repo_state(repo_path, ctx, index, docs)
+    index, docs, warnings = indexed
+    docs.skip_reason = docs.skip_reason or docs_skip_reason
+    refresh_read_snapshots(repo_path, tree_of_result(index.result))
+    if docs.by_model:
+        # Pages are not embedded here; `update` embeds with the primary's embedder.
+        embedder = primary_cfg.get("embedder", "mock")
+        _save_repo_config(repo_path, replace(ctx, embedder_name_resolved=embedder), docs)
+    # Whatever became of the pages: the next update must read the files this index read.
+    save_config_partial(
+        repo_path,
+        exclude_patterns=ctx.exclude_patterns or None,
+        commit_limit=ctx.resolved_commit_limit,
+        follow_renames=ctx.follow_renames or None,
+    )
+    state = _save_added_repo_state(repo_path, ctx, index, docs, warnings)
     _record_in_workspace(ws_root, ws_config, alias, index.indexed_commit, repo_path)
     _note_missing_docs(alias, state, docs.skip_reason)
 
 
-def _document_added_repo(repo_path: Path, ctx: Any, index: Any, docs: Any) -> None:
-    """Build the documentation *docs* asks for into the index result; never raises."""
-    pages: list[Any] = []
-    if docs.docs_mode != "none":
-        pages, error = _build_added_repo_docs(repo_path, ctx)
-        if error is not None:
-            docs.skip_reason = error
-            # A model run keeps its provider state so `update --docs` retries it.
-            if ctx.provider is None:
-                docs.docs_mode = "none"
-    index.result.generated_pages = pages
-    docs.pages_generated = len(pages)
+def _document_added_repo(repo: Any, ctx: Any, index: Any, docs_mode: DocsMode) -> Any:
+    """Build the documentation as workspace init does, into the index result; never raises."""
+    from repowise.cli.commands.init_cmd.workspace import _generate_repo_docs, _RepoDocs
 
-
-def _build_added_repo_docs(repo_path: Path, ctx: Any) -> tuple[list[Any], str | None]:
-    """Generate the added repo's documentation as ``(pages, error)``; never raises."""
-    provider = ctx.provider
+    if docs_mode == "none":
+        return _RepoDocs()
     try:
-        pages = _generate_docs_for_added_repo(
-            repo_path=repo_path,
-            provider=provider,
-            concurrency=ctx.concurrency,
-            reasoning=ctx.resolved_reasoning,
-            exclude_patterns=ctx.exclude_patterns,
-        )
+        # The provider only here: the state must not say a model read the decisions.
+        docs = _generate_repo_docs(repo, ctx, replace(index, provider=ctx.provider))
     except Exception as exc:
-        console.print(f"  [yellow]Documentation failed: {exc}[/yellow]")
-        return [], f"generation error: {exc}"
-    source = (
-        "built from code"
-        if provider is None
-        else f"written by {getattr(provider, 'model_name', 'the model')}"
-    )
-    console.print(f"  [green]✓[/green] Documentation: {len(pages)} pages, {source}")
-    return pages, None
-
-
-def _save_added_repo_config(repo_path: Path, ctx: Any, primary_cfg: dict) -> None:
-    """Save the model settings into config.yaml when a model ran, so `update` need not ask."""
-    if ctx.provider is None:
-        return
-    from repowise.cli.helpers import save_config
-    from repowise.core.ingestion.git_indexer._constants import clamp_commit_limit
-
-    commit_limit = primary_cfg.get("commit_limit")
-    save_config(
-        repo_path,
-        ctx.provider.provider_name,
-        ctx.provider.model_name,
-        primary_cfg.get("embedder", "mock"),
-        exclude_patterns=ctx.exclude_patterns or None,
-        # Copied as update will read it: held to the range, never a crash.
-        commit_limit=clamp_commit_limit(commit_limit) if commit_limit is not None else None,
-        reasoning=ctx.resolved_reasoning,
-        save_key=ctx.save_key,
-    )
+        console.print(f"  [yellow]Documentation failed: {escape(str(exc))}[/yellow]")
+        docs = _RepoDocs(skip_reason=f"generation error: {exc}")
+    if docs.skip_reason and ctx.provider is not None:
+        # A model run keeps its provider state so `update --docs` retries it.
+        docs.docs_mode = "llm"
+    return docs
 
 
 def _note_missing_docs(alias: str, state: dict, skip_reason: str | None) -> None:
@@ -254,7 +233,8 @@ def _resolve_docs_provider(
         )
     except Exception as exc:
         console.print(
-            f"  [yellow]Provider unavailable ({exc}); building documentation from code.[/yellow]"
+            f"  [yellow]Provider unavailable ({escape(redact_secrets(str(exc)))}); building documentation from code.[/yellow]",
+            soft_wrap=True,
         )
         return None
     console.print(
@@ -264,40 +244,30 @@ def _resolve_docs_provider(
     return provider
 
 
-def _index_added_repo(repo_path: Path, alias: str, ctx: Any) -> Any:
-    """Full-index the repo into init's per-repo ``_RepoIndex``; None (warned) on failure.
+def _index_added_repo(repo: Any, ctx: Any, docs_mode: DocsMode) -> tuple[Any, Any, list[str]] | None:
+    """Index, document and store the repo with workspace init's own steps.
 
-    Shared full-index step (run pipeline, persist, export the curated KG
-    artifact so doc generation can load curated module grouping) — the same
-    helper the workspace updater's first-time indexing uses. No model mines
-    decisions here, so the index carries no provider.
+    Returns ``(index, docs, warnings)``, None (warned) on failure. No model
+    mines decisions here, so the index carries no provider.
     """
-    from repowise.cli.commands.init_cmd.workspace import _RepoIndex
-    from repowise.cli.helpers import get_head_commit
-    from repowise.core.pipeline import PhaseTimingRecorder
-    from repowise.core.pipeline.full_index import index_repo_full
+    from repowise.cli.commands.init_cmd.workspace import _index_repo, _persist_repo_index
+    from repowise.cli.state_persistence import save_knowledge_graph_json
 
-    recorder = PhaseTimingRecorder()
-    indexed_commit = get_head_commit(repo_path)
     try:
-        result = run_async(
-            index_repo_full(
-                repo_path,
-                commit_depth=ctx.resolved_commit_limit,
-                exclude_patterns=ctx.exclude_patterns,
-                progress=recorder,
-            )
-        )
+        index = _index_repo(repo, ctx, None)
+        docs = _document_added_repo(repo, ctx, index, docs_mode)
+        warnings = _persist_repo_index(repo.path, index)
+        kg = getattr(index.result, "knowledge_graph_result", None)
+        if kg is not None:
+            save_knowledge_graph_json(repo.path, kg)
     except Exception as exc:
-        warn(f"Indexing failed for '{alias}': {exc}")
+        warn(f"Indexing failed for '{repo.alias}': {exc}")
         return None
-    console.print(f"  [green]✓[/green] {result.file_count} files, {result.symbol_count:,} symbols")
-    return _RepoIndex(
-        result=result, callback=recorder, provider=None, indexed_commit=indexed_commit
-    )
+    return index, docs, warnings
 
 
 def _added_repo_ctx(
+    repo_path: Path,
     provider: object | None,
     ws_config: WorkspaceConfig,  # type: ignore[name-defined]
     primary_cfg: dict,
@@ -307,13 +277,17 @@ def _added_repo_ctx(
 ) -> Any:
     """Workspace init's run settings for this one repo, so its state is init's.
 
-    Exclude patterns, reasoning and the commit limit come from the primary repo.
+    Excludes, commit limit and rename following come from the added repo's own config,
+    else from the primary repo; style and language from its own; reasoning from the primary.
     """
     from repowise.cli.commands.init_cmd.workspace import _WorkspaceCtx
+    from repowise.cli.helpers import load_config
     from repowise.core.generation.styles import DEFAULT_STYLE
     from repowise.core.ingestion.git_indexer._constants import clamp_commit_limit
     from repowise.core.settings.model import flag
 
+    repo_cfg = load_config(repo_path)
+    indexing = {**primary_cfg, **{k: v for k, v in repo_cfg.items() if v is not None}}
     return _WorkspaceCtx(
         provider=provider,
         ws_config=ws_config,
@@ -321,9 +295,9 @@ def _added_repo_ctx(
         index_only=provider is None,
         dry_run=False,
         force=False,
-        follow_renames=flag(primary_cfg.get("follow_renames"), False),
+        follow_renames=flag(indexing.get("follow_renames"), False),
         include_submodules=False,
-        exclude_patterns=list(primary_cfg.get("exclude_patterns") or []),
+        exclude_patterns=list(indexing.get("exclude_patterns") or []),
         skip_tests=False,
         skip_infra=False,
         concurrency=concurrency,
@@ -331,28 +305,39 @@ def _added_repo_ctx(
         yes=False,
         resume=False,
         onboarding=True,
-        wiki_style=DEFAULT_STYLE,
-        language="en",
+        wiki_style=repo_cfg.get("wiki_style", DEFAULT_STYLE),
+        language=repo_cfg.get("language", "en"),
         resolved_reasoning=resolve_reasoning(config=primary_cfg),
         # Pages go to full-text search only; none are embedded.
-        embedder_name_resolved=None,  # type: ignore[arg-type]
+        embedder_name_resolved="mock",
         embedder_was_requested=False,
-        resolved_commit_limit=clamp_commit_limit(primary_cfg.get("commit_limit")),
+        resolved_commit_limit=clamp_commit_limit(indexing.get("commit_limit")),
         save_key=save_key,
+        # --docs or --provider asked for the model.
+        approve_spend=True,
     )
 
 
-def _save_added_repo_state(repo_path: Path, ctx: Any, index: Any, docs: Any) -> dict:
+def _save_added_repo_state(
+    repo_path: Path, ctx: Any, index: Any, docs: Any, warnings: list[str]
+) -> dict:
     """Write and return the state workspace init writes for a repo.
 
     Called after the add's config writes, which the config fingerprint reads.
     """
-    from repowise.cli.commands.init_cmd.persistence import stamp_fresh_index
+    from repowise.cli.commands.init_cmd.persistence import (
+        save_kept_documentation_state,
+        stamp_fresh_index,
+    )
     from repowise.cli.commands.init_cmd.workspace import _repo_state
-    from repowise.cli.helpers import save_state
+    from repowise.cli.helpers import load_state, save_state
 
-    state = _repo_state(repo_path, ctx, index, docs, [])
+    prior = load_state(repo_path)
+    state = _repo_state(repo_path, ctx, index, docs, warnings)
     stamp_fresh_index(state, repo_path, index.result)
+    if docs.kept:
+        save_kept_documentation_state(repo_path, state, prior)
+        return state
     # Freshly full-indexed, so stamp the terminal store format.
     save_state(repo_path, state, full_index=True)
     return state
@@ -381,98 +366,3 @@ def _record_in_workspace(
         print_pattern_changes(ws_root)
     except Exception as exc:
         console.print(f"[yellow]Cross-repo hook update skipped: {exc}[/yellow]")
-
-
-def _generate_docs_for_added_repo(
-    *,
-    repo_path: Path,
-    provider: object | None,
-    concurrency: int,
-    reasoning: str,
-    exclude_patterns: list[str],
-) -> list[Any]:
-    """Generate wiki pages for a newly-added workspace repo; returns them.
-
-    With no *provider* the pages are built from code: templates, no model call.
-
-    Lives in this module (rather than importing from init_cmd) to avoid
-    circular imports — init_cmd is large and pulls in CLI UI helpers that
-    would explode the import graph. Uses the same generation primitives
-    as `repowise init`.
-    """
-    from repowise.cli.helpers import get_db_url_for_repo
-    from repowise.core.generation import (
-        ContextAssembler,
-        GenerationConfig,
-        PageGenerator,
-    )
-    from repowise.core.persistence import (
-        FullTextSearch,
-        create_engine,
-        create_session_factory,
-        get_session,
-        init_db,
-        upsert_pages_from_generated,
-        upsert_repository,
-    )
-
-    # Re-parse files. The pipeline persisted graph data already; for doc
-    # generation we need parsed files in-memory, and the same graph init
-    # builds (framework and dynamic-hint edges included).
-    from repowise.core.pipeline.incremental import build_repo_graph
-
-    parsed_files, source_map, graph_builder, repo_structure, _count = build_repo_graph(
-        repo_path, exclude_patterns, collect_sources=True
-    )
-
-    from repowise.core.repo_config import load_repo_config
-
-    repo_cfg = load_repo_config(repo_path)
-    deterministic = provider is None
-    if deterministic:
-        from repowise.core.providers.llm.template import TemplateProvider
-
-        provider = TemplateProvider()
-    config = GenerationConfig.from_repo_config(
-        repo_cfg,
-        deterministic=deterministic,
-        max_concurrency=concurrency,
-        reasoning=reasoning,
-        wiki_style=repo_cfg.get("wiki_style", "comprehensive"),
-        language=repo_cfg.get("language", "en"),
-        # Whole-repo selection, so honour the per-repo file-page cap.
-        max_file_pages=resolve_max_file_pages(config=repo_cfg),
-    )
-    assembler = ContextAssembler(config, repo_path=repo_path)
-    generator = PageGenerator(
-        provider, assembler, config, language=config.language, repo_path=repo_path
-    )
-
-    async def _do() -> list[Any]:
-        pages = await generator.generate_all(
-            parsed_files,
-            source_map,
-            graph_builder,
-            repo_structure,
-            repo_path.name,
-            repo_path=repo_path,
-        )
-
-        url = get_db_url_for_repo(repo_path)
-        engine = create_engine(url)
-        await init_db(engine)
-        sf = create_session_factory(engine)
-        async with get_session(sf) as session:
-            repo = await upsert_repository(
-                session,
-                name=repo_path.name,
-                local_path=str(repo_path),
-            )
-            await upsert_pages_from_generated(session, pages, repo.id)
-        fts = FullTextSearch(engine, repository_id=repo.id)
-        await fts.ensure_index()
-        await fts.index_pages(pages)
-        await engine.dispose()
-        return pages
-
-    return run_async(_do())

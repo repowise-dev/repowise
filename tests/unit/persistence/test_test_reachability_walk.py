@@ -950,6 +950,43 @@ async def test_stored_test_masks_spare_a_new_process_the_test_file_reads(
     assert reads == [1]
 
 
+async def test_masks_are_read_from_the_files_a_run_holds(tmp_path, async_session, monkeypatch):
+    import repowise.core.analysis.test_reach.db as tr
+    from repowise.core.analysis.test_reachability import cached_test_masks, clear_test_map_cache
+    from repowise.core.persistence.crud.analysis.actions import write_read_snapshots
+    from repowise.core.pipeline.persist import persist_graph_nodes
+    from tests.unit.analysis.test_public_api_flag import build_fixture
+
+    builder = build_fixture(tmp_path, _SWAPPED)
+    repo = await insert_repo(async_session, local_path=str(tmp_path))
+    await persist_graph_nodes(async_session, repo.id, builder, ep_scores={})
+    clear_test_map_cache()
+    on_disk = await cached_test_masks(async_session, repo.id, store=False)
+    assert on_disk
+
+    held: dict[str, bytes | None] = {}
+    for test in await tr.cached_test_files(async_session, repo.id):
+        held[test] = (tmp_path / test).read_bytes()
+        (tmp_path / test).unlink()
+    clear_test_map_cache()
+    await write_read_snapshots(async_session, repo.id, held)
+
+    assert await cached_test_masks(async_session, repo.id, store=False) == on_disk
+
+
+def test_a_held_file_reads_like_the_one_on_disk(tmp_path):
+    from repowise.core.analysis.test_reach.db import _read_texts
+
+    body = b"\xef\xbb\xbfa = 1\r\nb = '\xff'\rc\n"
+    (tmp_path / "test_a.py").write_bytes(body)
+    paths = ["test_a.py", "gone.py"]
+    disk = _read_texts(str(tmp_path), paths, {})
+    assert disk == {"test_a.py": "\ufeffa = 1\nb = '\ufffd'\nc\n"}
+    assert _read_texts(str(tmp_path), paths, {"test_a.py": None}) == disk
+    (tmp_path / "test_a.py").unlink()
+    assert _read_texts(str(tmp_path), paths, {"test_a.py": body}) == disk
+
+
 async def test_the_last_test_file_leaves_the_kept_readings(tmp_path, async_session, monkeypatch):
     import repowise.core.analysis.test_reach.db as tr
     from repowise.core.analysis.test_reach.mock_facts import MockFacts
@@ -1436,3 +1473,70 @@ async def test_a_group_label_reaches_every_test_its_files_reach(async_session):
     per_file = await by_tier(async_session, repo.id, files, call_depth=0)
     assert set(closure["src/"].all_tests) == {t for r in per_file.values() for t in r.all_tests}
     assert closure["src/"].entries["tests/test_imports.py"] == frozenset({"src/c.py"})
+
+
+async def test_one_lookup_reads_the_callers_once_and_answers_the_same(async_session, monkeypatch):
+    """Many level reads become one of every call edge, by the same rules."""
+    from repowise.core.analysis.test_collection import one_test_lookup
+    from repowise.core.analysis.test_reach import db
+
+    repo = await insert_repo(async_session)
+    tests, sources = ["tests/test_a.py", "tests/test_b.py"], ["src/a.py", "src/b.py", "src/c.py"]
+    await _seed(
+        async_session,
+        repo.id,
+        nodes=dict.fromkeys(tests, True) | dict.fromkeys(sources, False),
+        edges=[
+            *_calls("tests/test_a.py", "src/a.py"),
+            *_calls("tests/test_b.py", "src/b.py", origin="global_unique"),
+            ("src/c.py", "src/c.py::run", "defines"),
+            ("src/a.py::run", "src/c.py::run", "calls", "import_scoped"),
+        ],
+    )
+    # Two edges no walk follows: a type-only one of a Python file, and the old conftest hint.
+    for source, target, edge_type, extra in (
+        ("tests/test_b.py", "src/c.py::run", "calls", {"type_only": True}),
+        (
+            "tests/test_b.py::test_it",
+            "src/a.py::run",
+            "dynamic_uses",
+            {"hint_source": "pytest_conftest"},
+        ),
+    ):
+        async_session.add(
+            GraphEdge(
+                repository_id=repo.id,
+                source_node_id=source,
+                target_node_id=target,
+                edge_type=edge_type,
+                **extra,
+            )
+        )
+    await async_session.flush()
+    plain = await by_tier(async_session, repo.id, sources)
+    assert {path: row.tests for path, row in plain.items()} == {
+        "src/a.py": ["tests/test_a.py"],
+        "src/c.py": ["tests/test_a.py"],
+    }
+
+    loads = []
+    load, level = db._load_callers, db._edges_into
+
+    async def _load(session, repo_id):
+        loads.append(repo_id)
+        return await load(session, repo_id)
+
+    async def _level(session, repo_id, targets, edge_types, origins):
+        assert not origins, "a call level was read on its own"
+        return await level(session, repo_id, targets, edge_types, origins)
+
+    with one_test_lookup(async_session):
+        # A few levels stay seeks.
+        assert await by_tier(async_session, repo.id, ["src/c.py"]) == {"src/c.py": plain["src/c.py"]}
+        monkeypatch.setattr(db, "_load_callers", _load)
+        monkeypatch.setattr(db, "_edges_into", _level)
+        monkeypatch.setattr(db, "_LEVEL_READS", 0)
+        assert await by_tier(async_session, repo.id, sources) == plain
+        assert await by_tier(async_session, repo.id, sources) == plain
+    assert loads == [repo.id]
+    assert db._HELD_CALLERS not in async_session.info

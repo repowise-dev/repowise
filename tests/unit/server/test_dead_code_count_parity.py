@@ -1,8 +1,9 @@
 """The overview, repo stats, dashboard and graph read the Dead code page's count (#6798).
 
 Each repo is seeded with open findings in production code, in a docs example
-and in a test file, plus an acknowledged one in production code. Every reader
-counts only the open production findings, as the Dead code page does.
+and in a test file, plus an acknowledged one in production code and one stored
+below the default list's floor. Every reader counts only the open production
+findings on that list, as the Dead code page does.
 """
 
 from __future__ import annotations
@@ -22,13 +23,15 @@ from repowise.server.services.overview_payload import stat_strip
 from tests.unit.server.conftest import create_test_repo
 
 _FINDINGS = (
-    # (kind, path, status)
-    ("unused_export", "src/api.py", "open"),
-    ("unused_export", "docs/examples/demo.py", "open"),
-    ("unused_export", "tests/test_api.py", "open"),
-    ("unused_export", "src/legacy.py", "acknowledged"),
-    ("unreachable_file", "src/orphan.py", "open"),
-    ("unreachable_file", "docs/examples/old.py", "open"),
+    # (kind, path, status, confidence)
+    ("unused_export", "src/api.py", "open", 0.9),
+    ("unused_export", "docs/examples/demo.py", "open", 0.9),
+    ("unused_export", "tests/test_api.py", "open", 0.9),
+    ("unused_export", "src/legacy.py", "acknowledged", 0.9),
+    ("unused_export", "src/maybe.py", "open", 0.4),
+    ("unreachable_file", "src/orphan.py", "open", 0.9),
+    ("unreachable_file", "docs/examples/old.py", "open", 0.9),
+    ("unreachable_file", "src/loaded_by_name.py", "open", 0.4),
 )
 
 
@@ -40,13 +43,13 @@ def test_seeded_paths_have_the_origins_the_tests_assume() -> None:
 
 async def _seed(session_factory, repo_id: str) -> None:
     async with get_session(session_factory) as session:
-        for kind, path, status in _FINDINGS:
+        for kind, path, status, confidence in _FINDINGS:
             session.add(
                 DeadCodeFinding(
                     repository_id=repo_id,
                     kind=kind,
                     file_path=path,
-                    confidence=0.9,
+                    confidence=confidence,
                     lines=4,
                     status=status,
                 )

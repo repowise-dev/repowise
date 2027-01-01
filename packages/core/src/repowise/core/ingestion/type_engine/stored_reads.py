@@ -33,7 +33,10 @@ def pack_rows(rows: Rows) -> bytes:
         path: array("I", sorted(held.setdefault(key, len(held)) for key in row)).tobytes()
         for path, row in rows.items()
     }
-    return zlib.compress(pickle.dumps((tuple(held), packed), 5), 1)
+    # Pickle writes a string again for each object that holds it, and headers may be read apart.
+    one: dict[Any, Any] = {}
+    keys = tuple([tuple([one.setdefault(part, part) for part in key]) for key in held])
+    return zlib.compress(pickle.dumps((keys, packed), 5), 1)
 
 
 def unpack_rows(packed: bytes) -> dict[str, tuple[Key, ...]]:

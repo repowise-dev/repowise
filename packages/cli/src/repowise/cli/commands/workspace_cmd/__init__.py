@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from . import check, diagnostics, impacted, metrics, update  # noqa: F401  (registers subcommands)
 from ._index import (
-    _generate_docs_for_added_repo,
     _inherit_distill_verdict,
     _resolve_docs_flag,
     _run_index_for_repo,
@@ -39,7 +38,6 @@ from .impacted import workspace_impacted_tests
 from .metrics import workspace_metrics
 
 __all__ = [
-    "_generate_docs_for_added_repo",
     "_inherit_distill_verdict",
     "_require_workspace",
     "_resolve_docs_flag",

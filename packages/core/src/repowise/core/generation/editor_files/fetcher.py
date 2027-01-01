@@ -11,7 +11,7 @@ import json
 import re
 from collections.abc import Iterable
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from sqlalchemy import func, select
@@ -34,10 +34,12 @@ from repowise.core.generation.entry_points import (
     rank_entry_points,
 )
 from repowise.core.index_scope import load_index_scope, resolve_index_scope
+from repowise.core.ingestion.languages.registry import REGISTRY
 from repowise.core.ingestion.tech_stack import detect_build_commands, detect_tech_stack
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.fix_first import load_fix_first, without_sources
 from repowise.core.persistence.crud.analysis.performance import measured_hotspot_ids
+from repowise.core.persistence.crud.decision_private import servable_rows
 from repowise.core.persistence.models import (
     DecisionRecord,
     GitMetadata,
@@ -424,7 +426,11 @@ class EditorFileDataFetcher:
         pinned_ids = await pinned_decision_ids(self._session, self._repo_id)
         accepted = (
             select(DecisionRecord)
-            .where(DecisionRecord.repository_id == self._repo_id, accepted_predicate())
+            .where(
+                DecisionRecord.repository_id == self._repo_id,
+                accepted_predicate(),
+                await servable_rows(self._session),
+            )
             # Pinned first, so the window below always holds them, and named
             # decisions before agreements, so agreements never crowd them out.
             .order_by(
@@ -749,6 +755,52 @@ def overview_lead(page: Any, sentences: int = 1) -> str:
     )
 
 
+# One or more backticked `path:lines` in a row, as the page writer cites them. Not the
+# text of a link, which a later pass unwraps.
+_CITE = r"`[^`\s]+:\d+(?:-\d+)?`"
+_CITE_RUN_RE = re.compile(
+    rf"[ \t]*(?P<open>[(\[])?(?P<cites>{_CITE}(?:[,;]?[ \t]?{_CITE})*)(?(open)[)\]](?!\())"
+    r"(?P<stop>\.(?=\s|$))?"
+)
+_CITE_PARTS_RE = re.compile(r"`([^`\s]+):(\d+(?:-\d+)?)`")
+
+
+def _cites_file(path: str, lines: str) -> bool:
+    """Whether ``path:lines`` names a file's lines, not a host's port or an image's tag."""
+    folder, _, name = path.rpartition("/")
+    if (
+        PurePosixPath(name).suffix.lower() in REGISTRY.all_extensions()
+        or name in REGISTRY.all_special_filenames()
+    ):
+        return "://" not in path
+    # A kind of file the registry does not list, in a folder. A dot in the first
+    # folder is a registry or a host: `ghcr.io/acme/app:18`.
+    return bool(folder) and "." not in folder.split("/")[0] and ("-" in lines or "." in name)
+
+
+def _without_citations(text: str) -> str:
+    """*text* without its source citations, which mean nothing outside the page.
+
+    One in brackets, or after a finished sentence, goes whole. One that is a word
+    of its sentence keeps the file and loses the lines.
+    """
+
+    def drop(run: re.Match[str]) -> str:
+        cited = _CITE_PARTS_RE.findall(run["cites"])
+        if not all(_cites_file(path, lines) for path, lines in cited):
+            return run[0]
+        if run["open"]:
+            return run["stop"] or ""
+        before = text[: run.start()].rstrip()
+        # A small letter after it goes on with the sentence that it opens.
+        opens_sentence = text[run.end() :].lstrip()[:1].islower()
+        if (not before or before[-1] in ".!?") and not opens_sentence:
+            return ""
+        return _CITE_PARTS_RE.sub(r"`\1`", run[0])
+
+    return _CITE_RUN_RE.sub(drop, text)
+
+
 def _extract_sentences(text: str, max_sentences: int, *, skip_preamble: bool = False) -> str:
     """Return up to *max_sentences* prose sentences from the start of *text*.
 
@@ -777,6 +829,7 @@ def _extract_sentences(text: str, max_sentences: int, *, skip_preamble: bool = F
     # items were just stripped, so keeping them leaves dangling fragments in
     # the rendered CLAUDE.md.
     text = re.sub(r"^.*:\s*$", "", text, flags=re.MULTILINE)
+    text = _without_citations(text)
     text = re.sub(r"`([^`]+)`", r"\1", text)  # strip backticks, keep text
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)  # links → text
     # Strips Markdown horizontal rules / divider lines (---, ***, ___)

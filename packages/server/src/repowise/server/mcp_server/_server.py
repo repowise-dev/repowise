@@ -206,6 +206,7 @@ def _resolve_embedder():
     MockEmbedder is the intended default and is **not** flagged as degraded.
     """
     from repowise.core.providers.embedding import get_embedder
+    from repowise.core.providers.llm.resolve import UntrustedBaseUrlError
 
     name = _configured_embedder_name()
 
@@ -230,7 +231,9 @@ def _resolve_embedder():
             "irrelevant."
         )
         remediation = _EMBEDDER_REMEDIATION.get(name)
-        if remediation:
+        if isinstance(exc, UntrustedBaseUrlError):  # its message names the command to run
+            reason += " Then restart the MCP server."
+        elif remediation:
             reason += f" To fix: {remediation}, then restart the MCP server."
         _log.error(reason, exc_info=True)
         _state._embedder_status = {

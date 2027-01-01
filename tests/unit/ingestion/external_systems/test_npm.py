@@ -50,6 +50,21 @@ def test_parses_dependencies_and_dev_dependencies(tmp_path):
     assert vitest.category == "tool"
 
 
+def test_a_peer_dependency_also_in_dev_is_not_dev(tmp_path):
+    # A library develops against the peer it asks its users for.
+    manifest = _write(
+        tmp_path,
+        "package.json",
+        {
+            "peerDependencies": {"react": ">=18"},
+            "devDependencies": {"react": "^19.0.0", "vitest": "^1.0.0"},
+        },
+    )
+    records = {r.name: r for r in npm.parse(manifest, tmp_path)}
+    assert (records["react"].version, records["react"].is_dev_dep) == (">=18", False)
+    assert records["vitest"].is_dev_dep is True
+
+
 def test_io_kind_is_wired_through_the_parser(tmp_path):
     manifest = _write(
         tmp_path,

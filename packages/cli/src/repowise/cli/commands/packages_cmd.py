@@ -281,7 +281,7 @@ def packages_vulns(min_tier: str | None, fail_on: str, repo: str | None, fmt: st
     if fmt == "json":
         emit_json({"advisories": [r.as_dict() for r in rows], "fail_on": fail_on, "failed": failing})
     elif fmt == "sarif":
-        emit_json(_vulns_sarif(rows))
+        _emit_vulns_sarif(rows)
     else:
         _print_vulns(rows, hidden=total - len(rows))
     if failing:
@@ -325,18 +325,31 @@ def _print_vulns(rows: list[Any], hidden: int = 0) -> None:
 _SARIF_LEVEL = {"package_called": "warning"}
 
 
-def _vulns_sarif(rows: list[Any]) -> dict[str, Any]:
-    """One result per advisory with an evidence site, located at its first site."""
+def _emit_vulns_sarif(rows: list[Any]) -> None:
+    """Print the SARIF document, and on stderr how many advisories it leaves out."""
+    # Code scanning needs a location; an advisory without one is only counted.
+    located = [r for r in rows if r.shown_sites]
+    skipped = len(rows) - len(located)
+    emit_json(_vulns_sarif(located, skipped))
+    if skipped:
+        click.echo(
+            f"{skipped} advisory(ies) with no import site left out of the SARIF output; "
+            "`--format json` lists them.",
+            err=True,
+        )
+
+
+def _vulns_sarif(rows: list[Any], skipped: int) -> dict[str, Any]:
+    """One result per advisory, located at its first evidence site.
+
+    Every row has a site; *skipped* counts the advisories left out for having none.
+    """
     from repowise.cli import __version__
     from repowise.core.ci import sarif
 
     rules: dict[str, dict] = {}
     results = []
     for r in rows:
-        if not r.shown_sites:
-            # Code scanning needs a location; an advisory without one is in
-            # the text and JSON output.
-            continue
         tier = r.shown_tier
         rule_id = f"advisory/{tier}"
         rules.setdefault(
@@ -362,7 +375,8 @@ def _vulns_sarif(rows: list[Any]) -> dict[str, Any]:
                 {"tier": tier, "severity": r.advisory.severity},
             )
         )
-    return sarif.run("repowise", __version__, list(rules.values()), results)
+    properties = {"advisoriesSkipped": skipped} if skipped else None
+    return sarif.run("repowise", __version__, list(rules.values()), results, properties=properties)
 
 
 @packages_group.command("check")

@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import select
 
 from repowise.core.persistence.models import (
     DeadCodeFinding,
@@ -174,8 +175,9 @@ async def _seed(session) -> str:
             ),
             DeadCodeFinding(
                 repository_id=rid,
-                kind="unreachable_file",
+                kind="unused_export",
                 file_path="src/legacy/Old.java",
+                symbol_name="Old",
                 lines=80,
                 confidence=0.9,
             ),
@@ -433,7 +435,7 @@ async def test_each_source_sells_what_the_default_table_clears(ctx) -> None:
 
     assert counts["structure:split_file:unaudited"] == 1
     assert counts["dead-code:unused_export:unaudited"] == 1
-    assert counts["dead-code:unreachable_file:preview"] == 1
+    assert counts["dead-code:unused_export:preview"] == 1
 
     crap = by[("tests", "untested_complexity")]
     assert crap["layer"] == "coverage" and crap["size"] == size("basis_paths", 20)
@@ -453,10 +455,7 @@ async def test_non_production_code_never_becomes_a_unit(ctx) -> None:
     # An exact kind outranks the Java preview row, which names only a family.
     finding_precision = _custom(
         ctx.repo_root,
-        "".join(
-            f"  - {{layer: dead_code, kind: {k}, family: '*', verdict: sized, source: measured}}\n"
-            for k in ("unused_export", "unreachable_file")
-        ),
+        "  - {layer: dead_code, kind: unused_export, family: '*', verdict: sized, source: measured}\n",
     )
     units, _ = await collect_units(ctx, finding_precision)
     paths = {loc["path"] for u in units if u["theme"] != "security" for loc in u["locations"]}
@@ -466,7 +465,10 @@ async def test_non_production_code_never_becomes_a_unit(ctx) -> None:
     assert set(dead) == {"src/dead.py", "src/legacy/Old.java"}
     assert dead["src/dead.py"]["safe_to_delete"] is True
     assert dead["src/dead.py"]["title"].startswith("Delete ")
-    assert dead["src/legacy/Old.java"]["title"].startswith("Verify, then delete")
+    old = dead["src/legacy/Old.java"]
+    assert old["title"] == "Check whether anything uses Old in src/legacy/Old.java"
+    assert old["safe_to_delete"] is False and old["first_step"].startswith("For review: ")
+    assert dead["src/dead.py"]["first_step"] is None
 
 
 async def test_a_cleared_plan_type_attaches_its_plan(ctx) -> None:
@@ -784,3 +786,37 @@ async def test_only_a_provider_key_opens_its_file(ctx, monkeypatch) -> None:
     monkeypatch.setattr(_Collector, "lines", lambda _self, path: opened.append(path))
     await collect_units(ctx, load_finding_precision())
     assert set(opened) == {"scripts/tool.py", "README.md"}
+
+
+async def test_an_answer_to_a_unit_covers_the_functions_next_finding(ctx) -> None:
+    from repowise.core.report.first_look.marks import mark_item
+
+    ctx.session.add(
+        HealthFinding(
+            repository_id=ctx.repository_id,
+            file_path="src/core.py",
+            biomarker_type="nested_complexity",
+            severity="medium",
+            function_name="run",
+            health_impact=1.0,
+            public_id="hf_nested",
+        )
+    )
+    await ctx.session.flush()
+    units, _ = await collect_units(ctx, load_finding_precision())
+    unit = next(
+        u
+        for u in units
+        if u["kind"] == "complex_method" and u["locations"][0]["path"] == "src/core.py"
+    )
+    await mark_item(
+        ctx.session, ctx.repository_id, unit["id"], "ack", reason="known", repo_root=ctx.repo_root
+    )
+    found = await ctx.session.execute(
+        select(HealthFinding.public_id, HealthFinding.status).where(
+            HealthFinding.public_id.in_(("hf_run", "hf_nested", "hf_god"))
+        )
+    )
+    assert dict(found.all()) == {
+        "hf_run": "acknowledged", "hf_nested": "acknowledged", "hf_god": "open",
+    }

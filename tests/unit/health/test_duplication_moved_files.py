@@ -34,7 +34,7 @@ def _pf(root: Path, rel: str, language: str = "python") -> SimpleNamespace:
 
 
 def _key(root: Path, rel: str, language: str = "python") -> str:
-    return _content_key((root / rel).read_bytes(), language, language)
+    return _content_key((root / rel).read_bytes(), language)
 
 
 def _index(files: dict[str, str], gated: dict[str, str] | None, budget_stop: str | None = None):
@@ -130,7 +130,7 @@ class TestCollectWindowsKeys:
         # Without a token cache the survivor map stays empty, as before.
         assert survivors == {}
 
-    def test_a_grammar_unlike_the_language_joins_the_key(self, tmp_path: Path):
+    def test_the_grammar_joins_the_key(self, tmp_path: Path):
         (tmp_path / "view.tsx").write_text("export const a = 1;\n")
         keys: dict[str, str] = {}
         _collect_windows(

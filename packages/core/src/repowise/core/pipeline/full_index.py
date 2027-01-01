@@ -1,10 +1,7 @@
 """Full index-only pipeline run + persistence for a single repo.
 
-The "index this repo from scratch" step shared by ``repowise workspace add``
-and the workspace updater's first-time / fallback indexing — both previously
-hand-rolled the same run_pipeline → init_db → upsert_repository →
-persist_pipeline_result sequence, and only one of them exported the
-knowledge-graph artifact.
+The "index this repo from scratch" step of the workspace updater's first-time
+and fallback indexing.
 """
 
 from __future__ import annotations

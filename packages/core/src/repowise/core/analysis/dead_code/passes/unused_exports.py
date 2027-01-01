@@ -13,6 +13,7 @@ from ..constants import (
     _CONTAINER_USE_LANGUAGES,
     _DEAD_CODE_EXEMPT_LANGUAGES,
     _PREPROCESSED_LANGUAGES,
+    _WEAK_RESOLVER_LANGUAGES,
     JVM_NESTED_TYPE_REGISTRARS,
     _is_fixture_path,
 )
@@ -22,24 +23,23 @@ from ..decorator_rules import (
     _is_framework_registered,
     _is_symbol_deprecated,
 )
-from ..finding_helpers import _is_synthetic_node, _symbol_span
+from ..finding_helpers import _is_synthetic_node, _symbol_span, no_importers
 from ..jvm_reachability import (
     annotation_names,
     defines_main,
     is_framework_handler,
     is_named_bean,
 )
+from ..mentions import searchable_token, words
 from ..models import DeadCodeFindingData, DeadCodeKind
-from ..name_occurrences import file_identifiers, searchable_token
 from ..risk_factors import (
-    RISK_CAP_CONFIDENCE,
-    SAFE_CONFIDENCE_THRESHOLD,
-    UNPROVEN_EXPORT_CONFIDENCE,
+    Doubt,
     path_risk_factors,
     risk_evidence,
 )
 from ..symbol_rules import (
     _ENTRY_POINT_SYMBOL_NAMES,
+    _SFC_LANGUAGES,
     _TYPE_DECLARATION_KINDS,
     _is_compiler_invoked,
     _is_declaration_only,
@@ -285,7 +285,7 @@ class UnusedExportPass:
             blob = self.ctx._source_map.get(path)
             if blob is None or _COMPUTED_ATTRIBUTE_RE.search(blob):
                 return None
-            tokens |= file_identifiers(blob, path)
+            tokens |= words(blob, path).names
         return frozenset(tokens)
 
     def _is_export_candidate(
@@ -422,7 +422,7 @@ class UnusedExportPass:
                 self.graph[pred][node].get("imported_names", [])
                 for pred in self.graph.predecessors(node)
             )
-        )
+        ) or self._a_component_imports_it_as_default(node, sym_name)
 
         unsatisfied_guard: tuple[str, str] | None = None
         if has_importers:
@@ -450,6 +450,30 @@ class UnusedExportPass:
             return True, None
         return False, unsatisfied_guard
 
+    def _a_component_imports_it_as_default(self, node: Any, sym_name: str) -> bool:
+        """Whether *sym_name* is the default export of *node* and a Vue, Svelte or Astro
+        file imports that.
+
+        It does so under a name of its own, and its script leaves no reference to the
+        symbol, as a TypeScript module's does.
+        """
+        published = getattr(self.ctx._parsed_files.get(str(node)), "export_aliases", None) or {}
+        if published.get("default") != sym_name:
+            return False
+        for pred in self.graph.predecessors(node):
+            if self.graph.nodes[pred].get("language") not in _SFC_LANGUAGES:
+                continue
+            names = self.graph[pred][node].get("imported_names", ())
+            parsed = self.ctx._parsed_files.get(str(pred))
+            if any(
+                binding.exported_name == "default" and binding.local_name in names
+                for imported in getattr(parsed, "imports", ())
+                if imported.resolved_file in (None, str(node))
+                for binding in imported.bindings
+            ):
+                return True
+        return False
+
     def _make_unused_export_finding(
         self,
         file_ctx: _ExportFile,
@@ -458,44 +482,32 @@ class UnusedExportPass:
     ) -> DeadCodeFindingData:
         node = file_ctx.node
         sym_name = sym.get("name", "")
-        risk_factors = path_risk_factors(str(node))
-
-        if unsatisfied_guard:
-            guard_prop, caller_name = unsatisfied_guard
-            confidence = RISK_CAP_CONFIDENCE
-            if risk_factors:
-                confidence = min(confidence, RISK_CAP_CONFIDENCE)
-            safe = False
-            reason = f"Public symbol '{sym_name}' is rendered behind prop guard '{guard_prop}' which is never supplied"
-            evidence = [f"Prop '{guard_prop}' is missing across all call sites of '{caller_name}'"]
-        else:
-            confidence = self._unused_export_confidence(file_ctx, sym, risk_factors)
-            safe = confidence >= SAFE_CONFIDENCE_THRESHOLD
-
-            evidence = [f"No file imports symbol '{sym_name}' from {Path(node).name}"]
-            risk_line = risk_evidence(risk_factors)
-            if risk_line:
-                evidence.append(risk_line)
-            if self.ctx._in_dynamic_package(str(node)):
-                evidence.append(
-                    "Package uses dynamic imports or runtime-resolved edges, "
-                    "so the absence of a static reference does not establish disuse"
-                )
-            reason = f"Public symbol '{sym_name}' has no importers"
-
-        return DeadCodeFindingData(
+        finding = DeadCodeFindingData(
             kind=DeadCodeKind.UNUSED_EXPORT,
             file_path=str(node),
             symbol_name=sym_name,
             symbol_kind=sym.get("kind"),
-            confidence=confidence,
-            reason=reason,
-            evidence=evidence,
-            safe_to_delete=safe,
-            risk_factors=list(risk_factors),
+            confidence=1.0,
+            reason=no_importers(sym_name),
+            evidence=[],
+            safe_to_delete=True,
+            risk_factors=list(path_risk_factors(str(node))),
             **_symbol_span(sym),
             **self.ctx._git_fields(str(node)),
         )
+        if unsatisfied_guard:
+            guard_prop, caller_name = unsatisfied_guard
+            finding.reason = f"Public symbol '{sym_name}' is rendered behind prop guard '{guard_prop}' which is never supplied"
+            finding.evidence.append(
+                f"Prop '{guard_prop}' is missing across all call sites of '{caller_name}'"
+            )
+            finding.doubt(
+                Doubt.PROP_GUARD, "The prop may be passed in a way the source does not spell out"
+            )
+        else:
+            finding.evidence.append(f"No file imports symbol '{sym_name}' from {Path(node).name}")
+            self._doubt_unused_export(finding, file_ctx, sym)
+        return finding
 
     @staticmethod
     def _import_absence_is_evidence(file_ctx: _ExportFile, sym: dict) -> bool:
@@ -519,22 +531,29 @@ class UnusedExportPass:
             for _, method_id, data in self.graph.out_edges(sym_id, data=True)
         )
 
-    def _unused_export_confidence(
-        self, file_ctx: _ExportFile, sym: dict, risk_factors: Any
-    ) -> float:
-        """Confidence for an export no importer reaches, capped by each doubt."""
+    def _doubt_unused_export(
+        self, finding: DeadCodeFindingData, file_ctx: _ExportFile, sym: dict
+    ) -> None:
+        """Raise each doubt about an export no importer reaches."""
         node = file_ctx.node
         sym_name = sym.get("name", "")
         if _is_symbol_deprecated(sym_name, sym.get("decorators") or []):
-            confidence = 0.3
-        elif self._import_absence_is_evidence(file_ctx, sym):
-            confidence = 1.0
-        else:
-            # Ranked, never deletion-ready.
-            confidence = UNPROVEN_EXPORT_CONFIDENCE
+            finding.doubt(
+                Doubt.DEPRECATED, "Its name or a mark on it says it is kept for older callers"
+            )
+        if not self._import_absence_is_evidence(file_ctx, sym):
+            finding.doubt(
+                Doubt.UNPROVEN_ABSENCE,
+                "A use of it need not show as an import that names it"
+                if file_ctx.importers_name_symbols
+                else "No import names any symbol of its file, so its missing name says little",
+            )
 
         if sym.get("kind") == "interface" and not self._file_has_implementors(node):
-            confidence = min(confidence, RISK_CAP_CONFIDENCE)
+            finding.doubt(
+                Doubt.NO_IMPLEMENTOR,
+                "No class in the repository is seen to implement it, so one may be out of sight",
+            )
 
         if is_contract_method(
             sym_name,
@@ -542,14 +561,27 @@ class UnusedExportPass:
             sym.get("language", "unknown"),
             modifiers=sym.get("modifiers"),
         ):
-            confidence = min(confidence, RISK_CAP_CONFIDENCE)
+            finding.doubt(
+                Doubt.CONTRACT_METHOD, "Its name is part of a contract a runtime calls by itself"
+            )
 
-        if risk_factors:
-            confidence = min(confidence, RISK_CAP_CONFIDENCE)
+        language = sym.get("language")
+        if language in _WEAK_RESOLVER_LANGUAGES:
+            finding.doubt(
+                Doubt.WEAK_LANGUAGE,
+                f"Some {language} references resolve to no declaration, "
+                "so having no importer is weak evidence",
+            )
+
+        if finding.risk_factors:
+            finding.doubt(Doubt.RUNTIME_PATH, risk_evidence(finding.risk_factors))
 
         if self.ctx._in_dynamic_package(str(node)):
-            confidence = min(confidence, RISK_CAP_CONFIDENCE)
-        return confidence
+            finding.doubt(
+                Doubt.RUNTIME_FOLDER,
+                "Package uses dynamic imports or runtime-resolved edges, "
+                "so the absence of a static reference does not establish disuse",
+            )
 
     def _file_has_implementors(self, file_node: Any) -> bool:
         """Whether an implements/extends edge lands on *file_node* or a symbol it defines.

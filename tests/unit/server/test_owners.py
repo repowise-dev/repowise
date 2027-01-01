@@ -404,9 +404,9 @@ async def test_owner_fold_is_built_once_per_index_state(
     calls = []
     real = owner_profile._load_owner_data
 
-    async def counting(session, repo_id):
+    async def counting(session, repo_id, cut):
         calls.append(repo_id)
-        return await real(session, repo_id)
+        return await real(session, repo_id, cut)
 
     monkeypatch.setattr(owner_profile, "_load_owner_data", counting)
     repo = await create_test_repo(client)
@@ -416,3 +416,44 @@ async def test_owner_fold_is_built_once_per_index_state(
     for url in (base, f"{base}/summary", f"{base}/knowledge-matrix", base):
         assert (await client.get(url)).status_code == 200
     assert calls == [repo["id"]]
+
+
+@pytest.mark.asyncio
+async def test_a_persons_other_address_is_not_somebody_else(client: AsyncClient, app) -> None:
+    repo = await create_test_repo(client)
+    people = [
+        ("Ann Lee", "ann@mail.example", 6),
+        ("Ann Lee", "ann@work.example", 3),
+        ("Bob", "bob@example.com", 1),
+    ]
+    async with get_session(app.state.session_factory) as session:
+        await crud.upsert_git_metadata(
+            session,
+            repository_id=repo["id"],
+            file_path="src/main.py",
+            commit_count_total=10,
+            primary_owner_name="Ann Lee",
+            primary_owner_email="ann@mail.example",
+            top_authors_json=json.dumps(
+                [{"name": n, "email": e, "commit_count": c} for n, e, c in people]
+            ),
+        )
+    base = f"/api/repos/{repo['id']}"
+    profile = (await client.get(f"{base}/owners/{quote('ann@mail.example', safe='')}")).json()
+    assert [c["email"] for c in profile["co_authors"]] == ["bob@example.com"]
+    assert profile["co_authors_total"] == 1
+
+    # The rows and their numbers stay per address; the matrix only says who is who.
+    listed = (await client.get(f"{base}/owners")).json()
+    assert listed["total"] == 3
+    authors = (await client.get(f"{base}/owners/knowledge-matrix")).json()["authors"]
+    assert {a["key"]: a["same_as"] for a in authors} == {
+        "ann@mail.example": None, "ann@work.example": "ann@mail.example", "bob@example.com": None,
+    }
+    suggested = (
+        await client.get(f"{base}/reviewer-suggestions", params=[("paths", "src/main.py")])
+    ).json()["suggestions"]
+    assert [(s["email"], s["other_emails"]) for s in suggested] == [
+        ("ann@mail.example", ["ann@work.example"]), ("bob@example.com", []),
+    ]
+    assert suggested[0]["score"] == pytest.approx(0.9)

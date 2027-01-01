@@ -11,11 +11,12 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path, PurePosixPath
 
 from repowise.core.entries.model import CLI, PROGRAM, ROUTE, Entry
 from repowise.core.fs_walk import walk_repo
+from repowise.core.fsutils import link_leaves
 from repowise.core.support_paths import DOC_EXTENSIONS
 
 _DOC_DIRS = ("docs", "doc", "documentation")
@@ -39,9 +40,15 @@ class DocSection:
     def cite(self) -> str:
         return f"{self.path}:{self.start}-{self.end}"
 
+    @cached_property
+    def code(self) -> str:
+        """The spans as one text, for a check that is cheaper than a regex on each."""
+        return "\n".join(self.spans)
 
-def _is_root_doc(p: Path) -> bool:
-    return p.is_file() and p.suffix.lower() in _SECTION_EXTS and p.stem.lower() in ("readme", "contributing")
+
+def _is_root_doc(p: Path, root: Path) -> bool:
+    named = p.suffix.lower() in _SECTION_EXTS and p.stem.lower() in ("readme", "contributing")
+    return named and p.is_file() and not link_leaves(p, root)
 
 
 def _is_doc_page(name: str) -> bool:
@@ -50,22 +57,26 @@ def _is_doc_page(name: str) -> bool:
 
 
 def _walk_docs(root: Path, base: Path) -> Iterable[str]:
-    for dirpath, dirnames, filenames in walk_repo(base):
+    for dirpath, dirnames, filenames in walk_repo(base, prune=lambda d: link_leaves(d, root)):
         dirnames[:] = sorted(
             d for d in dirnames if d.lower() not in _SKIP_DOC_DIRS and not d.startswith(".")
         )
         rel = dirpath.relative_to(root).as_posix()
-        yield from (f"{rel}/{f}" for f in sorted(filenames) if _is_doc_page(f))
+        yield from (
+            f"{rel}/{f}"
+            for f in sorted(filenames)
+            if _is_doc_page(f) and not link_leaves(dirpath / f, root)
+        )
 
 
 def doc_files(root: Path) -> list[str]:
     """The root README and CONTRIBUTING (or ``.github``'s) plus every page under a docs dir."""
-    out = [p.name for p in sorted(root.iterdir()) if _is_root_doc(p)]
+    out = [p.name for p in sorted(root.iterdir()) if _is_root_doc(p, root)]
     github = root / ".github"
-    if github.is_dir():
-        out += [f".github/{p.name}" for p in sorted(github.iterdir()) if _is_root_doc(p)]
+    if github.is_dir() and not link_leaves(github, root):
+        out += [f".github/{p.name}" for p in sorted(github.iterdir()) if _is_root_doc(p, root)]
     for top in _DOC_DIRS:
-        if (root / top).is_dir():
+        if (root / top).is_dir() and not link_leaves(root / top, root):
             out += _walk_docs(root, root / top)
     # Ceiling: a docs tree past this many pages is sampled in path order.
     return out[:_MAX_DOC_FILES]
@@ -169,10 +180,21 @@ def mention_pattern(entry: Entry) -> re.Pattern[str]:
     return re.compile(rf"(^|[^\w.]){name}\(|^{name}$|import .*\b{name}\b")
 
 
+def _fixed_part(entry: Entry) -> str:
+    """A text that every match of :func:`mention_pattern` contains."""
+    if entry.kind == ROUTE:
+        return max(route_path(entry.name).split("{param}"), key=len)
+    if entry.kind in (PROGRAM, CLI):
+        return entry.name
+    return entry.name.rpartition(".")[2]
+
+
 def doc_mentions(entry: Entry, sections: Iterable[DocSection]) -> int:
     """Doc sections whose code names the entry as typed."""
-    rx = mention_pattern(entry)
-    return sum(any(rx.search(s) for s in sec.spans) for sec in sections)
+    rx, fixed = mention_pattern(entry), _fixed_part(entry)
+    # Few sections hold the name at all, and a large repository has hundreds of
+    # entries and tens of thousands of spans.
+    return sum(fixed in sec.code and any(rx.search(s) for s in sec.spans) for sec in sections)
 
 
 def quickstart_entries(entries: Iterable[Entry], sections: Iterable[DocSection]) -> set[str]:

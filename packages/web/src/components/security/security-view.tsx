@@ -16,6 +16,7 @@ import {
   findingLine,
   securitySeverity,
 } from "@repowise-dev/ui/security/findings-table";
+import { securityKindLabel } from "@repowise-dev/ui/security";
 import { SeverityDirectoryMatrix } from "@repowise-dev/ui/security/severity-directory-matrix";
 import {
   SecurityPosture,
@@ -121,7 +122,7 @@ export function SecurityView({ repoId }: { repoId: string }) {
     const data: FileCardData = {
       file_path: f.file_path,
       finding: {
-        label: f.kind,
+        label: securityKindLabel(f.kind),
         severity: securitySeverity(f),
         line,
         note: [note, where].filter(Boolean).join(", "),

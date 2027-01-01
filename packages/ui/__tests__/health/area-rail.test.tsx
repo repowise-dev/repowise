@@ -209,6 +209,18 @@ describe("the area card", () => {
     expect(getByTestId("area-improved").textContent).toContain("+0.42");
   });
 
+  it("says that a score did not move instead of printing a zero", () => {
+    const still = {
+      ...props.detail,
+      area: { ...props.detail.area, health_delta_30d: 0.001 },
+      delta_window: { target_days: 30, latest_at: "2026-10-18T00:00:00", baseline_at: "2026-10-17T00:00:00" },
+    };
+    const { getByText, queryByTestId } = render(<AreaCard {...props} detail={still} />);
+    expect(getByText("No change in 1 day")).toBeInTheDocument();
+    expect(getByText("No change in 1 day").className).toContain("text-tertiary");
+    expect(queryByTestId("area-improved")).toBeNull();
+  });
+
   it("makes the agent prompt for the area's findings its one filled action", () => {
     const openPrompt = vi.fn();
     const { getByRole } = render(<AreaCard {...props} openPrompt={openPrompt} />);

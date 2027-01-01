@@ -1,6 +1,6 @@
 """A C++ ``obj->method()`` must resolve against the receiver's declared type.
 
-``_CPP_STRATEGIES`` carried an empty ``member`` and ``member_fallback``, so a
+The C++ strategy once had an empty ``member`` and ``member_fallback``, so a
 call with a receiver reached no strategy at all: measured over leveldb and
 aria2, C++ resolved 13 of 22,112 receiver-carrying sites. Six languages already
 resolve exactly that shape by reading the receiver's declaration, and the shape

@@ -116,7 +116,9 @@ def test_save_vscode_mcp_config_rejects_jsonc_without_writing(tmp_path: Path) ->
     assert config_path.read_text(encoding="utf-8") == original
 
 
-def test_save_vscode_mcp_config_keeps_a_stored_bare_command(tmp_path: Path, monkeypatch) -> None:
+def test_save_vscode_mcp_config_keeps_a_stored_bare_command(
+    tmp_path: Path, monkeypatch, repowise_on_path
+) -> None:
     repo = tmp_path / "repo"
     config_path = repo / ".vscode" / "mcp.json"
     config_path.parent.mkdir(parents=True)

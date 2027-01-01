@@ -14,7 +14,8 @@ def incremental_graph_enabled() -> bool:
 
     On by default: an ineligible change still takes the full rebuild.
     ``REPOWISE_INCREMENTAL_GRAPH=0`` turns it off, and then no seed or
-    resolved-import cache is read or written.
+    resolved-import cache is read or written. The seed snapshot is removed: the
+    update moves the store past it.
     """
     return os.environ.get(_INCREMENTAL_GRAPH_ENV, "1") != "0"
 
@@ -27,8 +28,9 @@ def stamp_graph_update(state: dict[str, Any], decision: dict[str, Any] | None = 
     index, which records whether it primed the patch caches. The next update
     reads the seed snapshot only when the record says ``enabled``. ``built_by``
     names the code that built it, for :func:`graph_rebuild_tried`; an older
-    release writes the record without it.
+    release writes the record without it. ``version`` is that code's release.
     """
+    from repowise.core import __version__
     from repowise.core.ingestion.graph_fingerprint import graph_fingerprint
 
     if decision is None:
@@ -45,7 +47,11 @@ def stamp_graph_update(state: dict[str, Any], decision: dict[str, Any] | None = 
         }
     # Also after a failed node write: a rebuild owes a re-score (``owe_rescore``), which
     # writes every node again and stays owed until it succeeds.
-    state["graph_update"] = {**decision, "built_by": graph_fingerprint()}
+    state["graph_update"] = {
+        **decision,
+        "built_by": graph_fingerprint(),
+        "version": __version__,
+    }
 
 
 def graph_rebuild_tried(state: Mapping[str, Any]) -> bool:

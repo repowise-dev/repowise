@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 
-# Maximum seconds to spend on decision extraction before giving up.
+# Seconds the decision sources get together, and each session pass after them.
 # Large repos with tens of thousands of files can take arbitrarily long.
 DECISION_EXTRACTION_TIMEOUT_SECS = 300
 
@@ -54,6 +54,26 @@ _DECISION_SOURCE_LABELS: tuple[tuple[str, str], ...] = (
     ("session_discovery", "from session discovery"),
     ("conventions", "from code conventions"),
 )
+
+
+def _dead_code_line(report: Any) -> str:
+    """The progress line's counts: the default list, and how many it leaves out."""
+    from repowise.core.analysis.dead_code.serving import (
+        NEED_A_LOOK_COMMAND,
+        headline_counts,
+        need_a_look_text,
+    )
+
+    # Health has not stored the origins yet: the path decides.
+    counts = headline_counts(report.findings, {})
+    kinds = counts["by_kind"]
+    line = (
+        f"→ {kinds.get('unreachable_file', 0)} unreachable files · "
+        f"{kinds.get('unused_export', 0)} unused exports · "
+        f"~{counts['deletable_lines']:,} deletable lines"
+    )
+    more = need_a_look_text(counts["need_a_look"], NEED_A_LOOK_COMMAND)
+    return f"{line} · {more}" if more else line
 
 
 async def _run_dead_code_analysis(
@@ -98,13 +118,7 @@ async def _run_dead_code_analysis(
         report = await asyncio.to_thread(analyzer.analyze, None, on_step=_step)
 
         if progress:
-            unreachable = sum(1 for f in report.findings if f.kind.value == "unreachable_file")
-            unused_exports = sum(1 for f in report.findings if f.kind.value == "unused_export")
-            progress.on_message(
-                "info",
-                f"→ {unreachable} unreachable files · "
-                f"{unused_exports} unused exports · ~{report.deletable_lines:,} deletable lines",
-            )
+            progress.on_message("info", _dead_code_line(report))
 
         _phase_done(progress, "dead_code")
         return report
@@ -373,6 +387,10 @@ async def _run_health_analysis(
 
         if progress:
             progress.on_message("info", _health_summary(report, git_meta_map))
+            if report.clone_note:
+                # A search cut at its limit is cut on every run: no reason to exit as incomplete.
+                failed = "clone detection" in report.incomplete
+                progress.on_message("warning" if failed else "notice", report.clone_note)
 
         _phase_done(progress, "health")
         return report
@@ -436,7 +454,7 @@ async def _run_session_discovery(
             timeout=DECISION_EXTRACTION_TIMEOUT_SECS,
         )
     except Exception as exc:
-        outcome = DiscoveryOutcome(report=DiscoveryReport(status="failed", reason=str(exc)))
+        outcome = DiscoveryOutcome(report=DiscoveryReport(status="failed", reason=_why(exc)))
     if outcome.decisions:
         report.decisions.extend(outcome.decisions)
         report.by_source[DISCOVERY_SOURCE] = len(outcome.decisions)
@@ -496,8 +514,9 @@ async def _run_decision_extraction(
             if progress:
                 progress.on_item_done("decisions")
 
-        report = await asyncio.wait_for(
-            extractor.extract_all(on_step=_decision_step, enabled_sources=enabled),
+        report = await extractor.extract_all(
+            on_step=_decision_step,
+            enabled_sources=enabled,
             timeout=DECISION_EXTRACTION_TIMEOUT_SECS,
         )
 
@@ -602,7 +621,14 @@ async def _add_session_decisions(
                 report.total_found = len(report.decisions)
     except Exception as exc:
         if progress:
-            progress.on_message("warning", f"Session decision mining skipped: {exc}")
+            progress.on_message("warning", f"Session decision mining skipped: {_why(exc)}")
+
+
+def _why(exc: Exception) -> str:
+    """*exc* in words; the ``TimeoutError`` of ``wait_for`` has none of its own."""
+    if isinstance(exc, TimeoutError) and not str(exc):
+        return f"stopped at the {DECISION_EXTRACTION_TIMEOUT_SECS:g} s limit"
+    return str(exc) or type(exc).__name__
 
 
 def _aside(reason: str) -> str:

@@ -74,7 +74,6 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from repowise.core.analysis.dead_code.risk_factors import REVIEW_ONLY_KINDS
 from repowise.core.analysis.dead_code.serving import is_safe
 from repowise.core.analysis.finding_registry import excluded_types, is_served
 from repowise.core.analysis.health.coverage.freshness import coverage_freshness
@@ -512,7 +511,7 @@ def build_drift(rows: Rows, known_paths: Iterable[str]) -> dict[str, Any]:
 
 def build_dead(rows: Rows, files: Mapping[str, FileFacts]) -> dict[str, Any]:
     """Open, deletion-ready findings outside tests."""
-    skipped = excluded_types() | REVIEW_ONLY_KINDS
+    withheld = excluded_types()
     return {
         "dead": tuple(
             DeadFacts(
@@ -524,7 +523,7 @@ def build_dead(rows: Rows, files: Mapping[str, FileFacts]) -> dict[str, Any]:
             for r in rows
             if _open(r)
             and is_safe(r)
-            and is_served("dead_code", field(r, "kind"), field(r, "file_path"), skipped)
+            and is_served("dead_code", field(r, "kind"), field(r, "file_path"), withheld)
             and not _is_test(field(r, "file_path"), files)
         )
     }

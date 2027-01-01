@@ -24,7 +24,7 @@ from repowise.core.analysis.attention import (
     severity_of_file_score,
     silo_source,
 )
-from repowise.core.analysis.dead_code.risk_factors import REVIEW_ONLY_KINDS
+from repowise.core.analysis.dead_code.risk_factors import DELETABLE_KINDS
 from repowise.core.analysis.dead_code.serving import (
     CrossRepoLookup,
     is_safe,
@@ -358,7 +358,7 @@ async def _dead_code_items(
                 d.repository_id == repo_id,
                 d.status == "open",
                 d.safe_to_delete.is_(True),
-                d.kind.not_in(REVIEW_ONLY_KINDS),
+                d.kind.in_(DELETABLE_KINDS),
                 d.file_path.not_in(_test_paths(repo_id)),
             )
             .order_by(d.confidence.desc())

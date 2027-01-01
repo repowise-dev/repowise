@@ -65,7 +65,8 @@ def plan_runs(tests: Iterable[str], runs: TestRuns | None) -> dict[str, list[str
         file_of_test(test) for test in tests
         if file_of_test(test).endswith(PYTHON_SUFFIXES) and file_of_test(test) in runs
     )
-    return {key: list(runs[key]) for key in keys}
+    # Sorted: the stored JSON must not change with the hash seed.
+    return {key: list(runs[key]) for key in sorted(keys)}
 
 
 def _merged(args: Iterable[str]) -> list[str]:

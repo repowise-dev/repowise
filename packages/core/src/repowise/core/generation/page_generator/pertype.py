@@ -9,10 +9,11 @@ each module under the project's 400-line ceiling.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import uuid
 from collections.abc import Collection, Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 from typing import Any
 
 import structlog
@@ -20,6 +21,7 @@ import structlog
 from repowise.core.ingestion.git_indexer._constants import PRIOR_DEFECT_WINDOW_LABEL
 from repowise.core.ingestion.models import ParsedFile, RepoStructure
 from repowise.core.providers.llm.error_hints import describe_provider_error
+from repowise.core.redaction import redact_secrets
 
 from .. import onboarding as _onboarding
 from ..agent_digest import MODULE_SIGNALS_KEY, module_signals, split_questions
@@ -61,6 +63,7 @@ from ..report import ORIENTATION_PROSE_WORD_BUDGET
 from ..structural_labels import structural_page_title
 from ..styles.registry import DEFAULT_STYLE
 from .reuse import files_digest, group_material, model_reuse_key
+from .structural import RENDER_KEY, SYMBOL_SPOTLIGHT_TEMPLATE
 from .written_check import check_written
 
 log = structlog.get_logger(__name__)
@@ -74,6 +77,16 @@ _SOURCES_GLUED = re.compile(r"(?<=\S)[ \t]*\n(?=Sources: )")
 _OVERVIEW_WORDS = (700, ORIENTATION_PROSE_WORD_BUDGET)
 #: Marks an onboarding context the caller did not build.
 _BUILD_CONTEXT = object()
+
+
+def _spotlight_subject(parsed: ParsedFile, ctx: Any) -> str:
+    """What a spotlight's render key covers: its file's bytes and what the page prints.
+
+    The second part moves without the file: its callers, and the complexity
+    health measured.
+    """
+    shown = json.dumps(asdict(ctx), sort_keys=True, default=str)
+    return hashlib.sha256(f"{parsed.content_hash}\x00{shown}".encode()).hexdigest()
 
 
 def _git_summary(git_meta_map: dict[str, dict] | None) -> dict | None:
@@ -134,7 +147,7 @@ def _stub_fallback(page: GeneratedPage, page_type: str, exc: Exception) -> Gener
     a reader. Stamping both meant a keyless wiki flagged every model-written
     page it had, which is all of them.
     """
-    page.metadata[STUB_FALLBACK_ERROR] = str(exc)[:500]
+    page.metadata[STUB_FALLBACK_ERROR] = redact_secrets(str(exc))[:500]
     hint = describe_provider_error(exc)
     if hint is not None:
         page.metadata[STUB_FALLBACK_HINT] = hint.as_dict()
@@ -143,7 +156,7 @@ def _stub_fallback(page: GeneratedPage, page_type: str, exc: Exception) -> Gener
         "page_generation.stub_fallback",
         page_type=page_type,
         target_path=page.target_path,
-        error=str(exc),
+        error=redact_secrets(str(exc)),
     )
     return page
 
@@ -253,12 +266,6 @@ class PerTypeGenerationMixin:
     ) -> GeneratedPage:
         ctx = self._assembler.assemble_symbol_spotlight(symbol, parsed, graph)
         target = f"{parsed.file_info.path}::{symbol.name}"
-        # The subject is the defining file's bytes — the same subject the file
-        # page uses. A spotlight renders a symbol out of that file, so when the
-        # bytes move the spotlight has to be redone anyway, and there is no
-        # finer-grained per-symbol hash stored to compare against. Without a
-        # subject the page stores no render key at all and the staleness sweep
-        # can never see that an improved template has not reached it.
         return self._structural_symbol_spotlight(
             ctx,
             target,
@@ -267,8 +274,20 @@ class PerTypeGenerationMixin:
             # synthetic; a real path beside a real name is what a reader
             # scanning the tree can place.
             structural_page_title(self._language, "symbol_spotlight", target),
-            subject_hash=parsed.content_hash or "",
+            subject_hash=_spotlight_subject(parsed, ctx),
         )
+
+    def spotlight_is_current(self, symbol: Any, parsed: ParsedFile, graph: Any) -> bool:
+        """Whether the stored spotlight of *symbol* is the one this run would render."""
+        page_id = compute_page_id("symbol_spotlight", f"{parsed.file_info.path}::{symbol.name}")
+        prior = self._prior_pages.get(page_id)
+        if prior is None or prior.freshness_status != "fresh":
+            return False
+        ctx = self._assembler.assemble_symbol_spotlight(symbol, parsed, graph)
+        key = self._structural_content_hash(
+            SYMBOL_SPOTLIGHT_TEMPLATE, _spotlight_subject(parsed, ctx)
+        )
+        return (prior.metadata or {}).get(RENDER_KEY) == key
 
     async def generate_module_page(
         self,
@@ -316,12 +335,7 @@ class PerTypeGenerationMixin:
             child_pages=child_pages,
             packages=packages,
             public_api=public_api,
-            parsed_files=parsed_files,
-            source_map=source_map,
-            execution_flows=execution_flows,
-            target_path=target_path,
             full_material=self._style.name == DEFAULT_STYLE,
-            symbol_index=symbol_index,
         )
         module_git_summary = None
         if git_meta_map:
@@ -440,6 +454,20 @@ class PerTypeGenerationMixin:
             return page
 
 
+        # A style with templates of its own may print any of it in either of them.
+        if not self._config.deterministic or self._style.template_dir is not None:
+            self._assembler.add_writing_material(
+                ctx,
+                file_contexts,
+                graph,
+                public_api=public_api,
+                parsed_files=parsed_files,
+                source_map=source_map,
+                git_meta_map=git_meta_map,
+                execution_flows=execution_flows,
+                target_path=target_path,
+                symbol_index=symbol_index,
+            )
         if self._config.deterministic:
             page = self._stub_module_page(ctx, page_target, title)
             return _stamp_concept(_with_digest(page))

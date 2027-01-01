@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 from ._common import LogFn, _noop_log
@@ -45,6 +46,7 @@ async def refresh_routes(
         held=held,
         read=read,
         graph=graph,
+        symbols_sink=None if read is None else partial(setattr, graph_builder, "stored_symbols"),
     )
     if written is not None:
         if read is not None:

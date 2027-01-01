@@ -86,7 +86,9 @@ def test_save_codex_mcp_config_aborts_when_merge_would_duplicate_quoted_key(
     assert config_path.read_text(encoding="utf-8") == original
 
 
-def test_save_codex_mcp_config_keeps_a_stored_bare_command(tmp_path: Path, monkeypatch) -> None:
+def test_save_codex_mcp_config_keeps_a_stored_bare_command(
+    tmp_path: Path, monkeypatch, repowise_on_path
+) -> None:
     config_path = tmp_path / ".codex" / "config.toml"
     config_path.parent.mkdir(parents=True)
     config_path.write_text(
@@ -574,7 +576,9 @@ def test_rewrite_replaces_an_older_description(tmp_path: Path) -> None:
     assert repowise == {**current, "env": {"K": "v"}}
 
 
-def test_save_root_mcp_config_keeps_a_stored_bare_command(tmp_path: Path, monkeypatch) -> None:
+def test_save_root_mcp_config_keeps_a_stored_bare_command(
+    tmp_path: Path, monkeypatch, repowise_on_path
+) -> None:
     config_path = tmp_path / ".mcp.json"
     config_path.write_text(
         json.dumps(

@@ -25,7 +25,7 @@ from repowise.core.analysis.health.rows import field as row_field
 from repowise.core.analysis.health.rows import json_field
 from repowise.core.analysis.owners import OwnerAccumulator, is_active
 from repowise.core.analysis.ownership_concentration import person_owner
-from repowise.core.author_identity import IdentityResolver
+from repowise.core.author_identity import IdentityResolver, same_person_on_screen
 
 #: Authors kept per file, strongest first.
 TOP_AUTHORS = 5
@@ -123,8 +123,12 @@ def build_knowledge_matrix(
                 int(row_field(m, "commit_count_90d") or 0) > 0,
             )
         )
+    entries = [_author_entry(key, accs, resolve) for key in authors]
+    for first, *others in same_person_on_screen((e["name"], e["email"]) for e in entries):
+        for other in others:
+            entries[other]["same_as"] = entries[first]["key"]
     return {
-        "authors": [_author_entry(key, accs, resolve) for key in authors],
+        "authors": entries,
         "dirs": dirs.items,
         "files": files,
     }

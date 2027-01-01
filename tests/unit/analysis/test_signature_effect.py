@@ -61,6 +61,24 @@ def _effect(before: str, after: str, lang: str | None, kind: str | None = "funct
         # Reordering keyword-only parameters moves nothing a caller passes by position.
         ("def f(a, *, b=1, c=2)", "def f(a, *, c=2, b=1)", "python"),
         ("void f(String a, Integer b)", "void f(\n    String a,\n    Integer b\n)", "apex"),
+        # A formatter ends a long type with a comma when it breaks it over lines.
+        ("fn f(m: HashMap<String, u8>)", "fn f(m: HashMap<String, u8,>)", "rust"),
+        (
+            "fn f() -> (A, Map<K, V>)",
+            "fn f() -> (\n    A,\n    Map<\n        K,\n        V,\n    >,\n)",
+            "rust",
+        ),
+        (
+            "function f(cb: (a: string, b: number) => void): void",
+            "function f(cb: (a: string, b: number,) => void): void",
+            "typescript",
+        ),
+        ("function f(p: [string, number])", "function f(p: [string, number,])", "typescript"),
+        (
+            "fun f(m: Map<String, Int>): List<Int>",
+            "fun f(m: Map<String, Int,>): List<Int,>",
+            "kotlin",
+        ),
     ],
 )
 def test_text_only_changes_have_no_effect(before, after, lang):
@@ -115,6 +133,32 @@ def test_text_only_changes_have_no_effect(before, after, lang):
         ),
         ("function F(a int)", "function F(a int, opts ...Opt)", "go", "added `...opts`"),
         ("f(String[] a) -> void", "f(String... a) -> void", "java", "now takes `a` as varargs"),
+        # A Kotlin parameter that also takes ``null``.
+        (
+            "fun f(name: String)",
+            "fun f(name: String?)",
+            "kotlin",
+            "widened the type of `name` from `String` to `String?`",
+        ),
+        (
+            "fun f(xs: List<String>)",
+            "fun f(xs: List<String>?)",
+            "kotlin",
+            "widened the type of `xs` from `List<String>` to `List<String>?`",
+        ),
+        (
+            "fun f(done: () -> Unit)",
+            "fun f(done: (() -> Unit)?)",
+            "kotlin",
+            "widened the type of `done` from `() -> Unit` to `(() -> Unit)?`",
+        ),
+        (
+            "fun f(load: suspend (Int) -> A?)",
+            "fun f(load: (suspend (Int) -> A?)? = null)",
+            "kotlin",
+            "`load` is now optional and widened the type of `load` "
+            "from `suspend (Int) -> A?` to `(suspend (Int) -> A?)?`",
+        ),
         (
             "function C({a, b}: {a: string; b: number})",
             "function C({a, b}: {a: string; b?: number})",
@@ -230,6 +274,49 @@ def test_changes_every_existing_call_survives_are_compatible(before, after, lang
             "changed its return type from `int` to `string`",
         ),
         (
+            "F(int n) -> void",
+            "F(int? n) -> void",
+            "csharp",
+            "changed the type of `n` from `int` to `int?`",
+        ),
+        (
+            "fun f(name: String?)",
+            "fun f(name: String)",
+            "kotlin",
+            "changed the type of `name` from `String?` to `String`",
+        ),
+        # The mark belongs to the result of the function, not to the parameter.
+        (
+            "fun f(done: () -> Unit)",
+            "fun f(done: () -> Unit?)",
+            "kotlin",
+            "changed the type of `done` from `() -> Unit` to `() -> Unit?`",
+        ),
+        (
+            "fun f(xs: MutableList<String>)",
+            "fun f(xs: MutableList<String?>)",
+            "kotlin",
+            "changed the type of `xs` from `MutableList<String>` to `MutableList<String?>`",
+        ),
+        (
+            "fun f(name: String)",
+            "fun f(name: Label?)",
+            "kotlin",
+            "changed the type of `name` from `String` to `Label?`",
+        ),
+        (
+            "fun f() -> String",
+            "fun f() -> String?",
+            "kotlin",
+            "changed its return type from `String` to `String?`",
+        ),
+        (
+            "fun f() -> String?",
+            "fun f() -> String",
+            "kotlin",
+            "changed its return type from `String?` to `String`",
+        ),
+        (
             "foo(String a) -> void",
             "foo(String a) -> Integer",
             "apex",
@@ -253,6 +340,33 @@ def test_changes_every_existing_call_survives_are_compatible(before, after, lang
             "cpp",
             "added the required `b`",
         ),
+        # A lone comma in parentheses makes a Rust tuple, however many its element holds.
+        (
+            "fn f(a: (u8))",
+            "fn f(a: (u8,))",
+            "rust",
+            "changed the type of `a` from `(u8)` to `(u8,)`",
+        ),
+        (
+            "fn f(a: (Map<K, V>))",
+            "fn f(a: (Map<K, V>,))",
+            "rust",
+            "changed the type of `a` from `(Map<K, V>)` to `(Map<K, V>,)`",
+        ),
+        # These commas are part of the type.
+        ("F(int[] a)", "F(int[,] a)", "csharp", "changed the type of `a` from `int[]` to `int[,]`"),
+        (
+            'function f(a: Join<",)">)',
+            'function f(a: Join<")">)',
+            "typescript",
+            'changed the type of `a` from `Join<",)">` to `Join<")">`',
+        ),
+        (
+            "fn f(m: HashMap<String, u8>)",
+            "fn f(m: HashMap<String, u16,>)",
+            "rust",
+            "changed the type of `m` from `HashMap<String, u8>` to `HashMap<String, u16,>`",
+        ),
     ],
 )
 def test_changes_that_can_break_a_call_are_breaking(before, after, lang, reason):
@@ -274,6 +388,21 @@ def test_a_classmethod_becoming_static_is_compatible():
 
 def test_a_leading_self_is_a_parameter_of_a_module_function():
     effect = _effect("def f(self, a)", "def f(a)", "python", kind="function")
+    assert effect.effect == EFFECT_BREAKING
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "fun f(vararg xs: Int)",
+        "fun f(a: String, vararg xs: Int)",
+        "class A(vararg val xs: Int)",
+        "class A(private vararg val xs: Int)",
+    ],
+)
+def test_a_kotlin_vararg_of_a_nullable_type_does_not_take_a_spread_array(before):
+    # ``f(*intArrayOf(1))`` fits ``vararg Int``, not ``vararg Int?``.
+    effect = _effect(before, before.replace("Int)", "Int?)"), "kotlin")
     assert effect.effect == EFFECT_BREAKING
 
 

@@ -158,7 +158,7 @@ def test_wheels_runs_pip_download_for_this_version_and_platform(
 
     assert result.exit_code == 0, result.output
     (cmd,) = calls
-    assert cmd[1:5] == ["-m", "pip", "download", f"repowise[local-embed]=={__version__}"]
+    assert cmd[1:6] == ["-P", "-m", "pip", "download", f"repowise[local-embed]=={__version__}"]
     assert "--only-binary=:all:" in cmd
     assert cmd[-4:] == ["--platform", "manylinux2014_x86_64", "--python-version", "3.12"]
     assert "repowise[local-embed]" in result.output

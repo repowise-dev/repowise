@@ -1,6 +1,7 @@
 import { ArrowUpRight } from "lucide-react";
 
 import { coverageBand } from "./tokens";
+import { dependentsText } from "../files/dependents-text";
 import { FilePath } from "../shared/file-path";
 import { RowPromptAction } from "./row-prompt-action";
 import { AGENT_PROMPT_LABEL } from "./ai-prompt-action";
@@ -9,6 +10,8 @@ export interface UntestedHotspotEntry {
   file_path: string;
   line_coverage_pct: number | null;
   dependents_count?: number;
+  /** "package" or "module" where the count is that unit's, not the file's. */
+  dependents_of?: string;
   commit_count_90d?: number | null;
   health_score?: number;
 }
@@ -49,16 +52,16 @@ export function UntestedHotspotWarning({
         {shown.map((e) => {
           const body = (
             <>
-              <FilePath path={e.file_path} fold className="flex-1 text-[var(--color-text-primary)]" />
+              <FilePath path={e.file_path} fold className="basis-full text-[var(--color-text-primary)] sm:flex-1 sm:basis-0" />
               <span className="shrink-0 tabular-nums text-xs text-[var(--color-text-tertiary)]">
-                {e.dependents_count != null && `${e.dependents_count} dependents`}
+                {e.dependents_count != null && dependentsText(e.dependents_count, e.dependents_of)}
                 {e.dependents_count != null &&
                   e.commit_count_90d != null &&
                   e.commit_count_90d > 0 &&
                   " · "}
                 {e.commit_count_90d != null &&
                   e.commit_count_90d > 0 &&
-                  `${e.commit_count_90d} commits in 90d`}
+                  `${e.commit_count_90d} ${e.commit_count_90d === 1 ? "commit" : "commits"} in 90d`}
               </span>
               <span
                 className="w-[4.5rem] shrink-0 text-right text-xs font-semibold tabular-nums"
@@ -85,13 +88,13 @@ export function UntestedHotspotWarning({
                 <button
                   type="button"
                   onClick={() => onSelect(e.file_path)}
-                  className="group/row flex min-w-0 flex-1 items-baseline gap-x-4 py-2.5 text-left hover:bg-[var(--color-bg-elevated)]"
+                  className="group/row flex min-w-0 flex-1 flex-wrap items-baseline gap-x-4 gap-y-1 py-2.5 text-left sm:flex-nowrap hover:bg-[var(--color-bg-elevated)]"
                 >
                   {body}
                   <ArrowUpRight className="h-3 w-3 shrink-0 self-center text-[var(--color-text-tertiary)] group-hover/row:text-[var(--color-text-primary)]" />
                 </button>
               ) : (
-                <div className="flex min-w-0 flex-1 items-baseline gap-x-4 py-2.5">{body}</div>
+                <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-4 gap-y-1 py-2.5 sm:flex-nowrap">{body}</div>
               )}
               {onGeneratePrompt && (
                 <RowPromptAction

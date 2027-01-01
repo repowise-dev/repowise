@@ -95,6 +95,11 @@ def test_a_date_from_git_counts(tmp_path: Path) -> None:
     assert store_diff.differences(before, after) == ["files: 1 rows gone, 1 new, of 1"]
 
 
+def test_a_clock_read_on_a_whole_second_does_not_count(before: Path, tmp_path: Path) -> None:
+    after = [BEFORE[0], (*BEFORE[1][:4], "2026-01-09 10:00:00.000000")]
+    assert store_diff.differences(before, _store(tmp_path / "after.db", after)) == []
+
+
 def test_a_table_only_one_store_has_is_named(before: Path, tmp_path: Path) -> None:
     after = _store(tmp_path / "after.db", BEFORE, "CREATE TABLE more (path TEXT)")
     assert store_diff.differences(before, after) == ["more: in one store only"]

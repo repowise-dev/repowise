@@ -13,6 +13,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from repowise.core.redaction import redact_secrets
+
 SUSPECTS_TOOL = "find_suspects"
 #: The tool whose admission this one follows.
 SCOPE_TOOL = "get_context"
@@ -85,7 +87,10 @@ async def run_find_suspects(arguments: dict[str, Any], repo: str | None) -> dict
                 )
             )
     except Exception as exc:  # a tool failure is the model's to read, not the turn's end
-        return {"error": f"{type(exc).__name__}: {exc}", "error_code": "tool_failed"}
+        return {
+            "error": f"{type(exc).__name__}: {redact_secrets(str(exc))}",
+            "error_code": "tool_failed",
+        }
 
 
 __all__ = ["SCOPE_TOOL", "SUSPECTS_TOOL", "find_suspects_schema", "run_find_suspects"]

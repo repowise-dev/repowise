@@ -1,39 +1,40 @@
-"""Deletion readiness: the one rule that decides ``safe_to_delete``.
+"""The one rule that decides whether a finding is safe to delete or for review.
 
-Confidence ranks a finding; deletion readiness is a promise that removing it
-breaks nothing. Every reason a finding can never carry that promise lives
-here, so the analyzer and every read-time consumer give the same answer. The
-gate only withholds: it never raises confidence, never changes a tier, and
-never turns ``safe_to_delete`` on.
-
-Two entry points share one predicate (:func:`_blockers`):
+Confidence ranks a finding; "safe to delete" is a promise that removing it
+breaks nothing, so every condition here is needed. The gate only withholds: it
+never raises confidence, never changes a tier, and never turns
+``safe_to_delete`` on.
 
 - :func:`apply_deletion_gate` runs once at the end of an analysis, with the
   graph and repository root in hand, and writes an evidence line for each
   reason it withholds a finding.
-- :func:`effective_safe_to_delete` re-derives the flag for a stored row from
-  its columns alone (rows written before a reason existed). Reasons that need
-  the graph cannot fire there; the stored flag already carries them.
+- :func:`deletion_verdict` answers for a finding or stored row: safe, or the
+  plain reasons it is for review. It re-checks what the columns show, so a row
+  written before a reason existed is held to it. Reasons that need the graph
+  cannot fire there; the stored flag and evidence already carry them.
 """
 
 from __future__ import annotations
 
+import json
 import os
-from bisect import bisect_left
-from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
-from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
-from functools import partial
-from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...code_origin import code_origin, path_origin
 from ...ingestion.symbol_identity import file_of_symbol
+from ..health.rows import field as read
 from .constants import _WEAK_RESOLVER_LANGUAGES
-from .decorator_rules import unknown_mark, written_marks
-from .dynamic_markers import read_source_text
-from .risk_factors import REVIEW_ONLY_KINDS, SAFE_CONFIDENCE_THRESHOLD, path_risk_factors
+from .models import _LINES_UNKNOWN
+from .ran_veto import RAN_LINE_PREFIX
+from .risk_factors import (
+    DELETABLE_KINDS,
+    REVIEW_ONLY_REASONS,
+    SAFE_CONFIDENCE_THRESHOLD,
+    path_risk_factors,
+    risk_evidence,
+)
 
 if TYPE_CHECKING:
     from ...ingestion.open_calls import OpenCalls
@@ -74,8 +75,6 @@ class GateFacts:
     convention_loaded: Mapping[str, str] = field(default_factory=dict)
     #: ``{(file path, symbol name, first line): why an open call may run it}``.
     maybe_called: Mapping[tuple[str, str, int | None], str] = field(default_factory=dict)
-    #: ``{(file path, symbol name, first line): what its unknown mark says}``.
-    marked: Mapping[tuple[str, str, int | None], str] = field(default_factory=dict)
 
     @classmethod
     def from_graph(
@@ -84,8 +83,6 @@ class GateFacts:
         ready: list[Any],
         repo_root: Any | None = None,
         open_calls: OpenCalls | None = None,
-        source_map: dict[str, bytes] | None = None,
-        looked_for: AbstractSet[str] = frozenset(),
     ) -> GateFacts:
         """Facts for the findings in *ready* (those still deletion-ready)."""
         file_languages = {
@@ -106,25 +103,26 @@ class GateFacts:
                 else {}
             ),
             maybe_called=_maybe_called(graph, file_languages, open_calls),
-            marked=_marked(graph, ready, file_languages, source_map, repo_root, looked_for),
         )
 
 
 Blocker = Callable[[FindingView, GateFacts], str | None]
 
 
-def _base_reason(view: FindingView, _facts: GateFacts) -> str | None:
-    """The ladder's own bar: kind, confidence and runtime-load path risk."""
-    if view.kind in REVIEW_ONLY_KINDS:
-        return f"A {view.kind} finding is a review candidate, never deletion-ready"
-    if view.confidence < SAFE_CONFIDENCE_THRESHOLD:
-        return (
-            f"Confidence {view.confidence:.2f} is below the deletion-ready bar "
-            f"{SAFE_CONFIDENCE_THRESHOLD:.2f}"
-        )
-    if factors := path_risk_factors(view.file_path):
-        return f"Path carries a runtime-load risk factor ({', '.join(factors)})"
-    return None
+def _kind_reason(view: FindingView, _facts: GateFacts) -> str | None:
+    if view.kind in DELETABLE_KINDS:
+        return None
+    return REVIEW_ONLY_REASONS.get(view.kind or "", "This kind of finding is not proven by imports")
+
+
+def _path_reason(view: FindingView, _facts: GateFacts) -> str | None:
+    return risk_evidence(path_risk_factors(view.file_path))
+
+
+def _confidence_reason(view: FindingView, _facts: GateFacts) -> str | None:
+    if view.confidence >= SAFE_CONFIDENCE_THRESHOLD:
+        return None
+    return f"Confidence {view.confidence:.2f} is below {SAFE_CONFIDENCE_THRESHOLD:.2f}"
 
 
 def _docs_example_reason(view: FindingView, facts: GateFacts) -> str | None:
@@ -184,102 +182,6 @@ def _open_call_reason(view: FindingView, facts: GateFacts) -> str | None:
     return facts.maybe_called.get((view.file_path, view.symbol_name or "", view.start_line))
 
 
-def _mark_reason(view: FindingView, facts: GateFacts) -> str | None:
-    return facts.marked.get((view.file_path, view.symbol_name or "", view.start_line))
-
-
-def _marked(
-    graph: Any,
-    ready: list[Any],
-    languages: Mapping[str, str],
-    source_map: dict[str, bytes] | None,
-    repo_root: Any | None,
-    looked_for: AbstractSet[str],
-) -> dict[tuple[str, str, int | None], str]:
-    """The *ready* findings that carry, or have a member that carries, a mark not known inert."""
-    by_file: dict[str, list[Any]] = defaultdict(list)
-    for finding in ready:
-        by_file[finding.file_path].append(finding)
-    fragments = _partial_marks(graph, ready)
-    found: dict[tuple[str, str, int | None], str] = {}
-    for path, findings in by_file.items():
-        symbols = [graph.nodes[node] for node in graph.successors(path)] if path in graph else []
-        placed = [(d.get("start_line") or 0, m) for d in symbols for m in d.get("decorators") or ()]
-        read = partial(read_source_text, path, str(Path(repo_root or "") / path), source_map)
-        try:
-            placed += written_marks(path, languages[path], read)
-            unread = None
-        except OSError:
-            unread = "Its source could not be read, so what marks it carries is unknown"
-        file_marks = _PlacedMarks(symbols, placed)
-        for finding in findings:
-            name = finding.symbol_name or ""
-            marks = file_marks.carried_by(name, finding.start_line, finding.end_line)
-            marks += fragments.get(name, ())
-            mark = unknown_mark(languages[path], marks, looked_for)
-            line = f"Carries {mark}, which something may look for" if mark else unread
-            if line:
-                found[path, name, finding.start_line] = line
-    return found
-
-
-class _PlacedMarks:
-    """The ``(line, mark)`` pairs of one file, and which of them a declaration carries."""
-
-    def __init__(self, symbols: list[dict], placed: list[tuple[int, str]]) -> None:
-        self._placed = sorted(placed)
-        self._edges = [0]
-        self._members: dict[str, list[tuple[int | None, int | None]]] = defaultdict(list)
-        for data in symbols:
-            span = data.get("start_line"), data.get("end_line")
-            self._edges += [line for line in span if line]
-            self._members[data.get("parent_name") or ""].append(span)
-        self._edges.sort()
-
-    def carried_by(self, name: str, first: int | None, last: int | None) -> list[str]:
-        """The marks on *name*, declared at *first* to *last*, or on one of its members."""
-        reaches = {self._reach(first, last)}
-        # A member can stand elsewhere: in a Rust ``impl``, or below a C++ class.
-        reaches.update(
-            self._reach(*span)
-            for span in self._members.get(name, ())
-            if None in (first, last, *span) or not first <= span[0] <= span[1] <= last
-        )
-        return [
-            mark
-            for start, end in reaches
-            for _line, mark in self._placed[
-                bisect_left(self._placed, (start, "")) : bisect_left(self._placed, (end + 1, ""))
-            ]
-        ]
-
-    def _reach(self, first: int | None, last: int | None) -> tuple[int, float]:
-        """The lines a mark of the declaration at *first* to *last*, or inside it, stands on.
-
-        Some parsers start a declaration below its marks, so the reach begins where the symbol
-        before it ends, or the one around it begins.
-        """
-        if first is None or last is None:
-            return 1, float("inf")
-        return self._edges[max(bisect_left(self._edges, first) - 1, 0)] + 1, last
-
-
-def _partial_marks(graph: Any, ready: list[Any]) -> dict[str, list[str]]:
-    """``{type name: marks}`` over every fragment of the .NET partial types in *ready*.
-
-    By name alone, wherever the files are: too wide a type only withholds.
-    """
-    names = {f.symbol_name for f in ready if f.file_path.endswith((".cs", ".vb"))}
-    marks: dict[str, list[str]] = defaultdict(list)
-    split: set[str] = set()
-    for _, data in graph.nodes(data=True) if names else ():
-        for name in names.intersection((data.get("name"), data.get("parent_name"))):
-            marks[name] += data.get("decorators") or ()
-        if data.get("name") in names and "partial" in (data.get("modifiers") or ()):
-            split.add(data["name"])
-    return {name: marks[name] for name in split}
-
-
 def _maybe_called(
     graph: Any, paths: Iterable[str], open_calls: OpenCalls | None
 ) -> dict[tuple[str, str, int | None], str]:
@@ -308,16 +210,18 @@ def _maybe_called(
     return found
 
 
-#: Every reason a finding is never deletion-ready, in evidence order.
+#: Every condition a finding has to pass, in evidence order. Confidence comes
+#: last: it says that something speaks against the finding, not what.
 _BLOCKERS: tuple[Blocker, ...] = (
-    _base_reason,
+    _kind_reason,
+    _path_reason,
     _docs_example_reason,
     _export_only_reason,
     _load_time_reason,
-    _mark_reason,
     _convention_load_reason,
     _weak_language_reason,
     _open_call_reason,
+    _confidence_reason,
 )
 
 
@@ -325,21 +229,79 @@ def _blockers(view: FindingView, facts: GateFacts) -> list[str]:
     return [line for check in _BLOCKERS if (line := check(view, facts))]
 
 
+class DeletionVerdict(NamedTuple):
+    """Safe to delete, or for review and why, the most specific reason first."""
+
+    safe: bool
+    reasons: tuple[str, ...] = ()
+
+
+def deletion_verdict(finding: Any) -> DeletionVerdict:
+    """The verdict on a finding in any shape: analyzer data, stored row, served row, mapping."""
+    if is_safe(finding):
+        return DeletionVerdict(True)
+    reasons = [*_recorded_doubts(finding), *_column_blockers(finding)]
+    return DeletionVerdict(False, tuple(dict.fromkeys(reasons)) or (_UNRECORDED,))
+
+
+def is_safe(finding: Any) -> bool:
+    """Whether a finding in any shape is safe to delete.
+
+    Monotonic: never True when its own flag is False.
+    """
+    return bool(read(finding, "safe_to_delete")) and not _column_blockers(finding)
+
+
 def effective_safe_to_delete(
     confidence: float,
     file_path: str,
-    stored_safe: bool = True,
-    kind: str | None = None,
+    stored_safe: bool,
+    kind: str | None,
 ) -> bool:
-    """Whether a stored finding is deletion-ready, from its columns alone.
+    """:func:`is_safe` for a caller that holds the columns and no row."""
+    return is_safe(
+        {
+            "confidence": confidence,
+            "file_path": file_path,
+            "safe_to_delete": stored_safe,
+            "kind": kind,
+        }
+    )
 
-    Monotonic: never True when ``stored_safe`` is False, so it is safe to
-    apply to rows persisted before a reason existed.
-    """
-    if not stored_safe:
-        return False
-    view = FindingView(kind=kind, file_path=file_path or "", confidence=float(confidence or 0.0))
-    return not _blockers(view, GateFacts())
+
+#: The reason for a row stored as not safe with nothing that says why.
+_UNRECORDED = "A check for a safe deletion did not pass"
+
+
+def _column_blockers(finding: Any) -> list[str]:
+    view = FindingView(
+        kind=read(finding, "kind"),
+        file_path=read(finding, "file_path") or "",
+        confidence=float(read(finding, "confidence") or 0.0),
+    )
+    return _blockers(view, GateFacts())
+
+
+def _recorded_doubts(finding: Any) -> list[str]:
+    """What the finding itself carries against a deletion: a run that saw it, another
+    repository that may use it, and the doubts its analysis raised."""
+    lines = [line for line in _evidence(finding) if line != _LINES_UNKNOWN]
+    ran = [line for line in lines if line.startswith(RAN_LINE_PREFIX)]
+    note = read(finding, "cross_repo_note")
+    # Of the other kinds, some say in several lines why they were flagged.
+    flagged_once = read(finding, "kind") in (*DELETABLE_KINDS, "unreachable_file")
+    doubts = [line for line in lines[1:] if line not in ran] if flagged_once else []
+    return [*ran, *([note] if note else []), *doubts]
+
+
+def _evidence(finding: Any) -> list[str]:
+    lines = read(finding, "evidence")
+    if lines is None:
+        try:
+            lines = json.loads(read(finding, "evidence_json") or "[]")
+        except (TypeError, ValueError):
+            return []
+    return [line for line in lines if isinstance(line, str)] if isinstance(lines, list) else []
 
 
 def weak_resolution_languages(graph: Any, languages: Iterable[str]) -> dict[str, str]:
@@ -394,12 +356,8 @@ def apply_deletion_gate(
     graph: Any,
     repo_root: Any | None = None,
     open_calls: OpenCalls | None = None,
-    source_map: dict[str, bytes] | None = None,
-    looked_for: AbstractSet[str] = frozenset(),
 ) -> list[Any]:
     """Withhold ``safe_to_delete`` from every finding a reason blocks.
-
-    *looked_for* names marks this repository's own scans read, inert elsewhere.
 
     Each withheld finding gets the reasons as evidence lines. The repository
     facts are built only when some finding is still deletion-ready. Mutates
@@ -408,7 +366,7 @@ def apply_deletion_gate(
     ready = [f for f in findings if f.safe_to_delete]
     if not ready:
         return findings
-    facts = GateFacts.from_graph(graph, ready, repo_root, open_calls, source_map, looked_for)
+    facts = GateFacts.from_graph(graph, ready, repo_root, open_calls)
     for finding in ready:
         reasons = _blockers(_view_of(finding), facts)
         if reasons:
@@ -436,9 +394,12 @@ def _new_lines(existing: Iterable[str], reasons: list[str]) -> list[str]:
 
 __all__ = [
     "WEAK_GUESSED_SHARE",
+    "DeletionVerdict",
     "FindingView",
     "GateFacts",
     "apply_deletion_gate",
+    "deletion_verdict",
     "effective_safe_to_delete",
+    "is_safe",
     "weak_resolution_languages",
 ]

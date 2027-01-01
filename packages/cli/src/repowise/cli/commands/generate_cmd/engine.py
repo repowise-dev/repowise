@@ -30,6 +30,7 @@ from repowise.core.generation.scope import (
     resolve_scope,
     unwritten_model_page_count,
 )
+from repowise.core.redaction import redact_secrets
 
 NO_DOCUMENTATION_MESSAGE = (
     "[yellow]This repo has no documentation yet.[/yellow] "
@@ -262,7 +263,7 @@ async def run_scoped_generation(
             # search while we claimed embedding was skipped.
             embedder = None
             vector_store = None
-            console.print(f"[yellow]Embedding skipped: {exc}[/yellow]")
+            console.print(f"[yellow]Embedding skipped: {redact_secrets(str(exc))}[/yellow]")
 
         # Best-effort: a failure to open the FTS index must not abort a run whose
         # pages are already generated. Nulling fts skips indexing (as the old

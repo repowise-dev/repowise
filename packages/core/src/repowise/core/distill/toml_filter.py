@@ -17,7 +17,7 @@ Supported fields (proven sufficient for the built-in set):
 
 ``description``, ``priority``, ``min_lines``, ``match_command``,
 ``match_content``, ``strip_lines_matching``,
-``keep_lines_matching``, ``replace``, ``match_output`` (short-circuit, gated on
+``keep_lines_matching``, ``keep_after_matching``, ``replace``, ``match_output`` (short-circuit, gated on
 error-free output), ``truncate_lines_at``, ``max_lines``, ``tail_lines``,
 ``on_empty``.
 """
@@ -63,6 +63,7 @@ class TomlFilter(OutputFilter):
         self._content_re = _opt_re(spec.get("match_content"))
         self._strip = [re.compile(p) for p in spec.get("strip_lines_matching", [])]
         self._keep = [re.compile(p) for p in spec.get("keep_lines_matching", [])]
+        self._keep_after = [re.compile(p) for p in spec.get("keep_after_matching", [])]
         self._replace = [
             (re.compile(r["pattern"]), r["replacement"]) for r in spec.get("replace", [])
         ]
@@ -94,7 +95,9 @@ class TomlFilter(OutputFilter):
         kept = self._apply_caps(self._filter_lines(lines))
 
         if not kept:
-            if self._on_empty is not None:
+            # A failed command that left no line to show is not "ok": raise, and
+            # the engine shows the raw output.
+            if self._on_empty is not None and exit_code == 0:
                 return str(self._on_empty)
             raise ValueError(f"{self.name}: nothing left after filtering")
 
@@ -116,10 +119,13 @@ class TomlFilter(OutputFilter):
     def _filter_lines(self, lines: list[str]) -> list[str]:
         """Keep/strip, then replace and truncate — never touching error lines."""
         kept: list[str] = []
+        explaining = False
         for ln in lines:
             error = is_failure_line(ln)
+            explaining = explaining or any(p.search(ln) for p in self._keep_after)
+            wanted = self._not_stripped(ln) if explaining else self._keep_line(ln)
             # Invariant: a failure line is always kept, whatever the rules say.
-            if not self._keep_line(ln) and not error:
+            if not wanted and not error:
                 continue
             kept.append(ln if error else self._rewrite_line(ln))
         return kept
@@ -153,9 +159,10 @@ class TomlFilter(OutputFilter):
     def _keep_line(self, line: str) -> bool:
         if self._keep:
             return any(p.search(line) for p in self._keep)
-        if self._strip:
-            return not any(p.search(line) for p in self._strip)
-        return True
+        return self._not_stripped(line)
+
+    def _not_stripped(self, line: str) -> bool:
+        return not any(p.search(line) for p in self._strip)
 
     def _apply_caps(self, lines: list[str]) -> list[str]:
         if self._max_lines and self._tail_lines:

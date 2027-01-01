@@ -1,6 +1,7 @@
 "use client";
 
 import { use } from "react";
+import { PageReleaseNotice } from "@/components/layout/release-notice";
 import { DocsExplorer } from "@/components/docs/docs-explorer";
 import { DOCS_READER_SHELL_CLASS } from "./docs-reader-shell";
 
@@ -18,7 +19,10 @@ export default function DocsPage({
     // Fill the height `main` actually leaves, not the whole viewport — see
     // docs-reader-shell.ts for why that has to be a definite height.
     <div className={DOCS_READER_SHELL_CLASS}>
-      <DocsExplorer repoId={repoId} />
+      <PageReleaseNotice page="docs" className="mx-4 my-2 shrink-0" />
+      <div className="min-h-0 flex-1">
+        <DocsExplorer repoId={repoId} />
+      </div>
     </div>
   );
 }

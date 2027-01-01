@@ -318,6 +318,12 @@ Before every API call, the limiter acquires from both buckets. On a 429 response
 it calls `on_rate_limit_error()` which applies exponential backoff and temporarily
 reduces the refill rate. This is transparent to all callers.
 
+An answer that refuses the account itself (no credit, a spend limit reached) raises
+`AccountRefusedError` and is not retried, neither by repowise nor by the SDK. The
+provider holds its next calls for a minute, so a run does not repeat the refusal
+once per page. Each vendor's codes are in `ProviderSpec.account_refusals`; an answer
+that is not listed there is treated as a rate limit.
+
 Default limits come from each provider's `ProviderSpec.rate_limit`. Agent CLI
 providers get no limiter; their own concurrency semaphore bounds them.
 
@@ -346,7 +352,7 @@ expensive, one-time operation that builds the full wiki from scratch.
 ### 5.1 File Traversal
 
 `FileTraverser` walks the repository tree and produces a `FileInfo` for every
-file that should be documented. It respects six layers of exclusion, applied in
+file that should be documented. It respects these layers of exclusion, applied in
 priority order:
 
 1. `.gitignore` (parsed with `pathspec`, not simple glob matching)
@@ -374,6 +380,7 @@ priority order:
 6. Auto-detection of generated files (files with `// Code generated` headers)
 7. Binary files (detected by null bytes in first 8KB)
 8. Files over `max_file_size_kb` (default: 500KB)
+9. Links to a file outside the repository (a link to a file inside it is read)
 
 **Constructor signature:**
 ```python
@@ -945,18 +952,17 @@ The analyzer runs after `GitIndexer` during init (Step 3.6) and optionally durin
 - `zombie_package`: monorepo package with no incoming `inter_package` edges
 
 **Confidence scoring (conservative: when in doubt, do NOT flag):**
-- Unreachable + no commits in 90d + last commit > 1 year → 1.0
-- Unreachable + no commits in 90d + last commit > 6 months → 0.9
-- Unreachable + no commits in 90d + last commit > 90 days → 0.8
-- Unreachable + no commits in 90d + file under 30 days old → 0.55
-- Unreachable + no commits in 90d, no commit date to age it by → 0.7
-- Unreachable but recently touched → 0.4
+- An unreachable file starts at 0.6. A doubt lowers it to 0.4, where the default
+  list leaves it out: its path or name is written in another file, nothing in its
+  folder is reached, it carries an unknown attribute or decorator, or its
+  language is one whose references are not resolved well enough
+- The date of the last commit is a fact on the finding and never moves it
 - `safe_to_delete` only set at confidence >= `SAFE_CONFIDENCE_THRESHOLD` (0.7),
   and NOT for files matching dynamic patterns (`*Plugin*`, `*Handler*`,
   `*Adapter*`, `*Middleware*`), and NOT for paths carrying a runtime-load risk
   factor. Never set for a whole file: `unreachable_file` is a review candidate
-  at any confidence. The rungs above are an evidence scale, not the tier
-  boundaries; the boundaries live in `core/analysis/dead_code/risk_factors.py`
+  at any confidence. The ceilings and the tier boundaries live in
+  `core/analysis/dead_code/risk_factors.py`
 
 **Never flagged as dead:**
 - `__init__.py` public re-exports
@@ -981,7 +987,7 @@ documentation, including confidence percentages and safety assessment.
 
 ```
 repowise dead-code [PATH]
-  --min-confidence FLOAT    (default: 0.4)
+  --min-confidence FLOAT    (default: 0.5)
   --safe-only               only show safe_to_delete=True findings
   --kind TYPE               filter by kind
   --package PKG             filter by monorepo package

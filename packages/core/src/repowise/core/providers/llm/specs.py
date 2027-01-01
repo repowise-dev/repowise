@@ -57,6 +57,8 @@ class ProviderSpec:
     public_hosts: tuple[str, ...] = ()
     #: Credentials the SDK reads from the environment and sends beside the key.
     extra_credential_envs: tuple[str, ...] = ()
+    #: Given no key, the SDK looks up the model vendor's own one in the environment.
+    finds_vendor_keys: bool = False
     #: Runs with no API key: out-of-band login, a local model, or a proxy.
     keyless: bool = False
     #: Runs with no key when ``base_url`` is a local server (LM Studio, vLLM).
@@ -95,6 +97,10 @@ class ProviderSpec:
     low_effort_trims: bool = False
     #: A model's reasoning modes are known only after listing the models.
     lists_reasoning_modes: bool = False
+    #: Lowercase codes or phrases by which the provider says the account has no
+    #: credit left or reached its spend limit. Exact ones only: a listed answer
+    #: is not retried, and Gemini words its per-minute quota much like billing.
+    account_refusals: tuple[str, ...] = ()
 
     @property
     def module_path(self) -> str:
@@ -126,6 +132,26 @@ class ProviderSpec:
 
 _LLM = "repowise.core.providers.llm"
 
+_ANTHROPIC_REFUSALS = (
+    "enforced_spend_limit_reached",
+    "credit balance is too low",
+    "you have reached your specified api usage limits",
+    "you have reached your specified workspace api usage limits",
+)
+_OPENAI_REFUSALS = (
+    "insufficient_quota",
+    "credit_balance_exhausted",
+    "organization_spend_limit_exceeded",
+    "project_spend_limit_exceeded",
+    "api_key_spend_limit_exceeded",
+    "organization_usage_limit_exceeded",
+)
+_GEMINI_REFUSALS = ("prepayment credits are depleted", "exceeded its monthly spending cap")
+_KIMI_REFUSALS = ("exceeded_current_quota_error",)
+# OpenRouter also answers 402 to one request too large for the balance; a smaller one may fit.
+_OPENROUTER_REFUSALS = ("insufficient credits", "openrouter_key_limit")
+_DEEPSEEK_REFUSALS = ("insufficient balance",)
+
 # Rate limits are FLOOD GUARDS, not throttles. The provider's own 429s are the
 # authoritative signal, and every provider retries them patiently (retry-after
 # aware, see providers/llm/base.py). Values sit near each provider's published
@@ -150,6 +176,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         autodetect_rank=4,
         note="recommended",
         signup_url="https://aistudio.google.com/apikey",
+        account_refusals=_GEMINI_REFUSALS,
     ),
     ProviderSpec(
         name="anthropic",
@@ -166,6 +193,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         package="anthropic",
         autodetect_rank=0,
         signup_url="https://console.anthropic.com/settings/keys",
+        account_refusals=_ANTHROPIC_REFUSALS,
     ),
     ProviderSpec(
         name="openai",
@@ -183,6 +211,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         package="openai",
         autodetect_rank=1,
         signup_url="https://platform.openai.com/api-keys",
+        account_refusals=_OPENAI_REFUSALS,
     ),
     ProviderSpec(
         name="openrouter",
@@ -201,6 +230,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         package="openai",
         autodetect_rank=2,
         signup_url="https://openrouter.ai/keys",
+        account_refusals=_OPENROUTER_REFUSALS,
     ),
     ProviderSpec(
         name="deepseek",
@@ -216,6 +246,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         package="openai",
         autodetect_rank=5,
         signup_url="https://platform.deepseek.com/api_keys",
+        account_refusals=_DEEPSEEK_REFUSALS,
     ),
     ProviderSpec(
         name="kimi",
@@ -232,6 +263,7 @@ _SPECS: tuple[ProviderSpec, ...] = (
         package="openai",
         autodetect_rank=6,
         signup_url="https://www.kimi.com/code/console",
+        account_refusals=_KIMI_REFUSALS,
     ),
     ProviderSpec(
         name="edenai",
@@ -283,12 +315,22 @@ _SPECS: tuple[ProviderSpec, ...] = (
         models=("groq/openai/gpt-oss-120b",),
         api_key_envs=("LITELLM_API_KEY",),
         base_url_envs=("LITELLM_BASE_URL", "LITELLM_API_BASE"),
+        finds_vendor_keys=True,
         keyless=True,
         rate_limit=RateLimitConfig(requests_per_minute=1_000, tokens_per_minute=2_000_000),
         package="litellm",
         extra="litellm",
         note="proxy in front of another provider",
         signup_url="https://docs.litellm.ai/docs/providers",
+        account_refusals=(
+            # It passes on what the vendor behind it answers.
+            _ANTHROPIC_REFUSALS
+            + _OPENAI_REFUSALS
+            + _GEMINI_REFUSALS
+            + _KIMI_REFUSALS
+            + _OPENROUTER_REFUSALS
+            + _DEEPSEEK_REFUSALS
+        ),
     ),
     ProviderSpec(
         name="claude_cli",

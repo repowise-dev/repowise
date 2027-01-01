@@ -6,7 +6,6 @@ import asyncio
 import json
 import sqlite3
 import subprocess
-import time
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 from click.testing import CliRunner
 
-from repowise.cli.commands.update_cmd import command, persistence, reporting
+from repowise.cli.commands.update_cmd import command, persistence
 from repowise.cli.helpers import load_state
 from repowise.cli.main import cli
 from repowise.core.ingestion import ASTParser, FileTraverser, GraphBuilder
@@ -58,7 +57,6 @@ def repo(tmp_path, monkeypatch):
         pass
 
     monkeypatch.setattr(commit_health, "refresh_commit_health_after_update", no_background)
-    monkeypatch.setattr(reporting, "show_index_only_completion", lambda **kwargs: None)
     root = tmp_path / "repo"
     (root / ".repowise").mkdir(parents=True)
     _git(root, "init", "-q")
@@ -160,7 +158,7 @@ def _index(root, state, head):
     builder, parsed = _graph(root)
     try:
         persistence._persist_index_only_update(
-            root, builder, {}, None, None, state, head, time.monotonic(), [], parsed_files=parsed,
+            root, builder, {}, None, None, state, head, [], parsed_files=parsed,
         )
     except PruneHoldError as exc:
         persistence.save_prune_hold(root, load_state(root), exc)
@@ -204,7 +202,8 @@ def test_docs_update_refusal_keeps_both_pointers_and_other_repair_steps(repo):
         file_diffs=[], persisted_git_meta={}, partial_health_report=None, dead_code_report=None,
         graph_builder=builder, knowledge_graph_result=None, degraded=[], doc_drift_report=None,
         affected=SimpleNamespace(decay_only=[], regenerate=[]), parsed_files=parsed, source_map={}, git_decay_map={},
-        full_git_summaries=[], full_generation=False, dead_code_failed=False,
+        full_git_summaries=[], full_generation=False, dead_code_failed=False, health_failed=False,
+        left_out_health=None,
     )
     with pytest.raises(PruneHoldError) as raised:
         command._save_index(run)

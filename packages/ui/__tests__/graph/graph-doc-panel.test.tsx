@@ -78,4 +78,22 @@ describe("GraphDocPanel", () => {
     );
     expect(screen.queryByText("Browse all docs")).toBeNull();
   });
+
+  it("names a package without the id prefix and offers no file page for it", () => {
+    const { container } = render(
+      <GraphDocPanel
+        nodeId="external:Microsoft.Extensions.Logging"
+        page={null}
+        isLoading={false}
+        error={new Error("404")}
+        fullPageHref="/repos/r/files/external:Microsoft.Extensions.Logging"
+        browseDocsHref="/repos/r/docs"
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Microsoft.Extensions.Logging")).toBeTruthy();
+    expect(screen.getByText("From outside the repository")).toBeTruthy();
+    expect(container.textContent).not.toContain("external:");
+    expect(screen.queryByText("Open the file page")).toBeNull();
+  });
 });

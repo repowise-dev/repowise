@@ -14,9 +14,11 @@ import { Button } from "../ui/button";
 import { Badge } from "../ui/badge";
 import { Markdown } from "../shared/markdown";
 import { ConfidenceBadge } from "../wiki/confidence-badge";
+import { displayLabel, isExternal } from "@repowise-dev/types";
 import type { DocPage } from "@repowise-dev/types/docs";
 import { RelativeTime } from "../shared/relative-time";
 import { ACTION_LINK } from "../shared/link-styles";
+import { cn } from "../lib/cn";
 
 export interface GraphDocPanelProps {
   /** Node id whose docs are being shown. Used in the header subtitle. */
@@ -46,6 +48,7 @@ export function GraphDocPanel({
   browseDocsHref,
   onClose,
 }: GraphDocPanelProps) {
+  const outside = isExternal(nodeId);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -59,10 +62,10 @@ export function GraphDocPanel({
         <FileText className="h-4 w-4 text-[var(--color-text-secondary)] shrink-0" />
         <div className="flex-1 min-w-0">
           <p className="text-xs font-medium text-[var(--color-text-primary)] truncate">
-            {page?.title ?? nodeId.split("/").pop()}
+            {page?.title ?? displayLabel(nodeId)}
           </p>
-          <p className="text-[10px] text-[var(--color-text-tertiary)] font-mono truncate">
-            {nodeId}
+          <p className={cn("text-[10px] text-[var(--color-text-tertiary)] truncate", !outside && "font-mono")}>
+            {outside ? "From outside the repository" : nodeId}
           </p>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
@@ -117,39 +120,7 @@ export function GraphDocPanel({
         )}
 
         {Boolean(error) && !isLoading && (
-          <div className="flex flex-col items-center justify-center h-32 gap-2 px-6 text-center">
-            <AlertCircle className="h-5 w-5 text-[var(--color-text-tertiary)]" />
-            {/* Same words as the file page's own empty state
-                (`files/file-doc-tab.tsx`), because one absence should not have
-                two vocabularies. "Not found" also read as a failure; a file
-                with no extracted symbols that is neither an entry point nor a
-                hotspot is deliberately not given a page. */}
-            <p className="text-xs font-medium text-[var(--color-text-secondary)]">
-              No documentation page for this file
-            </p>
-            <p className="text-[11px] text-[var(--color-text-tertiary)]">
-              Repowise writes pages for the files that carry a repository&apos;s
-              shape. Everything else it knows about this one is still on the
-              file&apos;s own page.
-            </p>
-            {fullPageHref ? (
-              <a
-                href={fullPageHref}
-                className={`text-xs ${ACTION_LINK}`}
-              >
-                Open the file page
-              </a>
-            ) : (
-              browseDocsHref && (
-                <a
-                  href={browseDocsHref}
-                  className={`text-xs ${ACTION_LINK}`}
-                >
-                  Browse all docs
-                </a>
-              )
-            )}
-          </div>
+          <NoPage outside={outside} fullPageHref={fullPageHref} browseDocsHref={browseDocsHref} />
         )}
 
         {page && !isLoading && (
@@ -160,6 +131,53 @@ export function GraphDocPanel({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** What the panel says for a node without a written page, and the way out of it. */
+function NoPage({
+  outside,
+  fullPageHref,
+  browseDocsHref,
+}: {
+  outside: boolean;
+  fullPageHref: string | undefined;
+  browseDocsHref: string | undefined;
+}) {
+  return (
+    <div className="flex flex-col items-center justify-center h-32 gap-2 px-6 text-center">
+      <AlertCircle className="h-5 w-5 text-[var(--color-text-tertiary)]" />
+      {/* Same words as the file page's own empty state
+          (`files/file-doc-tab.tsx`), because one absence should not have
+          two vocabularies. "Not found" also read as a failure; a file
+          with no extracted symbols that is neither an entry point nor a
+          hotspot is deliberately not given a page. */}
+      <p className="text-xs font-medium text-[var(--color-text-secondary)]">
+        {outside ? "No documentation page" : "No documentation page for this file"}
+      </p>
+      <p className="text-[11px] text-[var(--color-text-tertiary)]">
+        {outside
+          ? "This code comes from outside the repository. Repowise reads which files use it, not the code itself."
+          : "Repowise writes pages for the files that carry a repository's shape. Everything else it knows about this one is still on the file's own page."}
+      </p>
+      {fullPageHref && !outside ? (
+        <a
+          href={fullPageHref}
+          className={`text-xs ${ACTION_LINK}`}
+        >
+          Open the file page
+        </a>
+      ) : (
+        browseDocsHref && (
+          <a
+            href={browseDocsHref}
+            className={`text-xs ${ACTION_LINK}`}
+          >
+            Browse all docs
+          </a>
+        )
+      )}
     </div>
   );
 }

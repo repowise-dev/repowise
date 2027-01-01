@@ -31,7 +31,7 @@ from typing import Any
 import httpx
 import structlog
 from openai import AsyncOpenAI
-from tenacity import RetryError, retry
+from tenacity import RetryError
 
 from repowise.core.providers.llm.base import (
     LOCAL_CONTEXT_WINDOW,
@@ -46,9 +46,7 @@ from repowise.core.providers.llm.base import (
     fallback_model_option,
     normalize_stop_reason,
     parse_retry_after,
-    provider_retry_stop,
-    provider_retry_wait,
-    provider_should_retry,
+    provider_retry,
     record_generation_cost,
 )
 from repowise.core.providers.llm.openai_compat import stream_openai_chat
@@ -301,8 +299,7 @@ class OllamaProvider(SdkClientOwner, BaseProvider):
                 "to think=true on its chat API."
             ),
         )
-        if self._rate_limiter:
-            await self._rate_limiter.acquire(estimated_tokens=max_tokens)
+        await self._admit(max_tokens)
 
         log.debug(
             "ollama.generate.start",
@@ -337,12 +334,7 @@ class OllamaProvider(SdkClientOwner, BaseProvider):
         )
         return result
 
-    @retry(
-        retry=provider_should_retry,
-        stop=provider_retry_stop,
-        wait=provider_retry_wait,
-        reraise=True,
-    )
+    @provider_retry
     async def _generate_with_retry(
         self,
         system_prompt: str,

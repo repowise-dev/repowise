@@ -42,7 +42,7 @@ _CCN_THRESHOLD = 10
 
 _ROUTINE_RE = re.compile(
     r"\bCREATE\s+(?:OR\s+(?:ALTER|REPLACE)\s+)?(?:DEFINER\s*=\s*\S+\s+)?"
-    r"(?:FUNCTION|PROCEDURE|PROC)\s+([\w.\"\[\]`$]+)",
+    r"(?:FUNCTION|PROCEDURE|PROC)\s+(?:IF\s+NOT\s+EXISTS\s+)?([\w.\"\[\]`$]+)",
     re.IGNORECASE,
 )
 
@@ -50,7 +50,8 @@ _COMMENT_LINE_RE = re.compile(r"--[^\n]*")
 _COMMENT_BLOCK_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _STRING_RE = re.compile(r"'[^']*'")
 
-_IF_RE = re.compile(r"\bIF\b", re.IGNORECASE)
+# Not the clause of ``DROP TABLE IF EXISTS t``; ``IF EXISTS (SELECT ...)`` is a branch.
+_IF_RE = re.compile(r"\bIF\b(?!\s+(?:NOT\s+)?EXISTS\b(?!\s*\())", re.IGNORECASE)
 _END_IF_RE = re.compile(r"\bEND\s+IF\b", re.IGNORECASE)
 _ELSIF_RE = re.compile(r"\bELS(?:E)?IF\b", re.IGNORECASE)
 _WHEN_RE = re.compile(r"\bWHEN\b", re.IGNORECASE)

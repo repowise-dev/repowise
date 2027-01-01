@@ -26,7 +26,7 @@ from .incremental import (
     _replace_changed_model,
     _vector_refresh_required,
 )
-from .options import DocsPass, UpdateOptions, UpdateRun
+from .options import DocsPass, UpdateOptions, UpdateRun, own_diffs
 
 # Wider than the update cadence: a late firing is re-judged once later calls exist.
 _EFFICACY_LOOKBACK_SECONDS = 7 * 86400.0
@@ -261,7 +261,8 @@ def _git_meta_for_range(run: UpdateRun, base: str, commits: set[str]) -> dict | 
     from repowise.core.analysis.decisions.commit_mining import restrict_to_commits
 
     if base == run.base_ref:
-        return restrict_to_commits(run.git_meta_map, commits)
+        own = {path: row for path, row in run.git_meta_map.items() if path not in run.repair_only}
+        return restrict_to_commits(own, commits)
 
     from repowise.core.git_refs import commit_file_sets
 
@@ -294,7 +295,7 @@ def _rescan_inline_markers(
     try:
         from repowise.core.analysis.decision_extractor import DecisionExtractor
 
-        changed_paths = [fd.path for fd in run.file_diffs if fd.status in ("added", "modified")]
+        changed_paths = [fd.path for fd in own_diffs(run) if fd.status in ("added", "modified")]
         # Reads uncommitted files on purpose: a marker is source text, not history.
         # With no provider the markers are still read, just not restructured.
         if changed_paths and policy.source_enabled("inline_marker"):
@@ -328,7 +329,7 @@ def _rescan_adrs(
     try:
         from repowise.core.analysis.decision_extractor import DecisionExtractor
 
-        changed_paths = [fd.path for fd in run.file_diffs if fd.status in ("added", "modified")]
+        changed_paths = [fd.path for fd in own_diffs(run) if fd.status in ("added", "modified")]
         if not changed_paths or not policy.source_enabled("adr"):
             return
         # The parsed files are what an ADR's decision text is bound against.
@@ -496,7 +497,7 @@ def _evolve_decisions(opts: UpdateOptions, run: UpdateRun, docs: DocsPass, provi
     try:
         evo = _run_decision_evolution(
             run.repo_path,
-            run.file_diffs,
+            own_diffs(run),
             run.git_meta_map,
             base_ref=run.base_ref,
             head=run.head,

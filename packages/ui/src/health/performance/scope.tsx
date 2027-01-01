@@ -9,10 +9,8 @@ import { formatNumber } from "../../lib/format";
 import { ACTION_LINK } from "../../shared/link-styles";
 
 /**
- * The one scope control and the sentence that accounts for what the scope
- * leaves out. Every figure on the page is counted inside the selected scope;
- * the sentence is where the rest of the repository is named, each part a
- * link to the scope that lists it.
+ * The one scope control, which carries every scope's count, the causes to
+ * investigate beside the headline, and why the default queue left causes out.
  */
 
 /** `investigate`: the production causes stored `investigate` that Fix first
@@ -55,118 +53,56 @@ export function ScopeControl({
   );
 }
 
-/** One clause of the accounting sentence; `scope` makes its figure a link. */
-export interface ScopeClause {
-  count: number;
-  text: string;
-  scope: PerformanceScope | null;
-}
-
-const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
-
 /**
- * What the selected scope shows and where the rest of the repository is, as
- * clauses. Zero-count clauses are dropped: nothing hidden is not worth a link.
+ * The production causes to investigate before acting, counted apart from the
+ * work worth doing now: a measured hotspot no rule names a fix for (Fix
+ * first's rule). Nothing when there are none.
  */
-export function scopeAccount(scope: PerformanceScope, counts: ScopeCounts): ScopeClause[] {
-  const { now, production, all } = counts;
-  const investigate = Math.min(counts.investigate ?? 0, Math.max(0, production - now));
-  const outside = all - production;
-  const waiting = production - now - investigate;
-  // Counted as the headline counts them: a measured hotspot no rule names a
-  // fix for is to investigate, not worth doing now (Fix first's rule). They
-  // are production causes, so their clause opens that scope.
-  const nowClauses = (link: PerformanceScope | null, here: boolean): ScopeClause[] => [
-    { count: now, text: "worth doing now", scope: link },
-    { count: investigate, text: "to investigate before acting", scope: here ? null : "production" },
-  ];
-  const clauses: ScopeClause[] =
-    scope === "now"
-      ? [
-          ...nowClauses(null, false),
-          {
-            count: waiting,
-            text: `more production ${plural(waiting, "cause is", "causes are")} not ready to act on`,
-            scope: "production",
-          },
-          {
-            count: outside,
-            text: `${plural(outside, "is", "are")} outside production code`,
-            scope: "all",
-          },
-        ]
-      : scope === "production"
-        ? [
-            { count: production, text: plural(production, "production cause", "production causes"), scope: null },
-            ...nowClauses("now", true),
-            {
-              count: outside,
-              text: `more ${plural(outside, "is", "are")} outside production code`,
-              scope: "all",
-            },
-          ]
-        : [
-            { count: all, text: plural(all, "cause across all code", "causes across all code"), scope: null },
-            { count: production, text: "in production", scope: "production" },
-            ...nowClauses("now", false),
-          ];
-  return clauses.filter((clause, index) => index === 0 || clause.count > 0);
-}
-
-/**
- * The accounting sentence, with the default queue's left-out breakdown behind
- * a disclosure on it rather than in a second list.
- */
-export function ScopeSentence({
+export function InvestigateNote({
   scope,
   counts,
-  reviews,
   onScope,
-  onReview,
 }: {
   scope: PerformanceScope;
   counts: ScopeCounts;
-  reviews: ExcludedReview[];
   onScope: (scope: PerformanceScope) => void;
+}) {
+  const count = Math.min(counts.investigate ?? 0, Math.max(0, counts.production - counts.now));
+  if (count === 0) return null;
+  const text = `${formatNumber(count)} ${scope === "now" ? "more " : ""}to investigate before acting`;
+  return (
+    <p className="text-sm tabular-nums">
+      {scope === "production" ? (
+        text
+      ) : (
+        <button type="button" onClick={() => onScope("production")} className={`${ACTION_LINK} text-left`}>
+          {text}
+        </button>
+      )}
+    </p>
+  );
+}
+
+/** "Why left out?" beside the scope control, with the breakdown it opens. */
+export function LeftOut({
+  reviews,
+  onReview,
+}: {
+  reviews: ExcludedReview[];
   onReview: (review: ExcludedReview) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const clauses = scopeAccount(scope, counts);
+  if (reviews.length === 0) return null;
   return (
-    <div className="space-y-2 text-sm text-[var(--color-text-secondary)]">
-      {/* Said once, visibly: a second hidden copy for screen readers was read
-          (and copied) twice, and a live region around these links would
-          re-announce them on every count change. */}
-      <p>
-        {clauses.map((clause, index) => (
-          <span key={clause.text}>
-            {index === 0 ? "" : scope === "now" ? ". " : ", "}
-            {clause.scope ? (
-              <button type="button" onClick={() => onScope(clause.scope!)} className={`${ACTION_LINK} text-left`}>
-                <span className="tabular-nums">{formatNumber(clause.count)}</span> {clause.text}
-              </button>
-            ) : (
-              <>
-                <span className="tabular-nums">{formatNumber(clause.count)}</span> {clause.text}
-              </>
-            )}
-          </span>
-        ))}
-        .
-        {reviews.length > 0 ? (
-          <>
-            {" "}
-            <button
-              type="button"
-              aria-expanded={open}
-              onClick={() => setOpen((value) => !value)}
-              className={`${ACTION_LINK} text-xs`}
-            >
-              {open ? "Hide why" : "Why left out?"}
-            </button>
-          </>
-        ) : null}
-      </p>
+    <div className="space-y-2">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className={`${ACTION_LINK} text-xs`}
+      >
+        {open ? "Hide why" : "Why left out?"}
+      </button>
       {open ? <LeftOutBreakdown reviews={reviews} onReview={onReview} /> : null}
     </div>
   );

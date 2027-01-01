@@ -6,6 +6,7 @@ its own around the lanes.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -36,16 +37,41 @@ def lane_estimate(plan: DecisionLanePlan, provider: Any) -> Any:
     return estimate_cost([plan.cost_plan()], provider.provider_name, provider.model_name)
 
 
+def add_lane_cost(est: Any, plan: DecisionLanePlan, provider: Any) -> Any:
+    """The page estimate *est* with the decision calls in its price, tokens and call count."""
+    from repowise.core.cost_estimator import CostRange
+
+    lanes = lane_estimate(plan, provider)
+    pages, extra = est.cost_range, lanes.cost_range
+    return replace(
+        est,
+        plans=with_lane_plan(est.plans, plan),
+        estimated_input_tokens=est.estimated_input_tokens + lanes.estimated_input_tokens,
+        estimated_output_tokens=est.estimated_output_tokens + lanes.estimated_output_tokens,
+        estimated_cost_usd=est.estimated_cost_usd + lanes.estimated_cost_usd,
+        cost_range=pages
+        and CostRange(
+            low=pages.low + extra.low,
+            median=pages.median + extra.median,
+            high=pages.high + extra.high,
+        ),
+    )
+
+
 def print_lane_estimate(plan: DecisionLanePlan | None, provider: Any) -> None:
-    """``Decisions from PRs, history and comments: about N tokens, $X.``"""
-    if plan is None:
-        return
+    """Print :func:`lane_estimate_line` for a run that has lanes to fill."""
+    if plan is not None:
+        console.print(lane_estimate_line(plan, provider))
+
+
+def lane_estimate_line(plan: DecisionLanePlan, provider: Any) -> str:
+    """``Decisions from PRs, history and comments: about N tokens (M model calls), $X.``"""
     est = lane_estimate(plan, provider)
     tokens = est.estimated_input_tokens + est.estimated_output_tokens
     # Unpriced without a model; the caller says so once for the whole run.
     price = "" if provider is None else f", ${est.estimated_cost_usd:.2f}"
     calls = f"{plan.calls} model call{'s' if plan.calls != 1 else ''}"
-    console.print(
+    return (
         f"Decisions from {lanes_label(plan.lanes)}: about [bold]{tokens:,}[/bold] tokens "
         f"({calls}){price}."
     )

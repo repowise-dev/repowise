@@ -17,11 +17,17 @@ from typing import Any
 #: ``state.json`` key holding the lanes still waiting on a model.
 PENDING_DECISION_LANES_KEY = "decision_lanes_pending"
 
-#: Words for each model-only lane, in the order they are named to a user.
+#: ``state.json`` key holding the fingerprint of what a model last read for decisions.
+DECISIONS_READ_KEY = "decisions_read"
+
+#: Words for each source a model reads, in the order they are named to a user.
 _LANE_WORDS: tuple[tuple[str, str], ...] = (
     ("pr", "PRs"),
     ("git_archaeology", "history"),
     ("comment", "comments"),
+    ("inline_marker", "code markers"),
+    ("adr", "ADR files"),
+    ("session", "agent sessions"),
 )
 
 #: Pseudo page type the cost estimator prices one decision-extraction call as.
@@ -49,9 +55,18 @@ def set_pending_decision_lanes(state: dict[str, Any], lanes: tuple[str, ...] | l
         state.pop(PENDING_DECISION_LANES_KEY, None)
 
 
-def record_decision_lanes(state: dict[str, Any], repo_path: Path, *, ran_with_model: bool) -> None:
-    """After a full extraction: pending is every model-only lane, or none with a model."""
-    set_pending_decision_lanes(state, () if ran_with_model else lanes_needing_model(repo_path))
+def record_decision_lanes(
+    state: dict[str, Any], repo_path: Path, report: Any, *, ran_with_model: bool
+) -> None:
+    """After a full extraction: pending is every model-only lane.
+
+    With a model only those *report* names as failed, so a later run retries them.
+    """
+    lanes = lanes_needing_model(repo_path)
+    if ran_with_model:
+        failures = getattr(report, "failures", None) or {}
+        lanes = tuple(lane for lane in lanes if lane in failures)
+    set_pending_decision_lanes(state, lanes)
 
 
 def pending_decision_lanes(state: Mapping[str, Any], repo_path: Path) -> tuple[str, ...]:
@@ -112,6 +127,50 @@ def plan_decision_lanes(
     if not lanes:
         return None
     return DecisionLanePlan(lanes, _extractor(repo_path, inputs).planned_model_calls(lanes))
+
+
+@dataclass(frozen=True)
+class IndexDecisions:
+    """What a whole extraction with a model reads: its price, and a hash of its input."""
+
+    #: ``None`` when no enabled source has anything for a model.
+    plan: DecisionLanePlan | None
+    fingerprint: str
+
+
+def plan_index_decisions(repo_path: Path, inputs: Any) -> IndexDecisions:
+    """Plan the extraction an index runs. *inputs* as for :func:`plan_decision_lanes`."""
+    from repowise.core.analysis.decisions.policy import resolve_policy
+    from repowise.core.cost_estimator.heuristics import _TOKEN_HEURISTICS
+    from repowise.core.repo_config import load_repo_config
+    from repowise.core.sessions.miners.decisions import MAX_SESSION_CALLS
+
+    policy = resolve_policy(load_repo_config(repo_path)).policy
+    extractor = _extractor(repo_path, inputs)
+    calls = {
+        key: extractor.planned_model_calls((key,))
+        for key in policy.enabled_index_sources()
+        if policy.llm_allowed(key)
+    }
+    # The transcripts are not read yet, so these are ceilings. Discovery makes one
+    # call, of up to its own token budget: count it as the calls that would fill.
+    if policy.llm_allowed("session"):
+        calls["session"] = MAX_SESSION_CALLS
+    if policy.llm_allowed("session_discovery"):
+        per_call = _TOKEN_HEURISTICS[DECISION_CALL_TYPE][0]
+        extra = -(-policy.discovery.max_input_tokens // per_call)
+        calls["session"] = calls.get("session", 0) + extra
+    lanes = tuple(key for key, count in calls.items() if count)
+    plan = DecisionLanePlan(lanes, sum(calls.values())) if lanes else None
+    return IndexDecisions(plan, extractor.input_fingerprint())
+
+
+def record_decisions_read(state: dict[str, Any], fingerprint: str | None) -> None:
+    """Stamp what a model read this run; ``None`` (it read nothing) removes the stamp."""
+    if fingerprint is None:
+        state.pop(DECISIONS_READ_KEY, None)
+    else:
+        state[DECISIONS_READ_KEY] = fingerprint
 
 
 async def planned_lane_calls(session: Any, repo_id: str, repo_path: Path) -> int:

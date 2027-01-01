@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from repowise.cli.commands.update_cmd import command
+from repowise.core import __version__
 
 
 @pytest.mark.parametrize(
@@ -43,15 +44,18 @@ def test_rebuild_index_records_graph_decision_in_run_state(monkeypatch, tmp_path
         exclude_patterns=[],
         working_tree_diffs=[object()],
         head="abc",
+        index_only=False,
         base_ref="abc",
         full_generation=False,
         index_ahead=None,
+        undone_reads=[],
         wiki_rebuild=False,
         docs_base_lost=False,
         config=SimpleNamespace(git_changed=False, health_changed=False, generation_changed=False),
         renderer_changed=False,
         analyzer_changed=False,
         extraction_changed=False,
+        coverage_unread=False,
         history_stale=False,
         refresh_git=False,
         repo_path=Path(tmp_path),
@@ -68,4 +72,5 @@ def test_rebuild_index_records_graph_decision_in_run_state(monkeypatch, tmp_path
 
     recorded = run.state["graph_update"]
     assert recorded.pop("built_by")
+    assert recorded.pop("version") == __version__
     assert recorded == decision

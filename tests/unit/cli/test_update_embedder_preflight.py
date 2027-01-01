@@ -88,6 +88,21 @@ def test_only_another_models_refresh_waits(
     assert _waits_for_another_model(run) is waits
 
 
+def test_an_unconfirmed_address_leaves_the_model_the_same(tmp_path, monkeypatch):
+    """It is asked about later in the run, so comparing the models must not refuse it."""
+    monkeypatch.delenv("REPOWISE_EMBEDDER", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "unused")
+    _openai_store(tmp_path, "text-embedding-3-small")
+    (tmp_path / ".repowise" / "config.yaml").write_text(
+        "embedder: openai\nopenai:\n  base_url: https://gateway.example.invalid/v1\n",
+        encoding="utf-8",
+    )
+    run = _run(tmp_path)
+    run.cfg = {"embedder": "openai"}
+
+    assert _waits_for_another_model(run) is False
+
+
 @pytest.mark.parametrize(("index_only", "waits"), [(True, True), (False, False)])
 def test_a_mock_pin_waits_only_where_the_run_obeys_it(tmp_path, monkeypatch, index_only, waits):
     """A docs run embeds with the config's embedder; an index-only run lets the variable win."""

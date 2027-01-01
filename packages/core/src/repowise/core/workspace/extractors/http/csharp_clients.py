@@ -93,11 +93,11 @@ _RECEIVER_WINDOW = 120
 
 def client_name(token: str, names: _FileNames, offset: int) -> str | None:
     """A named client's name: ``"catalog"``, ``nameof(CatalogClient)``, or a constant holding one."""
-    token = token.strip().rstrip(",)").strip()
+    token = token.strip()
     m = _NAMEOF_RE.fullmatch(token)
     if m is not None:
         return m.group(1).rsplit(".", 1)[-1]
-    name = names.resolve(token, offset)
+    name = names.resolve(token.rstrip(",)").strip(), offset)
     return name if name and "${" not in name else None
 
 
@@ -325,7 +325,11 @@ def created_client(names: _FileNames, name: str, offset: int) -> str | None:
     sites = names.memo.get(key)
     if sites is None:
         n = re.escape(name)
-        pattern = rf"\b{n}\s*=\s*(?:await\s+)?[\w.]*CreateClient\s*\((?P<arg>[^()]*)\)"
+        # The one call an argument may hold is `nameof(...)`.
+        pattern = (
+            rf"\b{n}\s*=\s*(?:await\s+)?[\w.]*CreateClient\s*"
+            r"\((?P<arg>[^()]*|\s*nameof\s*\([^()]*\)\s*)\)"
+        )
         sites = names.memo[key] = [
             (m.start(), m.group("arg")) for m in re.finditer(pattern, names.content)
         ]

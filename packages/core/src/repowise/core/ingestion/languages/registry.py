@@ -17,6 +17,7 @@ the TypeScript file from this registry.
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 from collections.abc import Iterable
 
@@ -115,9 +116,19 @@ class LanguageRegistry:
         """Return the spec for a language tag, or None."""
         return self._specs.get(tag)
 
+    def display_name(self, tag: str) -> str:
+        """How a reader sees a language: ``csharp`` reads ``C#``. An unregistered tag stays as it is."""
+        spec = self._specs.get(tag)
+        return spec.display_name if spec is not None else tag
+
     def from_extension(self, ext: str) -> str:
         """Return the language tag for a file extension, or ``'unknown'``."""
         return self._ext_map.get(ext, "unknown")
+
+    def import_unit(self, path: str) -> str:
+        """What an import of *path* names instead of the file, or ``""``."""
+        spec = self.get(self.from_extension(os.path.splitext(path)[1].lower()))
+        return spec.import_unit if spec is not None else ""
 
     def from_filename(self, name: str) -> str | None:
         """Return the language tag for a special filename, or None."""

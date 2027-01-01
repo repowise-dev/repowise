@@ -119,6 +119,7 @@ const ENGLISH = {
   "signals.links": (v) => plural(v, "current connection involving added files", "current connections involving added files"),
   "signals.dependencies": (v) => plural(v, "dependency change", "dependency changes"),
   "signals.breaking": (v) => plural(v, "removed or changed public declaration", "removed or changed public declarations"),
+  olderBriefing: (v) => `Written ${v.date}, before the latest changes. The measured facts and possible breaks are current.`,
   shortVersion: () => "The short version",
   readMore: () => "Read the full briefing",
   sectionThemes: (v) => plural(v, "theme", "themes"),

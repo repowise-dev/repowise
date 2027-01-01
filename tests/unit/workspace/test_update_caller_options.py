@@ -209,7 +209,7 @@ def test_update_drops_the_graph_seed_before_rewriting_the_graph(
 ):
     import repowise.core.pipeline.incremental.graph_seed as graph_seed
 
-    async def _skipped_save(_repo_path, _builder):
+    async def _skipped_save(_repo_path, _builder, **_health):
         return None
 
     # A save that writes nothing must not leave the old snapshot behind.
@@ -373,5 +373,6 @@ def test_update_reports_phase_timings(tmp_path, forbid_full_pipeline):  # noqa: 
     ):
         assert phase in timings, phase
     assert any(name.startswith("rescore.") for name in timings)
+    assert result.phase_cpu_seconds.keys() == timings.keys()
     assert all(seconds >= 0 for seconds in timings.values())
     assert timings["run"] >= timings["persist"]

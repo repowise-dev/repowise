@@ -4,8 +4,8 @@
     "deletable_lines": 49,
     "confidence_summary": {
       "high": 3,
-      "medium": 23,
-      "low": 5
+      "medium": 6,
+      "low": 22
     },
     "hidden_below_threshold": 0,
     "findings": [
@@ -15,14 +15,15 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 21,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
-          "Imported by namespace, not by file, so having no importer is weak evidence"
+          "No import in the index leads to this file",
+          "Imported by namespace, not by file, so having no importer is weak evidence",
+          "Its name 'Calculator' is written in Dockerfile, which may use it without an import",
+          "No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -39,14 +40,15 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 23,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
-          "Imported by namespace, not by file, so having no importer is weak evidence"
+          "No import in the index leads to this file",
+          "Imported by namespace, not by file, so having no importer is weak evidence",
+          "Its name 'Models' is written in cpp_pkg/calculator.hpp, which may use it without an import",
+          "No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -62,14 +64,13 @@
         "file_path": "dead/unreachable_module.py",
         "symbol_name": null,
         "symbol_kind": null,
-        "confidence": 0.5,
-        "reason": "File has no importers (in_degree=0)",
+        "confidence": 0.6,
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 12,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file"
+          "No import in the index leads to this file"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -86,14 +87,16 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 21,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
-          "Its type 'Calculator' is written in api/openapi.yaml, which may use it without an import"
+          "No import in the index leads to this file",
+          "Some php references resolve to no file, so having no importer is weak evidence",
+          "Its name 'Calculator' is written in Dockerfile, which may use it without an import",
+          "Its type 'Calculator' is written in api/openapi.yaml, which may use it without an import",
+          "No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -110,14 +113,16 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 25,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
-          "Its type 'CalculationRecord' is written in cpp_pkg/calculator.cpp, which may use it without an import"
+          "No import in the index leads to this file",
+          "Some php references resolve to no file, so having no importer is weak evidence",
+          "Its name 'Models' is written in cpp_pkg/calculator.hpp, which may use it without an import",
+          "Its type 'CalculationRecord' is written in cpp_pkg/calculator.cpp, which may use it without an import",
+          "No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -134,13 +139,14 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 22,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
+          "No import in the index leads to this file",
+          "Some ruby references resolve to no file, so having no importer is weak evidence",
+          "Its name 'calculator' is written in Dockerfile, which may use it without an import",
           "Its type 'Calculator' is written in api/openapi.yaml, which may use it without an import"
         ],
         "safe_to_delete": false,
@@ -158,13 +164,14 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 19,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
+          "No import in the index leads to this file",
+          "Some scala references resolve to no file, so having no importer is weak evidence",
+          "Its name 'Calculator' is written in Dockerfile, which may use it without an import",
           "Its type 'Calculator' is written in api/openapi.yaml, which may use it without an import"
         ],
         "safe_to_delete": false,
@@ -181,14 +188,15 @@
         "file_path": "swift_pkg/Calculator.swift",
         "symbol_name": null,
         "symbol_kind": null,
-        "confidence": 0.5,
-        "reason": "File has no importers (in_degree=0)",
+        "confidence": 0.4,
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 18,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file"
+          "No import in the index leads to this file",
+          "Some swift references resolve to no file, so having no importer is weak evidence",
+          "Its name 'Calculator' is written in Dockerfile, which may use it without an import"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -204,14 +212,14 @@
         "file_path": "utils/helpers.py",
         "symbol_name": null,
         "symbol_kind": null,
-        "confidence": 0.5,
-        "reason": "File has no importers (in_degree=0)",
+        "confidence": 0.4,
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 11,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file"
+          "No import in the index leads to this file",
+          "Its name 'helpers' is written in python_pkg/utils.py, which may use it without an import"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -234,7 +242,9 @@
         "lines": 14,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.cs",
-          "Used in its own file at csharp_pkg/Calculator.cs:6; at most it need not be public"
+          "No import names any symbol of its file, so its missing name says little",
+          "Used in its own file at csharp_pkg/Calculator.cs:6; at most it need not be public",
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -257,7 +267,9 @@
         "lines": 7,
         "evidence": [
           "No file imports symbol 'Operation' from Models.cs",
-          "Used in its own file at csharp_pkg/Models.cs:13; at most it need not be public"
+          "No import names any symbol of its file, so its missing name says little",
+          "Used in its own file at csharp_pkg/Models.cs:13; at most it need not be public",
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -280,7 +292,9 @@
         "lines": 7,
         "evidence": [
           "No file imports symbol 'CalculationRecord' from Models.cs",
-          "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
+          "No import names any symbol of its file, so its missing name says little",
+          "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -302,7 +316,10 @@
         "commit_count_90d": 0,
         "lines": 4,
         "evidence": [
-          "No file imports symbol 'IComputable' from Models.cs"
+          "No file imports symbol 'IComputable' from Models.cs",
+          "No import names any symbol of its file, so its missing name says little",
+          "No class in the repository is seen to implement it, so one may be out of sight",
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -324,7 +341,8 @@
         "commit_count_90d": 0,
         "lines": 3,
         "evidence": [
-          "No file imports symbol 'orphaned_function' from unreachable_module.py"
+          "No file imports symbol 'orphaned_function' from unreachable_module.py",
+          "No import names any symbol of its file, so its missing name says little"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -346,7 +364,8 @@
         "commit_count_90d": 0,
         "lines": 4,
         "evidence": [
-          "No file imports symbol 'OrphanedClass' from unreachable_module.py"
+          "No file imports symbol 'OrphanedClass' from unreachable_module.py",
+          "No import names any symbol of its file, so its missing name says little"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -369,6 +388,7 @@
         "lines": 65,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.java",
+          "No import names any symbol of its file, so its missing name says little",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
         "safe_to_delete": false,
@@ -392,6 +412,7 @@
         "lines": 21,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.kt",
+          "No import names any symbol of its file, so its missing name says little",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
         "safe_to_delete": false,
@@ -415,7 +436,10 @@
         "lines": 14,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.php",
-          "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
+          "No import names any symbol of its file, so its missing name says little",
+          "Some php references resolve to no declaration, so having no importer is weak evidence",
+          "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -438,7 +462,10 @@
         "lines": 5,
         "evidence": [
           "No file imports symbol 'Operation' from Models.php",
-          "'Operation' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
+          "No import names any symbol of its file, so its missing name says little",
+          "Some php references resolve to no declaration, so having no importer is weak evidence",
+          "'Operation' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -461,7 +488,10 @@
         "lines": 9,
         "evidence": [
           "No file imports symbol 'CalculationRecord' from Models.php",
-          "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
+          "No import names any symbol of its file, so its missing name says little",
+          "Some php references resolve to no declaration, so having no importer is weak evidence",
+          "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -478,12 +508,17 @@
         "symbol_name": "Computable",
         "symbol_kind": "interface",
         "confidence": 0.4,
-        "reason": "Public symbol 'Computable' has no importers",
+        "reason": "'Computable' is not imported, but is named elsewhere in the repo",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 4,
         "evidence": [
-          "No file imports symbol 'Computable' from Models.php"
+          "No file imports symbol 'Computable' from Models.php",
+          "No import names any symbol of its file, so its missing name says little",
+          "No class in the repository is seen to implement it, so one may be out of sight",
+          "Some php references resolve to no declaration, so having no importer is weak evidence",
+          "'Computable' is written at php_pkg/Calculator.php, so the absence of an import does not establish disuse",
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -572,6 +607,8 @@
         "lines": 19,
         "evidence": [
           "No file imports symbol 'Calculator' from calculator.rb",
+          "No import names any symbol of its file, so its missing name says little",
+          "Some ruby references resolve to no declaration, so having no importer is weak evidence",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
         "safe_to_delete": false,
@@ -589,13 +626,13 @@
         "symbol_name": "formatNumber",
         "symbol_kind": "function",
         "confidence": 0.3,
-        "reason": "'formatNumber' is not imported, but is named elsewhere in the repo",
+        "reason": "Public symbol 'formatNumber' has no importers",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 6,
         "evidence": [
           "No file imports symbol 'formatNumber' from utils.ts",
-          "'formatNumber' is written at typescript_pkg/src/utils.ts:109, so the absence of an import does not establish disuse",
+          "'formatNumber' is written again at typescript_pkg/src/utils.ts:109, but its own file only comments on it or exports it",
           "Public API of the published package 'sample-typescript-pkg': code outside this repository can use it"
         ],
         "safe_to_delete": false,
@@ -618,7 +655,8 @@
         "commit_count_90d": 0,
         "lines": 3,
         "evidence": [
-          "No file imports symbol 'used_by_nobody_else' from helpers.py"
+          "No file imports symbol 'used_by_nobody_else' from helpers.py",
+          "No import names any symbol of its file, so its missing name says little"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -733,8 +771,8 @@
     "deletable_lines": 49,
     "confidence_summary": {
       "high": 3,
-      "medium": 23,
-      "low": 0
+      "medium": 6,
+      "low": 17
     },
     "hidden_below_threshold": 5,
     "findings": [
@@ -744,14 +782,15 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 21,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
-          "Imported by namespace, not by file, so having no importer is weak evidence"
+          "No import in the index leads to this file",
+          "Imported by namespace, not by file, so having no importer is weak evidence",
+          "Its name 'Calculator' is written in Dockerfile, which may use it without an import",
+          "No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -768,14 +807,15 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 23,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
-          "Imported by namespace, not by file, so having no importer is weak evidence"
+          "No import in the index leads to this file",
+          "Imported by namespace, not by file, so having no importer is weak evidence",
+          "Its name 'Models' is written in cpp_pkg/calculator.hpp, which may use it without an import",
+          "No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -791,14 +831,13 @@
         "file_path": "dead/unreachable_module.py",
         "symbol_name": null,
         "symbol_kind": null,
-        "confidence": 0.5,
-        "reason": "File has no importers (in_degree=0)",
+        "confidence": 0.6,
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 12,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file"
+          "No import in the index leads to this file"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -815,14 +854,16 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 21,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
-          "Its type 'Calculator' is written in api/openapi.yaml, which may use it without an import"
+          "No import in the index leads to this file",
+          "Some php references resolve to no file, so having no importer is weak evidence",
+          "Its name 'Calculator' is written in Dockerfile, which may use it without an import",
+          "Its type 'Calculator' is written in api/openapi.yaml, which may use it without an import",
+          "No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -839,14 +880,16 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 25,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
-          "Its type 'CalculationRecord' is written in cpp_pkg/calculator.cpp, which may use it without an import"
+          "No import in the index leads to this file",
+          "Some php references resolve to no file, so having no importer is weak evidence",
+          "Its name 'Models' is written in cpp_pkg/calculator.hpp, which may use it without an import",
+          "Its type 'CalculationRecord' is written in cpp_pkg/calculator.cpp, which may use it without an import",
+          "No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -863,13 +906,14 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 22,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
+          "No import in the index leads to this file",
+          "Some ruby references resolve to no file, so having no importer is weak evidence",
+          "Its name 'calculator' is written in Dockerfile, which may use it without an import",
           "Its type 'Calculator' is written in api/openapi.yaml, which may use it without an import"
         ],
         "safe_to_delete": false,
@@ -887,13 +931,14 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 19,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
+          "No import in the index leads to this file",
+          "Some scala references resolve to no file, so having no importer is weak evidence",
+          "Its name 'Calculator' is written in Dockerfile, which may use it without an import",
           "Its type 'Calculator' is written in api/openapi.yaml, which may use it without an import"
         ],
         "safe_to_delete": false,
@@ -910,14 +955,15 @@
         "file_path": "swift_pkg/Calculator.swift",
         "symbol_name": null,
         "symbol_kind": null,
-        "confidence": 0.5,
-        "reason": "File has no importers (in_degree=0)",
+        "confidence": 0.4,
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 18,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file"
+          "No import in the index leads to this file",
+          "Some swift references resolve to no file, so having no importer is weak evidence",
+          "Its name 'Calculator' is written in Dockerfile, which may use it without an import"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -933,14 +979,14 @@
         "file_path": "utils/helpers.py",
         "symbol_name": null,
         "symbol_kind": null,
-        "confidence": 0.5,
-        "reason": "File has no importers (in_degree=0)",
+        "confidence": 0.4,
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 11,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file"
+          "No import in the index leads to this file",
+          "Its name 'helpers' is written in python_pkg/utils.py, which may use it without an import"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -963,7 +1009,9 @@
         "lines": 7,
         "evidence": [
           "No file imports symbol 'CalculationRecord' from Models.cs",
-          "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
+          "No import names any symbol of its file, so its missing name says little",
+          "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -985,7 +1033,10 @@
         "commit_count_90d": 0,
         "lines": 4,
         "evidence": [
-          "No file imports symbol 'IComputable' from Models.cs"
+          "No file imports symbol 'IComputable' from Models.cs",
+          "No import names any symbol of its file, so its missing name says little",
+          "No class in the repository is seen to implement it, so one may be out of sight",
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1007,7 +1058,8 @@
         "commit_count_90d": 0,
         "lines": 3,
         "evidence": [
-          "No file imports symbol 'orphaned_function' from unreachable_module.py"
+          "No file imports symbol 'orphaned_function' from unreachable_module.py",
+          "No import names any symbol of its file, so its missing name says little"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1029,7 +1081,8 @@
         "commit_count_90d": 0,
         "lines": 4,
         "evidence": [
-          "No file imports symbol 'OrphanedClass' from unreachable_module.py"
+          "No file imports symbol 'OrphanedClass' from unreachable_module.py",
+          "No import names any symbol of its file, so its missing name says little"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1052,6 +1105,7 @@
         "lines": 65,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.java",
+          "No import names any symbol of its file, so its missing name says little",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
         "safe_to_delete": false,
@@ -1075,6 +1129,7 @@
         "lines": 21,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.kt",
+          "No import names any symbol of its file, so its missing name says little",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
         "safe_to_delete": false,
@@ -1098,7 +1153,10 @@
         "lines": 14,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.php",
-          "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
+          "No import names any symbol of its file, so its missing name says little",
+          "Some php references resolve to no declaration, so having no importer is weak evidence",
+          "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1121,7 +1179,10 @@
         "lines": 5,
         "evidence": [
           "No file imports symbol 'Operation' from Models.php",
-          "'Operation' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
+          "No import names any symbol of its file, so its missing name says little",
+          "Some php references resolve to no declaration, so having no importer is weak evidence",
+          "'Operation' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1144,7 +1205,10 @@
         "lines": 9,
         "evidence": [
           "No file imports symbol 'CalculationRecord' from Models.php",
-          "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
+          "No import names any symbol of its file, so its missing name says little",
+          "Some php references resolve to no declaration, so having no importer is weak evidence",
+          "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1161,12 +1225,17 @@
         "symbol_name": "Computable",
         "symbol_kind": "interface",
         "confidence": 0.4,
-        "reason": "Public symbol 'Computable' has no importers",
+        "reason": "'Computable' is not imported, but is named elsewhere in the repo",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 4,
         "evidence": [
-          "No file imports symbol 'Computable' from Models.php"
+          "No file imports symbol 'Computable' from Models.php",
+          "No import names any symbol of its file, so its missing name says little",
+          "No class in the repository is seen to implement it, so one may be out of sight",
+          "Some php references resolve to no declaration, so having no importer is weak evidence",
+          "'Computable' is written at php_pkg/Calculator.php, so the absence of an import does not establish disuse",
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1255,6 +1324,8 @@
         "lines": 19,
         "evidence": [
           "No file imports symbol 'Calculator' from calculator.rb",
+          "No import names any symbol of its file, so its missing name says little",
+          "Some ruby references resolve to no declaration, so having no importer is weak evidence",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
         "safe_to_delete": false,
@@ -1277,7 +1348,8 @@
         "commit_count_90d": 0,
         "lines": 3,
         "evidence": [
-          "No file imports symbol 'used_by_nobody_else' from helpers.py"
+          "No file imports symbol 'used_by_nobody_else' from helpers.py",
+          "No import names any symbol of its file, so its missing name says little"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1339,8 +1411,8 @@
     "deletable_lines": 49,
     "confidence_summary": {
       "high": 3,
-      "medium": 20,
-      "low": 3
+      "medium": 3,
+      "low": 20
     },
     "hidden_below_threshold": 0,
     "findings": [
@@ -1350,14 +1422,15 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 21,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
-          "Imported by namespace, not by file, so having no importer is weak evidence"
+          "No import in the index leads to this file",
+          "Imported by namespace, not by file, so having no importer is weak evidence",
+          "Its name 'Calculator' is written in Dockerfile, which may use it without an import",
+          "No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1374,14 +1447,15 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 23,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
-          "Imported by namespace, not by file, so having no importer is weak evidence"
+          "No import in the index leads to this file",
+          "Imported by namespace, not by file, so having no importer is weak evidence",
+          "Its name 'Models' is written in cpp_pkg/calculator.hpp, which may use it without an import",
+          "No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1398,14 +1472,16 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 21,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
-          "Its type 'Calculator' is written in api/openapi.yaml, which may use it without an import"
+          "No import in the index leads to this file",
+          "Some php references resolve to no file, so having no importer is weak evidence",
+          "Its name 'Calculator' is written in Dockerfile, which may use it without an import",
+          "Its type 'Calculator' is written in api/openapi.yaml, which may use it without an import",
+          "No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1422,14 +1498,16 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 25,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
-          "Its type 'CalculationRecord' is written in cpp_pkg/calculator.cpp, which may use it without an import"
+          "No import in the index leads to this file",
+          "Some php references resolve to no file, so having no importer is weak evidence",
+          "Its name 'Models' is written in cpp_pkg/calculator.hpp, which may use it without an import",
+          "Its type 'CalculationRecord' is written in cpp_pkg/calculator.cpp, which may use it without an import",
+          "No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1446,13 +1524,14 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 22,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
+          "No import in the index leads to this file",
+          "Some ruby references resolve to no file, so having no importer is weak evidence",
+          "Its name 'calculator' is written in Dockerfile, which may use it without an import",
           "Its type 'Calculator' is written in api/openapi.yaml, which may use it without an import"
         ],
         "safe_to_delete": false,
@@ -1470,13 +1549,14 @@
         "symbol_name": null,
         "symbol_kind": null,
         "confidence": 0.4,
-        "reason": "File has no importers (in_degree=0)",
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 19,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file",
+          "No import in the index leads to this file",
+          "Some scala references resolve to no file, so having no importer is weak evidence",
+          "Its name 'Calculator' is written in Dockerfile, which may use it without an import",
           "Its type 'Calculator' is written in api/openapi.yaml, which may use it without an import"
         ],
         "safe_to_delete": false,
@@ -1493,14 +1573,15 @@
         "file_path": "swift_pkg/Calculator.swift",
         "symbol_name": null,
         "symbol_kind": null,
-        "confidence": 0.5,
-        "reason": "File has no importers (in_degree=0)",
+        "confidence": 0.4,
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 18,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file"
+          "No import in the index leads to this file",
+          "Some swift references resolve to no file, so having no importer is weak evidence",
+          "Its name 'Calculator' is written in Dockerfile, which may use it without an import"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1516,14 +1597,14 @@
         "file_path": "utils/helpers.py",
         "symbol_name": null,
         "symbol_kind": null,
-        "confidence": 0.5,
-        "reason": "File has no importers (in_degree=0)",
+        "confidence": 0.4,
+        "reason": "No file was found that imports this one",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 11,
         "evidence": [
-          "in_degree=0 (no files import this)",
-          "No git history recorded for this file"
+          "No import in the index leads to this file",
+          "Its name 'helpers' is written in python_pkg/utils.py, which may use it without an import"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1546,7 +1627,9 @@
         "lines": 14,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.cs",
-          "Used in its own file at csharp_pkg/Calculator.cs:6; at most it need not be public"
+          "No import names any symbol of its file, so its missing name says little",
+          "Used in its own file at csharp_pkg/Calculator.cs:6; at most it need not be public",
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1569,7 +1652,9 @@
         "lines": 7,
         "evidence": [
           "No file imports symbol 'Operation' from Models.cs",
-          "Used in its own file at csharp_pkg/Models.cs:13; at most it need not be public"
+          "No import names any symbol of its file, so its missing name says little",
+          "Used in its own file at csharp_pkg/Models.cs:13; at most it need not be public",
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1592,7 +1677,9 @@
         "lines": 7,
         "evidence": [
           "No file imports symbol 'CalculationRecord' from Models.cs",
-          "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
+          "No import names any symbol of its file, so its missing name says little",
+          "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1614,7 +1701,10 @@
         "commit_count_90d": 0,
         "lines": 4,
         "evidence": [
-          "No file imports symbol 'IComputable' from Models.cs"
+          "No file imports symbol 'IComputable' from Models.cs",
+          "No import names any symbol of its file, so its missing name says little",
+          "No class in the repository is seen to implement it, so one may be out of sight",
+          "Its file may be in use. No csharp file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1637,6 +1727,7 @@
         "lines": 65,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.java",
+          "No import names any symbol of its file, so its missing name says little",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
         "safe_to_delete": false,
@@ -1660,6 +1751,7 @@
         "lines": 21,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.kt",
+          "No import names any symbol of its file, so its missing name says little",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
         "safe_to_delete": false,
@@ -1683,7 +1775,10 @@
         "lines": 14,
         "evidence": [
           "No file imports symbol 'Calculator' from Calculator.php",
-          "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
+          "No import names any symbol of its file, so its missing name says little",
+          "Some php references resolve to no declaration, so having no importer is weak evidence",
+          "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1706,7 +1801,10 @@
         "lines": 5,
         "evidence": [
           "No file imports symbol 'Operation' from Models.php",
-          "'Operation' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
+          "No import names any symbol of its file, so its missing name says little",
+          "Some php references resolve to no declaration, so having no importer is weak evidence",
+          "'Operation' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1729,7 +1827,10 @@
         "lines": 9,
         "evidence": [
           "No file imports symbol 'CalculationRecord' from Models.php",
-          "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
+          "No import names any symbol of its file, so its missing name says little",
+          "Some php references resolve to no declaration, so having no importer is weak evidence",
+          "'CalculationRecord' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse",
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1746,12 +1847,17 @@
         "symbol_name": "Computable",
         "symbol_kind": "interface",
         "confidence": 0.4,
-        "reason": "Public symbol 'Computable' has no importers",
+        "reason": "'Computable' is not imported, but is named elsewhere in the repo",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 4,
         "evidence": [
-          "No file imports symbol 'Computable' from Models.php"
+          "No file imports symbol 'Computable' from Models.php",
+          "No import names any symbol of its file, so its missing name says little",
+          "No class in the repository is seen to implement it, so one may be out of sight",
+          "Some php references resolve to no declaration, so having no importer is weak evidence",
+          "'Computable' is written at php_pkg/Calculator.php, so the absence of an import does not establish disuse",
+          "Its file may be in use. No php file in its folder is reached, so something may load the folder"
         ],
         "safe_to_delete": false,
         "primary_owner": null,
@@ -1840,6 +1946,8 @@
         "lines": 19,
         "evidence": [
           "No file imports symbol 'Calculator' from calculator.rb",
+          "No import names any symbol of its file, so its missing name says little",
+          "Some ruby references resolve to no declaration, so having no importer is weak evidence",
           "'Calculator' is written at cpp_pkg/calculator.cpp, so the absence of an import does not establish disuse"
         ],
         "safe_to_delete": false,
@@ -1857,13 +1965,13 @@
         "symbol_name": "formatNumber",
         "symbol_kind": "function",
         "confidence": 0.3,
-        "reason": "'formatNumber' is not imported, but is named elsewhere in the repo",
+        "reason": "Public symbol 'formatNumber' has no importers",
         "last_commit_at": null,
         "commit_count_90d": 0,
         "lines": 6,
         "evidence": [
           "No file imports symbol 'formatNumber' from utils.ts",
-          "'formatNumber' is written at typescript_pkg/src/utils.ts:109, so the absence of an import does not establish disuse",
+          "'formatNumber' is written again at typescript_pkg/src/utils.ts:109, but its own file only comments on it or exports it",
           "Public API of the published package 'sample-typescript-pkg': code outside this repository can use it"
         ],
         "safe_to_delete": false,
@@ -1886,7 +1994,8 @@
         "commit_count_90d": 0,
         "lines": 3,
         "evidence": [
-          "No file imports symbol 'used_by_nobody_else' from helpers.py"
+          "No file imports symbol 'used_by_nobody_else' from helpers.py",
+          "No import names any symbol of its file, so its missing name says little"
         ],
         "safe_to_delete": false,
         "primary_owner": null,

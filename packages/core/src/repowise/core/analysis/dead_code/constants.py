@@ -1335,6 +1335,17 @@ def never_flag_match(path: str, *, path_only: bool = True) -> bool:
     return False
 
 
+def is_prose(path: str) -> bool:
+    """Whether *path* is an indexed text that writes a name without using it.
+
+    Not MDX, which renders components it never imports. Plain text and
+    reStructuredText are not indexed; the second is read for the names in it
+    (``_unread_texts``), so a change to it can move a finding.
+    """
+    suffix = os.path.splitext(path)[1].lower()
+    return suffix != ".mdx" and _LANG_REGISTRY.from_extension(suffix) in {"markdown", "asciidoc"}
+
+
 def never_flag_path(path: str, repo_root: os.PathLike[str] | None = None) -> bool:
     """The never-flag globs, plus vendored, generated, build and migration files by path.
 

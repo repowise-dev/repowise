@@ -8,6 +8,7 @@ a variable the shared fixture does not move.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,18 @@ def _unicode_terminal(monkeypatch):
     from repowise.cli import _stdio
 
     monkeypatch.setattr(_stdio, "_original_stdout_encoding", "utf-8")
+
+
+@pytest.fixture
+def repowise_on_path(tmp_path, monkeypatch) -> Path:
+    """A PATH whose one folder holds ``repowise``, with no environment activated."""
+    script = tmp_path / "on-path" / ("repowise.exe" if os.name == "nt" else "repowise")
+    script.parent.mkdir()
+    script.touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(script.parent))
+    monkeypatch.delenv("VIRTUAL_ENV", raising=False)
+    monkeypatch.delenv("CONDA_PREFIX", raising=False)
+    return script
 
 
 @pytest.fixture

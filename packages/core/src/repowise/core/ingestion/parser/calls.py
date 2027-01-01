@@ -21,12 +21,12 @@ from ..parser_helpers import (
     _cpp_explicit_template_call,
     _elixir_call_is_definitional,
     _find_enclosing_symbol,
-    _innermost_by_line,
     _objc_call_is_block_variable,
     _objc_message_selector,
     _overload_arguments,
 )
 from ..python_tasks import is_fire_and_forget
+from .enclosing import Enclosing
 
 _node_text = node_text
 
@@ -62,6 +62,9 @@ def _call_receiver_from_node(node: Node, src: str) -> CallReceiver | None:
     receiver_name = None
     if receiver is not None and receiver.type in ("identifier", "this", "self", "scoped_identifier"):
         receiver_name = _node_text(receiver, src).strip() or None
+    elif receiver is not None and receiver.type == "selector_expression":
+        # Go ``h.store.New().Run()``: without ``h.store`` the inner call reads as a bare ``New()``.
+        receiver_name = _receiver_text("go", receiver, src)
     return CallReceiver(target_name, receiver_name, argument_count)
 
 
@@ -299,21 +302,13 @@ def _extract_calls(
     file_info: FileInfo,
     src: str,
     symbols: list[Symbol],
+    enclosing: Enclosing,
 ) -> list[CallSite]:
     """Extract function/method call sites from the AST."""
     from ..language_data import get_builtin_calls
 
     call_builtins = get_builtin_calls(file_info.language)
 
-    symbol_ranges = sorted(
-        # The body of a class in a function runs as part of that function.
-        [
-            (s.start_line, s.end_line, s.id)
-            for s in symbols
-            if not is_local_definition(s) or (s.kind != "class" and s.language not in TS_JS_LANGUAGES)
-        ],
-        key=lambda t: (t[0], -t[1]),
-    )
     nested = [
         (s.start_line, s.end_line)
         for s in symbols
@@ -322,7 +317,7 @@ def _extract_calls(
 
     # Each call as ``(site, call)``; see ``_fold_receiverless_twins``.
     calls: list[tuple[tuple[int, int, str], CallSite]] = []
-    scopes = _Scopes(symbol_ranges, _innermost_by_line(symbol_ranges), nested)
+    scopes = _Scopes(enclosing, nested)
     for capture_dict in matches:
         if "call.site" not in capture_dict:
             continue
@@ -335,11 +330,9 @@ def _extract_calls(
 
 
 class _Scopes(NamedTuple):
-    """The symbols of a file by their lines, to find the one a call is made in."""
+    """The symbols of a file, to find the one a call is made in."""
 
-    ranges: list[tuple[int, int, str]]
-    #: The innermost symbol of each line.
-    innermost: list[str | None]
+    enclosing: Enclosing
     #: The lines of the Python functions and classes inside a function.
     nested: list[tuple[int, int]]
 
@@ -348,9 +341,9 @@ class _Scopes(NamedTuple):
         if any(start <= line <= end for start, end in self.nested):
             defining = definition_time_scopes(site_node)
             if defining:
-                spans = [span for span in self.ranges if span[:2] not in defining]
+                spans = [span for span in self.enclosing.lines if span[:2] not in defining]
                 return _find_enclosing_symbol(line, spans)
-        return self.innermost[line] if line < len(self.innermost) else None
+        return self.enclosing.around(site_node)
 
 
 def _call_from_match(

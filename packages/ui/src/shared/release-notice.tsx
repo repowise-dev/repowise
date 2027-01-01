@@ -128,6 +128,15 @@ export function ReleaseNotice({
   );
 }
 
+/** Whether this browser dismissed the notice `id` of `version`; call it after mount. */
+export function releaseNoticeDismissed(id: string, version: string): boolean {
+  try {
+    return !!window.localStorage.getItem(dismissalKey(id, version)!);
+  } catch {
+    return false;
+  }
+}
+
 function dismissalKey(id: string | undefined, version: string | null | undefined): string | null {
   return id ? STORAGE_PREFIX + id + (version ? `:v${version}` : "") : null;
 }

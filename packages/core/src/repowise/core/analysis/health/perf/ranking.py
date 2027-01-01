@@ -27,6 +27,8 @@ simply do not fire, never a false positive.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from repowise.core.stats import percentile
 
 from .callgraph import CallGraphIndex
@@ -34,6 +36,27 @@ from .callgraph import CallGraphIndex
 #: The bar an empty distribution yields: larger than any input, so nothing
 #: clears it and an empty distribution gates everything out.
 UNREACHABLE_BAR = 1 << 30
+
+#: The markers that need a hot function.
+RANKED_MARKERS: frozenset[str] = frozenset({"nested_loop_quadratic", "hot_path_sync_io"})
+
+
+def hot_bar(in_degree: Mapping[str, int], *, centrality_pct: float = 0.8) -> int:
+    """The caller count from which a function is hot: the top quintile of the called
+    ones. At least 2, so a shallow graph does not call one caller "central"."""
+    called = [d for d in in_degree.values() if d >= 1]
+    return max(2, percentile(called, centrality_pct, default=UNREACHABLE_BAR))
+
+
+def moved_hot_functions(was: Mapping[str, int], now: Mapping[str, int]) -> set[str]:
+    """The functions hot by one count of callers that are not, or not with as many, by the
+    other: the function crossed the bar or the bar crossed it."""
+
+    def hot(in_degree: Mapping[str, int]) -> set[tuple[str, int]]:
+        bar = hot_bar(in_degree)
+        return {(symbol, n) for symbol, n in in_degree.items() if n >= bar}
+
+    return {symbol for symbol, _ in hot(was) ^ hot(now)}
 
 
 class PerfRanker:
@@ -54,13 +77,8 @@ class PerfRanker:
         centrality_pct: float = 0.8,
     ) -> None:
         self._index = index
-
-        # Centrality bar: the top-quintile direct-caller count over functions
-        # that have at least one caller. ``max(2, ...)`` keeps a shallow graph
-        # from calling a function with a single caller "central".
-        in_degrees = [d for d in (index.in_degree.values() if index else ()) if d >= 1]
-        self._hot_in_degree = max(
-            2, percentile(in_degrees, centrality_pct, default=UNREACHABLE_BAR)
+        self._hot_in_degree = hot_bar(
+            index.in_degree if index else {}, centrality_pct=centrality_pct
         )
 
     # -- the gate -------------------------------------------------------------
