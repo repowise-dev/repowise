@@ -196,20 +196,34 @@ _SCRIPT_SUFFIXES = frozenset({".yml", ".yaml", ".ps1", ".sh", ".cmd", ".bat", ".
 _DOTNET_PACK = re.compile(
     r"\bdotnet\s+(?:pack\b|build\b(?=[^#\n]*\bGeneratePackageOnBuild=true))(.*)", re.IGNORECASE
 )
-#: A script a build file runs by path. What stands before it may be a variable
-#: (``$GITHUB_ACTION_PATH/publish.sh``), so the path is read from there on.
-_SCRIPT_PATH = re.compile(r"(?<![\w$%{}])(?:\.{1,2}[/\\])*[\w-][\w.\\/-]*\.(?:sh|bash|ps1|cmd|bat)\b")
+#: A pipeline key that holds a command.
+_COMMAND_KEY = re.compile(
+    r"(?<![\w-])(?:run|script|command|bash|pwsh|powershell|filePath|scriptPath"
+    r"|(?:before|after)_(?:script|success|deploy|install)|install):"
+)
+#: What may stand before the script a command runs: a shell, a wrapper or a keyword.
+_RUNS_A_SCRIPT = frozenset(
+    ["if", "then", "do", "sudo", "exec", "env", "source", ".", "call", "bash", "sh", "pwsh", "powershell", "cmd", "-"]
+)
+_RUN_SCRIPT_SUFFIXES = (".sh", ".bash", ".ps1", ".cmd", ".bat")
+#: A variable before a script's path (``$GITHUB_ACTION_PATH/publish.sh``): the path is read after it.
 _LEADING_VARIABLE = re.compile(r"(?:\$\{\{.*?\}\}|\$\{\w+\}|\$\([^()]*\)|\$(?:env:)?\w+|%\w+%)[\"']?[/\\]")
+#: A quoted string a shell runs: a Jenkins step, ``bash -c`` or a pipeline's value.
+_SHELL_STRING = re.compile(
+    r"(?:\b(?:sh|bat|powershell|pwsh)\s*\(?\s*(?:script\s*:\s*)?|\s-c\s+"
+    r"|\b(?:run|command|script)\s*:\s*|^\s*-\s+)([\"'])(.*?)\1"
+)
+#: A command kept in a variable for a later step of a GitHub workflow.
+_KEPT_COMMAND = re.compile(
+    r"\becho\s+([\"'])(\w+)=(.*?)\1\s*>>\s*[\"']?\$\{?(?:env:)?GITHUB_ENV\b"
+)
 #: A line that only talks about a command: a comment, one that prints it, or the
 #: title of a workflow step (``- name: dotnet pack``) or of a Jenkins stage.
 _NOT_RUN = re.compile(
     r"^\s*(?:#|//|rem\b|::|-?\s*(?:name|displayName|description|title)\s*:)"
-    r"|\bstage\s*\(\s*(?:[\"'][^\"']*)?$",
+    r"|\b(?:echo|Write-Host|Write-Output)\b|\bstage\s*\(?\s*[\"'][^\"']*$",
     re.IGNORECASE,
 )
-_PRINTS = re.compile(r"\b(?:echo|Write-Host|Write-Output)\b", re.IGNORECASE)
-#: What is printed into this file is a variable a later step runs.
-_SETS_ENVIRONMENT = re.compile(r">>\s*[\"']?\$\{?(?:env:)?GITHUB_ENV\b")
 #: What separates two commands on one line, or a quoted span it may sit in unread.
 _COMMAND_SEPARATOR = re.compile(r"(\"[^\"]*\"|'[^']*')|&&|\|\||[;|&]")
 #: A shell, PowerShell or cmd line continuation.
@@ -287,8 +301,8 @@ def ci_command_arguments(facts: BuildFacts, command: re.Pattern[str]) -> Iterato
     comment, a printed command (``echo``, ``Write-Host``) or a workflow step's
     title is not a run, judged only within the command the match belongs to:
     ``echo building && dotnet pack`` runs it. Each command on a line is read
-    on its own, so the arguments stop at the next ``&&``, ``||``, ``;`` or ``|``,
-    also within a quoted shell string (``sh 'mvn verify && cdk deploy'``).
+    on its own, so the arguments stop at the next ``&&``, ``||``, ``;`` or ``|``.
+    A string a shell runs (``sh 'mvn verify && mvn deploy'``) is read once more by itself.
     A variable the same file assigns
     a literal (``$sln = "All.sln"``) is replaced by the value it last held above
     the command, else by its last value in the file (a function defined above
@@ -305,31 +319,26 @@ def ci_command_arguments(facts: BuildFacts, command: re.Pattern[str]) -> Iterato
             if assignment is not None:
                 held[assignment[0]] = assignment[1]
             # An expression may hold ``&&`` or ``||``: make it one word first.
-            for segment in _commands(_EXPRESSION.sub("{{expression}}", line)):
-                for arguments in _runs(segment, command):
-                    yield _bind(arguments, ChainMap(held, later))
+            line = _EXPRESSION.sub("{{expression}}", line)
+            for part in (line, *_shell_strings(line, text)):
+                for segment in _commands(part):
+                    match = command.search(segment)
+                    if match is None or _NOT_RUN.search(segment[: match.start()]):
+                        continue
+                    yield _bind(match.group(1), ChainMap(held, later))
 
 
-def _runs(segment: str, command: re.Pattern[str]) -> Iterator[str]:
-    """What follows *command* each time *segment*, one command of a line, runs it."""
-    match = command.search(segment)
-    if match is None or _only_named(segment, match.start()):
-        return
-    for quoted in _QUOTED.finditer(segment):
-        if quoted.start() < match.start(1) < quoted.end():
-            # A shell string holds commands of its own.
-            inner = (command.search(part) for part in _commands(quoted.group(0)[1:-1]))
-            yield from (run.group(1) for run in inner if run is not None)
-            return
-    yield match.group(1)
-
-
-def _only_named(segment: str, start: int) -> bool:
-    """Whether the command at *start* of *segment* is a comment, a title or printed text."""
-    before = segment[:start]
-    return _NOT_RUN.search(before) is not None or (
-        _PRINTS.search(before) is not None and _SETS_ENVIRONMENT.search(segment) is None
-    )
+def _shell_strings(line: str, text: str) -> list[str]:
+    """The quoted strings of *line* a shell runs, now or, kept in a variable, later in *text*."""
+    strings = [
+        match.group(2)
+        for match in _SHELL_STRING.finditer(line)
+        if not _NOT_RUN.search(line[: match.start()])
+    ]
+    kept = _KEPT_COMMAND.search(line)
+    if kept is not None and re.search(rf"\$\{{?{kept.group(2)}\b", text):
+        strings.append(kept.group(3))
+    return strings
 
 
 def _literal_assignment(line: str) -> tuple[str, str | None] | None:
@@ -402,16 +411,39 @@ def _called_scripts(text: str, folder: str, tree: Mapping[str, frozenset[str]]) 
     out: set[str] = set()
     for line in _CONTINUATION.sub(" ", text).splitlines():
         line = _LEADING_VARIABLE.sub(" ", line)
-        for segment in _commands(line):
-            for match in _SCRIPT_PATH.finditer(segment):
-                if _only_named(segment, match.start()):
-                    continue
-                written = match.group(0).replace("\\", "/")
-                for base in ("", folder):
-                    path = posixpath.normpath(posixpath.join(base, written))
-                    if posixpath.basename(path) in tree.get(posixpath.dirname(path), ()):
-                        out.add(path)
+        # A plain list item of a GitHub file is a path filter, never a command.
+        if folder.startswith(".github") and re.match(r"\s*-\s+[^\s:]+$", line):
+            continue
+        for part in (line, *_shell_strings(line, text)):
+            for segment in _commands(part):
+                script = _script_run(segment)
+                if script is not None:
+                    out.update(_existing(script, folder, tree))
     return out
+
+
+def _script_run(segment: str) -> str | None:
+    """The script one command runs by path. One that is only an argument
+    (``shellcheck x.sh``) or an item (``paths: [x.sh]``) is not run."""
+    if _NOT_RUN.search(segment):
+        return None
+    key = _COMMAND_KEY.search(segment)
+    for word in segment[key.end() if key else 0 :].split():
+        word = word.strip("\"'(){}[],")
+        if word.lower().endswith(_RUN_SCRIPT_SUFFIXES) and "=" not in word:
+            return word
+        # An option of the shell, or an assignment, may come first too.
+        if word and word not in _RUNS_A_SCRIPT and word[0] not in "-/" and "=" not in word:
+            return None
+    return None
+
+
+def _existing(written: str, folder: str, tree: Mapping[str, frozenset[str]]) -> Iterator[str]:
+    """The file of *tree* a path *written* in *folder* names, from the root or from there."""
+    for base in ("", folder):
+        path = posixpath.normpath(posixpath.join(base, written.replace("\\", "/")))
+        if posixpath.basename(path) in tree.get(posixpath.dirname(path), ()):
+            yield path
 
 
 def _build_dir_files(root: Path) -> list[Path]:
@@ -950,14 +982,16 @@ _GRADLE_SEPARATOR_RE = re.compile(r"[-:_]")
 _GRADLE_SCRIPT_SUFFIXES = (".gradle", ".gradle.kts")
 #: A Gradle run in CI: the wrapper or ``gradle`` as a command word, then its
 #: tasks and options (not ``uses: gradle/actions/...`` or ``~/.gradle``).
-_GRADLE_RUN = re.compile(r"(?:^|[\s(\"'=])(?:\./)?gradlew?(?:\.bat)?(?=\s|$)(.*)")
+_GRADLE_RUN = re.compile(r"(?:^|[\s(])(?:\./)?gradlew?(?:\.bat)?(?=\s|$)(.*)")
 #: A Maven run in CI, by the wrapper or ``mvn``, then its goals and options.
-_MAVEN_RUN = re.compile(r"(?:^|[\s(\"'=/])mvnw?(?:\.cmd)?(?=\s|$)(.*)")
+_MAVEN_RUN = re.compile(r"(?:^|[\s(/])mvnw?(?:\.cmd)?(?=\s|$)(.*)")
 #: The goals that upload every module of the build.
 _MAVEN_RELEASE_GOALS = frozenset({"deploy", "release:perform"})
 #: Options that run another build than the root one, or only some of its modules.
-_MAVEN_SCOPED_RUN = re.compile(r"^(?:-f|--file|-pl|--projects|-N|--non-recursive)(?:=|$)")
+_MAVEN_SCOPED_RUN = re.compile(r"^(?:(?:-f|--file|--projects|-N|--non-recursive)(?:=|$)|-pl)")
 _MAVEN_SKIPS_RUN = re.compile(r"^-Dmaven\.deploy\.skip(?:=true)?$", re.IGNORECASE)
+#: Options whose next word is a value, which may be spelled like a goal (``-P deploy``).
+_MAVEN_VALUE_OPTIONS = frozenset({"-P", "--activate-profiles", "-D", "--define"})
 #: Options whose next word is a task Gradle leaves out.
 _GRADLE_EXCLUDE_OPTIONS = frozenset({"-x", "--exclude-task"})
 #: Options that run nothing, or run another build than the root one.
@@ -971,7 +1005,7 @@ class _Build:
     app: bool
     #: Is itself deployed (see ``_MAVEN_RUNS_RE``), so nothing need depend on it.
     deployed: bool = False
-    #: Publishes through a convention plugin, which covers this module only:
+    #: Publishes through a convention plugin, or as a module CI deploys: covers this module only,
     #: unlike a parent pom or ``subprojects`` block, it reaches no module below.
     publishes_itself: bool = False
     #: Names one of ``_MAVEN_DEPLOY_SETTINGS``, so the Maven model says what skips.
@@ -1200,7 +1234,10 @@ def _jvm_builds(facts: BuildFacts) -> tuple[dict[str, _Build], dict[str, _Build]
     """Every Gradle and every Maven module dir, read once."""
     poms = {d: _pom(facts.read(d, "pom.xml") or "") for d in _dirs_with(facts, "pom.xml")}
     if "" in poms and not poms[""].deploys and _maven_build_releases(facts):
-        poms[""] = replace(poms[""], deploys=True)
+        for manifest in facts.maven_reactor.declared_manifests:
+            module = posixpath.dirname(manifest)
+            if module in poms:
+                poms[module] = replace(poms[module], publishes_itself=True)
     scripts = {d: _gradle_scripts(facts, d, names) for d, names in facts.tree.items() if d not in poms}
     gradle_dirs = {d: found for d, found in scripts.items() if found}
     conventions = _gradle_conventions(facts) if gradle_dirs else {}
@@ -1297,10 +1334,23 @@ def _maven_build_releases(facts: BuildFacts) -> bool:
 
 
 def _deploy_goal(arguments: str) -> bool:
-    words = arguments.partition(" #")[0].split()
-    return not _MAVEN_RELEASE_GOALS.isdisjoint(words) and not any(
-        _MAVEN_SCOPED_RUN.match(word) or _MAVEN_SKIPS_RUN.match(word) for word in words
-    )
+    """Whether a Maven command line uploads every module of the root build."""
+    words = _words(arguments)
+    values = {at + 1 for at, word in enumerate(words) if word in _MAVEN_VALUE_OPTIONS}
+    return any(
+        word in _MAVEN_RELEASE_GOALS and at not in values for at, word in enumerate(words)
+    ) and not any(_MAVEN_SCOPED_RUN.match(word) or _MAVEN_SKIPS_RUN.match(word) for word in words)
+
+
+def _words(arguments: str) -> list[str]:
+    """The words of one command, up to a comment or the next command, unquoted.
+    A quoted value holding spaces is prose or a list, so it is left out."""
+
+    def unquoted(match: re.Match[str]) -> str:
+        value = match.group(1) or match.group(2) or ""
+        return "" if re.search(r"\s", value) else value
+
+    return re.split(r"\s(?:#|//)|&&|\|\||[;|]", _QUOTED.sub(unquoted, arguments))[0].split()
 
 
 def _publish_task(arguments: str) -> bool:

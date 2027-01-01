@@ -1135,6 +1135,7 @@ def test_a_release_command_is_read_wherever_ci_keeps_it(tmp_path: Path, files: d
 
 
 _ENV_COMMAND = 'echo "MVN=./mvnw --settings s.xml clean deploy -Dgpg.skip" >> "${GITHUB_ENV}"\n'
+_ENV_RUN = "run: ${MVN} -B\n"
 
 
 @pytest.mark.parametrize(
@@ -1142,9 +1143,12 @@ _ENV_COMMAND = 'echo "MVN=./mvnw --settings s.xml clean deploy -Dgpg.skip" >> "$
     [
         ("./mvnw -B -DskipTests deploy", True),
         ("sh 'mvn clean && mvn release:prepare release:perform'", True),
-        (_ENV_COMMAND, True),
-        (_ENV_COMMAND.replace("GITHUB_ENV", "NOTES"), False),
-        (f"# {_ENV_COMMAND}", False),
+        ("sh 'echo starting && mvn deploy'", True),
+        ('run: "mvn -B deploy"', True),
+        (_ENV_COMMAND + _ENV_RUN, True),
+        (_ENV_COMMAND, False),
+        (_ENV_COMMAND.replace("GITHUB_ENV", "NOTES") + _ENV_RUN, False),
+        ("sh 'mvn verify && echo mvn deploy'", False),
         ("stage('Run mvn deploy') { sh 'mvn verify' }", False),
         ("mvn verify", False),
         ("sh 'mvn package && cdk deploy'", False),
@@ -1152,6 +1156,9 @@ _ENV_COMMAND = 'echo "MVN=./mvnw --settings s.xml clean deploy -Dgpg.skip" >> "$
         ("mvn deploy -Dmaven.deploy.skip=true", False),
         ("mvn -f tools/pom.xml deploy", False),
         ("mvn deploy -pl tools", False),
+        ('mvn deploy "-Dmaven.deploy.skip=true"', False),
+        ("mvn -P deploy verify", False),
+        ('mvn verify -Dmsg="do not deploy yet"', False),
     ],
 )
 def test_a_maven_build_that_ci_deploys_publishes_its_libraries(
@@ -1162,23 +1169,36 @@ def test_a_maven_build_that_ci_deploys_publishes_its_libraries(
     _write(
         tmp_path,
         {
-            "pom.xml": f"<project>{parent}<artifactId>root</artifactId><packaging>pom</packaging></project>",
+            "pom.xml": f"<project>{parent}<artifactId>root</artifactId><packaging>pom</packaging>"
+            "<modules><module>lib</module><module>off</module></modules></project>",
             "lib/pom.xml": "<project><artifactId>lib</artifactId></project>",
+            "tools/helper/pom.xml": "<project><artifactId>helper</artifactId></project>",
             "off/pom.xml": f"<project><artifactId>off</artifactId>{_property('true')}</project>",
             "Jenkinsfile": line + "\n",
         },
     )
-    assert _demoted(tmp_path, "java", "lib/src/main/java/A.java", "off/src/main/java/A.java") == [
-        released,
-        False,
-    ]
+    sources = [f"{module}/src/main/java/A.java" for module in ("lib", "off", "tools/helper")]
+    assert _demoted(tmp_path, "java", *sources) == [released, False, False]
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["env CHECK='gradle test' ./gradlew publish", "./gradlew build && ./gradlew publish"],
+)
+def test_a_quoted_word_beside_a_publish_task_hides_nothing(tmp_path: Path, line: str) -> None:
+    _releasing_build(tmp_path, {".github/workflows/ci.yml": f"      - run: {line}\n"})
+    assert _demoted(tmp_path, "java", _RELEASED[0]) == [True]
 
 
 def test_a_script_no_pipeline_runs_releases_nothing(tmp_path: Path) -> None:
     _releasing_build(
         tmp_path,
         {
-            ".circleci/config.yml": "      - run: echo ./publish.sh\n      # - run: ./publish.sh\n",
+            ".circleci/config.yml": (
+                "      - run: echo ./publish.sh\n      # - run: ./publish.sh\n"
+                "      - run: shellcheck publish.sh\n      - run: chmod +x ./publish.sh\n"
+            ),
+            ".github/workflows/ci.yml": "on: {push: {paths-ignore: [publish.sh]}}\npaths:\n  - publish.sh\n",
             "publish.sh": "./gradlew publish\n",
         },
     )
