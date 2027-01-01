@@ -27,8 +27,6 @@ _VERB_NAME_RE = re.compile(
     r"\$?(?:(?:api|http|rest|ajax|axios|json|request|send|do)_?)*(?:get|post|put|patch|delete|head)",
     re.IGNORECASE,
 )
-# `'PUT'`, `HttpMethod.PUT`: the last name of `given ?? HttpMethod.PUT` is not its value.
-_ONE_NAME_RE = re.compile(r"[\w$.]+|(['\"])\w+\1")
 _TWO_WAY_RE = re.compile(r"[^?]+\?(?![.?])([^?:]+):([^?:]+)")
 
 
@@ -56,7 +54,8 @@ def _named_method(content: str, options: str, at: int) -> tuple[str, int] | None
     Spreads are followed; the value is ``""`` when a choice (``on ? { method: 'POST' } : {}``) names it.
     """
     if not options.startswith("{"):
-        return ("", at) if _NAMES_A_METHOD_RE.search(options) else None
+        held = (_held(content, name, at)[0] for name in _NAME_RE.findall(options))
+        return ("", at) if any(map(_NAMES_A_METHOD_RE.search, (options, *held))) else None
     for entry in reversed(option_entries([options])):
         entry = entry.strip()
         if entry.startswith("..."):
@@ -110,8 +109,7 @@ def _written_verbs(value: str) -> list[str | None]:
     if "${" not in value:
         value = value.replace("`", "'")
     both = _TWO_WAY_RE.fullmatch(value)
-    parts = [v.strip() for v in (both.groups() if both else (value,))]
-    verbs = [method_from_argument(v) if _ONE_NAME_RE.fullmatch(v) else None for v in parts]
+    verbs = [method_from_argument(v) for v in (both.groups() if both else (value,))]
     return [*dict.fromkeys(verbs)] if all(verbs) else [""]
 
 

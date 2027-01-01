@@ -1292,8 +1292,12 @@ def _read_call(
         out.unread.add(offset)
     for named in methods:
         settled = _settled_method(named, url, lead, scope)
-        if settled is None or not is_rooted_url(url):
-            return  # a layer, or a relative path on a base this file does not show
+        if not is_rooted_url(url):
+            return  # a relative path on a base this file does not show
+        if settled is None:
+            if not _is_callers_path((named, url, _scope_lead(lead, scope))):
+                out.unread.add(offset)  # its own route, with the verb a caller gives
+            return
         contract = build_consumer_contract(
             ctx,
             method=settled,

@@ -24,6 +24,7 @@ export class Api {
   }
 """
 
+LOCAL = "function apiFetch(path, init) { return fetch(path, init); }\n"
 CASES = [
     pytest.param(
         IMPORTED + 'export const pin = (on) => apiFetch("/pin", { method: on ? "PUT" : "DELETE" });',
@@ -191,6 +192,12 @@ CASES = [
         {"PUT /pin", "DELETE /pin"},
         id="two verbs for a wrapper of this file",
     ),
+    pytest.param(
+        "function apiFetch(path, init) { return fetch(path, init); }\n"
+        'export const pin = (on) => apiFetch("/pin", { method: on ? HttpMethod.PUT : HttpMethod.DELETE });',
+        {"PUT /pin", "DELETE /pin"},
+        id="two constants for a wrapper of this file",
+    ),
 ]
 
 
@@ -228,6 +235,10 @@ async def test_the_verb_is_the_one_the_call_sends(
         AXIOS + 'export const act = (verb) => axios({ url: "/act", method: verb });',
         'export const act = (verb) => fetch("/act", { method: verb });',
         IMPORTED + 'export const act = (verb) => apiFetch("/act", { method: `${verb}` });',
+        LOCAL + 'export const act = (o) => apiFetch("/act", { method: o.method ?? HttpMethod.POST });',
+        LOCAL + "export function act(verb: string) { return apiFetch('/act', { method: verb }); }",
+        'const base = { method: "POST" };\nconst edit = { method: "PUT" };\n'
+        'export const act = (on) => fetch("/act", { ...base, ...(on ? edit : {}) });',
         IMPORTED + 'export function act(o) {\n  const init = { method: o.method ?? HttpMethod.POST };\n  return apiFetch("/act", init);\n}',
         IMPORTED + 'export function act(url) {\n  const hook = { url, method: "GET" };\n  return fetchPost("/act", hook);\n}',
     ],
