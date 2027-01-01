@@ -336,6 +336,30 @@ def test_every_jest_failure_is_its_own_block(store) -> None:
     assert "(60 passing tests omitted)" in result.text
 
 
+def test_jest_keeps_the_coverage_threshold_that_failed_the_run(store) -> None:
+    unmet = 'Jest: "global" coverage threshold for lines (80%) not met: 33.33%'
+    raw = (
+        "\n".join(f"PASS src/a{i}.test.js" for i in range(60))
+        + "\nFile      | % Stmts | % Lines | Uncovered Line #s\n"
+        + f" m.js     |   42.85 |   33.33 | 3-7\n{unmet}\n\n"
+        + "Test Suites: 60 passed, 60 total\nTests:       60 passed, 60 total\n"
+    )
+    result = distill_output(raw, command="npx jest", exit_code=1, store=store)
+    assert result.distilled
+    assert unmet in result.text
+
+
+def test_a_line_naming_jest_does_not_end_a_failure(store) -> None:
+    raw = (
+        "\n".join(f"PASS src/a{i}.test.js" for i in range(60))
+        + "\nFAIL src/b.test.js\n  \u25cf prints\n\n    Jest: a line of the message\n    the detail after it\n"
+        + "Tests:       1 failed, 60 passed, 61 total\n"
+    )
+    result = distill_output(raw, command="npx jest", exit_code=1, store=store)
+    assert result.distilled
+    assert "the detail after it" in result.text
+
+
 def test_vitest_keeps_the_values_and_the_location(store) -> None:
     raw = (
         "\n".join(f" ✓ src/m{i}.test.ts (12 tests) 9ms" for i in range(60))
