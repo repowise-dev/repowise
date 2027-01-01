@@ -769,7 +769,7 @@ def classify_signature_change(
     notes = _Notes()
     _compare_receivers(old.receiver, new.receiver, lang, notes)
     _compare_params(_passability(old.params, lang), _passability(new.params, lang), lang, notes)
-    _compare_type(old.returns, new.returns, lang, None, notes)
+    _compare_type(old.returns, new.returns, lang, None, notes, is_return=True)
     return notes.verdict()
 
 
@@ -907,8 +907,10 @@ def _compare_pair(
     _compare_type(p.type, q.type, lang, _label(name), notes)
 
 
-def _compare_type(old: str, new: str, lang: str | None, subject: str | None, notes: _Notes) -> None:
-    """A parameter's type (``subject`` names it) or, with ``subject=None``, the return."""
+def _compare_type(
+    old: str, new: str, lang: str | None, subject: str | None, notes: _Notes, *, is_return: bool = False
+) -> None:
+    """A member has a name even when it belongs to the return type."""
     tight_old, tight_new = _tight_type(old, lang), _tight_type(new, lang)
     if tight_old == tight_new:
         return
@@ -923,12 +925,12 @@ def _compare_type(old: str, new: str, lang: str | None, subject: str | None, not
         # An inferred type made explicit, or the reverse: it may be the same type.
         notes.add(EFFECT_UNKNOWN, f"{'declared' if new else 'dropped'} {what}")
     elif old.startswith("{") and old.endswith("}") and new.startswith("{") and new.endswith("}"):
-        _compare_members(old, new, lang, notes)
+        _compare_members(old, new, lang, notes, is_return=is_return)
     elif (
-        _widens(tight_old, tight_new, lang) if subject else _widens(tight_new, tight_old, lang)
+        _widens(tight_new, tight_old, lang) if is_return else _widens(tight_old, tight_new, lang)
     ):
         # A parameter accepting more, or a return promising less, keeps every call.
-        verb = "widened" if subject else "narrowed"
+        verb = "narrowed" if is_return else "widened"
         notes.add(EFFECT_COMPATIBLE, f"{verb} {what} from `{old}` to `{new}`")
     elif _NAMED_TYPE.match(old) and _NAMED_TYPE.match(new):
         # Two type names may be aliases of one another; the text cannot say.
@@ -1001,27 +1003,32 @@ def _members(literal: str, lang: str | None) -> dict[str, tuple[bool, str]] | No
     return out
 
 
-def _compare_members(old: str, new: str, lang: str | None, notes: _Notes) -> None:
+def _compare_members(
+    old: str, new: str, lang: str | None, notes: _Notes, *, is_return: bool
+) -> None:
     before, after = _members(old, lang), _members(new, lang)
     if before is None or after is None:
         notes.add(EFFECT_UNKNOWN, "changed an inline type it could not parse")
         return
+    # Callers supply required inputs but rely on guaranteed outputs.
+    required = EFFECT_COMPATIBLE if is_return else EFFECT_BREAKING
+    optionalized = EFFECT_BREAKING if is_return else EFFECT_COMPATIBLE
     for name, (optional, _) in after.items():
         if name not in before:
             if optional:
                 notes.add(EFFECT_COMPATIBLE, f"added optional member `{name}`")
             else:
-                notes.add(EFFECT_BREAKING, f"added the required member `{name}`")
+                notes.add(required, f"added the required member `{name}`")
     for name, (was_optional, old_type) in before.items():
         if name not in after:
             notes.add(EFFECT_BREAKING, f"removed member `{name}`")
             continue
         is_optional, new_type = after[name]
         if was_optional and not is_optional:
-            notes.add(EFFECT_BREAKING, f"member `{name}` is now required")
+            notes.add(required, f"member `{name}` is now required")
         elif is_optional and not was_optional:
-            notes.add(EFFECT_COMPATIBLE, f"member `{name}` is now optional")
-        _compare_type(old_type, new_type, lang, f"member `{name}`", notes)
+            notes.add(optionalized, f"member `{name}` is now optional")
+        _compare_type(old_type, new_type, lang, f"member `{name}`", notes, is_return=is_return)
 
 
 def _display(p: _Param) -> str:

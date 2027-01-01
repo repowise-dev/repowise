@@ -703,3 +703,20 @@ def test_a_respaced_type_beside_a_real_change_is_not_named():
         "f(a: Map<string,X>, b: {c:X})", "f(a: Map<string, X>, b: { c: X; d?: X })", "typescript"
     )
     assert (effect.effect, effect.reason) == (EFFECT_COMPATIBLE, "added optional member `d`")
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ("id: number", "id?: number", EFFECT_BREAKING),
+        ("id?: number", "id: number", EFFECT_COMPATIBLE),
+        ("id: number", "id: number; name: string", EFFECT_COMPATIBLE),
+        ("id: number", "id: number | null", EFFECT_BREAKING),
+        ("id: number | null", "id: number", EFFECT_COMPATIBLE),
+        ("user: {id: number}", "user: {id?: number}", EFFECT_BREAKING),
+        ("id: number; name: string", "id: number", EFFECT_BREAKING),
+    ],
+)
+def test_inline_return_members_preserve_what_callers_can_read(before, after, expected):
+    effect = _effect(f"function f(): {{{before}}}", f"function f(): {{{after}}}", "typescript")
+    assert effect.effect == expected
