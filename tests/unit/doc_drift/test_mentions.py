@@ -49,6 +49,7 @@ def _grepped(root: Path, name: str, *where: str) -> set[str]:
         ["git", "grep", "-l", "-z", "-I", "-E", "-e", pattern, *where],
         cwd=root,
         capture_output=True,
+        env={**os.environ, "LC_ALL": "C"},
     )
     assert ran.returncode in (0, 1), ran.stderr
     return {path for path in os.fsdecode(ran.stdout).split("\0") if path}
@@ -70,6 +71,9 @@ _FILES: dict[str, bytes | None] = {
     "bounds/case.py": b"Load_Items LOAD_ITEMS loaditems\n",
     "bounds/accent.py": "é load_items é\n".encode(),
     "bounds/touching.py": "éload_items\n".encode(),
+    "bounds/cafe.py": "caféload_items\n".encode(),
+    "bounds/japanese.py": "項目load_itemsを読む\n".encode(),
+    "bounds/latin.py": b"caf\xe9load_items\xe9\n",
     "kinds/zero.py": b"\0 load_items\n",
     "kinds/late_nul.py": b"load_items\n" + b"x" * 9000 + b"\0",
     "kinds/utf16.py": "load_items\n".encode("utf-16"),
@@ -128,6 +132,24 @@ def test_the_working_tree_reads_as_git_grep_reads_it(
             assert (found == {name}) == in_file, (path, name)
     monkeypatch.setattr(mentions, "_SLICE_BYTES", 3)
     assert tree_mentions(repo, _NAMES, _anything, held, _OWN) == expected
+
+
+@pytest.mark.parametrize("locale", ["C", "C.UTF-8", "en_US.UTF-8"])
+def test_a_letter_outside_ascii_ends_a_name_in_every_locale(
+    repo: Path, held_first: None, monkeypatch: pytest.MonkeyPatch, locale: str
+) -> None:
+    monkeypatch.setenv("LC_ALL", locale)
+    paths = ["bounds/cafe.py", "bounds/japanese.py", "bounds/latin.py"]
+    sha = _commit(repo, {path: _FILES[path] for path in paths})
+    clock = mentions._Clock.start()
+    for path in paths:
+        held = {path: _FILES[path]}
+        assert mentions._held_mentions(repo, ["load_items"], [path], held, clock) == {"load_items"}
+        by_git = tree_mentions(repo, ["load_items"], lambda p, path=path: p == path, {}, _OWN)
+        assert by_git == {"load_items"}, path
+    assert commit_mentions(repo, [sha], ["load_items"], _anything) == {
+        (sha, "load_items"): set(paths)
+    }
 
 
 def test_other_repositories_and_ignored_files_are_not_the_tree(

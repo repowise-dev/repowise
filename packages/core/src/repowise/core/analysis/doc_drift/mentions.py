@@ -29,7 +29,7 @@ _PLAIN = ("--no-color", "--no-full-name", "--no-line-number", "--no-column")
 #: Git alone is quicker for fewer names than this.
 _MIN_HELD_NAMES = 200
 #: At fewer commits than this, reading a shared file again is quicker than listing changes.
-_MIN_SHARED_COMMITS = 10
+_MIN_SHARED_COMMITS = 3
 #: Bytes split into words at once.
 _SLICE_BYTES = 4 << 20
 #: Where git looks for the NUL byte of a binary file.
@@ -289,8 +289,9 @@ def _grep(
     names: Sequence[str],
     *where: str,
     options: Sequence[str] = ("-I",),
+    pathspec_magic: bool = False,
     clock: _Clock,
-    **run,
+    env: Mapping[str, str] | None = None,
 ) -> list[tuple[str, str]] | None:
     """``(location, line)`` for every line mentioning one of *names* as a word.
 
@@ -315,7 +316,10 @@ def _grep(
         *where,
         stdin=pattern,
         timeout=left,
-        **run,
+        pathspec_magic=pathspec_magic,
+        # By bytes, as the pattern is written: in a UTF-8 locale the time of
+        # glibc's matcher climbs with every name.
+        env={**(os.environ if env is None else env), "LC_ALL": "C"},
     )
     if ran is None or ran[0] not in (0, 1):
         return None
