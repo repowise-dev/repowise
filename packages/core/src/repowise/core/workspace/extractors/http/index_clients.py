@@ -302,11 +302,12 @@ def extract_consumers(
         else:
             methods = argument_methods(content, after_url, m.start(), name)
         if "" in methods:
-            ctx.note_unread_verb(m.start())
+            ctx.note_unread_verb(m.start("name"))  # where the text readers note it
             continue
+        default = "GET" if is_python else method_from_callee(name)
         for method in methods:
             resolved.append(
-                (name, url, method or method_from_callee(name), line, ContractOrigin.TYPED_CLIENT, m.start())
+                (name, url, method or default, line, ContractOrigin.TYPED_CLIENT, m.start())
             )
 
     # Pass 1b: calls through a variable bound to an HTTP client instance. No

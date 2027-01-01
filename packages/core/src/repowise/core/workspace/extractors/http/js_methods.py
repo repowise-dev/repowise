@@ -106,13 +106,16 @@ def argument_methods(
     content: str, args: list[str], start: int, callee: str = ""
 ) -> list[str | None]:
     """:func:`options_methods` for a wrapper whose options may be any of *args*, its arguments
-    after the URL.
+    after the URL, the last one first.
 
     One of them may be a body with a ``method`` of its own (``{ method: 'card' }``), and a
-    callback holds calls of its own: neither names the verb. So is a ``method`` the file does
-    not settle when *callee* names the verb itself (``apiPost(url, { method: kind })``).
+    callback holds calls of its own: neither names the verb. When *callee* names it itself
+    (``apiPost(url, hook)``), only a settled one written in the call says otherwise.
     """
-    for arg in args:
+    named = bool(method_from_callee(callee, ""))
+    for arg in reversed(args):
+        if named and not arg.lstrip().startswith("{"):
+            continue
         options, _ = _held(content, arg, start)
         if not options.startswith("{") and _FUNCTION_RE.search(options):
             continue
@@ -120,7 +123,7 @@ def argument_methods(
         if value and _BODY_FIELD_RE.fullmatch(value) and method_from_argument(value) is None:
             continue
         methods = options_methods(content, [arg], start)
-        if methods == [""] and method_from_callee(callee, ""):
+        if methods == [""] and named:
             continue
         if methods != [None]:
             return methods

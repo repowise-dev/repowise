@@ -98,6 +98,20 @@ CASES = [
         id="the name carries the verb",
     ),
     pytest.param(
+        IMPORTED
+        + 'export function add(target) {\n  const hook = { url: target, method: "GET" };\n'
+        '  return apiPost("/hooks", hook);\n}',
+        {"POST /hooks"},
+        id="a held body does not change the verb of the name",
+    ),
+    pytest.param(
+        IMPORTED
+        + 'export function add(target) {\n  const hook = { url: target, method: "GET" };\n'
+        '  return apiFetch("/hooks", hook, { method: "POST" });\n}',
+        {"POST /hooks"},
+        id="the options come after the body",
+    ),
+    pytest.param(
         IMPORTED + 'export const later = () => apiFetch("/later", () => go({ method: "POST" }));',
         {"GET /later"},
         id="a callback's own call",
@@ -144,6 +158,12 @@ async def test_an_unknown_verb_is_counted_once_and_never_a_get(
     tmp_path: Path, source: str
 ) -> None:
     assert await _calls(tmp_path, source) == (set(), 1)
+
+
+async def test_an_unknown_verb_of_a_method_is_counted_once(tmp_path: Path) -> None:
+    act = '  act(method: string) {\n    return this.request("/act", { method });\n  }\n}\n'
+    request_only = METHODS[: METHODS.index("  private async post")]
+    assert await _calls(tmp_path, request_only + act) == (set(), 1)
 
 
 async def test_a_method_around_the_request_keeps_its_verb(tmp_path: Path) -> None:
