@@ -6,6 +6,7 @@ when the file with the page went, no other took it over.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -39,10 +40,13 @@ def test_an_update_leaves_one_page_for_a_group_of_near_copies(tmp_path, monkeypa
     )
     assert _file_pages(repo.init()) == {"steps/s0.py", "app/runner.py"}
 
+    state = repo.path / ".repowise" / "state.json"
+
     def follow(files: dict[str, str | None]) -> set[str]:
         repo.commit(files)
         pages = _file_pages(repo.run(repo.path, _UPDATE))
         assert pages == _file_pages(repo.fresh())
+        assert "file_page_fill_commit" not in json.loads(state.read_text(encoding="utf-8"))
         return pages & {*copies, "steps/moved.py", "steps/s9.py"}
 
     assert follow({"steps/s3.py": _step("other")}) == {"steps/s0.py"}

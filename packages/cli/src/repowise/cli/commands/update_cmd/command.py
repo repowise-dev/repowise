@@ -128,6 +128,7 @@ from .mode import _resolve_index_only_mode
 from .options import DocsPass, UpdateOptions, UpdateRun, own_diffs, rework_pending
 from .page_generation import generate_pages, render_stale_structure
 from .persistence import (
+    FILE_PAGE_FILL_KEY,
     _ladder_step,
     _persist_index_only_update,
     _repair_module_attribution,
@@ -174,8 +175,6 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(__name__)
 
-#: ``state.json`` key: the commit whose run last looked for files with no page.
-FILE_PAGE_FILL_KEY = "file_page_fill_commit"
 #: ``state.json`` key: the commit whose run last planned pages with the full graph.
 STALE_PAGES_PLANNED_KEY = "stale_pages_planned_commit"
 
@@ -2198,9 +2197,9 @@ def _unpaged_file_paths(run: UpdateRun) -> list[str]:
     missing = file_paths_without_page(
         run.repo_path, run.parsed_files, run.graph_builder, run.git_meta_map
     )
-    # Recorded so an up-to-date run retries a fill once per commit, not forever.
-    run.state[FILE_PAGE_FILL_KEY] = run.sync_point
     if missing:
+        # Recorded so an up-to-date run retries a fill once per commit, not forever.
+        run.state[FILE_PAGE_FILL_KEY] = run.sync_point
         console.print(f"Files with no page yet: [cyan]{len(missing)}[/cyan]")
     return missing
 
